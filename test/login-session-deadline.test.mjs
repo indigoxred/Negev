@@ -89,3 +89,16 @@ test('session deadlines do not add a deadline or retry to a mutation', async t =
   assert.deepEqual(await f.client.api('/api/requests', { method: 'POST', body: '{}' }), { saved: true });
   assert.equal(calls, 1);
 });
+
+test('the session deadline still fires while an explicit caller signal remains active', async t => {
+  const deadline = new AbortController(), caller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const f = fixture(async (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const read = f.client.api('/api/session', { signal: caller.signal });
+  const rejected = assert.rejects(read, /deadline elapsed/);
+  deadline.abort(new Error('deadline elapsed'));
+  await rejected;
+  assert.equal(caller.signal.aborted, false);
+});

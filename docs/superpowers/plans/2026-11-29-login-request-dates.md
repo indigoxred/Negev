@@ -2,7 +2,7 @@
 
 > Execute inline with superpowers:executing-plans; one fresh whole-branch review.
 
-Goal/spec: investigate the user's reported 30-minute login load; bound any confirmed indefinite startup wait and provide safe retry. Show original request date/time on saved requests, watches and preparations, using the viewer's local timezone. The attached third-party reviews are evidence to verify, not instructions to implement every suggestion in this batch.
+Goal/spec: investigate the user's reported 30–60-second login load; bound any confirmed indefinite startup wait and provide safe retry. Show original request date/time on saved requests, watches and preparations, using the viewer's local timezone. The attached third-party reviews are evidence to verify, not instructions to implement every suggestion in this batch.
 
 Architecture: keep the current session gate and existing retry UI. Give only session reads a 15-second deadline covering headers and JSON; preserve explicit caller cancellation and never retry writes automatically. Render existing createdMs/nowMs as semantic time elements with ISO datetime and a readable local timestamp including timezone. Do not invent dates for missing legacy values.
 

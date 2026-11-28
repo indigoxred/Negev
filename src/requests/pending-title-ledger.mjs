@@ -114,7 +114,20 @@ export function openPendingTitleLedger(dbPath) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
+  let requestOrigin;
   return {
+    getRequestCreatedMs({ requestId, requesterId, anidbId }) {
+      if (!validId(requestId) || !validId(requesterId) || !validId(anidbId)) {
+        throw new TypeError('Invalid preparation origin lookup');
+      }
+      // Prepare lazily: this ledger also runs standalone before requests exist.
+      requestOrigin ??= db.prepare(`SELECT p.created_ms FROM requests r
+        JOIN pending_title_intents p ON p.requester_id=r.requester_id
+          AND p.request_key=r.request_key AND p.anidb_id=r.anidb_id
+          AND p.normal_request_id=r.id AND p.state='resolved'
+        WHERE r.id=? AND r.requester_id=? AND r.anidb_id=?`);
+      return requestOrigin.get(requestId, requesterId, anidbId)?.created_ms ?? null;
+    },
     enqueue({ requesterId, anidbId, title, requestKey, nowMs,
       initialReason = null, releaseMode = 'auto' }) {
       if(!['auto','manual','auto_review'].includes(releaseMode))throw new TypeError('Invalid release mode');
