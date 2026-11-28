@@ -58,3 +58,14 @@ for(const coverage of [false,true])test('aliases never erase conflicting registe
 });
 
 test('an alias cannot authorize an unproved requested file',async t=>{const x=await fixture(t);await addHardlinkAliases(x,[0,1]);assert.notEqual((await x.observe(99)).state,'available');});
+for(const registration of [800,1800])test('independent duplicate Shoko records cannot be collapsed as path aliases: registered='+registration,async t=>{
+ const x=await fixture(t);await addHardlinkAliases(x,[0]);const extra=structuredClone(x.files[0]);extra.Locations=[{FileID:51,IsAccessible:true,AbsolutePath:'/pure/alias-pt1.mkv'}];extra.Release.ReleaseURI='https://anidb.net/file/'+registration;x.files.push(extra);
+ const normalized=await x.read('availability');assert.equal(normalized.state,'ok');assert.equal(normalized.files.filter(f=>f.fileId===51).length,2);
+ assert.notEqual((await x.observe(52)).state,'available','only path aliases within a single accepted source row may collapse');
+});
+
+for(const secondMediaId of [700,'700'])test('hardlinks cannot combine incomplete Media entries with a repeated ID: '+typeof secondMediaId,async t=>{
+ const x=await fixture(t);await addHardlinkAliases(x,[0]);const [first,second]=x.card.Media[0].Part;
+ x.card.Media=[{id:700,Part:[first,{id:90,file:'/plex/unproved-a.mkv',size:13}]},{id:secondMediaId,Part:[{id:91,file:'/plex/unproved-b.mkv',size:13},second]}];
+ assert.notEqual((await x.observe()).state,'available','each original Media must independently cover the episode');
+});

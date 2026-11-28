@@ -78,3 +78,8 @@ test('supports a movie and multiple physical versions without title matching', a
     fetchImpl: async () => response(movie) });
   assert.deepEqual(result.parts.map((part) => part.partId), [1, 2]);
 });
+
+for(const secondMediaId of [77,'77'])test('duplicate positive Media identity is unavailable before flattening: '+typeof secondMediaId,async()=>{
+ const changed=structuredClone(item);changed.Media.push({id:secondMediaId,Part:[{id:89,file:'/source-pure/Anime/Show/02.mkv',size:7}]});
+ assert.deepEqual(await readPlexItemParts({...input,fetchImpl:async()=>response(changed)}),{state:'unavailable'});
+});

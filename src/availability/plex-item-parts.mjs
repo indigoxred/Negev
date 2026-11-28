@@ -27,6 +27,7 @@ export function parsePlexCardParts({ item, containerLibraryId,
   if (item.Media.length === 0) return { state: 'no_parts' };
   const parts = [];
   const seen = new Set();
+  const seenMedia = new Set();
   const itemGuid = typeof item.guid === 'string' && item.guid.length <= 512
     ? item.guid : null;
   const showGuid = typeof item.grandparentGuid === 'string' &&
@@ -36,6 +37,11 @@ export function parsePlexCardParts({ item, containerLibraryId,
       guid.id.length > 0 && guid.id.length <= 512 &&
       !/[\r\n\0]/.test(guid.id)) ? item.Guid.map((guid) => guid.id) : [];
   for (const media of item.Media) {
+    const mediaId=positive(media?.id);
+    if(mediaId!==null){
+      if(seenMedia.has(mediaId))return unavailable();
+      seenMedia.add(mediaId);
+    }
     if (!Array.isArray(media?.Part) || media.Part.length === 0 || media.Part.length > 20) {
       return unavailable();
     }
@@ -47,8 +53,8 @@ export function parsePlexCardParts({ item, containerLibraryId,
       }
       seen.add(partId);
       parts.push({ partId, plexPath: part.file, size,
-        ...(media.Part.length > 1 && positive(media.id) !== null
-          ? { mediaId: positive(media.id), partIndex, partCount: media.Part.length } : {}),
+        ...(media.Part.length > 1 && mediaId !== null
+          ? { mediaId, partIndex, partCount: media.Part.length } : {}),
         libraryId: positive(libraryId), cardType: expectedType,
         itemGuid, showGuid, externalGuids });
     }

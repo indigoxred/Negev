@@ -4,15 +4,10 @@ export function combinedMultipartProof({ target, files, provenParts }) {
   for (const part of provenParts) {
     if (!Number.isSafeInteger(part.mediaId) || part.mediaId < 1 || !Number.isSafeInteger(part.ratingKey) || part.ratingKey < 1 || !Number.isSafeInteger(part.partIndex) || part.partIndex < 0 || !Number.isSafeInteger(part.partCount) || part.partCount < 2 || part.partCount > 8) continue;
     const key = [part.libraryId, part.ratingKey, part.mediaId].join(':');
-    if (!groups.has(key)) groups.set(key, new Map());
-    // Multiple verified Shoko paths may witness the same Plex member. Collapse
-    // only an identical membership and physical proof; conflicts stay distinct.
-    const witness=JSON.stringify([part.fileId,part.partId,part.storageKey,
-      part.partIndex,part.partCount,part.presentation??null]);
-    if(!groups.get(key).has(witness))groups.get(key).set(witness,part);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(part);
   }
-  for (const witnesses of groups.values()) {
-    const parts=[...witnesses.values()];
+  for (const parts of groups.values()) {
     if(target.fileId!==undefined && !parts.some(part=>part.fileId===target.fileId))continue;
     parts.sort((a,b) => a.partIndex-b.partIndex);
     const count = parts[0].partCount;
