@@ -3,8 +3,22 @@ import { requestFailureMessage, preparationPresentation } from './request-feedba
 import { watchingNextAirLabel } from './episode-schedule.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 
+const requestDateFormat = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+});
+
 // Owns request lists, preparation history and request status rendering. Construction does not register event handlers.
 export function createRequestController({ api, byId, element, message, posterImage, preferredDisplayTitle, releaseDialog, requestResponses, restoreRoutePosition, sessionResponses, state, titleLabel, document = globalThis.document, window = globalThis.window }) {
+  function requestTimestamp(createdMs) {
+    const date = Number.isSafeInteger(createdMs) && createdMs >= 0 ? new Date(createdMs) : null;
+    if (!date || !Number.isFinite(date.getTime())) {
+      return element('small', 'Request date unavailable', 'request-date muted');
+    }
+    const time = element('time', `Requested ${requestDateFormat.format(date)}`, 'request-date muted');
+    time.dateTime = date.toISOString();
+    return time;
+  }
   function requestArtwork(item){
     const frame=element('span',undefined,'request-art poster-frame');
     frame.append(posterImage(item));return frame;
@@ -75,6 +89,7 @@ export function createRequestController({ api, byId, element, message, posterIma
             'request-owner'));
         const number=element('a',`Request #${item.id}`,'text-link request-number');
         number.href=requestRoute(item.id);heading.querySelector('.request-owner').append(' · ',number);
+        heading.append(requestTimestamp(item.createdMs));
         const openTitle = element('a', 'View title →', 'text-link');
         openTitle.href = titleRoute(item.anidbId);
         const actions = element('div', undefined, 'request-actions');
@@ -377,7 +392,8 @@ export function createRequestController({ api, byId, element, message, posterIma
         const heading = element('div');
         const presentation=preparationPresentation(item);
         heading.append(titleLabel(item),element('small',presentation.heading),
-          element('small', `Requested by ${item.requesterName || 'your account'}`));
+          element('small', `Requested by ${item.requesterName || 'your account'}`),
+          requestTimestamp(item.createdMs ?? item.nowMs));
         const open = element('a', 'View title →', 'text-link');
         open.href = titleRoute(item.anidbId);
         heading.append(open);
