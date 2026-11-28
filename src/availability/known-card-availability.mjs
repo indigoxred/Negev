@@ -135,6 +135,9 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
       return unknown('observer_incomplete');
     }
     let matched = false;
+    // Repeated paths of this accepted source row may prove one Plex member.
+    // Distinct rows must remain distinct, even if they reuse a local file ID.
+    const provenForFile=new Set();
     for (const remoteSource of file.sourcePaths) {
       const shokoPath = localPath(remoteSource, shokoMount);
       if (!shokoPath) { unmapped = true; continue; }
@@ -160,14 +163,18 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
             episodeIds: file.episodeIds, coverage: file.coverage,
             storageKey: witness.storageKey });
           parts.push({ storageKey: witness.storageKey, libraryId: part.libraryId, readable: true });
-          provenParts.push({ fileId: file.fileId, libraryId: part.libraryId,
+          const proof = { fileId: file.fileId, libraryId: part.libraryId,
             ratingKey: part.ratingKey, partId: part.partId,
             storageKey: witness.storageKey,
             ...(part.mediaId !== undefined ? { mediaId: part.mediaId,
               partIndex: part.partIndex, partCount: part.partCount } : {}),
             ...(part.cardType === 'episode' && part.itemGuid !== episodeGuid &&
                 !segmentEpisodeGuid.test(part.itemGuid)
-              ? { presentation: 'alternate_card' } : {}) });
+              ? { presentation: 'alternate_card' } : {}) };
+          const signature=JSON.stringify(proof);
+          if(!provenForFile.has(signature)){
+            provenForFile.add(signature);provenParts.push(proof);
+          }
         } else if (['file_unavailable', 'file_changed'].includes(witness?.reason)) {
           incompletePhysical = true;
         } else if (witness?.reason !== 'different_file' && witness?.reason !== 'size_mismatch') {
