@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,rm}from'node:fs/promises';import{tmpdir}from'node:os';import path from'node:path';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,link,rm}from'node:fs/promises';import{tmpdir}from'node:os';import path from'node:path';
 import{readShokoEpisodeFiles}from'../src/availability/shoko-episode-files.mjs';import{readPlexItemParts}from'../src/availability/plex-item-parts.mjs';import{observeKnownCardAvailability}from'../src/availability/known-card-availability.mjs';import{openPlexCardIndex}from'../src/availability/plex-card-index.mjs';
 async function fixture(t){const root=await mkdtemp(path.join(tmpdir(),'negev-multipart-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(path.join(root,'pt1.mkv'),'first');await writeFile(path.join(root,'pt2.mkv'),'second');let ranges=[[0,50],[50,100]],badIdentity=false;const files=[0,1].map(i=>{const size=5+i,digest=(i?'B':'A').repeat(32);return{ID:51+i,Size:size,IsIgnored:false,Hashes:[{Type:'ED2K',Value:digest}],Locations:[{FileID:51+i,IsAccessible:true,AbsolutePath:'/pure/pt'+(i+1)+'.mkv'}],Release:{ID:'anidb://'+digest+'+'+size,ProviderName:'AniDB',ReleaseURI:'https://anidb.net/file/'+(800+i),FileSize:size,IsCorrupted:false,Hashes:[{Type:'ED2K',Value:digest}],CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:2001+i,PercentageStart:0,PercentageEnd:100},{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:0}]}}});
 const read=purpose=>readShokoEpisodeFiles({baseUrl:'http://shoko:8111',apiKey:'synthetic',anidbId:42,episodeId:1001,purpose,fetchImpl:async url=>{assert.equal(url.origin,'http://shoko:8111');if(url.pathname.includes('/Episode/'))return Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:files});const index=Number(url.pathname.split('/').at(-1))-51;const f=structuredClone(files[index]);return Response.json({...f,ID:badIdentity?99:f.ID,SeriesIDs:[{SeriesID:{ID:99,AniDB:42},EpisodeIDs:[{AniDB:2001+index,Source:'AniDB',Percentage:{Start:0,End:100}},{AniDB:1001,Source:'AniDB',Percentage:{Start:ranges[index][0],End:ranges[index][1]}}]}]})}});
@@ -28,3 +28,33 @@ for(const alternative of ['whole','multipart'])for(const reversed of [false,true
   assert.equal(result.state,'available',JSON.stringify(result));assert.equal(result.multipart,true);assert.ok(result.proof.parts.some(part=>part.fileId===fileId));
  }
 });
+
+
+async function addHardlinkAliases(x,members){
+ for(const i of members){const name='alias-pt'+(i+1)+'.mkv';await link(path.join(x.root,'pt'+(i+1)+'.mkv'),path.join(x.root,name));x.files[i].Locations.push({FileID:51+i,IsAccessible:true,AbsolutePath:'/pure/'+name});}
+}
+for(const members of [[0],[1],[0,1]])for(const fileId of [undefined,51,52])test('hardlink paths retain the exact complete multipart proof: members='+members+' target='+fileId,async t=>{
+ const x=await fixture(t),before=await x.observe(fileId);assert.equal(before.state,'available');await addHardlinkAliases(x,members);
+ const after=await x.observe(fileId);assert.equal(after.state,'available',JSON.stringify(after));assert.deepEqual(after,before,'aliases must not add, remove or reorder physical proof members');
+});
+for(const [label,change]of [
+ ['missing',async x=>rm(path.join(x.root,'pt2.mkv'))],
+ ['reversed',x=>x.card.Media[0].Part.reverse()],
+ ['gap',x=>x.setRanges([[0,49],[50,100]])],
+ ['overlap',x=>x.setRanges([[0,60],[50,100]])],
+ ['separate Media',x=>{x.card.Media=x.card.Media[0].Part.map((p,i)=>({id:700+i,Part:[p]}));}],
+ ['real repeated Part',x=>x.card.Media[0].Part.push({id:90,file:'/plex/alias-pt1.mkv',size:5})],
+ ['wrong physical copy',async x=>{await writeFile(path.join(x.root,'copy.mkv'),'first');x.card.Media[0].Part[0].file='/plex/copy.mkv';}],
+ ['wrong file identity',x=>x.wrongIdentity()]
+])test('hardlink aliases cannot hide '+label,async t=>{const x=await fixture(t);await addHardlinkAliases(x,[0]);await change(x);assert.notEqual((await x.observe()).state,'available');});
+
+test('a readable Plex hardlink remains valid after the other filename is removed',async t=>{
+ const x=await fixture(t);await addHardlinkAliases(x,[0]);x.card.Media[0].Part[0].file='/plex/alias-pt1.mkv';
+ assert.equal((await x.observe()).state,'available');await rm(path.join(x.root,'pt1.mkv'));assert.equal((await x.observe()).state,'available');
+});
+for(const coverage of [false,true])test('aliases never erase conflicting registered physical claims (coverage conflict='+coverage+')',async t=>{
+ const x=await fixture(t);await addHardlinkAliases(x,[0]);const extra=structuredClone(x.files[0]);extra.ID=53;extra.Release.CrossReferences[0].AnidbEpisodeID=2003;extra.Locations=[{FileID:53,IsAccessible:true,AbsolutePath:'/pure/alias-pt1.mkv'}];x.files.push(extra);x.setRanges([[0,50],[50,100],[0,coverage?60:50]]);
+ const result=await x.observe();assert.equal(result.state,'held',JSON.stringify(result));assert.equal(result.reason,'conflicting_storage_identity');
+});
+
+test('an alias cannot authorize an unproved requested file',async t=>{const x=await fixture(t);await addHardlinkAliases(x,[0,1]);assert.notEqual((await x.observe(99)).state,'available');});
