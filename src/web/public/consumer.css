@@ -1168,7 +1168,7 @@ details.request-group:not([open])>.request-group-rows {
   overflow-wrap:anywhere
 }
 
-.request-row small {
+.request-row small,.request-row .request-date {
   display:block;
   font-size:14px;
   line-height:1.4
