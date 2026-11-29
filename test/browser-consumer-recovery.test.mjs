@@ -528,6 +528,13 @@ test('title and library controls recover from pending and failed reads without d
       assert.equal(await evaluate("document.querySelectorAll('#request-list .request-row').length"), 2);
       assert.equal(await evaluate("document.querySelector('#request-list')?.textContent.includes('Older completed title')"), false);
       newHistoryRequest = false;
+      assert.equal(await evaluate("document.querySelector('#request-list [data-request-group=completed]').open"),true,'Completed history starts expanded');
+      await evaluate("document.querySelector('#request-list [data-request-group=completed] > summary').click()");
+      await until("!document.querySelector('#request-list [data-request-group=completed]').open");
+      await evaluate("document.querySelector('#refresh-requests').click()");
+      await until("document.querySelector('#request-list')?.textContent.includes('Ready to watch')");
+      assert.equal(await evaluate("document.querySelector('#request-list [data-request-group=completed]').open"),false,'Refresh remembers the native closed choice');
+      await evaluate("document.querySelector('#request-list [data-request-group=completed] > summary').click()");
       await evaluate("document.querySelector('#request-list [data-request-group=completed]').open=true;document.querySelector('[data-request-id=\"7\"] .request-more').open=true;document.querySelector('[data-request-id=\"7\"] .request-technical').open=true");
       await evaluate("document.querySelector('#refresh-requests').click()");
       await until("document.querySelector('#request-list')?.textContent.includes('Ready to watch')");

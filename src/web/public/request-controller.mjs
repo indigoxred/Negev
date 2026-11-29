@@ -9,7 +9,14 @@ const requestDateFormat = new Intl.DateTimeFormat(undefined, {
 });
 
 // Owns request lists, preparation history and request status rendering. Construction does not register event handlers.
-export function createRequestController({ api, byId, element, message, posterImage, preferredDisplayTitle, releaseDialog, requestResponses, restoreRoutePosition, sessionResponses, state, titleLabel, document = globalThis.document, window = globalThis.window }) {
+export function createRequestController({ api, byId, element, message, posterImage, preferredDisplayTitle, releaseDialog, requestResponses, restoreRoutePosition, sessionResponses, state, titleLabel, storage, document = globalThis.document, window = globalThis.window }) {
+  const historyPreferences=new Map();
+  const preferenceKey=(owner,group)=>`negev.history.${owner}.${group}`;
+  function historyOpen(owner,group){
+    const key=preferenceKey(owner,group);
+    if(historyPreferences.has(key))return historyPreferences.get(key);
+    try{return (storage??globalThis.localStorage)?.getItem(key)!=='closed';}catch{return true;}
+  }
   function requestTimestamp(createdMs) {
     const date = Number.isSafeInteger(createdMs) && createdMs >= 0 ? new Date(createdMs) : null;
     if (!date || !Number.isFinite(date.getTime())) {
@@ -42,8 +49,8 @@ export function createRequestController({ api, byId, element, message, posterIma
     const more = byId(watching ? 'more-watches' : 'more-requests');
     const priorDetails = !append && !silent ? expandedRequestDetails(list) : null;
     let expandedGroups = !watching && !append
-      ? new Set([...list.querySelectorAll('details.request-group[open]')]
-        .map((group) => group.dataset.requestGroup)) : new Set();
+      ? new Map([...list.querySelectorAll('details.request-group')]
+        .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
     if (!append && !silent) {
       state.nextBeforeId[view] = null;
       more.hidden = true;
@@ -59,8 +66,8 @@ export function createRequestController({ api, byId, element, message, posterIma
           state.requestScope !== scope) return;
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = append ? new Map() : silent ? expandedRequestDetails(list) : priorDetails;
-      if (silent && !watching && !append) expandedGroups = new Set([...list.querySelectorAll('details.request-group[open]')]
-        .map(group => group.dataset.requestGroup));
+      if (silent && !watching && !append) expandedGroups = new Map([...list.querySelectorAll('details.request-group')]
+        .map(group=>[group.dataset.requestGroup,group.open]));
       if (!append) {
         list.replaceChildren();
         state.nextBeforeId[view] = null;
@@ -188,7 +195,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         if (watching) list.append(row);
         else requestGroupRows(list, presentation.group, expandedGroups).append(row);
       }
-      if (focused) for(const group of list.querySelectorAll('details.request-group')) group.open=true;
+      if (focused) for(const group of list.querySelectorAll('details.request-group')) { group.negevTemporaryOpen=true;group.open=true; }
       if (!watching) updateHistoryGroupCounts(list);
       restoreRoutePosition();
       state.nextBeforeId[view] = page.nextBeforeId;
@@ -237,7 +244,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
   }
 
-  function requestGroupRows(list, group, expandedGroups = new Set()) {
+  function requestGroupRows(list, group, expandedGroups = new Map()) {
     const category = historyGroupOrder.includes(group) ? group : 'active';
     let section = [...list.children].find((child) =>
       child.dataset.requestGroup === category);
@@ -245,7 +252,20 @@ export function createRequestController({ api, byId, element, message, posterIma
       const collapsible = category === 'completed' || category === 'cancelled';
       section = element(collapsible ? 'details' : 'section', undefined, 'request-group');
       section.dataset.requestGroup = category;
-      if (collapsible && expandedGroups.has(category)) section.open = true;
+      if(collapsible){
+        const owner=state.user?.id,session=sessionResponses.current();
+        section.open=expandedGroups.has(category)?expandedGroups.get(category):historyOpen(owner,category);
+        let lastOpen=section.open;
+        section.addEventListener('toggle',()=>{
+          if(section.open===lastOpen)return;
+          lastOpen=section.open;
+          if(section.negevTemporaryOpen&&section.open){delete section.negevTemporaryOpen;return;}
+          delete section.negevTemporaryOpen;
+          if(!section.isConnected||state.user?.id!==owner||!sessionResponses.isCurrent(session))return;
+          const key=preferenceKey(owner,category);historyPreferences.set(key,section.open);
+          try{(storage??globalThis.localStorage)?.setItem(key,section.open?'open':'closed');}catch{}
+        });
+      }
       section.append(element(collapsible ? 'summary' : 'h3', historyGroupTitles[category]),
         element('div', undefined, 'request-group-rows'));
       const next = [...list.children].find((child) =>

@@ -14,8 +14,8 @@ Latest local verification: items45–46 full native4638 passed,17 skipped,0 fail
 45. FIXED / UNMERGED — Year choices follow nonempty catalogue groups, preserve active selections and include future source years.
 46. FIXED / UNMERGED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference.
 47. FIXED / UNMERGED — Default Discover has independently loaded current-season released shelf and existing top-rated released catalogue. Explicit Release filter includes announcements; bookmark/continuation/session guards retained. Airing schedule remains separate.
-48. PENDING — Expanded completed/cancelled history default.
-49. PENDING — Remember history expansion choice.
+48. FIXED / UNMERGED — Completed/cancelled groups start expanded; focused-request opening remains temporary.
+49. FIXED / UNMERGED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles.
 50. PENDING — Analytics injection off; strict CSP retained.
 51. PENDING — Avoid unnecessary off-page startup APIs.
 52. PENDING — Remove duplicate auto-tracking writes, retaining all commit paths.
