@@ -436,13 +436,18 @@ export function openAcquisitionLedger(dbPath) {
       if (own && findRecovery.get(own.id)?.status === 'released') {
         return { state: 'skip_active' };
       }
+      const activeEpisodeIds = [];
       for (const id of episodeIds) {
         const active = busyTarget.get(request.anidb_id, id);
         if (active && (active.attempt_id !== own?.id ||
             own.request_id !== requestId || own.status === 'torrent_observed')) {
-          return { state: 'skip_active' };
+          activeEpisodeIds.push(id);
         }
       }
+      // Never expand or resubmit a candidate that already owns a torrent.
+      // A new candidate may contain independent files beside another attempt.
+      if (activeEpisodeIds.length) return own || activeEpisodeIds.length === episodeIds.length
+        ? { state: 'skip_active' } : { state: 'partially_active', activeEpisodeIds };
       return { state: 'eligible' };
     },
     // Read-only short circuit for a torrent this request already owns. A
@@ -493,7 +498,7 @@ export function openAcquisitionLedger(dbPath) {
       if (!validId(requestId)) throw new TypeError('Invalid request ID');
       return { state: attemptForRequest.get(requestId) ? 'attempt_present' : 'no_attempt' };
     },
-    reserve({ requestId, candidate, episodeIds, preparedHash, plannedFiles, availableEpisodeIds = [],
+    reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [],
       evidencePolicy = 'strict', nowMs, restricted }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
@@ -501,7 +506,10 @@ export function openAcquisitionLedger(dbPath) {
           !candidate.guid || candidate.guid.length > MAX_RELEASE_GUID_LENGTH ||
           !Array.isArray(episodeIds) || episodeIds.length === 0 || episodeIds.length > MAX_ACQUISITION_TARGETS ||
           episodeIds.some((id) => !validId(id)) ||
-          new Set(episodeIds).size !== episodeIds.length) {
+          new Set(episodeIds).size !== episodeIds.length ||
+          !Array.isArray(activeEpisodeIds) || activeEpisodeIds.length > MAX_ACQUISITION_TARGETS ||
+          activeEpisodeIds.some(id=>!validId(id)||episodeIds.includes(id)) ||
+          new Set(activeEpisodeIds).size !== activeEpisodeIds.length) {
         throw new TypeError('Invalid acquisition reservation');
       }
       return transact(() => {
@@ -509,7 +517,11 @@ export function openAcquisitionLedger(dbPath) {
         if (!request || request.status !== 'held') return held('request_missing');
         const accessHold = requestAccessHold(db, requestId, restricted);
         if (accessHold) return held(accessHold);
-        const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds);
+        // Exclusions based on another attempt are temporary observations, not
+        // ownership proof. Recheck them under the same lock as new claims.
+        if (activeEpisodeIds.some(id=>!requestedEpisode.get(requestId,request.anidb_id,id)||
+          !busyTarget.get(request.anidb_id,id))) return held('active_claim_changed');
+        const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds,activeEpisodeIds);
         if (selectionReason) return held(selectionReason);
         const digest = digestForCandidate(candidate, request.anidb_id);
         if (episodeIds.some((id) => !requestedEpisode.get(requestId, request.anidb_id, id))) {

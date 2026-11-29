@@ -443,16 +443,34 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
       if (preview.episodeIds.some((id) => recoveredTargets.has(id)) &&
           preview.shokoPreview !== 'exact') continue;
+      let activeEpisodeIds = [];
       if (inspectCandidateTargets) {
         let claim;
         try { claim = await inspectCandidateTargets({ requestId, candidate,
           episodeIds: preview.episodeIds }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
         if (claim?.state === 'skip_active') continue;
-        if (claim?.state !== 'eligible') return held('claim_probe_unavailable');
+        if (claim?.state === 'partially_active') {
+          const ids = claim.activeEpisodeIds;
+          if (!Array.isArray(ids) || ids.length < 1 || ids.length >= preview.episodeIds.length ||
+              new Set(ids).size !== ids.length || ids.some(id => !validId(id) || !preview.episodeIds.includes(id))) {
+            return held('claim_probe_unavailable');
+          }
+          // Reuse only the physical partition rule. An active download is NOT
+          // public ownership and must never enter exactAvailable or the saved
+          // request scope. Final reservation still checks every retained claim.
+          const remaining = selectMissingFiles(preview.files, preview.episodeIds, ids);
+          if (remaining.state !== 'missing_files') continue;
+          activeEpisodeIds = ids;
+          const names = new Set(remaining.files.map(file => file.name));
+          preview = { ...preview, episodeIds: remaining.episodeIds, files: remaining.files, activeEpisodeIds: ids,
+            mappingFiles: preview.mappingFiles ?? preview.files.map(file => ({ name: file.name, size: file.size })),
+            ...(preview.correspondence?.files ? { correspondence: { ...preview.correspondence,
+              files: preview.correspondence.files.filter(file => names.has(file.name)) } } : {}) };
+        } else if (claim?.state !== 'eligible') return held('claim_probe_unavailable');
       }
       if (preferSeasonPack && !fallbackPhase &&
-          missingIds.some((id) => !preview.episodeIds.includes(id))) {
+          missingIds.some((id) => !activeEpisodeIds.includes(id) && !preview.episodeIds.includes(id))) {
         continue;
       }
       if(!pinned&&control?.preference&&checkPreferredRelease){
@@ -592,6 +610,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,
+      ...(selected.preview.activeEpisodeIds?.length ? { activeEpisodeIds: selected.preview.activeEpisodeIds } : {}),
       expectedHash: selected.preview.torrentHash.toLowerCase(),
       ...(selected.preview.searchQuery === undefined ? {} :
         { searchQuery: selected.preview.searchQuery }) }); }

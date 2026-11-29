@@ -101,14 +101,16 @@ function validSelection(s) {
     Array.isArray(s.preview.episodeIds) && s.preview.episodeIds.length>0 &&
     Array.isArray(s.preview.files) && s.preview.files.length>0;
 }
-export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds=[]) {
+export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds=[],activeEpisodeIds=[]) {
   // Old diagnostic databases need no migration just to read their attempts.
   if (!db.prepare('PRAGMA table_info(requests)').all().some(c=>c.name==='release_control')) return null;
   const control=readReleaseControl(db,id,nowMs);
   if (['selecting','proposal'].includes(control.phase)) return 'release_selection_pending';
   if (control.phase!=='chosen') return null;
   const s=control.selection;
-  const remaining=selectMissingFiles(s.preview.files,s.preview.episodeIds,availableEpisodeIds);
+  // reserve has checked active exclusions against title-scoped live claims
+  // inside this transaction. Keep them separate from public availability.
+  const remaining=selectMissingFiles(s.preview.files,s.preview.episodeIds,[...new Set([...availableEpisodeIds,...activeEpisodeIds])]);
   const acceptedFiles=sameReleaseFiles(plannedFiles,s.preview.files) ||
     remaining.state==='missing_files' && sameReleaseFiles(plannedFiles,remaining.files) &&
     JSON.stringify([...episodeIds].sort((a,b)=>a-b))===JSON.stringify(remaining.episodeIds);

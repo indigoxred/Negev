@@ -1,5 +1,6 @@
 import { openQualityInspectionRetry } from './quality-inspection-retry.mjs';
 import { processBonusImport } from './process-bonus-import.mjs';
+import { includesProvenFile } from '../availability/multipart-availability.mjs';
 import { createBonusOwnershipReader } from './bonus-ownership.mjs';
 import { readShokoEpisodeMetadata } from './shoko-episode-metadata.mjs';
 import { createAcquisitionRequestProcessor } from './acquisition-request-processor.mjs';
@@ -156,8 +157,9 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     ...(pureMode && typeof observePublicTarget==='function' && typeof acquisitions.getBonusPlan==='function' ? {
       processBonus:({item})=>processBonusImport({item,acquisitions,pureMoves,readEpisode:readHandoffEpisode,shokoMount,now,
         verifyPublic:async input=>{
-          const observed=await observePublicTarget({anidbId:input.anidbId,episodeId:input.episodeId,kind:input.kind==='movie'?'movie':'series'});
-          return observed?.state==='available'&&observed.fileId===input.fileId?{...input,state:'playable'}:{state:'unknown'};
+          const observed=await observePublicTarget({anidbId:input.anidbId,episodeId:input.episodeId,
+            fileId:input.fileId,storageKey:input.storageKey,kind:input.kind==='movie'?'movie':'series'});
+          return includesProvenFile(observed,input.fileId,input.storageKey)?{...input,state:'playable'}:{state:'unknown'};
         }})
     }:{}),
     ...(shokoRescans ? { async processRescan({ item } = {}) {

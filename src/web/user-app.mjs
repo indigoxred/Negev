@@ -1162,6 +1162,17 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (result.state === 'held' && Number.isSafeInteger(result.requestId)) {
       autoTrackSavedAiringRequest({ result, requesterId: requester.id,
         anidbId: body.anidbId, readRequest, accounts });
+      if (body.releaseMode === 'auto_review' && typeof releaseSelection?.snapshot === 'function') {
+        // The request may have committed before its acknowledgement was lost.
+        // Recover only its still-due control, never restart an expired choice.
+        const saved = readRequest?.(result.requestId);
+        const control = saved?.requesterId === requester.id && saved.anidbId === body.anidbId &&
+          saved.status !== 'cancelled' && saved.episodeIds?.length > 0
+          ? releaseSelection.snapshot(result.requestId) : null;
+        return reply.code(202).send({ ...result, autoReviewPending:
+          result.reason !== 'already_monitored' && control?.mode === 'auto' &&
+          control.phase === 'selecting' && Number.isSafeInteger(control.expiresMs) && control.expiresMs > now() });
+      }
       return reply.code(202).send(result);
     }
     if (body.scope === 'installment' &&

@@ -6,6 +6,9 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { createBonusPackLedger } from '../src/acquisition/bonus-pack-ledger.mjs';
 import { processBonusImport } from '../src/acquisition/process-bonus-import.mjs';
+import { stat, writeFile } from 'node:fs/promises';
+import { createAcquisitionStageProcessors } from '../src/acquisition/acquisition-stage-processors.mjs';
+import { observeKnownCardAvailability } from '../src/availability/known-card-availability.mjs';
 
 const hash = 'a'.repeat(40);
 const bonus = { name: 'Film.mkv', size: 100, anidbId: 500, episodeIds: [901],
@@ -33,7 +36,7 @@ function fixture(t) {
     files: [{ name: 'unavailable-main.mkv', size: 999, dev: '9', ino: '8', mtimeNs: '7', episodeIds: [1001] },
       { ...bonus, scope: 'bonus', dev: '12', ino: '34', mtimeNs: '56' }] } };
   let read = async () => ({ state: 'ok', complete: true, files: [observedFile] });
-  let verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77 });
+  let verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77, storageKey: '12:34:100' });
   let probe = async () => ({ state: 'candidate', candidateKey: '12:34:100:56' });
   let time = 100;
   const acquisitions = { getAttempt: () => ({ id: 1, requestId: 1, status: 'torrent_observed',
@@ -60,7 +63,7 @@ test('fulfilled main is irrelevant: one independent film becomes playable using 
   const f = fixture(t);
   assert.equal((await f.run()).state, 'bonus_playable');
   assert.deepEqual(f.calls.read, [{ anidbId: 500, episodeId: 901 }]);
-  assert.deepEqual(f.calls.public, [{ anidbId: 500, episodeId: 901, fileId: 77, kind: 'movie' }]);
+  assert.deepEqual(f.calls.public, [{ anidbId: 500, episodeId: 901, fileId: 77, storageKey: '12:34:100', kind: 'movie' }]);
   assert.deepEqual(f.calls.progress.map((row) => row.status), ['published', 'identified', 'playable']);
   assert.equal(f.db.prepare('SELECT active FROM acquisition_bonus_files').get().active, 0);
   assert.equal(f.db.prepare('SELECT active FROM acquisition_target_claims').get().active, 0);
@@ -111,13 +114,14 @@ test('unknown publication requires exact own-file Shoko evidence before advancin
 });
 
 test('public proof must match exact AniDB episode and new file, including after restart', async (t) => {
-  for (const changes of [{ fileId: 76 }, { anidbId: 42 }, { episodeId: 1001 }, { state: 'available' }]) {
+  for (const changes of [{ fileId: 76 }, { anidbId: 42 }, { episodeId: 1001 }, { state: 'available' },
+    { storageKey: '12:999:100' }, { storageKey: undefined }]) {
     const f = fixture(t);
-    f.verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77, ...changes });
+    f.verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77, storageKey: '12:34:100', ...changes });
     assert.equal((await f.run()).state, 'bonus_waiting');
     assert.equal(f.db.prepare('SELECT active FROM acquisition_bonus_files').get().active, 1);
     f.time = 60200; f.restart();
-    f.verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77 });
+    f.verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77, storageKey: '12:34:100' });
     assert.equal((await f.run()).state, 'bonus_playable');
   }
 });
@@ -187,4 +191,57 @@ test('bonus deadline starts at publication, never expires a pending download, an
   assert.equal(f.db.prepare('SELECT active FROM acquisition_bonus_files').get().active,1);
   assert.equal(f.db.prepare('SELECT active FROM acquisition_target_claims').get().active,1);
  }
+});
+
+for (const sameId of [true, false]) test(`production bonus adapter requires the owned physical copy (same Shoko ID=${sameId})`, async t => {
+  const f = fixture(t), root = mkdtempSync(path.join(tmpdir(), 'negev-bonus-public-copy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ['old.mkv', 'incoming.mkv']) await writeFile(path.join(root, name), Buffer.alloc(100, 97));
+  const old = await stat(path.join(root, 'old.mkv'), { bigint: true });
+  const incoming = await stat(path.join(root, 'incoming.mkv'), { bigint: true });
+  assert.notEqual(old.ino, incoming.ino);
+  const storageKey = `${incoming.dev}:${incoming.ino}:100`;
+  f.move = { ...f.move, manifest: { ...f.move.manifest, files: [{ ...bonus, scope: 'bonus',
+    dev: String(incoming.dev), ino: String(incoming.ino), mtimeNs: String(incoming.mtimeNs) }] } };
+  const file = (fileId, name) => ({ ...observedFile, fileId, sourcePaths: ['/pure/' + name] });
+  const shoko = { state: 'ok', complete: true, shokoEpisodeId: 555, shokoSeriesId: 99,
+    files: sameId ? [{ ...file(77, 'old.mkv'), sourcePaths: ['/pure/old.mkv', '/pure/incoming.mkv'] }]
+      : [file(76, 'old.mkv'), file(77, 'incoming.mkv')] };
+  const part = (name, id) => ({ libraryId: 102, size: 100, plexPath: '/plex/' + name,
+    itemGuid: 'tv.plex.agents.custom.shoko://episode/e555', showGuid: 'tv.plex.agents.custom.shoko://show/99',
+    ratingKey: 500, partId: id, cardType: 'episode', mediaId: id, partIndex: 0, partCount: 1 });
+  const plex = { state: 'ok', complete: true, parts: sameId ? [part('old.mkv', 900)]
+    : [part('old.mkv', 900), part('incoming.mkv', 901)] };
+  const noop = async () => null;
+  const publicInputs = [];
+  const stages = createAcquisitionStageProcessors({ requests: { getRequest: () => null }, acquisitions: f.acquisitions,
+    handoffs: { getHandoff: () => null }, pureMode: true,
+    pureMoves: { getIntent: () => f.move, recordIntent() {}, markPrepared() {} },
+    discoverCandidates: noop, previewCandidate: noop, loadDetail: noop, releaseQueries: noop,
+    readEvidence: noop, readPublicCoverage: noop, realpathImpl: noop, verifyShokoSource: noop,
+    verifyStagingRoot: noop, stagingHostPath: '/staging', qbitStagingRoot: '/Downloads/negev',
+    holdingRoot: '/holding', importRoot: '/source',
+    publicSections: { episode: [102], movie: [] },
+    prowlarr: { baseUrl: 'http://prowlarr/', apiKey: 'synthetic', indexerIds: [1] },
+    shoko: { baseUrl: 'http://shoko/', apiKey: 'synthetic', providerId: 'AniDB' },
+    shokoMount: { appRoot: '/pure', localRoot: root }, now: () => 100,
+    providerFetchImpl: async () => Response.json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 901 },
+      Files: shoko.files.map(file => ({ ID: file.fileId, Size: 100, IsIgnored: false,
+        Hashes: [{ Type: 'ED2K', Value: 'A'.repeat(32) }],
+        Release: { ID: `anidb://${'A'.repeat(32)}+100`, ProviderName: 'AniDB',
+          ReleaseURI: 'https://anidb.net/file/800', FileSize: 100, IsCorrupted: false,
+          Hashes: [{ Type: 'ED2K', Value: 'A'.repeat(32) }],
+          CrossReferences: [{ AnidbAnimeID: 500, AnidbEpisodeID: 901, PercentageStart: 0, PercentageEnd: 100 }] },
+        Locations: file.sourcePaths.map(AbsolutePath => ({ FileID: file.fileId, IsAccessible: true, AbsolutePath })) })) }),
+    observePublicTarget: async target => {
+      publicInputs.push(target);
+      return observeKnownCardAvailability({ target, shoko, plex, publicLibraryIds: [102],
+        shokoMount: { appRoot: '/pure', localRoot: root }, plexMount: { appRoot: '/plex', localRoot: root } });
+    } });
+  const result = await stages.processBonus({ item: f.item() });
+  assert.equal(publicInputs.length, 1, 'must reach the final public proof gate');
+  assert.equal(publicInputs[0].fileId, 77, 'retain the incoming file ID');
+  assert.equal(publicInputs[0].storageKey, storageKey, 'retain the journalled inode');
+  assert.equal(result.state, sameId ? 'bonus_waiting' : 'bonus_playable', JSON.stringify(result));
+  assert.equal(f.db.prepare('SELECT active FROM acquisition_bonus_files').get().active, sameId ? 1 : 0);
 });

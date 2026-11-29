@@ -32,7 +32,7 @@ export async function collectTargetScopedUncertain({ anidbId, episodeIds,
     try { result = await probePublic({ kind }); }
     catch (error) { return heldAfter(error, 'availability_unavailable'); }
     if (result?.state === 'unavailable' || result?.state === 'held' &&
-        result.reason === 'public_probe_unavailable') {
+        ['public_probe_unavailable', 'public_source_unavailable'].includes(result.reason)) {
       return held('availability_unavailable');
     }
     if (result?.state !== 'healthy_unconfirmed' ||
