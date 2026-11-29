@@ -1075,6 +1075,15 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     return result.state === 'created' ? reply.code(201).send(result) :
       reply.code(403).send({ error: 'Admin required' });
   });
+  const hasPendingAutoReview = (result, body, requester) => {
+    if (typeof releaseSelection?.snapshot !== 'function') return false;
+    const saved = Number.isSafeInteger(result.requestId) ? readRequest?.(result.requestId) : null;
+    const control = saved?.requesterId === requester.id && saved.anidbId === body.anidbId &&
+      saved.status !== 'cancelled' && saved.episodeIds?.length > 0
+      ? releaseSelection.snapshot(result.requestId) : null;
+    return result.reason !== 'already_monitored' && control?.mode === 'auto' &&
+      ['selecting', 'proposal'].includes(control.phase) && Number.isSafeInteger(control.expiresMs) && control.expiresMs > now();
+  };
   const processRequest = async (body, requester, reply, preview = false, httpRequest = reply.request) => {
     if (!allowedBody(body, ['anidbId', 'scope', 'episodeIds', 'requestKey','releaseMode']) ||
         (body.releaseMode!==undefined && (!releaseSelection || !['auto','manual','auto_review'].includes(body.releaseMode)))) {
@@ -1113,7 +1122,9 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
             return reply.code(409).send({state:'held',reason:'request_missing'});
           }
           if (saved.status === 'cancelled') return reply.code(409).send({state:'held',reason:'request_cancelled'});
-          return reply.code(202).send(preview ? {state:'existing',requestId:saved.id,created:false} : {state:'held',requestId:saved.id});
+          const result = preview ? { state: 'existing', requestId: saved.id, created: false } : { state: 'held', requestId: saved.id };
+          return reply.code(202).send(!preview && body.releaseMode === 'auto_review'
+            ? { ...result, created: false, autoReviewPending: hasPendingAutoReview(result, body, requester) } : result);
         }
         if (['pending', 'resolving'].includes(pending.state)) {
           return reply.code(202).send({ state: 'pending',
@@ -1198,13 +1209,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       if (body.releaseMode === 'auto_review' && typeof releaseSelection?.snapshot === 'function') {
         // The request may have committed before its acknowledgement was lost.
         // Recover only its still-due control, never restart an expired choice.
-        const saved = readRequest?.(result.requestId);
-        const control = saved?.requesterId === requester.id && saved.anidbId === body.anidbId &&
-          saved.status !== 'cancelled' && saved.episodeIds?.length > 0
-          ? releaseSelection.snapshot(result.requestId) : null;
         return reply.code(202).send({ ...result, autoReviewPending:
-          result.reason !== 'already_monitored' && control?.mode === 'auto' &&
-          control.phase === 'selecting' && Number.isSafeInteger(control.expiresMs) && control.expiresMs > now() });
+          hasPendingAutoReview(result, body, requester) });
       }
       return reply.code(202).send(result);
     }

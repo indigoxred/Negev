@@ -10,7 +10,7 @@ import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.
 import { buildUserApp } from '../src/web/user-app.mjs';
 import { seriesFixture, settle } from './helpers/series-controller-fixture.mjs';
 
-for (const scenario of ['selecting', 'consumed', 'expired', 'no_targets', 'old_session']) {
+for (const scenario of ['selecting', 'proposal', 'chosen', 'consumed', 'expired', 'expired_proposal', 'no_targets', 'old_session']) {
   test(`lost whole season acknowledgement recovers only current due reviews: ${scenario}`, async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'negev-season-ack-'));
     const accounts = openAccountLedger(path.join(root, 'accounts.sqlite'));
@@ -56,17 +56,26 @@ for (const scenario of ['selecting', 'consumed', 'expired', 'no_targets', 'old_s
     assert.equal(ledger.countRequests(), 2, JSON.stringify(replies));
     assert.equal(x.opened.length, 0);
     const ids = replies[0].items.map(row => row.result.requestId);
+    if (['proposal', 'expired_proposal', 'chosen'].includes(scenario)) for (const id of ids) {
+      const control = ledger.getReleaseControl(id, nowMs), episodeIds = ledger.getRequest(id).episodeIds;
+      const registered = { candidate: { indexerId: 7, guid: 'registered-' + id, title: 'Example BD 720p', size: 100 },
+        preview: { torrentHash: 'a'.repeat(40), episodeIds, files: [{ name: 'Example.mkv', size: 100, episodeIds }] } };
+      assert.equal(ledger.updateReleaseControl(id, control.revision, scenario === 'chosen'
+        ? { mode: 'auto', phase: 'chosen', selection: registered }
+        : { mode: 'auto', phase: 'proposal', expiresMs: nowMs + 300_000, proposal: { registered,
+          better: { ...registered, candidate: { ...registered.candidate, guid: 'better-' + id } } } }, nowMs).state, 'updated');
+    }
     if (scenario === 'consumed') for (const id of ids) {
       const control = ledger.getReleaseControl(id, nowMs);
       assert.equal(ledger.updateReleaseControl(id, control.revision, { mode: 'auto', phase: 'consumed' }, nowMs).state, 'updated');
     }
-    if (scenario === 'expired') nowMs += 300001;
+    if (['expired', 'expired_proposal'].includes(scenario)) nowMs += 300001;
     await x.button('Auto-Pick').click(); await finished[1].promise; await settle();
     assert.equal(ledger.countRequests(), 2, 'retry must not create additional requests');
     assert.deepEqual(keys[1], keys[0]);
     assert.deepEqual(replies[1].items.map(row => row.result.requestId), ids);
     assert.ok(replies[1].items.every(row => row.result.created === false));
-    if (scenario === 'selecting') {
+    if (['selecting', 'proposal'].includes(scenario)) {
       assert.equal(x.opened.length, 1, 'recover the still-due reviews after exact replay');
       assert.deepEqual(x.opened[0].jobs.map(job => job.requestId), ids);
       x.controller.refreshCapabilities(); await settle();

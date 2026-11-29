@@ -24,6 +24,22 @@ function filmFixture({releaseSearch=false,entries=[88],api}={}){
  return {panel,state,view,controls,button,opened};
 }
 const settled=()=>new Promise(resolve=>setImmediate(resolve));
+
+for (const scenario of [
+  { name: 'replayed live review', created: false, pending: true, open: true },
+  { name: 'replayed finished review', created: false, pending: false, open: false },
+  { name: 'explicit finished flag', created: true, pending: false, open: false },
+  { name: 'empty target replay', created: false, pending: true, targets: [], open: false },
+  { name: 'legacy fresh response', created: true, open: true },
+  { name: 'legacy existing response', created: false, open: false },
+]) test(`film Auto review follows the server recovery flag: ${scenario.name}`, async () => {
+  const x = filmFixture({ releaseSearch: true, api: async () => ({ state: 'held', requestId: 42, created: scenario.created,
+    ...(scenario.pending === undefined ? {} : { autoReviewPending: scenario.pending }),
+    ...(scenario.targets ? { targetIds: scenario.targets } : {}) }) });
+  await x.button('Request film').click(); await x.button('Auto-Pick').click(); await settled();
+  assert.equal(x.opened.length, scenario.open ? 1 : 0);
+  if (scenario.open) assert.equal(x.opened[0].jobs[0].requestId, 42);
+});
 test('film entry selection stays reachable without release search and saves the chosen episode',async()=>{
  let sent;const x=filmFixture({entries:[88,99],api:async(url,options)=>{sent=JSON.parse(options.body);return{state:'held',requestId:1,created:true}}});
  await x.button('Request film').click();assert.equal(x.panel.querySelector('dialog').open,true);

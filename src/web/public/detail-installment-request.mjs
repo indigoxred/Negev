@@ -258,7 +258,9 @@ export function createInstallmentRequestControls(view) {
       button.textContent = 'Requested';
       requestStatus.textContent = savedRequestMessage(saved);
       filmPopup?.close();
-      if(submittedMode==='auto_review'&&saved.created!==false&&Number.isSafeInteger(saved.requestId))pendingReview={requestId:saved.requestId,title:data.title||item.title,englishTitle:data.englishTitle||item.englishTitle};
+      const reviewDue = saved.autoReviewPending === true ||
+        saved.autoReviewPending === undefined && saved.created !== false;
+      if(submittedMode==='auto_review'&&reviewDue&&saved.targetIds?.length!==0&&Number.isSafeInteger(saved.requestId))pendingReview={requestId:saved.requestId,title:data.title||item.title,englishTitle:data.englishTitle||item.englishTitle};
       if (Number.isSafeInteger(saved.requestId) && saved.requestId > 0) {
         viewRequest.href = requestRoute(saved.requestId);
       }
