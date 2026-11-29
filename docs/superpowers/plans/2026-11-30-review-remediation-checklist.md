@@ -5,11 +5,9 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 ## Implementation, in completion order
 
-1. FIXED / UNMERGED — Close raw-URL/matched-route restricted-content bypass.
-2. FIXED / UNMERGED — Keep provider GUIDs private; expose opaque release identifiers.
 3. FIXED / UNMERGED — Separate LAN/public session authority.
-4. PENDING — Final session authorization before ordinary request writes.
-5. PENDING — Final session authorization before pending-title writes.
+4. FIXED / UNMERGED — Final session authorization before ordinary request writes.
+5. FIXED / UNMERGED — Final session authorization before pending-title writes.
 6. PENDING — Withhold restricted/unverified release names.
 7. PENDING — Withhold restricted inspection/excluded-bonus filenames.
 8. PENDING — Redact resolvable hidden-history IDs/links; retain safe cancellation.
@@ -77,6 +75,9 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 ## Complete / baseline verified
 
+1. MERGED / VERIFIED — Matched-route policy enforced; PR540 merge0735db868e545966217cb2755a90bb19eafda8a5. Exact-head CI46301713241 passed all three jobs, including Linux browser and historical acceptance.
+2. MERGED / VERIFIED — Opaque public release identity; same PR540/CI. Private receipt/candidate identity preserved. Deployment remains separate.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -111,11 +112,13 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED — Fresh Linux browser run for remediation (retained v340 CI is earlier evidence).
+101. UNVERIFIED FOR LATEST BATCH — Batch A Linux/browser CI46301713241 passed; later batches need their own exact-head browser CI.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
 
-A: FIXED / UNMERGED; base7d801238298fda3fdb087ee8fac002af773ffb2e; branch fix/review-security-boundaries. New regressions failed first. Focused77/77 plus independent58/58 and54/54 pass; full native command passes (unit4449 passed,17 skipped,0failed; browser platform skips retained). Independent review: no findings. Await exact-head CI before merge.
+A: MERGED / VERIFIED; PR540, merge0735db868e545966217cb2755a90bb19eafda8a5. Head194f37e5af0fd90b466ed2b997dbdf00f7ac4fce, CI46301713241 all3jobs success (Linux/browser/historical, Windows hashing, container). New regressions failed first;77focused plus independent58/54pass; full native unit4449/17skip/0fail. No deployment claimed.
 
 B: FIXED / UNMERGED; base194f37e; branch fix/review-session-channels. Four intended RED failures;77focusedGREEN; full native unit4454passed/17skipped/0failed and wrapper exit0. Independent review47tests/no findings. Derived origin/channel keys reject legacy cookies; forced re-login documented. Merge after A and exact-head CI.
+
+C1: FIXED / UNMERGED; base833d5cf; branch fix/review-request-commit-authorization; items4-5. Three RED persistence failures with signed-in controls;9device/globalrevocation controls pass and existing committed work preserved. Independent review no findings. Full native unit4463passed/17skipped/0failed, wrapper exit0; pending-title fixture explicitly validates private callback and original command fields. Await exact-head CI and B merge.

@@ -49,7 +49,9 @@ test('cold installment saves a preparation without client-supplied title or targ
       assert.equal(saved.statusCode, 202, saved.body);
       assert.deepEqual(saved.json(), { state: 'pending', intentId: 12,
         created: true });
-      assert.deepEqual(calls, [{ requesterId: 7,
+      assert.equal(typeof calls[0].authorizeCommit,'function');
+      assert.equal(calls[0].authorizeCommit(),null,'a current initiating session permits the durable queue write');
+      assert.deepEqual(calls.map(({authorizeCommit,...input})=>input), [{ requesterId: 7,
         anidbId: 4158, requestKey: 'cold-one',
         initialReason: 'detail_pending' }]);
       const selected = await app.inject({ method: 'POST', url: '/api/requests',
