@@ -170,6 +170,10 @@ export function createBonusPackLedger(db) {
       if (!validId(attemptId)) throw new TypeError('Invalid bonus attempt');
       return rows.all(attemptId).filter(row=>!row.excluded_before_start).map(canonicalRow);
     },
+    getExcludedBonusPlan(attemptId) {
+      if (!validId(attemptId)) throw new TypeError('Invalid bonus attempt');
+      return rows.all(attemptId).filter(row=>row.excluded_before_start).map(canonicalRow);
+    },
     listPendingBonuses({ nowMs, limit = 5 }) {
       if (!validTime(nowMs) || !validId(limit) || limit > 100) throw new TypeError('Invalid bonus check');
       // Releases concern only main targets. A released main may still own pending bonuses.

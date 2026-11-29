@@ -126,6 +126,18 @@ test('public proof must match exact AniDB episode and new file, including after 
   }
 });
 
+test('incomplete positive bonus still waits for exact public proof across restart', async t => {
+  const f = fixture(t);
+  f.read = async () => ({ state: 'ok', complete: false, files: [observedFile] });
+  f.verify = async () => ({ state: 'unavailable' });
+  assert.equal((await f.run()).state, 'bonus_waiting');
+  assert.equal(f.db.prepare('SELECT active FROM acquisition_bonus_files').get().active, 1);
+  assert.equal(f.calls.public[0].fileId, 77);
+  f.time = 60200; f.restart();
+  f.verify = async () => ({ state: 'playable', anidbId: 500, episodeId: 901, fileId: 77, storageKey: '12:34:100' });
+  assert.equal((await f.run()).state, 'bonus_playable');
+});
+
 test('Shoko and public errors are neutral retries with at least sixty seconds backoff', async (t) => {
   const f = fixture(t); f.read = async () => { throw new Error('offline'); };
   assert.equal((await f.run()).state, 'bonus_waiting');
@@ -193,7 +205,9 @@ test('bonus deadline starts at publication, never expires a pending download, an
  }
 });
 
-for (const sameId of [true, false]) test(`production bonus adapter requires the owned physical copy (same Shoko ID=${sameId})`, async t => {
+for (const { sameId, offlineSibling } of [{ sameId: true, offlineSibling: false },
+  { sameId: false, offlineSibling: false }, { sameId: false, offlineSibling: true }]) {
+test(`production bonus adapter requires the owned physical copy (same Shoko ID=${sameId}, offline sibling=${offlineSibling})`, async t => {
   const f = fixture(t), root = mkdtempSync(path.join(tmpdir(), 'negev-bonus-public-copy-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ['old.mkv', 'incoming.mkv']) await writeFile(path.join(root, name), Buffer.alloc(100, 97));
@@ -232,7 +246,7 @@ for (const sameId of [true, false]) test(`production bonus adapter requires the 
           ReleaseURI: 'https://anidb.net/file/800', FileSize: 100, IsCorrupted: false,
           Hashes: [{ Type: 'ED2K', Value: 'A'.repeat(32) }],
           CrossReferences: [{ AnidbAnimeID: 500, AnidbEpisodeID: 901, PercentageStart: 0, PercentageEnd: 100 }] },
-        Locations: file.sourcePaths.map(AbsolutePath => ({ FileID: file.fileId, IsAccessible: true, AbsolutePath })) })) }),
+        Locations: file.sourcePaths.map(AbsolutePath => ({ FileID: file.fileId, IsAccessible: !(offlineSibling && file.fileId === 76), AbsolutePath })) })) }),
     observePublicTarget: async target => {
       publicInputs.push(target);
       return observeKnownCardAvailability({ target, shoko, plex, publicLibraryIds: [102],
@@ -245,3 +259,4 @@ for (const sameId of [true, false]) test(`production bonus adapter requires the 
   assert.equal(result.state, sameId ? 'bonus_waiting' : 'bonus_playable', JSON.stringify(result));
   assert.equal(f.db.prepare('SELECT active FROM acquisition_bonus_files').get().active, sameId ? 1 : 0);
 });
+}

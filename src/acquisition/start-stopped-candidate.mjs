@@ -134,6 +134,17 @@ export async function startStoppedCandidate(options) {
     }
     bonusFiles=ledger.getBonusPlan(attemptId);
   }
+  // Older workers could persist the bonus skip before losing their manifest
+  // read. Replay that durable exclusion, including exclusive subtitles, even
+  // though the skipped video no longer appears in the active bonus plan.
+  const excludedBonuses = ledger.getExcludedBonusPlan?.(attemptId) ?? [];
+  if (excludedBonuses.length) {
+    const saved = ledger.excludeUnstartedBonuses({ attemptId,
+      names: excludedBonuses.map(file => file.name), nowMs: now() });
+    if (saved.state !== 'excluded') return saved;
+    bonusSelectionChanged = true;
+    selection = ledger.getTorrentSelection?.(attemptId);
+  }
   const selectedFiles=[...plannedFiles,...bonusFiles];
   const plannedFileNames=selectedFiles.map(file=>file.name);
   let activeSessionId = sessionId;

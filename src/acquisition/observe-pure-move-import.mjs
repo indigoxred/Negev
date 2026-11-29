@@ -41,7 +41,7 @@ export async function probePureMovedFile({ filePath, allowedRoot, expectedSize }
 // a new handoff. Only the physical inode recorded before the pure move can
 // associate Shoko's file ID with this attempt, without rehashing the video.
 export async function observePureMoveImport({ move, target, shokoMount,
-  readEpisode, probeImpl = probePureMovedFile } = {}) {
+  readEpisode, probeImpl = probePureMovedFile, allowIncompletePositive = false } = {}) {
   // An uncertain durable move may have been consumed by Shoko before Negev
   // saved publication. The exact inode match proves downstream content, not
   // that Negev's publication journal completed.
@@ -61,7 +61,8 @@ export async function observePureMoveImport({ move, target, shokoMount,
         !/^\d+$/.test(file.ino) || !/^\d+$/.test(file.mtimeNs)) ||
       !sameIds([...new Set(files.flatMap((file) => file.episodeIds))],
         target.episodeIds) || !validMount(shokoMount) ||
-      typeof readEpisode !== 'function' || typeof probeImpl !== 'function') {
+      typeof readEpisode !== 'function' || typeof probeImpl !== 'function' ||
+      typeof allowIncompletePositive !== 'boolean') {
     throw new TypeError('Invalid pure import observation');
   }
   const episodes = new Map();
@@ -70,7 +71,11 @@ export async function observePureMoveImport({ move, target, shokoMount,
     try { result = await readEpisode({ anidbId: target.anidbId, episodeId }); }
     catch (error) { return heldAfter(error, 'shoko_unavailable'); }
     if (result?.state === 'not_imported') return { state: 'awaiting_shoko', episodeId };
-    if (result?.state !== 'ok' || result.complete !== true ||
+    // A bonus may use a validated positive witness from an incomplete episode
+    // listing. It must still match the journalled inode below and pass its
+    // separate exact-file public proof. This never proves absence/completeness.
+    if (result?.state !== 'ok' || (result.complete !== true &&
+        !(allowIncompletePositive && result.complete === false)) ||
         !Array.isArray(result.files) || result.files.length > 50) {
       return held('shoko_unavailable');
     }

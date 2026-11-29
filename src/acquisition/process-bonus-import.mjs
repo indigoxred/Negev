@@ -119,7 +119,8 @@ export async function processBonusImport({ item, acquisitions, pureMoves,
         size: journalFile.size, episodeIds: [...journalFile.episodeIds],
         dev: journalFile.dev, ino: journalFile.ino, mtimeNs: journalFile.mtimeNs }] } },
       target: { anidbId: item.anidbId, episodeIds: [...item.episodeIds] },
-      readEpisode, shokoMount, ...(probeImpl === undefined ? {} : { probeImpl }),
+      readEpisode, shokoMount, allowIncompletePositive: true,
+      ...(probeImpl === undefined ? {} : { probeImpl }),
     });
   } catch { return retry('bonus_shoko_unavailable'); }
   if (observation?.state !== 'shoko_files_identified' || observation.files?.length !== 1 ||

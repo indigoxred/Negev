@@ -27,6 +27,20 @@ test('associates only the exact journalled inode with the Shoko identity', async
       releaseEvidence: 'shoko_offline_link' }] });
 });
 
+for (const scenario of ['strict_default', 'positive', 'foreign_inode', 'ambiguous', 'partial_link', 'empty', 'unavailable']) {
+  test(`incomplete positive observation preserves physical guards: ${scenario}`, async () => {
+    const files = scenario === 'empty' ? [] : scenario === 'ambiguous' ? [file, { ...file, fileId: 78 }]
+      : scenario === 'partial_link' ? [{ ...file, coverage: [{ episodeId: 901, start: 0, end: 50 }] }] : [file];
+    const result = await observePureMoveImport({ move, target, shokoMount,
+      ...(scenario === 'strict_default' ? {} : { allowIncompletePositive: true }),
+      readEpisode: async () => ({ state: scenario === 'unavailable' ? 'unavailable' : 'ok', complete: false, files }),
+      probeImpl: async () => ({ state: 'candidate', candidateKey: scenario === 'foreign_inode' ? '12:35:100:56' : '12:34:100:56' }) });
+    assert.equal(result.state, scenario === 'positive' ? 'shoko_files_identified'
+      : ['strict_default', 'ambiguous', 'unavailable'].includes(scenario) ? 'held' : 'awaiting_shoko');
+    if (scenario === 'ambiguous') assert.equal(result.reason, 'ambiguous_shoko_file');
+  });
+}
+
 test('an uncertain durable publication can prove exact Shoko content without publication proof', async () => {
   const result = await observePureMoveImport({ move: { ...move,
     status: 'publish_unknown' }, target, shokoMount,
