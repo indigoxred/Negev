@@ -1,0 +1,18 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {element} from './helpers/controller-dom.mjs';import {createRequestController} from '../src/web/public/request-controller.mjs';import {createResponseEpoch} from '../src/web/public/response-epoch.mjs';
+const fixture=(storage,id=7)=>{const state={user:{id}},sessionResponses=createResponseEpoch();const controller=createRequestController({element,state,storage,sessionResponses});return{controller,state,sessionResponses};};
+const section=(f,group)=>{const list=element();f.controller.requestGroupRows(list,group);return list.children[0];};
+for(const group of ['completed','cancelled'])test(group+' starts expanded and remembers a closed choice across reloads',async()=>{
+ const values=new Map(),storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};const f=fixture(storage),node=section(f,group);assert.equal(node.open,true);
+ node.open=false;await node.emit('toggle');assert.equal(section(fixture(storage),group).open,false);assert.equal(section(fixture(storage,8),group).open,true);
+ const next=section(fixture(storage),group);next.open=true;await next.emit('toggle');assert.equal(section(fixture(storage),group).open,true);
+});
+test('an old session cannot save a new account history preference',async()=>{
+ const values=new Map(),storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};const f=fixture(storage),node=section(f,'completed');f.state.user={id:8};f.sessionResponses.invalidate();node.open=false;await node.emit('toggle');assert.equal(values.size,0);
+});
+test('unavailable or corrupt preference storage keeps the expanded default and local choice',async()=>{
+ const f=fixture({getItem(){throw Error('blocked')},setItem(){throw Error('blocked')}}),node=section(f,'completed');assert.equal(node.open,true);node.open=false;await node.emit('toggle');assert.equal(section(f,'completed').open,false);
+ const bad=fixture({getItem:()=>'{broken',setItem(){}});assert.equal(section(bad,'cancelled').open,true);
+});
+test('visible group state wins over stored preference during a refresh',()=>{
+ const f=fixture({getItem:()=> 'open',setItem(){}}),list=element();f.controller.requestGroupRows(list,'completed',new Map([['completed',false]]));assert.equal(list.children[0].open,false);
+});

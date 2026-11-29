@@ -1886,7 +1886,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(requests, /data-request-group="active">(?:(?!<\/section>)[\s\S])*Pale Cocoon/);
       assert.match(requests, /<details[^>]*data-request-group="completed"[^>]*><summary[^>]*>Completed \(1 loaded\)<\/summary>/);
       assert.match(requests, /<details[^>]*data-request-group="cancelled"[^>]*><summary[^>]*>Cancelled \(1 loaded\)<\/summary>/);
-      assert.doesNotMatch(requests, /<details(?=[^>]*data-request-group="(?:completed|cancelled)")(?=[^>]*\bopen(?:[ =>]))[^>]*>/);
+      for(const group of ['completed','cancelled'])assert.match(requests,new RegExp('<details(?=[^>]*data-request-group="'+group+'")(?=[^>]*\\bopen(?:[ =>]))[^>]*>'),'history group starts expanded: '+group);
       assert.match(requests, /data-request-group="completed"(?:(?!<\/details>)[\s\S])*The Garden of Words/);
       assert.match(requests, /data-request-group="cancelled"(?:(?!<\/details>)[\s\S])*A cancelled request/);
       assert.doesNotMatch(requests, /data-request-group="completed"(?:(?!<\/details>)[\s\S])*A cancelled request/);
