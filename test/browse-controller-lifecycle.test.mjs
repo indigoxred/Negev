@@ -2,6 +2,37 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBrowseFixture } from './helpers/browse-controller-fixture.mjs';
 
+for(const boundary of ['session','account','route','response'])for(const outcome of ['resolved-null','resolved-value','rejected'])test('late Airing preferences do not alter newer state after '+boundary+' '+outcome,async()=>{
+ let finish,fail;const pending=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});
+ const f=createBrowseFixture({location:{hash:'#/airing'},ensureTrackingPreferences:()=>pending});
+ f.byId('airing-season-state').textContent='Newer page';const reading=f.controller.loadAiring();
+ const newer={mode:'custom',trackedAnidbIds:[99]};f.deps.state.airingPreferences=newer;
+ if(boundary==='session')f.deps.sessionResponses.invalidate();
+ if(boundary==='account')f.deps.state.user={id:2};
+ if(boundary==='route')f.deps.location.hash='#/library';
+ if(boundary==='response')f.deps.airingResponses.invalidate();
+ if(outcome==='resolved-null')finish(null);else if(outcome==='resolved-value')finish({mode:'all',trackedAnidbIds:[]});else fail(Error('obsolete request failed'));
+ await reading;assert.equal(f.deps.state.airingPreferences,newer);assert.equal(f.byId('airing-season-state').textContent,'Newer page');
+});
+
+for(const scenario of ['later-card','all-empty','earlier-card'])test('Library empty state waits for exhausted pages: '+scenario,async t=>{
+ const previous=globalThis.IntersectionObserver;globalThis.IntersectionObserver=class{observe(){}disconnect(){}};t.after(()=>{globalThis.IntersectionObserver=previous;});
+ const item={anidbId:7,title:'Verified title',verifiedEpisodeCount:1};let pageNumber=0;
+ const pages=scenario==='later-card'?[{items:[],nextAfterAnidbId:1},{items:[],nextAfterAnidbId:2},{items:[item],nextAfterAnidbId:null}]
+  :scenario==='all-empty'?[{items:[],nextAfterAnidbId:1},{items:[],nextAfterAnidbId:null}]
+  :[{items:[item],nextAfterAnidbId:7},{items:[],nextAfterAnidbId:null}];
+ const f=createBrowseFixture({api:async()=>pages[pageNumber++],markAdult:node=>node,titleLabel:()=>f.deps.element('span','Verified title'),
+  posterImage:()=>f.deps.element('img'),trackedCard:node=>node,restoreRoutePosition:()=>{}});
+ const list=f.byId('library-list');await f.controller.loadLibrary();
+ assert.equal(list.querySelector('.empty-state'),null,'continuation is not proof of an empty Library');
+ while(pageNumber<pages.length){
+  const marker=list.querySelector('.library-page-marker');assert.ok(marker);await f.controller.loadLibrary(true,{marker});
+  if(pageNumber<pages.length)assert.equal(list.querySelector('.empty-state'),null);
+ }
+ assert.equal(Boolean(list.querySelector('.empty-state')),scenario==='all-empty');
+ assert.equal(list.querySelectorAll('.poster-card').length,scenario==='all-empty'?0:1);
+});
+
 test('Airing score refresh cannot replace a list after continuation starts or asks for refresh',async t=>{
  const previous=globalThis.IntersectionObserver;globalThis.IntersectionObserver=class{observe(){}disconnect(){}};
  t.after(()=>{globalThis.IntersectionObserver=previous;});const calls=[],timers=[];let finish;const pending=new Promise(resolve=>finish=resolve);

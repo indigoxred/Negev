@@ -3,20 +3,14 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item36 full native4602 passed,17 skipped,0 failed;25 pacing/client/session focused tests and independent review passed. Items1–28 merged;29–36 remain unmerged pending ordered CI gates. Deployment remains separate.
+Latest local verification: items37–38 full native4613 passed,17 skipped,0 failed. Independent19 lifecycle checks passed;23final focused tests include four supplemental stale-value cases. Items1–34 merged;35–38 remain unmerged pending CI. Deployment remains separate.
 
 ## Implementation, in completion order
 
-29. FIXED / UNMERGED — Fresh exclusive output directory preserves previous evidence; atomic manifest publish after unchanged full qualification. Failure diagnostics retained without success;3 regressions pass.
-30. FIXED / UNMERGED — Detached request activity lasts through settlement; separate request outcome/time, no false completion at launch or idle rotation. Media pacing and shutdown tests pass.
-31. FIXED / UNMERGED — Bounded due/identity cursor advances despite failed retry writes;25 due bonuses progress at75s cadence. One active observation and all ledger exclusions preserved.
-32. FIXED / UNMERGED — Aggregate capped at1000 per configured indexer (20k maximum),2MB decoded body, every-row validation and200-result local cap retained.1001/6000/20k valid controls pass; installed aggregation remains unmeasured.
-33. FIXED / UNMERGED — Cold ranking evaluates post-fetch time; concurrent cold readers share the same refresh. Stale fallback and provider retry deadlines retained.
-34. FIXED / UNMERGED — Keyed opaque ordered-set revision; changed continuation asks for explicit refresh without appending mixed pages. Discover/Airing real markers pass; Airing auto-refresh stops at paging admission.
 35. FIXED / UNMERGED — Shared4-read/256-queued list classification gate,4s waiter deadline; timed-out providers retain slots until settlement. Unknowns hidden; final session/scope/permission checks preserved.
 36. FIXED / UNMERGED — Abort superseded active catalogue/body/pacing work on new reads/routes/sign-out. Retain admitted starts, rolling limit, Retry-After and session deadlines; acquisition mutations untouched.
-37. PENDING — Guard Airing preference state before assignment.
-38. PENDING — Final Library empty state after exhausted pages.
+37. FIXED / UNMERGED — Guard awaited preferences before assignment and error display; session/account/route/response epochs cover null and stale valid data. Weekly schedule shares guards.
+38. FIXED / UNMERGED — Empty Library copy waits for exhausted cursor and absence of cards. Empty continuations, later cards and previously loaded cards tested.
 39. PENDING — Investigate15s first-load scroll delay with timing evidence.
 40. PENDING — Phone episode-selector overflow.
 41. PENDING — Real search-result navigation links.
@@ -91,6 +85,13 @@ Latest local verification: item36 full native4602 passed,17 skipped,0 failed;25 
 
 28. MERGED / VERIFIED — One error-triggered recovery refresh under exact-hash CSP, route/invitation preservation, no unknown-hash aliases. PR556 mergec7114135121c35ffa49e9ee9b670af326e8eb6ec, headacc9f21, CI46314405451 all3jobs success including new entry/dependency/CSS browsers.
 
+29. MERGED / VERIFIED — Fresh exclusive output directory preserves previous evidence; atomic manifest publish after unchanged full qualification. Failure diagnostics retained without success;3 regressions pass. PR557 merge3fe27f35f724909e9860bd2695a702f35ea83b78, head045a021, CI46315074762 all3jobs success.
+30. MERGED / VERIFIED — Detached request activity lasts through settlement; separate request outcome/time, no false completion at launch or idle rotation. Media pacing and shutdown tests pass. PR558 mergead89845f4c0ca59d7587121a7b643197de2ed7c7, head7fda020, CI46314066014 all3jobs success.
+31. MERGED / VERIFIED — Bounded due/identity cursor advances despite failed retry writes;25 due bonuses progress at75s cadence. One active observation and all ledger exclusions preserved. PR558 mergead89845f4c0ca59d7587121a7b643197de2ed7c7, head7fda020, CI46314066014 all3jobs success.
+32. MERGED / VERIFIED — Aggregate capped at1000 per configured indexer (20k maximum),2MB decoded body, every-row validation and200-result local cap retained.1001/6000/20k valid controls pass; installed aggregation remains unmeasured. PR559 merge5fde9b8647a847f16e58f73952691a970586d397, head17af2e3, CI46314460284 all3jobs success.
+33. MERGED / VERIFIED — Cold ranking evaluates post-fetch time; concurrent cold readers share the same refresh. Stale fallback and provider retry deadlines retained. PR560 merge80297dbefc4406491f80b7708100361072db125e, head635a636, CI46315128776 all3jobs success.
+34. MERGED / VERIFIED — Keyed opaque ordered-set revision; changed continuation asks for explicit refresh without appending mixed pages. Discover/Airing real markers pass; Airing auto-refresh stops at paging admission. PR560 merge80297dbefc4406491f80b7708100361072db125e, head635a636, CI46315128776 all3jobs success.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -125,7 +126,7 @@ Latest local verification: item36 full native4602 passed,17 skipped,0 failed;25 
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; E5 exact-head CI46309286299 passed; E6/E7 exact-head CI46309820254/46310342631 passed; E8 exact-head CI46310934426 passed; items23–27 still await their own exact-head CI gates.
+101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item34 (PR560). Items35–38 await their own gates; controlled native evidence remains separate from installed workflow.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
