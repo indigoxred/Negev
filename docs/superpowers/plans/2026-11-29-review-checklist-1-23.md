@@ -12,8 +12,8 @@ Preserve: exact physical public proof, registered identity and configured roots;
 - [x] 2 Exact owned-file public proof for bonus settlement — PR534.
 - [x] 3 Independently mapped unclaimed pack members beside active claims — PR534, including transactional Auto/manual exclusion rechecks.
 - [x] 4 Durable pending Auto reviews after lost acknowledgement — PR534.
-- [ ] 5 Responsive Admin controls, including long names and self/member controls.
-- [ ] 6 Future date labels without metadata changes.
+- [x] 5 Responsive Admin controls, including long names and self/member controls — PR535.
+- [x] 6 Future date labels without metadata changes — PR535.
 - [ ] 7 Reproduce/fix enabled watch-owner title ineligibility.
 - [ ] 8 Reproduce/fix exact recovery with offline siblings/multiple physical versions.
 - [ ] 9 Reproduce/fix listed-ID transient 404 recovery with deletion/generation controls.
