@@ -1,5 +1,6 @@
 import { scanShokoRecentSince } from './shoko-recent-catchup.mjs';
 import { scanShokoFileIdsSince } from './shoko-fileid-catchup.mjs';
+import { readShokoFileIdPresence } from './shoko-fileid-presence.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -85,6 +86,7 @@ export function createShokoRecentWorker({ ledger, readPage, readFileIdPage,
               Number.isSafeInteger(result.generation) && result.generation>=0 &&
               (result.observedRevision===null || Number.isSafeInteger(result.observedRevision)) &&
               confirmed.generation===result.generation && confirmed.observedRevision===result.observedRevision &&
+              readFileIdPage && (await readShokoFileIdPresence({readPage:readFileIdPage,fileId:pending.fileId,pageSize})).state==='absent' &&
               isRetirementCurrent(confirmed)===true)retirement='removed';
         }
         if(result?.state==='recorded_file' && result.recognition==='unverified' && result.fileId===pending.fileId && isRetirementCurrent(result)===true) retirement='unsupported_links';

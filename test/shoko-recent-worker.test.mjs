@@ -228,6 +228,7 @@ test('a large failing due prefix cannot consume the new-file drain share after r
 for(const condition of ['removed','unsupported','provisional','outage','revived','changed','revived_linked'])test(`recent drain retires only authoritative ${condition} outcomes`,async()=>withLedger(async ledger=>{
  ledger.bootstrap(cursor(10),[10]);let reads=0;
  const worker=createShokoRecentWorker({ledger,now:()=>100,readPage:async()=>{throw Error('not scanning')},
+  readFileIdPage:async()=>({state:'page',page:1,total:0,fileIds:[]}),
   isRetirementCurrent:()=>condition!=='changed',
   refreshFile:async fileId=>{
    reads++;
@@ -249,4 +250,14 @@ test('two missing reads from different generations cannot retire the pending fil
  const worker=createShokoRecentWorker({ledger,now:()=>100,readPage:async()=>{},isRetirementCurrent:()=>true,
   refreshFile:async fileId=>({state:'missing_file',fileId,observedRevision:5,generation:reads++})});
  assert.equal((await worker.drainOne()).state,'retry_scheduled');assert.equal(ledger.getCapacity().pending,1);
+}));
+
+test('an event during independent missing confirmation preserves pending work',async()=>withLedger(async ledger=>{
+ ledger.bootstrap(cursor(10),[10]);let current=true;
+ const worker=createShokoRecentWorker({ledger,now:()=>100,readPage:async()=>{},
+  readFileIdPage:async()=>{current=false;return{state:'page',page:1,total:0,fileIds:[]}},
+  isRetirementCurrent:()=>current,
+  refreshFile:async fileId=>({state:'missing_file',fileId,observedRevision:null,generation:0})});
+ assert.equal((await worker.drainOne()).state,'retry_scheduled');
+ assert.equal(ledger.getCapacity().pending,1);
 }));

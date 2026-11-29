@@ -148,7 +148,7 @@ export async function reconcileParentWatch({ parent, map, parents, requests,
     }
     const submitted = requests.submit({ requesterId: parent.requesterId,
       requestKey, intent: { state: 'ready', anidbId, kind: 'series',
-        episodeIds: [], monitorFuture: true,
+        episodeIds: [], monitorFuture: true, restricted: detail.restricted,
         ...(validTitle(detail.title) ? { title: detail.title } : {}) }, nowMs });
     // Preserve one-watch ownership without blocking later installments. The
     // unrecorded claim is revisited during the next ordinary parent sweep.

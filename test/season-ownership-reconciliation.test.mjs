@@ -229,3 +229,34 @@ test('a journaled bonus becoming owned is excluded without stranding the main pa
   assert.equal(result.state, 'start_unknown', JSON.stringify(result));
   assert.equal(x.files.at(-1).priority, 0); assert.equal(x.state.starts, 1); assert.equal(x.state.adds, 1);
 });
+
+for(const directory of ['', 'Subs/', 'Subtitles/', 'subs/']) for(const legacy of [false,true]) {
+  test(`late bonus ownership excludes only its exclusive subtitles (${directory||'root'}, legacy=${legacy})`,async t=>{
+    const exclusive=directory+'Example OVA 01.en.srt';
+    const main=directory+'Example - 02.en.srt';
+    const unrelated=directory+'Shared commentary.en.srt';
+    const x=await stoppedPack(t,{count:3,selected:[1,2,3],priorityFailure:'none',bonusFiles:[retainedBonus],
+      additionalFiles:[{name:exclusive,size:5},{name:main,size:5},{name:unrelated,size:5}]});
+    assert.equal((await x.submit()).state,'stopped_observed');
+    if(legacy)x.dropSelection();
+    x.reopen();
+    let result=await x.start({readBonusOwnership:async()=>({state:'owned'})});
+    if(result.reason==='file_selection_changed'){x.reopen();result=await x.start({readBonusOwnership:async()=>({state:'owned'})});}
+    assert.equal(result.state,'start_unknown',JSON.stringify(result));
+    assert.equal(x.files.find(file=>file.name===exclusive).priority,0,JSON.stringify({selection:x.ledger.getTorrentSelection(x.attemptId),bonuses:x.ledger.getBonusPlan(x.attemptId),files:x.files}));
+    for(const name of [main,unrelated])assert.equal(x.files.find(file=>file.name===name).priority,1,name);
+    assert.equal(x.files.find(file=>file.name===retainedBonus.name).priority,0);
+    assert.equal(x.state.adds,1);assert.equal(x.state.starts,1);
+    assert.deepEqual(x.requests.getRequest(x.requestId).episodeIds,x.ids);
+  });
+}
+
+test('late bonus exclusion retains a subtitle also associated with a main video',async t=>{
+  const bonus={...retainedBonus,name:'Example - 01.OVA.mkv'},subtitle='Subs/Example - 01.OVA.en.srt';
+  const x=await stoppedPack(t,{count:3,selected:[1,2,3],priorityFailure:'none',bonusFiles:[bonus],additionalFiles:[{name:subtitle,size:5}]});
+  await x.submit();x.reopen();
+  assert.equal((await x.start({readBonusOwnership:async()=>({state:'owned'})})).state,'start_unknown');
+  assert.equal(x.files.find(file=>file.name===subtitle).priority,1,'association with retained main prevents exclusion');
+  assert.equal(x.files.find(file=>file.name===bonus.name).priority,0);
+  assert.equal(x.state.adds,1);assert.equal(x.state.starts,1);
+});

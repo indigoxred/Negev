@@ -10,24 +10,86 @@ import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs
 import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
 import { processShokoRescan as runShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs';
 import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
+import { createAcquisitionStageProcessors } from '../src/acquisition/acquisition-stage-processors.mjs';
+import { observeKnownCardAvailability } from '../src/availability/known-card-availability.mjs';
 
 const processShokoRescan = options => runShokoRescan(withRescanPublicProof(options));
 
-async function fixture({ policyBeforeAttempt = true, publishedMs = 209 } = {}) {
+for (const scenario of ['old_first','incoming_first','only_old_public','offline_sibling','provider_failure','wrong_link']) {
+  test(`production rescan adapter retains exact physical recovery evidence: ${scenario}`,async()=>{
+    const x=await fixture({count:1});
+    try {
+      const video=x.files[0],dir=path.join(x.root,'Anime');await mkdir(dir);
+      await rename(path.join(x.root,'original.mkv'),path.join(dir,'renamed.mkv'));
+      await writeFile(path.join(dir,'old.mkv'),Buffer.alloc(video.size,2));
+      const paths=scenario==='incoming_first'?['/pure/Anime/renamed.mkv','/pure/Anime/old.mkv']:
+        ['/pure/Anime/old.mkv','/pure/Anime/renamed.mkv'];
+      const raw={ID:81,Size:video.size,IsIgnored:false,
+        Hashes:[{Type:'ED2K',Value:'A'.repeat(32)}],
+        Release:{ID:`anidb://${'A'.repeat(32)}+${video.size}`,ProviderName:'AniDB',
+          ReleaseURI:'https://anidb.net/file/800',FileSize:video.size,IsCorrupted:false,
+          Hashes:[{Type:'ED2K',Value:'A'.repeat(32)}],
+          CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]},
+        Locations:paths.map(AbsolutePath=>({FileID:81,AbsolutePath,IsAccessible:true})),
+        SeriesIDs:[{SeriesID:{ID:99,AniDB:scenario==='wrong_link'?43:42},EpisodeIDs:[{AniDB:1001}]}]};
+      const shoko={state:'ok',complete:true,shokoEpisodeId:555,shokoSeriesId:99,
+        files:[{fileId:81,anidbId:42,anidbFileId:800,episodeIds:[1001],coverage:[{episodeId:1001,start:0,end:100}],
+          size:video.size,sourcePaths:paths}]};
+      const part=(name,id)=>({cardType:'episode',itemGuid:'tv.plex.agents.custom.shoko://episode/e555',
+        showGuid:'tv.plex.agents.custom.shoko://show/99',libraryId:102,ratingKey:500,partId:id,mediaId:id,
+        partIndex:0,partCount:1,size:video.size,plexPath:'/plex/Anime/'+name});
+      const plex={state:'ok',complete:true,parts:[part('old.mkv',900),
+        ...(scenario==='only_old_public'?[]:[part('renamed.mkv',901)])]};
+      let scans=0,exactReads=0;const proofs=[];const noop=async()=>null;
+      const requests=openRequestLedger(x.dbPath);
+      try {
+        const stages=createAcquisitionStageProcessors({requests,acquisitions:x.acquisition,
+          handoffs:{getHandoff:()=>null},pureMode:true,pureMoves:x.moves,shokoRescans:x.rescan,
+          discoverCandidates:noop,previewCandidate:noop,loadDetail:noop,releaseQueries:noop,
+          readEvidence:noop,readPublicCoverage:noop,realpathImpl:noop,verifyShokoSource:async()=>({state:'verified_shoko_source'}),
+          stagingHostPath:'/staging',qbitStagingRoot:'/Downloads/negev',holdingRoot:'/holding',
+          importRoot:path.join(x.root,'Import'),verifyStagingRoot:noop,
+          verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'}),ensureImportRoot:async()=>({state:'import_child_ready'}),
+          publicSections:{episode:[102],movie:[]},prowlarr:{baseUrl:'http://prowlarr/',apiKey:'synthetic',indexerIds:[7]},
+          shoko:{baseUrl:'http://shoko/',apiKey:'synthetic',providerId:'AniDB'},
+          shokoMount:{appRoot:'/pure',localRoot:x.root},now:()=>1000000,
+          providerFetchImpl:async(url,options)=>{
+            if(options.method==='POST'){scans++;throw Error('already linked files must not be rescanned');}
+            if(url.pathname==='/api/v3/File/PathEndsWith')return Response.json([]);
+            if(url.pathname==='/api/v3/File/81'){exactReads++;return Response.json(raw);}
+            if(url.pathname==='/api/v3/Episode/AniDB/1001/Episode')return scenario==='provider_failure'
+              ?new Response(null,{status:503}):Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:[raw,
+                ...(scenario==='offline_sibling'?[{...raw,ID:82,Locations:[{FileID:82,AbsolutePath:'/pure/offline.mkv',IsAccessible:false}]}]:[])]});
+            throw Error('Unexpected read '+url.pathname);
+          },observePublicTarget:async target=>{proofs.push(target);return observeKnownCardAvailability({target,shoko,plex,
+            publicLibraryIds:[102],shokoMount:{appRoot:'/pure',localRoot:x.root},plexMount:{appRoot:'/plex',localRoot:x.root}});}});
+        const result=await stages.processRescan({item:x.rescan.listDue({nowMs:1000000})[0]});
+        const succeeds=['old_first','incoming_first','offline_sibling'].includes(scenario);
+        assert.equal(result.state,succeeds?'linked':scenario==='only_old_public'?'awaiting_plex':scenario==='wrong_link'?'awaiting_shoko':'held',JSON.stringify(result));
+        assert.equal(scans,0);
+        assert.equal(x.rescan.getAttemptStatus(x.attemptId),succeeds?'done':'pending');
+        if(succeeds){assert.equal(exactReads,1);assert.equal(proofs[0].fileId,81);
+          assert.equal(proofs[0].storageKey,`${video.dev}:${video.ino}:${video.size}`);}
+      } finally {requests.close();}
+    } finally {await x.close();}
+  });
+}
+
+async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 12 } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-rescan-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
   const submitted = requests.submit({ requesterId: 1, requestKey: 'pack',
     nowMs: 100, intent: { state: 'ready', anidbId: 42,
       kind: 'series', monitorFuture: false,
-      episodeIds: Array.from({ length: 12 }, (_, i) => 1001 + i) } });
+      episodeIds: Array.from({ length: count }, (_, i) => 1001 + i) } });
   requests.close();
   const acquisition = openAcquisitionLedger(dbPath);
   const moves = openPureMoveLedger(dbPath);
   let rescan = policyBeforeAttempt ? openShokoRescanLedger(dbPath) : null;
   const hash = 'a'.repeat(40);
   const candidate = { indexerId: 7, guid: 'pack' };
-  const files = Array.from({ length: 12 }, (_, i) => ({
+  const files = Array.from({ length: count }, (_, i) => ({
     name: `group/episode-${String(i + 1).padStart(2, '0')}.mkv`,
     size: 1000 + i, episodeIds: [1001 + i],
     dev: '1', ino: String(i + 2), mtimeNs: '3',
@@ -167,7 +229,9 @@ for(const publishedPublic of [true,false]) test('recovery proves its journalled 
  const source='/pure/Anime/'+path.basename(video.name);
  const {observeKnownCardAvailability}=await import('../src/availability/known-card-availability.mjs');
  const files=[{fileId:82,sourcePaths:['/pure/Anime/old.mkv']},{fileId:81,sourcePaths:[source]}].map(file=>({...file,anidbId:42,anidbFileId:file.fileId,episodeIds:[1001],coverage:[{episodeId:1001,start:0,end:100}],size:video.size}));
- const part=remote=>({cardType:'episode',itemGuid:'tv.plex.agents.custom.shoko://episode/e555',showGuid:'tv.plex.agents.custom.shoko://show/99',libraryId:102,size:video.size,plexPath:remote});
+ const part=remote=>({cardType:'episode',itemGuid:'tv.plex.agents.custom.shoko://episode/e555',showGuid:'tv.plex.agents.custom.shoko://show/99',libraryId:102,
+   ratingKey:500,partId:remote.endsWith('/old.mkv')?900:901,mediaId:remote.endsWith('/old.mkv')?900:901,
+   partIndex:0,partCount:1,size:video.size,plexPath:remote});
  const options={item,ledger,importRoot:path.join(x.root,'Import'),shokoMount:{appRoot:'/pure',localRoot:x.root},nowMs:1000000,
  readQueue:async()=>({state:'queue_idle_unverified'}),
  readFile:async({sourcePath})=>sourcePath==='/'+path.basename(video.name)?[{ID:81,Size:video.size,Locations:[{AbsolutePath:source,IsAccessible:true}],SeriesIDs:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:1001}]}]}]:[],
