@@ -1,4 +1,5 @@
 import { createSessionController } from './session-controller.mjs';
+import { createStartupDiagnostics } from './startup-diagnostics.mjs';
 import { createReleaseController } from './release-controller.mjs';
 import { createApiClient } from './api-client.mjs';
 import { createDetailController } from './detail-controller.mjs';
@@ -615,4 +616,3 @@ setInterval(refreshClientRevision, 60_000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void refreshClientRevision();
 });
-import { createStartupDiagnostics } from './startup-diagnostics.mjs';
