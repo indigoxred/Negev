@@ -1,5 +1,6 @@
 // Owns session transitions and signed-out workspace reset. Construction does not register event handlers.
 export function createSessionController({
+  cancelCatalogueReads = () => {},
   admin,
   airingResponses,
   airingSeasonResponses,
@@ -161,6 +162,7 @@ export function createSessionController({
     seasonalResponses.invalidate();
     dismissRequestDialogs();
     state.user = null;
+    cancelCatalogueReads();
     state.requestScope = 'mine';
     state.showAdult = true;
     state.showChinese = true;

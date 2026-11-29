@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item35 full native4598 passed,17 skipped,0 failed;34 access HTTP and6 gate/HTTP checks pass; independent review passed. Items1–28 merged. Items29–35 remain unmerged pending ordered CI gates. Deployment remains separate.
+Latest local verification: item36 full native4602 passed,17 skipped,0 failed;25 pacing/client/session focused tests and independent review passed. Items1–28 merged;29–36 remain unmerged pending ordered CI gates. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -14,7 +14,7 @@ Latest local verification: item35 full native4598 passed,17 skipped,0 failed;34 
 33. FIXED / UNMERGED — Cold ranking evaluates post-fetch time; concurrent cold readers share the same refresh. Stale fallback and provider retry deadlines retained.
 34. FIXED / UNMERGED — Keyed opaque ordered-set revision; changed continuation asks for explicit refresh without appending mixed pages. Discover/Airing real markers pass; Airing auto-refresh stops at paging admission.
 35. FIXED / UNMERGED — Shared4-read/256-queued list classification gate,4s waiter deadline; timed-out providers retain slots until settlement. Unknowns hidden; final session/scope/permission checks preserved.
-36. PENDING — Cancel stale active reads without rate-budget reset.
+36. FIXED / UNMERGED — Abort superseded active catalogue/body/pacing work on new reads/routes/sign-out. Retain admitted starts, rolling limit, Retry-After and session deadlines; acquisition mutations untouched.
 37. PENDING — Guard Airing preference state before assignment.
 38. PENDING — Final Library empty state after exhausted pages.
 39. PENDING — Investigate15s first-load scroll delay with timing evidence.
