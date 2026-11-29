@@ -13,6 +13,24 @@ const payload = (score, popular) => ({ data: {
 } });
 const reply = (value) => new Response(JSON.stringify(value), { status: 200 });
 
+test('the first successful cold ranking uses the post-fetch time',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'negev-rank-cold-'));let time=100,calls=0;
+ const source=openAniListRankingCache({dbPath:join(dir,'state.sqlite'),now:()=>time,
+  fetchImpl:async()=>{calls++;time+=25;return reply(payload([media(1,90,100)],[media(1,90,100)]));}});
+ try{const first=await source.read('all');assert.equal(first.state,'ready');assert.equal(first.checkedMs,125);assert.equal(calls,1);}
+ finally{await source.whenIdle();source.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('concurrent cold readers share the pending ranking rather than report unavailable',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'negev-rank-shared-'));let time=100,finish,calls=0,settled=false;
+ const wait=new Promise(resolve=>finish=resolve);
+ const source=openAniListRankingCache({dbPath:join(dir,'state.sqlite'),now:()=>time,
+  fetchImpl:async()=>{calls++;await wait;time+=25;return reply(payload([media(1,90,100)],[media(1,90,100)]));}});
+ try{const first=source.read('all');const second=source.read('all').then(value=>{settled=true;return value;});
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false,'a pending cold snapshot is not an outage');
+  finish();const values=await Promise.all([first,second]);assert.ok(values.every(x=>x.state==='ready'));assert.deepEqual(values[0],values[1]);assert.equal(calls,1);
+ }finally{finish();await source.whenIdle();source.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('a bounded AniList top list is cached across restart and keeps exact MAL IDs', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'negev-anilist-'));
   const dbPath = join(dir, 'test.sqlite');

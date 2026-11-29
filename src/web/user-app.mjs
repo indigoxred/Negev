@@ -694,7 +694,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const query = request.query;
-    if (Object.keys(query).some((key) => !['year', 'season', 'after', 'kind', 'tag', 'status', 'sort'].includes(key)) ||
+    if (Object.keys(query).some((key) => !['year', 'season', 'after', 'kind', 'tag', 'status', 'sort', 'revision'].includes(key)) ||
+        query.revision !== undefined && (typeof query.revision !== 'string' || !/^[0-9a-f]{64}$/.test(query.revision)) ||
         typeof query.year !== 'string' || !/^(0|\d{4})$/.test(query.year) ||
         typeof query.season !== 'string' ||
         !['ALL', 'WINTER', 'SPRING', 'SUMMER', 'FALL'].includes(query.season) ||
@@ -722,10 +723,12 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     try { page = await listSeasonalTitles({ year, season: query.season,
       after, limit: pageLimit, kind: query.kind ?? 'all', tag: query.tag ?? '',
       status: query.status ?? 'all', sort: query.sort ?? 'newest',
+      ...(query.revision ? {revision:query.revision} : {}),
       ...(query.status === 'ongoing' ? { airingPreference:
         accounts.getAiringPreferences({ userId: request.negevUser.id }) } : {}) }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Seasonal browse unavailable' }); }
     if (page?.state === 'unavailable') return { state: 'unavailable' };
+    if (page?.state === 'changed') return { state: 'changed' };
     const pageProblem = seasonPageProblem(page,
       { year, season: query.season, after, pageLimit });
     if (pageProblem) {
@@ -735,6 +738,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     return { state: page.state, year, season: query.season,
       sourceDate: page.sourceDate, availableTags: page.availableTags,
       total: page.total,
+      ...(page.catalogueRevision ? {catalogueRevision:page.catalogueRevision} : {}),
       ...(page.orderState ? { orderState: page.orderState } : {}),
       ...(page.scorePending ? { scorePending: true } : {}),
       items: page.items.filter((item) =>

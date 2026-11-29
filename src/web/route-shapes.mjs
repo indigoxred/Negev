@@ -102,6 +102,8 @@ export function seasonPageProblem(page, { year, season, after, pageLimit }) {
   if (itemProblem) return itemProblem;
   if (page.orderState !== undefined && !ORDER_STATES.has(page.orderState)) return 'orderState';
   if (page.scorePending !== undefined && typeof page.scorePending !== 'boolean') return 'scorePending';
+  if (page.catalogueRevision !== undefined && (typeof page.catalogueRevision !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(page.catalogueRevision))) return 'catalogueRevision';
   if (page.nextAfter !== null && (!Number.isSafeInteger(page.nextAfter) ||
       page.nextAfter <= after || page.nextAfter > 100_000)) return 'nextAfter';
   return null;

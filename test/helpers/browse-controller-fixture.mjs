@@ -7,7 +7,7 @@ export function createBrowseFixture(overrides = {}) {
     children: [], classList: { add() {}, remove() {}, toggle() {} },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
-    addEventListener() {}, setAttribute() {}, remove() {}, after() {},
+    listeners:new Map(),addEventListener(name,fn) { this.listeners.set(name,fn); }, setAttribute() {}, remove() {}, after(node) { this.nextSibling=node; },
     querySelector() { return null; }, querySelectorAll() { return []; } });
   const byId = id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); };
   const deps = { byId, element, state: { user: { id: 1 }, libraryLoaded: false,

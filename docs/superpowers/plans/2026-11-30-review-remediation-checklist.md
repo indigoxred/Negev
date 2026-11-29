@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item32 full native4581 passed,17 skipped,0 failed;31 focused tests and independent review pass. Items1–27 merged. Items28–32 await exact-head CI; rollback browser scenarios passed, but a related-lookup test race was corrected and awaits rerun. Deployment remains separate.
+Latest local verification: items33–34 full native4592 passed,17 skipped,0 failed;41 focused tests pass. Independent review caught the Airing timer race, fixed with a failing gated regression. Items1–27 merged;28–34 remain unmerged pending ordered CI gates. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -12,8 +12,8 @@ Latest local verification: item32 full native4581 passed,17 skipped,0 failed;31 
 30. FIXED / UNMERGED — Detached request activity lasts through settlement; separate request outcome/time, no false completion at launch or idle rotation. Media pacing and shutdown tests pass.
 31. FIXED / UNMERGED — Bounded due/identity cursor advances despite failed retry writes;25 due bonuses progress at75s cadence. One active observation and all ledger exclusions preserved.
 32. FIXED / UNMERGED — Aggregate capped at1000 per configured indexer (20k maximum),2MB decoded body, every-row validation and200-result local cap retained.1001/6000/20k valid controls pass; installed aggregation remains unmeasured.
-33. PENDING — Cold-ranking timestamp handling.
-34. PENDING — Stable/rejected ranking continuation across revisions.
+33. FIXED / UNMERGED — Cold ranking evaluates post-fetch time; concurrent cold readers share the same refresh. Stale fallback and provider retry deadlines retained.
+34. FIXED / UNMERGED — Keyed opaque ordered-set revision; changed continuation asks for explicit refresh without appending mixed pages. Discover/Airing real markers pass; Airing auto-refresh stops at paging admission.
 35. PENDING — Bounded classification concurrency/deadline.
 36. PENDING — Cancel stale active reads without rate-budget reset.
 37. PENDING — Guard Airing preference state before assignment.
