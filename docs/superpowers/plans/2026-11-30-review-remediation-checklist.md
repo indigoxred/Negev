@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items58–59 full native4657 passed,17 skipped,0 failed; independent35focused/no issues. Items1–47 merged;48–49 and51–59 await CI/merge, except conditional57 remains unverified. Deployment remains separate.
+Latest local verification: items60–64 full native4659 passed,17 skipped,0 failed; independent29focused/no issues. Items1–47 merged;48–64 await CI/merge except analytics observed off and conditional57 unverified. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -18,11 +18,11 @@ Latest local verification: items58–59 full native4657 passed,17 skipped,0 fail
 56. FIXED / UNMERGED — Removed8 earlier identical declarations under exact same root selector/priority. Responsive overrides and fallback values retained; existing layout CI gates merge.
 58. FIXED / UNMERGED — Weekly list explicitly says one entry per title using earliest scheduled episode; aggregation and episode proof unchanged.
 59. FIXED / UNMERGED — Phone shortcut focuses/scrolls weekly heading inside Airing, preserving route/no extra reads. Built-in observed360px fits and target focuses.
-60. PENDING OPTIONAL — Measure targeted modulepreload hints.
-61. PENDING OPTIONAL — Measure licensed WOFF2 alternatives.
-62. PENDING OPTIONAL — Appropriately sized header icon; same artwork.
-63. PENDING OPTIONAL — Large README-artwork startup cost.
-64. PENDING OPTIONAL — Share compression across asset aliases.
+60. ASSESSED / UNMERGED — Three targeted hints showed no repeatable gain: baseline median763ms vs hints767ms,3cold trials each with80ms/script delay. No hints added.
+61. ASSESSED / UNMERGED — Official licensed WOFF2 saves11,523B over Brotli TTFs but is a different font build (cmap/metrics/outlines); retain current fonts.
+62. FIXED / UNMERGED — Header reuses existing32px artwork,3,156B instead of76,798B; other icon URLs retained.
+63. FIXED / UNMERGED — Original2,989,447B artwork loads once on demand, not at startup. Same URL/bytes/revalidation; not downloaded by app page.
+64. FIXED / UNMERGED — Legacy/release aliases share encoded bytes/tags, preserving distinct cache policies and security headers. Real route probe2compressions->1.
 65. PENDING OPTIONAL — Invitation-date readability/consistency.
 66. PENDING OPTIONAL — Honest loaded-count wording.
 67. PENDING OPTIONAL — Owner/member alignment without unsafe self-controls.
