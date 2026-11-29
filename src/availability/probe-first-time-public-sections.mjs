@@ -35,11 +35,11 @@ export async function probeFirstTimePublicSections({ kind, publicSections,
     try {
       snapshot = await readSources({ libraryIds: sections.map((item) =>
         item.libraryId) });
-    } catch (error) { return heldAfter(error, 'public_source_unverified'); }
+    } catch (error) { return heldAfter(error, 'public_source_unavailable'); }
     if (snapshot?.state !== 'source_snapshot' ||
         !Array.isArray(snapshot.sections) ||
         snapshot.sections.length !== sections.length) {
-      return held('public_source_unverified');
+      return held('public_source_unavailable');
     }
     for (const section of sections) {
       const id = section.libraryId;
