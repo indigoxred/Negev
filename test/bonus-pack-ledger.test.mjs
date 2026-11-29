@@ -33,6 +33,19 @@ function fixture(t) {
     restart() { db.close(); db = new DatabaseSync(file); ledger = createBonusPackLedger(db); } };
 }
 
+test('pending bonus continuation retains due/identity order and all safety filters',t=>{
+ const f=fixture(t);f.plan([{...bonus,name:'Extras/A.mkv'}, {...bonus,name:'Extras/B.mkv',episodeIds:[2002]}]);
+ f.ledger.recordBonusPlan({attemptId:2,hash,nowMs:11,files:[{...bonus,name:'Extras/C.mkv',episodeIds:[2003]}]});
+ const first=f.ledger.listPendingBonuses({nowMs:100,limit:1})[0];assert.equal(first.name,'Extras/A.mkv');
+ const after={nextCheckMs:first.nextCheckMs,attemptId:first.attemptId,name:first.name};
+ assert.deepEqual(f.ledger.listPendingBonuses({nowMs:100,limit:5,after}).map(x=>x.name),['Extras/B.mkv','Extras/C.mkv']);
+ f.db.exec('INSERT INTO acquisition_rejections VALUES(2)');
+ assert.deepEqual(f.ledger.listPendingBonuses({nowMs:100,limit:5,after}).map(x=>x.name),['Extras/B.mkv']);
+ assert.deepEqual(f.ledger.listPendingBonuses({nowMs:9,after}),[]);
+ assert.throws(()=>f.ledger.listPendingBonuses({nowMs:100,after:{...after,nextCheckMs:-1}}),TypeError);
+ assert.throws(()=>f.ledger.listPendingBonuses({nowMs:100,after:{...after,attemptId:0}}),TypeError);
+});
+
 test('durable independent AniDB scope, frozen plan and main claims unchanged', (t) => {
   const f = fixture(t);
   const planned = f.plan();

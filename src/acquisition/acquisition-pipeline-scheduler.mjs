@@ -39,6 +39,18 @@ export function createPipelineScheduler({ pipeline,
   let activeStage = null;
   let lastStage = null;
   let lastFinishedMs = null;
+  let requestLastResult = null;
+  let requestLastFinishedMs = null;
+  const recordFinished = (stage, result) => {
+    const finished = now();
+    lastResult = result;
+    lastStage = stage;
+    lastFinishedMs = Number.isSafeInteger(finished) && finished >= 0 ? finished : null;
+    if (stage === 'requests') {
+      requestLastResult = typeof result?.state === 'string' ? result.state : null;
+      requestLastFinishedMs = lastFinishedMs;
+    }
+  };
   let reviewHeld = false;
   const freshRequests = [];
   const submittedRequests = new Set();
@@ -117,13 +129,13 @@ export function createPipelineScheduler({ pipeline,
     let workerFailed = false;
     try {
       if (stage === 'tickRequests' && requestRunning) {
-        lastResult = { state: 'idle' };
+        // The detached lane is still working; this rotation is not a result.
       } else if (stage === 'tickRequests') {
         requestRunning = Promise.resolve().then(() => pipeline[stage](
           priorityRequestId === null ? undefined : { priorityRequestId }))
-          .then((result) => { lastResult = result; recordRequestResult(result); })
-          .catch(() => { lastResult = { state: 'held',
-            reason: 'worker_unavailable' }; })
+          .then((result) => { recordFinished('requests', result); recordRequestResult(result); })
+          .catch(() => { recordFinished('requests', { state: 'held',
+            reason: 'worker_unavailable' }); })
           .finally(() => { requestRunning = undefined; });
       } else {
         lastResult = await pipeline[stage](priorityRequestId === null
@@ -132,7 +144,7 @@ export function createPipelineScheduler({ pipeline,
     }
     catch { workerFailed = true;
       lastResult = { state: 'held', reason: 'worker_unavailable' }; }
-    lastStage = activeStage;
+    if (stage !== 'tickRequests') recordFinished(activeStage, lastResult);
     activeStage = null;
     // Retry unresolved crash claims after a complete stage cycle. Their
     // queue rows stay excluded, but they cannot stall independent work.
@@ -144,8 +156,6 @@ export function createPipelineScheduler({ pipeline,
       recoveryState = reviewHeld ? 'waiting_with_review' : 'waiting';
     }
     const finished = now();
-    lastFinishedMs = Number.isSafeInteger(finished) && finished >= 0
-      ? finished : null;
     // A durable worker may hold one target while later targets remain ready.
     // Reserve the longer backoff for an actual worker failure.
     const nextMetadataMs = metadataRetries.size > 0
@@ -251,11 +261,13 @@ export function createPipelineScheduler({ pipeline,
     getLastResult() { return lastResult; },
     getStatus() {
       return { state: stopped ? 'stopped' : closed ? 'stopping' :
-        activeStage ? 'running' : recoveryState,
-      activeStage, lastStage,
+        activeStage || requestRunning ? 'running' : recoveryState,
+      activeStage: activeStage ?? (requestRunning ? 'requests' : null), lastStage,
       lastResult: typeof lastResult?.state === 'string'
         ? lastResult.state : null,
-      lastFinishedMs };
+      lastFinishedMs,
+      requestLane: { state: requestRunning ? 'running' : 'idle',
+        lastResult: requestLastResult, lastFinishedMs: requestLastFinishedMs } };
     },
   };
 }

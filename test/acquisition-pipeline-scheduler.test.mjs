@@ -24,6 +24,30 @@ function clock() {
   };
 }
 
+for(const outcome of ['processed','rejected'])test('detached request lane reports activity and '+outcome+' only on settlement while media progresses',async()=>{
+ const timer=clock();let time=100,finish;const pending=new Promise(resolve=>finish=resolve);const media=[];
+ const pipeline={initialize:async()=>({state:'reconciled'}),
+  tickRequests:async()=>{await pending;if(outcome==='rejected')throw Error('private provider detail');return{state:'processed'};},
+  tickCompletions:async()=>{media.push('completion');return{state:'idle'};},
+  tickPublish:async()=>{media.push('publish');return{state:'processed'};},tickStarts:async()=>({state:'idle'}),close:async()=>{}};
+ const scheduler=createPipelineScheduler({pipeline,now:()=>time,setTimer:timer.setTimer,clearTimer:timer.clearTimer});
+ try{
+  await scheduler.start();scheduler.wakeRequest(7);await timer.advance();
+  assert.equal(scheduler.getStatus().state,'running');assert.equal(scheduler.getStatus().activeStage,'requests');
+  assert.deepEqual(scheduler.getStatus().requestLane,{state:'running',lastResult:null,lastFinishedMs:null});
+  assert.equal(scheduler.getStatus().lastFinishedMs,null,'launch is not completion');
+  time=200;await timer.advance();time=300;await timer.advance();
+  assert.deepEqual(media,['completion','publish']);
+  assert.equal(scheduler.getStatus().requestLane.state,'running');
+  assert.equal(scheduler.getStatus().state,'running','idle between media ticks still has a live request');
+  time=400;finish();await new Promise(resolve=>setImmediate(resolve));
+  const expected=outcome==='rejected'?'held':'processed';
+  assert.deepEqual(scheduler.getStatus().requestLane,{state:'idle',lastResult:expected,lastFinishedMs:400});
+  assert.equal(scheduler.getStatus().lastStage,'requests');assert.equal(scheduler.getStatus().lastResult,expected);
+  assert.equal(scheduler.getStatus().lastFinishedMs,400);assert.equal(scheduler.getStatus().state,'waiting');
+ }finally{finish();await scheduler.stop();}
+});
+
 test('enabled recovery receives a paced turn between publish and start', async () => {
   const timer = clock();
   const calls = [];
@@ -576,19 +600,19 @@ test('operator status distinguishes waiting, active work and a stopped worker', 
     setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   assert.deepEqual(scheduler.getStatus(), { state: 'not_started',
     activeStage: null, lastStage: null, lastResult: null,
-    lastFinishedMs: null });
+    lastFinishedMs: null, requestLane: {state:'idle',lastResult:null,lastFinishedMs:null} });
   await scheduler.start();
   assert.equal(scheduler.getStatus().state, 'waiting');
   const firing = timer.advance();
   await active;
   assert.deepEqual(scheduler.getStatus(), { state: 'running',
     activeStage: 'completions', lastStage: null, lastResult: null,
-    lastFinishedMs: null });
+    lastFinishedMs: null, requestLane: {state:'idle',lastResult:null,lastFinishedMs:null} });
   release();
   await firing;
   assert.deepEqual(scheduler.getStatus(), { state: 'waiting',
     activeStage: null, lastStage: 'completions', lastResult: 'processed',
-    lastFinishedMs: 1234 });
+    lastFinishedMs: 1234, requestLane: {state:'idle',lastResult:null,lastFinishedMs:null} });
   await scheduler.stop();
   assert.equal(scheduler.getStatus().state, 'stopped');
 });

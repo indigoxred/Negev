@@ -651,6 +651,26 @@ test('a bonus that cannot save its next check does not starve later bonuses', as
   }
 });
 
+test('failed bonus retry persistence stays fair at75s cadence beyond one bounded page',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-bonus-cadence-')),dbPath=path.join(dir,'state.sqlite');
+ const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath);
+ let clock=100;const seen=[],reads=[];
+ const pending=Array.from({length:25},(_,i)=>({attemptId:i+1,name:'Extras/'+i+'.mkv',nextCheckMs:10}));
+ const listPendingBonuses=({limit,after})=>{
+  reads.push(limit);return pending.filter(x=>!after||x.nextCheckMs>after.nextCheckMs||x.nextCheckMs===after.nextCheckMs&&
+   (x.attemptId>after.attemptId||x.attemptId===after.attemptId&&x.name>after.name)).slice(0,limit);
+ };
+ const pipeline=openAcquisitionPipeline({dbPath,acquisitions:{...acquisitions,listPendingBonuses},qbBaseUrl,sessionGate:authorizedSession,
+  processRequest:async()=>{},processStart:async()=>{},processCompletion:async()=>({state:'pass_complete'}),processPublish:async()=>{},
+  processBonus:async({item})=>{seen.push(item.attemptId);throw Error('Controlled retry journal failure');},now:()=>clock});
+ try{
+  await pipeline.initialize();
+  for(let i=0;i<26;i++){await pipeline.tickCompletions();await new Promise(resolve=>setImmediate(resolve));clock+=75000;}
+  assert.deepEqual(seen,[...pending.map(x=>x.attemptId),1],'every due identity gets a turn before wrapping despite failed writes');
+  assert.ok(reads.every(limit=>limit===20));assert.ok(reads.length<=52,'at most two bounded reads per turn');
+ }finally{await pipeline.close();handoffs.close();acquisitions.close();requests.close();await rm(dir,{recursive:true,force:true});}
+});
+
 test('missing recent baseline holds startup until explicit initialization without dropping queue work',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'negev-startup-readiness-')),dbPath=path.join(dir,'state.sqlite');
  const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath);
