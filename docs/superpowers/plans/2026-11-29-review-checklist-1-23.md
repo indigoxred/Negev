@@ -14,12 +14,12 @@ Preserve: exact physical public proof, registered identity and configured roots;
 - [x] 4 Durable pending Auto reviews after lost acknowledgement — PR534.
 - [x] 5 Responsive Admin controls, including long names and self/member controls — PR535.
 - [x] 6 Future date labels without metadata changes — PR535.
-- [ ] 7 Reproduce/fix enabled watch-owner title ineligibility.
-- [ ] 8 Reproduce/fix exact recovery with offline siblings/multiple physical versions.
-- [ ] 9 Reproduce/fix listed-ID transient 404 recovery with deletion/generation controls.
-- [ ] 10 Reproduce/fix exclusive sidecars after optional video exclusion.
-- [ ] 11 Reproduce/fix partial metadata cache and preference hydration.
-- [ ] 12 Historical legacy-copy ambiguous receipts: evidence-based operator resolution, never blind repeat.
+- [x] 7 Reproduce/fix enabled watch-owner title ineligibility — PR536.
+- [x] 8 Reproduce/fix exact recovery with offline siblings/multiple physical versions — PR536.
+- [x] 9 Reproduce/fix listed-ID transient 404 recovery with deletion/generation controls — PR536.
+- [x] 10 Reproduce/fix exclusive sidecars after optional video exclusion — PR536.
+- [x] 11 Reproduce/fix partial metadata cache and preference hydration — PR536.
+- [x] 12 Assess historical legacy-copy ambiguous receipts — PR536 runbook; installed 20 published/0 unknown, no live reset needed. Historical reconstruction remains 23.
 - [ ] 13 Loaded-history feedback/counts without overriding collapsed choices or inventing totals.
 - [ ] 14 Explicit invitation creator/redeemer copy and missing-date cases.
 - [ ] 15 Wrappable title/request reference without stray separator.

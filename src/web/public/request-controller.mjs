@@ -88,7 +88,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           element('small', `Requested by ${item.requesterName || `User #${item.requesterId}`}`,
             'request-owner'));
         const number=element('a',`Request #${item.id}`,'text-link request-number');
-        number.href=requestRoute(item.id);heading.querySelector('.request-owner').append(' · ',number);
+        number.href=requestRoute(item.id);heading.append(number);
         heading.append(requestTimestamp(item.createdMs));
         const openTitle = element('a', 'View title →', 'text-link');
         openTitle.href = titleRoute(item.anidbId);
@@ -186,6 +186,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         else requestGroupRows(list, presentation.group, expandedGroups).append(row);
       }
       if (focused) for(const group of list.querySelectorAll('details.request-group')) group.open=true;
+      if (!watching) updateHistoryGroupCounts(list);
       restoreRoutePosition();
       state.nextBeforeId[view] = page.nextBeforeId;
       if (append && !watching) state.requestHistoryExpanded = true;
@@ -201,7 +202,11 @@ export function createRequestController({ api, byId, element, message, posterIma
         for (const group of history.querySelectorAll('[data-request-group]')) {
           if (!group.querySelector('.request-row')) group.remove();
         }
+        updateHistoryGroupCounts(history);
       }
+      if (append && !watching && !silent) message(page.items.length
+        ? `Loaded ${page.items.length} older request${page.items.length === 1 ? '' : 's'}. Section counts show loaded requests.`
+        : 'No more older requests.');
     } catch (error) {
       if (sessionResponses.isCurrent(session) &&
           responseEpoch.isCurrent(listRequest) && state.user?.id === userId &&
@@ -219,6 +224,15 @@ export function createRequestController({ api, byId, element, message, posterIma
     attention: 'Needs attention', active: 'Active', completed: 'Completed',
     cancelled: 'Cancelled',
   };
+
+  function updateHistoryGroupCounts(list) {
+    for (const section of list.children) {
+      const category=section.dataset.requestGroup;
+      if (!historyGroupOrder.includes(category)) continue;
+      const heading=section.querySelector('summary')??section.querySelector('h3');
+      if (heading) heading.textContent=`${historyGroupTitles[category]} (${section.querySelectorAll('.request-row').length} loaded)`;
+    }
+  }
 
   function requestGroupRows(list, group, expandedGroups = new Set()) {
     const category = historyGroupOrder.includes(group) ? group : 'active';
@@ -347,6 +361,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       for (const group of list.querySelectorAll('[data-request-group]')) {
         if (!group.querySelector('.request-row')) group.remove();
       }
+      updateHistoryGroupCounts(list);
     } catch { /* Keep loaded history and its retry control on a failed poll. */ }
   }
 

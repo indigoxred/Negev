@@ -3566,6 +3566,13 @@ main {
   overflow-wrap:anywhere
 }
 
+.request-number {
+  display:block;
+  width:fit-content;
+  max-width:100%;
+  overflow-wrap:anywhere
+}
+
 .poster-copy .badge,.poster-copy .presence,.result-copy .presence {
   font-size:14px;
   line-height:1.45

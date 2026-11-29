@@ -574,7 +574,9 @@ const session = createSessionController({
   updateRequestScopeButtons: (...args) => updateRequestScopeButtons(...args)
 });
 const { showSession, clearWorkspace, refreshSession } = session;
-void refreshSession();
+const startupDiagnostics = createStartupDiagnostics();
+void refreshSession().finally(() => startupDiagnostics.finish(state.user ? 'signed_in' :
+  byId('auth').hidden ? 'retry' : 'signed_out'));
 setInterval(() => session.refreshVisibleSession(), 60_000);
 document.addEventListener('visibilitychange', () => session.refreshVisibleSession());
 const loadedClientRevision = document.querySelector(
@@ -613,3 +615,4 @@ setInterval(refreshClientRevision, 60_000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void refreshClientRevision();
 });
+import { createStartupDiagnostics } from './startup-diagnostics.mjs';
