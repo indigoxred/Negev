@@ -229,7 +229,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     for (const section of list.children) {
       const category=section.dataset.requestGroup;
       if (!historyGroupOrder.includes(category)) continue;
-      const heading=section.querySelector('summary')??section.querySelector('h3');
+      const heading=section.children[0];
       if (heading) heading.textContent=`${historyGroupTitles[category]} (${section.querySelectorAll('.request-row').length} loaded)`;
     }
   }
