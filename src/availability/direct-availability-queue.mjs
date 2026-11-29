@@ -1,3 +1,4 @@
+import { directAvailabilityQueries } from './direct-availability-queries.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
 
@@ -93,11 +94,16 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     ) STRICT`);
     db.exec(`CREATE INDEX IF NOT EXISTS shoko_change_file
       ON shoko_file_change_events(file_id,id)`);
-    db.exec(`CREATE INDEX IF NOT EXISTS direct_availability_pending_arrivals
-      ON direct_availability_targets(observed_ms DESC,anidb_id,episode_id)
-      WHERE state='pending' AND priority=1`);
-    db.exec(`CREATE INDEX IF NOT EXISTS direct_availability_priority_due
-      ON direct_availability_targets(priority DESC,due_ms,anidb_id,episode_id)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS direct_availability_due
+      ON direct_availability_targets(due_ms,priority DESC,anidb_id,episode_id,observed_ms,version);
+      CREATE INDEX IF NOT EXISTS direct_availability_interactive_due
+      ON direct_availability_targets(due_ms,anidb_id,episode_id,interactive_until_ms,observed_ms,version,priority)
+      WHERE interactive_until_ms>0;
+      CREATE INDEX IF NOT EXISTS direct_availability_new_arrivals
+      ON direct_availability_targets(observed_ms DESC,anidb_id,episode_id,due_ms,version,priority)
+      WHERE state='pending' AND priority=1 AND interactive_until_ms=0;
+      DROP INDEX IF EXISTS direct_availability_pending_arrivals;
+      DROP INDEX IF EXISTS direct_availability_priority_due`);
   } catch (error) { db.close(); throw error; }
   const witnessRevisions=createWitnessRevisions(db);
   const find = db.prepare(`SELECT observed_ms AS observedMs,due_ms AS dueMs,
@@ -112,18 +118,9 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     state='pending',verified_ms=NULL,proof_file_id=NULL,
     proof_library_id=NULL,proof_rating_key=NULL,proof_part_id=NULL
     WHERE anidb_id=? AND episode_id=? AND observed_ms<=?`);
-  const due = db.prepare(`SELECT anidb_id AS anidbId,episode_id AS episodeId,
-    observed_ms AS observedMs,version,priority FROM direct_availability_targets
-    WHERE due_ms<=? ORDER BY CASE WHEN interactive_until_ms>? THEN 1 ELSE 0 END DESC,
-      due_ms,priority DESC,anidb_id,episode_id LIMIT 1`);
-  const newestPending = db.prepare(`SELECT anidb_id AS anidbId,episode_id AS episodeId,
-    observed_ms AS observedMs,version,priority FROM direct_availability_targets
-    WHERE state='pending' AND priority=1 AND interactive_until_ms=0 AND due_ms<=?
-    ORDER BY observed_ms DESC,anidb_id,episode_id LIMIT 1`);
-  const interactiveDue = db.prepare(`SELECT anidb_id AS anidbId,episode_id AS episodeId,
-    observed_ms AS observedMs,version,priority FROM direct_availability_targets
-    WHERE due_ms<=? AND interactive_until_ms>?
-    ORDER BY due_ms,anidb_id,episode_id LIMIT 1`);
+  const due = db.prepare(directAvailabilityQueries.due);
+  const newestPending = db.prepare(directAvailabilityQueries.newestPending);
+  const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
   const fairness = db.prepare('SELECT prefer_new AS preferNew FROM direct_availability_fairness WHERE id=1');
   const advanceFairness = db.prepare('UPDATE direct_availability_fairness SET prefer_new=1-prefer_new WHERE id=1');
   const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,version,priority
@@ -245,8 +242,11 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         // retain half the turns even under intake; untouched legacy event rows
         // cannot occupy every turn before an overnight arrival gets inspected.
         // Explicit short interactive reservations keep their existing lease.
+        // All live interactive work is selected first. If none exists, the
+        // old CASE-based interactive sort on the ordinary due lane is zero
+        // for every eligible row; its remaining order is exactly unchanged.
         const row = interactiveDue.get(nowMs, nowMs) ??
-          (fairness.get().preferNew ? newestPending.get(nowMs) : null) ?? due.get(nowMs, nowMs);
+          (fairness.get().preferNew ? newestPending.get(nowMs) : null) ?? due.get(nowMs);
         if (!row) { db.exec('COMMIT'); begun = false; return { state: 'idle' }; }
         const changeId = latestChange.get().id;
         const shokoChangeId = latestShokoChange.get().id;
