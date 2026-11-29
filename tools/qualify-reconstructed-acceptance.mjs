@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdir,writeFile,readFile} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,rename} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const output=path.resolve(process.argv[2]??path.join(repo,'../../outputs/Negev-Reconstructed-Acceptance-20261129'));
-await mkdir(output,{recursive:true});
+// Evidence is immutable per run. Exclusive creation also prevents concurrent
+// runs from mixing their logs with each other or an older success manifest.
+await mkdir(path.dirname(output),{recursive:true});
+try { await mkdir(output); }
+catch(error) {
+ if(error.code==='EEXIST')throw Error('Choose a fresh output directory; existing acceptance evidence will not be overwritten.');
+ throw error;
+}
 const groups=[
  ['S01-S12_S16',13,'ownership gained after submission|ownership gained after stopped add|revised selection recovers a failed priority|two first-time provider outages',['season-ownership-reconciliation']],
  ['S13-S15_S17-S18',5,'reconstructed absolute suffix|reconstructed changed absolute context|reconstructed combined physical|reconstructed cold full',['reconstructed-pack-acceptance']],
@@ -48,5 +55,7 @@ const manifest={kind:'equivalent reconstruction; original archive unavailable',r
  reconstructed27:results.slice(0,4).reduce((sum,row)=>sum+row.passed,0),groups:results,upgrades:upgrades.results,
  historicalModelBoundary:'H01-H11 replay legacy SQL models; H05-H07 explicitly close open seeds. Only the separate v336/v326 module runs created databases through historical APIs.'};
 assert.equal(manifest.reconstructed27,27);
-await writeFile(path.join(output,'manifest.json'),JSON.stringify(manifest,null,2));
+const manifestPath=path.join(output,'manifest.json');
+await writeFile(manifestPath+'.tmp',JSON.stringify(manifest,null,2),{flag:'wx'});
+await rename(manifestPath+'.tmp',manifestPath);
 console.log('27 reconstructed scenarios and all separate groups passed; '+upgrades.results.length+' historical API checks passed.');
