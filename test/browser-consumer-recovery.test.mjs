@@ -20,7 +20,7 @@ test('title and library controls recover from pending and failed reads without d
     let monitoredTitle = false;let seasonResult=null;
     let recoveryMode = null, recoveryPageFails = true;
     const recoveryPreviewIds = [], recoverySeasonIds = [];
-    let previewPending=false;let previewExisting=false;let previewOpens=0;const preferenceCommands=[];const submittedModes=[]; let filmResult=null; let control={mode:"manual",phase:"selecting",revision:1};
+    let previewPending=false;let previewExisting=false;let previewOpens=0;const preferenceCommands=[];const submittedModes=[];const savedReviewCommands=[]; let filmResult=null; let control={mode:"manual",phase:"selecting",revision:1};
     let holdNextRequest = false;
     let heldRequestResponse = null;
     let titleReads = 0;
@@ -146,7 +146,7 @@ test('title and library controls recover from pending and failed reads without d
       } else if(path === '/api/requests/7/release-choice') {
         json(response,{state:'selection',control:{mode:'auto',phase:'consumed',revision:9,preference:{group:'SubsPlease',audio:'dual'}},context:{confirmedAiring:true,preferredGroup:'SubsPlease'}});
       } else if(path === '/api/requests/123/release-choice') {
-        if(request.method==='POST'){let body='';for await(const chunk of request)body+=chunk;const value=JSON.parse(body);control={mode:value.mode??control.mode,phase:value.action==='auto'?'consumed':'selecting',revision:control.revision+1};}
+        if(request.method==='POST'){let body='';for await(const chunk of request)body+=chunk;const value=JSON.parse(body);savedReviewCommands.push(value.action);control={mode:value.mode??control.mode,phase:value.action==='auto'?'consumed':'selecting',revision:control.revision+1};}
         json(response,{state:'updated',control});
       } else if(path === '/api/requests/123/releases') {json(response,{state:'candidates',items:[],nextOffset:null});
       } else if (path === '/api/library') {
@@ -434,7 +434,11 @@ test('title and library controls recover from pending and failed reads without d
       await until("[...document.querySelectorAll('#detail button')].some(b=>b.textContent==='Request film'&&!b.disabled)");
       await evaluate("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='Request film').click()");
       await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Auto-Pick').click()");
+      await until("document.querySelector('dialog.release-search-dialog[open]')?.textContent.includes('Choose a release below')");
+      assert.deepEqual(savedReviewCommands,[],'opening saved review must not restart selection');
+      await evaluate("[...document.querySelectorAll('dialog.release-search-dialog[open] button')].find(b=>b.textContent==='Auto-Pick').click()");
       await until("document.querySelector('dialog[open]')?.textContent.includes('Automatic acquisition is enabled')");
+      assert.deepEqual(savedReviewCommands,['begin','auto'],'a fresh explicit Auto-Pick still starts selection');
       assert.deepEqual(submittedModes,['auto_review']);
       await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Close').click()");
       await navigate("#/discover");await until("!document.querySelector('#view-discover').hidden");
