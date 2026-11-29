@@ -55,7 +55,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
               ? 'File check interrupted' : item.stage === 'shoko_rescan_hold'
                 ? 'Shoko import needs review' : 'Import held';
         const link=element('a',undefined,'text-link');link.href=requestRoute(item.requestId);
-        link.append(titleLabel(item),element('span',` · Request #${item.requestId}`));
+        link.append(titleLabel(item),element('span',`Request #${item.requestId}`,'request-number'));
         const copy=element('div');
         const reason = element('small', reviewReasonText(item.reason)+(item.metadataHidden?'':` · AniDB ${item.anidbId}`));
         reason.title = `Reason code: ${item.reason}`;

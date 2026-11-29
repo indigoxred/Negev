@@ -169,3 +169,8 @@ test('background capabilities refresh updates the existing detail controls in pl
 test('clearing a session also clears the title from the browser tab',()=>{
  const f=fixture();f.session.clearWorkspace();assert.equal(f.document.title,'Negev');
 });
+
+test('admin review request reference has its own readable line without a leading separator',async()=>{
+ const f=fixture(),read=f.controller.loadOperationalReview();f.pending[0].finish({items:[{attemptId:8,requestId:9,anidbId:10,title:'Long title',stage:'start_hold',reason:'retry'}],nextAfterAttemptId:null});await read;
+ const ref=f.byId('review-list').querySelector('.request-number');assert.ok(ref);assert.equal(ref.textContent,'Request #9');
+});

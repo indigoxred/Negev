@@ -11,7 +11,6 @@ import { createClassificationGate } from './classification-gate.mjs';
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
 import secureSession from '@fastify/secure-session';
 import { invitedAccountValidation, SESSION_IDLE_MS } from '../auth/account-ledger.mjs';
-import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { publicRelease, correspondenceLevel } from '../acquisition/release-selection.mjs';
 import { restrictedReleaseView, restrictedHistoryReleaseView } from './restricted-release-view.mjs';
 import { validReleaseFilters, DEFAULT_RELEASE_FILTERS } from './public/release-choice-fields.mjs';
@@ -1219,8 +1218,6 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (commitDeniedStatus || authorizeCommit?.()) return commitDenied();
     if (result.state === 'busy') return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
     if (result.state === 'held' && Number.isSafeInteger(result.requestId)) {
-      autoTrackSavedAiringRequest({ result, requesterId: requester.id,
-        anidbId: body.anidbId, readRequest, accounts });
       if (body.releaseMode === 'auto_review' && typeof releaseSelection?.snapshot === 'function') {
         // The request may have committed before its acknowledgement was lost.
         // Recover only its still-due control, never restart an expired choice.
