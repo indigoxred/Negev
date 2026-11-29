@@ -3,15 +3,14 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items15–17 passed4518 unit tests,17 skipped,0 failed; native wrapper exit0. Independent review found no actionable issues. Incomplete-title HTTP fixture now correctly expects checking/zero checked targets during provider outage. Detailed batch evidence is recorded in the execution ledger. Deployment remains separate.
+Latest local verification: item18 passed4519 unit tests,17 skipped,0 failed; native wrapper exit0. Independent reviewer ran40 tests with no findings. Items15–17 are pushed in PR548 and await CI. Production deployment remains separate.
 
 ## Implementation, in completion order
 
-14. FIXED / UNMERGED — Qualify/correct qBittorrent auth recovery.
 15. FIXED / UNMERGED — Fence stale Plex invalidation by observed generation.
 16. FIXED / UNMERGED — Retain arrival retry until exact arriving file proved.
 17. FIXED / UNMERGED — Defer incomplete whole-title checks.
-18. PENDING — Positive inventory progress under churn; strict omission preserved.
+18. FIXED / UNMERGED — Positive inventory progress under churn; strict omission preserved.
 19. PENDING — Complete multipart proof in historical backfill.
 20. PENDING — No write-lock acquisition in ordinary proof reads.
 21. PENDING — Measured direct-availability queue plans/indexes.
@@ -83,6 +82,8 @@ Latest local verification: items15–17 passed4518 unit tests,17 skipped,0 faile
 12. MERGED / VERIFIED — Exact incoming bonus proof despite offline sibling; same PR545/CI. Inode/identity/ambiguity/public-proof controls preserved.
 13. MERGED / VERIFIED — Idle-lane runtime queue recovery; PR546 merge451c6bd0c873a3f349e1e09a88cc23755de8ec4c, head845575b, CI46306919094 all3jobs success. Durable and uncertain attempts remain held.
 
+14. MERGED / VERIFIED — Modern qBittorrent401 rejection latches safely; PR547 merge0fe70f8bd31d99d7acbb883ea2ae5dd794d9c48b, heada06d441, CI46307206390 all3jobs success.403ban/access latch preserved; installed proxy qualification remains95.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -117,7 +118,7 @@ Latest local verification: items15–17 passed4518 unit tests,17 skipped,0 faile
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; items14–17 still await their own exact-head CI gates.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; items15–18 still await their own exact-head CI gates.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges

@@ -572,6 +572,38 @@ test('changed totals within a pass cannot become two-pass deletion evidence', as
   } finally { ledger.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('ascending positive pages progress through tail churn without omission proof, including restart', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-inventory-positive-drift-'));
+  const dbPath = path.join(dir, 'inventory.sqlite');
+  let ledger = openShokoInventoryLedger(dbPath, { pageSize: 2 }), clock = 100, response, reads = 0;
+  t.after(async () => { ledger.close(); await rm(dir, { recursive: true, force: true }); });
+  const make = () => createShokoInventoryWorker({ ledger, now: () => clock++, readPage: async () => { reads++; return response; } });
+  const step = (total, ids) => {
+    response = { state: 'page', page: ledger.getCursor().page, total, items: ids.map(fileId => ({ ...linked, fileId })) };
+    return make().tick();
+  };
+  ledger.recordFileObservation({ item: linked, observedMs: 50 });
+  for (let turn = 0; turn < 5; turn++) {
+    const pass = ledger.getCursor().pass;
+    assert.equal((await step(6, [1, 2])).state, 'recorded');
+    assert.equal((await step(7, [3, 4])).state, 'recorded');
+    assert.equal(ledger.getFile(3).state, 'linked', 'valid old IDs must not starve behind an appended tail');
+    assert.equal(ledger.getCursor().page, 3);
+    ledger.close(); ledger = openShokoInventoryLedger(dbPath, { pageSize: 2 });
+    assert.equal((await step(7, [5, 6])).state, 'recorded');
+    assert.equal((await step(7, [7])).reason, 'invalid_file_pass');
+    assert.equal(ledger.getCompletedPass(pass), null, 'a drifting pass cannot clear feed-gap or omission debt');
+    assert.equal(ledger.getFile(10).state, 'linked', 'no negative inference from drifting totals');
+  }
+  assert.equal(reads, 20, 'one bounded page per tick');
+  for (let turn = 0; turn < 2; turn++) {
+    const pass = ledger.getCursor().pass;
+    for (const ids of [[1, 2], [3, 4], [5, 6], [7]]) assert.equal((await step(7, ids)).state, 'recorded');
+    assert.notEqual(ledger.getCompletedPass(pass), null, 'quiet coherent passes still complete');
+  }
+  assert.equal(ledger.getFile(10).state, 'unverified', 'only two matching coherent passes authorize omission');
+});
+
 test('two complete empty passes retire the final old file', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-shoko-omission-'));
   const ledger = openShokoInventoryLedger(path.join(dir, 'inventory.sqlite'),
