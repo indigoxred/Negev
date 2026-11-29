@@ -436,13 +436,18 @@ export function openAcquisitionLedger(dbPath) {
       if (own && findRecovery.get(own.id)?.status === 'released') {
         return { state: 'skip_active' };
       }
+      const activeEpisodeIds = [];
       for (const id of episodeIds) {
         const active = busyTarget.get(request.anidb_id, id);
         if (active && (active.attempt_id !== own?.id ||
             own.request_id !== requestId || own.status === 'torrent_observed')) {
-          return { state: 'skip_active' };
+          activeEpisodeIds.push(id);
         }
       }
+      // Never expand or resubmit a candidate that already owns a torrent.
+      // A new candidate may contain independent files beside another attempt.
+      if (activeEpisodeIds.length) return own || activeEpisodeIds.length === episodeIds.length
+        ? { state: 'skip_active' } : { state: 'partially_active', activeEpisodeIds };
       return { state: 'eligible' };
     },
     // Read-only short circuit for a torrent this request already owns. A
