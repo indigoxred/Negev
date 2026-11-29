@@ -1282,7 +1282,7 @@ test('optional public Plex observer stays inert until an explicit account-servic
   } finally { await service.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('opt-in title check survives the HTTP action and advances by explicit ticks', async () => {
+test('opt-in title check survives the HTTP action and defers incomplete provider evidence', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-user-title-check-'));
   const dbPath = path.join(dir, 'negev.sqlite');
   const accounts = openAccountLedger(dbPath, { now: () => 1_000 });
@@ -1328,13 +1328,13 @@ test('opt-in title check survives the HTTP action and advances by explicit ticks
     assert.deepEqual(await service.tickTitleCheck(),
       { state: 'page_loaded', anidbId: 42, page: 1 });
     assert.deepEqual(await service.tickTitleCheck(),
-      { state: 'target_checked', anidbId: 42,
-        episodeId: 1001, result: 'unknown' });
+      { state: 'deferred', reason: 'observer_unavailable' });
     assert.deepEqual((await service.app.inject({ method: 'GET', url,
       headers: { cookie } })).json(),
-    { state: 'done', generation: 1, totalCount: 1,
-      checkedCount: 1, recentAvailableCount: 0,
+    { state: 'checking', generation: 1, totalCount: 1,
+      checkedCount: 0, recentAvailableCount: 0,
       lastVerifiedAvailableCount: 0 });
+    assert.equal((await service.tickTitleCheck()).state, 'idle', 'HTTP-started check honours the retry delay');
   } finally { await service.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
