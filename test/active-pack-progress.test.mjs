@@ -8,7 +8,7 @@ import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisitio
 import { previewRequestCandidate } from '../src/acquisition/request-candidate-preflight.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 
-for (const scenario of ['same_request', 'other_member', 'manual_choice', 'quality_rejected', 'claim_race', 'combined_file']) {
+for (const scenario of ['same_request', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file']) {
   test(`whole-season pack progress preserves an active singleton: ${scenario}`, async t => {
     const x = await stoppedPack(t, { count: 6, selected: [1, 2, 3, 4, 5, 6], reserve: false, priorityFailure: 'none' });
     const qbit = multiTorrentQbit({ saveRoot: x.saveRoot });
@@ -20,7 +20,7 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'qualit
     qbit.register({ hash: singletonHash, bytes: singletonBytes, files: [x.prepared.files[0]] });
     assert.notEqual(singletonHash, x.hash);
     const singleton = { ...x.candidate, guid: 'singleton', title: 'Example - 01 BD 720p', size: 100 };
-    const pack = { ...x.candidate, title: scenario === 'quality_rejected' ? 'Example 01-06 CAM 240p' : 'Example 01-06 BD 720p' };
+    const pack = { ...x.candidate, title: scenario === 'quality_rejected' ? 'Example 01-06 BD 2160p' : 'Example 01-06 BD 720p' };
     const detail = { state: 'details', complete: true, total: 6, anidbId: 42, kind: 'series',
       title: 'Example', restricted: false, page: 1, nextPage: null,
       episodes: x.ids.map((id, i) => ({ id, number: i + 1, type: 'Episode', title: `Episode ${i + 1}` })) };
@@ -44,7 +44,8 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'qualit
         qbittorrent: { hostPath: '/staging', baseUrl: 'http://qbit.invalid/', sessionId: 'syntheticSID',
           saveRoot: x.saveRoot, verifyStagingRoot: x.verifyStagingRoot, fetchImpl: qbit.fetch } });
     };
-    const firstRequest = scenario === 'other_member' ? x.requests.submit({ requesterId: 2,
+    const manual = scenario.startsWith('manual_');
+    const firstRequest = scenario === 'other_member' || manual ? x.requests.submit({ requesterId: 2,
       requestKey: 'another-member', nowMs: x.state.clock, intent: { state: 'ready', anidbId: 42,
         kind: 'series', monitorFuture: false, episodeIds: [x.ids[0]] } }).requestId : x.requestId;
     const first = await makeSubmit(x.requests.getRequest(firstRequest))({ candidate: singleton,
@@ -55,7 +56,7 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'qualit
     x.reopen();
     const firstClaims = x.ledger.getAttempt(first.attemptId).episodeIds;
     assert.deepEqual(firstClaims, [x.ids[0]]);
-    if (scenario === 'manual_choice') {
+    if (manual) {
       const preview = await previewRequestCandidate({ requestId: x.requestId, candidate: pack,
         readRequest: id => x.requests.getRequest(id), loadDetail: async () => detail, prepare: async () => x.prepared });
       const control = x.requests.getReleaseControl(x.requestId, x.state.clock);
@@ -66,7 +67,7 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'qualit
     let raced = false;
     const process = createAcquisitionRequestProcessor({ requireReleasePolicy: true,
       readRequest: id => x.requests.getRequest(id), readPublicCoverage,
-      ...(scenario === 'manual_choice' ? {
+      ...(manual ? {
         readReleaseControl: (id, nowMs) => x.requests.getReleaseControl(id, nowMs),
         consumeReleaseChoice: (id, revision) => x.requests.consumeReleaseChoice(id, revision),
       } : {}),
@@ -89,10 +90,19 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'qualit
         return observation;
       },
       loadDetail: async () => detail, now: () => x.state.clock,
-      submitCandidate: input => makeSubmit(input.request)(input),
+      submitCandidate: input => {
+        if (scenario === 'manual_claim_withdrawn') {
+          // Another connection withdraws the observed claim between preview
+          // and reserve. The transaction must reject the now unjustified cut.
+          const db = new DatabaseSync(x.dbPath);
+          try { db.prepare('UPDATE acquisition_target_claims SET active=0 WHERE attempt_id=?').run(first.attemptId); }
+          finally { db.close(); }
+        }
+        return makeSubmit(input.request)(input);
+      },
     });
     const result = await process({ requestId: x.requestId });
-    if (['quality_rejected', 'claim_race', 'combined_file'].includes(scenario)) {
+    if (['manual_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file'].includes(scenario)) {
       assert.equal(qbit.adds.length, 1, 'a claim race or combined video cannot authorize another add');
       assert.equal(qbit.starts.length, 1);
     } else {

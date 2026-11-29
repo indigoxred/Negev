@@ -108,7 +108,14 @@ export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,prepared
   if (['selecting','proposal'].includes(control.phase)) return 'release_selection_pending';
   if (control.phase!=='chosen') return null;
   const s=control.selection;
-  const remaining=selectMissingFiles(s.preview.files,s.preview.episodeIds,availableEpisodeIds);
+  // Whole files may also be omitted because another live attempt owns their
+  // targets. Read claims here, inside reserve's transaction, rather than trust
+  // a caller's earlier observation. These claims are not public availability.
+  const activeIds = db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get()
+    ? db.prepare('SELECT DISTINCT episode_id FROM acquisition_target_claims WHERE active=1').all()
+      .map(row=>row.episode_id).filter(target=>s.preview.episodeIds.includes(target)&&!episodeIds.includes(target))
+    : [];
+  const remaining=selectMissingFiles(s.preview.files,s.preview.episodeIds,[...new Set([...availableEpisodeIds,...activeIds])]);
   const acceptedFiles=sameReleaseFiles(plannedFiles,s.preview.files) ||
     remaining.state==='missing_files' && sameReleaseFiles(plannedFiles,remaining.files) &&
     JSON.stringify([...episodeIds].sort((a,b)=>a-b))===JSON.stringify(remaining.episodeIds);
