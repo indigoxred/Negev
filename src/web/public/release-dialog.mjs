@@ -61,6 +61,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     next = null,
     existing = false,
     preferenceOnly = false,
+    reviewOnly = false,
   }) => {
     closeActive();
     const dialog = element('dialog', undefined, 'release-search-dialog');
@@ -798,6 +799,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       if (!current()) return;
       showControl();
       if (
+        reviewOnly ||
         preferenceOnly ||
         existing ||
         control.phase === 'proposal' ||

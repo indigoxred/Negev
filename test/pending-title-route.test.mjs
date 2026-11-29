@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { buildUserApp } from '../src/web/user-app.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { openRequestLedger } from '../src/requests/request-ledger.mjs';
+import { openPendingTitleLedger } from '../src/requests/pending-title-ledger.mjs';
 
 const origin = 'http://localhost:3000';
 const owner = { id: 7, username: 'Owner', role: 'admin',
@@ -13,6 +18,47 @@ const accounts = (user = owner) => ({
   registerInvite: async () => null, createInvite: () => null,
   revokeSessions: () => false,
 });
+
+for (const phase of ['selecting', 'proposal', 'chosen', 'consumed', 'expired', 'cancelled', 'no_targets', 'foreign_owner']) {
+  test(`resolved preparation replay recovers only a live owned review: ${phase}`, async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'negev-resolved-review-')), dbPath = path.join(root, 'state.sqlite');
+    const requests = openRequestLedger(dbPath), pending = openPendingTitleLedger(dbPath);
+    let nowMs = 1000, submissions = 0;
+    const prep = pending.enqueue({ requesterId: 7, anidbId: 4158, title: 'Pale Cocoon', requestKey: 'cold-one', releaseMode: 'auto_review', nowMs });
+    const claim = pending.claimDue({ nowMs, leaseMs: 5000 });
+    const saved = requests.submit({ requesterId: phase === 'foreign_owner' ? 8 : 7, requestKey: 'cold-one',
+      commandKey: JSON.stringify([4158, 'installment', null]), releaseMode: 'auto_review', nowMs,
+      intent: { state: 'ready', anidbId: 4158, kind: 'series', monitorFuture: true, episodeIds: phase === 'no_targets' ? [] : [88] } });
+    assert.equal(pending.finish({ intentId: prep.intentId, version: claim.version,
+      normalRequestId: saved.requestId, nowMs: 1001 }).state, 'resolved');
+    if (['proposal', 'chosen', 'consumed'].includes(phase)) {
+      const control = requests.getReleaseControl(saved.requestId, nowMs);
+      const selection = { candidate: { indexerId: 7, guid: 'registered', title: 'Pale Cocoon BD 720p', size: 100 },
+        preview: { torrentHash: 'a'.repeat(40), episodeIds: [88], files: [{ name: 'Film.mkv', size: 100, episodeIds: [88] }] } };
+      const next = phase === 'proposal' ? { mode: 'auto', phase, expiresMs: nowMs + 300000,
+        proposal: { registered: selection, better: { ...selection, candidate: { ...selection.candidate, guid: 'better' } } } }
+        : { mode: 'auto', phase, ...(phase === 'chosen' ? { selection } : {}) };
+      assert.equal(requests.updateReleaseControl(saved.requestId, control.revision, next, nowMs).state, 'updated');
+    }
+    if (phase === 'expired') nowMs += 300001;
+    if (phase === 'cancelled') requests.cancelRequest({ requesterId: 7, requestId: saved.requestId, nowMs });
+    const app = await buildUserApp({ accounts: accounts(), sessionKey: randomBytes(32), publicOrigin: origin, secureCookies: false,
+      now: () => nowMs, readRequest: id => requests.getRequest(id), readPendingTitleByKey: input => pending.getByKey(input),
+      submitRequest: async () => { submissions++; return {}; }, releaseSelection: { snapshot: id => requests.getReleaseControl(id, nowMs) } });
+    t.after(async () => { await app.close(); pending.close(); requests.close(); await rm(root, { recursive: true, force: true }); });
+    const headers = await signedIn(app);
+    const response = await app.inject({ method: 'POST', url: '/api/requests', headers,
+      payload: { anidbId: 4158, scope: 'installment', requestKey: 'cold-one', releaseMode: 'auto_review' } });
+    if (['cancelled', 'foreign_owner'].includes(phase)) assert.equal(response.statusCode, 409, response.body);
+    else {
+      assert.equal(response.statusCode, 202, response.body);
+      assert.equal(response.json().requestId, saved.requestId);
+      assert.equal(response.json().autoReviewPending, ['selecting', 'proposal'].includes(phase));
+      assert.equal(response.json().created, false);
+    }
+    assert.equal(submissions, 0); assert.equal(requests.countRequests(), 1);
+  });
+}
 
 async function signedIn(app) {
   const login = await app.inject({ method: 'POST', url: '/api/login',

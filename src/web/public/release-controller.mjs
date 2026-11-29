@@ -83,7 +83,7 @@ export function createReleaseController({
       if(!state.user || !sessionResponses.isCurrent(session) || location.hash!==route)return;
       const item=jobs[index];if(!item)return;
       void releaseDialog.open({requestId:item.requestId,title:preferredDisplayTitle(item),
-        mode:mode==='manual'?'manual':'auto',
+        mode:mode==='manual'?'manual':'auto',reviewOnly:true,
         next:index+1<jobs.length?()=>show(index+1):null});
     };
     show(0);
