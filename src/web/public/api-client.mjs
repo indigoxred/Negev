@@ -14,9 +14,17 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       const headers = { Accept: 'application/json', ...fetchOptions.headers };
       if (fetchOptions.body !== undefined) headers['Content-Type'] = 'application/json';
       if (fetchOptions.method && fetchOptions.method !== 'GET' && state.csrf) headers['x-negev-csrf'] = state.csrf;
-      const signal = fetchOptions.signal ?? (pacer ? AbortSignal.timeout(30_000) : undefined);
+      // The signed-out form stays hidden until this read settles. Bound both
+      // headers and body, even when the caller supplies a cancellation signal.
+      const sessionDeadline = url === '/api/session' ? AbortSignal.timeout(15_000) : null;
+      const signal = sessionDeadline
+        ? fetchOptions.signal ? AbortSignal.any([fetchOptions.signal, sessionDeadline]) : sessionDeadline
+        : fetchOptions.signal ?? (pacer ? AbortSignal.timeout(30_000) : undefined);
       const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, headers, signal });
-      const data = await response.json().catch(() => ({}));
+      const data = await response.json().catch(error => {
+        if (signal?.aborted) throw error;
+        return {};
+      });
       const adultAllowed = response.headers?.get('x-negev-adult-allowed');
       if (url !== '/api/session' && typeof refreshSession === 'function' &&
           sessionResponses.isCurrent(session) && state.user?.id === userId &&

@@ -849,6 +849,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         response.end(JSON.stringify({ items: [{
           id: 1, requesterId: 1, requesterName: 'Owner', anidbId: 4158, title: 'Pale Cocoon',
           englishTitle: 'The Pale Cocoon', kind: 'movie', status: 'held',
+          createdMs: Date.parse('2026-11-28T22:07:00Z'),
           episodeIds: [10], monitorFuture: false, watchClosed: false, canCancel: true,
           progress: { state: 'saved', targetCount: 1,
             publicAvailability: 'unverified', publicVerifiedTargets: 0 },
@@ -1873,6 +1874,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(requests, /FX Senshi Kurumi-chan/);
       assert.match(requests, /Checking catalogue release dates/);
       assert.match(requests, /Requested by Owner/);
+      assert.match(requests, /<time[^>]*class="request-date muted"[^>]*datetime="2026-11-28T22:07:00\.000Z"[^>]*>Requested [^<]+<\/time>/);
       assert.match(requests, /id="more-preparations" type="button">Show older preparations/);
       assert.match(requests, /Cancel request/);
       assert.match(requests, /A title needing help(?:(?!class="request-row")[\s\S])*Cancellation is unavailable once release processing starts/);

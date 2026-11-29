@@ -792,7 +792,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const local = progress.read(item.id,{availableEpisodeIds});
           const scheduledToday = watchingSchedules.pendingToday(item, availableEpisodeIds);
           if(coverage){const {availableEpisodeIds,...publicCoverage}=coverage;coverage=publicCoverage;}
+          const preparedMs = pendingTitles.getRequestCreatedMs({ requestId: item.id,
+            requesterId: item.requesterId, anidbId: item.anidbId });
           return { ...item,
+            // Presentation only: keep the acquisition ledger's creation clock.
+            createdMs: preparedMs === null ? item.createdMs : Math.min(item.createdMs, preparedMs),
             title: titleSource?.getTitle(item.anidbId) ??
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
             nextAir: watchingSchedules.read(item),
