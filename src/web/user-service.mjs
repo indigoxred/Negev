@@ -829,10 +829,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             // 18+ is known once AniDB display data is cached (a detail view
             // reads it). Search itself stays free of extra outbound reads.
             const display = displayReader.peek({ anidbId: item.anidbId });
+            const dumpEnglish = titleSource?.getEnglishTitle(item.anidbId);
             return { ...item,
               ...(typeof display?.restricted === 'boolean' && typeof item.adult !== 'boolean'
                 ? { adult: display.restricted } : {}),
-              englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
+              englishTitle: dumpEnglish ?? (display?.state === 'display' ? display.englishTitle : null),
+              englishTitleChecked: Boolean(dumpEnglish) || display?.state === 'display',
               chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
               libraryPresence:
               publicPresenceForTitle(item.anidbId, checkedMs),

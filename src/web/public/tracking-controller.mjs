@@ -139,7 +139,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
         row.append(link, makeTrackButton(item));
         list.append(row);
         const metadataComplete = title !== `AniDB ${id}` &&
-          (known?.englishTitle === null || typeof known?.englishTitle === 'string') &&
+          (typeof known?.englishTitle === 'string' || known?.englishTitle === null && known.englishTitleChecked === true) &&
           typeof known?.chineseProduction === 'boolean';
         if (!metadataComplete && panel.open) {
           void api(`/api/catalogue/${id}/display`).then((display) => {
@@ -147,6 +147,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
                 display?.state !== 'display') return;
             const facts=Object.fromEntries(Object.entries(display).filter(([,value])=>value!==undefined));
             const hydrated={...state.searchItems.get(id),...facts,anidbId:id,
+              ...(display.englishTitle === null || typeof display.englishTitle === 'string' ? { englishTitleChecked: true } : {}),
               ...(typeof display.restricted==='boolean'?{adult:display.restricted}:{})};
             const label=titleLabel(hydrated,{tag:'a',className:'text-link'});label.href=titleRoute(id);link.replaceWith(label);link=label;
             row.querySelector('[data-track-id]').dataset.trackTitle = display.title;

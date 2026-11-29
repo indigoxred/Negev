@@ -462,6 +462,7 @@ test('opt-in AniDB dump search finds an unowned title and marks stale results', 
     assert.equal(broad.statusCode, 200, broad.body);
     assert.equal(broad.json().items[0].anidbId, 4158);
     assert.equal(broad.json().items[0].englishTitle, 'The Pale Cocoon');
+    assert.equal(broad.json().items[0].englishTitleChecked, true);
     assert.equal(broad.json().catalogueSource, 'anidb_dump');
     const english = await service.app.inject({ method: 'GET',
       url: '/api/catalogue/search?q=The%20Pale%20Cocoon', headers: { cookie } });
@@ -503,6 +504,7 @@ test('a first-load AniDB dump failure falls back to bounded Shoko search', async
       url: '/api/catalogue/search?q=Fallback', headers: { cookie } });
     assert.equal(search.statusCode, 200, search.body);
     assert.equal(search.json().items[0].anidbId, 1234);
+    assert.equal(search.json().items[0].englishTitleChecked, false, 'a dump miss has not confirmed display-title absence');
     assert.equal(search.json().catalogueSource, 'shoko_cache');
     assert.deepEqual(paths, ['/api/anime-titles.dat.gz',
       '/api/v3/Series/AniDB/Search']);
@@ -1412,6 +1414,8 @@ test('request history reflects recent title-check proof and loses it on expiry',
     assert.equal(warmRequest.englishTitle, 'English Example');
     const search = async () => (await service.app.inject({ method: 'GET',
       url: '/api/catalogue/search?q=Example', headers: { cookie } })).json().items[0];
+    assert.equal((await search()).englishTitle, 'English Example');
+    assert.equal((await search()).englishTitleChecked, true, 'cached display metadata carries its checked provenance');
     const display = async () => (await service.app.inject({ method: 'GET',
       url: '/api/catalogue/42/display', headers: { cookie } })).json();
     const season = async () => (await service.app.inject({ method: 'GET',

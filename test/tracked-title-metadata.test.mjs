@@ -2,11 +2,12 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {element} from './helpers/controller-dom.mjs';import {createResponseEpoch} from '../src/web/public/response-epoch.mjs';
 import {createTrackingController} from '../src/web/public/tracking-controller.mjs';
 import {createViewHelpers} from '../src/web/public/view-helpers.mjs';
-for(const cache of ['cold','title_only','missing_chinese','missing_english','complete'])test('tracked title retains Chinese visibility and preferred English title (cache='+cache+')',async()=>{
+for(const cache of ['cold','title_only','missing_chinese','missing_english','unchecked_null','complete'])test('tracked title retains Chinese visibility and preferred English title (cache='+cache+')',async()=>{
  const known={anidbId:42,title:'Original',englishTitle:'English',adult:false,chineseProduction:true};
  const cached=cache==='title_only'?{anidbId:42,title:'Original'}:{...known};
  if(cache==='missing_chinese')delete cached.chineseProduction;
  if(cache==='missing_english')delete cached.englishTitle;
+ if(cache==='unchecked_null')cached.englishTitle=null;
  const state={user:{id:7},preferEnglish:true,showChinese:false,searchItems:new Map(cache==='cold'?[]:[[42,cached]]),airingPreferences:{mode:'custom',trackedAnidbIds:[42]}};
  let reads=0;
  const nodes=new Map(),byId=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)};byId('tracked-titles').open=true;
@@ -22,12 +23,26 @@ for(const cache of ['cold','title_only','missing_chinese','missing_english','com
  assert.equal(reads,cache==='complete'?0:1,'complete facts do not rehydrate on every render');
 });
 
-test('known absence of an English title is complete metadata',async()=>{
- const state={user:{id:7},preferEnglish:true,searchItems:new Map([[42,{anidbId:42,title:'Original',englishTitle:null,chineseProduction:false,adult:false}]]),airingPreferences:{mode:'custom',trackedAnidbIds:[42]}};
+test('confirmed absence of an English title is complete metadata',async()=>{
+ const state={user:{id:7},preferEnglish:true,searchItems:new Map([[42,{anidbId:42,title:'Original',englishTitle:null,englishTitleChecked:true,chineseProduction:false,adult:false}]]),airingPreferences:{mode:'custom',trackedAnidbIds:[42]}};
  const nodes=new Map(),byId=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)};byId('tracked-titles').open=true;
- const controller=createTrackingController({state,byId,element,document:{querySelectorAll:()=>[]},sessionResponses:createResponseEpoch(),api:async()=>{assert.fail('must not refetch known absent English title')},markAdult:row=>row});
+ let reads=0;
+ const controller=createTrackingController({state,byId,element,document:{querySelectorAll:()=>[]},sessionResponses:createResponseEpoch(),api:async()=>{reads++;return{state:'unavailable'}},markAdult:row=>row});
  controller.renderTrackedTitles();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reads,0,'must not refetch confirmed absent English title');
  assert.match(byId('tracked-titles-list').querySelector('a').textContent,/Original/);
+});
+
+test('an unchecked null hydrates once and caches confirmed English-title absence',async()=>{
+ const state={user:{id:7},preferEnglish:true,searchItems:new Map([[42,{anidbId:42,title:'Original',englishTitle:null,englishTitleChecked:false,chineseProduction:false,adult:false}]]),airingPreferences:{mode:'custom',trackedAnidbIds:[42]}};
+ const nodes=new Map(),byId=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)};byId('tracked-titles').open=true;
+ let reads=0;
+ const controller=createTrackingController({state,byId,element,document:{querySelectorAll:()=>[]},sessionResponses:createResponseEpoch(),
+  api:async()=>{reads++;return{state:'display',title:'Original',englishTitle:null,chineseProduction:false,restricted:false}},markAdult:row=>row,applyAdultVisibility(){}});
+ controller.renderTrackedTitles();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reads,1);assert.equal(state.searchItems.get(42).englishTitleChecked,true);
+ controller.renderTrackedTitles();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(reads,1,'confirmed absence must not restart display reads on every render');
 });
 
 test('partial tracked metadata response cannot cross a session change',async()=>{
