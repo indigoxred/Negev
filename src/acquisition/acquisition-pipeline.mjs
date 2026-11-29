@@ -67,6 +67,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   const active = new Set();
   let initialization;
   let recovery;
+  let requestRecoveryNeeded = false;
   let closed = false;
   let closing;
   const running = { request: false, media: false, bonus: false };
@@ -102,6 +103,14 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     }
     running[lane] = true;
     try { return await action(); } finally { running[lane] = false; }
+  };
+  const reconcileRequests = async () => {
+    const reviewed = await reconcileUnresolvedAcquisitionClaims({
+      queue: requestQueue, now,
+      inspectRequest: requestId => acquisitions.inspectRequestAttempts(requestId),
+    });
+    requestRecoveryNeeded = reviewed.held.length > 0;
+    return reviewed;
   };
   const run = (worker, lane = 'media') => {
     if (closed) return Promise.resolve(held('pipeline_closed'));
@@ -148,7 +157,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         if(ready?.state!=='ready')return Promise.resolve(held(typeof ready?.reason==='string'&&/^[a-z][a-z0-9_]{0,79}$/.test(ready.reason)?ready.reason:'readiness_unverified'));
       }
       if (closed) return Promise.resolve(held('pipeline_closed'));
-      if (recovery && [recovery.requests, recovery.starts,
+      if (recovery && !requestRecoveryNeeded && [recovery.requests, recovery.starts,
         recovery.completions, recovery.publishes]
         .every((result) => result.held.length === 0)) return Promise.resolve(recovery);
       if (!initialization) {
@@ -165,11 +174,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
           let resumedRequests = [];
           const requests = await withLane('request', previous?.requests,
             async () => {
-              const reviewed = await reconcileUnresolvedAcquisitionClaims({
-                queue: requestQueue, now,
-                inspectRequest: (requestId) =>
-                  acquisitions.inspectRequestAttempts(requestId),
-              });
+              const reviewed = await reconcileRequests();
               resumedRequests = requestQueue.resumeObservedAttemptHolds({
                 nowMs: now() });
               return reviewed;
@@ -190,13 +195,22 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       return initialization;
     },
     tickRequests: ({ priorityRequestId = null } = {}) => run({ runOnce: async () => {
+      // This callback owns the request lane, so a failed result write is now
+      // a finished worker claim, never a live search. Reuse crash recovery's
+      // ledger proof: no attempt can retry; any durable attempt stays held.
+      if (requestRecoveryNeeded) {
+        const requests = await reconcileRequests();
+        recovery = { ...recovery, requests };
+      }
       if (ownershipGate) {
         const result = await ownershipGate.refresh();
         if (result?.state !== 'ready') return held('sonarr_ownership_unavailable');
       }
       const resumed = requestQueue.resumeObservedAttemptHolds({ nowMs: now() });
-      return requestWorker.runOnce({ priorityRequestId:
+      const result = await requestWorker.runOnce({ priorityRequestId:
         priorityRequestId ?? resumed[0] ?? null });
+      if (result?.reason === 'queue_unavailable') requestRecoveryNeeded = true;
+      return result;
     } }, 'request'),
     wakeRequest: (input) => closed ? held('pipeline_closed') :
       requestQueue.wakePreferredGroupWait(input),
