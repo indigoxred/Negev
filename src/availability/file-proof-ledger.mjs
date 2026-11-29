@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { compositeComponents, pruneCompositeProofs } from './multipart-proof-components.mjs';
+import { compositeComponents } from './multipart-proof-components.mjs';
+import { prepareCurrentFileProofRead } from './current-file-proof-read.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -67,33 +68,32 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       verified_ms=excluded.verified_ms,
       presentation=excluded.presentation,components_json=excluded.components_json
     WHERE excluded.verified_ms>=file_availability_proofs.verified_ms`);
-  const current = db.prepare(`SELECT verified_ms AS verifiedMs,presentation
+  const current = prepareCurrentFileProofRead(db, `SELECT verified_ms AS verifiedMs,presentation
     FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
       AND verified_ms<=?
     ORDER BY (verified_ms>? AND presentation='exact') DESC,
       verified_ms DESC LIMIT 1`);
-  const currentForFile = db.prepare(`SELECT verified_ms AS verifiedMs,presentation
+  const currentForFile = prepareCurrentFileProofRead(db, `SELECT verified_ms AS verifiedMs,presentation
     FROM file_availability_proofs WHERE anidb_id=? AND episode_id=? AND verified_ms<=?
       AND (file_id=? OR EXISTS (SELECT 1 FROM json_each(components_json) c
         WHERE json_extract(c.value,'$.fileId')=?))
     ORDER BY (verified_ms>? AND presentation='exact') DESC,verified_ms DESC LIMIT 1`);
-  const positiveForAnime = db.prepare(`SELECT DISTINCT episode_id AS episodeId
+  const positiveForAnime = prepareCurrentFileProofRead(db, `SELECT DISTINCT episode_id AS episodeId
     FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>?
       AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
-  const currentTitles = db.prepare(`SELECT anidb_id AS anidbId,
+  const currentTitles = prepareCurrentFileProofRead(db, `SELECT anidb_id AS anidbId,
       COUNT(DISTINCT episode_id) AS verifiedEpisodeCount,
       MAX(verified_ms) AS lastVerifiedMs
     FROM file_availability_proofs
     WHERE anidb_id>? AND verified_ms>? AND verified_ms<=?
     GROUP BY anidb_id ORDER BY anidb_id LIMIT ?`);
-  const currentTitleCard = db.prepare(`SELECT library_id AS libraryId,
+  const currentTitleCard = prepareCurrentFileProofRead(db, `SELECT library_id AS libraryId,
       rating_key AS ratingKey
     FROM file_availability_proofs
     WHERE anidb_id=? AND verified_ms>? AND verified_ms<=?
     ORDER BY (presentation='exact') DESC,verified_ms DESC,
       library_id,rating_key LIMIT 1`);
   let sourceStillCurrent;
-  const prune = (anidbId=null,episodeId=null) => pruneCompositeProofs(db,anidbId,episodeId);
   return {
     observe({ anidbId, episodeId, proof, checkedMs } = {}) {
       const observedNow = now();
@@ -180,7 +180,6 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       if (!evidenceTrusted()) return {state:'unknown'};
       const nowMs = now();
       if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
-      prune(anidbId,episodeId);
       const row = fileId === undefined ? current.get(anidbId, episodeId, nowMs,
         nowMs - positiveLifetimeMs) : currentForFile.get(anidbId, episodeId, nowMs,
         fileId, fileId, nowMs - positiveLifetimeMs);
@@ -196,7 +195,6 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       if (!evidenceTrusted()) return [];
       const nowMs = now();
       if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
-      prune(anidbId);
       const rows = positiveForAnime.all(anidbId,
         nowMs - positiveLifetimeMs, nowMs);
       return rows.length > 10_000 ? [] : rows.map((row) => row.episodeId);
@@ -206,7 +204,6 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       if (!evidenceTrusted()) return null;
       const nowMs = now();
       if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
-      prune(anidbId);
       const card = currentTitleCard.get(anidbId,
         nowMs - positiveLifetimeMs, nowMs);
       return card ? { libraryId: card.libraryId,
@@ -218,7 +215,6 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       if (!Number.isSafeInteger(afterAnidbId) || afterAnidbId < 0 ||
           !Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
           !validTime(nowMs)) throw new TypeError('Invalid library browse page');
-      prune();
       const rows = currentTitles.all(afterAnidbId,
         nowMs - positiveLifetimeMs, nowMs, limit + 1);
       const items = rows.slice(0, limit).map(({ anidbId,

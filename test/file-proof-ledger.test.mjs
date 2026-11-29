@@ -10,6 +10,24 @@ import { openFileProofLedger } from
 const episode = { anidbId: 42, episodeId: 1001 };
 const proof = { fileId: 7, libraryId: 102, ratingKey: 500, partId: 900 };
 
+test('ordinary proof reads remain read-only while another SQLite connection owns the writer lock', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-proof-readonly-')), dbPath = path.join(dir, 'state.sqlite');
+  const ledger = openFileProofLedger(dbPath, { positiveLifetimeMs: 300, now: () => 1000 });
+  const writer = new DatabaseSync(dbPath);
+  t.after(async () => { writer.close(); ledger.close(); await rm(dir, { recursive: true, force: true }); });
+  assert.equal(ledger.observe({ ...episode, proof, checkedMs: 1000 }).state, 'recorded');
+  writer.exec('BEGIN IMMEDIATE');
+  try {
+    writer.prepare('UPDATE file_availability_proofs SET verified_ms=?').run(2000);
+    assert.deepEqual(ledger.getCurrent(episode), { state: 'available', verifiedAtMs: 1000 });
+    assert.equal(ledger.getCurrent({ ...episode, fileId: 7 }).state, 'available');
+    assert.equal(ledger.getCurrent({ ...episode, fileId: 8 }).state, 'unknown');
+    assert.deepEqual(ledger.getRecentAvailableIds({ anidbId: 42 }), [1001]);
+    assert.deepEqual(ledger.getCurrentTitleCard({ anidbId: 42 }), { libraryId: 102, ratingKey: 500 });
+    assert.deepEqual(ledger.listCurrentTitles().items, [{ anidbId: 42, verifiedEpisodeCount: 1, lastVerifiedMs: 1000 }]);
+  } finally { writer.exec('ROLLBACK'); }
+});
+
 test('exact positive proofs persist and expire into previously available', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-file-proof-'));
   const dbPath = path.join(dir, 'state.sqlite');

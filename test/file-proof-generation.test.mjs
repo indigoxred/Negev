@@ -93,6 +93,38 @@ test('a changed Plex card or physical Part cannot receive a late exact proof', a
   }
 });
 
+test('multipart read filtering stays read-only and excludes stale retained rows on every surface', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'negev-composite-readonly-')), dbPath = path.join(root, 'state.sqlite');
+  const inventory = openShokoInventoryLedger(dbPath), index = openPlexCardIndex(dbPath);
+  const proofs = openFileProofLedger(dbPath, { positiveLifetimeMs: 1000, now: () => 500 });
+  const writer = new DatabaseSync(dbPath);
+  t.after(async () => { writer.close(); proofs.close(); index.close(); inventory.close(); await rm(root, { recursive: true, force: true }); });
+  for (const fileId of [7, 8]) inventory.recordFileObservation({ item: { ...item(), fileId }, observedMs: 100 });
+  const parts = [7, 8].map((fileId, i) => ({ fileId, libraryId: 102, ratingKey: 500, partId: 600 + i,
+    mediaId: 700, partIndex: i, partCount: 2, storageKey: `1:${2 + i}:5` }));
+  index.recordCard({ libraryId: 102, ratingKey: 500, kind: 'episode', observedMs: 100,
+    parts: parts.map(part => ({ ...part, candidateKey: part.storageKey, size: 5, plexPath: `/pure/${part.fileId}.mkv` })) });
+  const revision = { ...snapshot(dbPath), sources: [7, 8].map(fileId => ({ fileId, updated: item().updated, observedMs: 100 })) };
+  assert.equal(proofs.observeGuarded({ ...target, proof: { ...parts[0], parts }, revision, checkedMs: 200 }).state, 'recorded');
+  const verify = available => {
+    assert.equal(proofs.getCurrent(target).state, available ? 'available' : 'unknown');
+    for (const fileId of [7, 8]) assert.equal(proofs.getCurrent({ ...target, fileId }).state, available ? 'available' : 'unknown');
+    assert.deepEqual(proofs.getRecentAvailableIds({ anidbId: 42 }), available ? [1001] : []);
+    assert.deepEqual(proofs.getCurrentTitleCard({ anidbId: 42 }), available ? { libraryId: 102, ratingKey: 500 } : null);
+    assert.equal(proofs.listCurrentTitles().items.length, available ? 1 : 0);
+  };
+  writer.exec('BEGIN IMMEDIATE');
+  try { verify(true); } finally { writer.exec('ROLLBACK'); }
+  // Simulate a retained historical cache row whose source changed without a
+  // delivered invalidation. Reading must filter it without trying to delete it.
+  writer.prepare('UPDATE shoko_inventory_files SET updated=? WHERE file_id=8').run('2026-11-23T00:00:00Z');
+  writer.exec('BEGIN IMMEDIATE');
+  try {
+    verify(false);
+    assert.equal(writer.prepare('SELECT COUNT(*) n FROM file_availability_proofs').get().n, 1);
+  } finally { writer.exec('ROLLBACK'); }
+});
+
 test('a proof holds when its source ledgers are not installed', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-proof-generation-'));
   const proofs = openFileProofLedger(path.join(dir, 'state.sqlite'),
