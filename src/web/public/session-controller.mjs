@@ -78,7 +78,7 @@ export function createSessionController({
       displayCache.clear();
       byId('results').replaceChildren();
       byId('library-search-results').replaceChildren();
-      for (const id of ['library-list', 'season-list', 'airing-list', 'airing-season-list']) {
+      for (const id of ['library-list', 'season-list', 'discover-current-list', 'airing-list', 'airing-season-list']) {
         byId(id).replaceChildren();
       }
       byId('request-list').replaceChildren();
@@ -162,6 +162,8 @@ export function createSessionController({
     seasonalResponses.invalidate();
     dismissRequestDialogs();
     state.user = null;
+    byId('discover-current-list').replaceChildren();
+    byId('discover-current-season').hidden=true;
     cancelCatalogueReads();
     state.requestScope = 'mine';
     state.showAdult = true;

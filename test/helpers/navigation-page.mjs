@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';import {randomBytes} from 'node:crypto';
 import {buildUserApp} from '../../src/web/user-app.mjs';
 
-export async function navigationPageServer(){
+export async function navigationPageServer({checkScript}={}){
  const user={id:1,username:'Fixture',role:'member',sessionVersion:1,adultAllowed:true};
  const item={anidbId:42,title:'Navigation fixture',adult:false,type:'Movie'};let app;
  const check=`(async()=>{
@@ -29,7 +29,7 @@ export async function navigationPageServer(){
  })().catch(error=>{const out=document.createElement('pre');out.id='navigation-result';out.textContent='ERROR '+error.message;document.body.append(out);});`;
  const server=createServer(async(req,res)=>{
   try{
-   if(req.url==='/navigation-check.js'){res.setHeader('content-type','text/javascript');res.end(check);return;}
+   if(req.url==='/navigation-check.js'){res.setHeader('content-type','text/javascript');res.end(checkScript??check);return;}
    const response=await app.inject({url:req.url,method:req.method,headers:{...req.headers,'accept-encoding':'identity'}});
    const headers={...response.headers};delete headers['content-length'];res.writeHead(response.statusCode,headers);
    res.end(new URL(req.url,'http://local').pathname==='/'?response.body.replace('</body>','<script src="/navigation-check.js"></script></body>'):response.rawPayload);

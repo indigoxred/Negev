@@ -12,7 +12,7 @@ const seasons = new Set(['WINTER', 'SPRING', 'SUMMER', 'FALL']);
 const browseSeasons = new Set(['ALL', ...seasons]);
 const seasonOrder = new Map(['WINTER', 'SPRING', 'SUMMER', 'FALL'].map((value, index) => [value, index]));
 const kinds = new Set(['all', 'series', 'movies']);
-const statuses = new Set(['all', 'ongoing']);
+const statuses = new Set(['all', 'ongoing', 'released']);
 const sorts = new Set(['newest', 'oldest', 'title_asc', 'title_desc',
   'next_episode', 'score_desc', 'popular_desc']);
 const validTag = (value) => typeof value === 'string' &&
@@ -323,14 +323,13 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
         (year === 0 || entry.year === year) &&
         (season === 'ALL' || entry.season === season))
       : cached.groups.get(`${year}-${season}`) ?? [];
-    const tagEntries = status === 'ongoing'
-      ? seasonEntries.filter((entry) => entry.releaseStatus === 'ONGOING')
-      : seasonEntries;
+    const matchesStatus=entry=>status==='all'||(status==='ongoing' ? entry.releaseStatus==='ONGOING' : ['FINISHED','ONGOING','RELEASING'].includes(entry.releaseStatus));
+    const tagEntries=seasonEntries.filter(matchesStatus);
     const availableTags = [...new Set(tagEntries.flatMap((entry) => entry.tags))]
       .sort((a, b) => a.localeCompare(b));
     const selectedTags = tag ? tag.split(',').map((value) => value.trim().toLowerCase()) : [];
     const entries = seasonEntries
-      .filter((entry) => (status === 'all' || entry.releaseStatus === 'ONGOING') &&
+      .filter((entry) => matchesStatus(entry) &&
         (eligibleIds === undefined || eligibleIds.has(entry.anidbId)) &&
         (eligibleTitle === undefined || eligibleTitle(entry.anidbId)) &&
         (kind === 'all' || (kind === 'movies'
