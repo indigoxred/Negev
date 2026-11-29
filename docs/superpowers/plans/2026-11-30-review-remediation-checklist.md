@@ -9,7 +9,7 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 10. FIXED / UNMERGED — Exclude active independent claims before retained-pack uncertainty.
 11. FIXED / UNMERGED — Restore historical durable subtitle exclusions.
 12. FIXED / UNMERGED — Exact incoming bonus proof despite unrelated offline siblings.
-13. PENDING — Recover runtime queue after result-write failure.
+13. FIXED / UNMERGED — Recover runtime queue after result-write failure.
 14. PENDING — Qualify/correct qBittorrent auth recovery.
 15. PENDING — Fence stale Plex invalidation by observed generation.
 16. PENDING — Retain arrival retry until exact arriving file proved.
@@ -129,3 +129,5 @@ C2: FIXED / UNMERGED; base4f0a8c7; branch fix/review-restricted-metadata. HTTP/U
 D1 local evidence: 4486 unit tests passed,17 skipped,0failed; native wrapper exit0. Independent review found manual-choice recovery and advancing public proof gaps; both reproduced RED and fixed GREEN. 120 focused safety tests passed. No merge/deployment yet.
 
 D2 local evidence: actual pinned v336/v338 interrupted bonus-skip upgrades failed RED, current-code control passed. Fixed tests verify actual published directory and retained main subtitle. Offline-sibling production adapter failed RED; bonus-only positive observation now preserves all exact-inode/public-proof guards. 82 focused and85 independent review tests passed; full native4498passed/17skipped/0failed, wrapperexit0. PR544 (items9–10) remains awaiting CI; D2 not merged/deployed.
+
+D4 local evidence (item13): five real SQLite runtime failure cases plus live-search/shutdown controls;84focusedpass,41independentpass/no findings, full native4503passed/17skipped/0failed, wrapperexit0. Previous D2 batch pushed as PR545 ed53bc7 (items11–12); all unmerged batches still await exact-head CI in order.

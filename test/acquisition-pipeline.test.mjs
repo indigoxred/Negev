@@ -16,6 +16,63 @@ const authorizedSession = { get: async () => ({ state: 'authenticated',
   sessionId: 'synthetic_sid' }), invalidate: () => ({ state: 'invalidated' }) };
 const qbBaseUrl = 'http://qb:8080/';
 
+for (const savedAttempt of ['none', 'reserved', 'dispatch_unknown', 'none_repeated_failure', 'none_unavailable_ledger']) {
+  test(`runtime result-write failure reconciles idle claim safely: ${savedAttempt}`, async t => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'negev-runtime-result-recovery-'));
+    const dbPath = path.join(dir, 'state.sqlite');
+    const requests = openRequestLedger(dbPath);
+    const submitted = requests.submit({ requesterId: 1, requestKey: 'result-write', nowMs: 1,
+      intent: { state: 'ready', anidbId: 42, kind: 'series', episodeIds: [1001], monitorFuture: false } });
+    const acquisitions = openAcquisitionLedger(dbPath), handoffs = openHandoffLedger(dbPath);
+    const db = new DatabaseSync(dbPath);
+    let time = 100, calls = 0, attemptId;
+    const hasAttempt = ['reserved', 'dispatch_unknown'].includes(savedAttempt);
+    let inspectUnavailable = false;
+    const inspect = acquisitions.inspectRequestAttempts.bind(acquisitions);
+    acquisitions.inspectRequestAttempts = id => {
+      if (inspectUnavailable) throw new Error('ledger temporarily unavailable');
+      return inspect(id);
+    };
+    const pipeline = openAcquisitionPipeline({ dbPath, acquisitions, qbBaseUrl, sessionGate: authorizedSession,
+      now: () => time, processRequest: async ({ requestId }) => {
+        calls++;
+        if (hasAttempt) {
+          attemptId = acquisitions.reserve({ requestId, candidate: { indexerId: 7, guid: 'durable-attempt' },
+            episodeIds: [1001], nowMs: time }).attemptId;
+          acquisitions.bindPreparedTorrent({ attemptId, candidate: { indexerId: 7, guid: 'durable-attempt' }, hash: 'a'.repeat(40), nowMs: time });
+          if (savedAttempt === 'dispatch_unknown') assert.equal(acquisitions.beginDispatch({ attemptId, nowMs: time }).sendNow, true);
+        }
+        return { state: 'held', reason: 'no_safe_release' };
+      }, processStart: async () => {}, processCompletion: async () => {}, processPublish: async () => {} });
+    t.after(async () => { await pipeline.close(); db.close(); handoffs.close(); acquisitions.close(); requests.close(); await rm(dir, { recursive: true, force: true }); });
+    await pipeline.initialize();
+    db.exec("CREATE TRIGGER fail_result BEFORE UPDATE ON acquisition_request_checks WHEN NEW.state IS NOT NULL BEGIN SELECT RAISE(ABORT,'result write failed'); END");
+    assert.equal((await pipeline.tickRequests()).reason, 'queue_unavailable');
+    assert.equal(db.prepare('SELECT state FROM acquisition_request_checks WHERE request_id=?').get(submitted.requestId).state, null);
+    if (savedAttempt !== 'none_repeated_failure') db.exec('DROP TRIGGER fail_result');
+    inspectUnavailable = savedAttempt === 'none_unavailable_ledger';
+    if (savedAttempt === 'none_repeated_failure' || inspectUnavailable) {
+      for (let turn = 0; turn < 3; turn++) { time += 300_000; await pipeline.tickRequests(); }
+      assert.equal(calls, 1, 'failed persistence or unavailable inspection must not authorize a retry');
+      assert.equal(db.prepare('SELECT state FROM acquisition_request_checks WHERE request_id=?').get(submitted.requestId).state, null);
+      if (savedAttempt === 'none_repeated_failure') db.exec('DROP TRIGGER fail_result');
+      inspectUnavailable = false;
+    }
+    // No restart or explicit initialize: the paced runtime must repair itself.
+    for (let turn = 0; turn < 12; turn++) { time += 300_000; await pipeline.tickRequests(); }
+    const check = db.prepare('SELECT state,reason,next_due_ms FROM acquisition_request_checks WHERE request_id=?').get(submitted.requestId);
+    assert.equal(check.state, 'held');
+    if (!hasAttempt) assert.ok(calls > 1, 'only proven no-attempt work may retry automatically');
+    else {
+      assert.equal(calls, 1, 'durable attempt must never redispatch');
+      assert.equal(check.reason, 'interrupted_attempt_present');
+      assert.equal(check.next_due_ms, null);
+      assert.equal(acquisitions.getAttempt(attemptId).status, savedAttempt);
+      if (savedAttempt === 'dispatch_unknown') assert.equal(acquisitions.beginDispatch({ attemptId, nowMs: time }).sendNow, false);
+    }
+  });
+}
+
 test('targeted rescan runs before single-file replacement and cannot duplicate it', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-rescan-pipeline-'));
   const dbPath = path.join(dir, 'state.sqlite');
