@@ -6,8 +6,8 @@ export function createSearchCard({ element, markAdult, posterImage, publicPresen
     // ID-only results do not create labels or request posters until verified.
     if (!item.title) return markAdult(element('div', undefined, 'tracked-title'),
       { anidbId: item.anidbId }, { hideUnknown: true });
-    const button = element('button', undefined, 'result');
-    button.type = 'button';
+    const button = element('a', undefined, 'result');
+    button.href = titleRoute(item.anidbId);
     const tile = element('span', 'N', 'poster-fallback');
     tile.setAttribute('aria-hidden', 'true');
     const poster = posterImage(item);
@@ -22,7 +22,6 @@ export function createSearchCard({ element, markAdult, posterImage, publicPresen
     if (item.adult === true) copy.append(
       element('span', '18+', 'badge partial adult-label'));
     button.append(tile, copy);
-    button.addEventListener('click', () => { location.hash = titleRoute(item.anidbId); });
     return trackedCard(button, item, { hideUnknown: true });
   }
   return { searchResultCard };

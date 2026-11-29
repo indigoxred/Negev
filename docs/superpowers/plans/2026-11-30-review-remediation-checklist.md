@@ -3,16 +3,14 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item40 full native4621 passed,17 skipped,0 failed. Built-in browser verified all4 widths and native keyboard; independent review passed. Four new Linux browser fixtures await CI. Items1–38 merged;39–40 await CI. Deployment remains separate.
+Latest local verification: items41–44 full native4633 passed,17 skipped,0 failed;42focused tests pass. Independent review findings fixed with RED/GREEN; built-in browser verifies focus after replacement and native Space/Enter. Items1–40 merged;41–44 await CI. Deployment remains separate.
 
 ## Implementation, in completion order
 
-39. FIXED / UNMERGED — Live warm continuation417–488ms; controlled cold detail timeout12,529ms reduced to4,033ms via shared detail budget. Valid cached facts retained, unknowns hidden; exact historical cause and deployed improvement remain unverified.
-40. FIXED / UNMERGED — Real controller/CSS at375px overflow818px→375px;360/709/1200 also fit. Full labels, native Down selection and upcoming request guard preserved. Four Linux browser fixtures await CI.
-41. PENDING — Real search-result navigation links.
-42. PENDING — Focus heading/landmark on title entry.
-43. PENDING — Restore originating-result focus on return.
-44. PENDING — Correct Requests keyboard/control semantics.
+41. FIXED / UNMERGED — Search and Discover cards use native title links; modified-click behavior retained. Unchecked placeholders still expose no label/poster.
+42. FIXED / UNMERGED — New title route focuses stable main landmark once, without scroll jump or repeated hydration focus.
+43. FIXED / UNMERGED — Restore within original result list after Back and asynchronous replacement; include both Airing lists. Hidden/closed controls, same-title duplicates, user intent and session reset covered.
+44. FIXED / UNMERGED — Requests status uses a native pressed-button group; UI, accessibility state and styles agree. Built-in Space/Enter and actual-app regression pass.
 45. PENDING — Catalogue-supported year choices.
 46. PENDING — Upcoming labels/year/season on cards.
 47. PENDING — Discover defaults; keep Airing separate.
@@ -94,6 +92,9 @@ Latest local verification: item40 full native4621 passed,17 skipped,0 failed. Bu
 37. MERGED / VERIFIED — Guard awaited preferences before assignment and error display; session/account/route/response epochs cover null and stale valid data. Weekly schedule shares guards. PR563 merge2c88d5d9e5bfe4ef75b34b357320f2dcf4fd9e99, heade21d5ec, CI46316482203 all3jobs success.
 38. MERGED / VERIFIED — Empty Library copy waits for exhausted cursor and absence of cards. Empty continuations, later cards and previously loaded cards tested. PR563 merge2c88d5d9e5bfe4ef75b34b357320f2dcf4fd9e99, heade21d5ec, CI46316482203 all3jobs success.
 
+39. MERGED / VERIFIED — Live warm continuation417–488ms; controlled cold detail timeout12,529ms reduced to4,033ms via shared detail budget. Valid cached facts retained, unknowns hidden; exact historical cause and deployed improvement remain unverified. PR564 mergea3c05566c8d58a40e0e7fbe6ec34524a6a968baa, headfc1e59c, CI46317156054 all3jobs success.
+40. MERGED / VERIFIED — Real controller/CSS at375px overflow818px→375px;360/709/1200 also fit. Full labels, native Down selection and upcoming request guard preserved. Four Linux browser fixtures await CI. PR565 mergefe7c437d0734ec8a18a7ef859c84e926a967945d, headeb13425, CI46317749668 all3jobs success.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -128,7 +129,7 @@ Latest local verification: item40 full native4621 passed,17 skipped,0 failed. Bu
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item38 (PR563). Items39–40 await their own gates; controlled evidence is separate from installed workflow.
+101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item40 (PR565), including4selector layouts. Items41–44 await their own gate; controlled evidence remains separate from installed workflow.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 103. UNVERIFIED — Exact cause of the historical15-second scroll stall and installed performance after the item39 change.
 

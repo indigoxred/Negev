@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBrowseFixture } from './helpers/browse-controller-fixture.mjs';
 
+test('both Airing lists restore route position and focus after their fresh render',async()=>{
+ let restores=0;const f=createBrowseFixture({location:{hash:'#/airing'},restoreRoutePosition:()=>{restores++;},
+  ensureTrackingPreferences:async()=>({mode:'all',trackedAnidbIds:[]}),renderTrackedTitles:()=>{},
+  api:async url=>url.startsWith('/api/seasons')?{state:'ready',items:[],availableTags:[],nextAfter:null}:{state:'ready',week:'2026-W49',items:[]}});
+ f.byId('airing-form').querySelector=()=>f.deps.element();await f.controller.loadAiring();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(restores,2,'ongoing and weekly render each run the restore boundary');
+});
+
 for(const boundary of ['session','account','route','response'])for(const outcome of ['resolved-null','resolved-value','rejected'])test('late Airing preferences do not alter newer state after '+boundary+' '+outcome,async()=>{
  let finish,fail;const pending=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});
  const f=createBrowseFixture({location:{hash:'#/airing'},ensureTrackingPreferences:()=>pending});

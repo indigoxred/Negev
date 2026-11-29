@@ -1098,7 +1098,7 @@ main {
   font-weight:500
 }
 
-.request-tabs button[aria-selected=true] {
+.request-tabs button[aria-pressed=true] {
   border-color:var(--accent);
   color:var(--text)
 }
@@ -2520,11 +2520,11 @@ main {
   font-weight:400
 }
 
-.request-tabs button[aria-selected=true] {
+.request-tabs button[aria-pressed=true] {
   border:0
 }
 
-.request-tabs button[aria-selected=true]:after {
+.request-tabs button[aria-pressed=true]:after {
   content:'';
   position:absolute;
   bottom:5px;

@@ -364,8 +364,8 @@ export function createBrowseController({
         'No verified titles on this page. Search may find titles missing from the season map.',
         'empty-state'));
       for (const item of page.items) {
-        const button = markAdult(element('button', undefined, 'poster-card'), item);
-        button.type = 'button';
+        const button = markAdult(element('a', undefined, 'poster-card'), item);
+        button.href = titleRoute(item.anidbId);
         const frame = element('span', undefined, 'poster-frame');
         frame.append(posterImage(item));
         const copy = element('span', undefined, 'poster-copy');
@@ -386,10 +386,7 @@ export function createBrowseController({
         }
         if (item.adult) copy.append(element('span', '18+', 'badge partial'));
         button.append(frame, copy);
-        button.addEventListener('click', () => {
-          state.searchItems.set(item.anidbId, item);
-          location.hash = titleRoute(item.anidbId);
-        });
+        state.searchItems.set(item.anidbId, item);
         list.append(trackedCard(button, item));
       }
       if (page.nextAfter !== null) appendBrowsePageMarker('discover', list,
@@ -543,6 +540,7 @@ export function createBrowseController({
         list.append(element('p', 'No ongoing titles match these filters.',
           'empty-state'));
       }
+      restoreRoutePosition();
     } catch {
       if (!sessionResponses.isCurrent(session) ||
           !airingSeasonResponses.isCurrent(epoch) || state.user?.id !== userId ||
@@ -664,6 +662,7 @@ export function createBrowseController({
         });
         list.append(trackedCard(button, item));
       }
+      restoreRoutePosition();
     } catch {
       if (!current()) return;
       notice.textContent = 'This week’s AniDB schedule is unavailable right now.';
