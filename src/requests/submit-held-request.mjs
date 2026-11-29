@@ -31,7 +31,8 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       typeof authorizeRequester !== 'function') {
     throw new TypeError('Invalid held-request configuration');
   }
-  return async ({ requesterId, anidbId, scope, episodeIds, requestKey, releaseMode = 'auto' }) => {
+  return async ({ requesterId, anidbId, scope, episodeIds, requestKey, releaseMode = 'auto', authorizeCommit }) => {
+    if (authorizeCommit !== undefined && typeof authorizeCommit !== 'function') return held('invalid_request');
     if (!['auto','manual','auto_review'].includes(releaseMode)) return held('invalid_request');
     if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
         !Number.isSafeInteger(anidbId) || anidbId <= 0 ||
@@ -94,6 +95,12 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     // A watch without targets is already automatic; explicit Manual stays held.
     if (releaseMode === 'manual' && missingIds.length === 0) {
       return held('release_selection_requires_targets');
+    }
+    // Interactive authorization is synchronous here: no provider await may
+    // separate the initiating-session check from the durable write.
+    if (authorizeCommit) {
+      const denied = authorizeCommit({ restricted: detail.restricted });
+      if (denied) return denied;
     }
     return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
       intent: { ...intent, episodeIds: missingIds, title, restricted: detail.restricted }, nowMs: now() });

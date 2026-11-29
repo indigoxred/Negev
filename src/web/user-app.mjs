@@ -1172,7 +1172,19 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       if (deniedStatus) return reply.code(deniedStatus).send({ state: 'held', reason: 'account_access_changed', error: deniedStatus === 401 ? 'Sign in required' : '18+ access is disabled or unverified' });
       return ['preview','existing'].includes(opened.state)?opened:reply.code(409).send(opened);
     }
-    const result = await submitRequest({ ...body, requesterId: requester.id });
+    let commitDeniedStatus = null;
+    const authorizeCommit = httpRequest ? ({ restricted } = {}) => {
+      const user = currentUser(httpRequest);
+      commitDeniedStatus = !user || user.id !== requester.id ? 401
+        : restricted === true && user.adultAllowed !== true ? 403 : null;
+      return commitDeniedStatus ? { state: 'held', reason: 'account_access_changed' } : null;
+    } : undefined;
+    const commitDenied = () => reply.code(commitDeniedStatus).send({ state: 'held',
+      reason: 'account_access_changed', error: commitDeniedStatus === 401
+        ? 'Sign in required' : '18+ access is disabled or unverified' });
+    const result = await submitRequest({ ...body, requesterId: requester.id,
+      ...(authorizeCommit ? { authorizeCommit } : {}) });
+    if (commitDeniedStatus || authorizeCommit?.()) return commitDenied();
     if (result.state === 'busy') return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
     if (result.state === 'held' && Number.isSafeInteger(result.requestId)) {
       autoTrackSavedAiringRequest({ result, requesterId: requester.id,
@@ -1197,7 +1209,9 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       const pending = await queuePendingTitle({
         requesterId: requester.id, anidbId: body.anidbId,
         requestKey: body.requestKey, initialReason: result.reason,
+        ...(authorizeCommit ? { authorizeCommit } : {}),
         ...(body.releaseMode?{releaseMode:body.releaseMode}:{}) });
+      if (commitDeniedStatus) return commitDenied();
       if (pending?.state === 'pending' &&
           Number.isSafeInteger(pending.intentId) && pending.intentId > 0) {
         return reply.code(202).send(result.reason === 'release_state_unknown'

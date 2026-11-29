@@ -707,7 +707,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       publicAvailabilityConfigured: Boolean(plexObserver),
       now, submitRequest: (input) => submitRequest(input),
       queuePendingTitle: async ({ requesterId, anidbId, requestKey,
-        initialReason, releaseMode = 'auto' }) => {
+        initialReason, releaseMode = 'auto', authorizeCommit }) => {
         if (!Number.isSafeInteger(requesterId) || requesterId < 1 ||
             !Number.isSafeInteger(anidbId) || anidbId < 1 ||
             typeof requestKey !== 'string') {
@@ -721,6 +721,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             title.trim() !== title || title.length > 300 ||
             /[\x00-\x1f\x7f]/.test(title)) {
           return { state: 'held', reason: 'title_unavailable' };
+        }
+        if (authorizeCommit) {
+          const denied = authorizeCommit();
+          if (denied) return denied;
         }
         return pendingTitles.enqueue({ requesterId, anidbId,
           title, requestKey, nowMs: now(), initialReason, releaseMode });
