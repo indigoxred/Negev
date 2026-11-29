@@ -188,19 +188,21 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         findFileIds: async ({anidbId,episodeId}) => {
           const result=await readShokoEpisodeFiles({baseUrl:shoko.baseUrl,apiKey:shoko.apiKey,
             anidbId,episodeId,purpose:'availability',fetchImpl:providerFetchImpl});
-          if(result.state!=='ok' || result.complete!==true)throw Error('Shoko episode unavailable');
+          // Positive IDs remain useful when an unrelated sibling is offline.
+          // This nominates bounded exact reads; it never proves absence.
+          if(result.state!=='ok')throw Error('Shoko episode unavailable');
           return [...new Set(result.files.map(file=>file.fileId))];
         },
         rescan: ({ fileId }) => requestShokoFileRescan({
           baseUrl: shoko.baseUrl, apiKey: shoko.apiKey, fileId,
           fetchImpl: providerFetchImpl }),
-        verifyPlex: ({ requestId, anidbId, episodeId, fileId }) => {
+        verifyPlex: ({ requestId, anidbId, episodeId, fileId, storageKey }) => {
           const request = requests.getRequest(requestId);
           if (request?.anidbId !== anidbId ||
               !['series', 'movie'].includes(request.kind)) {
             return { state: 'unknown' };
           }
-          return observePublicTarget({ anidbId, episodeId, fileId,
+          return observePublicTarget({ anidbId, episodeId, fileId, storageKey,
             kind: request.kind });
         },
       });

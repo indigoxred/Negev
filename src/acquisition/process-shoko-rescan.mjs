@@ -307,7 +307,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
   }
   for (const { episodeId, fileId, storageKey } of recoveredEpisodes) {
     let publicResult;
-    try { publicResult = await verifyPlex({ requestId, anidbId, episodeId, fileId }); }
+    try { publicResult = await verifyPlex({ requestId, anidbId, episodeId, fileId, storageKey }); }
     catch { publicResult = null; }
     if (!includesProvenFile(publicResult,fileId,storageKey)) {
       return delay('awaiting_plex','plex_publication_pending');

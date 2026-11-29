@@ -8,10 +8,10 @@ Preserve: exact physical public proof, registered identity and configured roots;
 
 ## Numbered work and evidence
 
-- [ ] 1 Plex source-list outage retry provenance.
-- [ ] 2 Exact owned-file public proof for bonus settlement.
-- [ ] 3 Independently mapped unclaimed pack members beside active claims.
-- [ ] 4 Durable pending Auto reviews after lost acknowledgement.
+- [x] 1 Plex source-list outage retry provenance — PR534.
+- [x] 2 Exact owned-file public proof for bonus settlement — PR534.
+- [x] 3 Independently mapped unclaimed pack members beside active claims — PR534, including transactional Auto/manual exclusion rechecks.
+- [x] 4 Durable pending Auto reviews after lost acknowledgement — PR534.
 - [ ] 5 Responsive Admin controls, including long names and self/member controls.
 - [ ] 6 Future date labels without metadata changes.
 - [ ] 7 Reproduce/fix enabled watch-owner title ineligibility.
