@@ -5,12 +5,10 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 ## Implementation, in completion order
 
-9. FIXED / UNMERGED — Recover proven-unsent reserved packs after transient failure.
-10. FIXED / UNMERGED — Exclude active independent claims before retained-pack uncertainty.
 11. FIXED / UNMERGED — Restore historical durable subtitle exclusions.
 12. FIXED / UNMERGED — Exact incoming bonus proof despite unrelated offline siblings.
 13. FIXED / UNMERGED — Recover runtime queue after result-write failure.
-14. PENDING — Qualify/correct qBittorrent auth recovery.
+14. FIXED / UNMERGED — Qualify/correct qBittorrent auth recovery.
 15. PENDING — Fence stale Plex invalidation by observed generation.
 16. PENDING — Retain arrival retry until exact arriving file proved.
 17. PENDING — Defer incomplete whole-title checks.
@@ -79,6 +77,9 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 7. MERGED / VERIFIED — Unverified/rejected/bonus/sidecar filenames withheld; same PR543/CI. Saved group intent preserved; explicit replace/clear supported.
 8. MERGED / VERIFIED — Hidden history retains opaque actions/counts, strips catalogue coordinates/links/artwork; same PR543/CI.
 
+9. MERGED / VERIFIED — Exact unsent pack recovery; PR544 merge a9d5210c41b4aaa661bab237e8ee9c59f15c7947, head29b4bfb, CI46306001299 all3jobs success. Review fixes cover manual choice and advancing exact public proof.
+10. MERGED / VERIFIED — Active independent exclusion before retained uncertainty; same PR544/CI. Combined files, retained uncertainty, claim races and ambiguous sends stay guarded.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -113,7 +114,7 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 remains unmerged and needs its own CI.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; items11–14 still await their exact-head CI gates.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
@@ -131,3 +132,5 @@ D1 local evidence: 4486 unit tests passed,17 skipped,0failed; native wrapper exi
 D2 local evidence: actual pinned v336/v338 interrupted bonus-skip upgrades failed RED, current-code control passed. Fixed tests verify actual published directory and retained main subtitle. Offline-sibling production adapter failed RED; bonus-only positive observation now preserves all exact-inode/public-proof guards. 82 focused and85 independent review tests passed; full native4498passed/17skipped/0failed, wrapperexit0. PR544 (items9–10) remains awaiting CI; D2 not merged/deployed.
 
 D4 local evidence (item13): five real SQLite runtime failure cases plus live-search/shutdown controls;84focusedpass,41independentpass/no findings, full native4503passed/17skipped/0failed, wrapperexit0. Previous D2 batch pushed as PR545 ed53bc7 (items11–12); all unmerged batches still await exact-head CI in order.
+
+D5 local evidence (item14): official qBittorrent release-5.2.0 source confirms401 invalid credentials; fixed permanent latch, retained403/legacy rejection holds. Controlled actual HTTP tests show one login across concurrent callers and no day-later automatic retry, operator restart recovers. 21focused,15independentpass/no findings; full native4506passed/17skipped/0failed, wrapperexit0. Installed proxy/code semantics95 remain unverified. Runtime item13 pushed as PR546 head845575b.
