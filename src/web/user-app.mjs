@@ -868,7 +868,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       ownershipGate.status(id) === 'eligible';
     const activeWatchRequestId = findActiveWatch({
       requesterId: request.negevUser.id, anidbId: id });
-    const futureEpisodesPaused = activeWatchRequestId === null && findOtherPausedWatch({requesterId:request.negevUser.id,anidbId:id});
+    const futureEpisodesPaused = activeWatchRequestId === null && findOtherPausedWatch({requesterId:request.negevUser.id,anidbId:id,restricted:result.restricted});
     const futureEpisodesMonitored = activeWatchRequestId !== null ||
       findOtherActiveWatch({ requesterId: request.negevUser.id, anidbId: id });
     if (result.state === 'detail_pending') return { state: 'detail_pending',

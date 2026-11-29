@@ -51,10 +51,9 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       const activeWatchRequestId = ledger.findActiveWatch?.({ requesterId, anidbId });
       if (activeWatchRequestId) return { state: 'held', reason: 'already_monitored',
         requestId: activeWatchRequestId, created: false };
+      // Disabled/deleted owners can be reported without a metadata read.
+      // Enabled owners still need the fresh title classification below.
       if (ledger.findOtherPausedWatch?.({requesterId,anidbId})) return held('watch_paused_elsewhere');
-      if (ledger.findOtherActiveWatch?.({ requesterId, anidbId })) {
-        return held('already_monitored_elsewhere');
-      }
     }
     const detail = await collectAniDbDetail({ anidbId, loadPage: loadDetail });
     if (detail.state !== 'details') {
@@ -69,6 +68,10 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     if (policy?.active !== true) return held('authorization_unavailable');
     if (detail.restricted && policy.adultAllowed !== true) {
       return held('adult_access_disabled');
+    }
+    if (scope === 'installment') {
+      if (ledger.findOtherPausedWatch?.({requesterId,anidbId,restricted:detail.restricted})) return held('watch_paused_elsewhere');
+      if (ledger.findOtherActiveWatch?.({requesterId,anidbId})) return held('already_monitored_elsewhere');
     }
     const title = detail.title.trim();
     if (!title || title.length > 300 || /[\x00-\x1f\x7f]/.test(title)) {
@@ -93,6 +96,6 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       return held('release_selection_requires_targets');
     }
     return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
-      intent: { ...intent, episodeIds: missingIds, title }, nowMs: now() });
+      intent: { ...intent, episodeIds: missingIds, title, restricted: detail.restricted }, nowMs: now() });
   };
 }
