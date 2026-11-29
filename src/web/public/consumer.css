@@ -923,6 +923,7 @@ main {
 }
 
 .episode-tools {
+  min-width:0;
   border-top:1px solid var(--line);
   padding-top:18px;
   margin:14px 0
@@ -1550,13 +1551,21 @@ details.request-group:not([open])>.request-group-rows {
 }
 
 .availability-check {
+  min-width:0;
   padding:18px 0;
   border-top:1px solid var(--line)
 }
 
 .availability-check label {
+  min-width:0;
   display:grid;
   gap:8px
+}
+
+.availability-check select {
+  width:100%;
+  min-width:0;
+  max-width:100%
 }
 
 /* Responsive composition: intermediate widths first, then touch layouts. */
