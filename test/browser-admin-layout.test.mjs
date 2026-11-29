@@ -28,7 +28,8 @@ for (const width of [360,375,709,1200]) test(`Admin controls fit at ${width}px w
       assert.ok(result.width<=width&&result.width>=width-20,'fixture uses the requested iframe viewport');
       assert.equal(result.controls.length,9,'self two, member three, disabled member four actions');
       assert.deepEqual(result.selfControls,['18+ allowed','Reset password']);
-      assert.ok(result.scrollWidth<=result.width,JSON.stringify(result));
+      assert.equal(result.aligned,true,'owner/member action columns align');
+  assert.ok(result.scrollWidth<=result.width,JSON.stringify(result));
       assert.ok(result.controls.every(box=>box.left>=0&&box.right<=result.width&&box.width>0&&box.height>0),JSON.stringify(result));
       assert.match(result.labels[1],/AnExtremelyLongButValidUsername32/);
     } finally {await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}

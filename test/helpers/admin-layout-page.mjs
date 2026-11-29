@@ -26,7 +26,9 @@ export async function adminLayoutServer() {
       await controller.loadUsers(); await document.fonts.ready;
       const controls = [...byId('admin-users').querySelectorAll('button')].filter(button=>!button.hidden);
       const width = document.documentElement.clientWidth;
-      const result = {width,
+      const rows=[...byId('admin-users').children];
+      const aligned=[1,2].every(column=>rows.every(row=>Math.abs(row.children[column].getBoundingClientRect().left-rows[0].children[column].getBoundingClientRect().left)<1));
+      const result = {width,aligned,
         scrollWidth:document.documentElement.scrollWidth,
         controls:controls.map(button=>{const box=button.getBoundingClientRect();return {
           label:button.textContent,left:box.left,right:box.right,width:box.width,height:box.height};}),

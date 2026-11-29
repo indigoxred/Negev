@@ -3873,3 +3873,12 @@ main {
 .weekly-jump { display:none }
 #weekly-title { scroll-margin-top:24px }
 @media (max-width:1000px) { .weekly-jump { display:inline-flex } }
+
+.user-setting.account-row { display:grid;grid-template-columns:minmax(0,1fr) 140px 170px 170px;gap:12px;align-items:center }
+.account-name { min-width:0;overflow-wrap:anywhere }
+.account-access-actions { display:grid;gap:8px }
+@media (max-width:800px) {
+  .user-setting.account-row { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .account-name,.account-access-actions { grid-column:1 / -1 }
+  .account-access-actions { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}

@@ -144,6 +144,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     } catch (error) { if (sessionResponses.isCurrent(session)) message(error.message, true); }
   }
 
+  const inviteDateFormat=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
   const inviteStatusText = { active: 'Active', used: 'Used', expired: 'Expired', revoked: 'Revoked' };
 
   async function loadInvites(append=false,beforeId=null) {
@@ -166,7 +167,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       list.append(...page.items.map((invite) => {
         const row = element('div', undefined, 'user-setting');
         const when = (ms) => Number.isSafeInteger(ms) && ms >= 0 && Number.isFinite(new Date(ms).getTime())
-          ? new Date(ms).toLocaleDateString() : null;
+          ? inviteDateFormat.format(new Date(ms)) : null;
         const used = when(invite.usedMs), expires = when(invite.expiresMs), revoked = when(invite.revokedMs);
         const detail = invite.status === 'used'
           ? `used by ${invite.usedBy ?? 'a removed account'}${used ? ` on ${used}` : ''}`
@@ -220,8 +221,8 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       state.usersLoaded = true;
       list.replaceChildren();
       for (const user of page.items) {
-        const row = element('div', undefined, 'user-setting');
-        const label = element('span');
+        const row = element('div', undefined, 'user-setting account-row');
+        const label = element('span',undefined,'account-name');
         const showLabel = () => {
           label.textContent = `${user.username} · ${user.role}${user.disabled ? ' · disabled' : ''}`;
         };
@@ -269,6 +270,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
           finally { if (mutationCurrent()) reset.disabled = false; }
         });
         row.append(reset);
+        const actions=element('div',undefined,'account-access-actions');actions.hidden=user.id===state.user.id;row.append(actions);
         if (user.id !== state.user.id) {
           const access = element('button', user.disabled ? 'Enable account' : 'Disable account',
             'quiet');
@@ -317,7 +319,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
               void loadUsers();
             } catch (error) { if (mutationCurrent()) { message(error.message, true); remove.disabled = false; } }
           });
-          row.append(access, remove);
+          actions.append(access, remove);
         }
         list.append(row);
       }

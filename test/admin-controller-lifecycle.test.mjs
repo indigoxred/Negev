@@ -174,3 +174,16 @@ test('admin review request reference has its own readable line without a leading
  const f=fixture(),read=f.controller.loadOperationalReview();f.pending[0].finish({items:[{attemptId:8,requestId:9,anidbId:10,title:'Long title',stage:'start_hold',reason:'retry'}],nextAfterAttemptId:null});await read;
  const ref=f.byId('review-list').querySelector('.request-number');assert.ok(ref);assert.equal(ref.textContent,'Request #9');
 });
+
+test('invitation dates use the same readable local date, time and zone as requests',async()=>{
+ const f=fixture(),read=f.controller.loadInvites();const createdMs=Date.UTC(2026,10,29,1,2),expiresMs=createdMs+86400000;
+ f.pending[0].finish({items:[{id:7,status:'active',createdMs,expiresMs,createdBy:'Owner'}]});await read;
+ const format=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
+ const copy=text(f.byId('admin-invites'));assert.ok(copy.includes(format.format(new Date(createdMs))));assert.ok(copy.includes(format.format(new Date(expiresMs))));assert.doesNotMatch(copy,/Invalid Date/);
+});
+test('account rows keep matching action columns without self-disable or self-delete controls',async()=>{
+ const f=fixture(),read=f.controller.loadUsers();f.pending[0].finish({items:[{id:1,username:'Owner',role:'admin',adultAllowed:true,disabled:false},{id:3,username:'Member',role:'member',adultAllowed:true,disabled:false}]});await read;
+ const rows=f.byId('admin-users').children;for(const row of rows){assert.equal(row.className,'user-setting account-row');assert.equal(row.children.length,4);assert.equal(row.children[2].textContent,'Reset password');assert.equal(row.children[3].className,'account-access-actions');}
+ assert.equal(rows[0].children[3].children.length,0);assert.equal(button(rows[0],'Disable account'),undefined);assert.equal(button(rows[0],'Delete account'),undefined);
+ assert.ok(button(rows[1],'Disable account'));assert.equal(button(rows[1],'Delete account').hidden,true);
+});

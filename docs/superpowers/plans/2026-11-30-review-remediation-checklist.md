@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items60–64 full native4659 passed,17 skipped,0 failed; independent29focused/no issues. Items1–47 merged;48–64 await CI/merge except analytics observed off and conditional57 unverified. Deployment remains separate.
+Latest local verification: items65–69 full native4661 passed,17 skipped,0 failed; independent37focused/no issues. Built-in account layouts360/375/709/1200 fit and align; no unsafe self controls. Items1–47 merged;remaining batches await CI/merge; conditional57 unverified. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -23,11 +23,11 @@ Latest local verification: items60–64 full native4659 passed,17 skipped,0 fail
 62. FIXED / UNMERGED — Header reuses existing32px artwork,3,156B instead of76,798B; other icon URLs retained.
 63. FIXED / UNMERGED — Original2,989,447B artwork loads once on demand, not at startup. Same URL/bytes/revalidation; not downloaded by app page.
 64. FIXED / UNMERGED — Legacy/release aliases share encoded bytes/tags, preserving distinct cache policies and security headers. Real route probe2compressions->1.
-65. PENDING OPTIONAL — Invitation-date readability/consistency.
-66. PENDING OPTIONAL — Honest loaded-count wording.
-67. PENDING OPTIONAL — Owner/member alignment without unsafe self-controls.
-68. PENDING OPTIONAL — Availability copy preserving distinct evidence meanings.
-69. PENDING OPTIONAL — Assess richer Library coverage without false completeness.
+65. FIXED / UNMERGED — Invitation dates include readable local date/time/zone using the Requests pattern; invalid dates remain unavailable.
+66. VERIFIED / NO CODE CHANGE — History headings and older-page feedback explicitly count loaded rows; preserve partial counts rather than invent totals.
+67. FIXED / UNMERGED — Account actions align in shared columns; phone grid wraps. Self-disable/delete absent; disabled-only delete unchanged.
+68. VERIFIED / NO CODE CHANGE — Presence, exact aired coverage, playable show items and scheduled episodes retain distinct labels; aggregation never implies completion.
+69. VERIFIED / NO CODE CHANGE — Existing Library service/HTTP already forwards validated cached exact regular coverage; cards show partial/full/aired fractions or unconfirmed fallback. No new provider reads or invented completeness.
 
 ## Complete / baseline verified
 
