@@ -1,4 +1,5 @@
 import { createSessionController } from './session-controller.mjs';
+import { createRouteFocus } from './route-focus.mjs';
 import { createStartupDiagnostics } from './startup-diagnostics.mjs';
 import { createReleaseController } from './release-controller.mjs';
 import { createApiClient } from './api-client.mjs';
@@ -64,14 +65,17 @@ document.querySelector('.skip-link')?.addEventListener('click', event => {
 });
 // Native showModal/close restores the visible title action through nested pickers.
 const routePositions = new Map();
+const routeFocus=createRouteFocus({document,location,byId});
 let renderedHash = null;
 let pendingScrollRestore = null;
 function resetRoutePosition() {
+  routeFocus.reset();
   routePositions.clear();
   pendingScrollRestore = null;
   renderedHash = null;
 }
 function restoreRoutePosition() {
+  routeFocus.restore();
   if (!pendingScrollRestore || pendingScrollRestore.hash !== location.hash) return;
   const { y } = pendingScrollRestore;
   if (y > 0 && document.documentElement.scrollHeight < y + window.innerHeight - 1) return;
@@ -79,7 +83,7 @@ function restoreRoutePosition() {
   window.scrollTo({ top: y, behavior: 'instant' });
 }
 for (const type of ['wheel', 'touchstart', 'pointerdown']) window.addEventListener(type,
-  () => { pendingScrollRestore = null; }, { passive: true });
+  () => { pendingScrollRestore = null; routeFocus.cancel(); }, { passive: true });
 window.addEventListener('scroll', () => {
   if (renderedHash && renderedHash === location.hash && !pendingScrollRestore) routePositions.set(renderedHash, window.scrollY);
 }, { passive: true });
@@ -89,6 +93,7 @@ document.addEventListener('click', (event) => {
   }
 });
 document.addEventListener('keydown', (event) => {
+  routeFocus.cancel();
   if (event.key !== 'Escape') return;
   for (const menu of document.querySelectorAll(dropdownSelector)) {
     const hadFocus = menu.contains(document.activeElement);
@@ -197,6 +202,7 @@ function renderRoute() {
   document.body.dataset.page = page;
   const browseDestination = browseReturnDestination(route);
   if (browseDestination) state.lastBrowseDestination = browseDestination;
+  routeFocus.navigate({hash:location.hash,page,anidbId:route.anidbId});
   for (const name of ['discover', 'airing', 'library', 'requests', 'title', 'admin']) {
     byId(`view-${name}`).hidden = name !== page;
   }
@@ -261,7 +267,7 @@ function renderRoute() {
       byId('request-history').hidden=false;
       byId('request-watching').hidden=true;
       for(const tab of document.querySelectorAll('[data-request-tab]'))
-        tab.setAttribute('aria-selected',String(tab.dataset.requestTab!=='watching'));
+        tab.setAttribute('aria-pressed',String(tab.dataset.requestTab!=='watching'));
     }
     void loadRequests();
   } else if (page === 'airing') {
@@ -280,7 +286,7 @@ for (const tab of document.querySelectorAll('[data-request-tab]')) {
     byId('request-history').hidden = watching;
     byId('request-watching').hidden = !watching;
     for (const button of document.querySelectorAll('[data-request-tab]')) {
-      button.setAttribute('aria-selected', String(button === tab));
+      button.setAttribute('aria-pressed', String(button === tab));
     }
   });
 }
