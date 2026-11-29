@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items30–31 full native4577 passed,17 skipped,0 failed;56 focused tests and independent review pass. Items1–27 merged after exact-head CI. Items28–31 remain unmerged pending CI. Deployment remains separate.
+Latest local verification: item32 full native4581 passed,17 skipped,0 failed;31 focused tests and independent review pass. Items1–27 merged. Items28–32 await exact-head CI; rollback browser scenarios passed, but a related-lookup test race was corrected and awaits rerun. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -11,7 +11,7 @@ Latest local verification: items30–31 full native4577 passed,17 skipped,0 fail
 29. FIXED / UNMERGED — Fresh exclusive output directory preserves previous evidence; atomic manifest publish after unchanged full qualification. Failure diagnostics retained without success;3 regressions pass.
 30. FIXED / UNMERGED — Detached request activity lasts through settlement; separate request outcome/time, no false completion at launch or idle rotation. Media pacing and shutdown tests pass.
 31. FIXED / UNMERGED — Bounded due/identity cursor advances despite failed retry writes;25 due bonuses progress at75s cadence. One active observation and all ledger exclusions preserved.
-32. PENDING — Consistent bounded aggregate indexer responses.
+32. FIXED / UNMERGED — Aggregate capped at1000 per configured indexer (20k maximum),2MB decoded body, every-row validation and200-result local cap retained.1001/6000/20k valid controls pass; installed aggregation remains unmeasured.
 33. PENDING — Cold-ranking timestamp handling.
 34. PENDING — Stable/rejected ranking continuation across revisions.
 35. PENDING — Bounded classification concurrency/deadline.

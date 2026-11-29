@@ -5,6 +5,29 @@ import { createRequestCandidateDiscovery } from '../src/acquisition/request-cand
 
 const config = { baseUrl: 'http://prowlarr.internal:9696', apiKey: 'synthetic-key', indexerIds: [7, 9] };
 
+for(const count of [1001,6000])test('bounded six-indexer aggregate of '+count+' retains fair local selection',async()=>{
+ const ids=[1,2,3,4,5,6];const data=Array.from({length:count},(_,i)=>({guid:'r'+i,indexerId:ids[i%6],title:'Example',size:1,protocol:'torrent'}));
+ let calls=0;const result=await searchReleaseCandidates({...config,indexerIds:ids,query:'Example',extended:true,limit:200,
+  fetchImpl:async()=>{calls++;return Response.json(data);}});
+ assert.equal(result.state,'candidates');assert.equal(result.items.length,200);assert.equal(calls,1);
+ assert.deepEqual(result.items.slice(0,12).map(x=>x.indexerId),[...ids,...ids]);
+});
+test('aggregate acceptance retains per-indexer, decoded-byte and every-row bounds',async()=>{
+ const ids=[1,2,3,4,5,6],row=i=>({guid:'r'+i,indexerId:1,title:'Example',size:1,protocol:'torrent'});
+ const overfull=Array.from({length:1001},(_,i)=>row(i));
+ const malformed=Array.from({length:1001},(_,i)=>({...row(i),indexerId:ids[i%6]}));malformed.at(-1).seeders=-1;
+ const oversized=Array.from({length:6000},(_,i)=>({...row(i),indexerId:ids[i%6],title:'x'.repeat(500)}));
+ for(const data of [overfull,malformed,oversized])assert.deepEqual(await searchReleaseCandidates({...config,indexerIds:ids,query:'Example',extended:true,limit:200,
+  fetchImpl:async()=>Response.json(data)}),{state:'unavailable'});
+});
+test('maximum configured indexer count still has a finite aggregate and local page bound',async()=>{
+ const ids=Array.from({length:20},(_,i)=>i+1),data=ids.flatMap(indexerId=>Array.from({length:1000},(_,i)=>({guid:'r'+i,indexerId,title:'E',size:1,protocol:'torrent'})));
+ assert.ok(Buffer.byteLength(JSON.stringify(data))<2000000);
+ const result=await searchReleaseCandidates({...config,indexerIds:ids,query:'Example',extended:true,limit:200,fetchImpl:async()=>Response.json(data)});
+ assert.equal(result.state,'candidates');assert.equal(result.items.length,200);
+ assert.deepEqual(result.items.slice(0,20).map(x=>x.indexerId),ids);
+});
+
 test('manual search can inspect bounded additional result pages without changing the automatic cap',async()=>{
  const rows=Array.from({length:120},(_,i)=>({guid:`release-${i}`,indexerId:i%2?9:7,
    title:`Example ${i} 1080p`,size:1000,protocol:'torrent',seeders:20}));

@@ -1,5 +1,5 @@
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
-import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
+import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './release-candidate-limits.mjs';
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
 import { compareReleases, hasTargetEpisodeHint } from './release-preference.mjs';
 
@@ -52,7 +52,7 @@ export async function searchReleaseCandidates({
     });
     if (response.status !== 200) { await cancelResponseBody(response); return { state: 'unavailable' }; }
     const data = await readBoundedJson(response, 2_000_000);
-    if (!Array.isArray(data) || data.length > 1_000 || data.some((item) =>
+    if (!Array.isArray(data) || data.length > MAX_PROWLARR_ROWS_PER_INDEXER * indexerIds.length || data.some((item) =>
       typeof item?.guid !== 'string' || !item.guid || item.guid.length > MAX_RELEASE_GUID_LENGTH ||
       !indexerIds.includes(item.indexerId) || typeof item.title !== 'string' ||
       !item.title.trim() || item.title.length > 500 ||
@@ -63,8 +63,12 @@ export async function searchReleaseCandidates({
     }
     // Prowlarr's limit is applied per indexer. Its aggregate can contain a
     // full page from one indexer before any row from the next one.
+    const rowCounts = new Map(indexerIds.map(id=>[id,0]));
     const byIndexer = new Map(indexerIds.map((id) => [id, []]));
     for (const item of data) {
+      const count=rowCounts.get(item.indexerId)+1;
+      if(count>MAX_PROWLARR_ROWS_PER_INDEXER)return {state:'unavailable'};
+      rowCounts.set(item.indexerId,count);
       if (item.protocol === 'torrent') byIndexer.get(item.indexerId).push(item);
     }
     // Prowlarr can return a valid exact episode below its first page of
