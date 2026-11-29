@@ -134,17 +134,20 @@ export function openAniListRankingCache({ dbPath, fetchImpl = fetch,
     async read(scope) {
       if (!scopes.has(scope) || closed) throw new TypeError('Invalid ranking scope');
       let value = snapshot(scope);
-      const time = now();
+      let time = now();
       if (value && value.checkedMs <= time &&
           value.checkedMs + REFRESH_MS > time) {
         return { state: 'ready', ...value };
       }
       const recent = lastAttempt.get(scope);
       const deferred = retryAfter.get(scope);
-      if (recent === undefined || recent > time || (deferred === undefined ? recent + RETRY_MS : deferred) <= time) {
+      if (!value && inflight.has(scope)) await inflight.get(scope);
+      else if (recent === undefined || recent > time || (deferred === undefined ? recent + RETRY_MS : deferred) <= time) {
         if (value) void refresh(scope);
         else await refresh(scope);
       }
+      if (closed) return { state: 'unavailable' };
+      time = now();
       value = snapshot(scope);
       return value && value.checkedMs <= time &&
         value.checkedMs + STALE_MS > time

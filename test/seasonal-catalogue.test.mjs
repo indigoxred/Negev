@@ -14,6 +14,24 @@ const row = (title, ...anidbIds) => ({
 const reply = (body) => new Response(JSON.stringify(body), { status: 200,
   headers: { 'content-type': 'application/json' } });
 
+for(const transition of ['rank-refresh','fallback-ready','ready-fallback'])test('catalogue continuation rejects changed ordering: '+transition,async()=>{
+ let changed=false;
+ const reader=createSeasonalCatalogue({now:()=>1000,rankings:{read:async()=>{
+  if(transition==='fallback-ready'&&!changed||transition==='ready-fallback'&&changed)return{state:'unavailable'};
+  const ids=changed||transition==='ready-fallback'?[3,2,1]:[1,2,3];
+  const rows=ids.map((malId,i)=>({malId,rank:i+1,score:9-i,members:100-i}));return{state:'ready',checkedMs:1000,score:rows,popular:rows};}},
+  fetchImpl:async url=>url.endsWith('/api/v1/map')?reply({lastUpdate:'2026-11-05',data:[1,2,3].map(id=>({...row('Title '+id,id),sources:['https://anidb.net/anime/'+id,'https://myanimelist.net/anime/'+id]}))})
+   :reply({anidb_id:Number(url.split('/').at(-1)),title:'Verified',type:'TV Series',restricted:false})});
+ const input={year:0,season:'ALL',sort:'score_desc',limit:2};const first=await reader.read(input);
+ assert.match(first.catalogueRevision,/^[0-9a-f]{64}$/);
+ const stable=await reader.read({...input,after:first.nextAfter,revision:first.catalogueRevision});
+ assert.equal(stable.items.length,1);assert.equal(stable.catalogueRevision,first.catalogueRevision);
+ assert.equal(new Set([...first.items,...stable.items].map(x=>x.anidbId)).size,3);
+ changed=true;
+ assert.deepEqual(await reader.read({...input,after:first.nextAfter,revision:first.catalogueRevision}),{state:'changed'},'never append a different order at an old offset');
+ const fresh=await reader.read(input);assert.notEqual(fresh.catalogueRevision,first.catalogueRevision);
+});
+
 test('season pages keep exact unique AniDB IDs and label adult titles', async () => {
   const calls = [];
   const map = { lastUpdate: '2026-11-05', data: [
@@ -30,7 +48,7 @@ test('season pages keep exact unique AniDB IDs and label adult titles', async ()
   }, now: () => 1000 });
   const first = await reader.read({ year: 2026, season: 'FALL', limit: 2 });
   assert.deepEqual(first, { state: 'ready', year: 2026, season: 'FALL',
-    sourceDate: '2026-11-05', availableTags: [], total: 3,
+    sourceDate: '2026-11-05', availableTags: [], total: 3, catalogueRevision:first.catalogueRevision,
     items: [{ anidbId: 1, title: 'AniDB 1',
       type: 'TV Series', releaseStatus: 'RELEASING', adult: false,
       chineseProduction: false },

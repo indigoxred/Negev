@@ -1,4 +1,5 @@
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
+import {createHmac,randomBytes} from 'node:crypto';
 
 const MAP_URL = 'https://animap.id/api/v1/map';
 const ANIDB_URL = 'https://animap.id/api/anidb/';
@@ -187,6 +188,7 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
     throw new TypeError('Invalid seasonal catalogue configuration');
   }
   let restored = null;
+  const revisionKey = randomBytes(32);
   try { restored = snapshotStore?.load() ?? null; } catch { /* Optional cache. */ }
   const bootMs = now();
   if (!Number.isSafeInteger(bootMs) || restored?.checkedMs > bootMs ||
@@ -283,7 +285,7 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
     return chineseIds.has(anidbId);
   }, async read({ year, season, after = 0, limit = 12,
     kind = 'all', tag = '', status = 'all', sort = 'newest',
-    eligibleIds, eligibleTitle } = {}) {
+    eligibleIds, eligibleTitle, revision } = {}) {
     if (!Number.isSafeInteger(year) || year !== 0 && (year < 1900 || year > 2100) ||
         !browseSeasons.has(season) || !Number.isSafeInteger(after) || after < 0 ||
         !Number.isSafeInteger(limit) || limit < 1 || limit > 20 ||
@@ -291,7 +293,8 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
         (eligibleIds !== undefined && (!(eligibleIds instanceof Set) ||
           [...eligibleIds].some((id) => !validId(id)))) ||
         (eligibleTitle !== undefined && typeof eligibleTitle !== 'function') ||
-        !sorts.has(sort)) {
+        !sorts.has(sort) || revision !== undefined &&
+          (typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision))) {
       throw new TypeError('Invalid season page');
     }
     const time = now();
@@ -419,6 +422,12 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
       entries.sort((a, b) => direction * a.title.localeCompare(b.title) ||
         a.anidbId - b.anidbId);
     }
+    // Offset continuation is safe only within the same ordered identity set.
+    // A keyed opaque digest does not expose IDs filtered out by account policy.
+    const catalogueRevision = createHmac('sha256',revisionKey).update(JSON.stringify({
+      year,season,kind,tag,status,sort,ids:entries.map(entry=>entry.anidbId)
+    })).digest('hex');
+    if(after>0 && revision !== undefined && revision !== catalogueRevision)return {state:'changed'};
     const page = entries.slice(after, after + limit);
     if (scoreCache && status !== 'ongoing' &&
         sort !== 'score_desc' && sort !== 'popular_desc') {
@@ -450,7 +459,7 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
               members: snapshot.members, checkedMs: snapshot.checkedMs } } : {}) };
       });
     return { state: mapState === 'stale' ? 'stale' : partial ? 'partial' : 'ready',
-      year, season, sourceDate: cached.sourceDate, items, availableTags,
+      year, season, sourceDate: cached.sourceDate, items, availableTags, catalogueRevision,
       total: entries.length,
       ...(orderState ? { orderState } : {}),
       ...(scorePending ? { scorePending: true } : {}),

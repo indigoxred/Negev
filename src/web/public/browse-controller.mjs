@@ -153,6 +153,10 @@ export function createBrowseController({
         epoch = responses.current();
       });
       marker.append(retry);
+    }, showChanged(refresh) {
+      marker.replaceChildren(element('p','The catalogue order changed. Refresh this list to continue.','muted'));
+      const button=element('button','Refresh this list','text-link');button.type='button';
+      button.addEventListener('click',()=>{if(current())void refresh();});marker.append(button);
     } };
     let started = false;
     const start = () => {
@@ -286,7 +290,7 @@ export function createBrowseController({
     notice.replaceChildren(copy, retry);
   }
 
-  async function loadSeasonal({ year, season, after, kind, tag, sort = 'newest' },
+  async function loadSeasonal({ year, season, after, kind, tag, sort = 'newest', revision },
     scoreRefresh = 0, continuation = null) {
     const append = continuation !== null;
     if (!append) { stopBrowsePageObserver('discover'); prefetchBudgets.discover.reset(); }
@@ -309,6 +313,7 @@ export function createBrowseController({
     try {
       const params = new URLSearchParams({ year: String(year), season });
       if (after) params.set('after', String(after));
+      if (after && revision) params.set('revision', revision);
       if (kind !== 'all') params.set('kind', kind);
       if (tag) params.set('tag', tag);
       if (sort !== 'newest') params.set('sort', sort);
@@ -316,6 +321,11 @@ export function createBrowseController({
       if (!sessionResponses.isCurrent(session) ||
           !seasonalResponses.isCurrent(epoch) || state.user?.id !== userId ||
           location.hash !== route) return;
+      if(page.state==='changed') {
+        if(continuation)continuation.showChanged(()=>loadSeasonal({year,season,kind,tag,sort,after:0}));
+        else catalogueReadError(notice,list);
+        return;
+      }
       if (page.state === 'unavailable') {
         if (append) continuation.showError();
         else catalogueReadError(notice, list);
@@ -386,7 +396,7 @@ export function createBrowseController({
       }
       if (page.nextAfter !== null) appendBrowsePageMarker('discover', list,
         (retry) => loadSeasonal({ year, season, after: page.nextAfter,
-          kind, tag, sort }, 0, retry));
+          kind, tag, sort, revision:page.catalogueRevision }, 0, retry));
       restoreRoutePosition();
       if (!append && page.scorePending && scoreRefresh < 2) {
         setTimeout(() => {
@@ -445,10 +455,13 @@ export function createBrowseController({
   let airingBrowseAfter = 0;
 
   async function loadCurrentAiring(session, epoch, userId, after = 0,
-    continuation = null) {
+    continuation = null, revision) {
     const route = location.hash;
     const list = byId('airing-season-list');
     const notice = byId('airing-season-state');
+    // Once paging starts, a first-page ranking refresh must not replace the
+    // list beneath its pending continuation or its explicit refresh prompt.
+    if (after > 0) airingBrowseAfter = after;
     if (after === 0) {
       airingBrowseAfter = 0; prefetchBudgets.airing.reset();
       stopBrowsePageObserver('airing');
@@ -466,11 +479,17 @@ export function createBrowseController({
     if (kind !== 'all') params.set('kind', kind);
     if (tag) params.set('tag', tag);
     if (after) params.set('after', String(after));
+    if (after && revision) params.set('revision', revision);
     try {
       const page = await api(`/api/seasons?${params}`, { catalogueCurrent: () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) && state.user?.id === userId && location.hash === route });
       if (!sessionResponses.isCurrent(session) ||
           !airingSeasonResponses.isCurrent(epoch) || state.user?.id !== userId ||
           location.hash !== route) return;
+      if(page.state==='changed') {
+        if(continuation)continuation.showChanged(()=>loadCurrentAiring(session,epoch,userId));
+        else notice.textContent='The catalogue order changed. Refresh the list to continue.';
+        return;
+      }
       if (page.state === 'unavailable') {
         if (continuation) continuation.showError();
         else notice.textContent = 'The ongoing-title catalogue is unavailable right now.';
@@ -521,7 +540,7 @@ export function createBrowseController({
       }
       if (page.nextAfter !== null && page.nextAfter !== undefined) {
         appendBrowsePageMarker('airing', list, (retry) =>
-          loadCurrentAiring(session, epoch, userId, page.nextAfter, retry));
+          loadCurrentAiring(session, epoch, userId, page.nextAfter, retry, page.catalogueRevision));
       } else if (!list.childElementCount) {
         list.append(element('p', 'No ongoing titles match these filters.',
           'empty-state'));
