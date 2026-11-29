@@ -39,6 +39,18 @@ test('selection writes require CSRF and a valid revision, and provider failures 
   assert.equal(failed.statusCode,503);assert.equal(failed.body.includes('provider-private'),false);
 }));
 
+test('saved selections and both proposal alternatives expose only opaque provider identities',()=>fixture(async({app,headers,selection})=>{
+ const descriptor={guid:'https://tracker.invalid/download/1?passkey=synthetic-control-secret',indexerId:1,title:'[Group] Film 1080p',size:100,seeders:10};
+ const saved={candidate:descriptor,preview:{torrentHash:'a'.repeat(40),episodeIds:[1],files:[{name:'film.mkv',size:100,episodeIds:[1]}]}};
+ for(const control of [{mode:'manual',phase:'chosen',revision:2,selection:saved},{mode:'auto',phase:'proposal',revision:2,expiresMs:Date.now()+60000,proposal:{registered:saved,better:{...saved,candidate:{...descriptor,indexerId:2}},benefit:'Different release'}}]){
+  selection.snapshot=()=>control;selection.choose=async()=>({state:'updated',control});
+  const read=await app.inject({url:'/api/requests/1/release-choice',headers});
+  const write=await app.inject({method:'POST',url:'/api/requests/1/release-choice',headers,payload:{action:'choose',revision:1,token:'receipt'}});
+  for(const response of [read,write]){assert.equal(response.statusCode,200,response.body);assert.equal(response.body.includes('synthetic-control-secret'),false);assert.equal(response.body.includes('tracker.invalid'),false);assert.ok(response.json().control);}
+ }
+ assert.equal(descriptor.guid,'https://tracker.invalid/download/1?passkey=synthetic-control-secret');
+}));
+
 test('release filters and future preferences validate input and retain ownership and CSRF boundaries',()=>fixture(async({app,headers,selection})=>{
   const calls=[];selection.setPreference=async(...args)=>{calls.push(args);return {state:'updated'};};
   for(const query of ['quality=invalid','audio=invalid','offset=1'])assert.equal((await app.inject({url:'/api/requests/1/releases?'+query,headers})).statusCode,400);

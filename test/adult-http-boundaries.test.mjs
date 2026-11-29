@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { buildUserApp } from '../src/web/user-app.mjs';
 const origin='http://localhost:3000';
+const rawGet=(port,path,headers)=>new Promise((resolve,reject)=>{
+ const request=httpRequest({host:'127.0.0.1',port,path,method:'GET',headers:{...headers,host:'localhost:3000'}},response=>{
+  const chunks=[];response.on('data',chunk=>chunks.push(chunk));response.on('error',reject);
+  response.on('end',()=>resolve({statusCode:response.statusCode,headers:response.headers,body:Buffer.concat(chunks).toString()}));
+ });request.on('error',reject);request.end();
+});
 async function fixture(run) {
  let allowed=false, valid=true; const classes=new Map([[1,false],[2,true],[3,null]]);
  const user=()=>({id:7,username:'Viewer',role:'admin',adultAllowed:allowed,sessionVersion:1});
@@ -22,6 +29,25 @@ async function fixture(run) {
 }
 test('related titles verify each current classification and keep only safe metadata',()=>fixture(async({app,headers})=>{
  const response=await app.inject({url:'/api/catalogue/1/related',headers});assert.equal(response.statusCode,200);assert.deepEqual(response.json().items.map(x=>x.anidbId),[1]);
+}));
+
+test('matched library route filters restricted and unknown metadata for every accepted request target',()=>fixture(async({app,headers})=>{
+ await app.listen({host:'127.0.0.1',port:0});const port=app.server.address().port;
+ for(const path of ['/api/library','/%61pi/library','http://localhost:3000/api/library']){
+  const response=await rawGet(port,path,headers);assert.equal(response.statusCode,200,path);
+  assert.deepEqual(JSON.parse(response.body).items.map(item=>item.anidbId),[1],path);
+  assert.equal(response.body.includes('SECRET-2'),false,path);assert.equal(response.body.includes('SECRET-3'),false,path);
+  assert.match(response.headers['cache-control'],/no-store/,path);
+ }
+}));
+
+test('matched poster route denies restricted and unknown images for every accepted request target',()=>fixture(async({app,headers})=>{
+ await app.listen({host:'127.0.0.1',port:0});const port=app.server.address().port;
+ for(const id of [2,3])for(const path of [`/api/catalogue/posters/anidb/${id}`,`/%61pi/catalogue/posters/anidb/${id}`,`http://localhost:3000/api/catalogue/posters/anidb/${id}`]){
+  const response=await rawGet(port,path,headers);assert.equal(response.statusCode,403,path);
+  assert.equal(response.body.includes('SECRET-image'),false,path);assert.match(response.headers['cache-control'],/no-store/,path);
+ }
+ const safe=await rawGet(port,'/%61pi/catalogue/posters/anidb/1',headers);assert.equal(safe.statusCode,200);assert.equal(safe.body,'SECRET-image');
 }));
 test('history retains cancellation identity and pagination but redacts restricted and unknown metadata',()=>fixture(async({app,headers})=>{
  for(const url of ['/api/requests','/api/request-preparations']) {const response=await app.inject({url,headers});assert.equal(response.statusCode,200);assert.equal(response.json().nextBeforeId,2);assert.equal(response.json().items.length,3);assert.equal(response.json().items[1].id,2);assert.equal(response.body.includes('SECRET-2'),false);assert.equal(response.body.includes('SECRET-3'),false);assert.equal(response.body.includes('SECRET-1'),true);}
