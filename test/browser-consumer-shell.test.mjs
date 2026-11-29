@@ -1756,12 +1756,12 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(season, /class="presence unknown">In library · coverage unconfirmed/);
       const pageOne = await dump(`${base}/#/discover?year=2025&season=ALL`,
         join(dir, 'page-one'));
-      assert.equal((pageOne.match(/<button\b[^>]*class="poster-card"/g) ?? []).length,
+      assert.equal((pageOne.match(/<a\b[^>]*class="poster-card"[^>]*href="#\/title\/[1-9]\d*"/g) ?? []).length,
         25, 'desktop Discover fills the short page ahead while browsing');
       assert.doesNotMatch(pageOne, /class="browse-page-marker/);
       const pageTwo = await dump(`${base}/#/discover?year=2025&season=ALL&after=18`,
         join(dir, 'page-two'));
-      assert.equal((pageTwo.match(/<button\b[^>]*class="poster-card"/g) ?? []).length,
+      assert.equal((pageTwo.match(/<a\b[^>]*class="poster-card"[^>]*href="#\/title\/[1-9]\d*"/g) ?? []).length,
         7, 'the final Discover page contains only the remaining titles');
       const detail = await dump(`${base}/#/title/4158`, join(dir, 'detail'), 'detail');
       assert.match(detail, /Request film/);
