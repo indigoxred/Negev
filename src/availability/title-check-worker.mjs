@@ -1,6 +1,8 @@
 // One explicit tick performs one bounded metadata page read or one exact
 // public availability observation. Scheduling and NAS load limits belong to
 // the caller; this worker never triggers a Shoko refresh or an acquisition.
+const incompleteObservation = new Set(['observer_incomplete', 'card_discovery_incomplete',
+  'physical_evidence_incomplete', 'comparison_budget_exceeded']);
 export function createTitleCheckWorker({ ledger, loadDetail, observeTarget,
   now = Date.now } = {}) {
   if (typeof ledger?.claimNext !== 'function' ||
@@ -41,7 +43,8 @@ export function createTitleCheckWorker({ ledger, loadDetail, observeTarget,
           try { result = await observeTarget({ anidbId: receipt.anidbId,
             episodeId: receipt.episodeId, kind: receipt.kind }); }
           catch { result = { state: 'busy' }; }
-          if (result?.state === 'busy') {
+          if (!['available', 'unknown'].includes(result?.state) ||
+              (result.state === 'unknown' && incompleteObservation.has(result.reason))) {
             const deferred = ledger.defer({ claim: receipt,
               retryAtMs: now() + 5 * 60_000 });
             return deferred.state === 'deferred'

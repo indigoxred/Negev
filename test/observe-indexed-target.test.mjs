@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import path from 'node:path';
 import { observeIndexedTarget } from '../src/availability/observe-indexed-target.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { openPlexCardIndex } from '../src/availability/plex-card-index.mjs';
+import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 
 const target = { anidbId: 42, episodeId: 1001, kind: 'series' };
 const shoko = { state: 'ok', complete: true, shokoEpisodeId: 555,
@@ -18,6 +22,37 @@ const base = { target, publicLibraryIds: [102],
       itemGuid: 'tv.plex.agents.custom.shoko://episode/e555',
       showGuid: 'tv.plex.agents.custom.shoko://show/99' }] }),
   proveImpl: async () => ({ state: 'same_file', storageKey: '1:2:5' }) };
+
+for (const state of ['not_found', 'no_parts']) for (const refreshed of [false, true]) {
+  test(`late ${state} retires only the observed card generation (refreshed=${refreshed})`, async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'negev-index-read-fence-'));
+    const dbPath = path.join(root, 'state.sqlite');
+    const index = openPlexCardIndex(dbPath);
+    const proofs = openFileProofLedger(dbPath, { positiveLifetimeMs: 10000, now: () => 400 });
+    t.after(async () => { proofs.close(); index.close(); await rm(root, { recursive: true, force: true }); });
+    const part = { libraryId: 102, partId: 9, size: 5, plexPath: '/source-pure/a.mkv', candidateKey: '1:2:5',
+      itemGuid: 'tv.plex.agents.custom.shoko://episode/e555', showGuid: 'tv.plex.agents.custom.shoko://show/99' };
+    const card = { libraryId: 102, ratingKey: 500, kind: 'episode', parts: [part] };
+    const proof = { fileId: 51, libraryId: 102, ratingKey: 500, partId: 9, storageKey: '1:2:5' };
+    index.recordCard({ ...card, observedMs: 100 });
+    assert.equal(proofs.observe({ ...target, proof, checkedMs: 100 }).state, 'recorded');
+    let enter, release;
+    const started = new Promise(resolve => { enter = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const pending = observeIndexedTarget({ ...base, cardIndex: index, readShoko: async () => shoko,
+      probeImpl: async () => ({ state: 'candidate', candidateKey: '1:2:5' }), now: () => 400,
+      readPlex: async () => { enter(); await gate; return { state }; } });
+    await started;
+    if (refreshed) {
+      index.recordCard({ ...card, observedMs: 300 });
+      assert.equal(proofs.observe({ ...target, proof, checkedMs: 300 }).state, 'recorded');
+    }
+    release();
+    assert.equal((await pending).state, 'unknown', 'an old failed read never invents availability');
+    assert.equal(index.getCardRevision(card)?.observedMs ?? null, refreshed ? 300 : null);
+    assert.equal(proofs.getCurrent(target).state, refreshed ? 'available' : 'unknown');
+  });
+}
 
 test('one fresh Shoko read selects indexed same-size cards and proves public playback', async () => {
   let shokoReads = 0;

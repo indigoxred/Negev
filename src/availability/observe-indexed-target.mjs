@@ -80,6 +80,8 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
     let missingCard = false;
     let uncertainCard = false;
     const readKnownCard = async (input) => {
+      const expectedRevision = typeof cardIndex.getCardRevision === 'function'
+        ? cardIndex.getCardRevision(input) : undefined;
       let result;
       try { result = await readPlex(input); }
       catch (error) { uncertainCard = true; throw error; }
@@ -90,7 +92,8 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
             const observedMs = now();
             if (Number.isSafeInteger(observedMs) && observedMs >= 0) {
               cardIndex.forgetCard({ libraryId: input.libraryId,
-                ratingKey: input.ratingKey, observedMs });
+                ratingKey: input.ratingKey, observedMs,
+                ...(expectedRevision === undefined ? {} : { expectedRevision }) });
             }
           } catch { /* A stale index cannot become absence evidence. */ }
         }

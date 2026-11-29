@@ -9,10 +9,10 @@ import { createTitleCheckWorker } from '../src/availability/title-check-worker.m
 const cleanup = [];
 afterEach(async () => Promise.all(cleanup.splice(0).map((dir) => rm(dir,
   { recursive: true, force: true }))));
-async function setup() {
+async function setup(options = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-title-worker-'));
   cleanup.push(dir);
-  const ledger = openTitleCheckLedger(path.join(dir, 'negev.sqlite'));
+  const ledger = openTitleCheckLedger(path.join(dir, 'negev.sqlite'), options);
   ledger.start({ anidbId: 42, nowMs: 1 });
   return ledger;
 }
@@ -78,3 +78,30 @@ test('metadata limiter busy does not count as an availability check', async () =
   assert.equal(ledger.getProgress({ anidbId: 42, nowMs: 3 }).checkedCount, 0);
   ledger.close();
 });
+
+for (const reason of ['observer_incomplete', 'card_discovery_incomplete', 'physical_evidence_incomplete', 'comparison_budget_exceeded', 'unavailable']) {
+  test(`incomplete title check preserves prior proof and retries: ${reason}`, async () => {
+    const ledger = await setup({ requireProof: true });
+    let clock = 10, outage = false;
+    const proof = { fileId: 51, libraryId: 102, ratingKey: 500, partId: 9, storageKey: '1:2:5' };
+    const worker = createTitleCheckWorker({ ledger, now: () => clock,
+      loadDetail: async () => ({ state: 'details', anidbId: 42, page: 1, kind: 'series',
+        total: 1, nextPage: null, episodes: [{ id: 1001 }] }),
+      observeTarget: async () => outage ? reason === 'unavailable' ? { state: 'unavailable' }
+        : { state: 'unknown', reason } : { state: 'available', proof } });
+    try {
+      await worker.runOnce(); assert.equal((await worker.runOnce()).result, 'available');
+      clock = 20; outage = true;
+      ledger.start({ anidbId: 42, nowMs: clock });
+      await worker.runOnce();
+      assert.deepEqual(await worker.runOnce(), { state: 'deferred', reason: 'observer_unavailable' });
+      assert.equal(ledger.getProgress({ anidbId: 42, nowMs: clock }).checkedCount, 0);
+      assert.equal(ledger.getProgress({ anidbId: 42, nowMs: clock }).state, 'checking');
+      assert.equal(ledger.getTargetStatus({ anidbId: 42, episodeId: 1001, nowMs: clock }).state, 'available');
+      assert.equal((await worker.runOnce()).state, 'idle', 'defer honours paced retry');
+      clock += 300_001; outage = false;
+      assert.equal((await worker.runOnce()).result, 'available');
+      assert.equal(ledger.getProgress({ anidbId: 42, nowMs: clock }).state, 'done');
+    } finally { ledger.close(); }
+  });
+}

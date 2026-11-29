@@ -250,9 +250,12 @@ export function openPlexCardIndex(dbPath) {
         observedMs: row.observed_ms,
         identitySignature: row.identity_signature };
     },
-    forgetCard({ libraryId, ratingKey, observedMs }) {
+    forgetCard({ libraryId, ratingKey, observedMs, expectedRevision }) {
       if (!validId(libraryId) || !validId(ratingKey) ||
-          !Number.isSafeInteger(observedMs) || observedMs < 0) {
+          !Number.isSafeInteger(observedMs) || observedMs < 0 ||
+          (expectedRevision !== undefined && expectedRevision !== null &&
+            (!Number.isSafeInteger(expectedRevision.observedMs) || expectedRevision.observedMs < 0 ||
+              typeof expectedRevision.identitySignature !== 'string' || !expectedRevision.identitySignature))) {
         throw new TypeError('Invalid Plex card removal observation');
       }
       let begun = false;
@@ -260,6 +263,14 @@ export function openPlexCardIndex(dbPath) {
         db.exec('BEGIN IMMEDIATE'); begun = true;
         const old = previous.get(libraryId, ratingKey);
         const removed = previousRemoval.get(libraryId, ratingKey);
+        // A delayed negative read may only retire the exact card generation
+        // observed before its await. Newer index/proof commits remain intact.
+        if (expectedRevision !== undefined && (expectedRevision === null ? !!old :
+            !old || old.observed_ms !== expectedRevision.observedMs ||
+            old.identity_signature !== expectedRevision.identitySignature)) {
+          db.exec('ROLLBACK'); begun = false;
+          return { state: 'stale_card' };
+        }
         if ((old && old.observed_ms >= observedMs) ||
             (removed && removed.observed_ms >= observedMs)) {
           db.exec('ROLLBACK'); begun = false;

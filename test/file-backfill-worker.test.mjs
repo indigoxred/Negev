@@ -765,6 +765,40 @@ test('the worker saves one real SQLite proof only while both source generations 
   }
 });
 
+for (const oldProof of ['none', 'other_file', 'old_generation']) test(`arrival retry needs its own file proof across restart (${oldProof})`, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-arrival-exact-file-')), dbPath = path.join(dir, 'state.sqlite');
+  let cursor = openFileBackfillCursor(dbPath), clock = 300, ready = false, updated = candidate().updated;
+  const inventory = openShokoInventoryLedger(dbPath), plex = openPlexCardIndex(dbPath);
+  const proofs = openFileProofLedger(dbPath, { positiveLifetimeMs: 100_000, now: () => clock });
+  const sql = new DatabaseSync(dbPath), pair = { anidbId: 42, episodeId: 1001 };
+  t.after(async () => { sql.close(); proofs.close(); plex.close(); inventory.close(); cursor.close(); await rm(dir, { recursive: true, force: true }); });
+  for (const fileId of [6, 7]) inventory.recordFileObservation({ item: { fileId, updated: candidate().updated,
+    state: 'linked', pairs: [pair], hint: { size: 5, sourcePaths: ['/pure/pack.mkv'] } }, observedMs: 100 });
+  const card = { libraryId: 102, ratingKey: 500 };
+  plex.recordCard({ ...card, kind: 'episode', observedMs: 200,
+    parts: [{ libraryId: 102, partId: 600, size: 5, plexPath: '/source-pure/pack.mkv', candidateKey: '1:2:5' }] });
+  const proofFor = fileId => ({ ...card, fileId, partId: 600, storageKey: '1:2:5' });
+  if (oldProof !== 'none') assert.equal(proofs.observeGuarded({ ...pair, proof: proofFor(oldProof === 'other_file' ? 6 : 7),
+    revision: { source: { updated: candidate().updated, observedMs: 100 }, card: plex.getCardRevision(card) }, checkedMs: 250 }).state, 'recorded');
+  if (oldProof === 'old_generation') {
+    updated = '2026-11-23T00:00:00Z';
+    inventory.recordFileObservation({ item: { fileId: 7, updated, state: 'linked', pairs: [pair],
+      hint: { size: 5, sourcePaths: ['/pure/pack.mkv'] } }, observedMs: 260 });
+    assert.equal(proofs.getCurrent({ ...pair, fileId: 7 }).state, 'unknown');
+  }
+  cursor.prioritizeFile({ fileId: 7, observedMs: 200 });
+  const make = () => createFileBackfillWorker({ cursor, inventory, proofs, readCandidate: async () => candidate(1, updated),
+    resolveKind: async () => 'series', now: () => clock,
+    observeCandidate: async () => ready ? { state: 'available', fileId: 7, proof: proofFor(7), cardRevision: plex.getCardRevision(card) }
+      : { state: 'unknown', reason: 'file_identity_unverified' } });
+  assert.equal((await make().runOnce()).available, 0);
+  assert.equal(sql.prepare('SELECT COUNT(*) n FROM file_backfill_arrivals WHERE file_id=7').get().n, 1,
+    'an unrelated episode proof cannot settle this arrival');
+  cursor.close(); cursor = openFileBackfillCursor(dbPath); clock = 60_300; ready = true;
+  assert.equal((await make().runOnce()).available, 1);
+  assert.equal(sql.prepare('SELECT COUNT(*) n FROM file_backfill_arrivals WHERE file_id=7').get().n, 0);
+});
+
 test('a partly proved multi-target arrival retains scheduled work across partial receipts and restart',async()=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-partial-arrival-')),dbPath=path.join(dir,'db.sqlite');let cursor=openFileBackfillCursor(dbPath),clock=1000,ready=false;const current=new Set();
  const make=()=>createFileBackfillWorker({cursor,inventory:{listFileHintIds:()=>[],getFile:()=>({state:'linked',updated:candidate(12).updated,observedMs:100})},readCandidate:async()=>candidate(12),resolveKind:async()=> 'series',observeCandidate:async({target})=>target.episodeId===1012&&!ready?{state:'unknown',reason:'card_discovery_incomplete'}:{state:'available',fileId:7,proof:{fileId:7,episodeId:target.episodeId},cardRevision:{observedMs:200}},proofs:{observeGuarded:({episodeId})=>{current.add(episodeId);return{state:'recorded'}},getCurrent:({episodeId})=>({state:current.has(episodeId)?'available':'unknown'})},now:()=>clock});

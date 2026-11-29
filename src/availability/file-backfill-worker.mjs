@@ -192,10 +192,12 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       return finish({ state: 'partial', nextPairOffset: end,
         fingerprint: identity }, end - start, available);
     }
-    // Finish a multi-target arrival only when all guarded target proofs are current.
+    // Finish this arrival only when all guarded targets prove this exact file,
+    // including validated multipart components. An older episode copy cannot
+    // settle retry work for a different incoming physical witness.
     let allAvailable = start===0 && available===candidate.pairs.length;
     if(typeof proofs.getCurrent==='function'){
-      try { allAvailable=candidate.pairs.every(pair=>proofs.getCurrent(pair).state==='available'); }
+      try { allAvailable=candidate.pairs.every(pair=>proofs.getCurrent({...pair,fileId}).state==='available'); }
       catch { allAvailable=false; }
     }
     return finish({ state: allAvailable ? 'available' : 'unknown' },

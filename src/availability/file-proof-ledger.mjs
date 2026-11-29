@@ -72,6 +72,11 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       AND verified_ms<=?
     ORDER BY (verified_ms>? AND presentation='exact') DESC,
       verified_ms DESC LIMIT 1`);
+  const currentForFile = db.prepare(`SELECT verified_ms AS verifiedMs,presentation
+    FROM file_availability_proofs WHERE anidb_id=? AND episode_id=? AND verified_ms<=?
+      AND (file_id=? OR EXISTS (SELECT 1 FROM json_each(components_json) c
+        WHERE json_extract(c.value,'$.fileId')=?))
+    ORDER BY (verified_ms>? AND presentation='exact') DESC,verified_ms DESC LIMIT 1`);
   const positiveForAnime = db.prepare(`SELECT DISTINCT episode_id AS episodeId
     FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>?
       AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
@@ -168,16 +173,17 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         return { state: saved.changes === 1 ? 'recorded' : 'stale' };
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
-    getCurrent({ anidbId, episodeId } = {}) {
-      if (!validId(anidbId) || !validId(episodeId)) {
+    getCurrent({ anidbId, episodeId, fileId } = {}) {
+      if (!validId(anidbId) || !validId(episodeId) || (fileId !== undefined && !validId(fileId))) {
         throw new TypeError('Invalid file proof target');
       }
       if (!evidenceTrusted()) return {state:'unknown'};
       const nowMs = now();
       if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
       prune(anidbId,episodeId);
-      const row = current.get(anidbId, episodeId, nowMs,
-        nowMs - positiveLifetimeMs);
+      const row = fileId === undefined ? current.get(anidbId, episodeId, nowMs,
+        nowMs - positiveLifetimeMs) : currentForFile.get(anidbId, episodeId, nowMs,
+        fileId, fileId, nowMs - positiveLifetimeMs);
       if (!validTime(row?.verifiedMs)) return { state: 'unknown' };
       return { state: row.verifiedMs + positiveLifetimeMs > nowMs
         ? 'available' : 'previously_available',
