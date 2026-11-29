@@ -3,14 +3,12 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item39 full native4620 passed,17 skipped,0 failed;31final seasonal tests pass (one supplemental late-body case after unchanged-production full run). Independent review passed. Items1–36 merged;37–39 await CI. Cold timeout fixture12,529ms→4,033ms; historical/live installed improvement unverified. Deployment remains separate.
+Latest local verification: item40 full native4621 passed,17 skipped,0 failed. Built-in browser verified all4 widths and native keyboard; independent review passed. Four new Linux browser fixtures await CI. Items1–38 merged;39–40 await CI. Deployment remains separate.
 
 ## Implementation, in completion order
 
-37. FIXED / UNMERGED — Guard awaited preferences before assignment and error display; session/account/route/response epochs cover null and stale valid data. Weekly schedule shares guards.
-38. FIXED / UNMERGED — Empty Library copy waits for exhausted cursor and absence of cards. Empty continuations, later cards and previously loaded cards tested.
 39. FIXED / UNMERGED — Live warm continuation417–488ms; controlled cold detail timeout12,529ms reduced to4,033ms via shared detail budget. Valid cached facts retained, unknowns hidden; exact historical cause and deployed improvement remain unverified.
-40. PENDING — Phone episode-selector overflow.
+40. FIXED / UNMERGED — Real controller/CSS at375px overflow818px→375px;360/709/1200 also fit. Full labels, native Down selection and upcoming request guard preserved. Four Linux browser fixtures await CI.
 41. PENDING — Real search-result navigation links.
 42. PENDING — Focus heading/landmark on title entry.
 43. PENDING — Restore originating-result focus on return.
@@ -93,6 +91,9 @@ Latest local verification: item39 full native4620 passed,17 skipped,0 failed;31f
 35. MERGED / VERIFIED — Shared4-read/256-queued list classification gate,4s waiter deadline; timed-out providers retain slots until settlement. Unknowns hidden; final session/scope/permission checks preserved. PR561 merge2affef6c0bc5b3d5db9d0d1b4e03c7edad2b47c6, heade5a2acf, CI46315636376 all3jobs success.
 36. MERGED / VERIFIED — Abort superseded active catalogue/body/pacing work on new reads/routes/sign-out. Retain admitted starts, rolling limit, Retry-After and session deadlines; acquisition mutations untouched. PR562 merge916327aeb5c847cc493289e174bee161ad056a48, head20eea00, CI46316057439 all3jobs success.
 
+37. MERGED / VERIFIED — Guard awaited preferences before assignment and error display; session/account/route/response epochs cover null and stale valid data. Weekly schedule shares guards. PR563 merge2c88d5d9e5bfe4ef75b34b357320f2dcf4fd9e99, heade21d5ec, CI46316482203 all3jobs success.
+38. MERGED / VERIFIED — Empty Library copy waits for exhausted cursor and absence of cards. Empty continuations, later cards and previously loaded cards tested. PR563 merge2c88d5d9e5bfe4ef75b34b357320f2dcf4fd9e99, heade21d5ec, CI46316482203 all3jobs success.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -127,7 +128,7 @@ Latest local verification: item39 full native4620 passed,17 skipped,0 failed;31f
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item36 (PR562). Items37–39 await their own gates; controlled evidence is separate from installed workflow.
+101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item38 (PR563). Items39–40 await their own gates; controlled evidence is separate from installed workflow.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 103. UNVERIFIED — Exact cause of the historical15-second scroll stall and installed performance after the item39 change.
 
