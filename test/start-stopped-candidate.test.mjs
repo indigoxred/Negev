@@ -36,6 +36,8 @@ async function withObservedTorrent(run, { withPlan = true,
   if (withPlan) ledger.recordFilePlan({ attemptId: attempt.attemptId, hash,
     plannedFiles: [{ name: 'Example.mkv', size: 1000, episodeIds: [1001] }], nowMs: 201 });
   if(bonusFiles.length)ledger.recordBonusPlan({attemptId:attempt.attemptId,hash,files:bonusFiles,nowMs:201});
+  if(bonusFiles.length&&withPlan)ledger.recordTorrentSelection({attemptId:attempt.attemptId,hash,
+    files:[...files,...bonusFiles].map(({name,size})=>({name,size})),excludedFileNames:[],nowMs:201});
   ledger.beginDispatch({ attemptId: attempt.attemptId, nowMs: 202 });
   ledger.recordTorrent({ attemptId: attempt.attemptId, hash, nowMs: 203 });
   try { await run({ ledger, dbPath, requests, reopenAcquisitions:()=>{ledger.close();ledger=openAcquisitionLedger(dbPath);return ledger;}, attemptId: attempt.attemptId,

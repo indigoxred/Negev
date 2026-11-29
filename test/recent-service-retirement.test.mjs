@@ -13,6 +13,7 @@ for(const outcome of ['removed','unsupported','provisional','outage','event_race
  try{
   service=await createUserService({dbPath,shokoBaseUrl:'http://shoko.invalid:8111',shokoApiKey:'synthetic',sessionKey:randomBytes(32),publicOrigin:'http://localhost:3000',secureCookies:false,shokoRecent:true,now:()=>1000,
    fetchImpl:async url=>{
+    if(new URL(url).pathname==='/api/v3/File')return Response.json({Total:0,List:[]});
     assert.equal(new URL(url).pathname,'/api/v3/File/10');reads++;
     if(outcome==='event_race'&&reads===2)service.flagShokoReconciliation('feed_reconnected');
     if(outcome==='removed'||outcome==='outage'||outcome==='event_race')return new Response('',{status:outcome==='outage'?503:404});
