@@ -587,7 +587,7 @@ test('an exposed review instance keeps HTTPS and LAN HTTP sessions separate', as
     const cross = await app.inject({ method: 'POST', url: '/api/logout',
       headers: { host: new URL(localOrigin).host, origin: publicOrigin,
         cookie: localLogin.headers['set-cookie'] } });
-    assert.equal(cross.statusCode, 401);
+    assert.equal(cross.statusCode, 403);
   } finally { await app.close(); }
 });
 

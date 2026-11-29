@@ -2,7 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import { registerAdminRoutes } from './routes/admin-routes.mjs';
 import { validRegularCoverage } from './public/card-availability.mjs';
 import { catalogueRetryAt } from '../catalogue/catalogue-retry.mjs';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { airingScheduleProblem, seasonPageProblem, ShapeError } from './route-shapes.mjs';
@@ -132,20 +132,23 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   const sessionSeconds = Math.floor(SESSION_IDLE_MS / 1000);
   const perDeviceSessions = typeof accounts?.createSession === 'function' &&
     typeof accounts?.endSession === 'function';
-  const primarySession = { key: sessionKey,
+  // Neither cookie names nor browser Secure attributes bind captured bytes to
+  // a channel. Derive separate keys; never accept legacy shared-key ciphertext.
+  const channelKey = (channel, site) => createHmac('sha256', sessionKey)
+    .update(JSON.stringify(['negev/session/v1', channel, site])).digest();
+  const primarySession = { key: channelKey('public', publicOrigin),
     ...(local ? { sessionName: 'session' } : {}),
     cookieName: secureCookies ? '__Host-negev' : 'negev-local-session',
     expiry: sessionSeconds,
     cookie: { path: '/', httpOnly: true, sameSite: 'strict', secure: secureCookies,
       maxAge: sessionSeconds } };
   await app.register(secureSession, local ? [primarySession,
-    { key: sessionKey, sessionName: 'lanSession',
+    { key: channelKey('lan', localOrigin), sessionName: 'lanSession',
       cookieName: 'negev-lan-session', expiry: sessionSeconds,
       cookie: { path: '/', httpOnly: true, sameSite: 'strict',
         secure: false, maxAge: sessionSeconds } }] : primarySession);
-  const sessionFor = (request) => local && request.headers.host === local.host &&
-    (request.headers.origin === localOrigin ||
-      (!request.headers.origin && request.cookies?.['negev-lan-session']))
+  const isLocalChannel = request => local && request.headers.host === local.host;
+  const sessionFor = (request) => isLocalChannel(request)
     ? request.lanSession : request.session;
   const peerRateKey = (request) => normalizeIP(request.ip, 64);
   const accountRateKey = (request) => {
@@ -211,7 +214,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       cacheControl: 'public, max-age=604800', headers: pageHeaders }));
   }
   const requireOrigin = async (request, reply) => {
-    if (request.headers.origin !== publicOrigin &&
+    if (!(request.headers.origin === publicOrigin && !isLocalChannel(request)) &&
         !(local && request.headers.origin === localOrigin &&
           request.headers.host === local.host)) {
       return reply.code(403).send({ error: 'Origin rejected' });
