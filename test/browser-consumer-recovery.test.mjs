@@ -299,15 +299,9 @@ test('title and library controls recover from pending and failed reads without d
       json(firstTitleResponse, { state: 'detail_pending', anidbId: 1,
         title: 'Pending title' });
       firstTitleResponse = null;
-      for (let attempt = 0; attempt < 80 && heldWatchingResponses.length < 1; attempt++) {
-        await wait(100);
-      }
-      assert.equal(heldWatchingResponses.length, 1);
-      assert.ok(historyReads > 0, 'History starts while Watching is pending');
-      assert.ok(operationalReads > 0,
-        'owner review starts while Watching is pending');
-      holdWatchingRequests = false;
-      heldWatchingResponses.shift().end(JSON.stringify({ items: [], nextBeforeId: null }));
+      assert.equal(heldWatchingResponses.length,0,'title startup does not load Watching');
+      assert.equal(historyReads,0,'title startup does not load History');
+      assert.equal(operationalReads,0,'title startup does not load owner review');
       await until("document.querySelector('#detail')?.textContent.includes('You can request this title now')");
       await until("document.querySelector('#detail')?.textContent.includes('The catalogue summary is already ready.')");
       for (let attempt = 0; attempt < 80 && detailPosts < 1; attempt++) await wait(100);
@@ -315,6 +309,17 @@ test('title and library controls recover from pending and failed reads without d
       detailReady = true;
       await navigate("#/discover");
       await until("!document.querySelector('#view-discover').hidden");
+      await navigate('#/requests');
+      for (let attempt = 0; attempt < 80 && heldWatchingResponses.length < 1; attempt++) {
+        await wait(100);
+      }
+      assert.equal(heldWatchingResponses.length, 1);
+      assert.ok(historyReads > 0, 'History starts while Watching is pending');
+      await navigate('#/admin');
+      for(let attempt=0;attempt<80&&operationalReads===0;attempt++)await wait(100);
+      assert.ok(operationalReads>0,'entering Administration loads review while Watching is pending');
+      holdWatchingRequests = false;
+      heldWatchingResponses.shift().end(JSON.stringify({ items: [], nextBeforeId: null }));
       await navigate("#/title/1");
       await until("document.querySelector('#detail')?.textContent.includes('Film · 1 listed AniDB entry')");
       assert.equal(await evaluate("document.querySelector('#detail a[data-plex-link]')?.textContent"),
