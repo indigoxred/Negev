@@ -1512,11 +1512,27 @@ details.request-group:not([open])>.request-group-rows {
 
 .user-setting {
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   justify-content:space-between;
   gap:18px;
   padding:14px 0;
   border-top:1px solid var(--line)
+}
+
+.user-setting>span {
+  flex:1 1 220px;
+  min-width:0;
+  overflow-wrap:anywhere
+}
+
+.user-setting>button {
+  flex:none;
+  max-width:100%
+}
+
+#view-admin .section-head {
+  flex-wrap:wrap
 }
 
 #admin-review {

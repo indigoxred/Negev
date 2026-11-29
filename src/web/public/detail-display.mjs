@@ -62,8 +62,8 @@ export function createDetailDisplay({ onTitleRendered,isCurrentDetail, state, pa
     for (const [label, value] of [
       ['Season', display.season], ['Studio', display.studio],
       ['Runtime', display.durationMinutes ? `${display.durationMinutes} min` : null],
-      ['First aired', display.startDate],
-      ['Last aired', display.endDate],
+      ['Start date', display.startDate],
+      ['End date', display.endDate],
 
     ]) {
       if (value === null || value === undefined || value === '') continue;
