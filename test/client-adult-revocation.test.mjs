@@ -141,3 +141,8 @@ for(const transition of ['account','permission'])test('current-season metadata i
  f.controller.showSession({user:{id:transition==='account'?2:1,role:'member',adultAllowed:false},csrfToken:'fresh'});
  assert.deepEqual(f.byId('discover-current-list').children,[]);
 });
+
+test('session startup delegates page reads to routing without unrelated request/admin traffic',async()=>{
+ const f=fixture();let requests=0,review=0;const controller=createSessionController({...f,loadRequests:()=>requests++,loadOperationalReview:()=>review++,api:async()=>({user:{id:1,username:'Owner',role:'admin',adultAllowed:true},csrfToken:'fresh'})});
+ await controller.refreshSession();assert.equal(requests,0);assert.equal(review,0);assert.equal(f.renders(),1);
+});

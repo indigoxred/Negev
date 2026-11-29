@@ -3,25 +3,21 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items45–46 full native4638 passed,17 skipped,0 failed;61 focused pass. Independent review found no actionable issues. Items1–40 merged;41–46 await CI/merge. Deployment remains separate.
+Latest local verification: items50–55 full native4655 passed,17 skipped,0 failed; independent75focused passed/no findings. Items1–44 merged;45–49 and51–55 await CI/merge. Public analytics absent; dashboard provenance unverified96. Deployment remains separate.
 
 ## Implementation, in completion order
 
-41. FIXED / UNMERGED — Search and Discover cards use native title links; modified-click behavior retained. Unchecked placeholders still expose no label/poster.
-42. FIXED / UNMERGED — New title route focuses stable main landmark once, without scroll jump or repeated hydration focus.
-43. FIXED / UNMERGED — Restore within original result list after Back and asynchronous replacement; include both Airing lists. Hidden/closed controls, same-title duplicates, user intent and session reset covered.
-44. FIXED / UNMERGED — Requests status uses a native pressed-button group; UI, accessibility state and styles agree. Built-in Space/Enter and actual-app regression pass.
 45. FIXED / UNMERGED — Year choices follow nonempty catalogue groups, preserve active selections and include future source years.
 46. FIXED / UNMERGED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference.
 47. FIXED / UNMERGED — Default Discover has independently loaded current-season released shelf and existing top-rated released catalogue. Explicit Release filter includes announcements; bookmark/continuation/session guards retained. Airing schedule remains separate.
 48. FIXED / UNMERGED — Completed/cancelled groups start expanded; focused-request opening remains temporary.
 49. FIXED / UNMERGED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles.
-50. PENDING — Analytics injection off; strict CSP retained.
-51. PENDING — Avoid unnecessary off-page startup APIs.
-52. PENDING — Remove duplicate auto-tracking writes, retaining all commit paths.
-53. PENDING — Wrapped admin review separator.
-54. PENDING — Remove unused requestFailureMessage import.
-55. PENDING — Remove unused tracking constructor input.
+50. VERIFIED / NO CODE CHANGE — Public HTML checked30 Nov Sydney: HTTP200, no analytics script/beacon marker; strict CSP excludes analytics. Dashboard setting/actor/time remains separately unverified96.
+51. FIXED / UNMERGED — Page routing owns Requests/Admin reads, including initial entry; Discover avoids eager unrelated APIs.
+52. FIXED / UNMERGED — Service commits own automatic tracking, including pending/previews; real SQLite probe proves two writes become one.
+53. FIXED / UNMERGED — Admin request reference has its own line without a leading separator.
+54. FIXED / UNMERGED — Removed unused requestFailureMessage import.
+55. FIXED / UNMERGED — Removed unused preferredDisplayTitle tracking constructor input.
 56. PENDING — Consolidate overlapping CSS with responsive checks.
 57. PENDING CONDITIONAL — Explicitly trusted ingress auth budgets; no blanket trust.
 58. PENDING OPTIONAL — Accurate weekly scope; episode IDs if every episode promised.
@@ -94,6 +90,14 @@ Latest local verification: items45–46 full native4638 passed,17 skipped,0 fail
 
 39. MERGED / VERIFIED — Live warm continuation417–488ms; controlled cold detail timeout12,529ms reduced to4,033ms via shared detail budget. Valid cached facts retained, unknowns hidden; exact historical cause and deployed improvement remain unverified. PR564 mergea3c05566c8d58a40e0e7fbe6ec34524a6a968baa, headfc1e59c, CI46317156054 all3jobs success.
 40. MERGED / VERIFIED — Real controller/CSS at375px overflow818px→375px;360/709/1200 also fit. Full labels, native Down selection and upcoming request guard preserved. Four Linux browser fixtures await CI. PR565 mergefe7c437d0734ec8a18a7ef859c84e926a967945d, headeb13425, CI46317749668 all3jobs success.
+
+41. MERGED / VERIFIED — Search and Discover cards use native title links; modified-click behavior retained. Unchecked placeholders still expose no label/poster. PR566 merge11be0061159417f218699ca561c9c3d8e97bcc84, exact-head2911e95 CI46319907981 all3jobs success.
+
+42. MERGED / VERIFIED — New title route focuses stable main landmark once, without scroll jump or repeated hydration focus. PR566 merge11be0061159417f218699ca561c9c3d8e97bcc84, exact-head2911e95 CI46319907981 all3jobs success.
+
+43. MERGED / VERIFIED — Restore within original result list after Back and asynchronous replacement; include both Airing lists. Hidden/closed controls, same-title duplicates, user intent and session reset covered. PR566 merge11be0061159417f218699ca561c9c3d8e97bcc84, exact-head2911e95 CI46319907981 all3jobs success.
+
+44. MERGED / VERIFIED — Requests status uses a native pressed-button group; UI, accessibility state and styles agree. Built-in Space/Enter and actual-app regression pass. PR566 merge11be0061159417f218699ca561c9c3d8e97bcc84, exact-head2911e95 CI46319907981 all3jobs success.
 
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.

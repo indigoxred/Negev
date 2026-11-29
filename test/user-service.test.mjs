@@ -769,10 +769,16 @@ test('signed-in user searches AniDB and saves an exact held request across resta
     assert.equal(previewInspection.json().requestId,undefined,'unsaved inspection never masquerades as a real request');
     const emptyHistory=await service.app.inject({url:'/api/requests',headers:{cookie}});
     assert.equal(emptyHistory.json().items.length,0);
-    const created = await service.app.inject({ method: 'POST', url: '/api/requests',
+    const trackingProbe=new DatabaseSync(dbPath);
+    trackingProbe.exec('CREATE TABLE tracking_write_probe(value INTEGER); CREATE TRIGGER tracking_insert_probe AFTER INSERT ON airing_preferences BEGIN INSERT INTO tracking_write_probe VALUES(1); END; CREATE TRIGGER tracking_update_probe AFTER UPDATE ON airing_preferences BEGIN INSERT INTO tracking_write_probe VALUES(1); END;');
+    let created;
+    try{
+      created = await service.app.inject({ method: 'POST', url: '/api/requests',
       headers: auth(cookie, csrf),
       payload: { anidbId: 1234, scope: 'installment', requestKey: 'once' } });
     assert.equal(created.statusCode, 202, `${created.body} ${JSON.stringify(methods)}`);
+      assert.equal(trackingProbe.prepare('SELECT count(*) AS n FROM tracking_write_probe').get().n,1,'one durable tracking write at the service commit boundary');
+    }finally{trackingProbe.close();}
     const id = created.json().requestId;
     const read = await service.app.inject({ method: 'GET', url: `/api/requests/${id}`,
       headers: { cookie } });

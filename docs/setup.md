@@ -175,3 +175,7 @@ Until initialization succeeds, the site reports that acquisition needs setup and
 | `src/admin/retire-prestart-mismatch.mjs` | Release one stopped download after review |
 
 Sign-in allows five attempts per username per minute and up to 100 per socket peer. Members behind one tunnel have separate username budgets. Forwarded headers do not establish client identity. Invitation and reset routes retain their tighter limits.
+
+## Website analytics
+
+Negev does not include third-party analytics. Keep Cloudflare Web Analytics automatic injection off for this hostname. The site keeps its strict Content Security Policy; do not add analytics domains or unsafe script exceptions. Cloudflare dashboard settings and their change history are separate from this repository.

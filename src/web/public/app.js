@@ -114,7 +114,6 @@ const tracking = createTrackingController({
   loadAiring: (...args) => loadAiring(...args),
   markAdult: (...args) => markAdult(...args),
   titleLabel: (...args) => titleLabel(...args),
-  preferredDisplayTitle: (...args) => preferredDisplayTitle(...args),
   message: (...args) => message(...args),
   sessionResponses,
   state
@@ -192,6 +191,7 @@ function renderRoute() {
   }
   const page = route.page === 'admin' && state.user.role !== 'admin'
     ? 'discover' : route.page;
+  const firstVisit=state.routePage==null;
   const returning = state.routePage !== null && state.routePage !== page;
   const focusChanged = state.focusedRequestId !== (route.requestId ?? null);
   state.focusedRequestId = route.requestId ?? null;
@@ -255,7 +255,7 @@ function renderRoute() {
   } else if (page === 'library' && route.query.length < 2 &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
     void loadLibrary();
-  } else if (page === 'requests' && (returning || focusChanged)) {
+  } else if (page === 'requests' && (firstVisit || returning || focusChanged)) {
     const focus = byId('request-focus');
     focus.hidden = !state.focusedRequestId;
     focus.replaceChildren();
@@ -272,9 +272,9 @@ function renderRoute() {
     void loadRequests();
   } else if (page === 'airing') {
     if (!state.airingLoaded) void loadAiring();
-  } else if (page === 'admin' && !state.usersLoaded) {
-    void loadUsers();
-    void loadInvites();
+  } else if (page === 'admin') {
+    if(!state.usersLoaded){void loadUsers();void loadInvites();}
+    if(firstVisit||returning)void loadOperationalReview();
   }
 }
 window.addEventListener('hashchange', renderRoute);

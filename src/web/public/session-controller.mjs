@@ -235,8 +235,6 @@ export function createSessionController({
         return true;
       }
       showSession(data);
-      loadRequests();
-      if (data.user.role === 'admin') void loadOperationalReview();
       return true;
     } catch (error) {
       if (!sessionResponses.isCurrent(started)) return false;

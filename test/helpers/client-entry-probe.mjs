@@ -28,6 +28,7 @@ globalThis.window = { scrollY: 0, scrollTo() {},
   addEventListener(type, callback) { listeners.push({ target: 'window', type, callback }); } };
 globalThis.location = { hash: '#/discover', origin: 'https://fixture.invalid',
   pathname: '/', search: '', reload() {reloads++} };
+if(!updateMode&&process.argv[3])location.hash=process.argv[3];
 if(updateMode)location.hash='#'+(process.argv[2]==='update-reset'?'reset':'invite')+'='+'a'.repeat(64);
 globalThis.history = { replaceState() {location.hash='';} };
 globalThis.sessionStorage = globalThis.localStorage = { getItem() { return null; }, setItem() {}, removeItem() {} };

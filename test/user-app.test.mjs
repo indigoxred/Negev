@@ -1,3 +1,4 @@
+import { autoTrackSavedAiringRequest } from '../src/web/auto-track-request.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -62,18 +63,18 @@ test('an exact request history link retains the existing owner and admin boundar
   }finally{await app.close();}
 });
 
-test('a saved airing request is tracked for its requester without changing the Airing preset', async () => {
+test('a service-committed airing request stays tracked without the HTTP route saving it twice', async () => {
   const user = { id: 7, username: 'Owner', role: 'admin',
     sessionVersion: 1, adultAllowed: true };
   let preferences = { mode: 'library', trackedAnidbIds: [11] };
   const requests = new Map();
-  let nextId = 1;
+  let nextId = 1,trackingWrites=0;
   const accounts = { authenticate: async () => user, getSessionUser: () => user,
     registerInvite: async () => null, createInvite: () => null,
     revokeSessions: () => false,
     getAiringPreferences: ({ userId }) => userId === 7 ? preferences : null,
     changeAiringPreferences: ({ userId, action, mode, anidbId }) => {
-      assert.equal(userId, 7);
+      assert.equal(userId, 7);trackingWrites++;
       preferences = action === 'mode' ? { ...preferences, mode } :
         { ...preferences, trackedAnidbIds: [...new Set([...preferences.trackedAnidbIds, anidbId])] };
       return preferences;
@@ -86,7 +87,8 @@ test('a saved airing request is tracked for its requester without changing the A
       requests.set(requestId, { id: requestId, requesterId: 7, anidbId,
         kind: anidbId === 20 ? 'movie' : 'series',
         monitorFuture: anidbId === 12 });
-      return { state: 'held', reason: 'queued', requestId, created: true };
+      const result={state:'held',reason:'queued',requestId,created:true};
+      autoTrackSavedAiringRequest({result,requesterId:7,anidbId,readRequest:id=>requests.get(id),accounts});return result;
     }, readRequest: (id) => requests.get(id) ?? null });
   try {
     const login = await app.inject({ method: 'POST', url: '/api/login',
@@ -96,7 +98,7 @@ test('a saved airing request is tracked for its requester without changing the A
     const headers = { cookie, origin, 'x-negev-csrf': session.json().csrfToken };
     const send = (anidbId) => app.inject({ method: 'POST', url: '/api/requests',
       headers, payload: { anidbId, scope: 'installment', requestKey: `title${anidbId}` } });
-    assert.equal((await send(12)).statusCode, 202);
+    assert.equal((await send(12)).statusCode, 202);assert.equal(trackingWrites,1);
     assert.deepEqual(preferences, { mode: 'library', trackedAnidbIds: [11, 12] });
     assert.equal((await send(13)).statusCode, 202);
     assert.equal((await send(20)).statusCode, 202);

@@ -1,5 +1,5 @@
 import { requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition, requestCanEditReleasePreference } from './request-progress-text.mjs';
-import { requestFailureMessage, preparationPresentation } from './request-feedback.mjs';
+import { preparationPresentation } from './request-feedback.mjs';
 import { watchingNextAirLabel } from './episode-schedule.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 
