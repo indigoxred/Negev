@@ -3,13 +3,12 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item20 full native4529 passed,17 skipped,0 failed;69focused and19 independent reviewer tests passed. Scalar and multipart read surfaces stay read-only under a writer lock, including stale retained cache rows. Items19–20 remain unmerged pending CI. Production deployment remains separate.
+Latest local verification: item21 full native4530 passed,17 skipped,0 failed;38 focused and38 independent reviewer tests passed. Actual SQL on50000 mixed targets now avoids temporary sorts; newest pending uses an ordered partial-index walk. Measurements are synthetic, not installed latency. Items20–21 remain unmerged pending CI. Production deployment remains separate.
 
 ## Implementation, in completion order
 
-19. FIXED / UNMERGED — Complete multipart proof in historical backfill.
 20. FIXED / UNMERGED — No write-lock acquisition in ordinary proof reads.
-21. PENDING — Measured direct-availability queue plans/indexes.
+21. FIXED / UNMERGED — Measured direct-availability queue plans/indexes.
 22. PENDING — Bounded/cancellable SignalR joins and shutdown.
 23. PENDING — Expired review open must not implicitly select again.
 24. PENDING — Lost-ack recovery for live proposals.
@@ -86,6 +85,8 @@ Latest local verification: item20 full native4529 passed,17 skipped,0 failed;69f
 
 18. MERGED / VERIFIED — Positive discovery progresses during tail churn; PR549 merged d5ee1410a2111807477dc818bbb8bb454a4b7e98, headc8ce71c, CI46308427373 all3jobs success. Drifting passes still cannot retire omissions or clear feed-gap debt.
 
+19. MERGED / VERIFIED — Historical multipart backfill proves every exact physical component; PR550 exacthead05e7736, CI46309286299 all3jobs success. Both member positions and stale first/sibling generation controls pass.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -120,7 +121,7 @@ Latest local verification: item20 full native4529 passed,17 skipped,0 failed;69f
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; items19–20 still await their own exact-head CI gates.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; E5 exact-head CI46309286299 passed; items20–21 still await their own exact-head CI gates.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
