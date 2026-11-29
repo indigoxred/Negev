@@ -3,4 +3,135 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item28 full native4570 passed,17 skipped,0 failed. Independent review found a CRLF/CSP mismatch; a failing Windows-source regression now passes after normalization. Five startup controls pass; three browser scenarios await Linux CI. Items23–28 remain unmerged; the saved-review browser fixture asserts read-only opening and explicit fresh Auto-Pick. Production deployment remains separate.
+Latest local verification: item28 full native4570 passed,17 skipped,0 failed. Independent review found a CRLF/CSP mismatch; the Windows-source regression passes after normalization. Five startup controls pass; three browser scenarios await Linux CI. Items23–28 remain unmerged; the saved-review fixture asserts read-only opening and explicit fresh Auto-Pick. Deployment remains separate.
+
+## Implementation, in completion order
+
+23. FIXED / UNMERGED — Expired review open must not implicitly select again.
+24. FIXED / UNMERGED — Lost-ack recovery for live proposals.
+25. FIXED / UNMERGED — Review flags on resolved pending-title replay.
+26. FIXED / UNMERGED — Movie retries honour pending review when created=false.
+27. FIXED / UNMERGED — Provenance of English-title absence.
+28. FIXED / UNMERGED — One error-triggered refresh, hash-pinned startup bootstrap, route preservation and manual fallback. Unknown revisions still404; no slow-load timeout. Browser proof awaits CI.
+29. PENDING — Atomic acceptance manifest publication.
+30. PENDING — Accurate request-lane activity/outcomes through settlement.
+31. PENDING — Conditional bonus fairness when retry persistence fails.
+32. PENDING — Consistent bounded aggregate indexer responses.
+33. PENDING — Cold-ranking timestamp handling.
+34. PENDING — Stable/rejected ranking continuation across revisions.
+35. PENDING — Bounded classification concurrency/deadline.
+36. PENDING — Cancel stale active reads without rate-budget reset.
+37. PENDING — Guard Airing preference state before assignment.
+38. PENDING — Final Library empty state after exhausted pages.
+39. PENDING — Investigate15s first-load scroll delay with timing evidence.
+40. PENDING — Phone episode-selector overflow.
+41. PENDING — Real search-result navigation links.
+42. PENDING — Focus heading/landmark on title entry.
+43. PENDING — Restore originating-result focus on return.
+44. PENDING — Correct Requests keyboard/control semantics.
+45. PENDING — Catalogue-supported year choices.
+46. PENDING — Upcoming labels/year/season on cards.
+47. PENDING — Discover defaults; keep Airing separate.
+48. PENDING — Expanded completed/cancelled history default.
+49. PENDING — Remember history expansion choice.
+50. PENDING — Analytics injection off; strict CSP retained.
+51. PENDING — Avoid unnecessary off-page startup APIs.
+52. PENDING — Remove duplicate auto-tracking writes, retaining all commit paths.
+53. PENDING — Wrapped admin review separator.
+54. PENDING — Remove unused requestFailureMessage import.
+55. PENDING — Remove unused tracking constructor input.
+56. PENDING — Consolidate overlapping CSS with responsive checks.
+57. PENDING CONDITIONAL — Explicitly trusted ingress auth budgets; no blanket trust.
+58. PENDING OPTIONAL — Accurate weekly scope; episode IDs if every episode promised.
+59. PENDING OPTIONAL — Phone shortcut to weekly schedule inside Airing.
+60. PENDING OPTIONAL — Measure targeted modulepreload hints.
+61. PENDING OPTIONAL — Measure licensed WOFF2 alternatives.
+62. PENDING OPTIONAL — Appropriately sized header icon; same artwork.
+63. PENDING OPTIONAL — Large README-artwork startup cost.
+64. PENDING OPTIONAL — Share compression across asset aliases.
+65. PENDING OPTIONAL — Invitation-date readability/consistency.
+66. PENDING OPTIONAL — Honest loaded-count wording.
+67. PENDING OPTIONAL — Owner/member alignment without unsafe self-controls.
+68. PENDING OPTIONAL — Availability copy preserving distinct evidence meanings.
+69. PENDING OPTIONAL — Assess richer Library coverage without false completeness.
+
+## Complete / baseline verified
+
+1. MERGED / VERIFIED — Matched-route policy enforced; PR540 merge0735db868e545966217cb2755a90bb19eafda8a5. Exact-head CI46301713241 passed all three jobs, including Linux browser and historical acceptance.
+2. MERGED / VERIFIED — Opaque public release identity; same PR540/CI. Private receipt/candidate identity preserved. Deployment remains separate.
+3. MERGED / VERIFIED — Separate origin/channel keys; PR541 merge d609f501567da4fe7db994c9f561fe18ac4fef1b, head833d5cf, CI46302144625 all3jobs success. Old cookies rejected; forced re-login upon deployment documented.
+4. MERGED / VERIFIED — Final ordinary-request session authorization; PR542 merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Existing committed work retained.
+5. MERGED / VERIFIED — Final preparation authorization; same PR542/CI. Device and global revocation controls pass.
+
+6. MERGED / VERIFIED — Restricted release/group metadata withheld; PR543 merge088d9800a97db385cdb0c969a266f9369d48368b, head2b7505a, CI46304851044 all3jobs success. Review group leak addressed with regression tests.
+7. MERGED / VERIFIED — Unverified/rejected/bonus/sidecar filenames withheld; same PR543/CI. Saved group intent preserved; explicit replace/clear supported.
+8. MERGED / VERIFIED — Hidden history retains opaque actions/counts, strips catalogue coordinates/links/artwork; same PR543/CI.
+
+9. MERGED / VERIFIED — Exact unsent pack recovery; PR544 merge a9d5210c41b4aaa661bab237e8ee9c59f15c7947, head29b4bfb, CI46306001299 all3jobs success. Review fixes cover manual choice and advancing exact public proof.
+10. MERGED / VERIFIED — Active independent exclusion before retained uncertainty; same PR544/CI. Combined files, retained uncertainty, claim races and ambiguous sends stay guarded.
+
+11. MERGED / VERIFIED — Historical durable subtitle exclusions; PR545 merge3bfebf281f626a734fb71756be40d06967d9882c, headed53bc7, CI46306581157 all3jobs success. Actual v336/v338 interrupted-upgrade publication tests pass.
+12. MERGED / VERIFIED — Exact incoming bonus proof despite offline sibling; same PR545/CI. Inode/identity/ambiguity/public-proof controls preserved.
+13. MERGED / VERIFIED — Idle-lane runtime queue recovery; PR546 merge451c6bd0c873a3f349e1e09a88cc23755de8ec4c, head845575b, CI46306919094 all3jobs success. Durable and uncertain attempts remain held.
+
+14. MERGED / VERIFIED — Modern qBittorrent401 rejection latches safely; PR547 merge0fe70f8bd31d99d7acbb883ea2ae5dd794d9c48b, heada06d441, CI46307206390 all3jobs success.403ban/access latch preserved; installed proxy qualification remains95.
+
+15. MERGED / VERIFIED — Exact observed-card generation fence; PR548 merge72af388194c4f806fd0baca0af874f2fcc88ba72, head7a4a5f8, CI46308098961 all3jobs success. Uncontended invalidation retained.
+16. MERGED / VERIFIED — Arrival retry requires exact-file/current multipart-member proof; same PR548/CI. Old-copy, same-ID generation and unrelated-member controls pass.
+17. MERGED / VERIFIED — Incomplete title observations defer without consuming progress or prior valid proof; same PR548/CI. HTTP-started job and healthy retry covered.
+
+18. MERGED / VERIFIED — Positive discovery progresses during tail churn; PR549 merged d5ee1410a2111807477dc818bbb8bb454a4b7e98, headc8ce71c, CI46308427373 all3jobs success. Drifting passes still cannot retire omissions or clear feed-gap debt.
+
+19. MERGED / VERIFIED — Historical multipart backfill proves every exact physical component; PR550 merge e3520d36d8b3964b8eb58d43627301d5a423c265, exacthead05e7736, CI46309286299 all3jobs success. Both member positions and stale first/sibling generation controls pass.
+
+20. MERGED / VERIFIED — Current proof reads use SELECT-only component filtering; PR551 merge3bc539cbd5268821f179e737c3e2f35c4c3f23b3, head1a09459, CI46309820254 all3jobs success. Writer-lock and stale multipart read controls pass.
+21. MERGED / VERIFIED — Measured direct claim indexes; PR552 merge3c142e1caa7f6da7700d95689be47b500071dd86, headd8fad55, CI46310342631 all3jobs success. Fairness/leases preserved; synthetic plans/timings are not deployed-latency proof.
+
+22. MERGED / VERIFIED — Bounded/cancellable feed startup, join, list, reconnect and stop; PR553 merge0a9383f82bc62e85592140c6d393652c3eda4e0a, head40ff988, CI46310934426 all3jobs success. Fixed5-minute retry retained and late callbacks suppressed.
+
+70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
+71. BASELINE VERIFIED — Admin account rows fit phones.
+72. BASELINE VERIFIED — Start/End date labels.
+73. BASELINE VERIFIED — Anime name in title tab.
+74. BASELINE VERIFIED — Invitation creator wording.
+75. BASELINE VERIFIED — Binary file sizes/exact-byte tooltips.
+76. BASELINE VERIFIED — v338 recent-baseline upgrade warning/commands.
+77. BASELINE VERIFIED — Stable v340 assets match installation.
+78. BASELINE VERIFIED — Session timeout/body-abort/retry behavior.
+79. BASELINE VERIFIED — Local-only startup diagnostics.
+80. BASELINE VERIFIED — Audit native suite4445 passed/17 skipped/0failed; refresh per batch.
+81. BASELINE VERIFIED — User-approved registry audit0advisories/90production dependencies.
+82. BASELINE VERIFIED — Ordinary-season and Airing acceptance positives.
+83. BASELINE VERIFIED — Manual, quality, ownership and claim guards.
+84. BASELINE VERIFIED — Physical hardlink/multipart safety; backfill19 separate.
+85. BASELINE VERIFIED — Temporary listed404 recovery and wrong-root holds.
+86. BASELINE VERIFIED — Fresh bonus sidecars/selecting-state lost-ack recovery.
+87. BASELINE VERIFIED — Stable5000-ID lookup correctness/eight-read bound.
+88. BASELINE VERIFIED — Historical retired file full-inventory rediscovery fixture.
+89. BASELINE VERIFIED — Reconstructed/historical checks; counts overlap.
+90. BASELINE VERIFIED — Reconstructed ZIP SHA256 unchanged.
+
+## Unverified / evidence required
+
+91. UNVERIFIED — Genuine installed rescan dispatch plus same-attempt/exact-file public proof; last13observed/linked,0dispatch.
+92. UNVERIFIED — Which historical terminal bonus rows actually need repair; no blanket reset.
+93. UNVERIFIED — Installed tracker credential exposure through provider GUIDs.
+94. UNVERIFIED — Deployed ingress normalization of bypass representations.
+95. UNVERIFIED — Installed/supported qBittorrent auth-code semantics.
+96. UNVERIFIED — Cloudflare analytics setting/actor/enablement time.
+97. UNVERIFIED — Claimed beacon console error on every page.
+98. UNVERIFIED — Original acceptance archive remains unavailable.
+99. UNVERIFIED — Historic30–60s login-delay cause.
+100. UNVERIFIED — Separate historical subtitle export-failure variant.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; E5 exact-head CI46309286299 passed; E6/E7 exact-head CI46309820254/46310342631 passed; E8 exact-head CI46310934426 passed; items23–27 still await their own exact-head CI gates.
+102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
+
+## Batch evidence and merges
+
+A: MERGED / VERIFIED; PR540, merge0735db868e545966217cb2755a90bb19eafda8a5. Head194f37e5af0fd90b466ed2b997dbdf00f7ac4fce, CI46301713241 all3jobs success (Linux/browser/historical, Windows hashing, container). New regressions failed first;77focused plus independent58/54pass; full native unit4449/17skip/0fail. No deployment claimed.
+
+B: MERGED / VERIFIED; PR541, merge d609f501567da4fe7db994c9f561fe18ac4fef1b, head833d5cf, CI46302144625 all3jobs success. RED4/77focused/fullnative4454pass17skip0fail/review47pass no issues. No deployment.
+
+C1: MERGED / VERIFIED; PR542, merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Three RED persistence failures/9device+global controls/fullnative4463pass17skip0fail/review no issues. No deployment.
+
+C2: FIXED / UNMERGED; base4f0a8c7; branch fix/review-restricted-metadata. HTTP/UI regressions failed first. Review identified provider-derived preference leak; RED/GREEN fix masks all group surfaces and preserves hidden group on selection, while explicit replace/clear still works. Focused98 then62review-fix checks pass; full native unit4475passed/17skipped/0failed and wrapper exit0. Exact-head CI pending. No deployment.
