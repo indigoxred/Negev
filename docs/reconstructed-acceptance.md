@@ -13,6 +13,11 @@ The runner checks each group's expected count and writes named TAP logs, a JSON
 manifest, historical module hashes, and before/after synthetic SQLite databases.
 CI runs it as well as the full unit and browser suites.
 
+Use a new output directory for every run. Existing directories are refused so
+their evidence cannot be mixed with a failed rerun. A failed run keeps its logs
+without a success manifest; `manifest.json` is published atomically only after
+all checks pass. The original archive remains unavailable.
+
 | Group | Cases | What is exercised |
 | --- | ---: | --- |
 | Reconstructed S/P/O matrix | 27 | Ownership changes, absolute numbering, combined-file refusal, cold public proof, real Plex-reader outages and overlapping packs |
