@@ -3,18 +3,17 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items33–34 full native4592 passed,17 skipped,0 failed;41 focused tests pass. Independent review caught the Airing timer race, fixed with a failing gated regression. Items1–27 merged;28–34 remain unmerged pending ordered CI gates. Deployment remains separate.
+Latest local verification: item35 full native4598 passed,17 skipped,0 failed;34 access HTTP and6 gate/HTTP checks pass; independent review passed. Items1–28 merged. Items29–35 remain unmerged pending ordered CI gates. Deployment remains separate.
 
 ## Implementation, in completion order
 
-28. FIXED / UNMERGED — One error-triggered refresh, hash-pinned startup bootstrap, route preservation and manual fallback. Unknown revisions still404; no slow-load timeout. Browser proof awaits CI.
 29. FIXED / UNMERGED — Fresh exclusive output directory preserves previous evidence; atomic manifest publish after unchanged full qualification. Failure diagnostics retained without success;3 regressions pass.
 30. FIXED / UNMERGED — Detached request activity lasts through settlement; separate request outcome/time, no false completion at launch or idle rotation. Media pacing and shutdown tests pass.
 31. FIXED / UNMERGED — Bounded due/identity cursor advances despite failed retry writes;25 due bonuses progress at75s cadence. One active observation and all ledger exclusions preserved.
 32. FIXED / UNMERGED — Aggregate capped at1000 per configured indexer (20k maximum),2MB decoded body, every-row validation and200-result local cap retained.1001/6000/20k valid controls pass; installed aggregation remains unmeasured.
 33. FIXED / UNMERGED — Cold ranking evaluates post-fetch time; concurrent cold readers share the same refresh. Stale fallback and provider retry deadlines retained.
 34. FIXED / UNMERGED — Keyed opaque ordered-set revision; changed continuation asks for explicit refresh without appending mixed pages. Discover/Airing real markers pass; Airing auto-refresh stops at paging admission.
-35. PENDING — Bounded classification concurrency/deadline.
+35. FIXED / UNMERGED — Shared4-read/256-queued list classification gate,4s waiter deadline; timed-out providers retain slots until settlement. Unknowns hidden; final session/scope/permission checks preserved.
 36. PENDING — Cancel stale active reads without rate-budget reset.
 37. PENDING — Guard Airing preference state before assignment.
 38. PENDING — Final Library empty state after exhausted pages.
@@ -89,6 +88,8 @@ Latest local verification: items33–34 full native4592 passed,17 skipped,0 fail
 25. MERGED / VERIFIED — Review flags on resolved pending-title replay. PR554 merge003f97d7772e241d3800fa68d66e7e0d148a8aeb, head4d0cef8, CI46313057762 all3jobs success.
 26. MERGED / VERIFIED — Movie retries honour pending review when created=false. PR554 merge003f97d7772e241d3800fa68d66e7e0d148a8aeb, head4d0cef8, CI46313057762 all3jobs success.
 27. MERGED / VERIFIED — Provenance of English-title absence. PR555 merge6d1ec88b023ceb093cf2270ebe5f7106e3cd37e2, head1093630, CI46313084043 all3jobs success.
+
+28. MERGED / VERIFIED — One error-triggered recovery refresh under exact-hash CSP, route/invitation preservation, no unknown-hash aliases. PR556 mergec7114135121c35ffa49e9ee9b670af326e8eb6ec, headacc9f21, CI46314405451 all3jobs success including new entry/dependency/CSS browsers.
 
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.

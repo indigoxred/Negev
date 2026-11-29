@@ -7,6 +7,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { airingScheduleProblem, seasonPageProblem, ShapeError } from './route-shapes.mjs';
 import { createStaticAsset } from './static-asset.mjs';
+import { createClassificationGate } from './classification-gate.mjs';
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
 import secureSession from '@fastify/secure-session';
 import { invitedAccountValidation, SESSION_IDLE_MS } from '../auth/account-ledger.mjs';
@@ -62,6 +63,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   acquisitionAllowedAnidbIds = null,
   ownershipGate = null,
   publicAvailabilityConfigured = false,
+  classificationTimeoutMs = 4000,
   logger = false } = {}) {
   let origin, local;
   try { origin = new URL(publicOrigin); } catch { throw new TypeError('Invalid public origin'); }
@@ -100,7 +102,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       (ownershipGate !== null &&
         (typeof ownershipGate?.status !== 'function' ||
           typeof ownershipGate?.refresh !== 'function')) ||
-      typeof publicAvailabilityConfigured !== 'boolean') {
+      typeof publicAvailabilityConfigured !== 'boolean' ||
+      !Number.isSafeInteger(classificationTimeoutMs) || classificationTimeoutMs<1 || classificationTimeoutMs>10000) {
     throw new TypeError('Invalid user app configuration');
   }
 
@@ -250,20 +253,24 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       version: session.get('version'),
       ...(sessionId === undefined ? {} : { sessionId }) });
   };
-  const classifiedSafe = async (anidbId) => {
+  const classifiedSafe = async (anidbId, {signal} = {}) => {
     if (!Number.isSafeInteger(anidbId) || anidbId < 1) return false;
     try {
       const dedicated=typeof readTitleClassification==='function';
       const classify=dedicated?readTitleClassification:readDisplayMetadata;
+      signal?.throwIfAborted();
       let value = typeof classify === 'function'
-        ? await classify({ anidbId })
-        : await loadDetail?.({ anidbId, page: 1 });
+        ? await classify({ anidbId, ...(signal?{signal}:{}) })
+        : await loadDetail?.({ anidbId, page: 1, ...(signal?{signal}:{}) });
+      signal?.throwIfAborted();
       if (!dedicated && typeof value?.restricted !== 'boolean' && typeof classify === 'function') {
-        value = await loadDetail?.({ anidbId, page: 1 });
+        value = await loadDetail?.({ anidbId, page: 1, ...(signal?{signal}:{}) });
       }
       return value?.restricted === false;
     } catch { return false; }
   };
+  const listingClassification = createClassificationGate({read:classifiedSafe,timeoutMs:classificationTimeoutMs});
+  app.addHook('onClose',async()=>listingClassification.close());
   const titleAccess = async (request, anidbId, ownerId = null) => {
     let user = currentUser(request);
     if (!user) return 401;
@@ -401,13 +408,11 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     const listing = history || route === '/api/library' || route === '/api/airing' ||
       route === '/api/seasons' || route === '/api/catalogue/:id/related';
     if (listing && Array.isArray(data?.items) && currentUser(request)?.adultAllowed !== true) {
-      const classified = [];
-      for (const item of data.items) {
-        // Complete the restricted projection even if permission briefly changes
-        // between rows; a later revocation must not expose an earlier row.
-        classified.push({ item, safe: await classifiedSafe(item.anidbId) });
-        if (!currentUser(request)) return deniedPayload(reply, 401);
-      }
+      // Complete every restricted projection even if permission briefly changes.
+      // Queue and deadline are shared across list responses; unknown stays hidden.
+      const classified = await Promise.all(data.items.map(async item=>({item,
+        safe:await listingClassification.classify(item.anidbId,()=>Boolean(currentUser(request)))})));
+      if (!currentUser(request)) return deniedPayload(reply, 401);
       if (currentUser(request)?.adultAllowed !== true) {
         data = { ...data, items: classified.flatMap(({ item, safe }) =>
           safe ? [history ? restrictedHistoryReleaseView(item) : item] : history ? [safeHistory(item)] : []) };
