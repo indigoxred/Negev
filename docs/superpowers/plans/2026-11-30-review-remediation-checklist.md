@@ -7,8 +7,8 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 9. FIXED / UNMERGED — Recover proven-unsent reserved packs after transient failure.
 10. FIXED / UNMERGED — Exclude active independent claims before retained-pack uncertainty.
-11. PENDING — Restore historical durable subtitle exclusions.
-12. PENDING — Exact incoming bonus proof despite unrelated offline siblings.
+11. FIXED / UNMERGED — Restore historical durable subtitle exclusions.
+12. FIXED / UNMERGED — Exact incoming bonus proof despite unrelated offline siblings.
 13. PENDING — Recover runtime queue after result-write failure.
 14. PENDING — Qualify/correct qBittorrent auth recovery.
 15. PENDING — Fence stale Plex invalidation by observed generation.
@@ -127,3 +127,5 @@ C1: MERGED / VERIFIED; PR542, merge4ba9fbf74a8471318290afe120597665607bf6c0, hea
 C2: FIXED / UNMERGED; base4f0a8c7; branch fix/review-restricted-metadata. HTTP/UI regressions failed first. Review identified provider-derived preference leak; RED/GREEN fix masks all group surfaces and preserves hidden group on selection, while explicit replace/clear still works. Focused98 then62review-fix checks pass; full native unit4475passed/17skipped/0failed and wrapper exit0. Exact-head CI pending. No deployment.
 
 D1 local evidence: 4486 unit tests passed,17 skipped,0failed; native wrapper exit0. Independent review found manual-choice recovery and advancing public proof gaps; both reproduced RED and fixed GREEN. 120 focused safety tests passed. No merge/deployment yet.
+
+D2 local evidence: actual pinned v336/v338 interrupted bonus-skip upgrades failed RED, current-code control passed. Fixed tests verify actual published directory and retained main subtitle. Offline-sibling production adapter failed RED; bonus-only positive observation now preserves all exact-inode/public-proof guards. 82 focused and85 independent review tests passed; full native4498passed/17skipped/0failed, wrapperexit0. PR544 (items9–10) remains awaiting CI; D2 not merged/deployed.

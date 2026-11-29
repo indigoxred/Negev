@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 
 const pinned={
   'v0.0.336':'7712c94a23657e7d40c65e32b733fd7b511a5ddd',
+  'v0.0.338':'c4f188c7c44ae19513753d861e4f5231201218ef',
   'v0.0.326':'5cec4c638f635bcd7377cde9309751141027ca0a',
 };
 // Reconstruct old APIs without switching a checkout or mutating old source.
