@@ -32,3 +32,17 @@ test('ready main results render while a slow current-season shelf is still pendi
  await new Promise(resolve=>setImmediate(resolve));assert.equal(done,true,'the main page must not await the shelf');
  finish({state:'ready',items:[],nextAfter:null});await read;
 });
+
+test('main catalogue pagination does not cancel a pending current-season shelf',async()=>{
+ let finish;const pending=new Promise(resolve=>finish=resolve);const f=createBrowseFixture({api:(url,options)=>url.includes('year=0')?Promise.resolve({state:'ready',items:[],nextAfter:null}):pending.then(page=>{if(!options.catalogueCurrent())throw Error('superseded');return page;}),restoreRoutePosition:()=>{}});
+ f.deps.location.hash='#/discover';f.byId('season-form').querySelector=()=>f.deps.element();const choice=f.controller.seasonChoice(parseConsumerRoute('#/discover'));
+ await f.controller.loadSeasonal(choice);await f.controller.loadSeasonal({...choice,featured:false,after:18},0,{marker:f.deps.element(),showError(){}});
+ finish({state:'ready',items:[],nextAfter:null});await new Promise(resolve=>setImmediate(resolve));assert.equal(f.byId('discover-current-state').textContent,'No verified released titles to show yet.');
+});
+
+test('changing filters still discards the old seasonal shelf after pagination generations are separated',async()=>{
+ let finish;const pending=new Promise(resolve=>finish=resolve);const f=createBrowseFixture({api:url=>url.includes('year=0')?Promise.resolve({state:'ready',items:[],nextAfter:null}):pending,restoreRoutePosition:()=>{}});
+ f.deps.location.hash='#/discover';f.byId('season-form').querySelector=()=>f.deps.element();const choice=f.controller.seasonChoice(parseConsumerRoute('#/discover'));await f.controller.loadSeasonal(choice);
+ await f.controller.loadSeasonal({...choice,featured:false,status:'all'});finish({state:'ready',items:[{anidbId:99,title:'Old title'}],nextAfter:null});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.byId('discover-current-season').hidden,true);assert.equal(f.byId('discover-current-list').children.length,0);assert.equal(f.byId('discover-current-state').textContent,'');assert.equal(f.deps.state.searchItems.has(99),false);
+});

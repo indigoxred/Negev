@@ -28,6 +28,7 @@ export function createBrowseController({
   now = Date.now,
   clearTimeout = globalThis.clearTimeout
 }) {
+  let discoverShelfGeneration=0;
   let airingFilters = { year: 0, season: 'ALL', kind: 'all', tag: '', sort: 'popular_desc' };
   const seasonNames={WINTER:'Winter',SPRING:'Spring',SUMMER:'Summer',FALL:'Fall'};
   const upcoming=item=>['UPCOMING','NOT_YET_RELEASED','ANNOUNCED'].includes(String(item.releaseStatus??'').toUpperCase());
@@ -307,6 +308,7 @@ export function createBrowseController({
   async function loadSeasonal({ year, season, after, kind, tag, sort = 'newest', status = 'all', featured = false, revision },
     scoreRefresh = 0, continuation = null) {
     const append = continuation !== null;
+    const shelfGeneration=append?discoverShelfGeneration:++discoverShelfGeneration;
     if (!append) { stopBrowsePageObserver('discover'); prefetchBudgets.discover.reset(); }
     const route = location.hash;
     const session = sessionResponses.current();
@@ -339,17 +341,18 @@ export function createBrowseController({
       if(status!=='all')params.set('status',status);
       const current=()=>sessionResponses.isCurrent(session)&&seasonalResponses.isCurrent(epoch)&&state.user?.id===userId&&location.hash===route;
       const date=new Date(now()),currentYear=date.getUTCFullYear(),currentSeason=['WINTER','SPRING','SUMMER','FALL'][Math.floor(date.getUTCMonth()/3)];
+      const shelfCurrent=()=>sessionResponses.isCurrent(session)&&state.user?.id===userId&&location.hash===route&&shelfGeneration===discoverShelfGeneration;
       const mainRead=api(`/api/seasons?${params}`,{catalogueCurrent:current});
       if(featured)void (async()=>{
         let seasonPage;
-        try{seasonPage=await api(`/api/seasons?year=${currentYear}&season=${currentSeason}&status=released&sort=score_desc`,{catalogueCurrent:current});}
+        try{seasonPage=await api(`/api/seasons?year=${currentYear}&season=${currentSeason}&status=released&sort=score_desc`,{catalogueCurrent:shelfCurrent});}
         catch{seasonPage={state:'unavailable'};}
-        if(!current())return;
+        if(!shelfCurrent())return;
         byId('discover-current-heading').textContent=`This season · ${seasonNames[currentSeason]} ${currentYear}`;
         const shelf=byId('discover-current-list');
         for(const item of seasonPage?.items?.slice(0,6)??[])shelf.append(trackedCard(discoveryCard(item,item.type),item));
         byId('discover-current-state').textContent=seasonPage?.state==='unavailable'?'This season could not be loaded.':seasonPage?.state==='partial'?'Some title details could not be checked.':shelf.children.length?'': 'No verified released titles to show yet.';
-      })().catch(()=>{if(current())byId('discover-current-state').textContent='This season could not be loaded.';});
+      })().catch(()=>{if(shelfCurrent())byId('discover-current-state').textContent='This season could not be loaded.';});
       const page=await mainRead;
       if (!sessionResponses.isCurrent(session) ||
           !seasonalResponses.isCurrent(epoch) || state.user?.id !== userId ||
