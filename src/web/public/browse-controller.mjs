@@ -28,6 +28,20 @@ export function createBrowseController({
   clearTimeout = globalThis.clearTimeout
 }) {
   let airingFilters = { year: 0, season: 'ALL', kind: 'all', tag: '', sort: 'popular_desc' };
+  const seasonNames={WINTER:'Winter',SPRING:'Spring',SUMMER:'Summer',FALL:'Fall'};
+  const upcoming=item=>['UPCOMING','NOT_YET_RELEASED','ANNOUNCED'].includes(String(item.releaseStatus??'').toUpperCase());
+  const catalogueNote=(item,type=item.type||'Anime')=>[type,
+    Number.isSafeInteger(item.year)&&item.year>=1900&&item.year<=2100
+      ? [seasonNames[item.season],item.year].filter(Boolean).join(' '):null].filter(Boolean).join(' · ');
+  function syncCatalogueYears(years,activeId,activeYear){
+    if(!Array.isArray(years))return;
+    const controls=['season-year','airing-year'].map(id=>({node:byId(id),value:byId(id).value===''&&id===activeId?activeYear:Number(byId(id).value||0)}));
+    const offered=[...new Set([...years,...controls.map(x=>x.value)].filter(value=>Number.isSafeInteger(value)&&value>=1900&&value<=2100))].sort((a,b)=>b-a);
+    for(const {node,value}of controls){
+      node.replaceChildren(...[0,...offered].map(year=>{const option=element('option',year===0?'All years':String(year));option.value=String(year);return option;}));
+      node.value=String(value);
+    }
+  }
 
   function discoveryCard(item, note, badge, available = false) {
     const entry = { ...item, adult: item.adult ??
@@ -39,7 +53,8 @@ export function createBrowseController({
     poster.addEventListener('load', () => frame.classList.add('has-poster'));
     frame.append(poster);
     const copy = element('span', undefined, 'poster-copy');
-    copy.append(titleLabel(item));if(note)copy.append(element('small',note));
+    copy.append(titleLabel(item));const period=catalogueNote(item,note);if(period)copy.append(element('small',period));
+    if(upcoming(item))copy.append(element('span','Upcoming','badge unknown upcoming-label'));
     const coverage=available?catalogueAvailability({state:'in_library',regularCoverage:item.regularCoverage??item.libraryPresence?.regularCoverage},item.releaseStatus):null;
     if(badge){const label=element('span',coverage?.text??badge,`badge ${coverage?.state==='partial'?'partial':coverage?.state==='unknown'?'unknown':available?'ready':'unknown'}`);
       if(coverage?.specialText)label.append(element('span',coverage.specialText,'special-coverage '+coverage.specialState));copy.append(label);}
@@ -329,6 +344,7 @@ export function createBrowseController({
         else catalogueReadError(notice, list);
         return;
       }
+      syncCatalogueYears(page.availableYears,'season-year',year);
       if (append) stopBrowsePageObserver('discover');
       else { list.replaceChildren(); renderGenres('season', page.availableTags ?? [], tag); }
       if (!append) notice.textContent = page.state === 'stale'
@@ -370,7 +386,7 @@ export function createBrowseController({
         frame.append(posterImage(item));
         const copy = element('span', undefined, 'poster-copy');
         copy.append(titleLabel(item),
-          element('small', item.type || 'Anime'),
+          element('small', catalogueNote(item)),
           publicPresenceBadge(item.libraryPresence,item));
         if (item.rating) {
           const members = new Intl.NumberFormat('en', { notation: 'compact',
@@ -385,6 +401,7 @@ export function createBrowseController({
           copy.append(rating);
         }
         if (item.adult) copy.append(element('span', '18+', 'badge partial'));
+        if(upcoming(item))copy.append(element('span','Upcoming','badge unknown upcoming-label'));
         button.append(frame, copy);
         state.searchItems.set(item.anidbId, item);
         list.append(trackedCard(button, item));
@@ -490,6 +507,7 @@ export function createBrowseController({
         else notice.textContent = 'The ongoing-title catalogue is unavailable right now.';
         return;
       }
+      syncCatalogueYears(page.availableYears,'airing-year',year);
       if (continuation) stopBrowsePageObserver('airing');
       airingBrowseAfter = after;
       if (after === 0) renderGenres('airing', page.availableTags ?? [], tag);
