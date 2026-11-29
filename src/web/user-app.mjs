@@ -296,8 +296,9 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     let user = currentUser(request);
     if (!user) return reply.statusCode < 400 ? deniedPayload(reply, 401) : payload;
     reply.header('X-Negev-Adult-Allowed', String(user.adultAllowed === true));
-    if (reply.statusCode >= 400 || !request.url.startsWith('/api/')) return payload;
     const route = request.routeOptions.url;
+    // Router-normalized request targets must receive the matched route's policy.
+    if (reply.statusCode >= 400 || !route?.startsWith('/api/')) return payload;
     if (route === '/api/session') {
       const data = JSON.parse(payload);
       return JSON.stringify({ ...data, user: { id: user.id, username: user.username,

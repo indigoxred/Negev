@@ -210,7 +210,7 @@ for(const recover of [true,false]) test('explicit Auto listing outage delegates 
   {...release('strong','[G] Secret Shop Season 02 [2025] Complete 1080p',[1,2],30),names:['Secret Shop S02E01.mkv','Secret Shop S02E02.mkv']},
   {...release('weak','[G] Himitsu no Mise (2025) 720p Batch',[1,2],30),names:['Himitsu no Mise - 01.mkv','Himitsu no Mise - 02.mkv']}]});
  assert.equal(f.selection.begin(f.requestId,'auto',f.selection.snapshot(f.requestId).revision).state,'updated');
- const found=await f.selection.search(f.requestId),strong=found.items.find(c=>c.guid==='strong');
+ const found=await f.selection.search(f.requestId),strong=found.items.find(c=>c.title==='[G] Secret Shop Season 02 [2025] Complete 1080p');
  const inspected=await f.selection.inspect(f.requestId,strong.token);
  assert.equal(inspected.state,'inspection');assert.equal(inspected.reason,'provider_unavailable');assert.equal(inspected.files.length,2);
  assert.equal((await f.selection.auto(f.requestId,f.selection.snapshot(f.requestId).revision)).state,'updated');
@@ -232,7 +232,7 @@ test('explicit Auto deterministic listed rejection still selects valid lower qua
   {...release('wrong','[G] Example - 01 1080p'),names:['Example - 02.mkv']},
   release('valid','[G] Example - 01 720p') ]});
  assert.equal(f.selection.begin(f.requestId,'auto',f.selection.snapshot(f.requestId).revision).state,'updated');
- const found=await f.selection.search(f.requestId),wrong=found.items.find(c=>c.guid==='wrong');
+ const found=await f.selection.search(f.requestId),wrong=found.items.find(c=>c.title==='[G] Example - 01 1080p');
  const inspected=await f.selection.inspect(f.requestId,wrong.token);assert.equal(inspected.state,'inspection');assert.equal(inspected.reason,'no_requested_video');
  const result=await f.selection.auto(f.requestId,f.selection.snapshot(f.requestId).revision);assert.equal(result.state,'updated');
  assert.equal(f.selection.snapshot(f.requestId).phase,'chosen');assert.equal(f.selection.snapshot(f.requestId).selection.candidate.guid,'valid');

@@ -28,7 +28,8 @@ async function fixture(run) {
 test('manual search is read-only, has opaque receipts, and choosing pins the exact inspected torrent',()=>fixture(async({service,requests,id,wakes})=>{
   const result=await service.search(id);assert.equal(JSON.stringify(result).includes('secret'),false);assert.equal(wakes(),0);
   const before=service.snapshot(id);
-  const selected=result.items.find(c=>c.guid==='release-0');
+  const selected=result.items.find(c=>c.title==='[Group] Example batch WEB 1080p');
+  assert.notEqual(selected.guid,'release-0','public identity is opaque');
   const preview=await service.inspect(id,selected.token);assert.equal(preview.torrentHash,'a'.repeat(40));
   const chosen=await service.choose(id,selected.token,before.revision);
   assert.equal(chosen.state,'updated');assert.equal(requests.getReleaseControl(id,100).selection.preview.torrentHash,'a'.repeat(40));
@@ -110,7 +111,7 @@ test('title relevance survives Manual and initial Auto sorting before the three-
  items.splice(0,items.length,...[0,1,2].map(i=>({guid:`wrong-${i}`,indexerId:1,title:'[Example] Unrelated Anime S01 BD 1080p',size:1000,seeders:100,evidence:'unverified',titleHintMatch:false})),
   {guid:'right',indexerId:1,title:'[Group] Example S01 BD 1080p',size:1000,seeders:3,evidence:'unverified',titleHintMatch:true});
  setInspectHook(async()=>inspected.at(-1)==='right'?null:{state:'held',reason:'release_title_mismatch'});
- const found=await service.search(id);assert.equal(found.items[0].guid,'right');
+  const found=await service.search(id);assert.equal(found.items[0].title,'[Group] Example S01 BD 1080p');assert.notEqual(found.items[0].guid,'right');
  const begun=service.begin(id,'auto',service.snapshot(id).revision);
  const result=await service.auto(id,begun.control.revision);
  assert.equal(result.control.phase,'chosen');assert.equal(result.control.selection.candidate.guid,'right');

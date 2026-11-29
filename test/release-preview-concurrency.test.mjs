@@ -33,7 +33,8 @@ async function fixture(t) {
   });
   const opened = await sessions.open(input), id = sessions.access(opened.previewId, 7);
   const found = await sessions.selection.search(id);
-  const tokens = ['Alpha', 'Beta'].map(guid => found.items.find(item => item.guid === guid).token);
+  const tokens = ['[Group] Example - 01 [1080p]', '[Group] Example - 02 [1080p]']
+    .map(title => found.items.find(item => item.title === title).token);
   const command = body => sessions.command(opened.previewId, 7, body);
   const inspect = i => command({ action: 'inspect', token: tokens[i] });
   const choose = (i, revision = 1) => command({ action: 'choose', token: tokens[i], revision });
@@ -193,8 +194,8 @@ test('authenticated HTTP overlapping inspect commands return separate evidence b
   const base = '/api/release-previews/' + x.opened.previewId;
   const found = await app.inject({ url: base + '/releases', headers: { cookie } });
   assert.equal(found.statusCode, 200, found.body);
-  const alphaToken = found.json().items.find(item => item.guid === 'Alpha').token;
-  const betaToken = found.json().items.find(item => item.guid === 'Beta').token;
+  const alphaToken = found.json().items.find(item => item.title === '[Group] Example - 01 [1080p]').token;
+  const betaToken = found.json().items.find(item => item.title === '[Group] Example - 02 [1080p]').token;
   assert.notEqual(alphaToken, betaToken);
   const post = payload => app.inject({ method: 'POST', url: base + '/release-choice', headers, payload }).then(result => result);
   const alpha = post({ action: 'inspect', token: alphaToken, revision: 1 });

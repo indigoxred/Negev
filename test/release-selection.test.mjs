@@ -8,6 +8,16 @@ test('public release metadata exposes hints, not proxy URLs or false language gu
  assert.equal(result.group,'Group');assert.equal(result.resolution,1080);assert.equal(result.source,'WEB');
  assert.match(result.languageHints,/advertised/i);assert.equal(JSON.stringify(result).includes('secret'),false);
 });
+
+test('public release identity withholds credential-bearing GUIDs while keeping dedup stable and indexers distinct',()=>{
+ const raw={...candidate('[Group] Example 1080p'),guid:'https://tracker.invalid/download/123?passkey=synthetic-private-passkey'};
+ const first=publicRelease(raw),again=publicRelease({...raw}),otherIndexer=publicRelease({...raw,indexerId:2}),otherRelease=publicRelease({...raw,guid:raw.guid+'2'});
+ assert.equal(JSON.stringify(first).includes('synthetic-private-passkey'),false);
+ assert.equal(JSON.stringify(first).includes('tracker.invalid'),false);
+ assert.equal(typeof first.guid,'string');assert.ok(first.guid.length>0);assert.notEqual(first.guid,raw.guid);
+ assert.equal(again.guid,first.guid);assert.notEqual(otherIndexer.guid,first.guid);assert.notEqual(otherRelease.guid,first.guid);
+ assert.equal(raw.guid,'https://tracker.invalid/download/123?passkey=synthetic-private-passkey','private descriptor stays unchanged');
+});
 test('season labels do not misdescribe individual release coverage or explicit dub language',()=>{
  assert.match(publicRelease(candidate('[SubsPlease] Example S2 - 07 (1080p)')).coverage,/Episode 7 advertised/);
  assert.match(publicRelease(candidate('[Yameii] Example - S02E05 [English Dub] [1080p]')).coverage,/Episode 5 advertised/);

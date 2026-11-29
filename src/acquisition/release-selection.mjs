@@ -1,5 +1,5 @@
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { assessRelease, compareReleases } from './release-preference.mjs';
 import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
@@ -8,13 +8,19 @@ import { validPreferredGroup } from './preferred-release.mjs';
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held=reason=>({state:'held',reason});
 const heldAfter = heldReporter('acquisition/release-selection');
+// Display-only identity for browser deduplication, not a provider descriptor or
+// acquisition receipt. The process-local key keeps even guessable GUIDs private.
+// Receipt validation and durable acquisition continue using the private candidate.
+const publicIdentityKey = randomBytes(32);
 export function publicRelease(c) {
   const title=c.title;
   const facts=releaseFacts(title);
   const hint=releaseCoverageHint(title);
   const coverage=hint.kind==='single_episode'?`Episode ${hint.episodeNumber} advertised; inspect file coverage`:
     hint.kind==='advertised_pack'?'Season pack advertised; inspect file coverage':'Coverage unknown; inspect files';
-  return {guid:c.guid,indexerId:c.indexerId,title,size:c.size,seeders:c.seeders??null,
+  const guid=createHmac('sha256',publicIdentityKey)
+    .update(JSON.stringify([c.indexerId,c.guid])).digest('hex');
+  return {guid,indexerId:c.indexerId,title,size:c.size,seeders:c.seeders??null,
     evidence:'unverified',group:facts.group??'Not advertised',
     source:facts.source==='BD'?'Blu-ray':facts.source??'Not advertised',
     resolution:facts.resolution,coverage,coverageKind:hint.kind,audio:facts.audio,audioLabel:facts.audioLabel,
