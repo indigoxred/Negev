@@ -375,7 +375,9 @@ export function createSeriesRequestController(detailView) {
           } else {
             row.statusText.textContent = payload.state === 'pending'
               ? 'Queued for details' : 'Requested';
-            if(submittedMode==='auto_review'&&payload.created!==false&&payload.targetIds?.length!==0&&Number.isSafeInteger(payload.requestId))pendingReviewJobs.set(payload.requestId,{requestId:payload.requestId,title:row.title,englishTitle:row.englishTitle});
+            const reviewDue = payload.autoReviewPending === true ||
+              payload.autoReviewPending === undefined && payload.created !== false;
+            if(submittedMode==='auto_review'&&reviewDue&&payload.targetIds?.length!==0&&Number.isSafeInteger(payload.requestId))pendingReviewJobs.set(payload.requestId,{requestId:payload.requestId,title:row.title,englishTitle:row.englishTitle});
             saved.push(Number.isSafeInteger(payload.requestId)
               ? `#${payload.requestId}` : row.title);
           }
