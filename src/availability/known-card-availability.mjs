@@ -32,6 +32,8 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
   if (!Number.isSafeInteger(target?.anidbId) || target.anidbId <= 0 ||
       !Number.isSafeInteger(target.episodeId) || target.episodeId <= 0 ||
       (target.fileId !== undefined && (!Number.isSafeInteger(target.fileId) || target.fileId <= 0)) ||
+      (target.storageKey !== undefined && (target.fileId === undefined ||
+        typeof target.storageKey !== 'string' || !target.storageKey || target.storageKey.length > 256)) ||
       !Array.isArray(publicLibraryIds) || publicLibraryIds.length === 0 ||
       publicLibraryIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
       !validMount(shokoMount) || !Array.isArray(mounts) ||
@@ -195,7 +197,7 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
     plex: { state: 'ok', complete: true, parts }, publicLibraryIds });
   if (result.state === 'held' && result.reason === 'partial_episode' ||
       result.state === 'available' && target.fileId !== undefined &&
-      !includesProvenFile(result,target.fileId)) {
+      result.fileId !== target.fileId) {
     result = combinedMultipartProof({ target, files, provenParts }) ?? result;
   }
   // A registered playable file is positive proof even if a sibling could
@@ -206,12 +208,15 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
   // One known card cannot establish a complete negative observation.
   if (result.state === 'absent') return unknown('observer_incomplete');
   if (result.state === 'available') {
-    if (target.fileId !== undefined && !includesProvenFile(result,target.fileId)) return unknown('requested_file_unverified');
-    if (result.multipart) return result;
+    if (result.multipart) return target.fileId === undefined || includesProvenFile(result,target.fileId,target.storageKey)
+      ? result : unknown('requested_file_unverified');
     const proof = provenParts.find((part) => part.fileId === result.fileId &&
+      (target.storageKey === undefined || part.storageKey === target.storageKey) &&
       Number.isSafeInteger(part.ratingKey) && part.ratingKey > 0 &&
       Number.isSafeInteger(part.partId) && part.partId > 0);
-    return proof ? { ...result, proof } : result;
+    const witnessed = proof ? { ...result, proof } : result;
+    return target.fileId === undefined || includesProvenFile(witnessed,target.fileId,target.storageKey)
+      ? witnessed : unknown('requested_file_unverified');
   }
   if (result.state === 'held') return result;
   if (unmapped) return unknown('path_mapping_failed');

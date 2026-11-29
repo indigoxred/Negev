@@ -127,14 +127,16 @@ export async function processBonusImport({ item, acquisitions, pureMoves,
     return retry(observation?.reason ?? 'bonus_awaiting_shoko');
   }
   const fileId = observation.files[0].fileId;
+  const storageKey = `${journalFile.dev}:${journalFile.ino}:${journalFile.size}`;
   if (!publish() || !save('identified', { fileId })) return retry('bonus_progress_conflict');
   let proof;
   try {
     proof = await verifyPublic({ anidbId: item.anidbId, episodeId: item.episodeIds[0],
-      fileId, kind: item.kind });
+      fileId, storageKey, kind: item.kind });
   } catch { return retry('bonus_public_unavailable'); }
   if (proof?.state !== 'playable' || proof.anidbId !== item.anidbId ||
-      proof.episodeId !== item.episodeIds[0] || proof.fileId !== fileId) {
+      proof.episodeId !== item.episodeIds[0] || proof.fileId !== fileId ||
+      proof.storageKey !== storageKey) {
     return retry('bonus_public_proof_pending');
   }
   if (!save('playable', { fileId })) return retry('bonus_progress_conflict');

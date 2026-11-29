@@ -51,9 +51,16 @@ export function evaluateExactAvailability({ target, shoko, plex, publicLibraryId
     return { state: 'held', reason: 'conflicting_storage_identity' };
   }
   if (matching.length === 0) return { state: 'absent' };
+  // Select the owned physical version only after checking every observed
+  // claim for conflicts. A same-ID sibling is not evidence for this inode.
+  const selected = target.storageKey === undefined ? matching : matching.filter(file =>
+    file.fileId === target.fileId && file.storageKey === target.storageKey);
+  if (target.storageKey !== undefined && selected.length === 0) {
+    return { state: 'unknown', reason: 'requested_file_unverified' };
+  }
   let unreadable = false;
   let partial = false;
-  for (const file of matching) {
+  for (const file of selected) {
     const range = file.coverage.find((entry) => entry.episodeId === target.episodeId);
     if (range.start !== 0 || range.end !== 100) { partial = true; continue; }
     for (const part of plex.parts) {

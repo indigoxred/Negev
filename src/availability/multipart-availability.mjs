@@ -8,7 +8,8 @@ export function combinedMultipartProof({ target, files, provenParts }) {
     groups.get(key).push(part);
   }
   for (const parts of groups.values()) {
-    if(target.fileId!==undefined && !parts.some(part=>part.fileId===target.fileId))continue;
+    if(target.fileId!==undefined && !parts.some(part=>part.fileId===target.fileId&&
+      (target.storageKey===undefined||part.storageKey===target.storageKey)))continue;
     parts.sort((a,b) => a.partIndex-b.partIndex);
     const count = parts[0].partCount;
     if (parts.length !== count || parts.some((p,i) => p.partCount !== count || p.partIndex !== i) || ['partId','fileId','storageKey'].some(key => new Set(parts.map(p=>p[key])).size !== count)) continue;
