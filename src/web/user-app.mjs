@@ -176,8 +176,12 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   const clientRevision = createHash('sha256')
     .update(pages.join('\0')).digest('hex');
   const assetBase = `/assets/${clientRevision}/`;
-  let entryPage = assets.get('index.html').replace('</head>',
-    `  <meta name="negev-client-revision" content="${clientRevision}">\n</head>`);
+  // HTML parsing normalizes line endings before CSP hashing, including on
+  // Windows checkouts. Hash and embed those same normalized bytes.
+  const startupRecovery = assets.get('startup-recovery.js').replace(/\r\n?/g, '\n');
+  const startupHash = createHash('sha256').update(startupRecovery).digest('base64');
+  let entryPage = assets.get('index.html').replace('<meta charset="utf-8">',
+    `<meta charset="utf-8">\n  <meta name="negev-client-revision" content="${clientRevision}">\n<script id="startup-recovery">${startupRecovery}</script>`);
   // Some proxies replace no-cache with a browser TTL. A new release must get
   // new URLs, including relative imports beneath the module entry point.
   for (const name of assetNames.filter(name => name !== 'index.html')) {
@@ -185,7 +189,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       .replaceAll(`src="/${name}"`, `src="${assetBase}${name}"`);
   }
   assets.set('index.html', entryPage);
-  const pageHeaders = { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  const pageHeaders = { 'Content-Security-Policy': `default-src 'none'; script-src 'self' 'sha256-${startupHash}'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
   // Static files hold no account data. Pages and scripts are revalidated on
   // every load (a 304 when unchanged); fonts are reused for a week.

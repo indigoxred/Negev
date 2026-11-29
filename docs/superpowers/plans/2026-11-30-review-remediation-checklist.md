@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item27 full native4565 passed,17 skipped,0 failed;26 metadata tests passed with1 usual skip,3 real-service checks passed, independent9 tests passed. Unchecked nulls hydrate once; confirmed absence stays cached; search does not add outbound reads. Items23–27 remain unmerged pending CI. Production deployment remains separate.
+Latest local verification: item28 full native4570 passed,17 skipped,0 failed. Independent review found a CRLF/CSP mismatch; the Windows-source regression passes after normalization. Five startup controls pass; three browser scenarios await Linux CI. Items23–28 remain unmerged; the saved-review fixture asserts read-only opening and explicit fresh Auto-Pick. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -12,7 +12,7 @@ Latest local verification: item27 full native4565 passed,17 skipped,0 failed;26 
 25. FIXED / UNMERGED — Review flags on resolved pending-title replay.
 26. FIXED / UNMERGED — Movie retries honour pending review when created=false.
 27. FIXED / UNMERGED — Provenance of English-title absence.
-28. PENDING — Safe rollback/mixed-version startup recovery.
+28. FIXED / UNMERGED — One error-triggered refresh, hash-pinned startup bootstrap, route preservation and manual fallback. Unknown revisions still404; no slow-load timeout. Browser proof awaits CI.
 29. PENDING — Atomic acceptance manifest publication.
 30. PENDING — Accurate request-lane activity/outcomes through settlement.
 31. PENDING — Conditional bonus fairness when retry persistence fails.
