@@ -436,6 +436,22 @@ export function openAcquisitionLedger(dbPath) {
       if (own && findRecovery.get(own.id)?.status === 'released') {
         return { state: 'skip_active' };
       }
+      // A proven-unsent reservation can own a smaller physical selection than
+      // a new full-pack preview. Resume that exact scope, even if the other
+      // attempt which originally justified the cut has since retired. This is
+      // only an observation: reserve, hash binding and the saved file plan
+      // still revalidate the selection before the one permitted send.
+      if (own?.status === 'reserved' && own.request_id === requestId &&
+          own.anidb_id === request.anidb_id && !findStart.get(own.id) &&
+          !findRelease.get(own.id) && !findRejection.get(own.id) && !findRetirement.get(own.id)) {
+        const retained = attemptEpisodes.all(own.id).map(row => row.episode_id);
+        const active = activeAttemptEpisodes.all(own.id).map(row => row.episode_id);
+        if (retained.length && retained.length < episodeIds.length &&
+            retained.every(id => episodeIds.includes(id)) &&
+            JSON.stringify(retained) === JSON.stringify(active)) {
+          return { state: 'reserved_subset', episodeIds: retained };
+        }
+      }
       const activeEpisodeIds = [];
       for (const id of episodeIds) {
         const active = busyTarget.get(request.anidb_id, id);
@@ -521,18 +537,39 @@ export function openAcquisitionLedger(dbPath) {
         // ownership proof. Recheck them under the same lock as new claims.
         if (activeEpisodeIds.some(id=>!requestedEpisode.get(requestId,request.anidb_id,id)||
           !busyTarget.get(request.anidb_id,id))) return held('active_claim_changed');
-        const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds,activeEpisodeIds);
-        if (selectionReason) return held(selectionReason);
         const digest = digestForCandidate(candidate, request.anidb_id);
         if (episodeIds.some((id) => !requestedEpisode.get(requestId, request.anidb_id, id))) {
           return held('target_not_requested');
         }
         const existing = candidateRow.get(candidate.indexerId, digest);
+        // Only this transaction can supply the already reserved file scope.
+        // It cannot authorize a different owner, hash, target set or plan, and
+        // the release gate still checks the current saved manual choice.
+        let reservedFiles = [];
+        if (existing?.status === 'reserved' && existing.request_id === requestId &&
+            existing.anidb_id === request.anidb_id && existing.evidence_policy === evidencePolicy &&
+            existing.expected_hash === preparedHash?.toLowerCase()) {
+          const claimed = attemptEpisodes.all(existing.id).map(row => row.episode_id);
+          const previous = planRows.all(existing.id).map(row => ({ name: row.file_name, size: row.file_size, episodeIds: JSON.parse(row.episode_key) }));
+          if (JSON.stringify(claimed) === JSON.stringify([...episodeIds].sort((a,b)=>a-b))) reservedFiles = previous;
+          else if (Array.isArray(availableEpisodeIds)) {
+            const narrowed = selectMissingFiles(previous,claimed,availableEpisodeIds);
+            if (narrowed.state === 'missing_files' &&
+                JSON.stringify(narrowed.episodeIds) === JSON.stringify([...episodeIds].sort((a,b)=>a-b))) reservedFiles = narrowed.files;
+          }
+        }
+        const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds,activeEpisodeIds,reservedFiles);
+        if (selectionReason) return held(selectionReason);
         if (existing && findRelease.get(existing.id)) return held('candidate_released');
         if (existing && findRejection.get(existing.id)) return held('candidate_rejected');
         if (existing && findRetirement.get(existing.id)) return held('candidate_retired');
         if (existing && findRecovery.get(existing.id)?.status === 'released') {
           return held('candidate_recovered');
+        }
+        if (existing?.status === 'reserved' &&
+            JSON.stringify(attemptEpisodes.all(existing.id).map(row => row.episode_id)) !==
+            JSON.stringify(activeAttemptEpisodes.all(existing.id).map(row => row.episode_id))) {
+          return held('active_claim_changed');
         }
         if (existing && existing.request_id===requestId && existing.anidb_id===request.anidb_id &&
             existing.status==='reserved' && existing.evidence_policy===evidencePolicy && !findStart.get(existing.id) &&

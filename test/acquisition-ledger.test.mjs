@@ -365,6 +365,39 @@ test('active-claim preview skips other releases but preserves unfinished replay'
     } finally { ledger.close(); }
   }));
 
+test('only a live same-owner unsent reservation exposes its exact retained subset', async () =>
+  withLedger(async ({ dbPath, firstId, secondId }) => {
+    let ledger = openAcquisitionLedger(dbPath);
+    try {
+      const input = { requestId: firstId, candidate, episodeIds: [1001, 1002] };
+      const reserved = ledger.reserve({ ...input, episodeIds: [1002], nowMs: 200 });
+      assert.deepEqual(ledger.inspectCandidateTargets(input), { state: 'reserved_subset', episodeIds: [1002] });
+      assert.notEqual(ledger.inspectCandidateTargets({ ...input, requestId: secondId }).state, 'reserved_subset');
+      assert.notEqual(ledger.inspectCandidateTargets({ ...input, episodeIds: [1001] }).state, 'reserved_subset');
+      ledger.close(); ledger = openAcquisitionLedger(dbPath);
+      assert.deepEqual(ledger.inspectCandidateTargets(input), { state: 'reserved_subset', episodeIds: [1002] });
+      ledger.bindPreparedTorrent({ attemptId: reserved.attemptId, candidate, hash: 'a'.repeat(40), nowMs: 201 });
+      ledger.beginDispatch({ attemptId: reserved.attemptId, nowMs: 202 });
+      assert.notEqual(ledger.inspectCandidateTargets(input).state, 'reserved_subset', 'an ambiguous send must not regain unsent authority');
+      assert.equal(ledger.beginDispatch({ attemptId: reserved.attemptId, nowMs: 203 }).sendNow, false);
+    } finally { ledger.close(); }
+  }));
+
+test('a reserved subset loses dispatch authority if its retained claim is withdrawn before reserve', async () =>
+  withLedger(async ({ dbPath, firstId }) => {
+    const ledger = openAcquisitionLedger(dbPath);
+    try {
+      const input = { requestId: firstId, candidate, episodeIds: [1001, 1002] };
+      const reserved = ledger.reserve({ ...input, episodeIds: [1002], nowMs: 200 });
+      assert.equal(ledger.inspectCandidateTargets(input).state, 'reserved_subset');
+      const db = new DatabaseSync(dbPath);
+      try { db.prepare('UPDATE acquisition_target_claims SET active=0 WHERE attempt_id=?').run(reserved.attemptId); }
+      finally { db.close(); }
+      assert.notEqual(ledger.inspectCandidateTargets(input).state, 'reserved_subset');
+      assert.deepEqual(ledger.reserve({ ...input, episodeIds: [1002], nowMs: 201 }), { state: 'held', reason: 'active_claim_changed' });
+    } finally { ledger.close(); }
+  }));
+
 test('only an exact owned observed candidate is peeked without changing its claim', async () =>
   withLedger(async ({ dbPath, firstId, secondId }) => {
     const ledger = openAcquisitionLedger(dbPath);

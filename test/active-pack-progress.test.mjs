@@ -7,8 +7,11 @@ import { multiTorrentQbit } from './helpers/multi-torrent-qbit.mjs';
 import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisition-request-processor.mjs';
 import { previewRequestCandidate } from '../src/acquisition/request-candidate-preflight.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
+import { retireStalledAbsent } from '../src/acquisition/retire-stalled-absent.mjs';
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 
-for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file']) {
+for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file', 'startup_version_outage', 'outage_after_retirement', 'uncertain_active', 'uncertain_retained', 'uncertain_combined', 'manual_outage', 'manual_outage_retired', 'outage_public_progress', 'manual_outage_public_progress']) {
   test(`whole-season pack progress preserves an active singleton: ${scenario}`, async t => {
     const x = await stoppedPack(t, { count: 6, selected: [1, 2, 3, 4, 5, 6], reserve: false, priorityFailure: 'none' });
     const qbit = multiTorrentQbit({ saveRoot: x.saveRoot });
@@ -31,10 +34,13 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
     const detail = { state: 'details', complete: true, total: 6, anidbId: 42, kind: 'series',
       title: 'Example', restricted: false, page: 1, nextPage: null,
       episodes: x.ids.map((id, i) => ({ id, number: i + 1, type: 'Episode', title: `Episode ${i + 1}` })) };
-    let publicFirst=false;
+    let publicFirst=false, uncertainty=false, failedVersion=false;
+    const outage = scenario.includes('outage');
+    let publicSecond=false;
     const readPublicCoverage = async ({ episodeIds }) => {
-      const availableEpisodeIds=publicFirst?episodeIds.filter(id=>id===x.ids[0]):[];
-      return {targetCount:episodeIds.length,verifiedTargets:availableEpisodeIds.length,availableEpisodeIds,uncertainEpisodeIds:[]};
+      const availableEpisodeIds=episodeIds.filter(id => publicFirst && id===x.ids[0] || publicSecond && id===x.ids[1]);
+      return {targetCount:episodeIds.length,verifiedTargets:availableEpisodeIds.length,availableEpisodeIds,
+        uncertainEpisodeIds: uncertainty ? episodeIds.filter(id => id === x.ids[scenario === 'uncertain_retained' ? 1 : 0]) : []};
     };
     const readEvidence = async ({ episodeIds }) => ({ anidbId: 42, episodeIds, observedAtMs: x.state.clock,
       shoko: { state: 'ok', complete: true, files: [] },
@@ -52,7 +58,13 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
               { headers: { 'content-type': 'application/x-bittorrent' } })
             : Response.json([{ ...candidate, protocol: 'torrent', downloadUrl: proxy }]) },
         qbittorrent: { hostPath: '/staging', baseUrl: 'http://qbit.invalid/', sessionId: 'syntheticSID',
-          saveRoot: x.saveRoot, verifyStagingRoot: x.verifyStagingRoot, fetchImpl: qbit.fetch } });
+          saveRoot: x.saveRoot, verifyStagingRoot: x.verifyStagingRoot, fetchImpl: async (...args) => {
+            if (outage && candidate.guid !== 'singleton' && !failedVersion && new URL(args[0]).pathname.endsWith('/version')) {
+              failedVersion = true;
+              return new Response(null, { status: 503 });
+            }
+            return qbit.fetch(...args);
+          } } });
     };
     const manual = scenario.startsWith('manual_');
     const firstRequest = scenario === 'other_member' || manual ? x.requests.submit({ requesterId: 2,
@@ -67,6 +79,7 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
     const firstClaims = x.ledger.getAttempt(first.attemptId).episodeIds;
     assert.deepEqual(firstClaims, [x.ids[0]]);
     publicFirst=scenario==='public_first';
+    uncertainty=scenario.startsWith('uncertain_');
     if (manual) {
       const preview = await previewRequestCandidate({ requestId: x.requestId, candidate: pack,
           readRequest: id => x.requests.getRequest(id), loadDetail: async () => detail, prepare: async () => packPrepared });
@@ -88,7 +101,7 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
         const preview = await previewRequestCandidate({ requestId: x.requestId, candidate: pack,
           readRequest: id => x.requests.getRequest(id), loadDetail: async () => detail, prepare: async () => packPrepared });
         assert.equal(preview.state, 'preflight', JSON.stringify(preview));
-        return scenario === 'combined_file' ? { ...preview,
+        return ['combined_file', 'uncertain_combined'].includes(scenario) ? { ...preview,
           files: [{ name: 'Example - 01-06.mkv', size: 600, episodeIds: [...x.ids] }] } : preview;
       },
       inspectCandidateTargets: input => {
@@ -113,23 +126,49 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
       },
     });
     let result = await process({ requestId: x.requestId });
+    if (outage) {
+      assert.equal(failedVersion, true, 'exercise a failure before the pack add');
+      assert.equal(qbit.adds.length, 1);
+      const reservation = x.ledger.getAttempt(2);
+      assert.equal(reservation.status, 'reserved');
+      assert.deepEqual(reservation.episodeIds, x.ids.slice(1));
+      if (['outage_after_retirement', 'manual_outage_retired'].includes(scenario)) {
+        x.state.clock += 1000;
+        assert.equal(x.ledger.requestStalledRetirement({ attemptId: first.attemptId, hash: singletonHash, nowMs: x.state.clock }).state, 'retirement_requested');
+        assert.equal(x.ledger.beginStalledDelete({ attemptId: first.attemptId, hash: singletonHash, nowMs: x.state.clock }).sendNow, true);
+        qbit.observed.delete(singletonHash);
+        assert.equal((await retireStalledAbsent({ ledger: x.ledger, attemptId: first.attemptId,
+          baseUrl: 'http://qbit.invalid/', sessionId: 'syntheticSID', stagingRoot: '/audit',
+          verifyStagingRoot: x.verifyStagingRoot, nowMs: x.state.clock, fetchImpl: qbit.fetch,
+          lstatImpl: leaf => lstat(path.join(x.root, path.posix.basename(leaf)), { bigint: true }),
+          authorizeRetirement: () => true })).state, 'retired_stalled');
+      }
+      publicSecond=scenario.endsWith('outage_public_progress');
+      x.reopen();
+      for (let retry = 0; retry < 12 && result.state !== 'stopped_observed'; retry++) {
+        x.state.clock += 300_000;
+        if (retry === 5) x.reopen();
+        result = await process({ requestId: x.requestId });
+      }
+    }
     for(let pass=2;disjoint&&result.state!=='stopped_observed'&&pass<=9;pass++) result=await process({requestId:x.requestId,pass,
       candidateOffset:result.nextCandidateOffset??0,candidateFingerprint:result.nextCandidateFingerprint??null});
-    if (['manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file'].includes(scenario)) {
+    if (['manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file', 'uncertain_retained', 'uncertain_combined'].includes(scenario)) {
       assert.equal(qbit.adds.length, 1, 'a claim race or combined video cannot authorize another add');
       assert.equal(qbit.starts.length, 1);
     } else {
+      const retainedIds=publicSecond?x.ids.slice(2):x.ids.slice(1);
       assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
-      assert.deepEqual(x.ledger.getAttempt(result.attemptId).episodeIds, x.ids.slice(1));
+      assert.deepEqual(x.ledger.getAttempt(result.attemptId).episodeIds, retainedIds);
       x.useAttempt(result.attemptId);
       assert.equal((await x.start({ fetchImpl: qbit.fetch, readEvidence, readPublicCoverage })).state, 'start_unknown');
       assert.deepEqual(qbit.adds, [singletonHash, packHash]);
       assert.deepEqual(qbit.starts, [singletonHash, packHash]);
-      assert.deepEqual(qbit.observed.get(packHash).files.map(file => file.priority), disjoint?[1,1,1,1,1]:[0, 1, 1, 1, 1, 1]);
+      assert.deepEqual(qbit.observed.get(packHash).files.map(file => file.priority), disjoint?[1,1,1,1,1]:publicSecond?[0,0,1,1,1,1]:[0, 1, 1, 1, 1, 1]);
       const db = new DatabaseSync(x.dbPath);
       try {
         assert.deepEqual(db.prepare('SELECT episode_id,COUNT(*) AS n FROM acquisition_target_claims WHERE active=1 GROUP BY episode_id ORDER BY episode_id').all()
-          .map(row => ({ ...row })), x.ids.map(episode_id => ({ episode_id, n: 1 })));
+          .map(row => ({ ...row })), (['outage_after_retirement', 'manual_outage_retired'].includes(scenario) ? x.ids.slice(1) : x.ids).filter(id=>!publicSecond||id!==x.ids[1]).map(episode_id => ({ episode_id, n: 1 })));
       } finally { db.close(); }
       for (let turn = 0; turn < 9; turn++) await process({ requestId: x.requestId });
       assert.equal(qbit.adds.length, 2); assert.equal(qbit.starts.length, 2);

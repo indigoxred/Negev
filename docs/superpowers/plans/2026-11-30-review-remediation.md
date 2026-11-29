@@ -56,4 +56,4 @@ Each batch follows: RED new regressions; verify intended failures; minimal GREEN
 
 ## Progress
 
-Started 30 November2026 from clean main7d801238298fda3fdb087ee8fac002af773ffb2e. Batches A (PR540), B (PR541), and C1 (PR542) merged after independent review and exact-head CI. C2 items6–8 are fixed/unmerged. Detailed current per-item status and evidence are in `2026-11-30-review-remediation-checklist.md`; deployment remains separate.
+Started 30 November2026 from clean main7d801238298fda3fdb087ee8fac002af773ffb2e. Batches A (PR540), B (PR541), and C1 (PR542) merged after independent review and exact-head CI. C2 items6–8 merged in PR543 after exact-head CI. D1 items9–10 are fixed/unmerged after review fixes and native tests. Detailed current per-item status and evidence are in `2026-11-30-review-remediation-checklist.md`; deployment remains separate.
