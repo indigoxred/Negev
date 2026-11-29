@@ -316,6 +316,8 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
       wantsRank ? rankings.read(status === 'ongoing' ? 'ongoing' : 'all')
         .catch(() => ({ state: 'unavailable' })) : null]);
     if (mapState === 'unavailable') return { state: 'unavailable' };
+    const availableYears=[...new Set([...cached.groups.entries()].filter(([,entries])=>entries.length)
+      .map(([key])=>Number(key.split('-')[0])))].sort((a,b)=>b-a);
     const seasonEntries = year === 0 || season === 'ALL'
       ? cached.allEntries.filter((entry) =>
         (year === 0 || entry.year === year) &&
@@ -469,6 +471,7 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
           ...(verification.englishTitle
             ? { englishTitle: verification.englishTitle } : {}),
           releaseStatus: entry.releaseStatus, adult: verification.adult,
+          year:entry.year??year,season:entry.season??season,
           chineseProduction: entry.tags.includes('chinese production'),
           ...(ranked ? { rating: { source: 'anilist', score: ranked.score,
             votes: null, members: ranked.members, checkedMs: resultCheckedMs } } : {}),
@@ -477,7 +480,7 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
               members: snapshot.members, checkedMs: snapshot.checkedMs } } : {}) };
       });
     return { state: mapState === 'stale' ? 'stale' : partial ? 'partial' : 'ready',
-      year, season, sourceDate: cached.sourceDate, items, availableTags, catalogueRevision,
+      year, season, sourceDate: cached.sourceDate, items, availableTags, availableYears, catalogueRevision,
       total: entries.length,
       ...(orderState ? { orderState } : {}),
       ...(scorePending ? { scorePending: true } : {}),

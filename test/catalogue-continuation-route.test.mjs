@@ -16,3 +16,13 @@ test('season API forwards an opaque continuation revision and reports changed or
  assert.equal((await app.inject({url:'/api/seasons?year=0&season=ALL&after=18&revision=bad',headers:{cookie}})).statusCode,400);
  assert.equal(calls.length,1);
 });
+test('season API retains catalogue years and card periods, rejecting invalid present metadata',async t=>{
+ const user={id:1,username:'Owner',role:'admin',sessionVersion:1,adultAllowed:true};let bad=false;
+ const app=await buildUserApp({accounts:{authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false},
+  sessionKey:randomBytes(32),publicOrigin:'http://localhost:3000',secureCookies:false,submitRequest:async()=>null,readRequest:()=>null,
+  listSeasonalTitles:async()=>({state:'ready',year:0,season:'ALL',sourceDate:'2026-11-30',availableTags:[],availableYears:bad?[9999]:[2029,1980],total:1,nextAfter:null,
+   items:[{anidbId:42,title:'Future title',type:'TV Series',adult:false,releaseStatus:'UPCOMING',year:2029,season:'WINTER'}]})});t.after(()=>app.close());
+ const response=await app.inject({url:'/api/seasons?year=0&season=ALL'});assert.equal(response.statusCode,200);
+ assert.deepEqual(response.json().availableYears,[2029,1980]);assert.equal(response.json().items[0].year,2029);assert.equal(response.json().items[0].season,'WINTER');
+ bad=true;assert.equal((await app.inject({url:'/api/seasons?year=0&season=ALL'})).statusCode,503);
+});

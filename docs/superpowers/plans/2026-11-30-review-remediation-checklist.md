@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items41–44 full native4633 passed,17 skipped,0 failed;42focused tests pass. Independent review findings fixed with RED/GREEN; built-in browser verifies focus after replacement and native Space/Enter. Items1–40 merged;41–44 await CI. Deployment remains separate.
+Latest local verification: items45–46 full native4638 passed,17 skipped,0 failed;61 focused pass. Independent review found no actionable issues. Items1–40 merged;41–46 await CI/merge. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -11,8 +11,8 @@ Latest local verification: items41–44 full native4633 passed,17 skipped,0 fail
 42. FIXED / UNMERGED — New title route focuses stable main landmark once, without scroll jump or repeated hydration focus.
 43. FIXED / UNMERGED — Restore within original result list after Back and asynchronous replacement; include both Airing lists. Hidden/closed controls, same-title duplicates, user intent and session reset covered.
 44. FIXED / UNMERGED — Requests status uses a native pressed-button group; UI, accessibility state and styles agree. Built-in Space/Enter and actual-app regression pass.
-45. PENDING — Catalogue-supported year choices.
-46. PENDING — Upcoming labels/year/season on cards.
+45. FIXED / UNMERGED — Year choices follow nonempty catalogue groups, preserve active selections and include future source years.
+46. FIXED / UNMERGED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference.
 47. PENDING — Discover defaults; keep Airing separate.
 48. PENDING — Expanded completed/cancelled history default.
 49. PENDING — Remember history expansion choice.

@@ -14,6 +14,17 @@ const row = (title, ...anidbIds) => ({
 const reply = (body) => new Response(JSON.stringify(body), { status: 200,
   headers: { 'content-type': 'application/json' } });
 
+test('catalogue years and per-card season survive archive and narrow pages beyond current year+2',async()=>{
+ const entries=[{...row('Future',1),status:'UPCOMING',animeSeason:{year:2029,season:'WINTER'}},
+  {...row('Older',2),status:'FINISHED',animeSeason:{year:1980,season:'SPRING'}}];
+ const reader=createSeasonalCatalogue({fetchImpl:async url=>url.endsWith('/api/v1/map')?reply({lastUpdate:'2026-11-05',data:entries})
+  :reply({anidb_id:Number(url.split('/').at(-1)),title:'Verified',type:'TV Series',restricted:false})});
+ for(const query of [{year:0,season:'ALL'},{year:2029,season:'WINTER'}]){
+  const page=await reader.read(query);assert.deepEqual(page.availableYears,[2029,1980]);
+  assert.equal(page.items[0].year,2029);assert.equal(page.items[0].season,'WINTER');assert.equal(page.items[0].releaseStatus,'UPCOMING');
+ }
+});
+
 test('cold page detail budget stops serial timeout groups without exposing unchecked titles',async()=>{
  let calls=0,active=0,peak=0;
  const reader=createSeasonalCatalogue({detailTimeoutMs:40,detailBudgetMs:50,fetchImpl:async(url,{signal})=>{
@@ -100,13 +111,13 @@ test('season pages keep exact unique AniDB IDs and label adult titles', async ()
   }, now: () => 1000 });
   const first = await reader.read({ year: 2026, season: 'FALL', limit: 2 });
   assert.deepEqual(first, { state: 'ready', year: 2026, season: 'FALL',
-    sourceDate: '2026-11-05', availableTags: [], total: 3, catalogueRevision:first.catalogueRevision,
+    sourceDate: '2026-11-05', availableTags: [], availableYears:[2026,2025],total: 3, catalogueRevision:first.catalogueRevision,
     items: [{ anidbId: 1, title: 'AniDB 1',
       type: 'TV Series', releaseStatus: 'RELEASING', adult: false,
-      chineseProduction: false },
+      chineseProduction: false,year:2026,season:'FALL' },
     { anidbId: 2, title: 'AniDB 2', type: 'TV Series',
       releaseStatus: 'RELEASING', adult: true,
-      chineseProduction: false }], nextAfter: 2 });
+      chineseProduction: false,year:2026,season:'FALL' }], nextAfter: 2 });
   const second = await reader.read({ year: 2026, season: 'FALL',
     after: first.nextAfter, limit: 2 });
   assert.deepEqual(second.items.map((item) => item.anidbId), [3]);
@@ -644,7 +655,7 @@ test('streamed map handles split Unicode and nested JSON without buffering the f
   assert.equal(page.state, 'ready');
   assert.deepEqual(page.items, [{ anidbId: 9, title: '猫 { show',
     type: 'OVA', releaseStatus: 'RELEASING', adult: true,
-    chineseProduction: false }]);
+    chineseProduction: false,year:2026,season:'FALL' }]);
 });
 
 test('invalid map ending and oversized decoded response never become an empty season', async () => {

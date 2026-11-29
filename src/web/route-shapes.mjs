@@ -67,6 +67,8 @@ function ratingProblem(rating) {
 }
 
 function seasonItemProblem(item) {
+  if(item?.year!==undefined&&(!Number.isSafeInteger(item.year)||item.year<1900||item.year>2100))return 'year';
+  if(item?.season!==undefined&&!['WINTER','SPRING','SUMMER','FALL'].includes(item.season))return 'season';
   if (!safeInt(item?.anidbId, 1)) return 'anidbId';
   if (typeof item.title !== 'string' || !item.title.trim() || item.title.length > 300) return 'title';
   if (!optionalText(item.englishTitle, 500)) return 'englishTitle';
@@ -104,6 +106,8 @@ export function seasonPageProblem(page, { year, season, after, pageLimit }) {
   if (page.scorePending !== undefined && typeof page.scorePending !== 'boolean') return 'scorePending';
   if (page.catalogueRevision !== undefined && (typeof page.catalogueRevision !== 'string' ||
       !/^[0-9a-f]{64}$/.test(page.catalogueRevision))) return 'catalogueRevision';
+  if(page.availableYears!==undefined&&(!Array.isArray(page.availableYears)||page.availableYears.length>201||
+    page.availableYears.some((value,index)=>!Number.isSafeInteger(value)||value<1900||value>2100||index>0&&value>=page.availableYears[index-1])))return 'availableYears';
   if (page.nextAfter !== null && (!Number.isSafeInteger(page.nextAfter) ||
       page.nextAfter <= after || page.nextAfter > 100_000)) return 'nextAfter';
   return null;
