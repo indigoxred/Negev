@@ -1,6 +1,6 @@
 import { resolveProxyDescriptor } from './durable-release-candidate.mjs';
 import { readBoundedJson, readBoundedBytes, cancelResponseBody } from '../http/bounded-response.mjs';
-import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
+import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './release-candidate-limits.mjs';
 import { MAX_TORRENT_METAINFO_BYTES } from './torrent-metainfo-limits.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -64,7 +64,7 @@ export async function fetchProwlarrTorrentBytes({
         signal: AbortSignal.timeout(timeoutMs) });
       if (found.status !== 200) { await cancelResponseBody(found); return held('provider_unavailable'); }
       const releases = await readBoundedJson(found, 2_000_000);
-      if (!Array.isArray(releases) || releases.length > 1_000) return held('provider_unavailable');
+      if (!Array.isArray(releases) || releases.length > MAX_PROWLARR_ROWS_PER_INDEXER) return held('provider_unavailable');
       const matches = releases.filter((item) => item?.guid === candidate.guid &&
         item.indexerId === candidate.indexerId && item.protocol === 'torrent' &&
         item.title === candidate.title && item.size === candidate.size);
