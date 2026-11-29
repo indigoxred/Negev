@@ -3,12 +3,10 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items50–55 full native4655 passed,17 skipped,0 failed; independent75focused passed/no findings. Items1–44 merged;45–49 and51–55 await CI/merge. Public analytics absent; dashboard provenance unverified96. Deployment remains separate.
+Latest local verification: item56 full native4655 passed,17 skipped,0 failed; independent CSS review found no issues. Items1–46 merged;47–49 and51–56 await CI/merge. Public analytics absent; dashboard provenance unverified96. Deployment remains separate.
 
 ## Implementation, in completion order
 
-45. FIXED / UNMERGED — Year choices follow nonempty catalogue groups, preserve active selections and include future source years.
-46. FIXED / UNMERGED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference.
 47. FIXED / UNMERGED — Default Discover has independently loaded current-season released shelf and existing top-rated released catalogue. Explicit Release filter includes announcements; bookmark/continuation/session guards retained. Airing schedule remains separate.
 48. FIXED / UNMERGED — Completed/cancelled groups start expanded; focused-request opening remains temporary.
 49. FIXED / UNMERGED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles.
@@ -18,7 +16,7 @@ Latest local verification: items50–55 full native4655 passed,17 skipped,0 fail
 53. FIXED / UNMERGED — Admin request reference has its own line without a leading separator.
 54. FIXED / UNMERGED — Removed unused requestFailureMessage import.
 55. FIXED / UNMERGED — Removed unused preferredDisplayTitle tracking constructor input.
-56. PENDING — Consolidate overlapping CSS with responsive checks.
+56. FIXED / UNMERGED — Removed8 earlier identical declarations under exact same root selector/priority. Responsive overrides and fallback values retained; existing layout CI gates merge.
 57. PENDING CONDITIONAL — Explicitly trusted ingress auth budgets; no blanket trust.
 58. PENDING OPTIONAL — Accurate weekly scope; episode IDs if every episode promised.
 59. PENDING OPTIONAL — Phone shortcut to weekly schedule inside Airing.
@@ -99,6 +97,10 @@ Latest local verification: items50–55 full native4655 passed,17 skipped,0 fail
 
 44. MERGED / VERIFIED — Requests status uses a native pressed-button group; UI, accessibility state and styles agree. Built-in Space/Enter and actual-app regression pass. PR566 merge11be0061159417f218699ca561c9c3d8e97bcc84, exact-head2911e95 CI46319907981 all3jobs success.
 
+45. MERGED / VERIFIED — Year choices follow nonempty catalogue groups, preserve active selections and include future source years. PR567 merge19a7763f2b65e026a0652bf5abf9c63205fc7c45, head71a4439 CI46319944432all3jobs success.
+
+46. MERGED / VERIFIED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference. PR567 merge19a7763f2b65e026a0652bf5abf9c63205fc7c45, head71a4439 CI46319944432all3jobs success.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -133,7 +135,7 @@ Latest local verification: items50–55 full native4655 passed,17 skipped,0 fail
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item40 (PR565), including4selector layouts. Items41–44 await their own gate; controlled evidence remains separate from installed workflow.
+101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item46 (PR567). Items47–56 await their own gates; controlled evidence remains separate from installed workflow.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 103. UNVERIFIED — Exact cause of the historical15-second scroll stall and installed performance after the item39 change.
 
@@ -145,4 +147,4 @@ B: MERGED / VERIFIED; PR541, merge d609f501567da4fe7db994c9f561fe18ac4fef1b, hea
 
 C1: MERGED / VERIFIED; PR542, merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Three RED persistence failures/9device+global controls/fullnative4463pass17skip0fail/review no issues. No deployment.
 
-C2: FIXED / UNMERGED; base4f0a8c7; branch fix/review-restricted-metadata. HTTP/UI regressions failed first. Review identified provider-derived preference leak; RED/GREEN fix masks all group surfaces and preserves hidden group on selection, while explicit replace/clear still works. Focused98 then62review-fix checks pass; full native unit4475passed/17skipped/0failed and wrapper exit0. Exact-head CI pending. No deployment.
+C2: Historical pre-merge record (subsequently merged PR543, see items6–8); base4f0a8c7; branch fix/review-restricted-metadata. HTTP/UI regressions failed first. Review identified provider-derived preference leak; RED/GREEN fix masks all group surfaces and preserves hidden group on selection, while explicit replace/clear still works. Focused98 then62review-fix checks pass; full native unit4475passed/17skipped/0failed and wrapper exit0. Exact-head CI pending. No deployment.

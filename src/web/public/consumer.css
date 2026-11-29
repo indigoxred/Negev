@@ -16,7 +16,6 @@
 }
 
 .topbar {
-  min-height:76px;
   padding:0 max(24px,calc((100% - 1280px)/2));
   display:flex;
   align-items:center;
@@ -39,8 +38,6 @@
   display:grid;
   place-items:center;
   object-fit:cover;
-  width:32px;
-  height:32px;
   background:var(--accent);
   color:#211b31;
   border-radius:8px;
@@ -145,7 +142,6 @@
   z-index:50;
   display:grid;
   gap:4px;
-  padding:10px;
   background:var(--surface2);
   border:1px solid #555f6d;
   border-radius:10px;
@@ -175,7 +171,6 @@
 }
 
 main {
-  max-width:1328px;
   margin:auto;
   padding:38px 24px 70px
 }
@@ -584,7 +579,6 @@ main {
 /* Title: content-sized rows prevent the poster from stretching text spacing. */
 .title-detail {
   display:grid;
-  grid-template-columns:220px minmax(0,1fr);
   grid-template-rows:repeat(4,min-content);
   gap:12px 32px;
   align-content:start;
@@ -597,9 +591,7 @@ main {
 }
 
 .title-detail .detail-art {
-  grid-column:1;
   grid-row:1/span 4;
-  width:220px;
   aspect-ratio:2/3;
   border-radius:10px;
   object-fit:cover;
