@@ -3,16 +3,15 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items23–26 full native4563 passed,17 skipped,0 failed;62 focused and44 independent reviewer tests passed. Saved openings are read-only; live proposals/resolved preparations recover exact IDs/keys; movie flags match series behavior. Items22–26 remain unmerged pending CI. Production deployment remains separate.
+Latest local verification: item27 full native4565 passed,17 skipped,0 failed;26 metadata tests passed with1 usual skip,3 real-service checks passed, independent9 tests passed. Unchecked nulls hydrate once; confirmed absence stays cached; search does not add outbound reads. Items23–27 remain unmerged pending CI. Production deployment remains separate.
 
 ## Implementation, in completion order
 
-22. FIXED / UNMERGED — Bounded/cancellable SignalR joins and shutdown.
 23. FIXED / UNMERGED — Expired review open must not implicitly select again.
 24. FIXED / UNMERGED — Lost-ack recovery for live proposals.
 25. FIXED / UNMERGED — Review flags on resolved pending-title replay.
 26. FIXED / UNMERGED — Movie retries honour pending review when created=false.
-27. PENDING — Provenance of English-title absence.
+27. FIXED / UNMERGED — Provenance of English-title absence.
 28. PENDING — Safe rollback/mixed-version startup recovery.
 29. PENDING — Atomic acceptance manifest publication.
 30. PENDING — Accurate request-lane activity/outcomes through settlement.
@@ -88,6 +87,8 @@ Latest local verification: items23–26 full native4563 passed,17 skipped,0 fail
 20. MERGED / VERIFIED — Current proof reads use SELECT-only component filtering; PR551 merge3bc539cbd5268821f179e737c3e2f35c4c3f23b3, head1a09459, CI46309820254 all3jobs success. Writer-lock and stale multipart read controls pass.
 21. MERGED / VERIFIED — Measured direct claim indexes; PR552 merge3c142e1caa7f6da7700d95689be47b500071dd86, headd8fad55, CI46310342631 all3jobs success. Fairness/leases preserved; synthetic plans/timings are not deployed-latency proof.
 
+22. MERGED / VERIFIED — Bounded/cancellable feed startup, join, list, reconnect and stop; PR553 merge0a9383f82bc62e85592140c6d393652c3eda4e0a, head40ff988, CI46310934426 all3jobs success. Fixed5-minute retry retained and late callbacks suppressed.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -122,7 +123,7 @@ Latest local verification: items23–26 full native4563 passed,17 skipped,0 fail
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; E5 exact-head CI46309286299 passed; E6/E7 exact-head CI46309820254/46310342631 passed; items22–26 still await their own exact-head CI gates.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; E5 exact-head CI46309286299 passed; E6/E7 exact-head CI46309820254/46310342631 passed; E8 exact-head CI46310934426 passed; items23–27 still await their own exact-head CI gates.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
