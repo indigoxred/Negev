@@ -247,7 +247,7 @@ function renderRoute() {
   }
   if (page === 'discover' && route.query.length < 2) {
     const choice = seasonChoice(route);
-    const key = `${choice.year}-${choice.season}-${choice.after}-${choice.kind}-${choice.tag}-${choice.sort}`;
+    const key = `${choice.year}-${choice.season}-${choice.after}-${choice.kind}-${choice.tag}-${choice.sort}-${choice.status}-${choice.featured??false}`;
     if (state.seasonalRouteKey !== key) {
       state.seasonalRouteKey = key;
       void loadSeasonal(choice);
@@ -384,6 +384,7 @@ for (let year = new Date().getUTCFullYear() + 2; year >= 1900; year--) {
 
 byId('season-form').addEventListener('submit', browse.handleSeasonSubmit);
 byId('season-sort').addEventListener('change', browse.handleSeasonSort);
+byId('season-status').addEventListener('change', browse.handleSeasonSort);
 byId('discover-filters-toggle')?.addEventListener('click', event => {
   if (parseConsumerRoute(location.hash).query?.length >= 2) location.hash = '#/discover';
   const expanded = byId('season-form').classList.toggle('filters-expanded');

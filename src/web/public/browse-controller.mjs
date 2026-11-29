@@ -25,6 +25,7 @@ export function createBrowseController({
   window = globalThis.window,
   location = globalThis.location,
   setTimeout = globalThis.setTimeout,
+  now = Date.now,
   clearTimeout = globalThis.clearTimeout
 }) {
   let airingFilters = { year: 0, season: 'ALL', kind: 'all', tag: '', sort: 'popular_desc' };
@@ -237,8 +238,8 @@ export function createBrowseController({
   function seasonChoice(route) {
     if (route.year !== undefined && route.season) return { year: route.year,
       season: route.season, after: route.after ?? 0,
-      kind: route.kind ?? 'all', tag: route.tag ?? '', sort: route.sort ?? 'newest' };
-    return { year: 0, season: 'ALL', after: 0, kind: 'all', tag: '', sort: 'newest' };
+      kind: route.kind ?? 'all', tag: route.tag ?? '', sort: route.sort ?? 'newest', status:route.status??'all' };
+    return { year: 0, season: 'ALL', after: 0, kind: 'all', tag: '', sort: 'score_desc', status:'released', featured:true };
   }
 
   function renderGenres(prefix, availableTags, selected) {
@@ -303,7 +304,7 @@ export function createBrowseController({
     notice.replaceChildren(copy, retry);
   }
 
-  async function loadSeasonal({ year, season, after, kind, tag, sort = 'newest', revision },
+  async function loadSeasonal({ year, season, after, kind, tag, sort = 'newest', status = 'all', featured = false, revision },
     scoreRefresh = 0, continuation = null) {
     const append = continuation !== null;
     if (!append) { stopBrowsePageObserver('discover'); prefetchBudgets.discover.reset(); }
@@ -318,6 +319,11 @@ export function createBrowseController({
       byId('season-name').value = season;
       byId('season-kind').value = kind;
       byId('season-sort').value = sort;
+      byId('season-status').value=status;
+      byId('discover-current-season').hidden=!featured;
+      byId('discover-ranked-heading').hidden=!featured;
+      byId('discover-current-list').replaceChildren();
+      byId('discover-current-state').textContent=featured?'Loading this season…':'';
       notice.textContent = year === 0 && season === 'ALL'
         ? 'Loading the anime catalogue…'
         : `Loading ${season === 'ALL' ? 'all seasons' : season.toLowerCase()} ${year || 'across all years'}…`;
@@ -330,12 +336,26 @@ export function createBrowseController({
       if (kind !== 'all') params.set('kind', kind);
       if (tag) params.set('tag', tag);
       if (sort !== 'newest') params.set('sort', sort);
-      const page = await api(`/api/seasons?${params}`, { catalogueCurrent: () => sessionResponses.isCurrent(session) && seasonalResponses.isCurrent(epoch) && state.user?.id === userId && location.hash === route });
+      if(status!=='all')params.set('status',status);
+      const current=()=>sessionResponses.isCurrent(session)&&seasonalResponses.isCurrent(epoch)&&state.user?.id===userId&&location.hash===route;
+      const date=new Date(now()),currentYear=date.getUTCFullYear(),currentSeason=['WINTER','SPRING','SUMMER','FALL'][Math.floor(date.getUTCMonth()/3)];
+      const mainRead=api(`/api/seasons?${params}`,{catalogueCurrent:current});
+      if(featured)void (async()=>{
+        let seasonPage;
+        try{seasonPage=await api(`/api/seasons?year=${currentYear}&season=${currentSeason}&status=released&sort=score_desc`,{catalogueCurrent:current});}
+        catch{seasonPage={state:'unavailable'};}
+        if(!current())return;
+        byId('discover-current-heading').textContent=`This season · ${seasonNames[currentSeason]} ${currentYear}`;
+        const shelf=byId('discover-current-list');
+        for(const item of seasonPage?.items?.slice(0,6)??[])shelf.append(trackedCard(discoveryCard(item,item.type),item));
+        byId('discover-current-state').textContent=seasonPage?.state==='unavailable'?'This season could not be loaded.':seasonPage?.state==='partial'?'Some title details could not be checked.':shelf.children.length?'': 'No verified released titles to show yet.';
+      })().catch(()=>{if(current())byId('discover-current-state').textContent='This season could not be loaded.';});
+      const page=await mainRead;
       if (!sessionResponses.isCurrent(session) ||
           !seasonalResponses.isCurrent(epoch) || state.user?.id !== userId ||
           location.hash !== route) return;
       if(page.state==='changed') {
-        if(continuation)continuation.showChanged(()=>loadSeasonal({year,season,kind,tag,sort,after:0}));
+        if(continuation)continuation.showChanged(()=>loadSeasonal({year,season,kind,tag,sort,status,featured,after:0}));
         else catalogueReadError(notice,list);
         return;
       }
@@ -372,7 +392,7 @@ export function createBrowseController({
           active.replaceChildren();
           const labels = [year || null, season === 'ALL' ? null : season[0] + season.slice(1).toLowerCase(), kind === 'all' ? null : kind === 'movies' ? 'Movies' : 'Series', ...tag.split(',').filter(Boolean)].filter(Boolean);
           for (const label of labels) active.append(element('span', String(label), 'filter-chip'));
-          if (labels.length) { const clear = element('a', 'Clear filters', 'text-link'); clear.href = seasonRoute(0, 'ALL', 0, { sort }); active.append(clear); }
+          if (labels.length) { const clear = element('a', 'Clear filters', 'text-link'); clear.href = seasonRoute(0, 'ALL', 0, { sort,status }); active.append(clear); }
           active.hidden = labels.length === 0;
         }
       }
@@ -408,15 +428,15 @@ export function createBrowseController({
       }
       if (page.nextAfter !== null) appendBrowsePageMarker('discover', list,
         (retry) => loadSeasonal({ year, season, after: page.nextAfter,
-          kind, tag, sort, revision:page.catalogueRevision }, 0, retry));
+          kind, tag, sort, status, revision:page.catalogueRevision }, 0, retry));
       restoreRoutePosition();
       if (!append && page.scorePending && scoreRefresh < 2) {
         setTimeout(() => {
           if (sessionResponses.isCurrent(session) &&
               seasonalResponses.isCurrent(epoch) &&
               location.hash === seasonRoute(year, season, after,
-                { kind, tag, sort })) {
-            void loadSeasonal({ year, season, after, kind, tag, sort },
+                { kind, tag, sort, status })) {
+            void loadSeasonal({ year, season, after, kind, tag, sort, status,featured },
               scoreRefresh + 1);
           }
         }, scoreRefresh === 0 ? 10_000 : 20_000);
@@ -437,10 +457,11 @@ export function createBrowseController({
     const kind = byId('season-kind').value;
     const sort = byId('season-sort').value;
     const tag = [...genreSelections.season].join(',');
+    const status=byId('season-status').value||'all';
     if (!Number.isSafeInteger(year) || year !== 0 && (year < 1900 || year > 2100)) return;
-    const route = seasonRoute(year, season, 0, { kind, tag, sort });
+    const route = seasonRoute(year, season, 0, { kind, tag, sort,status });
     if (location.hash === route) void loadSeasonal({ year, season,
-      after: 0, kind, tag, sort });
+      after: 0, kind, tag, sort,status });
     else {
       // A retry can move from the short Discover URL to an equivalent filter
       // URL. It still needs one fresh read when the previous read failed.

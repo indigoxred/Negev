@@ -28,13 +28,14 @@ export function parseConsumerRoute(hash) {
   }
   if (path === 'discover' && search && new URLSearchParams(search).has('year')) {
     const params = new URLSearchParams(search);
-    if ([...params.keys()].some((key) => !['year', 'season', 'after', 'kind', 'tag', 'sort'].includes(key)) ||
+    if ([...params.keys()].some((key) => !['year', 'season', 'after', 'kind', 'tag', 'sort', 'status'].includes(key)) ||
         !/^(0|\d{4})$/.test(params.get('year') ?? '') ||
         !['ALL', 'WINTER', 'SPRING', 'SUMMER', 'FALL'].includes(params.get('season')) ||
         params.has('after') && !/^(0|[1-9]\d*)$/.test(params.get('after')) ||
         !validKind(params.get('kind') ?? 'all') ||
         !validBrowseSort(params.get('sort') ?? 'newest') ||
-        !validTag(params.get('tag') ?? '')) return home();
+        !validTag(params.get('tag') ?? '') ||
+        !['all','released'].includes(params.get('status')??'all')) return home();
     const year = Number(params.get('year'));
     const after = Number(params.get('after') ?? '0');
     return (year === 0 || year >= 1900 && year <= 2100) && Number.isSafeInteger(after) &&
@@ -42,7 +43,8 @@ export function parseConsumerRoute(hash) {
         year, season: params.get('season'), after,
         ...(params.has('kind') ? { kind: params.get('kind') } : {}),
         ...(params.has('sort') ? { sort: params.get('sort') } : {}),
-        ...(params.has('tag') ? { tag: params.get('tag') } : {}) } : home();
+        ...(params.has('tag') ? { tag: params.get('tag') } : {}),
+        ...(params.has('status') ? { status: params.get('status') } : {}) } : home();
   }
   if (path !== 'discover' && path !== 'library') return search ? home() : { page: path, anidbId: null, query: '' };
   const params = new URLSearchParams(search);
@@ -53,17 +55,18 @@ export function parseConsumerRoute(hash) {
 }
 
 export function seasonRoute(year, season, after = 0,
-  { kind = 'all', tag = '', sort = 'newest' } = {}) {
+  { kind = 'all', tag = '', sort = 'newest', status = 'all' } = {}) {
   if (!Number.isSafeInteger(year) || year !== 0 && (year < 1900 || year > 2100) ||
       !['ALL', 'WINTER', 'SPRING', 'SUMMER', 'FALL'].includes(season) ||
       !Number.isSafeInteger(after) || after < 0 || after > 100_000 ||
-      !validKind(kind) || !validTag(tag) || !validBrowseSort(sort)) {
+      !validKind(kind) || !validTag(tag) || !validBrowseSort(sort) || !['all','released'].includes(status)) {
     throw new TypeError('Invalid seasonal route');
   }
   const params = new URLSearchParams({ year: String(year), season });
   if (after) params.set('after', String(after));
   if (kind !== 'all') params.set('kind', kind);
   if (sort !== 'newest') params.set('sort', sort);
+  if(status!=='all')params.set('status',status);
   if (tag) params.set('tag', tag.trim().toLowerCase());
   return `#/discover?${params}`;
 }
@@ -101,7 +104,7 @@ export function browseReturnDestination(route) {
     href: route.year !== undefined && route.season
       ? seasonRoute(route.year, route.season, route.after ?? 0,
         { kind: route.kind ?? 'all', tag: route.tag ?? '',
-          sort: route.sort ?? 'newest' })
+          sort: route.sort ?? 'newest', status:route.status??'all' })
       : searchRoute(route.query ?? ''), label: 'Discover' };
   if (['airing', 'library', 'requests'].includes(route?.page)) return {
     href: route.page === 'library' ? librarySearchRoute(route.query ?? '') :

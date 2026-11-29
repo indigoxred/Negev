@@ -705,7 +705,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         typeof query.season !== 'string' ||
         !['ALL', 'WINTER', 'SPRING', 'SUMMER', 'FALL'].includes(query.season) ||
         !['all', 'series', 'movies'].includes(query.kind ?? 'all') ||
-        !['all', 'ongoing'].includes(query.status ?? 'all') ||
+        !['all', 'ongoing', 'released'].includes(query.status ?? 'all') ||
         !['newest', 'oldest', 'title_asc', 'title_desc', 'next_episode',
           'score_desc', 'popular_desc'].includes(query.sort ?? 'newest') ||
         (query.tag !== undefined && (typeof query.tag !== 'string' ||

@@ -668,3 +668,11 @@ test('invalid map ending and oversized decoded response never become an empty se
       { state: 'unavailable' });
   }
 });
+
+test('released catalogue excludes announcements and unknown status before pagination without changing Airing',async()=>{
+ const statuses=['UPCOMING','FINISHED','ONGOING','RELEASING','UNKNOWN'];
+ const reader=createSeasonalCatalogue({fetchImpl:async url=>url.endsWith('/api/v1/map')?reply({lastUpdate:'2026-11-30',data:statuses.map((status,i)=>({...row('Title '+i,i+1),status}))}):reply({anidb_id:Number(url.split('/').at(-1)),title:'Verified',type:'TV Series',restricted:false})});
+ const released=await reader.read({year:0,season:'ALL',status:'released'});assert.deepEqual(released.items.map(x=>x.anidbId),[2,3,4]);assert.equal(released.total,3);
+ const airing=await reader.read({year:0,season:'ALL',status:'ongoing'});assert.deepEqual(airing.items.map(x=>x.anidbId),[3]);
+ const all=await reader.read({year:0,season:'ALL'});assert.equal(all.total,5);
+});

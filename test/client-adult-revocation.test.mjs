@@ -135,3 +135,9 @@ test('successful filtered responses synchronize permission while ordinary forbid
   await assert.rejects(client.api('/api/catalogue/99/display'));
   assert.equal(refreshes, 1, 'an unchanged blocked title does not refresh or sign out');
 });
+
+for(const transition of ['account','permission'])test('current-season metadata is cleared on '+transition+' change',()=>{
+ const f=fixture();f.byId('discover-current-list').replaceChildren({text:'Prior title'});
+ f.controller.showSession({user:{id:transition==='account'?2:1,role:'member',adultAllowed:false},csrfToken:'fresh'});
+ assert.deepEqual(f.byId('discover-current-list').children,[]);
+});
