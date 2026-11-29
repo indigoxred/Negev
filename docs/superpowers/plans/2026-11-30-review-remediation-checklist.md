@@ -7,7 +7,7 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 1. FIXED / UNMERGED — Close raw-URL/matched-route restricted-content bypass.
 2. FIXED / UNMERGED — Keep provider GUIDs private; expose opaque release identifiers.
-3. PENDING — Separate LAN/public session authority.
+3. FIXED / UNMERGED — Separate LAN/public session authority.
 4. PENDING — Final session authorization before ordinary request writes.
 5. PENDING — Final session authorization before pending-title writes.
 6. PENDING — Withhold restricted/unverified release names.
@@ -117,3 +117,5 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 ## Batch evidence and merges
 
 A: FIXED / UNMERGED; base7d801238298fda3fdb087ee8fac002af773ffb2e; branch fix/review-security-boundaries. New regressions failed first. Focused77/77 plus independent58/58 and54/54 pass; full native command passes (unit4449 passed,17 skipped,0failed; browser platform skips retained). Independent review: no findings. Await exact-head CI before merge.
+
+B: FIXED / UNMERGED; base194f37e; branch fix/review-session-channels. Four intended RED failures;77focusedGREEN; full native unit4454passed/17skipped/0failed and wrapper exit0. Independent review47tests/no findings. Derived origin/channel keys reject legacy cookies; forced re-login documented. Merge after A and exact-head CI.

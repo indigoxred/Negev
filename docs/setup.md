@@ -38,6 +38,8 @@ Use a local browser with the exact configured `http://localhost:3000` origin for
 
 ### Logs and sign-in sessions
 
+- Public and direct LAN sessions use separate keys bound to their configured origins. The session-channel security update invalidates older shared-key cookies: existing browsers must sign in again after deploying it. Accounts, passwords and saved requests are retained. No legacy-cookie fallback is accepted. Direct LAN HTTP still exposes LAN traffic to anyone able to observe that network path; prefer HTTPS where available.
+
 - If Negev cannot start, stderr names the setting at fault, for example `Acquisition runtime is unavailable: NEGEV_SHOKO_EVENTS=1 is required`. Loaded secrets and token-like URL parameters are redacted. Set `NEGEV_DEBUG_STARTUP=1` to also print the stack trace.
 - `NEGEV_LOG_LEVEL` (`silent`, `error`, `warn`, `info` or `debug`; default `warn`) controls the JSON request log on stdout. Every 5xx response is logged with its route and, when one was caught, the underlying error. Cookies, CSRF tokens and authorization headers are never logged.
 - A signed-in browser stays signed in while it is used at least once every 7 days, for at most 30 days after sign-in. **Sign out** ends that browser's session only. **Sign out of all devices** in the account menu ends every session for the account.
