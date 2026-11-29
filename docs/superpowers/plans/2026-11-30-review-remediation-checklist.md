@@ -3,7 +3,7 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: Discover shelf integration followup full native4663 passed,17 skipped,0 failed; independent114focused/no issues. Items1–49 merged;51–65/67 and shelf followup await CI/merge. Conditional57 and installed evidence remain unverified. Deployment remains separate.
+Latest local verification: item100 historical export proof full native4664 passed,17 skipped,0 failed. Independent review accepted provenance/assertions; test timestamps corrected to remain chronological. Items1–49 merged;remaining reviewed batches await exact-head CI/merge. Conditional57 and installed evidence remain unverified. Deployment remains separate.
 
 ## Implementation, in completion order
 
@@ -22,6 +22,8 @@ Latest local verification: Discover shelf integration followup full native4663 p
 64. FIXED / UNMERGED — Legacy/release aliases share encoded bytes/tags, preserving distinct cache policies and security headers. Real route probe2compressions->1.
 65. FIXED / UNMERGED — Invitation dates include readable local date/time/zone using the Requests pattern; invalid dates remain unavailable.
 67. FIXED / UNMERGED — Account actions align in shared columns; phone grid wraps. Self-disable/delete absent; disabled-only delete unchanged.
+
+100. PROVEN / UNMERGED — Real v336 saved attempt, first upgrade-recovery export503, held/no start, second restart, one add/start; physical publication excludes OVA/exclusive subtitle and retains main subtitle. Controlled historical proof, not installed prevalence.
 
 ## Complete / baseline verified
 
@@ -142,7 +144,6 @@ Latest local verification: Discover shelf integration followup full native4663 p
 97. UNVERIFIED — Claimed beacon console error on every page.
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
-100. UNVERIFIED — Separate historical subtitle export-failure variant.
 101. UNVERIFIED FOR LATEST BATCH — Exact-head Linux/browser CI passed through item46 (PR567). Items47–56 await their own gates; controlled evidence remains separate from installed workflow.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 103. UNVERIFIED — Exact cause of the historical15-second scroll stall and installed performance after the item39 change.
