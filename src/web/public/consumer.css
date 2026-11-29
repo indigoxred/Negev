@@ -3869,3 +3869,7 @@ main {
 }
 
 .request-art:has(img.missing-art)::after { font-size:9px;line-height:1.2;padding:3px }
+
+.weekly-jump { display:none }
+#weekly-title { scroll-margin-top:24px }
+@media (max-width:1000px) { .weekly-jump { display:inline-flex } }

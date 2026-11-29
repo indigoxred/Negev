@@ -396,6 +396,7 @@ byId('airing-filters-toggle').addEventListener('click', event => {
   event.currentTarget.setAttribute('aria-expanded', String(expanded));
 });
 
+byId('jump-weekly').addEventListener('click',browse.handleWeeklyJump);
 byId('airing-form').addEventListener('submit', browse.handleAiringSubmit);
 byId('airing-sort').addEventListener('change', browse.handleAiringSort);
 // Filters apply as soon as they change; there is no Apply button.
