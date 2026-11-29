@@ -31,6 +31,9 @@ export async function loginQbittorrent({
       body: form.toString(), redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status !== 200) await cancelResponseBody(response);
+    // qBittorrent 5.2+ returns 401 for rejected credentials (older releases
+    // return 200/Fails.). Both must latch instead of risking repeated bans.
+    if (response.status === 401) return held('authentication_failed');
     if (response.status === 403) return held('authentication_forbidden');
     if (response.status !== 200 && response.status !== 204) {
       return held('authentication_unavailable');

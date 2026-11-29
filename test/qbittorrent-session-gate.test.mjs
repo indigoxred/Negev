@@ -2,6 +2,38 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createQbittorrentSessionGate } from
   '../src/acquisition/qbittorrent-session-gate.mjs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+for (const [status, reason] of [[401, 'authentication_failed'], [403, 'authentication_forbidden'], [200, 'authentication_failed']]) {
+  test(`real login rejection ${status} latches once until operator restart`, async t => {
+    let calls = 0, healthy = false, time = 1000;
+    const server = createServer((request, response) => {
+      calls++;
+      assert.equal(request.url, '/api/v2/auth/login');
+      assert.equal(request.method, 'POST');
+      if (healthy) { response.writeHead(204, { 'set-cookie': 'QBT_SID_8080=fresh_sid; Path=/; HttpOnly' }); response.end(); }
+      else { response.writeHead(status); response.end(status === 200 ? 'Fails.' : 'Rejected'); }
+    });
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(() => new Promise((resolve, reject) => {
+      server.closeAllConnections(); server.close(error => error ? reject(error) : resolve());
+    }));
+    const config = { baseUrl: `http://127.0.0.1:${server.address().port}/`, username: 'synthetic',
+      password: 'synthetic', now: () => time };
+    const gate = createQbittorrentSessionGate(config);
+    assert.deepEqual(await Promise.all([gate.get(), gate.get()]), [
+      { state: 'held', reason }, { state: 'held', reason }]);
+    assert.equal(calls, 1);
+    healthy = true; time += 86400_000;
+    assert.deepEqual(await gate.get(), { state: 'held', reason });
+    assert.equal(calls, 1, 'credentials/ban rejection must not become an automatic login loop');
+    assert.equal(gate.getStatus().retryAtMs, null);
+    const restarted = createQbittorrentSessionGate(config);
+    assert.deepEqual(await restarted.get(), { state: 'authenticated', sessionId: 'QBT_SID_8080=fresh_sid' });
+    assert.equal(calls, 2);
+  });
+}
 
 test('bad credentials are attempted once and remain held until restart', async () => {
   let calls = 0;

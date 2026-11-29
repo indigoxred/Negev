@@ -153,6 +153,8 @@ Create the directories first. Pure move requires all three beneath the same actu
 
 qBittorrent needs a writable mapping to the same staging storage. Set `NEGEV_QBITTORRENT_STAGING_ROOT` to its container path. Shoko watches the Source only; do not expose staging or private holding to Shoko or Plex. Set the managed-folder ID and Shoko-side Source path to that exact folder. These are acquisition examples; keep separate manual import mounts as configured.
 
+Downloader login stops after rejected credentials (`401`, or older `200/Fails.`) or a forbidden response (`403`, including an IP ban). Correct the credentials or resolve the ban/access setting, then restart Negev. It does not keep retrying a rejected password. Temporary transport/server failures back off. This follows [qBittorrent 5.2's login implementation](https://github.com/qbittorrent/qBittorrent/blob/release-5.2.0/src/webui/api/authcontroller.cpp) and the [WebUI authentication documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29#authentication). Installed proxy responses still need separate qualification; do not deliberately trigger a production ban to test them.
+
 Before enabling downloads, set `NEGEV_SHOKO_RECENT=1` and initialize recent-file recovery once:
 
 ```sh
