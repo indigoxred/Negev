@@ -50,6 +50,15 @@ export function createVisibleReleaseInspectionQueue({ root, Observer = globalThi
 export function compactReleaseRow({ candidate: c, element, inspect, choose,
   isCurrent, isBusy, setBusy, onError, onSelected, onInspected = () => {}, observeEvidence = () => {} }) {
   const facts = releaseFacts(c.title);
+  const sizedFile = (file, kind, className) => {
+    const valid=Number.isSafeInteger(file.size)&&file.size>=0;
+    const unit=file.size>=1024**3?['GiB',1024**3]:file.size>=1024**2?['MiB',1024**2]:file.size>=1024?['KiB',1024]:null;
+    const readable=!valid?'Size unavailable':unit?`${(file.size/unit[1]).toFixed(2)} ${unit[0]}`:`${file.size.toLocaleString()} bytes`;
+    const node=element('p',className==='release-inspected-file'
+      ?`${file.name} · ${readable} · ${kind}`:`${file.name} · ${kind} · ${readable}`,className);
+    if(valid){node.title=`${file.size.toLocaleString()} bytes`;node.dataset.bytes=String(file.size);}
+    return node;
+  };
   const entry = element('article', undefined, 'release-entry release-compact-row');
   const main = element('div', undefined, 'release-row-main');
   const name = element('div', undefined, 'release-name');
@@ -97,7 +106,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
           likely &&= ['previously_verified', 'likely'].includes(proof?.state);
           body.append(element('p', `${file.name} · AniDB episode ${file.episodeIds.join(', ')} · ${evidenceLabel(proof?.state)}`));
         }
-        for(const file of preview.subtitles??[])body.append(element('p',file.name+' · subtitle · '+file.size.toLocaleString()+' bytes'));
+        for(const file of preview.subtitles??[])body.append(sizedFile(file,'subtitle'));
         if(preview.bonusFiles?.length){
           body.append(element('p','Optional bonuses · separate from season coverage','muted'));
           for(const file of preview.bonusFiles) body.append(element('p',file.name+' · '+file.kind+' · AniDB '+file.anidbId+' · filename prediction'));
@@ -124,7 +133,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
         body.replaceChildren(metadata(), element('p', onError(error, { background: background && !choosing }), 'muted'));
         if(preview?.state==='inspection'){
           summary.textContent='Details · '+preview.files.length+' files · selection not approved';
-          for(const file of preview.files)body.append(element('p',file.name+' · '+file.size.toLocaleString()+' bytes · '+(file.type??'other'),'release-inspected-file'));
+          for(const file of preview.files)body.append(sizedFile(file,file.type??'other','release-inspected-file'));
         }
         if (!['release_search_expired','release_preview_expired'].includes(error.reason)) body.append(retry);
         task = null;return false;

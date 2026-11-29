@@ -166,15 +166,18 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       if(!append)list.replaceChildren();
       list.append(...page.items.map((invite) => {
         const row = element('div', undefined, 'user-setting');
-        const when = (ms) => ms === null ? null : new Date(ms).toLocaleDateString();
+        const when = (ms) => Number.isSafeInteger(ms) && ms >= 0 && Number.isFinite(new Date(ms).getTime())
+          ? new Date(ms).toLocaleDateString() : null;
+        const used = when(invite.usedMs), expires = when(invite.expiresMs), revoked = when(invite.revokedMs);
         const detail = invite.status === 'used'
-          ? `used by ${invite.usedBy ?? 'a removed account'} on ${when(invite.usedMs)}`
-          : invite.status === 'active' ? `expires ${when(invite.expiresMs)}`
-            : invite.status === 'revoked' ? `revoked ${when(invite.revokedMs)}`
-              : `expired ${when(invite.expiresMs)}`;
-        const created = invite.createdMs === null ? '' : ` · created ${when(invite.createdMs)}`;
-        row.append(element('span', `${inviteStatusText[invite.status]} · ${detail}${created}` +
-          `${invite.createdBy ? ` by ${invite.createdBy}` : ''}`));
+          ? `used by ${invite.usedBy ?? 'a removed account'}${used ? ` on ${used}` : ''}`
+          : invite.status === 'active' ? expires ? `expires ${expires}` : 'expiry unavailable'
+            : invite.status === 'revoked' ? `revoked${revoked ? ` ${revoked}` : ''}`
+              : `expired${expires ? ` ${expires}` : ''}`;
+        const createdDate = when(invite.createdMs);
+        const created = createdDate || invite.createdBy
+          ? ` · created${createdDate ? ` ${createdDate}` : ''}${invite.createdBy ? ` by ${invite.createdBy}` : ''}` : '';
+        row.append(element('span', `${inviteStatusText[invite.status]} · ${detail}${created}`));
         if (invite.status === 'active') {
           const revoke = element('button', 'Revoke', 'quiet');
           revoke.type = 'button';
