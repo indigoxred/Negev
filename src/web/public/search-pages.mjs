@@ -98,29 +98,49 @@ export function createCataloguePrefetchBudget() {
 }
 
 // Separate from acquisition. Admit bounded catalogue reads, never retry errors.
+const catalogueSleep=(ms,signal)=>new Promise((resolve,reject)=>{
+  const finish=()=>{signal.removeEventListener('abort',abort);resolve();};
+  const timer=setTimeout(finish,ms);
+  const abort=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);reject(signal.reason);};
+  signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
+});
 export function createCatalogueReadPacer({ now = Date.now, burst = 2,
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  sleep = catalogueSleep } = {}) {
   if(!Number.isSafeInteger(burst)||burst<1||burst>4)throw new TypeError('Invalid bounded read burst');
   let tail = Promise.resolve(), blockedUntil = 0;
   const starts = [];
+  const jobs=new Set();
+  const cancelSuperseded=()=>{
+    for(const job of jobs)if(!job.current())job.controller.abort(new Error('Catalogue read superseded'));
+  };
   return {
+    cancelSuperseded,
     defer(value, fallbackMs = 60_000) {
       const time = now();
       const parsed = /^\d+$/.test(value ?? '') ? time + Number(value) * 1000 : Date.parse(value);
       blockedUntil = Math.max(blockedUntil, Number.isFinite(parsed) && parsed > time ? parsed : time + fallbackMs);
     },
     run(read, current = () => true) {
+      cancelSuperseded();
+      const job={current,controller:new AbortController()};jobs.add(job);
       const result = tail.then(async () => {
-        for (;;) {
-          if (!current()) throw new Error('Catalogue read superseded');
+        const signal=job.controller.signal;
+        const check=()=>{if(!current())job.controller.abort(new Error('Catalogue read superseded'));signal.throwIfAborted();};
+        check();let rejectAbort;
+        const aborted=new Promise((_,reject)=>{rejectAbort=reject;});
+        const abort=()=>rejectAbort(signal.reason);signal.addEventListener('abort',abort,{once:true});
+        // Observe cancellation even if a synchronous reader throws before race.
+        void aborted.catch(()=>{});
+        try { for (;;) {
+          check();
           const time = now();
           while (starts.length && starts[0] <= time - 60_000) starts.shift();
           const due = Math.max(blockedUntil, starts.length >= 10 ? starts[0] + 60_000 : 0,
             starts.length >= burst ? starts.at(-1) + 6000 : 0);
-          if (due <= time) { starts.push(time); return read(); }
-          await sleep(due - time);
-        }
-      });
+          if (due <= time) { starts.push(time); return await Promise.race([Promise.resolve().then(()=>{check();return read(signal);}),aborted]); }
+          await Promise.race([sleep(due - time,signal),aborted]);
+        } }finally{signal.removeEventListener('abort',abort);}
+      }).finally(()=>jobs.delete(job));
       tail = result.catch(() => {}); return result;
     },
   };

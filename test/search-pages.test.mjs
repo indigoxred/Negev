@@ -149,6 +149,29 @@ test('catalogue reads share one flight, bounded bursts and a rolling minute budg
  for(let i=0;i<seen.length;i++)assert.ok(seen.filter(t=>t>=seen[i]&&t<seen[i]+60000).length<=10);
  const before=seen.length;await assert.rejects(pacer.run(()=>{seen.push(time);},()=>false));assert.equal(seen.length,before);
 });
+
+test('superseded active reads release the current queue without resetting admission or cooldown',async()=>{
+ const {createCatalogueReadPacer}=await import('../src/web/public/search-pages.mjs');let time=0,current=true,release,oldSignal;
+ const starts=[],pacer=createCatalogueReadPacer({now:()=>time,sleep:async ms=>{time+=ms;}});
+ const old=pacer.run(signal=>{oldSignal=signal;starts.push(time);return new Promise(resolve=>release=resolve);},()=>current).catch(error=>error);
+ await new Promise(resolve=>setImmediate(resolve));current=false;
+ const fresh=pacer.run(()=>{starts.push(time);return'fresh';});
+ try{
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(oldSignal?.aborted,true);assert.deepEqual(starts,[0,0]);assert.equal(await fresh,'fresh');
+  assert.match((await old).message,/superseded/);
+  await pacer.run(()=>starts.push(time));assert.equal(starts.at(-1),6000,'cancelled admission still counts toward burst');
+  pacer.defer('90');await pacer.run(()=>starts.push(time));assert.equal(starts.at(-1),96000,'cooldown remains in force');
+ }finally{release();await Promise.allSettled([old,fresh]);}
+});
+test('explicit route cancellation also interrupts an obsolete pacing wait and keeps Retry-After',async()=>{
+ const {createCatalogueReadPacer}=await import('../src/web/public/search-pages.mjs');let time=0,current=true,release;
+ const waits=[];const pacer=createCatalogueReadPacer({now:()=>time,sleep:ms=>{waits.push(ms);return new Promise(resolve=>release=resolve);}});
+ await pacer.run(()=>{});await pacer.run(()=>{});pacer.defer('90');
+ const old=pacer.run(()=>assert.fail('old read is never sent'),()=>current).catch(error=>error);
+ await new Promise(resolve=>setImmediate(resolve));current=false;
+ try{pacer.cancelSuperseded();assert.match((await old).message,/superseded/);assert.deepEqual(waits,[90000]);}
+ finally{release();}
+});
 test('catalogue cooldown honours Retry-After without automatic retrying a failed read',async()=>{
  const {createCatalogueReadPacer}=await import('../src/web/public/search-pages.mjs');let time=0,reads=0;
  const pacer=createCatalogueReadPacer({now:()=>time,sleep:async ms=>{time+=ms;}});

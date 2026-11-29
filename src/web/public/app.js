@@ -167,6 +167,7 @@ function applyAdultVisibility() {
 }
 
 function renderRoute() {
+  client.cancelSupersededCatalogueReads?.();
   if (!state.user) return;
   const route = parseConsumerRoute(location.hash);
   const previousRoute = renderedHash === null ? null : parseConsumerRoute(renderedHash);
@@ -537,6 +538,7 @@ const { showDetail } = detail;
 // through Shoko). Shown only when the server enables NEGEV_TITLE_CHECK.
 
 const session = createSessionController({
+  cancelCatalogueReads:client.cancelSupersededCatalogueReads,
   admin,
   airingResponses,
   airingSeasonResponses,
