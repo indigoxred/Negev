@@ -14,7 +14,8 @@ function defaultConnection({ url, accessTokenFactory }) {
 // Opt-in transport. Installed-server joining is proved; genuine file-event
 // delivery still needs a controlled proof. Importing the module starts nothing.
 export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
-  createConnection = defaultConnection } = {}) {
+  createConnection = defaultConnection, signal, timeoutMs = 15_000,
+  setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Shoko URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
@@ -22,9 +23,12 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
       typeof apiKey !== 'string' || !apiKey || /[\r\n]/.test(apiKey) ||
       typeof consumer?.accept !== 'function' ||
       typeof consumer?.flagReconciliation !== 'function' ||
-      typeof createConnection !== 'function') {
+      typeof createConnection !== 'function' || typeof setTimer !== 'function' || typeof clearTimer !== 'function' ||
+      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
+      (signal !== undefined && !(signal instanceof AbortSignal))) {
     throw new TypeError('Invalid Shoko feed configuration');
   }
+  if (signal?.aborted) throw new DOMException('Shoko feed stopped', 'AbortError');
   const url = new URL('/signalr/aggregate', base).href;
   const connection = createConnection({ url, accessTokenFactory: () => apiKey });
   if (typeof connection?.on !== 'function' || typeof connection?.off !== 'function' ||
@@ -37,6 +41,8 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     throw new TypeError('Invalid Shoko SignalR connection');
   }
   let stopping = false;
+  let closing;
+  const shutdown = new AbortController();
   let resolveClosed;
   const closed = new Promise((resolve) => { resolveClosed = resolve; });
   const flagConsumerFailure = () => {
@@ -46,17 +52,50 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
   // Shoko sends these as fire-and-forget invocations. Returning a consumer
   // result makes SignalR reply to a call for which Shoko expects no result.
   const handlers = new Map(targets.map((target) => [target, (event) => {
+    if (stopping) return;
     try {
       void Promise.resolve(consumer.accept(target, [event]))
         .catch(flagConsumerFailure);
     } catch { flagConsumerFailure(); }
   }]));
   for (const [target, handler] of handlers) connection.on(target, handler);
+  const bounded = (operation, cancellable = true) => {
+    let timer, abort;
+    const cancelled = new Promise((_, reject) => {
+      if (!cancellable) return;
+      abort = () => reject(new DOMException('Shoko feed stopped', 'AbortError'));
+      shutdown.signal.addEventListener('abort', abort, { once: true });
+      if (shutdown.signal.aborted) abort();
+    });
+    const deadline = new Promise((_, reject) => {
+      timer = setTimer(() => reject(new Error('Shoko feed operation timed out')), timeoutMs);
+    });
+    const task = Promise.resolve().then(() => {
+      if (cancellable && shutdown.signal.aborted) throw new DOMException('Shoko feed stopped', 'AbortError');
+      return operation();
+    });
+    return Promise.race([task, deadline, cancelled]).finally(() => {
+      clearTimer(timer);
+      if (abort) shutdown.signal.removeEventListener('abort', abort);
+    });
+  };
+  const stop = () => {
+    if (closing) return closing;
+    stopping = true;
+    shutdown.abort();
+    signal?.removeEventListener('abort', abortFeed);
+    for (const [target, handler] of handlers) connection.off(target, handler);
+    // Stopping must itself be bounded, independently of the cancelled join.
+    closing = bounded(() => connection.stop(), false).finally(resolveClosed);
+    return closing;
+  };
+  const abortFeed = () => { void stop().catch(() => {}); };
+  signal?.addEventListener('abort', abortFeed, { once: true });
   const join = async () => {
     // Shoko 6's hub method has two SignalR arguments even though its
     // nullable lastConnectedAt parameter has a C# default value.
-    await connection.invoke('feed.join_single', 'file', null);
-    const joined = await connection.invoke('feed.list_joined');
+    await bounded(() => connection.invoke('feed.join_single', 'file', null));
+    const joined = await bounded(() => connection.invoke('feed.list_joined'));
     if (!Array.isArray(joined) || !joined.includes('file')) {
       throw new Error('Shoko file feed unavailable');
     }
@@ -68,33 +107,32 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     if (stopping) return;
     try {
       await join();
+      if (stopping) return;
       consumer.flagReconciliation('feed_reconnected');
     } catch {
-      consumer.flagReconciliation('feed_disconnected');
-      await connection.stop();
+      if (stopping) return;
+      try { consumer.flagReconciliation('feed_disconnected'); } catch { flagConsumerFailure(); }
+      await stop().catch(() => {});
     }
   });
   connection.onclose(() => {
-    if (!stopping) consumer.flagReconciliation('feed_disconnected');
+    if (!stopping) {
+      try { consumer.flagReconciliation('feed_disconnected'); } catch { flagConsumerFailure(); }
+      void stop().catch(() => {});
+    }
     resolveClosed();
   });
   try {
-    await connection.start();
+    await bounded(() => connection.start());
     await join();
+    if (stopping) throw new DOMException('Shoko feed stopped', 'AbortError');
     consumer.flagReconciliation('feed_started');
   } catch (error) {
-    for (const [target, handler] of handlers) connection.off(target, handler);
-    await connection.stop();
+    await stop().catch(() => {});
     throw error;
   }
   return {
     closed,
-    async close() {
-      if (stopping) return;
-      stopping = true;
-      for (const [target, handler] of handlers) connection.off(target, handler);
-      await connection.stop();
-      resolveClosed();
-    },
+    close: stop,
   };
 }

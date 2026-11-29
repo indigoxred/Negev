@@ -11,6 +11,8 @@ export function createShokoFeedSupervisor({ connect, onGap,
   let feed;
   let started = false;
   let stopping = false;
+  let closing;
+  const shutdown = new AbortController();
   const gap = () => {
     try { onGap('feed_disconnected'); } catch { /* Retry remains scheduled. */ }
   };
@@ -23,8 +25,21 @@ export function createShokoFeedSupervisor({ connect, onGap,
     }, delay);
   };
   const connectOnce = async () => {
+    let cancelled;
     try {
-      const connected = await connect();
+      const connecting = Promise.resolve().then(async () => {
+        if (stopping) return null;
+        const connected = await connect({ signal: shutdown.signal });
+        if (stopping) { await connected?.close?.(); return null; }
+        return connected;
+      });
+      const stopped = new Promise(resolve => {
+        cancelled = () => resolve(null);
+        shutdown.signal.addEventListener('abort', cancelled, { once: true });
+        if (shutdown.signal.aborted) cancelled();
+      });
+      const connected = await Promise.race([connecting, stopped]);
+      if (stopping) return;
       if (typeof connected?.close !== 'function' ||
           typeof connected?.closed?.then !== 'function') {
         await connected?.close?.();
@@ -45,6 +60,8 @@ export function createShokoFeedSupervisor({ connect, onGap,
       });
     } catch {
       if (!stopping) { gap(); schedule(5 * 60_000); }
+    } finally {
+      if (cancelled) shutdown.signal.removeEventListener('abort', cancelled);
     }
   };
   return {
@@ -54,12 +71,16 @@ export function createShokoFeedSupervisor({ connect, onGap,
       started = true;
       schedule(0);
     },
-    async close() {
-      stopping = true;
-      if (timer !== undefined) clearTimer(timer);
-      timer = undefined;
-      if (inFlight) await inFlight;
-      if (feed) { const current = feed; feed = undefined; await current.close(); }
+    close() {
+      if (!closing) closing = (async () => {
+        stopping = true;
+        shutdown.abort();
+        if (timer !== undefined) clearTimer(timer);
+        timer = undefined;
+        if (inFlight) await inFlight;
+        if (feed) { const current = feed; feed = undefined; await current.close(); }
+      })();
+      return closing;
     },
   };
 }
