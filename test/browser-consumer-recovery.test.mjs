@@ -731,7 +731,8 @@ test('title and library controls recover from pending and failed reads without d
         recoveryPageFails=true;
         await navigate('#/discover');await until("!document.querySelector('#view-discover').hidden");
         await navigate('#/title/50');
-        await until("[...document.querySelectorAll('#detail > button')].some(b=>b.textContent==='Continue availability check'&&!b.hidden)");
+        await until("[...document.querySelectorAll('#detail > button')].some(b=>b.textContent==='Continue availability check'&&!b.hidden) && document.querySelector('.season-lookup-notice')?.textContent===''");
+        assert.equal(await evaluate("document.querySelector('.season-request-row[data-anidb-id=\"50\"] input').disabled"),true,'incomplete current season cannot be selected');
         assert.equal(await evaluate("document.querySelector('.season-request-trigger').disabled"),true);
         recoveryPageFails=false;
         if(surface==='retry')await evaluate("[...document.querySelectorAll('#detail > button')].find(b=>b.textContent==='Continue availability check').click()");
