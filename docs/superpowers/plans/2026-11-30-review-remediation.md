@@ -56,4 +56,4 @@ Each batch follows: RED new regressions; verify intended failures; minimal GREEN
 
 ## Progress
 
-Started 30 November2026 from clean main7d801238298fda3fdb087ee8fac002af773ffb2e. Origin/main matched. First branch `fix/review-security-boundaries`. Batch A in progress; no fix merged yet. Detailed per-item statuses are in `2026-11-30-review-remediation-checklist.md`.
+Started 30 November2026 from clean main7d801238298fda3fdb087ee8fac002af773ffb2e. Batches A (PR540), B (PR541), and C1 (PR542) merged after independent review and exact-head CI. C2 items6–8 are fixed/unmerged. Detailed current per-item status and evidence are in `2026-11-30-review-remediation-checklist.md`; deployment remains separate.

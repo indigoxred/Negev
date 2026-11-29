@@ -8,6 +8,31 @@ import {openRequestLedger} from '../src/requests/request-ledger.mjs';
 import {createHeldRequestSubmitter} from '../src/requests/submit-held-request.mjs';
 import {createReleasePreviews} from '../src/requests/release-previews.mjs';
 import {buildUserApp} from '../src/web/user-app.mjs';
+test('restricted preview keeps private receipts and duplicate commitment while withholding unverified names',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-private-preview-')),requests=openRequestLedger(path.join(dir,'db.sqlite'));
+ const user={id:7,username:'Member',role:'member',adultAllowed:false,sessionVersion:1};
+ const accounts={authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false};
+ const detail={state:'details',anidbId:42,title:'Safe film',kind:'movie',restricted:false,complete:true,page:1,total:1,nextPage:null,airDate:'2020-01-01',endDate:'2020-01-01',episodeCount:1,episodes:[{id:99,number:1,type:'Episode',title:'Film',airDate:'2020-01-01'}]};
+ const prepare=createHeldRequestSubmitter({ledger:{...requests,submit:submission=>({state:'prepared',submission})},confirmKnownTitle:async()=>true,loadDetail:async()=>detail,now:()=>1000,today:()=> '2026-11-30',authorizeRequester:()=>({active:true,adultAllowed:false})});
+ const privateGuid='https://tracker.invalid/download/file?passkey=synthetic-private-guid',seen=[];
+ const releasePreviews=createReleasePreviews({requests,prepare,now:()=>1000,selectionOptions:{
+  discoverCandidates:async()=>({state:'candidates',releaseState:'completed',items:[{guid:privateGuid,indexerId:1,title:'UNVERIFIED-RELEASE-NAME 1080p',size:100,seeders:10}]}),
+  previewCandidate:async({candidate})=>{seen.push(candidate.guid);return {state:'preflight',torrentHash:'b'.repeat(40),episodeIds:[99],files:[{name:'UNVERIFIED-FILE-NAME.mkv',size:100,episodeIds:[99]}],correspondence:{files:[{name:'UNVERIFIED-FILE-NAME.mkv',size:100,state:'unknown'}]}}},readPublicCoverage:async()=>({availableEpisodeIds:[],uncertainEpisodeIds:[]}),loadDetail:async()=>detail}});
+ const origin='http://localhost:3000',app=await buildUserApp({accounts,sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,loadDetail:async()=>detail,submitRequest:async()=>null,readRequest:id=>requests.getRequest(id),releaseSelection:releasePreviews.selection,releasePreviews});
+ t.after(async()=>{await app.close();requests.close();await rm(dir,{recursive:true,force:true})});
+ const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Member',password:'synthetic-long-password'}}),cookie=login.headers['set-cookie'].split(';')[0];
+ const session=await app.inject({url:'/api/session',headers:{cookie}}),headers={cookie,origin,'x-negev-csrf':session.json().csrfToken},drafts=[];
+ for(const requestKey of ['same-command','same-command']){
+  const opened=await app.inject({method:'POST',url:'/api/release-previews',headers,payload:{anidbId:42,scope:'installment',requestKey}});assert.equal(opened.statusCode,200,opened.body);
+  const base='/api/release-previews/'+opened.json().previewId,found=await app.inject({url:base+'/releases',headers});assert.equal(found.statusCode,200,found.body);assert.equal(found.body.includes('UNVERIFIED'),false);assert.equal(found.body.includes('synthetic-private-guid'),false);drafts.push({base,token:found.json().items[0].token});
+ }
+ for(const [index,{base,token}] of drafts.entries()){
+  const inspected=await app.inject({url:base+'/release-inspection?token='+token,headers});assert.equal(inspected.statusCode,200,inspected.body);assert.equal(inspected.body.includes('UNVERIFIED'),false);assert.deepEqual(inspected.json().files,[]);
+  const chosen=await app.inject({method:'POST',url:base+'/release-choice',headers,payload:{action:'choose',revision:1,token}});assert.equal(chosen.statusCode,200,chosen.body);assert.equal(chosen.body.includes('UNVERIFIED'),false);assert.equal(chosen.body.includes('synthetic-private-guid'),false);assert.equal(chosen.json().control.phase,'chosen');
+  if(index===1)assert.equal(chosen.json().created,false,'duplicate preview must retain its committed receipt signal');
+ }
+ assert.equal(requests.countRequests(),1);assert.ok(seen.length>0);assert.ok(seen.every(guid=>guid===privateGuid),'opaque display identities never replace the private provider descriptor');
+});
 test('preview HTTP lifecycle reuses real preparation without persisting until Grab',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'negev-preview-http-'));const requests=openRequestLedger(path.join(dir,'db.sqlite'));t.after(async()=>{requests.close();await rm(dir,{recursive:true,force:true});});
  const user={id:7,username:'Member',role:'member',adultAllowed:true,sessionVersion:1};let current=user,pending=null,holdInspection=false,inspectionEntered=false,finishInspection;
