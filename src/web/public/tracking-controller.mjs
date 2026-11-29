@@ -138,11 +138,16 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
         link.href = titleRoute(id);
         row.append(link, makeTrackButton(item));
         list.append(row);
-        if (title === `AniDB ${id}` && panel.open) {
+        const metadataComplete = title !== `AniDB ${id}` &&
+          (known?.englishTitle === null || typeof known?.englishTitle === 'string') &&
+          typeof known?.chineseProduction === 'boolean';
+        if (!metadataComplete && panel.open) {
           void api(`/api/catalogue/${id}/display`).then((display) => {
             if (!sessionResponses.isCurrent(session) || state.user?.id !== userId || !row.isConnected ||
                 display?.state !== 'display') return;
-            const hydrated={...state.searchItems.get(id),...display,anidbId:id,adult:display.restricted};
+            const facts=Object.fromEntries(Object.entries(display).filter(([,value])=>value!==undefined));
+            const hydrated={...state.searchItems.get(id),...facts,anidbId:id,
+              ...(typeof display.restricted==='boolean'?{adult:display.restricted}:{})};
             const label=titleLabel(hydrated,{tag:'a',className:'text-link'});label.href=titleRoute(id);link.replaceWith(label);link=label;
             row.querySelector('[data-track-id]').dataset.trackTitle = display.title;
             state.searchItems.set(id, hydrated);
