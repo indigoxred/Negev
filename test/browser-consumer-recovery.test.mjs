@@ -310,7 +310,7 @@ test('title and library controls recover from pending and failed reads without d
       await navigate("#/discover");
       await until("!document.querySelector('#view-discover').hidden");
       await navigate('#/requests');
-      for (let attempt = 0; attempt < 80 && heldWatchingResponses.length < 1; attempt++) {
+      for (let attempt = 0; attempt < 80 && (heldWatchingResponses.length < 1 || historyReads === 0); attempt++) {
         await wait(100);
       }
       assert.equal(heldWatchingResponses.length, 1);
