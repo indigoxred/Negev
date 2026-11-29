@@ -175,16 +175,17 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
   snapshotStore = null,
   cacheMs = 24 * 60 * 60_000, staleMs = 7 * 24 * 60 * 60_000,
   timeoutMs = 12_000, detailTimeoutMs = 2_500,
+  detailBudgetMs = 4_000,
   scheduleWaitMs = 2_000 } = {}) {
   if (typeof fetchImpl !== 'function' || typeof now !== 'function' ||
       readSchedule !== null && typeof readSchedule !== 'function' ||
       scoreCache !== null && (typeof scoreCache.prime !== 'function' ||
         typeof scoreCache.get !== 'function') ||
       rankings !== null && typeof rankings.read !== 'function' ||
-      ![cacheMs, staleMs, timeoutMs, detailTimeoutMs, scheduleWaitMs].every((value) =>
+      ![cacheMs, staleMs, timeoutMs, detailTimeoutMs, detailBudgetMs, scheduleWaitMs].every((value) =>
         Number.isSafeInteger(value) && value > 0) || staleMs <= cacheMs ||
       staleMs > 14 * 24 * 60 * 60_000 || timeoutMs > 60_000 ||
-      detailTimeoutMs > timeoutMs || scheduleWaitMs > 5_000) {
+      detailTimeoutMs > timeoutMs || detailBudgetMs > 60_000 || scheduleWaitMs > 5_000) {
     throw new TypeError('Invalid seasonal catalogue configuration');
   }
   let restored = null;
@@ -210,8 +211,9 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
       snapshotPending = false;
     } catch { snapshotPending = true; }
   };
-  const options = (waitMs = timeoutMs) => ({ method: 'GET', redirect: 'manual',
-    headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(waitMs) });
+  const options = (waitMs = timeoutMs, signal) => ({ method: 'GET', redirect: 'manual',
+    headers: { Accept: 'application/json' }, signal: signal
+      ? AbortSignal.any([signal,AbortSignal.timeout(waitMs)]) : AbortSignal.timeout(waitMs) });
   async function timelySchedule() {
     if (!readSchedule) return null;
     let timer;
@@ -251,18 +253,24 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
     }
     return cached && checkedMs + staleMs > time ? 'stale' : 'unavailable';
   }
-  async function detail(id, time) {
+  const cachedDetail = (id,time) => {
     const saved = detailCache.get(id);
     if (saved && saved.checkedMs +
         (saved.value.kind === 'unknown' ? 10 * 60_000 : cacheMs) > time) {
       return saved.value;
     }
+    return null;
+  };
+  async function detail(id, time, signal) {
+    const saved=cachedDetail(id,time);if(saved)return saved;
     try {
       const response = await fetchImpl(`${ANIDB_URL}${id}`,
-        options(detailTimeoutMs));
+        options(detailTimeoutMs,signal));
+      if(signal?.aborted){await cancelResponseBody(response);return {kind:'unknown'};}
       if (response.status !== 200) await cancelResponseBody(response);
       if (response.status !== 200) return { kind: 'unknown' };
       const data = await readBoundedJson(response, MAX_DETAIL_BYTES);
+      if(signal?.aborted)return {kind:'unknown'};
       if (data?.anidb_id !== id || typeof data.restricted !== 'boolean') {
         return { kind: 'unknown' };
       }
@@ -435,11 +443,21 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
         .map(({ anidbId, malId }) => ({ anidbId, malId }))).ready;
     }
     const found = [];
-    for (let offset = 0; offset < page.length; offset += 4) {
-      found.push(...await Promise.all(page.slice(offset, offset + 4)
-        .map(async (entry) => ({ entry,
-          verification: await detail(entry.anidbId, time) }))));
-    }
+    // A cold18-card page must not wait through five separate2.5s outages.
+    // The shared deadline only withholds unchecked metadata; it proves no absence.
+    const detailSignal=AbortSignal.timeout(detailBudgetMs);
+    let expire;
+    const expired=new Promise(resolve=>{expire=()=>resolve(null);detailSignal.addEventListener('abort',expire,{once:true});});
+    try {
+      for (let offset = 0; offset < page.length; offset += 4) {
+        const group=detailSignal.aborted?null:await Promise.race([
+          Promise.all(page.slice(offset, offset + 4).map(async entry=>({entry,
+            verification:await detail(entry.anidbId,time,detailSignal)}))),expired]);
+        if(group===null){found.push(...page.slice(offset).map(entry=>({entry,
+          verification:cachedDetail(entry.anidbId,time)??{kind:'unknown'}})));break;}
+        found.push(...group);
+      }
+    }finally{detailSignal.removeEventListener('abort',expire);}
     const partial = found.some(({ verification }) => verification.kind === 'unknown');
     const items = found.filter(({ verification }) => verification.kind === 'verified')
       .map(({ entry, verification }) => {
