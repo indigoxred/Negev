@@ -177,7 +177,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
   };
   // Interactive callers may supply a fresh access check returning a held
   // result or null. Run it after evidence awaits, immediately before saving.
-  const choose=async(id,token,revision,preferFutureGroup=false,authorize)=>{
+  const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false}={})=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
     if(!assessRelease(found.candidate).eligible) return held('release_not_eligible');
     const preview=await inspect(id,token);
@@ -187,11 +187,11 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(!preview.episodeIds.length) return held('release_has_no_requested_episodes');
     let preference;
     const ctx=await context(id);
-    if(preferFutureGroup){
+    if(preferFutureGroup&&!preserveFuturePreference){
       if(!ctx.confirmedAiring)return held('title_not_airing');
       const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio);
       if(!preference)return held('release_group_unavailable');
-    }else if(ctx.confirmedAiring)preference=null;
+    }else if(ctx.confirmedAiring&&!preserveFuturePreference)preference=null;
     if(authorize){const denied=await authorize();if(denied)return denied;}
     const updated=save(id,revision,{mode:'manual',phase:'chosen',
       ...(preference===undefined?{}:{preference}),selection:{candidate:found.candidate,preview}});

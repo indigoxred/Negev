@@ -28,6 +28,13 @@ test('confirmed Airing manual choice saves its future group atomically and survi
  assert.equal(chosen.control.preference.group,'SubsPlease');assert.deepEqual(chosen.control.preference.knownEpisodeIds,[101,102]);
  assert.equal((await make().context(requestId)).preferredGroup,'SubsPlease');assert.equal(requests.getReleaseControl(requestId).preference.group,'SubsPlease');
 }));
+
+test('a private preserve-preference choice cannot replace or clear a hidden saved group',()=>fixture(async({service,requestId,setGroup})=>{
+ await service.search(requestId);const saved=await service.setPreference(requestId,'OriginalGroup',1);
+ assert.equal(saved.state,'updated');setGroup('OtherProviderGroup');const found=await service.search(requestId);
+ const chosen=await service.choose(requestId,found.items[0].token,saved.control.revision,false,undefined,{preserveFuturePreference:true});
+ assert.equal(chosen.state,'updated');assert.equal(chosen.control.preference.group,'OriginalGroup');
+}));
 test('completed metadata and unknown groups cannot silently create a future preference',()=>fixture(async({service,requestId,setState,setGroup,make})=>{
  setState('completed');let found=await service.search(requestId);assert.equal(found.confirmedAiring,false);
  assert.equal((await service.choose(requestId,found.items[0].token,1,true)).reason,'title_not_airing');

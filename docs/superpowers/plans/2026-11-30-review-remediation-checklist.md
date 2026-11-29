@@ -5,12 +5,9 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 ## Implementation, in completion order
 
-3. FIXED / UNMERGED — Separate LAN/public session authority.
-4. FIXED / UNMERGED — Final session authorization before ordinary request writes.
-5. FIXED / UNMERGED — Final session authorization before pending-title writes.
-6. PENDING — Withhold restricted/unverified release names.
-7. PENDING — Withhold restricted inspection/excluded-bonus filenames.
-8. PENDING — Redact resolvable hidden-history IDs/links; retain safe cancellation.
+6. FIXED / UNMERGED — Withhold restricted/unverified release names and provider-derived group metadata.
+7. FIXED / UNMERGED — Withhold rejected/unverified/bonus/sidecar/exclusion filenames and unverified torrent coordinates.
+8. FIXED / UNMERGED — Remove hidden-history catalogue coordinates/links/artwork; retain opaque actions and counts.
 9. PENDING — Recover proven-unsent reserved packs after transient failure.
 10. PENDING — Exclude active independent claims before retained-pack uncertainty.
 11. PENDING — Restore historical durable subtitle exclusions.
@@ -77,6 +74,9 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 1. MERGED / VERIFIED — Matched-route policy enforced; PR540 merge0735db868e545966217cb2755a90bb19eafda8a5. Exact-head CI46301713241 passed all three jobs, including Linux browser and historical acceptance.
 2. MERGED / VERIFIED — Opaque public release identity; same PR540/CI. Private receipt/candidate identity preserved. Deployment remains separate.
+3. MERGED / VERIFIED — Separate origin/channel keys; PR541 merge d609f501567da4fe7db994c9f561fe18ac4fef1b, head833d5cf, CI46302144625 all3jobs success. Old cookies rejected; forced re-login upon deployment documented.
+4. MERGED / VERIFIED — Final ordinary-request session authorization; PR542 merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Existing committed work retained.
+5. MERGED / VERIFIED — Final preparation authorization; same PR542/CI. Device and global revocation controls pass.
 
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
@@ -119,6 +119,8 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 A: MERGED / VERIFIED; PR540, merge0735db868e545966217cb2755a90bb19eafda8a5. Head194f37e5af0fd90b466ed2b997dbdf00f7ac4fce, CI46301713241 all3jobs success (Linux/browser/historical, Windows hashing, container). New regressions failed first;77focused plus independent58/54pass; full native unit4449/17skip/0fail. No deployment claimed.
 
-B: FIXED / UNMERGED; base194f37e; branch fix/review-session-channels. Four intended RED failures;77focusedGREEN; full native unit4454passed/17skipped/0failed and wrapper exit0. Independent review47tests/no findings. Derived origin/channel keys reject legacy cookies; forced re-login documented. Merge after A and exact-head CI.
+B: MERGED / VERIFIED; PR541, merge d609f501567da4fe7db994c9f561fe18ac4fef1b, head833d5cf, CI46302144625 all3jobs success. RED4/77focused/fullnative4454pass17skip0fail/review47pass no issues. No deployment.
 
-C1: FIXED / UNMERGED; base833d5cf; branch fix/review-request-commit-authorization; items4-5. Three RED persistence failures with signed-in controls;9device/globalrevocation controls pass and existing committed work preserved. Independent review no findings. Full native unit4463passed/17skipped/0failed, wrapper exit0; pending-title fixture explicitly validates private callback and original command fields. Await exact-head CI and B merge.
+C1: MERGED / VERIFIED; PR542, merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Three RED persistence failures/9device+global controls/fullnative4463pass17skip0fail/review no issues. No deployment.
+
+C2: FIXED / UNMERGED; base4f0a8c7; branch fix/review-restricted-metadata. HTTP/UI regressions failed first. Review identified provider-derived preference leak; RED/GREEN fix masks all group surfaces and preserves hidden group on selection, while explicit replace/clear still works. Focused98 then62review-fix checks pass; full native unit4475passed/17skipped/0failed and wrapper exit0. Exact-head CI pending. No deployment.

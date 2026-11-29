@@ -21,7 +21,8 @@ export function createRequestController({ api, byId, element, message, posterIma
   }
   function requestArtwork(item){
     const frame=element('span',undefined,'request-art poster-frame');
-    frame.append(posterImage(item));return frame;
+    if(item.metadataHidden)frame.append(element('span','Artwork hidden','muted'));
+    else frame.append(posterImage(item));return frame;
   }
   function expandedRequestDetails(list) {
     return new Map([...list.querySelectorAll('.request-row[data-request-id]')]
@@ -76,7 +77,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         row.dataset.recentPage = String(!append);
         row.append(requestArtwork(item));
         const heading = element('div',undefined,'request-heading');
-        const targetCount = item.episodeIds.length;
+        const targetCount = item.metadataHidden ? item.targetCount ?? item.progress?.targetCount ?? 0 : item.episodeIds.length;
         const requestedScope = item.kind === 'movie'
           ? targetCount === 1 ? 'Film requested' : `${targetCount} film parts requested`
           : `${targetCount} episode${targetCount === 1 ? '' : 's'} requested`;
@@ -90,12 +91,13 @@ export function createRequestController({ api, byId, element, message, posterIma
         const number=element('a',`Request #${item.id}`,'text-link request-number');
         number.href=requestRoute(item.id);heading.append(number);
         heading.append(requestTimestamp(item.createdMs));
-        const openTitle = element('a', 'View title →', 'text-link');
-        openTitle.href = titleRoute(item.anidbId);
         const actions = element('div', undefined, 'request-actions');
-        actions.append(openTitle);
+        if(!item.metadataHidden){
+          const openTitle = element('a', 'View title →', 'text-link');
+          openTitle.href = titleRoute(item.anidbId);actions.append(openTitle);
+        }
         const details = element('div', undefined, 'request-details');
-        if (state.user?.role === 'admin') {
+        if (state.user?.role === 'admin' && !item.metadataHidden) {
           const technical = element('details', undefined, 'request-technical');
           technical.append(element('summary', 'Technical details'),
             element('small', `AniDB ${item.anidbId} · Request #${item.id}`));
@@ -152,7 +154,7 @@ export function createRequestController({ api, byId, element, message, posterIma
             'Cancellation is unavailable once release processing starts, even before a download begins.', 'muted'));
           details.append(cancellationInfo);
         }
-        if (state.releaseSearch && requestNeedsReleaseChoice(item) &&
+        if (!item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');
           for(const [mode,label] of [['auto','Auto-Pick'],['manual','Manual Pick']]) {
@@ -164,13 +166,14 @@ export function createRequestController({ api, byId, element, message, posterIma
           releaseOptions.append(element('summary', 'Release options'), tools);
           details.append(releaseOptions);
         }
-        if(state.releaseSearch&&requestCanEditReleasePreference(item)&&
+        if(!item.metadataHidden&&state.releaseSearch&&requestCanEditReleasePreference(item)&&
             (state.user?.role==='admin'||item.requesterId===state.user?.id)) {
           const preference=element('div',undefined,'request-group-preference');
           const edit=element('button','Release-group preference','quiet');
           edit.addEventListener('click',()=>{void releaseDialog.open({requestId:item.id,title:preferredDisplayTitle(item)??'Anime request',preferenceOnly:true});});
           preference.append(edit);
-          if(item.releasePreference?.group)preference.append(element('small','Preferred group: '+item.releasePreference.group,'muted'));
+          if(item.releasePreference?.groupHidden)preference.append(element('small','Saved group hidden by account permissions','muted'));
+          else if(item.releasePreference?.group)preference.append(element('small','Preferred group: '+item.releasePreference.group,'muted'));
           details.append(preference);
         }
         if (details.childElementCount) {
@@ -294,7 +297,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
     if(requestHasPendingAcquisition(item)&&item.preferredWait?.deadlineMs>Date.now()&&
         !['active','queued'].includes(item.progress?.transfer?.transferState)) {
-      return {stage:`Waiting for ${item.preferredWait.group}`,
+      return {stage:item.preferredWait.groupHidden?'Waiting for your saved group':`Waiting for ${item.preferredWait.group}`,
         detail:`Until ${new Date(item.preferredWait.deadlineMs).toLocaleString()}`,
         note:'Another release is available. Negev will use a suitable alternative if the preferred group does not arrive.',group:'active'};
     }
@@ -409,9 +412,10 @@ export function createRequestController({ api, byId, element, message, posterIma
         heading.append(titleLabel(item),element('small',presentation.heading),
           element('small', `Requested by ${item.requesterName || 'your account'}`),
           requestTimestamp(item.createdMs ?? item.nowMs));
-        const open = element('a', 'View title →', 'text-link');
-        open.href = titleRoute(item.anidbId);
-        heading.append(open);
+        if(!item.metadataHidden){
+          const open = element('a', 'View title →', 'text-link');
+          open.href = titleRoute(item.anidbId);heading.append(open);
+        }
         if (item.state === 'pending') {
           const cancel = element('button', 'Cancel request', 'quiet');
           cancel.type = 'button';

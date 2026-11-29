@@ -100,6 +100,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
         if(preview.state==='inspection'){const error=new Error(preview.reason);error.reason=preview.reason;error.inspectedFiles=preview.files;throw error;}
         let confirmed = preview.files.length > 0, likely = preview.files.length > 0;
         body.replaceChildren(metadata());
+        if(preview.metadataHidden)body.append(element('p','Unverified file names are hidden by your account permissions.','muted'));
         for (const file of preview.files) {
           const proof = preview.correspondence?.files?.find(p => p.name === file.name && p.size === file.size);
           confirmed &&= proof?.state === 'previously_verified';

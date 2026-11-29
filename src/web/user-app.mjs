@@ -12,6 +12,7 @@ import secureSession from '@fastify/secure-session';
 import { invitedAccountValidation, SESSION_IDLE_MS } from '../auth/account-ledger.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { publicRelease, correspondenceLevel } from '../acquisition/release-selection.mjs';
+import { restrictedReleaseView, restrictedHistoryReleaseView } from './restricted-release-view.mjs';
 import { validReleaseFilters, DEFAULT_RELEASE_FILTERS } from './public/release-choice-fields.mjs';
 
 const safeImportReasons = new Set(['incomplete_import_baseline',
@@ -367,23 +368,28 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return payload;
     }
     const safeHistory = (item) => {
-      const keys = ['id', 'anidbId', 'requesterId', 'requesterName', 'state',
+      const keys = ['id', 'requesterId', 'requesterName', 'state',
         'status', 'canCancel', 'monitorFuture', 'watchClosed', 'kind',
-        'episodeIds', 'reason', 'createdMs', 'nowMs', 'updatedMs', 'scope',
+        'reason', 'createdMs', 'nowMs', 'updatedMs', 'scope',
         'attemptId', 'requestId', 'stage', 'observedMs'];
       return { ...Object.fromEntries(keys.filter(key => key in item)
         .map(key => [key, item[key]])),
       title: 'Title hidden by account permissions', englishTitle: null,
       metadataHidden: true,
+      targetCount: item.episodeIds?.length ?? item.progress?.targetCount ?? 0,
       ...(item.progress ? { progress: { state: item.progress.state,
-        targetCount: item.episodeIds?.length ?? 0,
+        targetCount: item.episodeIds?.length ?? item.progress?.targetCount ?? 0,
         publicAvailability: 'unverified',
         oneTimeAcquisitionComplete:item.progress.oneTimeAcquisitionComplete===true } } : {}) };
     };
+    if (releaseRoute && currentUser(request)?.adultAllowed !== true) {
+      data = restrictedReleaseView(data, request.adultReleaseRequest);
+    }
     if (route === '/api/requests/:id' && request.method === 'GET') {
       const denied = await titleAccess(request, data.anidbId);
       if (denied === 401) return deniedPayload(reply, 401);
       if (denied) data = safeHistory(data);
+      else if (currentUser(request)?.adultAllowed !== true) data = restrictedHistoryReleaseView(data);
       requiresAdultAccess = !denied && request.negevUser.adultAllowed === true;
     }
     const history = route === '/api/requests' || route === '/api/request-preparations' ||
@@ -400,7 +406,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       }
       if (currentUser(request)?.adultAllowed !== true) {
         data = { ...data, items: classified.flatMap(({ item, safe }) =>
-          safe ? [item] : history ? [safeHistory(item)] : []) };
+          safe ? [history ? restrictedHistoryReleaseView(item) : item] : history ? [safeHistory(item)] : []) };
         requiresAdultAccess = false;
       } else {
         requiresAdultAccess = true;
@@ -1477,9 +1483,10 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         if (!deniedStatus && saved.requesterId !== request.negevUser.id && request.negevUser.role !== 'admin') deniedStatus = 404;
         return deniedStatus ? { state: 'held', reason: 'account_access_changed' } : null;
       };
-      const result=request.params.previewId?await releasePreviews.command(request.params.previewId,request.negevUser.id,b,authorize):b.action==='begin'?releaseSelection.begin(id,b.mode,b.revision):
+      const choiceOptions={preserveFuturePreference:currentUser(request)?.adultAllowed!==true};
+      const result=request.params.previewId?await releasePreviews.command(request.params.previewId,request.negevUser.id,b,authorize,choiceOptions):b.action==='begin'?releaseSelection.begin(id,b.mode,b.revision):
         b.action==='inspect'?await releaseSelection.inspect(id,b.token):
-        b.action==='choose'?await releaseSelection.choose(id,b.token,b.revision,b.preferFutureGroup??false,authorize):
+        b.action==='choose'?await releaseSelection.choose(id,b.token,b.revision,b.preferFutureGroup??false,authorize,choiceOptions):
         b.action==='preference'?await releaseSelection.setPreference(id,b.group,b.revision,b.audio,authorize):
         b.action==='auto'?releaseSelection.queueAuto(id,b.revision):
         releaseSelection.decide(id,b.action,b.revision);

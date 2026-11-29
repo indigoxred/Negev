@@ -54,6 +54,7 @@ Use a local browser with the exact configured `http://localhost:3000` origin for
 - With `NEGEV_TITLE_CHECK=1`, a title's page shows **Check whole title in Plex**. Use it for titles imported outside Negev, for example manually through Shoko; it checks every episode and reports how many are playable.
 - Two admin-only diagnostic endpoints have no UI and never start a download: `POST /api/admin/import-activity` (`{}`) reports whether Shoko is importing, and `POST /api/requests/:id/presence-probe` (`{"episodeIds":[…]}`) re-checks up to 10 of a request's episodes in Plex. Both need a signed-in admin session with its CSRF header.
 - Search hides titles known to be 18+ from accounts without 18+ access. A title counts as known once its details have been opened in the last day; opening a restricted title is always blocked for those accounts.
+- Accounts without 18+ access see generic release names and hidden group names. Inspections show only previously verified files for the requested episodes; rejected files, extras and unverified names stay hidden. Request history still offers cancellation without identifying a hidden title. Use **Release-group preference** to explicitly replace or clear a saved group; choosing a release does not silently change a hidden future preference.
 
 ## Settings
 

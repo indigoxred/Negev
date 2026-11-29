@@ -24,6 +24,7 @@ async function fixture(run) {
  readCataloguePoster:async()=>({state:'image',type:'image/jpeg',bytes:Buffer.from('SECRET-image')}),
  readPoster:async()=>({state:'image',type:'image/jpeg',bytes:Buffer.from('SECRET-image')}),readPosterTitle:async()=>2,
  getTitleCheck:async()=>({state:'done',generation:1,totalCount:1,checkedCount:1,recentAvailableCount:1}),observePublicTarget:async()=>({state:'available'}),releaseSelection:selection};
+ options.releasePreviews={selection,access:(previewId,userId)=>previewId==='synthetic-preview'&&userId===7?1:null,readRequest:id=>items[id-1],command:(_previewId,_userId,body)=>selection.inspect(1,body.token)};
  const app=await buildUserApp(options);
  try {const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Viewer',password:'long-passphrase'}});const cookie=login.headers['set-cookie'].split(';')[0];const session=await app.inject({url:'/api/session',headers:{cookie}});await run({app,headers:{cookie,origin,'x-negev-csrf':session.json().csrfToken},classes,selection,options,gate,submissions,items,allow:value=>{allowed=value},revoke:()=>{valid=false}});}finally{await app.close();}
 }
@@ -51,6 +52,62 @@ test('matched poster route denies restricted and unknown images for every accept
 }));
 test('history retains cancellation identity and pagination but redacts restricted and unknown metadata',()=>fixture(async({app,headers})=>{
  for(const url of ['/api/requests','/api/request-preparations']) {const response=await app.inject({url,headers});assert.equal(response.statusCode,200);assert.equal(response.json().nextBeforeId,2);assert.equal(response.json().items.length,3);assert.equal(response.json().items[1].id,2);assert.equal(response.body.includes('SECRET-2'),false);assert.equal(response.body.includes('SECRET-3'),false);assert.equal(response.body.includes('SECRET-1'),true);}
+}));
+
+test('restricted release listings withhold unverified names in saved-request and preview routes',()=>fixture(async({app,headers,selection,allow})=>{
+ selection.search=async()=>({state:'candidates',items:[{guid:'opaque-id',token:'receipt',indexerId:1,title:'UNRELATED-RELEASE-NAME',group:'UNRELATED-GROUP',indexer:'UNRELATED-INDEXER',eligible:true,size:100,seeders:4,resolution:1080}]});
+ for(const base of ['/api/requests/1','/api/release-previews/synthetic-preview']){
+  const response=await app.inject({url:base+'/releases',headers});assert.equal(response.statusCode,200,response.body);
+  assert.equal(response.body.includes('UNRELATED'),false);assert.equal(response.json().items[0].token,'receipt');assert.equal(response.json().items[0].metadataHidden,true);
+ }
+ allow(true);const allowed=await app.inject({url:'/api/requests/1/releases',headers});assert.equal(allowed.statusCode,200);assert.equal(allowed.body.includes('UNRELATED-RELEASE-NAME'),true);
+}));
+
+test('restricted inspection withholds rejected names and unrelated approved-manifest members',()=>fixture(async({app,headers,selection})=>{
+ for(const base of ['/api/requests/1','/api/release-previews/synthetic-preview']){
+  selection.inspect=async()=>({state:'inspection',selectionStatus:'rejected',reason:'identity_mismatch',files:[{name:'UNRELATED-REJECTED.mkv',size:1,type:'video'}]});
+  const rejected=await app.inject({url:base+'/release-inspection?token=receipt',headers});assert.equal(rejected.statusCode,200,rejected.body);assert.equal(rejected.body.includes('UNRELATED'),false);assert.deepEqual(rejected.json().files,[]);
+  selection.inspect=async()=>({state:'preflight',torrentHash:'a'.repeat(40),episodeIds:[10],selectionStatus:'eligible',files:[{name:'Safe.mkv',size:1,episodeIds:[10]},{name:'UNRELATED-OTHER.mkv',size:1,episodeIds:[20]},{name:'UNRELATED-UNVERIFIED.mkv',size:1,episodeIds:[10]}],subtitles:[{name:'UNRELATED.ass',size:1}],bonusFiles:[{name:'UNRELATED-OVA.mkv',anidbId:2}],filesToExclude:[{name:'UNRELATED-EXCLUDED.mkv'}],correspondence:{files:[{name:'Safe.mkv',size:1,state:'previously_verified'},{name:'UNRELATED-OTHER.mkv',size:1,state:'likely'},{name:'UNRELATED-UNVERIFIED.mkv',size:1,state:'unknown'}]}});
+  const checked=await app.inject({url:base+'/release-inspection?token=receipt',headers});assert.equal(checked.statusCode,200,checked.body);assert.equal(checked.body.includes('UNRELATED'),false);assert.equal(checked.body.includes('a'.repeat(40)),false,'unverified torrent coordinates stay private');assert.deepEqual(checked.json().files.map(file=>file.name),['Safe.mkv']);assert.equal(checked.json().selectionStatus,'eligible');
+ }
+}));
+
+test('restricted saved controls and proposals withhold unverified candidate names',()=>fixture(async({app,headers,selection})=>{
+ const selected={candidate:{guid:'private-provider-id',indexerId:1,title:'UNRELATED-SAVED-NAME',size:1},preview:{episodeIds:[10],files:[{name:'Safe.mkv',size:1,episodeIds:[10]}],correspondence:{files:[{name:'Safe.mkv',size:1,state:'previously_verified'}]},torrentHash:'a'.repeat(40)}};
+ for(const control of [{mode:'manual',phase:'chosen',revision:2,selection:selected},{mode:'auto',phase:'proposal',revision:2,proposal:{registered:selected,better:selected,benefit:'Better source'}}]){
+  selection.snapshot=()=>control;
+  for(const base of ['/api/requests/1','/api/release-previews/synthetic-preview']){const response=await app.inject({url:base+'/release-choice',headers});assert.equal(response.statusCode,200,response.body);assert.equal(response.body.includes('UNRELATED'),false);assert.equal(response.body.includes('Safe.mkv'),true);}
+ }
+}));
+
+test('restricted contexts and controls hide provider-derived future group names without losing intent flags',()=>fixture(async({app,headers,selection})=>{
+ const group='UNVERIFIED-SAVED-GROUP';
+ selection.snapshot=()=>({mode:'manual',phase:'selecting',revision:2,preference:{group,audio:'japanese',knownEpisodeIds:[10],createdMs:1}});
+ selection.context=async()=>({confirmedAiring:true,preferredGroup:group,preferredWait:{group,audio:'japanese',deadlineMs:10000}});
+ selection.search=async()=>({state:'candidates',items:[],confirmedAiring:true,preferredGroup:group,preferredWait:{group,audio:'japanese',deadlineMs:10000}});
+ for(const url of ['/api/requests/1/release-choice','/api/requests/1/releases']){
+  const response=await app.inject({url,headers});assert.equal(response.statusCode,200,response.body);assert.equal(response.body.includes(group),false);
+  const data=response.json();if(data.control){assert.equal(data.control.preference.groupHidden,true);assert.equal(data.control.preference.audio,'japanese');assert.equal(data.context.preferredGroupHidden,true);assert.equal(data.context.preferredWait.groupHidden,true);assert.equal(data.context.preferredWait.deadlineMs,10000);}
+  else{assert.equal(data.preferredGroupHidden,true);assert.equal(data.preferredWait.groupHidden,true);}
+ }
+}));
+
+test('safe-title history also withholds provider-derived preference groups',()=>fixture(async({app,headers,items})=>{
+ items[0].releasePreference={group:'UNVERIFIED-HISTORY-GROUP',audio:'japanese'};items[0].preferredWait={group:'UNVERIFIED-HISTORY-GROUP',deadlineMs:10000};
+ for(const url of ['/api/requests','/api/requests/1']){
+  const response=await app.inject({url,headers});assert.equal(response.statusCode,200,response.body);assert.equal(response.body.includes('UNVERIFIED-HISTORY-GROUP'),false);
+  const safe=response.json().items?.find(item=>item.id===1)??response.json();assert.equal(safe.title,'SECRET-1');assert.equal(safe.releasePreference.groupHidden,true);assert.equal(safe.preferredWait.groupHidden,true);
+ }
+}));
+
+test('hidden request preparation and admin history keeps opaque action identity but no catalogue coordinates',()=>fixture(async({app,headers})=>{
+ for(const url of ['/api/requests','/api/request-preparations','/api/admin/review']){
+  const response=await app.inject({url,headers});assert.equal(response.statusCode,200,response.body);const hidden=response.json().items.find(item=>(item.id??item.requestId)===2);
+  assert.equal(hidden.metadataHidden,true);assert.equal(hidden.id??hidden.requestId,2);assert.equal('anidbId' in hidden,false,url);assert.equal('episodeIds' in hidden,false,url);
+  if(url==='/api/requests'){assert.equal(hidden.canCancel,true);assert.equal(hidden.progress.targetCount,1);}
+  if(url==='/api/admin/review'){assert.equal(hidden.attemptId,2);assert.equal(hidden.stage,'start_hold');}
+ }
+ const direct=await app.inject({url:'/api/requests/2',headers});assert.equal(direct.statusCode,200);assert.equal(direct.json().id,2);assert.equal('anidbId' in direct.json(),false);assert.equal('episodeIds' in direct.json(),false);
 }));
 test('posters, title checks and episode observations deny restricted and unknown direct targets',()=>fixture(async({app,headers})=>{
  for(const url of ['/api/catalogue/posters/anidb/2','/api/catalogue/posters/anidb/3','/api/catalogue/posters/12345678-1234-1234-1234-123456789012','/api/catalogue/2/title-check','/api/catalogue/3/episodes/1/availability?kind=series']) {const response=await app.inject({url,headers});assert.equal(response.statusCode,403,url);assert.equal(response.body.includes('SECRET'),false);assert.match(response.headers['cache-control'],/no-store/);}

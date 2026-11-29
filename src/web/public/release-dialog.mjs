@@ -195,7 +195,9 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     let confirmedAiring = false,
       completedSeries = false,
       preferredWait = null,
-      preferenceInitialized = false;
+      preferenceInitialized = false,
+      metadataRestricted = false,
+      preferredGroupHidden = false;
     const current = () => dialog.isConnected && active === dialog;
     const basePath = () =>
       requestId ? `/api/requests/${requestId}` : `/api/release-previews/${previewId}`;
@@ -231,18 +233,21 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     };
     const updateContext = (ctx) => {
       if (!ctx) return;
+      metadataRestricted=ctx.metadataRestricted===true;
+      preferredGroupHidden=ctx.preferredGroupHidden===true;
       preferredWait = ctx.preferredWait ?? null;
       completedSeries = ctx.completedSeries === true;
       packsLabel.hidden = !completedSeries;
       confirmedAiring = ctx.confirmedAiring === true;
       preferenceEditor.hidden = !confirmedAiring;
       if (!preferenceInitialized) {
-        preferFuture.checked = Boolean(ctx.preferredGroup);
+        preferFuture.checked = !metadataRestricted && Boolean(ctx.preferredGroup);
         preferenceInitialized = true;
       }
       if (document.activeElement !== groupInput)
         groupInput.value = ctx.preferredGroup ?? '';
-      preferenceSummary.textContent = ctx.preferredGroup
+      groupInput.placeholder=preferredGroupHidden?'Saved group hidden; enter a replacement':'Preferred release group';
+      preferenceSummary.textContent = preferredGroupHidden ? 'Saved group hidden by account permissions' : ctx.preferredGroup
         ? 'Preferred group: ' + ctx.preferredGroup
         : 'Edit future release preference';
     };
@@ -270,9 +275,10 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         groupInput,
       ])
         input.disabled = value;
+      preferFuture.disabled=value||metadataRestricted;
       if (preferenceOnly && !value) {
         groupInput.disabled = saveGroup.disabled = !confirmedAiring;
-        clearGroup.disabled = !control?.preference?.group;
+        clearGroup.disabled = !(control?.preference?.group||control?.preference?.groupHidden);
       }
     };
     const selectionSummary = (selection) => {
@@ -310,7 +316,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         'receipt-details receipt-preferences',
       );
       preferences.append(element('summary', 'Future release preference'));
-      preferLabel.hidden = control.phase !== 'chosen';
+      preferLabel.hidden = metadataRestricted || control.phase !== 'chosen';
       preferenceEditor.hidden = false;
       preferences.append(preferLabel, preferenceEditor);
       results.append(preferences);
@@ -323,7 +329,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       if (preferenceOnly) {
         dialog.classList.add('is-submitted');
         modes.hidden = actions.hidden = preferLabel.hidden = true;
-        preferenceEditor.hidden = !confirmedAiring && !control.preference?.group;
+        preferenceEditor.hidden = !confirmedAiring && !control.preference?.group && !control.preference?.groupHidden;
         preferenceEditor.open = true;
         status.textContent = confirmedAiring
           ? 'For new episodes, wait up to two hours after a suitable alternative appears, then use an eligible fallback.'
@@ -515,9 +521,9 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         control.phase === 'consumed' &&
         !control.selection &&
         confirmedAiring &&
-        control.preference?.group
+        (control.preference?.group || control.preference?.groupHidden)
       ) {
-        results.append(element('p', 'Preferred group: ' + control.preference.group));
+        results.append(element('p', control.preference.groupHidden ? 'Saved group hidden by account permissions' : 'Preferred group: ' + control.preference.group));
         results.append(
           element(
             'p',
@@ -590,7 +596,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         nextButton?.remove();
         nextButton = null;
         updateContext(data);
-        preferLabel.hidden = !confirmedAiring;
+        preferLabel.hidden = metadataRestricted || !confirmedAiring;
         if (!confirmedAiring) preferFuture.checked = false;
         searchStatus =
           data.waitingFor === 'first_episode'
@@ -624,7 +630,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                 return command({
                   action: 'choose',
                   token: c.token,
-                  preferFutureGroup: confirmedAiring && preferFuture.checked,
+                  preferFutureGroup: !metadataRestricted && confirmedAiring && preferFuture.checked,
                 });
               },
               isCurrent: () => current() && rowEpoch === rowVersion,
@@ -723,7 +729,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         });
         control = data.control;
         updateContext(data.context);
-        preferFuture.checked = Boolean(control.preference?.group);
+        preferFuture.checked = !metadataRestricted && Boolean(control.preference?.group);
         status.textContent = group
           ? 'Future release preference saved.'
           : 'Future release preference cleared.';
@@ -735,12 +741,16 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       }
     };
     saveGroup.addEventListener('click', () => {
+      if(preferredGroupHidden&&!groupInput.value.trim()){
+        status.textContent='Enter a replacement group, or use Clear preference to remove the saved group.';return;
+      }
       void savePreference(groupInput.value.trim() || null);
     });
     clearGroup.addEventListener('click', () => {
       void savePreference(null);
     });
     preferFuture.addEventListener('change', () => {
+      if(metadataRestricted||control.selection?.candidate?.metadataHidden){preferFuture.checked=false;return;}
       if (control.phase !== 'chosen' || !control.selection) return;
       const group = releaseFacts(control.selection.candidate.title).group;
       if (preferFuture.checked && !group) {

@@ -56,13 +56,12 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
                 ? 'Shoko import needs review' : 'Import held';
         const link=element('a',undefined,'text-link');link.href=requestRoute(item.requestId);
         link.append(titleLabel(item),element('span',` · Request #${item.requestId}`));
-        const openTitle=element('a','View title →','text-link');openTitle.href=titleRoute(item.anidbId);
         const copy=element('div');
-        const reason = element('small', `${reviewReasonText(item.reason)} · AniDB ${item.anidbId}`);
+        const reason = element('small', reviewReasonText(item.reason)+(item.metadataHidden?'':` · AniDB ${item.anidbId}`));
         reason.title = `Reason code: ${item.reason}`;
         copy.append(link, element('strong', label), reason);
         const actions = element('div', undefined, 'request-actions');
-        actions.append(openTitle);
+        if(!item.metadataHidden){const openTitle=element('a','View title →','text-link');openTitle.href=titleRoute(item.anidbId);actions.append(openTitle);}
         for (const [action, label, prompt] of reviewActionsFor(item.stage)) {
           const control = element('button', label, action === 'retry' ? 'primary' : 'quiet');
           control.type = 'button';
