@@ -189,14 +189,16 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     // Internal file-centric path: the caller must obtain this candidate from
     // a fresh Shoko file read. The exact Plex card and physical part are still
     // rechecked before returning proof.
-    async observeFileCandidate({ candidate, target, budget } = {}) {
+    async observeFileCandidate({ candidate, target, budget, readSourceRevision } = {}) {
       if ((await ensureScope()).state !== 'ready') return {state:'busy',reason:'public_scope_unverified'};
       const generation=scopeGeneration;
       const shared = budget ?? { cardReads: 0, physicalProbes: 0 };
       if (!Number.isSafeInteger(shared.cardReads) || shared.cardReads < 0 ||
           shared.cardReads > 10 ||
           !Number.isSafeInteger(shared.physicalProbes) ||
-          shared.physicalProbes < 0 || shared.physicalProbes > 64) {
+          shared.physicalProbes < 0 || shared.physicalProbes > 64 ||
+          (shared.episodeReads !== undefined && (!Number.isSafeInteger(shared.episodeReads) ||
+            shared.episodeReads < 0 || shared.episodeReads > 2))) {
         throw new TypeError('Invalid file availability read budget');
       }
       if (shared.cardReads === 10 || shared.physicalProbes === 64) {
@@ -220,7 +222,13 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       try {
         const result=await observeFileCandidateTarget({ candidate, target,
           publicLibraryIds, cardIndex: scopedIndex(generation), readPlex: readBudgetedCard,
-          probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now });
+          probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now, readSourceRevision,
+          readShoko: input => {
+            if ((shared.episodeReads ?? 0) >= 2) return { state: 'unknown', reason: 'read_budget_exhausted' };
+            shared.episodeReads = (shared.episodeReads ?? 0) + 1;
+            return readShokoEpisodeFiles({ baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
+              ...input, purpose: 'availability', fetchImpl });
+          } });
         return sameScope(generation)?result:changedCard();
       }catch {return changedCard();}
     },

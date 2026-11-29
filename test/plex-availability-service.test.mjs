@@ -8,6 +8,8 @@ import { createPlexAvailabilityService } from '../src/availability/plex-availabi
 import { readShokoEpisodeFiles } from '../src/availability/shoko-episode-files.mjs';
 import { openPlexCardIndex } from '../src/availability/plex-card-index.mjs';
 import { probePhysicalCandidate } from '../src/availability/physical-plex-part.mjs';
+import { readShokoFileCandidate } from '../src/availability/shoko-file-candidate.mjs';
+import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-worker.mjs';
 
 const cleanup = [];
 afterEach(async () => Promise.all(cleanup.splice(0).map((dir) => rm(dir,
@@ -484,6 +486,44 @@ test('trusted Shoko observation avoids a second episode request during GUID disc
 });
 
 async function multipartServiceFixture(){const x=await fixture();const root=x.config.shokoMount.localRoot;await writeFile(path.join(root,'Anime','two.mkv'),'videos');const original=x.config.fetchImpl;const files=[0,1].map(i=>{const size=5+i,digest=(i?'B':'A').repeat(32);return{ID:51+i,Size:size,IsIgnored:false,Updated:'2026-11-23T00:00:00Z',Hashes:[{Type:'ED2K',Value:digest}],Locations:[{FileID:51+i,IsAccessible:true,AbsolutePath:'/pure/Anime/'+(i?'two':'one')+'.mkv'}],SeriesIDs:[{SeriesID:{ID:99,AniDB:42},EpisodeIDs:[{AniDB:1001}]}],Release:{ID:'anidb://'+digest+'+'+size,ProviderName:'AniDB',ReleaseURI:'https://anidb.net/file/'+(800+i),FileSize:size,IsCorrupted:false,Hashes:[{Type:'ED2K',Value:digest}],CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:i*50,PercentageEnd:(i+1)*50}]}}});const card={ratingKey:'500',type:'episode',librarySectionID:102,guid:'tv.plex.agents.custom.shoko://episode/e555',grandparentGuid:'tv.plex.agents.custom.shoko://show/99',Media:[{id:700,Part:files.map((f,i)=>({id:900+i,size:f.Size,file:'/source-pure/Anime/'+(i?'two':'one')+'.mkv'}))}]};x.config.fetchImpl=async url=>{if(url.hostname==='shoko'){if(url.pathname==='/api/v3/Series/AniDB/Search')return Response.json({Total:1,List:[{ID:42,Title:'Example'}]});if(url.pathname==='/api/v3/Series/AniDB/42')return Response.json({ID:42,Title:'Example',Type:'TV',AirDate:'2020-01-01',EndDate:'2020-02-01',EpisodeCount:1,Restricted:false});if(url.pathname==='/api/v3/Series/AniDB/42/Episode')return Response.json({Total:1,List:[{ID:1001,AnimeID:42,EpisodeNumber:1,Type:'Episode',Title:'One',AirDate:'2020-01-01'}]});if(url.pathname==='/api/v3/Episode/AniDB/1001/Episode')return Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:files});if(url.pathname==='/api/v3/File/51'||url.pathname==='/api/v3/File/52')return Response.json(files[Number(url.pathname.split('/').at(-1))-51]);}if(url.hostname==='plex'&&url.pathname==='/library/metadata/500')return Response.json({MediaContainer:{size:1,Metadata:[card]}});return original(url)};return{...x,root,files,card};}
+
+test('partial file observations use bounded fresh episode reads and preserve every source snapshot', async () => {
+  const { config, files } = await multipartServiceFixture();
+  for (const file of files) file.SeriesIDs[0].EpisodeIDs[0].ID = 555;
+  const original = config.fetchImpl;
+  let episodeReads = 0;
+  config.fetchImpl = async (url, init) => {
+    if (url.hostname === 'shoko' && url.pathname === '/api/v3/Episode/AniDB/1001/Episode') episodeReads++;
+    return original(url, init);
+  };
+  const inventory = openShokoInventoryLedger(config.dbPath), service = createPlexAvailabilityService(config);
+  try {
+    await service.tick({ libraryId: 102, kind: 'episode' });
+    const candidates = [];
+    for (const fileId of [51, 52]) {
+      const candidate = await readShokoFileCandidate({ baseUrl: config.shokoBaseUrl, apiKey: config.shokoApiKey,
+        fileId, fetchImpl: config.fetchImpl });
+      assert.equal(candidate.state, 'candidate');
+      candidates.push(candidate);
+      inventory.recordFileObservation({ item: { fileId, updated: candidate.updated, state: 'linked', pairs: candidate.pairs,
+        hint: { size: candidate.size, sourcePaths: candidate.sourcePaths } }, observedMs: 50 });
+    }
+    episodeReads = 0;
+    const budget = { cardReads: 0, physicalProbes: 0 };
+    const input = { target: { anidbId: 42, episodeId: 1001, kind: 'series' }, budget,
+      readSourceRevision: fileId => inventory.getFile(fileId) };
+    for (const candidate of candidates) {
+      const result = await service.observeFileCandidate({ ...input, candidate });
+      assert.equal(result.state, 'available', JSON.stringify(result));
+      assert.equal(result.multipart, true);
+      assert.deepEqual(result.sourceRevisions.map(source => source.fileId), [51, 52]);
+    }
+    const prior = { ...budget };
+    assert.equal((await service.observeFileCandidate({ ...input, candidate: candidates[0] })).reason, 'read_budget_exhausted');
+    assert.equal(episodeReads, 2, 'one shared batch cannot make unbounded sibling discovery reads');
+    assert.deepEqual(budget, prior, 'exhaustion does not issue another card read or physical probe');
+  } finally { service.close(); inventory.close(); }
+});
 
 test('native Plex availability retains the composite marker while withholding private witnesses',async()=>{const{config}=await multipartServiceFixture();const service=createPlexAvailabilityService(config);try{await service.tick({libraryId:102,kind:'episode'});assert.deepEqual(await service.observeTarget({anidbId:42,episodeId:1001,kind:'series'}),{state:'available',fileId:51,multipart:true});}finally{service.close()}});
 

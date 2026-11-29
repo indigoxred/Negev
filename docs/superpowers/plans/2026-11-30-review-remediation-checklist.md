@@ -3,15 +3,12 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item18 passed4519 unit tests,17 skipped,0 failed; native wrapper exit0. Independent reviewer ran40 tests with no findings. Items15–17 are pushed in PR548 and await CI. Production deployment remains separate.
+Latest local verification: item19 full native4526 passed,17 skipped,0 failed;130focused and83 independent reviewer tests passed. One additional stale-first-part/second-arrival case passed afterwards with the7-case physical regression suite; no production code changed after full run/review. Items18 and19 remain unmerged pending CI. Production deployment remains separate.
 
 ## Implementation, in completion order
 
-15. FIXED / UNMERGED — Fence stale Plex invalidation by observed generation.
-16. FIXED / UNMERGED — Retain arrival retry until exact arriving file proved.
-17. FIXED / UNMERGED — Defer incomplete whole-title checks.
 18. FIXED / UNMERGED — Positive inventory progress under churn; strict omission preserved.
-19. PENDING — Complete multipart proof in historical backfill.
+19. FIXED / UNMERGED — Complete multipart proof in historical backfill.
 20. PENDING — No write-lock acquisition in ordinary proof reads.
 21. PENDING — Measured direct-availability queue plans/indexes.
 22. PENDING — Bounded/cancellable SignalR joins and shutdown.
@@ -84,6 +81,10 @@ Latest local verification: item18 passed4519 unit tests,17 skipped,0 failed; nat
 
 14. MERGED / VERIFIED — Modern qBittorrent401 rejection latches safely; PR547 merge0fe70f8bd31d99d7acbb883ea2ae5dd794d9c48b, heada06d441, CI46307206390 all3jobs success.403ban/access latch preserved; installed proxy qualification remains95.
 
+15. MERGED / VERIFIED — Exact observed-card generation fence; PR548 merge72af388194c4f806fd0baca0af874f2fcc88ba72, head7a4a5f8, CI46308098961 all3jobs success. Uncontended invalidation retained.
+16. MERGED / VERIFIED — Arrival retry requires exact-file/current multipart-member proof; same PR548/CI. Old-copy, same-ID generation and unrelated-member controls pass.
+17. MERGED / VERIFIED — Incomplete title observations defer without consuming progress or prior valid proof; same PR548/CI. HTTP-started job and healthy retry covered.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -118,7 +119,7 @@ Latest local verification: item18 passed4519 unit tests,17 skipped,0 failed; nat
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; items15–18 still await their own exact-head CI gates.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; items18–19 still await their own exact-head CI gates.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges

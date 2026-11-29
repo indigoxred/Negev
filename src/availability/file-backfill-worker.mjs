@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { includesProvenFile } from './multipart-availability.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -135,7 +136,11 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       if (!['series', 'movie'].includes(kind)) continue;
       let outcome;
       try { outcome = await observeCandidate({ candidate,
-        target: { ...pair, kind }, budget }); }
+        target: { ...pair, kind }, budget,
+        readSourceRevision: id => {
+          const row = id === fileId ? source : inventory.getFile(id);
+          return row?.state === 'linked' ? { updated: row.updated, observedMs: row.observedMs } : null;
+        } }); }
       catch { return sourceReadFailed(); }
       if (outcome?.state === 'busy') {
         return metadataBusy();
@@ -153,10 +158,12 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
         break;
       }
       if (outcome?.state === 'available' &&
-          outcome?.proof?.fileId === fileId &&
-          outcome?.fileId === fileId && outcome.cardRevision) {
+          outcome.proof?.fileId === outcome.fileId && outcome.cardRevision &&
+          (outcome.multipart === true ? includesProvenFile(outcome, fileId)
+            : outcome.fileId === fileId)) {
         proposals.push({ ...pair, proof: outcome.proof,
-          cardRevision: outcome.cardRevision });
+          cardRevision: outcome.cardRevision,
+          ...(outcome.multipart === true ? { sources: outcome.sourceRevisions } : {}) });
       }
     }
     if (budget.cardReads > 10 || budget.physicalProbes > 64) {
@@ -179,8 +186,10 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       try {
         saved = proofs.observeGuarded({ anidbId: proposal.anidbId,
           episodeId: proposal.episodeId, proof: proposal.proof,
-          revision: { source: { updated: source.updated,
-            observedMs: source.observedMs },
+          revision: { source: proposal.proof.parts
+            ? proposal.sources?.find(row => row?.fileId === proposal.proof.fileId)
+            : { updated: source.updated, observedMs: source.observedMs },
+          ...(proposal.proof.parts ? { sources: proposal.sources } : {}),
           card: proposal.cardRevision }, checkedMs: now() });
       } catch { return { state: 'held', reason: 'proof_write_unavailable' }; }
       if (!['recorded', 'stale'].includes(saved?.state)) {
