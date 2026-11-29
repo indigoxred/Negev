@@ -3,19 +3,14 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item29 full native4573 passed,17 skipped,0 failed. All3 publication tests and independent review pass, including real reconstructed/pinned historical qualification. Items23–29 remain unmerged pending exact-head CI. Deployment remains separate.
+Latest local verification: items30–31 full native4577 passed,17 skipped,0 failed;56 focused tests and independent review pass. Items1–27 merged after exact-head CI. Items28–31 remain unmerged pending CI. Deployment remains separate.
 
 ## Implementation, in completion order
 
-23. FIXED / UNMERGED — Expired review open must not implicitly select again.
-24. FIXED / UNMERGED — Lost-ack recovery for live proposals.
-25. FIXED / UNMERGED — Review flags on resolved pending-title replay.
-26. FIXED / UNMERGED — Movie retries honour pending review when created=false.
-27. FIXED / UNMERGED — Provenance of English-title absence.
 28. FIXED / UNMERGED — One error-triggered refresh, hash-pinned startup bootstrap, route preservation and manual fallback. Unknown revisions still404; no slow-load timeout. Browser proof awaits CI.
 29. FIXED / UNMERGED — Fresh exclusive output directory preserves previous evidence; atomic manifest publish after unchanged full qualification. Failure diagnostics retained without success;3 regressions pass.
-30. PENDING — Accurate request-lane activity/outcomes through settlement.
-31. PENDING — Conditional bonus fairness when retry persistence fails.
+30. FIXED / UNMERGED — Detached request activity lasts through settlement; separate request outcome/time, no false completion at launch or idle rotation. Media pacing and shutdown tests pass.
+31. FIXED / UNMERGED — Bounded due/identity cursor advances despite failed retry writes;25 due bonuses progress at75s cadence. One active observation and all ledger exclusions preserved.
 32. PENDING — Consistent bounded aggregate indexer responses.
 33. PENDING — Cold-ranking timestamp handling.
 34. PENDING — Stable/rejected ranking continuation across revisions.
@@ -88,6 +83,12 @@ Latest local verification: item29 full native4573 passed,17 skipped,0 failed. Al
 21. MERGED / VERIFIED — Measured direct claim indexes; PR552 merge3c142e1caa7f6da7700d95689be47b500071dd86, headd8fad55, CI46310342631 all3jobs success. Fairness/leases preserved; synthetic plans/timings are not deployed-latency proof.
 
 22. MERGED / VERIFIED — Bounded/cancellable feed startup, join, list, reconnect and stop; PR553 merge0a9383f82bc62e85592140c6d393652c3eda4e0a, head40ff988, CI46310934426 all3jobs success. Fixed5-minute retry retained and late callbacks suppressed.
+
+23. MERGED / VERIFIED — Expired review open must not implicitly select again. PR554 merge003f97d7772e241d3800fa68d66e7e0d148a8aeb, head4d0cef8, CI46313057762 all3jobs success.
+24. MERGED / VERIFIED — Lost-ack recovery for live proposals. PR554 merge003f97d7772e241d3800fa68d66e7e0d148a8aeb, head4d0cef8, CI46313057762 all3jobs success.
+25. MERGED / VERIFIED — Review flags on resolved pending-title replay. PR554 merge003f97d7772e241d3800fa68d66e7e0d148a8aeb, head4d0cef8, CI46313057762 all3jobs success.
+26. MERGED / VERIFIED — Movie retries honour pending review when created=false. PR554 merge003f97d7772e241d3800fa68d66e7e0d148a8aeb, head4d0cef8, CI46313057762 all3jobs success.
+27. MERGED / VERIFIED — Provenance of English-title absence. PR555 merge6d1ec88b023ceb093cf2270ebe5f7106e3cd37e2, head1093630, CI46313084043 all3jobs success.
 
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
