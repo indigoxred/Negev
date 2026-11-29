@@ -15,16 +15,3 @@ export function compositeComponents(proof,revision,checkedMs) {
   result.push({...p,sourceUpdated:source.updated,sourceObservedMs:source.observedMs,cardObservedMs:revision.card.observedMs,cardSignature:revision.card.identitySignature});
  }return result;
 }
-export function pruneCompositeProofs(db,anidbId,episodeId) {
- const scope='components_json IS NOT NULL AND (? IS NULL OR anidb_id=?) AND (? IS NULL OR episode_id=?)';
- const args=[anidbId,anidbId,episodeId,episodeId];
- const n=db.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('shoko_inventory_files','shoko_inventory_pairs','plex_card_observations','plex_part_candidates')").get().n;
- if(n!==4){db.prepare('DELETE FROM file_availability_proofs WHERE '+scope).run(...args);return;}
- db.prepare(`DELETE FROM file_availability_proofs AS a WHERE ${scope} AND EXISTS(SELECT 1 FROM json_each(a.components_json) j WHERE NOT EXISTS(
- SELECT 1 FROM shoko_inventory_files f JOIN shoko_inventory_pairs e ON e.file_id=f.file_id
- JOIN plex_card_observations c ON c.library_id=a.library_id AND c.rating_key=a.rating_key
- JOIN plex_part_candidates p ON p.library_id=c.library_id AND p.rating_key=c.rating_key
- WHERE f.file_id=json_extract(j.value,'$.fileId') AND f.state='linked' AND f.updated=json_extract(j.value,'$.sourceUpdated') AND f.observed_ms>=json_extract(j.value,'$.sourceObservedMs')
- AND e.anidb_id=a.anidb_id AND e.episode_id=a.episode_id AND c.observed_ms>=json_extract(j.value,'$.cardObservedMs') AND c.identity_signature=json_extract(j.value,'$.cardSignature')
- AND p.part_id=json_extract(j.value,'$.partId') AND p.candidate_key=json_extract(j.value,'$.storageKey')))`).run(...args);
-}

@@ -3,13 +3,12 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: item19 full native4526 passed,17 skipped,0 failed;130focused and83 independent reviewer tests passed. One additional stale-first-part/second-arrival case passed afterwards with the7-case physical regression suite; no production code changed after full run/review. Items18 and19 remain unmerged pending CI. Production deployment remains separate.
+Latest local verification: item20 full native4529 passed,17 skipped,0 failed;69focused and19 independent reviewer tests passed. Scalar and multipart read surfaces stay read-only under a writer lock, including stale retained cache rows. Items19–20 remain unmerged pending CI. Production deployment remains separate.
 
 ## Implementation, in completion order
 
-18. FIXED / UNMERGED — Positive inventory progress under churn; strict omission preserved.
 19. FIXED / UNMERGED — Complete multipart proof in historical backfill.
-20. PENDING — No write-lock acquisition in ordinary proof reads.
+20. FIXED / UNMERGED — No write-lock acquisition in ordinary proof reads.
 21. PENDING — Measured direct-availability queue plans/indexes.
 22. PENDING — Bounded/cancellable SignalR joins and shutdown.
 23. PENDING — Expired review open must not implicitly select again.
@@ -85,6 +84,8 @@ Latest local verification: item19 full native4526 passed,17 skipped,0 failed;130
 16. MERGED / VERIFIED — Arrival retry requires exact-file/current multipart-member proof; same PR548/CI. Old-copy, same-ID generation and unrelated-member controls pass.
 17. MERGED / VERIFIED — Incomplete title observations defer without consuming progress or prior valid proof; same PR548/CI. HTTP-started job and healthy retry covered.
 
+18. MERGED / VERIFIED — Positive discovery progresses during tail churn; PR549 merged d5ee1410a2111807477dc818bbb8bb454a4b7e98, headc8ce71c, CI46308427373 all3jobs success. Drifting passes still cannot retire omissions or clear feed-gap debt.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -119,7 +120,7 @@ Latest local verification: item19 full native4526 passed,17 skipped,0 failed;130
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; items18–19 still await their own exact-head CI gates.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 exact-head CI46306001299 passed; D2/D4 exact-head CI also passed; D5 exact-head CI46307206390 passed; E1–E3 exact-head CI46308098961 passed; E4 exact-head CI46308427373 passed; items19–20 still await their own exact-head CI gates.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
