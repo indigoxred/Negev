@@ -5,11 +5,8 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 
 ## Implementation, in completion order
 
-6. FIXED / UNMERGED — Withhold restricted/unverified release names and provider-derived group metadata.
-7. FIXED / UNMERGED — Withhold rejected/unverified/bonus/sidecar/exclusion filenames and unverified torrent coordinates.
-8. FIXED / UNMERGED — Remove hidden-history catalogue coordinates/links/artwork; retain opaque actions and counts.
-9. PENDING — Recover proven-unsent reserved packs after transient failure.
-10. PENDING — Exclude active independent claims before retained-pack uncertainty.
+9. FIXED / UNMERGED — Recover proven-unsent reserved packs after transient failure.
+10. FIXED / UNMERGED — Exclude active independent claims before retained-pack uncertainty.
 11. PENDING — Restore historical durable subtitle exclusions.
 12. PENDING — Exact incoming bonus proof despite unrelated offline siblings.
 13. PENDING — Recover runtime queue after result-write failure.
@@ -78,6 +75,10 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 4. MERGED / VERIFIED — Final ordinary-request session authorization; PR542 merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Existing committed work retained.
 5. MERGED / VERIFIED — Final preparation authorization; same PR542/CI. Device and global revocation controls pass.
 
+6. MERGED / VERIFIED — Restricted release/group metadata withheld; PR543 merge088d9800a97db385cdb0c969a266f9369d48368b, head2b7505a, CI46304851044 all3jobs success. Review group leak addressed with regression tests.
+7. MERGED / VERIFIED — Unverified/rejected/bonus/sidecar filenames withheld; same PR543/CI. Saved group intent preserved; explicit replace/clear supported.
+8. MERGED / VERIFIED — Hidden history retains opaque actions/counts, strips catalogue coordinates/links/artwork; same PR543/CI.
+
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
 72. BASELINE VERIFIED — Start/End date labels.
@@ -112,7 +113,7 @@ Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERI
 98. UNVERIFIED — Original acceptance archive remains unavailable.
 99. UNVERIFIED — Historic30–60s login-delay cause.
 100. UNVERIFIED — Separate historical subtitle export-failure variant.
-101. UNVERIFIED FOR LATEST BATCH — Batch A Linux/browser CI46301713241 passed; later batches need their own exact-head browser CI.
+101. UNVERIFIED FOR LATEST BATCH — A/B/C1/C2 exact-head Linux browser CI passed; D1 remains unmerged and needs its own CI.
 102. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
 
 ## Batch evidence and merges
@@ -124,3 +125,5 @@ B: MERGED / VERIFIED; PR541, merge d609f501567da4fe7db994c9f561fe18ac4fef1b, hea
 C1: MERGED / VERIFIED; PR542, merge4ba9fbf74a8471318290afe120597665607bf6c0, head4f0a8c7, CI46302976754 all3jobs success. Three RED persistence failures/9device+global controls/fullnative4463pass17skip0fail/review no issues. No deployment.
 
 C2: FIXED / UNMERGED; base4f0a8c7; branch fix/review-restricted-metadata. HTTP/UI regressions failed first. Review identified provider-derived preference leak; RED/GREEN fix masks all group surfaces and preserves hidden group on selection, while explicit replace/clear still works. Focused98 then62review-fix checks pass; full native unit4475passed/17skipped/0failed and wrapper exit0. Exact-head CI pending. No deployment.
+
+D1 local evidence: 4486 unit tests passed,17 skipped,0failed; native wrapper exit0. Independent review found manual-choice recovery and advancing public proof gaps; both reproduced RED and fixed GREEN. 120 focused safety tests passed. No merge/deployment yet.

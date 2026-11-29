@@ -428,7 +428,40 @@ export function createAcquisitionRequestProcessor({ readRequest,
       // another candidate in the same bounded run so older episodes are not
       // delayed by a separate queue retry for each new-episode release.
       if (preview.episodeIds.every((id) => exactAvailable.has(id))) continue;
-      if (preview.episodeIds.some((id) => uncertainOwned.has(id))) continue;
+      let activeEpisodeIds = [];
+      let resumingReservation = false;
+      if (inspectCandidateTargets) {
+        let claim;
+        try { claim = await inspectCandidateTargets({ requestId, candidate,
+          episodeIds: preview.episodeIds }); }
+        catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
+        if (claim?.state === 'skip_active') continue;
+        if (claim?.state === 'partially_active' || claim?.state === 'reserved_subset') {
+          const reserved = claim.state === 'reserved_subset';
+          if (reserved && (!Array.isArray(claim.episodeIds) || !claim.episodeIds.length ||
+              new Set(claim.episodeIds).size !== claim.episodeIds.length ||
+              claim.episodeIds.some(id => !validId(id) || !preview.episodeIds.includes(id)))) {
+            return held('claim_probe_unavailable');
+          }
+          const ids = reserved ? preview.episodeIds.filter(id => !claim.episodeIds.includes(id)) : claim.activeEpisodeIds;
+          if (!Array.isArray(ids) || ids.length < 1 || ids.length >= preview.episodeIds.length ||
+              new Set(ids).size !== ids.length || ids.some(id => !validId(id) || !preview.episodeIds.includes(id))) {
+            return held('claim_probe_unavailable');
+          }
+          // Reuse only the physical partition rule. An active download is NOT
+          // public ownership and must never enter exactAvailable or the saved
+          // request scope. Final reservation still checks every retained claim.
+          const remaining = selectMissingFiles(preview.files, preview.episodeIds, ids);
+          if (remaining.state !== 'missing_files') continue;
+          activeEpisodeIds = reserved ? [] : ids;
+          resumingReservation = reserved;
+          const names = new Set(remaining.files.map(file => file.name));
+          preview = { ...preview, episodeIds: remaining.episodeIds, files: remaining.files, activeEpisodeIds,
+            mappingFiles: preview.mappingFiles ?? preview.files.map(file => ({ name: file.name, size: file.size })),
+            ...(preview.correspondence?.files ? { correspondence: { ...preview.correspondence,
+              files: preview.correspondence.files.filter(file => names.has(file.name)) } } : {}) };
+        } else if (claim?.state !== 'eligible') return held('claim_probe_unavailable');
+      }
       if (preview.episodeIds.some(id => exactAvailable.has(id))) {
         const remaining = selectMissingFiles(preview.files, preview.episodeIds, [...exactAvailable]);
         if (remaining.state !== 'missing_files') {
@@ -441,35 +474,13 @@ export function createAcquisitionRequestProcessor({ readRequest,
           ...(preview.correspondence?.files ? { correspondence: { ...preview.correspondence,
             files: preview.correspondence.files.filter(file => names.has(file.name)) } } : {}) };
       }
+      // Uncertainty on a physically excluded active target cannot veto the
+      // independent retained files. Uncertainty on any retained target still
+      // blocks acquisition; exclusions never become public ownership proof.
+      if (preview.episodeIds.some((id) => uncertainOwned.has(id))) continue;
       if (preview.episodeIds.some((id) => recoveredTargets.has(id)) &&
           preview.shokoPreview !== 'exact') continue;
-      let activeEpisodeIds = [];
-      if (inspectCandidateTargets) {
-        let claim;
-        try { claim = await inspectCandidateTargets({ requestId, candidate,
-          episodeIds: preview.episodeIds }); }
-        catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
-        if (claim?.state === 'skip_active') continue;
-        if (claim?.state === 'partially_active') {
-          const ids = claim.activeEpisodeIds;
-          if (!Array.isArray(ids) || ids.length < 1 || ids.length >= preview.episodeIds.length ||
-              new Set(ids).size !== ids.length || ids.some(id => !validId(id) || !preview.episodeIds.includes(id))) {
-            return held('claim_probe_unavailable');
-          }
-          // Reuse only the physical partition rule. An active download is NOT
-          // public ownership and must never enter exactAvailable or the saved
-          // request scope. Final reservation still checks every retained claim.
-          const remaining = selectMissingFiles(preview.files, preview.episodeIds, ids);
-          if (remaining.state !== 'missing_files') continue;
-          activeEpisodeIds = ids;
-          const names = new Set(remaining.files.map(file => file.name));
-          preview = { ...preview, episodeIds: remaining.episodeIds, files: remaining.files, activeEpisodeIds: ids,
-            mappingFiles: preview.mappingFiles ?? preview.files.map(file => ({ name: file.name, size: file.size })),
-            ...(preview.correspondence?.files ? { correspondence: { ...preview.correspondence,
-              files: preview.correspondence.files.filter(file => names.has(file.name)) } } : {}) };
-        } else if (claim?.state !== 'eligible') return held('claim_probe_unavailable');
-      }
-      if (preferSeasonPack && !fallbackPhase &&
+      if (preferSeasonPack && !fallbackPhase && !resumingReservation &&
           missingIds.some((id) => !activeEpisodeIds.includes(id) && !preview.episodeIds.includes(id))) {
         continue;
       }
