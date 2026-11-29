@@ -1,4 +1,5 @@
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -99,6 +100,19 @@ export function createBonusPackLedger(db) {
         if(!parent||!['reserved','dispatch_unknown','torrent_observed'].includes(parent.status)||terminated(attemptId)||db.prepare('SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attemptId))return held('bonus_exclusion_closed');
         const all=rows.all(attemptId);
         if(names.some(name=>!all.some(row=>row.file_name===name))||all.some(row=>names.includes(row.file_name)&&row.checked_ms>nowMs))return held('bonus_exclusion_conflict');
+        const selection=hasTable('acquisition_torrent_selections')
+          ?db.prepare('SELECT * FROM acquisition_torrent_selections WHERE attempt_id=?').get(attemptId):null;
+        if(selection){
+          if(selection.torrent_hash!==parent.expected_hash)return held('torrent_conflict');
+          const files=JSON.parse(selection.manifest_json),previous=JSON.parse(selection.excluded_json);
+          const retained=[...db.prepare('SELECT file_name name,file_size size FROM acquisition_file_plans WHERE attempt_id=?').all(attemptId),
+            ...all.filter(row=>!row.excluded_before_start&&!names.includes(row.file_name)).map(row=>({name:row.file_name,size:row.size}))];
+          if(!retained.length||retained.some(file=>!files.some(actual=>actual.name===file.name&&actual.size===file.size)))return held('bonus_exclusion_conflict');
+          const retainedNames=retained.map(file=>file.name);
+          const excludedVideos=files.filter(file=>torrentFileKind(file.name)==='video'&&!retainedNames.includes(file.name)).map(file=>file.name);
+          const excluded=[...new Set([...previous,...excludedVideos,...exclusiveSubtitleNames(files,excludedVideos,retainedNames)])].sort();
+          db.prepare('UPDATE acquisition_torrent_selections SET excluded_json=? WHERE attempt_id=?').run(JSON.stringify(excluded),attemptId);
+        }
         for(const name of names)db.prepare("UPDATE acquisition_bonus_files SET excluded_before_start=1,status='skipped',active=0,reason='ownership_changed_before_start',checked_ms=?,next_check_ms=? WHERE attempt_id=? AND file_name=?").run(nowMs,nowMs,attemptId,name);
         return {state:'excluded'};
       });

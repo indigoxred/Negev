@@ -72,6 +72,7 @@ export async function startStoppedCandidate(options) {
   const plannedFiles = ledger.getFilePlan(attemptId);
   if (!plannedFiles) return held('file_plan_missing');
   let selection = ledger.getTorrentSelection?.(attemptId);
+  let bonusSelectionChanged = false;
   if (selection && selection.torrentHash !== expected.hash.toLowerCase()) return held('torrent_conflict');
   if (plannedFiles.length > 50 || attempt.episodeIds.length > 50) {
     if (typeof loadDetail !== 'function') return held('detail_unavailable');
@@ -128,6 +129,8 @@ export async function startStoppedCandidate(options) {
       if(typeof ledger.excludeUnstartedBonuses!=='function')return held('bonus_exclusion_unavailable');
       const saved=ledger.excludeUnstartedBonuses({attemptId,names:exclude.map(file=>file.name),nowMs:now()});
       if(saved.state!=='excluded')return saved;
+      bonusSelectionChanged = true;
+      selection = ledger.getTorrentSelection?.(attemptId);
     }
     bonusFiles=ledger.getBonusPlan(attemptId);
   }
@@ -166,9 +169,10 @@ export async function startStoppedCandidate(options) {
   }
   // Older observed torrents lack the descriptor journal. Only recover it when
   // every saved selected file is still present exactly; changed plans stay held.
-  if (!selection && manifest.state==='manifest_safe' &&
-      manifest.videos.length!==selectedFiles.length) {
-    if (selectedFiles.some(file=>!manifest.videos.some(item=>item.name===file.name && item.size===file.size))) return held('file_plan_mismatch');
+  if (!selection && (manifest.state==='manifest_safe' ||
+      bonusSelectionChanged && manifest.state==='manifest_needs_exclusions') &&
+      (bonusSelectionChanged || manifest.videos.length!==selectedFiles.length)) {
+    if (manifest.state==='manifest_safe' && selectedFiles.some(file=>!manifest.videos.some(item=>item.name===file.name && item.size===file.size))) return held('file_plan_mismatch');
     const recovered=await recoverTorrentSelection({acquisitions:ledger,attemptId,expected,
       plan:selectedFiles,qbittorrent:{baseUrl,sessionId:activeSessionId},fetchImpl:activeFetch});
     if (recovered.state!=='selection_recovered') return recovered;
