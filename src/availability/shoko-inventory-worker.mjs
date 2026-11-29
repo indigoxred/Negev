@@ -444,12 +444,13 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         const ordered = result.items.every((item, index) =>
           item.fileId > (index === 0 ? pass.lastFileId :
             result.items[index - 1].fileId));
-        const consistent = pass.status === 'running' &&
+        const positivePage = ['running', 'invalid'].includes(pass.status) &&
           (current.page === 1 || pass.startedMs <= observedMs) &&
-          pass.total === result.total && pass.seenCount === offset &&
+          pass.seenCount === offset &&
           result.items.length === Math.min(activePageSize,
             Math.max(0, result.total - offset)) && ordered &&
           (current.page === 1 || pass.seenCount > 0);
+        const consistent = positivePage && pass.status === 'running' && pass.total === result.total;
         const count = pass.seenCount + result.items.length;
         const digest = consistent ? createHash('sha256')
           .update(pass.digest).update('|')
@@ -458,9 +459,11 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         const last = current.page * activePageSize >= result.total;
         let status = consistent ? (last && count === result.total
           ? 'complete' : 'running') : 'invalid';
-        // A drifting or out-of-order page may contain valid-looking file
-        // identities, but none of them is trusted inventory evidence.
-        if (consistent) {
+        // Valid ascending identities remain positive evidence when an appended
+        // tail changes the total. Continue the bounded traversal, but keep its
+        // pass invalid for omission and feed-gap proof. Reordered/shifted pages
+        // still contribute no observations and restart the traversal.
+        if (positivePage) {
           for (const item of result.items) {
             saveObservation(item, current.pass, observedMs);
           }
@@ -494,7 +497,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         }
         updatePass.run(count, result.items.at(-1)?.fileId ?? pass.lastFileId,
           digest, status, current.pass);
-        const abandonPass = status === 'invalid';
+        const abandonPass = status === 'invalid' && (!positivePage || last);
         const nextPage = last || abandonPass ? 1 : current.page + 1;
         const nextPass = last || abandonPass ? current.pass + 1 : current.pass;
         advance.run(nextPage, nextPass, current.page, current.pass);
