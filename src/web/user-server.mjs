@@ -163,7 +163,7 @@ try {
   };
   if (config.shokoEvents) {
     shokoFeedSupervisor = createShokoFeedSupervisor({
-      connect: () => startShokoSignalRFeed({ baseUrl: config.shokoBaseUrl,
+      connect: ({ signal }) => startShokoSignalRFeed({ baseUrl: config.shokoBaseUrl, signal,
         apiKey: shokoApiKey, consumer: {
           accept: (target, args) => {
             return forwardShokoEvent({
