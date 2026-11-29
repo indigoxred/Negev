@@ -14,6 +14,19 @@ const sessions=createReleasePreviews({requests,prepare,now:()=>clock,wake:id=>wa
 const input={requesterId:7,anidbId:123,scope:'installment',requestKey:'new'};
 return {requests,sessions,input,wakes,expire:()=>clock+=600001,revoke:()=>allowed=false,setAvailable:ids=>available=ids,expireAtCoverage:n=>expireAtRead=n};}
 test('abandoned previews create no request, watch or wake; expiry and ownership are enforced',async t=>{const x=await setup(t);const opened=await x.sessions.open(x.input);assert.equal(opened.state,'preview');assert.equal(x.requests.listRequests({requesterId:7}).items.length,0);assert.equal(x.sessions.access(opened.previewId,8),null);assert.ok(x.sessions.access(opened.previewId,7));x.expire();assert.equal(x.sessions.access(opened.previewId,7),null);assert.deepEqual(x.wakes,[]);assert.deepEqual(x.requests.listActiveAirings(),[]);});
+
+for(const scenario of ['distinct_abandoned12','same_title_closed12','live_drafts10'])test('reconstructed preview quota / '+scenario,async t=>{
+ const x=await setup(t);
+ if(scenario==='live_drafts10'){
+  for(let i=0;i<10;i++)assert.equal((await x.sessions.open({...x.input,requestKey:'live'+i})).state,'preview');
+  assert.equal((await x.sessions.open({...x.input,requestKey:'eleventh'})).reason,'release_preview_limit');
+ }else for(let i=0;i<12;i++){
+  const opened=await x.sessions.open({...x.input,anidbId:scenario==='distinct_abandoned12'?123+i:123,requestKey:'closed'+i});
+  assert.equal(opened.state,'preview');assert.equal(x.sessions.close(opened.previewId,7).state,'closed');
+  assert.equal(x.sessions.access(opened.previewId,7),null);
+ }
+ assert.equal(x.requests.countRequests(),0);assert.deepEqual(x.requests.listActiveAirings(),[]);assert.deepEqual(x.wakes,[]);
+});
 test('exact Grab atomically commits once and keeps its choice before wake',async t=>{const x=await setup(t);const opened=await x.sessions.open(x.input);const id=x.sessions.access(opened.previewId,7);const found=await x.sessions.selection.search(id);const token=found.items[0].token;const revision=x.sessions.selection.snapshot(id).revision;const [a,b]=await Promise.all([x.sessions.command(opened.previewId,7,{action:'choose',token,revision}),x.sessions.command(opened.previewId,7,{action:'choose',token,revision})]);assert.ok(a.requestId);assert.equal(b.requestId,a.requestId);assert.equal(x.requests.listRequests({requesterId:7}).items.length,1);assert.equal(x.requests.getReleaseControl(a.requestId,1000).selection.preview.torrentHash,preview.torrentHash);assert.deepEqual(x.wakes,[a.requestId]);});
 test('commit rechecks permission and preserves existing real request',async t=>{const x=await setup(t);const existing=x.requests.submit({...x.input,requestKey:'existing',intent,nowMs:1000});const opened=await x.sessions.open(x.input);const id=x.sessions.access(opened.previewId,7);const found=await x.sessions.selection.search(id);x.revoke();const result=await x.sessions.command(opened.previewId,7,{action:'choose',token:found.items[0].token,revision:1});assert.equal(result.reason,'account_access_changed');assert.deepEqual(x.requests.getRequest(existing.requestId).episodeIds,[1,2]);assert.equal(x.requests.listRequests({requesterId:7}).items.length,1);});
 

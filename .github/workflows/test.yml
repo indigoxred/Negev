@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@d9184bf108216479bc5a137cc391f4d7b14c870b # v6.1.0
         with:
           version: 11.25.0
@@ -24,6 +26,8 @@ jobs:
       # Chrome can starve under the parallel suite, so browser files run one
       # at a time after the rest (see tools/run-tests.mjs).
       - run: pnpm run test:unit
+      - name: Reconstruct acceptance and pinned historical upgrades
+        run: node tools/qualify-reconstructed-acceptance.mjs .superpowers/acceptance-evidence
       - run: pnpm run test:browser
 
   windows-file-hashing:

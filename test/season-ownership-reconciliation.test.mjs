@@ -194,6 +194,20 @@ test('a combined video is never split around a publicly owned episode', () => {
 
 const retainedBonus = { name: 'Example OVA 01.mkv', size: 50, anidbId: 43, episodeIds: [2001],
   kind: 'ova', evidence: 'shoko_filename_prediction' };
+test('two nonadjacent ownership changes reconcile before exactly one start',async t=>{
+ const x=await stoppedPack(t,{count:6,selected:[1,2,3,4,5,6],priorityFailure:'none'});
+ assert.equal((await x.submit()).state,'stopped_observed');
+ const owned=new Set([1002,1003]);
+ const options={readPublicCoverage:coverage(owned),readEvidence:ownedEvidence(x,owned)};
+ assert.equal((await x.start(options)).reason,'file_selection_changed');assert.equal(x.state.starts,0);
+ x.reopen();owned.add(1005);x.state.clock+=100;
+ assert.equal((await x.start(options)).reason,'file_selection_changed');assert.equal(x.state.starts,0);
+ x.reopen();assert.equal((await x.start(options)).state,'start_unknown');
+ assert.deepEqual(x.files.map(file=>file.priority),[1,0,0,1,0,1]);
+ assert.deepEqual(x.ledger.getAttempt(x.attemptId).episodeIds,[1001,1004,1006]);
+ assert.deepEqual(x.requests.getRequest(x.requestId).episodeIds,x.ids);
+ x.reopen();await x.start(options);assert.equal(x.state.adds,1);assert.equal(x.state.starts,1);
+});
 test('legacy ownership revision retains an accepted bonus in the exact selection', async t => {
   const x = await stoppedPack(t, { count: 3, selected: [1, 2, 3], priorityFailure: 'none', bonusFiles: [retainedBonus] });
   assert.equal((await x.submit()).state, 'stopped_observed');
