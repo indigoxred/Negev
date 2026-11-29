@@ -8,7 +8,7 @@ import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisitio
 import { previewRequestCandidate } from '../src/acquisition/request-candidate-preflight.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 
-for (const scenario of ['same_request', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file']) {
+for (const scenario of ['same_request', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file']) {
   test(`whole-season pack progress preserves an active singleton: ${scenario}`, async t => {
     const x = await stoppedPack(t, { count: 6, selected: [1, 2, 3, 4, 5, 6], reserve: false, priorityFailure: 'none' });
     const qbit = multiTorrentQbit({ saveRoot: x.saveRoot });
@@ -31,9 +31,9 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'manual
       plex: { state: 'ok', complete: true, sourceVerified: true, libraryIds: [102], parts: [] },
       importFence: { state: 'settled', anidbId: 42, episodeIds,
         beforeObservedAtMs: x.state.clock, afterObservedAtMs: x.state.clock } });
-    const makeSubmit = request => async ({ candidate, episodeIds, plannedFiles }) => {
+    const makeSubmit = request => async ({ candidate, episodeIds, plannedFiles, activeEpisodeIds }) => {
       const proxy = 'http://prowlarr.invalid/7/download?apikey=synthetic&link=' + candidate.guid + '&file=Example';
-      return submitMissingCandidate({ request, candidate, detail, episodeIds, plannedFiles,
+      return submitMissingCandidate({ request, candidate, detail, episodeIds, plannedFiles, activeEpisodeIds,
         ledger: x.ledger, readEvidence, readPublicCoverage, publicLibraryIds: [102],
         authorizeRequest: x.authorizeRequest, now: () => x.state.clock,
         prowlarr: { baseUrl: 'http://prowlarr.invalid/', apiKey: 'synthetic', indexerIds: [7],
@@ -91,7 +91,7 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'manual
       },
       loadDetail: async () => detail, now: () => x.state.clock,
       submitCandidate: input => {
-        if (scenario === 'manual_claim_withdrawn') {
+        if (scenario.endsWith('claim_withdrawn')) {
           // Another connection withdraws the observed claim between preview
           // and reserve. The transaction must reject the now unjustified cut.
           const db = new DatabaseSync(x.dbPath);
@@ -102,7 +102,7 @@ for (const scenario of ['same_request', 'other_member', 'manual_choice', 'manual
       },
     });
     const result = await process({ requestId: x.requestId });
-    if (['manual_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file'].includes(scenario)) {
+    if (['manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file'].includes(scenario)) {
       assert.equal(qbit.adds.length, 1, 'a claim race or combined video cannot authorize another add');
       assert.equal(qbit.starts.length, 1);
     } else {

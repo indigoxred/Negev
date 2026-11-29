@@ -53,7 +53,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // the release and exact episode subset; a title match alone cannot do that.
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
-  plannedFiles, expectedHash, searchQuery, releaseQueries = async () => [],
+  plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [],
   readRelatedTitles, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
   allowRestrictedBonuses = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
@@ -246,7 +246,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   };
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
-  const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds,
+  const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
     preparedHash:prepared.expected.hash,plannedFiles,
     readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, beforeReserve, authorizeRequest });
   if (!['reserved', 'existing'].includes(reserved.state)) return reserved;

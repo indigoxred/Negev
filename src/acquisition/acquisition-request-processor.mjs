@@ -463,7 +463,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
           if (remaining.state !== 'missing_files') continue;
           activeEpisodeIds = ids;
           const names = new Set(remaining.files.map(file => file.name));
-          preview = { ...preview, episodeIds: remaining.episodeIds, files: remaining.files,
+          preview = { ...preview, episodeIds: remaining.episodeIds, files: remaining.files, activeEpisodeIds: ids,
             mappingFiles: preview.mappingFiles ?? preview.files.map(file => ({ name: file.name, size: file.size })),
             ...(preview.correspondence?.files ? { correspondence: { ...preview.correspondence,
               files: preview.correspondence.files.filter(file => names.has(file.name)) } } : {}) };
@@ -610,6 +610,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,
+      ...(selected.preview.activeEpisodeIds?.length ? { activeEpisodeIds: selected.preview.activeEpisodeIds } : {}),
       expectedHash: selected.preview.torrentHash.toLowerCase(),
       ...(selected.preview.searchQuery === undefined ? {} :
         { searchQuery: selected.preview.searchQuery }) }); }
