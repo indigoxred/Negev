@@ -171,8 +171,16 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   const assets = new Map(assetNames.map((name, index) => [name, pages[index]]));
   const clientRevision = createHash('sha256')
     .update(pages.join('\0')).digest('hex');
-  assets.set('index.html', assets.get('index.html').replace('</head>',
-    `  <meta name="negev-client-revision" content="${clientRevision}">\n</head>`));
+  const assetBase = `/assets/${clientRevision}/`;
+  let entryPage = assets.get('index.html').replace('</head>',
+    `  <meta name="negev-client-revision" content="${clientRevision}">\n</head>`);
+  // Some proxies replace no-cache with a browser TTL. A new release must get
+  // new URLs, including relative imports beneath the module entry point.
+  for (const name of assetNames.filter(name => name !== 'index.html')) {
+    entryPage = entryPage.replaceAll(`href="/${name}"`, `href="${assetBase}${name}"`)
+      .replaceAll(`src="/${name}"`, `src="${assetBase}${name}"`);
+  }
+  assets.set('index.html', entryPage);
   const pageHeaders = { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
   // Static files hold no account data. Pages and scripts are revalidated on
@@ -184,6 +192,9 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         : 'text/javascript; charset=utf-8';
     app.get(url, createStaticAsset(assets.get(name),
       { contentType, cacheControl: 'no-cache', headers: pageHeaders }));
+    if (name !== 'index.html') app.get(assetBase + name,
+      createStaticAsset(assets.get(name), { contentType,
+        cacheControl: 'public, max-age=31536000, immutable', headers: pageHeaders }));
   }
   for (const name of ['negev.png','favicon-32.png','apple-touch-icon.png','icon-192.png','icon-512.png']) {
     const icon = await readFile(new URL('./public/'+name, import.meta.url));

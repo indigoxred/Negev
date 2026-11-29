@@ -759,7 +759,7 @@ test('invited users have private request ownership and CSRF guarded sessions', a
       headers: { 'if-none-match': icon.headers.etag } });
     assert.equal(cachedIcon.statusCode, 304);
     assert.match(page.body, /Sign in to see acquisition status/);
-    assert.match(page.body, /<script src="\/app\.js" type="module"><\/script>/);
+    assert.match(page.body, /<script src="\/assets\/[0-9a-f]{64}\/app\.js" type="module"><\/script>/);
     assert.match(page.body, /<form id="login-form" method="post" action="\/api\/login">/);
     assert.match(page.body, /<form id="register-form" method="post" action="\/api\/register" hidden>/);
     const script = await app.inject({ method: 'GET', url: '/app.js' });
