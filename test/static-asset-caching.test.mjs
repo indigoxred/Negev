@@ -16,6 +16,46 @@ async function withApp(run) {
 }
 const source = (name) => readFile(new URL(`../src/web/public/${name}`, import.meta.url));
 
+test('new pages bypass a proxy-forced four-hour stale stylesheet cache',()=>withApp(async app=>{
+ const page=(await app.inject({url:'/'})).body;
+ const revision=(await app.inject({url:'/api/client-revision'})).json().revision;
+ const sheets=[...page.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(match=>match[1]);
+ assert.equal(sheets.length,2);
+ const stale=new Map([['/consumer.css',Buffer.from('.user-setting {display:flex;flex-wrap:nowrap}')],['/style.css',Buffer.from('/* cached old release */')]]);
+ for(const url of sheets){
+  assert.ok(url.startsWith('/assets/'+revision+'/'),url+' must change with the release');
+  const bytes=stale.get(url)??(await app.inject({url})).rawPayload;
+  assert.deepEqual(bytes,await source(url.split('/').at(-1)));
+ }
+}));
+
+test('the entry and every transitive browser module resolve within one release',()=>withApp(async app=>{
+ const page=(await app.inject({url:'/'})).body,revision=(await app.inject({url:'/api/client-revision'})).json().revision;
+ const entry=/<script src="([^"]+)" type="module"><\/script>/.exec(page)?.[1];
+ assert.equal(entry,'/assets/'+revision+'/app.js');
+ const pending=[entry],seen=new Set();
+ while(pending.length){
+  const url=pending.pop();if(seen.has(url))continue;seen.add(url);
+  assert.ok(url.startsWith('/assets/'+revision+'/'));
+  const response=await app.inject({url});assert.equal(response.statusCode,200,url);
+  assert.deepEqual(response.rawPayload,await source(url.split('/').at(-1)));
+  for(const match of response.body.matchAll(/(?:\bfrom\s*|\bimport\s*)['"](\.[^'"]+)['"]/g))pending.push(new URL(match[1],origin+url).pathname);
+ }
+ assert.ok(seen.size>=40,'actual complete browser module graph was checked');
+}));
+
+test('release asset routes reject unknown revisions and retain security and validation',()=>withApp(async app=>{
+ const revision=(await app.inject({url:'/api/client-revision'})).json().revision;
+ const url='/assets/'+revision+'/consumer.css',first=await app.inject({url});
+ assert.equal(first.statusCode,200);assert.match(first.headers['content-security-policy'],/style-src 'self'/);
+ assert.equal(first.headers['x-content-type-options'],'nosniff');
+ assert.equal(first.headers['cache-control'],'public, max-age=31536000, immutable');
+ assert.equal((await app.inject({url,headers:{'if-none-match':first.headers.etag}})).statusCode,304);
+ assert.equal((await app.inject({url:'/assets/'+'0'.repeat(64)+'/consumer.css'})).statusCode,404);
+ assert.equal((await app.inject({url:'/assets/'+revision+'/index.html'})).statusCode,404);
+ assert.equal((await app.inject({url:'/consumer.css'})).headers['cache-control'],'no-cache');
+}));
+
 test('scripts are compressed with Brotli or gzip and decode to the original file', () =>
   withApp(async (app) => {
     const original = await source('app.js');
