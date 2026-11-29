@@ -196,11 +196,7 @@ export function createBrowseController({
       if (!append) list.replaceChildren();
       else continuation?.marker.remove();
       state.libraryLoaded = true;notice.replaceChildren();
-      if (!append && page.items.length === 0) {
-        list.append(element('p',
-          'Nothing is confirmed available here yet. Try searching the catalogue.',
-          'empty-state'));
-      }
+      if(page.items.length)for(const empty of list.querySelectorAll('.empty-state'))empty.remove();
       for (const item of page.items) {
         list.append(trackedCard(discoveryCard(item,
           item.type||'',
@@ -208,6 +204,8 @@ export function createBrowseController({
       }
       state.libraryAfter = page.nextAfterAnidbId;
       if (state.libraryAfter !== null) appendLibraryPageMarker(list);
+      else if(!list.querySelector('.poster-card')&&!list.querySelector('.empty-state'))list.append(element('p',
+        'Nothing is confirmed available here yet. Try searching the catalogue.','empty-state'));
       restoreRoutePosition();
     } catch {
       if (!sessionResponses.isCurrent(session) ||
@@ -600,18 +598,23 @@ export function createBrowseController({
     const epoch = airingResponses.invalidate();
     const seasonEpoch = airingSeasonResponses.invalidate();
     const userId = state.user?.id;
+    const route=location.hash;
+    const current=()=>sessionResponses.isCurrent(session)&&airingResponses.isCurrent(epoch)&&
+      state.user?.id===userId&&location.hash===route;
     const list = byId('airing-list');
     const notice = byId('airing-state');
+    let preferences;
     try {
-      state.airingPreferences = await ensureTrackingPreferences();
+      preferences = await ensureTrackingPreferences();
     } catch {
-      if (sessionResponses.isCurrent(session) && airingResponses.isCurrent(epoch)) {
+      if (current()) {
         byId('airing-season-state').textContent = 'Airing preferences are unavailable. Try again.';
       }
       return;
     }
-    if (!sessionResponses.isCurrent(session) ||
-        !airingResponses.isCurrent(epoch) || state.user?.id !== userId) return;
+    if (!current()) return;
+    if (!preferences) {byId('airing-season-state').textContent='Airing preferences are unavailable. Try again.';return;}
+    state.airingPreferences=preferences;
     byId('airing-view-mode').value = state.airingPreferences.mode;
     renderTrackedTitles();
     byId('airing-mode-help').textContent = state.airingPreferences.mode === 'library'
@@ -626,8 +629,7 @@ export function createBrowseController({
     list.replaceChildren(element('p', 'Loading this week’s schedule…', 'muted'));
     try {
       const schedule = await api('/api/airing');
-      if (!sessionResponses.isCurrent(session) ||
-          !airingResponses.isCurrent(epoch) || state.user?.id !== userId) return;
+      if (!current()) return;
       state.airingLoaded = true;
       notice.textContent = schedule.state === 'stale'
         ? `AniDB schedule temporarily unavailable. Showing a saved ${schedule.week} snapshot; check dates before relying on it.`
@@ -663,8 +665,7 @@ export function createBrowseController({
         list.append(trackedCard(button, item));
       }
     } catch {
-      if (!sessionResponses.isCurrent(session) ||
-          !airingResponses.isCurrent(epoch) || state.user?.id !== userId) return;
+      if (!current()) return;
       notice.textContent = 'This week’s AniDB schedule is unavailable right now.';
       list.replaceChildren(element('p',
         'Try this page again later. Your existing requests and watches are unaffected.',
