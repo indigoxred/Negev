@@ -14,6 +14,58 @@ const row = (title, ...anidbIds) => ({
 const reply = (body) => new Response(JSON.stringify(body), { status: 200,
   headers: { 'content-type': 'application/json' } });
 
+test('cold page detail budget stops serial timeout groups without exposing unchecked titles',async()=>{
+ let calls=0,active=0,peak=0;
+ const reader=createSeasonalCatalogue({detailTimeoutMs:40,detailBudgetMs:50,fetchImpl:async(url,{signal})=>{
+  if(url.endsWith('/api/v1/map'))return reply({lastUpdate:'2026-11-05',data:Array.from({length:36},(_,i)=>row('Title '+i,i+1))});
+  calls++;active++;peak=Math.max(peak,active);
+  try{await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));}
+  finally{active--;}
+ }});
+ const keepAlive=setInterval(()=>{},1000);
+ try{const result=await reader.read({year:0,season:'ALL',limit:18});
+  assert.equal(result.state,'partial');assert.deepEqual(result.items,[]);assert.equal(result.nextAfter,18);
+  assert.ok(calls<=8,'one page budget stops repeated per-group timeout waits');assert.equal(peak,4);
+ }finally{clearInterval(keepAlive);}
+});
+test('an uncooperative cold detail cannot hold the page or seed a late verified cache entry',async()=>{
+ let finish;const wait=new Promise(resolve=>finish=resolve);let calls=0;
+ const reader=createSeasonalCatalogue({detailTimeoutMs:40,detailBudgetMs:20,fetchImpl:async url=>{
+  if(url.endsWith('/api/v1/map'))return reply({lastUpdate:'2026-11-05',data:[row('Title',1)]});
+  calls++;await wait;return reply({anidb_id:1,title:'Late title',type:'TV Series',restricted:false});
+ }});
+ let settled=false;const reading=reader.read({year:0,season:'ALL',limit:18}).then(value=>{settled=true;return value;});
+ try{
+  await new Promise(resolve=>setTimeout(resolve,100));assert.equal(settled,true,'page deadline is independent of provider cooperation');
+  assert.deepEqual((await reading).items,[]);finish();await new Promise(resolve=>setImmediate(resolve));
+  const healthy=await reader.read({year:0,season:'ALL',limit:18});assert.equal(calls,2,'late timed-out metadata cannot seed verified cache');assert.equal(healthy.items[0].title,'Late title');
+ }finally{finish();await reading;}
+});
+test('a page deadline retains already-validated cached facts beside a stalled title',async()=>{
+ let finish;const wait=new Promise(resolve=>finish=resolve);
+ const reader=createSeasonalCatalogue({detailBudgetMs:20,fetchImpl:async url=>{
+  if(url.endsWith('/api/v1/map'))return reply({lastUpdate:'2026-11-05',data:[row('A',1),row('B',2)]});
+  const id=Number(url.split('/').at(-1));if(id===1)await wait;
+  return reply({anidb_id:id,title:'Verified '+id,type:'TV Series',restricted:false});
+ }});
+ await reader.read({year:0,season:'ALL',eligibleIds:new Set([2])});
+ const keepAlive=setInterval(()=>{},1000);
+ try{const result=await reader.read({year:0,season:'ALL'});assert.equal(result.state,'partial');assert.deepEqual(result.items.map(x=>x.anidbId),[2]);}
+ finally{finish();clearInterval(keepAlive);}
+});
+test('a body completing after the page deadline cannot seed verified metadata',async()=>{
+ let body,calls=0;const record={anidb_id:1,title:'Late body',type:'TV Series',restricted:false};
+ const reader=createSeasonalCatalogue({detailBudgetMs:20,fetchImpl:async url=>{
+  if(url.endsWith('/api/v1/map'))return reply({lastUpdate:'2026-11-05',data:[row('Title',1)]});
+  calls++;return calls>1?reply(record):new Response(new ReadableStream({start(controller){body=controller;}}));
+ }});
+ const keepAlive=setInterval(()=>{},1000);
+ try{const partial=await reader.read({year:0,season:'ALL'});assert.deepEqual(partial.items,[]);
+  body.enqueue(new TextEncoder().encode(JSON.stringify(record)));body.close();await new Promise(resolve=>setImmediate(resolve));
+  const fresh=await reader.read({year:0,season:'ALL'});assert.equal(calls,2);assert.equal(fresh.items[0].title,'Late body');
+ }finally{clearInterval(keepAlive);}
+});
+
 for(const transition of ['rank-refresh','fallback-ready','ready-fallback'])test('catalogue continuation rejects changed ordering: '+transition,async()=>{
  let changed=false;
  const reader=createSeasonalCatalogue({now:()=>1000,rankings:{read:async()=>{
