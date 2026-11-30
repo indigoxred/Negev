@@ -1,26 +1,22 @@
 # Review remediation checklist
 
-Updated 30 November 2026 (Sydney). v0.0.343 remains deployed. The [Cloudflare follow-up](../../operations/2026-11-30-cloudflare-verification.md) records the resumed checks and Negev-only analytics exclusion. [Deployment verification](../../releases/v0.0.343-verification.md) retains the earlier release evidence.
+Updated 30 November 2026 (Sydney). v0.0.344 is deployed and healthy. [Fresh live acquisition and playback](../../operations/2026-11-30-live-acquisition-verification.md) completes item 102; automatic recovery ran, but rescan dispatch remains unverified (91). Item 98 remains deferred. The [Cloudflare follow-up](../../operations/2026-11-30-cloudflare-verification.md) records the resumed checks and Negev-only analytics exclusion. [Deployment verification](../../releases/v0.0.343-verification.md) retains the earlier release evidence.
 
 | Status | Original 1–102 | Additional 103 | Total |
 |---|---:|---:|---:|
-| Complete | 90 | 0 | 90 |
-| Incomplete / unverified | 3 | 1 | 4 |
-| Deferred by owner | 3 | 0 | 3 |
+| Complete | 91 | 0 | 91 |
+| Incomplete / unverified | 4 | 1 | 5 |
+| Deferred by owner | 1 | 0 | 1 |
 | Not required | 6 | 0 | 6 |
 | Total | 102 | 1 | 103 |
 
 All original IDs are retained once. Complete includes verified existing behaviour and bounded investigations, not only new fixes. Current fixes do not establish historical causes or actors.
 
-Validation: released full suite 4,665 passed / 17 skipped / zero failures; CI and publisher including browsers passed. Cloudflare follow-up: 36 focused tests passed, PC/NAS public checks passed, six authenticated pages had zero beacon scripts or captured console errors. Runtime code and strict CSP are unchanged.
+Validation: v0.0.344 full suite 4,668 passed / 17 skipped / zero failures; exact-head CI and publisher including browsers passed. Cloudflare follow-up: 36 focused tests passed, PC/NAS public checks passed, six authenticated pages had zero beacon scripts or captured console errors. The acquisition preflight fix retains all identity, file and availability guards; strict CSP remains unchanged.
 
 ## Deferred by owner
 
-91\. DEFERRED BY USER / GENUINE EVENT REQUIRED — Installed rescan journal: 17 observed, 17 linked, 0 dispatch; 0 eligible pending candidates. Direct linking does not prove automatic dispatch. No claims reset or arrivals manufactured. A new genuine qualifying arrival is required.
-
 98\. DEFERRED BY USER / ORIGINAL LINKS LOCATED — Original archive links were found independently, but their bytes/checks remain behind ChatGPT Library sign-in. Owner permits independently recovered checks to continue; reconstructed acceptance was rerun and published separately. No original archive execution is claimed, and no further owner input was requested.
-
-102\. DEFERRED BY USER / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Fresh acquisition testing deferred by the owner; no completed claim reactivated.
 
 ## Not required
 
@@ -180,7 +176,7 @@ Validation: released full suite 4,665 passed / 17 skipped / zero failures; CI an
 
 76\. COMPLETE — Existing behaviour verified: v338 recent-baseline upgrade warning/commands.
 
-77\. COMPLETE — v0.0.343 is installed and healthy. All 348 installed source files match released Git blobs; all 46 public versioned assets match the installation. Six accounts, 73 requests, five credential files, 16 mounts, runtime settings and 29 unrelated containers preserved.
+77\. COMPLETE — v0.0.344 is installed and healthy. All 348 installed source files match released Git blobs; all 46 public versioned assets match the installation. Guarded cutover preserved six accounts, 74 requests, five credential files, 16 mounts, runtime settings and 29 unrelated containers. The later addition of the authorized attempt 331 publication was isolated; other protected sets and credentials stayed equal.
 
 78\. COMPLETE — Existing behaviour verified: Session timeout/body-abort/retry behavior.
 
@@ -206,7 +202,7 @@ Validation: released full suite 4,665 passed / 17 skipped / zero failures; CI an
 
 89\. COMPLETE — Clean released-source acceptance: 27 reconstructed scenarios, all separate groups and 11 pinned historical API checks passed. Groups overlap; this is not installed automatic-rescan proof.
 
-90\. COMPLETE — Published clean v0.0.343 reconstructed acceptance archive, SHA256 f80961f68f9e9c42c5f22c8a865c621a2986af94b7c6ac81e046af5aeea02cbd; GitHub digest and 249116-byte size verified. 27 reconstructed scenarios, all separate groups and 11 historical API checks passed. This is independently reconstructed evidence; original archive testing remains deferred (98).
+90\. COMPLETE — Published clean v0.0.344 reconstructed acceptance archive, SHA256 8b5721ae69c9a436d72b387ebe990299b5b10915e0a297f0a9443253b3990aaa; GitHub digest and 248782-byte size verified. 27 reconstructed scenarios, all separate groups and 11 historical API checks passed. This is independently reconstructed evidence; original archive testing remains deferred (98).
 
 93\. COMPLETE — Five configured indexers checked; no configured credential values matched six GUIDs in nine saved controls. A 435-result current sample contained no credential-query/path GUIDs. Deployed public release IDs are opaque. This bounded audit cannot establish whether any historical browser response exposed a credential.
 
@@ -216,9 +212,13 @@ Validation: released full suite 4,665 passed / 17 skipped / zero failures; CI an
 
 100\. COMPLETE — Proved recovery of a real v0.0.336 saved attempt after its first descriptor export failed: no start on failure, another restart, then one add/start. Physical publication excludes the skipped OVA/exclusive subtitle and keeps the main subtitle. Controlled proof; no installed-prevalence claim. PR #576 merge 9fefb38d5336bdbae1898abf147323cb54962a63, head 6f891c3 CI run 46325676707 all three jobs passed.
 
-101\. COMPLETE — PR #579 exact head a96f5115fe615e59afa1b7c77db7aa5a02f2d9b2 passed all CI jobs (46340875813), including browser, Windows hashing and container checks. Released tree fce1ae4081b75ccef4208b011d99812b0e681246 matches it. Tagged v0.0.343 publisher 46342086725 passed. Final documentation updates change no tested runtime code.
+101\. COMPLETE — PR #580 exact head 77cebf866a380a7949bc8ebaac397ba85357214d passed all CI jobs (46359027317), including browser, Windows hashing and container checks. Released tree dcdebd14c0be70f0b0de18cbe6f8e003a6ff3a96 matches it. Tagged v0.0.344 publisher 46360179526 passed. Independent review found no issues; final documentation changes no tested runtime code.
 
-## Incomplete / historical evidence unavailable
+102\. COMPLETE — Real normal-workflow request 98, Voices of a Distant Star / AniDB 104 episode 555, produced new attempt 331 and one recorded start operation. Download and same-file publication, Shoko file 20533, exact public Plex part 554115, matched 64 KiB source/served bytes and actual 20-second video/audio decode (600 frames) pass. Watched progress unchanged; live UI shows Ready to watch. The request/start occurred on v0.0.343; v0.0.344 preserved the active attempt and completed publication/recovery/playback. Title-hydration defect found in this test fixed by PR #580. No claim resets or manufactured arrivals.
+
+## Incomplete / unverified
+
+91\. INCOMPLETE / DISPATCH UNVERIFIED — The real fresh attempt 331 automatically reached observed → linked/playable at 16:49:31 Sydney. Recovery correctly skipped rescan because Shoko had already linked the exact file. Journal totals: 18 observed, 18 linked, 0 dispatch; 0 remaining eligible recovery attempts. Installed recovery and its skip branch are proven; automatic rescan POST still needs a genuine unlinked arrival. Owner resumed this item, so it is not a user deferral. No links, claims or service settings were changed to force a rescan.
 
 96\. INCOMPLETE / ORIGINAL ACTIVATION UNVERIFIED — Current injection source is established and Negev analytics is disabled. Available dashboard history was checked, including 2 September–30 November and the audit of this session’s changes, but the original enabling actor/date was not established. No accusation or activation-date claim is made. Older full-history evidence was not retrieved.
 
