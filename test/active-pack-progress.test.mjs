@@ -11,7 +11,7 @@ import { retireStalledAbsent } from '../src/acquisition/retire-stalled-absent.mj
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 
-for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file', 'startup_version_outage', 'outage_after_retirement', 'uncertain_active', 'uncertain_retained', 'uncertain_combined', 'manual_outage', 'manual_outage_retired', 'outage_public_progress', 'manual_outage_public_progress']) {
+for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'other_member', 'manual_choice', 'manual_claim_withdrawn', 'auto_claim_withdrawn', 'quality_rejected', 'claim_race', 'combined_file', 'startup_version_outage', 'auto_reguid_outage', 'outage_after_retirement', 'uncertain_active', 'uncertain_retained', 'uncertain_combined', 'manual_outage', 'manual_outage_retired', 'outage_public_progress', 'manual_outage_public_progress']) {
   test(`whole-season pack progress preserves an active singleton: ${scenario}`, async t => {
     const x = await stoppedPack(t, { count: 6, selected: [1, 2, 3, 4, 5, 6], reserve: false, priorityFailure: 'none' });
     const qbit = multiTorrentQbit({ saveRoot: x.saveRoot });
@@ -47,9 +47,9 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
       plex: { state: 'ok', complete: true, sourceVerified: true, libraryIds: [102], parts: [] },
       importFence: { state: 'settled', anidbId: 42, episodeIds,
         beforeObservedAtMs: x.state.clock, afterObservedAtMs: x.state.clock } });
-    const makeSubmit = request => async ({ candidate, episodeIds, plannedFiles, activeEpisodeIds, expectedHash }) => {
+    const makeSubmit = request => async ({ candidate, episodeIds, plannedFiles, activeEpisodeIds, expectedHash,unsentReplacements }) => {
       const proxy = 'http://prowlarr.invalid/7/download?apikey=synthetic&link=' + candidate.guid + '&file=Example';
-      return submitMissingCandidate({ request, candidate, detail, episodeIds, plannedFiles, activeEpisodeIds, expectedHash,
+      return submitMissingCandidate({ request, candidate, detail, episodeIds, plannedFiles, activeEpisodeIds, expectedHash,unsentReplacements,
         ledger: x.ledger, readEvidence, readPublicCoverage, publicLibraryIds: [102],
         authorizeRequest: x.authorizeRequest, now: () => x.state.clock,
         prowlarr: { baseUrl: 'http://prowlarr.invalid/', apiKey: 'synthetic', indexerIds: [7],
@@ -143,6 +143,7 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
           lstatImpl: leaf => lstat(path.join(x.root, path.posix.basename(leaf)), { bigint: true }),
           authorizeRetirement: () => true })).state, 'retired_stalled');
       }
+      if(scenario==='auto_reguid_outage')pack.guid='replacement-pack-guid';
       publicSecond=scenario.endsWith('outage_public_progress');
       x.reopen();
       for (let retry = 0; retry < 12 && result.state !== 'stopped_observed'; retry++) {

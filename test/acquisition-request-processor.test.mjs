@@ -1008,7 +1008,7 @@ test('bounded automatic path skips unsafe preflight and submits one exact stoppe
   assert.deepEqual(inspected, ['candidate-1', 'candidate-2']);
   assert.equal(submitted.length, 1);
   assert.deepEqual(submitted[0], { request, candidate: candidate(2), detail,
-    episodeIds: [1001], plannedFiles: preflight.files,
+    episodeIds: [1001], plannedFiles: preflight.files, unsentReplacements: [],
     expectedHash: preflight.torrentHash });
 });
 

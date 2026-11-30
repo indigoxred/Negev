@@ -307,11 +307,10 @@ export function planTorrentTargets({ request, detail, prepared,
     }
     for (const id of ids) mappedTargets.add(id);
     if (ids.some(id => !requested.has(id))) {
-      // Never split a combined video or silently ignore ambiguous identity.
-      // A separate, known regular episode outside this request needs no
-      // download or import, whether owned or deliberately not requested.
-      if (!titleMatched || ids.length !== 1 || requested.has(ids[0]) ||
-          !regular.some(episode => episode.id === ids[0])) {
+      // A physical file can be excluded as a whole. A file containing both a
+      // wanted and an excluded episode cannot be split and remains held.
+      if (!titleMatched || ids.some(id=>requested.has(id)||
+          !regular.some(episode=>episode.id===id))) {
         return held('ambiguous_or_unrequested_video');
       }
       excludedVideoNames.push(file.name);

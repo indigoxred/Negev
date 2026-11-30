@@ -42,7 +42,7 @@ async function withLedgers(run, intent = { state: 'ready', anidbId: 42,
   const saved = requests.submit({ requesterId: 1, requestKey: 'one', nowMs: 100,
     intent });
   const ledger = openAcquisitionLedger(dbPath);
-  try { await run({ request: requests.getRequest(saved.requestId), ledger, dbPath }); }
+  try { await run({ request: requests.getRequest(saved.requestId), requests, ledger, dbPath }); }
   finally { ledger.close(); requests.close(); await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -721,3 +721,75 @@ for(const owned of [false,true])test('final binding classifies subtitle against 
  const result=await submitMissingCandidate({...input,now:()=>clock++,candidate:chosen,plannedFiles:[{name:names[0],size:1000,episodeIds:[1001]}],detail:metadata,loadDetail:async()=>metadata,readVideoExtensions:async()=>({state:'extensions',values:['.mkv']}),readBonusOwnership:async()=>({state:owned?'owned':'missing'}),offlineLookup:async({filename})=>{const id=filename.includes('Special')?2001:filename.includes('02')?1002:1001;return {status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,OriginalFilename:filename,ID:'offline://42-'+id,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:id,PercentageStart:0,PercentageEnd:100}]}};}});
  assert.equal(result.state,'stopped_observed',JSON.stringify(result));assert.equal(adds,1);assert.equal(live[3].priority,owned?0:1);assert.equal(ledger.getTorrentSelection(result.attemptId).excludedFileNames.includes(names[3]),owned);
 }));
+
+
+for(const mode of ['same-bytes-new-guid','different-eligible-auto','manual','uncertain-add','unsafe-preflight'])test('verified Auto replacement after an unsent listing disappears: '+mode,async()=>withLedgers(async({request,requests,ledger,dbPath})=>{
+  const {DatabaseSync}=await import('node:sqlite');let current=candidate,currentBytes=bytes,currentHash=hash,ready=false,added=false,adds=0;
+  if(mode==='manual'){
+    const c=requests.getReleaseControl(request.id,101);
+    assert.equal(requests.updateReleaseControl(request.id,c.revision,{mode:'manual',phase:'chosen',selection:{candidate,preview:{state:'preflight',requestId:request.id,anidbId:42,torrentHash:hash,episodeIds:[1001],files:[{name:'01.mkv',size:1000,episodeIds:[1001]}]}}},101).state,'updated');
+  }
+  const provider=async url=>new URL(url).pathname.endsWith('/search')?Response.json([{...current,protocol:'torrent',downloadUrl:proxy}]):new Response(currentBytes,{headers:{'content-type':'application/x-bittorrent'}});
+  const downloader=async(url)=>{
+    const endpoint=new URL(url).pathname;
+    if(endpoint.endsWith('/version'))return new Response('v5.3.0',{status:ready||mode==='uncertain-add'?200:503});
+    if(endpoint.endsWith('/add')){adds++;if(mode==='uncertain-add')throw Error('unknown add acknowledgement');added=true;return new Response('Ok.');}
+    if(endpoint.endsWith('/info'))return Response.json(added?[{...torrent,hash:currentHash,save_path:'/Downloads/negev/'+currentHash}]:[]);
+    if(endpoint.endsWith('/files'))return Response.json(files);
+    if(endpoint.endsWith('/properties'))return Response.json({save_path:'/Downloads/negev/'+currentHash,download_path:''});
+    throw Error('Unexpected downloader endpoint '+endpoint);
+  };
+  const input=options({request,ledger,readEvidence:async()=>absent(),prowlarrFetch:provider,qbittorrentFetch:downloader});
+  const first=await submitMissingCandidate(input);assert.equal(first.state,'held',JSON.stringify(first));
+  const db=new DatabaseSync(dbPath,{readOnly:true});let original;
+  try{original=db.prepare('SELECT * FROM acquisition_attempts').get();}finally{db.close();}
+  assert.equal(original.status,mode==='uncertain-add'?'dispatch_unknown':'reserved');assert.equal(original.expected_hash,hash);
+  assert.equal(adds,mode==='uncertain-add'?1:0);ready=true;current={...candidate,guid:'replacement-guid'};
+  if(mode==='different-eligible-auto'){
+    const nextInfo=Buffer.from(info.toString().replace('aaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbbbbbb'));
+    currentBytes=Buffer.concat([Buffer.from('d4:info'),nextInfo,Buffer.from('e')]);currentHash=createHash('sha1').update(nextInfo).digest('hex');
+  }
+  if(mode==='unsafe-preflight')currentBytes=Buffer.from('not a torrent');
+  // Real parser/transport + exact absence/mount/plan guards precede replacement.
+  const reopened=openAcquisitionLedger(dbPath);
+  try{
+    const probe=reopened.inspectCandidateTargets({requestId:request.id,candidate:current,episodeIds:[1001]});
+    if(['same-bytes-new-guid','different-eligible-auto'].includes(mode))assert.equal(probe.state,'eligible',JSON.stringify(probe));
+    const second=await submitMissingCandidate({...input,ledger:reopened,candidate:current});
+    const success=['same-bytes-new-guid','different-eligible-auto'].includes(mode);
+    assert.equal(second.state,success?'stopped_observed':'held',JSON.stringify(second));
+    assert.equal(adds,success||mode==='uncertain-add'?1:0);
+    const check=new DatabaseSync(dbPath,{readOnly:true});try{
+      assert.equal(check.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(original.id).active,success?0:1);
+      if(success){assert.notEqual(second.attemptId,original.id);assert.equal(reopened.getAttempt(second.attemptId).torrentHash,currentHash);
+        assert.equal(reopened.beginDispatch({attemptId:original.id,nowMs:202}).reason,'candidate_released');}
+    }finally{check.close();}
+  }finally{reopened.close();}
+}));
+
+
+for(const straddle of [false,true])test('real stopped pack omits a wholly excluded combined video: straddle='+straddle,async()=>withLedgers(async({request,ledger})=>{
+  const {encode}=await import('./helpers/stopped-pack.mjs');
+  const episodes=Array.from({length:6},(_,i)=>({id:1001+i,number:i+1,type:'Episode'}));
+  const videos=[{name:'Example - 01-02.mkv',size:20,episodeIds:[1001,1002]},...episodes.slice(2).map((e,i)=>({name:'Example - 0'+(i+3)+'.mkv',size:10,episodeIds:[e.id]}))];
+  const metainfo={name:'Example',files:videos.map(f=>({length:f.size,path:[f.name]})),'piece length':16384,pieces:Buffer.alloc(20,97)};
+  const torrentBytes=encode({info:metainfo}),packHash=createHash('sha1').update(encode(metainfo)).digest('hex'),path='/Downloads/negev/'+packHash;
+  const chosen={...candidate,title:'Example Season 1',size:60};let added=false,adds=0;
+  const liveFiles=videos.map((f,index)=>({index,name:f.name,size:f.size,priority:1,progress:0}));
+  const ids=request.episodeIds;
+  const input=options({request,ledger,readEvidence:async()=>({...absent(),episodeIds:ids,importFence:{...absent().importFence,episodeIds:ids}}),
+    prowlarrFetch:async url=>new URL(url).pathname.endsWith('/search')?Response.json([{...chosen,protocol:'torrent',downloadUrl:proxy}]):new Response(torrentBytes,{headers:{'content-type':'application/x-bittorrent'}}),
+    qbittorrentFetch:async(url,init)=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint.endsWith('/version'))return new Response('v5.3.0');
+      if(endpoint.endsWith('/add')){added=true;adds++;return new Response('Ok.');}
+      if(endpoint.endsWith('/filePrio')){const p=new URLSearchParams(init.body);for(const i of p.get('id').split('|').map(Number))liveFiles[i].priority=Number(p.get('priority'));return new Response('');}
+      if(endpoint.endsWith('/info'))return Response.json(added?[{...torrent,hash:packHash,save_path:path,amount_left:60}]:[]);
+      if(endpoint.endsWith('/files'))return Response.json(liveFiles);
+      if(endpoint.endsWith('/properties'))return Response.json({save_path:path,download_path:''});
+      throw Error('unexpected '+endpoint);
+    }});
+  const result=await submitMissingCandidate({...input,candidate:chosen,detail:{...baseDetail,total:6,episodes},episodeIds:undefined,plannedFiles:undefined});
+  assert.equal(result.state,straddle?'held':'stopped_observed',JSON.stringify(result));assert.equal(adds,straddle?0:1);
+  if(!straddle){assert.equal(liveFiles[0].priority,0);assert.ok(liveFiles.slice(1).every(f=>f.priority===1));assert.deepEqual(ledger.getAttempt(result.attemptId).episodeIds,[1003,1004,1005,1006]);}
+},{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:straddle?[1002,1003,1004,1005,1006]:[1003,1004,1005,1006]}));

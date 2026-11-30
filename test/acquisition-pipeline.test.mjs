@@ -63,7 +63,12 @@ for (const savedAttempt of ['none', 'reserved', 'dispatch_unknown', 'none_repeat
     const check = db.prepare('SELECT state,reason,next_due_ms FROM acquisition_request_checks WHERE request_id=?').get(submitted.requestId);
     assert.equal(check.state, 'held');
     if (!hasAttempt) assert.ok(calls > 1, 'only proven no-attempt work may retry automatically');
-    else {
+    else if(savedAttempt==='reserved'){
+      assert.ok(calls>1,'a provably unsent reservation may resume through the guarded processor');
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM acquisition_attempts').get().count,1);
+      assert.equal(acquisitions.getAttempt(attemptId).status,'reserved');
+      assert.equal(acquisitions.getAttempt(attemptId).expectedHash,'a'.repeat(40));
+    } else {
       assert.equal(calls, 1, 'durable attempt must never redispatch');
       assert.equal(check.reason, 'interrupted_attempt_present');
       assert.equal(check.next_due_ms, null);

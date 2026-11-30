@@ -11,7 +11,7 @@ const validId = (id) => Number.isSafeInteger(id) && id > 0;
 // targets. A Shoko import waiting for Plex is not an absent target.
 export async function reserveMissingTargets({ request, candidate, episodeIds, activeEpisodeIds = [],
   readEvidence, readPublicCoverage, publicLibraryIds, ledger, authorizeRequest,
-  firstTimePolicy = 'strict', now = Date.now, beforeReserve, preparedHash, plannedFiles }) {
+  firstTimePolicy = 'strict', now = Date.now, beforeReserve, preparedHash, plannedFiles, unsentReplacements=[] }) {
   if (!validId(request?.id) || !validId(request.anidbId) || request.status !== 'held' ||
       !Array.isArray(request.episodeIds) || request.episodeIds.length === 0 ||
       request.episodeIds.some((id) => !validId(id)) ||
@@ -56,6 +56,7 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   const coverage = await checkedPublicCoverage(readPublicCoverage, request, now);
   if (coverage.state === 'held') return coverage;
   return ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
+    unsentReplacements,
     ...(preparedHash===undefined?{}:{preparedHash,plannedFiles}),
     evidencePolicy: checked.evidencePolicy ?? 'strict',
     nowMs: checked.checkedAtMs });

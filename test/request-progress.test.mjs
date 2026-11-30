@@ -241,7 +241,7 @@ test('one-time completion remains visible after its recent Plex proof expires', 
     await rm(root, { recursive: true, force: true }); }
 });
 
-test('an interrupted request with a prior attempt is shown as needing review', async () => {
+test('an interrupted request with an uncertain prior dispatch is shown as needing review', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-interrupted-progress-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -253,9 +253,12 @@ test('an interrupted request with a prior attempt is shown as needing review', a
   const queue = openAcquisitionRequestQueue(dbPath);
   const progress = openRequestProgress(dbPath);
   try {
-    acquisitions.reserve({ requestId: saved.requestId,
+    const reserved=acquisitions.reserve({ requestId: saved.requestId,
       candidate: { indexerId: 7, guid: 'earlier-episode' },
       episodeIds: [1001], nowMs: 101 });
+    const candidate={indexerId:7,guid:'earlier-episode'};
+    acquisitions.bindPreparedTorrent({attemptId:reserved.attemptId,candidate,hash:'a'.repeat(40),nowMs:102});
+    acquisitions.beginDispatch({attemptId:reserved.attemptId,nowMs:103});
     const claim = queue.claimNext({ nowMs: 200 });
     assert.equal(claim.requestId, saved.requestId);
     assert.deepEqual(await reconcileUnresolvedAcquisitionClaims({ queue,

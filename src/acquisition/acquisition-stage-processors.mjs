@@ -256,6 +256,8 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         getPreferredFallback: requests.getPreferredFallback?.bind(requests),
         closePreferredWaits: requests.closePreferredWaits?.bind(requests),
         readChosenAttempt: input=>{
+          const selected=acquisitions.getObservedReleaseChoice?.(input);
+          if(selected)return selected;
           const owned=acquisitions.getOwnedObservedCandidate?.(input);
           if(owned?.state!=='owned_observed')return null;
           const attempt=acquisitions.getAttempt(owned.attemptId);

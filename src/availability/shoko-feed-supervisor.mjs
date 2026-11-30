@@ -65,7 +65,8 @@ export function createShokoFeedSupervisor({ connect, onGap,
     }
   };
   return {
-    getState() { return { state: feed && !stopping ? 'connected' : 'disconnected' }; },
+    getState() { return { state: feed && !stopping &&
+      (typeof feed.getState!=='function'||feed.getState().state==='connected') ? 'connected' : 'disconnected' }; },
     start() {
       if (started || stopping) return;
       started = true;
