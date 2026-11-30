@@ -90,6 +90,15 @@ export function updateReleasePreference(db,id,revision,preference,nowMs) {
   const current=readReleaseControl(db,id,nowMs);
   if(current.revision!==revision)return {state:'held',reason:'stale_release_selection'};
   const control={...current,preference,revision:revision+1};
+  // A future preference is independent of the already approved release.
+  // Advance only exact receipts at the current revision, under this same
+  // request transaction. Stale or genuinely changed choices stay invalid.
+  if(current.phase==='chosen' && db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_release_choices'").get()) {
+    db.prepare(`UPDATE acquisition_release_choices SET revision=?
+      WHERE revision=? AND selection_json=? AND attempt_id IN
+        (SELECT id FROM acquisition_attempts WHERE request_id=?)`)
+      .run(control.revision,current.revision,JSON.stringify(current.selection),id);
+  }
   db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify(control),id);
   if(preference===null)db.prepare('UPDATE preferred_release_waits SET closed_ms=? WHERE request_id=? AND closed_ms IS NULL AND first_seen_ms<=?').run(nowMs,id,nowMs);
   return {state:'updated',control};

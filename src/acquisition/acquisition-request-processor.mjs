@@ -84,10 +84,12 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     if(control && ['selecting','proposal'].includes(control.phase)) return held('release_selection_pending');
     let pinned=control?.phase==='chosen'?control.selection:null;
+    let legacyChoiceDisposition;
     if(pinned&&readChosenAttempt) {
       const owned=await readChosenAttempt({requestId,candidate:pinned.candidate,
         episodeIds:pinned.preview.episodeIds,files:pinned.preview.files,
         torrentHash:pinned.preview.torrentHash,revision:control.revision});
+      if(owned?.reason==='legacy_release_choice_reselection_required')legacyChoiceDisposition=owned;
       if(owned?.torrentHash===pinned.preview.torrentHash&&
           sameReleaseFiles(owned.files,pinned.preview.files)) {
         if(consumeReleaseChoice?.(requestId,control.revision)===false)return held('release_choice_changed');pinned=null;
@@ -155,6 +157,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         if(consumeReleaseChoice?.(requestId,control.revision)===false)return held('release_choice_changed');
         pinned=null;
       } else {
+        if(legacyChoiceDisposition)return legacyChoiceDisposition;
         request={...request,episodeIds:[...pinned.preview.episodeIds]};
       }
     }
