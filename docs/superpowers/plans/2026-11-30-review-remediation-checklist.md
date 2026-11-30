@@ -2,7 +2,7 @@
 
 Updated 30 November 2026 (Sydney). Reviewed fixes are merged and v0.0.342 is deployed. Official-image rehearsal preserved all 106 existing tables; live integrity, source/assets, security and bounded exact-file delivery checks passed.
 
-94 items are complete, verified or require no additional change; this includes existing behaviours and bounded investigations, not 94 new fixes. Four Cloudflare items are deferred by the owner. Five evidence items remain incomplete, including the additional historical-scroll item 103. Original IDs 1–102 are preserved.
+94 items are complete, verified or require no additional change; this includes existing behaviours and bounded investigations, not 94 new fixes. Seven items are deferred by the owner: Cloudflare configuration/history, original archive testing, and fresh acquisition/rescan proof. Two historical incident causes remain unverified (99 and 103). Original IDs 1–102 are preserved.
 
 Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-head Linux/browser/historical, Windows hashing, container and versioned publisher checks passed. No safety checks were weakened.
 
@@ -200,20 +200,20 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 57\. DEFERRED BY USER — Trusted-hop and forwarded-header configuration. Existing peer/account limits remain; no blanket proxy trust enabled.
 
+91\. DEFERRED BY USER / GENUINE EVENT REQUIRED — Installed rescan journal: 17 observed, 17 linked, 0 dispatch; 0 eligible pending candidates. Direct linking does not prove automatic dispatch. No claims reset or arrivals manufactured. A new genuine qualifying arrival is required.
+
 94\. DEFERRED BY USER — Cloudflare ingress configuration and normalization audit. Tested public anonymous URL variants return 401/404; that does not establish every ingress rule.
 
 96\. DEFERRED BY USER — Cloudflare analytics setting, actor and enablement history. Dashboard was signed out; no configuration changed.
 
 97\. DEFERRED BY USER — Historical claim of beacon errors on every page remains unproven. A beacon is present on one tested public edge and blocked by strict CSP; earlier NAS-side public HTML lacked it.
 
+98\. DEFERRED BY USER / ORIGINAL LINKS LOCATED — Original Negev_b19ef66_Review_Evidence.zip and Negev_v336_Review_Evidence.zip links located in the connected review chat. ChatGPT Library is signed out in the built-in browser; original bytes and acceptance run are still outstanding. Reconstructed evidence is published separately and is not labelled original.
+
+102\. DEFERRED BY USER / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Fresh acquisition testing deferred by the owner; no completed claim reactivated.
+
 ## Incomplete / evidence required
 
-91\. INCOMPLETE / GENUINE EVENT REQUIRED — Installed rescan journal: 17 observed, 17 linked, 0 dispatch; 0 eligible pending candidates. Direct linking does not prove automatic dispatch. No claims reset or arrivals manufactured. A new genuine qualifying arrival is required.
-
-98\. INCOMPLETE / ARCHIVE ACCESS REQUIRED — Original Negev_b19ef66_Review_Evidence.zip and Negev_v336_Review_Evidence.zip links located in the connected review chat. ChatGPT Library is signed out in the built-in browser; original bytes and acceptance run are still outstanding. Reconstructed evidence is published separately and is not labelled original.
-
 99\. INCOMPLETE / HISTORICAL TRACE UNAVAILABLE — No matching historical slow-request trace found in 79 retained logs. Current post-deployment HTML 33 ms; five anonymous session samples 26/24/11/12/12 ms. These measurements do not prove the cause of the earlier 30–60-second browser delay.
-
-102\. INCOMPLETE / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Missing title/episode requested for a normal new acquisition; no completed claim reactivated.
 
 103\. INCOMPLETE / HISTORICAL CAUSE UNVERIFIED — Exact cause of the historical 15-second scroll stall is not established. Controlled cold-detail regression is fixed and tested (39). Post-deployment authenticated scrolling must be recorded separately; a new measurement cannot establish the old incident’s cause.
