@@ -69,7 +69,6 @@ export async function previewRequestCandidate({ requestId, candidate,
   try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
   catch { /* The canonical title can still be used. */ }
   const queries = trustedReleaseQueries(detail.title, aliases);
-  const canonicalQuery = trustedReleaseQueries(detail.title)[0];
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
@@ -250,8 +249,9 @@ export async function previewRequestCandidate({ requestId, candidate,
       ({ name: file.name, size: file.size, state: 'unknown' })) };
   }
   return { state: 'preflight', requestId, anidbId: request.anidbId,
-    ...(searchQuery === canonicalQuery && firstQuery === detail.title ? {} : { searchQuery }),
-    ...(firstQuery === detail.title ? {} : { identityTitle: firstQuery }),
+    // Hydration can replace the canonical display title before submission.
+    // Retain the independently checked identity and exact retrieval query.
+    searchQuery, identityTitle: firstQuery,
     torrentHash: prepared.expected.hash.toLowerCase(),
     ...(shokoPreview ? { shokoPreview } : {}),
     ...(shokoPreviewConflict ? { shokoPreviewConflict } : {}),

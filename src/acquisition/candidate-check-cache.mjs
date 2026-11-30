@@ -50,6 +50,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       try {
         if (!row) return null;
         const result = JSON.parse(row.result_json);
+        if (result.state === 'preflight' && result._titleEvidenceRevision !== 1) return null;
+        delete result._titleEvidenceRevision;
         if (result.state === 'preflight' &&
             result.filesToExclude?.some(file => torrentFileKind(file.name) === 'video') &&
             result._mappingContextRevision !== 1) return null;
@@ -79,7 +81,10 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (!positive && !(result?.state === 'held' && deterministic.has(result.reason))) return;
       const safe = Object.fromEntries(fields.filter(key => result[key] !== undefined)
         .map(key => [key, result[key]]));
-      if (positive) safe._mappingContextRevision = 1;
+      if (positive) {
+        safe._mappingContextRevision = 1;
+        safe._titleEvidenceRevision = 1;
+      }
       if (result.reason === 'related_installment_mismatch') safe._relatedGuardRevision = relatedGuardRevision;
       if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;
       if (result.reason === 'shoko_preview_wrong_identity') safe._previewIdentityRevision = previewIdentityRevision;

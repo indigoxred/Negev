@@ -90,9 +90,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       request.episodeIds.some((id) => !catalogueIds.has(id))) {
     return held('target_missing');
   }
-  // Request preflight searches the canonical AniDB title but omits the
-  // query from its response. Reconstruct that same trusted query here rather
-  // than relying on a global Prowlarr query that the runtime does not set.
+  // Reconstruct a canonical query for legacy callers. Current preflights retain
+  // their retrieval query, which must still be independently trusted below.
   let selectedQuery = trustedReleaseQueries(detail.title)[0];
   let aliases = [];
   if (searchQuery !== undefined) {

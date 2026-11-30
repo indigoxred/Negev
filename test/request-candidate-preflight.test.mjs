@@ -79,7 +79,8 @@ test('preflight returns only provisional file and target evidence', async () => 
     } });
   assert.equal(preparedCalls, 1);
   assert.deepEqual(result, { state: 'preflight', requestId: 4,
-    anidbId: 42, torrentHash: 'a'.repeat(40), version: 'v1',
+    anidbId: 42, identityTitle: 'Example', searchQuery: 'Example',
+    torrentHash: 'a'.repeat(40), version: 'v1',
     totalBytes: 1_000, episodeIds: [1001],
     files: [{ name: 'Example - 01.mkv', size: 1_000,
       episodeIds: [1001] }], subtitles: [], filesToExclude: [],
@@ -428,7 +429,7 @@ test('an alias-only hit is revalidated through a trusted same-anime title', asyn
   assert.deepEqual(queries, ['Example', 'English Alias']);
   assert.equal(result.state, 'preflight');
   assert.equal(result.searchQuery, 'English Alias');
-  assert.equal(result.identityTitle, undefined);
+  assert.equal(result.identityTitle, 'Example');
 });
 
 test('a long canonical title preflights only its verified short alias', async () => {
@@ -679,4 +680,56 @@ test('a filename outage never masks confirmed contradictory absolute predictions
   prepare:async()=>({...prepared,totalBytes:5000,files:episodes.map((_,i)=>({name:'Example - '+(25+i)+'.mkv',size:1000}))}),
   offlineLookup:async({filename})=>{const n=Number(/- (\d+)/.exec(filename)[1]);if(n===29)return{status:503};if(n<27)return{status:204};const id=1001;return{status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,OriginalFilename:filename,ID:'offline://42-'+id,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:id,PercentageStart:0,PercentageEnd:100}]}}}});
  assert.equal(result.reason,'shoko_preview_wrong_identity');
+});
+
+test('a canonical title change after preview retains the checked identity and retrieval query', async () => {
+  const english = {...detail, title:'Voices of a Distant Star', total:1,
+    episodes:[detail.episodes[0]]};
+  const japanese = {...english, title:'Hoshi no Koe'};
+  const single = {...request, episodeIds:[1001]};
+  const selected = {...candidate, title:'Voices of a Distant Star [2002] 1080p',
+    evidence:'unverified', seeders:20};
+  const torrent = {...prepared, files:[{name:'Voices of a Distant Star [2002].mkv',size:1000}]};
+  for (const persisted of [false,true]) {
+    const saved = await previewRequestCandidate({requestId:4,candidate:selected,
+      readRequest:()=>single,loadDetail:async()=>english,prepare:async()=>torrent});
+    let submitted;
+    const process=createAcquisitionRequestProcessor({readRequest:()=>single,
+      ...(persisted?{readReleaseControl:()=>({phase:'chosen',revision:2,
+        selection:{candidate:selected,preview:JSON.parse(JSON.stringify(saved))}})}:{}),
+      discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,items:[selected]}),
+      previewCandidate:async()=>JSON.parse(JSON.stringify(saved)),
+      loadDetail:async()=>japanese,
+      submitCandidate:async input=>{submitted=input;return {state:'stopped_observed',attemptId:11};}});
+    assert.equal((await process({requestId:4})).state,'stopped_observed');
+    assert.equal(saved.identityTitle,english.title);
+    assert.equal(submitted.searchQuery,english.title);
+    assert.deepEqual(submitted.plannedFiles,saved.files);
+    assert.equal(submitted.expectedHash,saved.torrentHash);
+  }
+});
+
+test('hydration cannot change the chosen hash, file plan or episode consent', async () => {
+ const english={...detail,title:'Voices of a Distant Star',total:1,episodes:[detail.episodes[0]]};
+ const selected={...candidate,title:'Voices of a Distant Star 1080p',evidence:'unverified'};
+ const single={...request,episodeIds:[1001]};
+ const saved=await previewRequestCandidate({requestId:4,candidate:selected,
+  readRequest:()=>single,loadDetail:async()=>english,prepare:async()=>({...prepared,
+   files:[{name:'Voices of a Distant Star.mkv',size:1000}]})});
+ assert.equal(saved.state,'preflight');
+ for(const change of [
+  value=>({...value,torrentHash:'b'.repeat(40)}),
+  value=>({...value,files:[{...value.files[0],size:1001}]}),
+  value=>({...value,files:[{...value.files[0],name:'Another movie.mkv'}]}),
+  value=>({...value,episodeIds:[1002]}),
+ ]) {
+  let submits=0;
+  const process=createAcquisitionRequestProcessor({readRequest:()=>single,
+   readReleaseControl:()=>({phase:'chosen',revision:2,selection:{candidate:selected,preview:saved}}),
+   previewCandidate:async()=>change(saved),loadDetail:async()=>({...english,title:'Hoshi no Koe'}),
+   discoverCandidates:async()=>{throw Error('Chosen release must stay pinned');},
+   submitCandidate:async()=>{submits++;}});
+  assert.equal((await process({requestId:4})).reason,'release_choice_changed');
+  assert.equal(submits,0);
+ }
 });

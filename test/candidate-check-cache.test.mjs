@@ -133,7 +133,8 @@ test('legacy season-mismatch decisions are reconsidered without flushing other e
  cache=openCandidateCheckCache(dbPath,{now:()=>100});try{
   assert.equal(cache.get({request,candidate}),null);
   assert.equal(cache.get({request,candidate:other}).reason,'invalid_metainfo');
-  assert.equal(cache.get({request,candidate:positive}).state,'preflight');
+  assert.equal(cache.get({request,candidate:positive}),null,
+    'legacy positives also need their checked title and retrieval evidence refreshed');
   const result={state:'held',reason:'related_installment_mismatch'};cache.put({request,candidate,result});
   assert.deepEqual(cache.get({request,candidate}),result);cache.close();cache=openCandidateCheckCache(dbPath,{now:()=>101});assert.deepEqual(cache.get({request,candidate}),result);
  }finally{cache.close();await rm(dir,{recursive:true,force:true});}
@@ -183,5 +184,30 @@ test('new broad provenance rechecks legacy targeted rejection while preserving u
   assert.equal(cache.get({request,candidate}).reason,'shoko_preview_wrong_identity');
   cache.put({request,candidate:broad,result:{state:'preflight',episodeIds:[1001]}});
   cache.close();cache=openCandidateCheckCache(dbPath,{now:()=>102});assert.equal(cache.get({request,candidate:broad}).state,'preflight');
+ }finally{cache.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('legacy positive title evidence refreshes after restart without clearing unrelated negatives', async () => {
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-title-evidence-')),file=path.join(dir,'db.sqlite');
+ let cache=openCandidateCheckCache(file,{now:()=>100});
+ const other={...candidate,guid:'negative'};
+ const result={state:'preflight',identityTitle:'Example',searchQuery:'Example',episodeIds:[1001]};
+ cache.put({request,candidate,result});
+ cache.put({request,candidate:other,result:{state:'held',reason:'invalid_metainfo'}});
+ cache.close();
+ const raw=new DatabaseSync(file);
+ const row=raw.prepare("SELECT cache_key,result_json FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='preflight'").get();
+ const legacy=JSON.parse(row.result_json);delete legacy._titleEvidenceRevision;
+ delete legacy.identityTitle;delete legacy.searchQuery;
+ raw.prepare('UPDATE acquisition_candidate_checks SET result_json=? WHERE cache_key=?').run(JSON.stringify(legacy),row.cache_key);
+ const negative=raw.prepare("SELECT * FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='held'").get();
+ raw.close();cache=openCandidateCheckCache(file,{now:()=>101});
+ try {
+  assert.equal(cache.get({request,candidate}),null);
+  assert.equal(cache.get({request,candidate:other}).reason,'invalid_metainfo');
+  cache.put({request,candidate,result});cache.close();cache=openCandidateCheckCache(file,{now:()=>102});
+  assert.deepEqual(cache.get({request,candidate}),result);
+  const read=new DatabaseSync(file,{readOnly:true});
+  try {assert.deepEqual(read.prepare("SELECT * FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='held'").get(),negative);}finally{read.close();}
  }finally{cache.close();await rm(dir,{recursive:true,force:true});}
 });
