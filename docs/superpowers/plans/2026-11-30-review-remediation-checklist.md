@@ -3,13 +3,10 @@
 Stable numbering follows the user's approved list. Updated30 November2026.
 Status definitions: IN PROGRESS is not merged; PENDING needs work; BASELINE VERIFIED describes existing behavior, not a new fix; UNVERIFIED requires evidence. Production remains v340 until a separately recorded deployment.
 
-Latest local verification: items65–69 full native4661 passed,17 skipped,0 failed; independent37focused/no issues. Built-in account layouts360/375/709/1200 fit and align; no unsafe self controls. Items1–47 merged;remaining batches await CI/merge; conditional57 unverified. Deployment remains separate.
+Latest local verification: Discover shelf integration followup full native4663 passed,17 skipped,0 failed; independent114focused/no issues. Items1–49 merged;51–65/67 and shelf followup await CI/merge. Conditional57 and installed evidence remain unverified. Deployment remains separate.
 
 ## Implementation, in completion order
 
-48. FIXED / UNMERGED — Completed/cancelled groups start expanded; focused-request opening remains temporary.
-49. FIXED / UNMERGED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles.
-50. VERIFIED / NO CODE CHANGE — Public HTML checked30 Nov Sydney: HTTP200, no analytics script/beacon marker; strict CSP excludes analytics. Dashboard setting/actor/time remains separately unverified96.
 51. FIXED / UNMERGED — Page routing owns Requests/Admin reads, including initial entry; Discover avoids eager unrelated APIs.
 52. FIXED / UNMERGED — Service commits own automatic tracking, including pending/previews; real SQLite probe proves two writes become one.
 53. FIXED / UNMERGED — Admin request reference has its own line without a leading separator.
@@ -24,10 +21,7 @@ Latest local verification: items65–69 full native4661 passed,17 skipped,0 fail
 63. FIXED / UNMERGED — Original2,989,447B artwork loads once on demand, not at startup. Same URL/bytes/revalidation; not downloaded by app page.
 64. FIXED / UNMERGED — Legacy/release aliases share encoded bytes/tags, preserving distinct cache policies and security headers. Real route probe2compressions->1.
 65. FIXED / UNMERGED — Invitation dates include readable local date/time/zone using the Requests pattern; invalid dates remain unavailable.
-66. VERIFIED / NO CODE CHANGE — History headings and older-page feedback explicitly count loaded rows; preserve partial counts rather than invent totals.
 67. FIXED / UNMERGED — Account actions align in shared columns; phone grid wraps. Self-disable/delete absent; disabled-only delete unchanged.
-68. VERIFIED / NO CODE CHANGE — Presence, exact aired coverage, playable show items and scheduled episodes retain distinct labels; aggregation never implies completion.
-69. VERIFIED / NO CODE CHANGE — Existing Library service/HTTP already forwards validated cached exact regular coverage; cards show partial/full/aired fractions or unconfirmed fallback. No new provider reads or invented completeness.
 
 ## Complete / baseline verified
 
@@ -99,7 +93,19 @@ Latest local verification: items65–69 full native4661 passed,17 skipped,0 fail
 
 46. MERGED / VERIFIED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference. PR567 merge19a7763f2b65e026a0652bf5abf9c63205fc7c45, head71a4439 CI46319944432all3jobs success.
 
-47. MERGED / VERIFIED — Default Discover has independently loaded current-season released shelf and existing top-rated released catalogue. Explicit Release filter includes announcements; bookmark/continuation/session guards retained. Airing schedule remains separate. PR568 merge42acb80ef2b69885d0e4553813fbab8bad07398a, head6dd2873 CI46320311098all3jobs success.
+47. MERGED / VERIFIED — Default Discover has independently loaded current-season released shelf and existing top-rated released catalogue. Explicit Release filter includes announcements; bookmark/continuation/session guards retained. Airing schedule remains separate. PR568 merge42acb80ef2b69885d0e4553813fbab8bad07398a, head6dd2873 CI46320311098all3jobs success. Integration followup: pending shelf now survives main pagination while new filters still invalidate it; fixed/unmerged followupPR pending.
+
+48. MERGED / VERIFIED — Completed/cancelled groups start expanded; focused-request opening remains temporary. PR569 mergea4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, headcfbfcc4 CI46321886700all3jobs success.
+
+49. MERGED / VERIFIED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles. PR569 mergea4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, headcfbfcc4 CI46321886700all3jobs success.
+
+50. VERIFIED / NO CODE CHANGE — Public HTML checked30 Nov Sydney: HTTP200, no analytics script/beacon marker; strict CSP excludes analytics. Dashboard setting/actor/time remains separately unverified96.
+
+66. VERIFIED / NO CODE CHANGE — History headings and older-page feedback explicitly count loaded rows; preserve partial counts rather than invent totals.
+
+68. VERIFIED / NO CODE CHANGE — Presence, exact aired coverage, playable show items and scheduled episodes retain distinct labels; aggregation never implies completion.
+
+69. VERIFIED / NO CODE CHANGE — Existing Library service/HTTP already forwards validated cached exact regular coverage; cards show partial/full/aired fractions or unconfirmed fallback. No new provider reads or invented completeness.
 
 70. BASELINE VERIFIED — Loaded history counts/pagination feedback.
 71. BASELINE VERIFIED — Admin account rows fit phones.
