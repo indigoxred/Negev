@@ -135,7 +135,7 @@ for(const boundary of ['return','session','account','preference','cleared'])test
 });
 
 
-for(const obsolete of [false,true])test('default Discover Retry keeps both sections and the original guarded route: '+obsolete,async()=>{
+for(const obsolete of [false,true])test('default Discover Retry keeps the ranked default and the original guarded route: '+obsolete,async()=>{
   let healthy=false;const calls=[];
   const f=createBrowseFixture({location:{hash:'#/discover'},restoreRoutePosition(){},now:()=>Date.UTC(2026,10,30),
     api:async url=>{calls.push(url);return !healthy&&url.includes('year=0')?{state:'unavailable'}:{state:'ready',items:[],availableTags:[],nextAfter:null};}});
@@ -145,8 +145,8 @@ for(const obsolete of [false,true])test('default Discover Retry keeps both secti
   healthy=true;if(obsolete)f.deps.sessionResponses.invalidate();
   const before=calls.length;retry.listeners.get('click')();await new Promise(r=>setImmediate(r));
   assert.equal(f.deps.location.hash,'#/discover');
-  assert.equal(calls.length,before+(obsolete?0:2));
-  if(!obsolete){assert.equal(f.byId('discover-current-season').hidden,false);assert.equal(f.byId('discover-ranked-heading').hidden,false);}
+  assert.equal(calls.length,before+(obsolete?0:1));
+  if(!obsolete){assert.equal(f.byId('discover-ranked-heading').hidden,false);}
 });
 
 

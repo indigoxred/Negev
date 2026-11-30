@@ -28,7 +28,6 @@ export function createBrowseController({
   now = Date.now,
   clearTimeout = globalThis.clearTimeout
 }) {
-  let discoverShelfGeneration=0;
   let discoverWindow=null;
   const seasonWindowKey=({year,season,after=0,kind,tag,sort='newest',status='all',featured=false})=>
     JSON.stringify([year,season,after,kind,tag,sort,status,featured]);
@@ -37,9 +36,9 @@ export function createBrowseController({
     const saved=discoverWindow,list=byId('season-list');
     if(!saved||saved.route!==location.hash||saved.key!==seasonWindowKey(choice)||
         !sessionResponses.isCurrent(saved.session)||saved.userId!==state.user?.id||
-        saved.visibility!==visibility()||!saved.shelfState.ready||
+        saved.visibility!==visibility()||
         list.children.length!==saved.count||list.querySelector('.poster-card')!==saved.first)return false;
-    seasonalResponses.invalidate();discoverShelfGeneration++;
+    seasonalResponses.invalidate();
     stopBrowsePageObserver('discover');
     if(saved.nextAfter!==null)appendBrowsePageMarker('discover',list,retry=>
       loadSeasonal({...choice,after:saved.nextAfter,revision:saved.revision},0,retry));
@@ -326,9 +325,7 @@ export function createBrowseController({
     const append = continuation !== null;
     const previousWindow=discoverWindow;
     const rootAfter=append?(previousWindow?.after??0):(after??0);
-    const shelfState=append?(previousWindow?.shelfState??{ready:true}):{ready:!featured};
     if(!append)discoverWindow=null;
-    const shelfGeneration=append?discoverShelfGeneration:++discoverShelfGeneration;
     if (!append) { stopBrowsePageObserver('discover'); prefetchBudgets.discover.reset(); }
     const route = location.hash;
     const session = sessionResponses.current();
@@ -347,10 +344,7 @@ export function createBrowseController({
       byId('season-kind').value = kind;
       byId('season-sort').value = sort;
       byId('season-status').value=status;
-      byId('discover-current-season').hidden=!featured;
       byId('discover-ranked-heading').hidden=!featured;
-      byId('discover-current-list').replaceChildren();
-      byId('discover-current-state').textContent=featured?'Loading this season…':'';
       notice.textContent = year === 0 && season === 'ALL'
         ? 'Loading the anime catalogue…'
         : `Loading ${season === 'ALL' ? 'all seasons' : season.toLowerCase()} ${year || 'across all years'}…`;
@@ -365,20 +359,7 @@ export function createBrowseController({
       if (sort !== 'newest') params.set('sort', sort);
       if(status!=='all')params.set('status',status);
       const current=()=>sessionResponses.isCurrent(session)&&seasonalResponses.isCurrent(epoch)&&state.user?.id===userId&&location.hash===route;
-      const date=new Date(now()),currentYear=date.getUTCFullYear(),currentSeason=['WINTER','SPRING','SUMMER','FALL'][Math.floor(date.getUTCMonth()/3)];
-      const shelfCurrent=()=>sessionResponses.isCurrent(session)&&state.user?.id===userId&&location.hash===route&&shelfGeneration===discoverShelfGeneration;
       const mainRead=api(`/api/seasons?${params}`,{catalogueCurrent:current});
-      if(featured&&!append)void (async()=>{
-        let seasonPage;
-        try{seasonPage=await api(`/api/seasons?year=${currentYear}&season=${currentSeason}&status=released&sort=score_desc`,{catalogueCurrent:shelfCurrent});}
-        catch{seasonPage={state:'unavailable'};}
-        if(!shelfCurrent())return;
-        byId('discover-current-heading').textContent=`This season · ${seasonNames[currentSeason]} ${currentYear}`;
-        const shelf=byId('discover-current-list');
-        for(const item of seasonPage?.items?.slice(0,6)??[])shelf.append(trackedCard(discoveryCard(item,item.type),item));
-        byId('discover-current-state').textContent=seasonPage?.state==='unavailable'?'This season could not be loaded.':seasonPage?.state==='partial'?'Some title details could not be checked.':shelf.children.length?'': 'No verified released titles to show yet.';
-        shelfState.ready=true;
-      })().catch(()=>{if(shelfCurrent()){byId('discover-current-state').textContent='This season could not be loaded.';shelfState.ready=true;}});
       const page=await mainRead;
       if (!sessionResponses.isCurrent(session) ||
           !seasonalResponses.isCurrent(epoch) || state.user?.id !== userId ||
@@ -466,7 +447,7 @@ export function createBrowseController({
       // Session, visibility and DOM identity fence every Back restoration.
       if(!append||previousWindow?.route===route)discoverWindow={route,session,userId,
         visibility:visibility(),key:seasonWindowKey({year,season,after:rootAfter,kind,tag,sort,status,featured}),
-        after:rootAfter,shelfState,nextAfter:page.nextAfter,revision:page.catalogueRevision,
+        after:rootAfter,nextAfter:page.nextAfter,revision:page.catalogueRevision,
         count:list.children.length,first:list.querySelector('.poster-card')};
       if (page.nextAfter !== null) appendBrowsePageMarker('discover', list,
         (retry) => loadSeasonal({ year, season, after: page.nextAfter,
