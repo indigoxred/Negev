@@ -88,3 +88,13 @@ test('preview Grab reauthorizes after final coverage and rolls back its draft wh
  const result=await x.sessions.command(opened.previewId,7,{action:'choose',token:found.items[0].token,revision:1},async()=>++authorizations===1?null:{state:'held',reason:'account_access_changed'});
  assert.equal(result.reason,'account_access_changed');assert.equal(authorizations,2);assert.equal(x.sessions.selection.snapshot(id).phase,'selecting');assert.equal(x.requests.listRequests({requesterId:7}).items.length,0);assert.deepEqual(x.wakes,[]);
 });
+
+for(const permitted of [false,true])test('preview final commit rechecks future-group permission after later awaits: '+permitted,async t=>{
+ const x=await setup(t);const opened=await x.sessions.open(x.input),id=x.sessions.access(opened.previewId,7),found=await x.sessions.selection.search(id);
+ let checks=0,allowed=true;
+ const result=await x.sessions.command(opened.previewId,7,{action:'choose',revision:1,token:found.items[0].token,preferFutureGroup:true},async()=>{if(++checks===2)allowed=permitted;return null;},{canChangeFuturePreference:()=>allowed});
+ assert.ok(result.requestId);assert.ok(checks>=2);
+ const saved=x.requests.getReleaseControl(result.requestId,1000);
+ assert.equal(saved.preference?.group??null,permitted?'Group':null);
+ assert.equal(saved.selection.preview.torrentHash,preview.torrentHash);
+});

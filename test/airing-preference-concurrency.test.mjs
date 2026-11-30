@@ -90,3 +90,13 @@ test('revoking a session while title validation waits prevents the delayed prefe
  const result=await pending;assert.equal(result.statusCode,401,result.body);
  assert.deepEqual(x.accounts.getAiringPreferences({userId:x.user.id}),{mode:'library',trackedAnidbIds:[]});
 });
+
+test('single-device logout during title lookup prevents the delayed tracking commit',async t=>{
+ let release,started;const validating=new Promise(resolve=>started=resolve);
+ const x=await fixture(t,{confirmKnownTitle:async()=>{started();return new Promise(resolve=>release=resolve)}});
+ const pending=x.patch({action:'track',anidbId:22});await validating;
+ const logout=await x.app.inject({method:'POST',url:'/api/logout',headers:x.headers,payload:{everywhere:false}});
+ assert.equal(logout.statusCode,204);release(true);
+ const result=await pending;assert.equal(result.statusCode,401,result.body);
+ assert.deepEqual(x.accounts.getAiringPreferences({userId:x.user.id}),{mode:'library',trackedAnidbIds:[]});
+});

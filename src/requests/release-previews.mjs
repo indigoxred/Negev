@@ -98,7 +98,7 @@ export function createReleasePreviews({ requests, prepare, selectionOptions,
     drafts.set(id, session);
     return { state: 'preview', previewId, expiresMs: session.expiresMs };
   };
-  const command = async (token, userId, body, authorize, {preserveFuturePreference=false} = {}) => {
+  const command = async (token, userId, body, authorize, {preserveFuturePreference=false,canChangeFuturePreference} = {}) => {
     const id = access(token, userId);
     if (!id) return held('release_preview_expired');
     const session = drafts.get(id);
@@ -159,7 +159,7 @@ export function createReleasePreviews({ requests, prepare, selectionOptions,
         const denied = await authorizeMutation(); if (denied) return reject(denied);
       }
       const result = action === 'begin' ? selection.begin(id, body.mode, revision) :
-        action === 'choose' ? await selection.choose(id, body.token, revision, body.preferFutureGroup ?? false, authorizeMutation,{preserveFuturePreference}) :
+        action === 'choose' ? await selection.choose(id, body.token, revision, body.preferFutureGroup ?? false, authorizeMutation,{preserveFuturePreference,canChangeFuturePreference}) :
         action === 'auto' ? await selection.auto(id, revision, authorizeMutation) :
         action === 'preference' ? await selection.setPreference(id, body.group, revision, body.audio, authorizeMutation) :
         selection.decide(id, action, revision);
@@ -200,7 +200,11 @@ export function createReleasePreviews({ requests, prepare, selectionOptions,
       if (required.some(id => blocked.has(id))) return reject(held('target_already_owned'));
       if (session.expiresMs <= now()) return reject(held('release_preview_expired'));
       const denied = await authorizeMutation(); if (denied) return reject(denied);
-      const saved = requests.submit({ ...prepared.submission, initialReleaseControl: control });
+      // Coverage/prepare may yield after the draft choice. Preserve the prior
+      // hidden preference if permission changed before the durable commit.
+      const preserve=preserveFuturePreference || Boolean(canChangeFuturePreference && canChangeFuturePreference()!==true);
+      const committedControl=preserve?{...control,preference:before.preference??null}:control;
+      const saved = requests.submit({ ...prepared.submission, initialReleaseControl: committedControl });
       if (!saved.requestId) return reject(saved);
       // An existing request is never overwritten with an abandoned draft's choice.
       const actual = requests.getReleaseControl(saved.requestId, now());
