@@ -2,7 +2,7 @@
 
 Updated 30 November 2026 (Sydney). Reviewed fixes are merged and v0.0.342 is deployed. Official-image rehearsal preserved all 106 existing tables; live integrity, source/assets, security and bounded exact-file delivery checks passed.
 
-94 items are complete, verified or require no additional change; this includes existing behaviours and bounded investigations, not 94 new fixes. Seven items are deferred by the owner: Cloudflare configuration/history, original archive testing, and fresh acquisition/rescan proof. Two historical incident causes remain unverified (99 and 103). Original IDs 1–102 are preserved.
+93 items are complete, verified or require no additional change; this includes existing behaviours and bounded investigations, not 93 new fixes. Six items are deferred by the owner: Cloudflare configuration/history and fresh acquisition/rescan proof. Item 47 is reopened after live testing; original archive testing (98) is active again following the owner's clarification. Two historical incident causes remain unverified (99 and 103). Original IDs 1–102 are preserved.
 
 Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-head Linux/browser/historical, Windows hashing, container and versioned publisher checks passed. No safety checks were weakened.
 
@@ -100,7 +100,7 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 46\. MERGED / VERIFIED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference. PR #567 merge 19a7763f2b65e026a0652bf5abf9c63205fc7c45, head 71a4439 CI run 46319944432 all three jobs passed.
 
-47\. MERGED / VERIFIED — Default Discover has independently loaded current-season released shelf and existing top-rated released catalogue. Explicit Release filter includes announcements; bookmark/continuation/session guards retained. Airing schedule remains separate. PR #568 merge 42acb80ef2b69885d0e4553813fbab8bad07398a, head 6dd2873 CI run 46320311098 all three jobs passed. FollowupPR575 merged463f1d951b502a1d4bd2f49ffb43678e306a78fd; independent shelf generation preserves pagination and rejects late filters/sessions, CI run 46325673052 all three jobs passed.
+47\. REOPENED / FIX IN REVIEW — Live testing found that a changed catalogue continuation loses the default seasonal shelf when refreshed. Regression reproduced through the real continuation controls; fix retains featured context without reloading the shelf on every appended page. Default released ranking and separate Airing purpose remain unchanged. Prior work: PR #568 and #575.
 
 48\. MERGED / VERIFIED — Completed/cancelled groups start expanded; focused-request opening remains temporary. PR #569 merge a4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, head cfbfcc4 CI run 46321886700 all three jobs passed.
 
@@ -208,11 +208,11 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 97\. DEFERRED BY USER — Historical claim of beacon errors on every page remains unproven. A beacon is present on one tested public edge and blocked by strict CSP; earlier NAS-side public HTML lacked it.
 
-98\. DEFERRED BY USER / ORIGINAL LINKS LOCATED — Original Negev_b19ef66_Review_Evidence.zip and Negev_v336_Review_Evidence.zip links located in the connected review chat. ChatGPT Library is signed out in the built-in browser; original bytes and acceptance run are still outstanding. Reconstructed evidence is published separately and is not labelled original.
-
 102\. DEFERRED BY USER / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Fresh acquisition testing deferred by the owner; no completed claim reactivated.
 
 ## Incomplete / evidence required
+
+98\. ACTIVE / ORIGINAL LINKS LOCATED — Owner permits continuing with the original Negev_b19ef66_Review_Evidence.zip and Negev_v336_Review_Evidence.zip links found independently in the connected review chat. Original bytes and acceptance run remain outstanding; ChatGPT Library previously required sign-in in the built-in browser. Reconstructed evidence remains separate and is not labelled original.
 
 99\. INCOMPLETE / HISTORICAL TRACE UNAVAILABLE — No matching historical slow-request trace found in 79 retained logs. Current post-deployment HTML 33 ms; five anonymous session samples 26/24/11/12/12 ms. These measurements do not prove the cause of the earlier 30–60-second browser delay.
 
