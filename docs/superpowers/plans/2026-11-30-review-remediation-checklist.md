@@ -1,12 +1,12 @@
 # Review remediation checklist
 
-Updated 30 November 2026 (Sydney). All actionable code batches are merged to main after tests and independent review. These changes have not been deployed.
+Updated 30 November 2026 (Sydney). Reviewed fixes are merged and v0.0.342 is deployed. Official-image rehearsal preserved all 106 existing tables; live integrity, source/assets, security and bounded exact-file delivery checks passed.
 
-91 items are complete or verified, including existing behaviours; this is not a count of new fixes. The 12 unverified items follow at the end.
+94 items are complete, verified or require no additional change; this includes existing behaviours and bounded investigations, not 94 new fixes. Four Cloudflare items are deferred by the owner. Five evidence items remain incomplete, including the additional historical-scroll item 103. Original IDs 1–102 are preserved.
 
-Validation: 4,664 native tests passed, 17 skipped, zero failures. Exact-head Linux/browser/historical, Windows hashing and container CI passed. Fresh acceptance and the production dependency audit also passed.
+Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-head Linux/browser/historical, Windows hashing, container and versioned publisher checks passed. No safety checks were weakened.
 
-## Complete / verified
+## Complete / verified / not required
 
 1\. MERGED / VERIFIED — Matched-route policy enforced; PR #540 merge 0735db868e545966217cb2755a90bb19eafda8a5. Exact-head CI run 46301713241 passed all three jobs, including Linux browser and historical acceptance.
 
@@ -106,7 +106,7 @@ Validation: 4,664 native tests passed, 17 skipped, zero failures. Exact-head Lin
 
 49\. MERGED / VERIFIED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles. PR #569 merge a4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, head cfbfcc4 CI run 46321886700 all three jobs passed.
 
-50\. VERIFIED / NO CODE CHANGE — Public HTML checked30 Nov Sydney: HTTP200, no analytics script/beacon marker; strict CSP excludes analytics. Dashboard setting/actor/time remains separately unverified96.
+50\. VERIFIED / POLICY RETAINED — Negev adds no analytics script; strict CSP remains enforced. Post-deployment public-edge analytics marker: true. An injected Cloudflare beacon was observed before deployment and is blocked by CSP. Cloudflare configuration/history is deferred; absence everywhere is not claimed.
 
 51\. MERGED / VERIFIED — Page routing owns Requests/Admin reads, including initial entry; Discover avoids eager unrelated APIs. PR #570 merge 31e5746dd767d1434ed25493270c395de9fc32d6, head 5c23c3e CI run 46323119534 all three jobs passed.
 
@@ -158,15 +158,15 @@ Validation: 4,664 native tests passed, 17 skipped, zero failures. Exact-head Lin
 
 76\. BASELINE VERIFIED — v338 recent-baseline upgrade warning/commands.
 
-77\. BASELINE VERIFIED — Existingv340 installation/assets baseline remains recorded. This remediation is merged to main; it has not been deployed.
+77\. DEPLOYED / VERIFIED — v0.0.342 is installed and healthy. Official image and installed source match the released Git blobs; public versioned assets match the installation.
 
 78\. BASELINE VERIFIED — Session timeout/body-abort/retry behavior.
 
 79\. BASELINE VERIFIED — Local-only startup diagnostics.
 
-80\. REFRESHED / VERIFIED — Full native suite: 4,664 passed, 17 expected platform skips,zero failures; independent batch reviews and final integration review completed.
+80\. VERIFIED — Fresh native unit suite: 4,664 passed, 17 expected platform skips, zero failures. Exact-head Linux/browser, Windows hashing and container CI passed. Independent code, release and deployment-helper reviews completed.
 
-81\. REFRESHED / VERIFIED — User-authorized production registry audit:zero advisories across 90 dependencies.
+81\. VERIFIED — Fresh authorized production registry audit: zero advisories across 90 dependencies.
 
 82\. BASELINE VERIFIED — Ordinary-season and Airing acceptance positives.
 
@@ -182,36 +182,38 @@ Validation: 4,664 native tests passed, 17 skipped, zero failures. Exact-head Lin
 
 88\. BASELINE VERIFIED — Historical retired file full-inventory rediscovery fixture.
 
-89\. REFRESHED / VERIFIED — Fresh clean-head acceptance: 27 reconstructed scenarios, all separate groups and 11 pinned historical API checks passed. Groups overlap; no installed-event claim.
+89\. VERIFIED — Clean released-source acceptance: 27 reconstructed scenarios, all separate groups and 11 pinned historical API checks passed. Groups overlap; this is not installed automatic-rescan proof.
 
-90\. REFRESHED / VERIFIED — Published reconstructed ZIP unchanged:SHA256 add4faf0cae453bc2ac8859e0cfbf7c34614c87deda6322e90581b560a61ea49. Original archive remains missing (item 98).
+90\. VERIFIED — Published v0.0.342 reconstructed acceptance archive, SHA256 c7cc3de52304ade4a9081e631a843aa2aeb116c05339e93bdb5ddab255d372d8. This is new reproducible evidence; the original archive remains missing (98).
+
+92\. NOT REQUIRED AFTER INSTALLED AUDIT — The live bonus ledger has one row, already playable and inactive, with no hold reason. No terminal bonus rows need repair; no reset performed.
+
+93\. INSTALLED AUDIT COMPLETE / NO ADDITIONAL CHANGE — Five configured indexers checked; no configured credential values matched six GUIDs in nine saved controls. A 435-result current sample contained no credential-query/path GUIDs. Deployed public release IDs are opaque. This bounded audit cannot establish whether any historical browser response exposed a credential.
+
+95\. VERIFIED — Installed qBittorrent v5.3.0: valid-credential login and protected reads succeed; anonymous protected read returns 403. An isolated instance of the exact installed image returned 401 for bad synthetic credentials and 403 for its isolated ban; repeated gate reads made only one login attempt. Temporary instance removed. Production received no failed logins or deliberate bans.
 
 100\. MERGED / VERIFIED — Proved recovery of a real v0.0.336 saved attempt after its first descriptor export failed: no start on failure, another restart, then one add/start. Physical publication excludes the skipped OVA/exclusive subtitle and keeps the main subtitle. Controlled proof; no installed-prevalence claim. PR #576 merge 9fefb38d5336bdbae1898abf147323cb54962a63, head 6f891c3 CI run 46325676707 all three jobs passed.
 
-101\. VERIFIED — Latest source/test head 6f891c35db189a20762b7ad18893c4b4c4d7d24f passed exact-head Linux/browser/historical acceptance, Windows hashing and container CI run 46325676707. Final status-only documentation does not change that tested code.
+101\. VERIFIED — PR #578 exact head d1a19e09b2ff8e331c960fab856b9e78ce967319 passed all CI jobs (46336120214); released tree 309f9c3b81b17a3ec0b04eb048c7b8a4d1c8ee53 matches it. Tagged v0.0.342 publisher passed after fetching full historical Git objects. Failed unpublished v0.0.341 tag retained; no safety tests skipped. Final status-only documentation changes no tested application code.
 
-## Unverified / evidence required
+## Deferred by owner
 
-57\. CONDITIONAL / UNVERIFIED — No installed trusted-hop/header-stripping proof. Existing 5 proxy-budget controls pass; safe peer/account fallback retained. Asked for ingress configuration; no blanket trust enabled.
+57\. DEFERRED BY USER — Trusted-hop and forwarded-header configuration. Existing peer/account limits remain; no blanket proxy trust enabled.
 
-91\. UNVERIFIED — Genuine installed unattended rescan dispatch plus same-attempt/exact-file public proof. Prior 29 November snapshot had 13 observed/linked events and zero dispatch; not a current-event or new-code qualification.
+94\. DEFERRED BY USER — Cloudflare ingress configuration and normalization audit. Tested public anonymous URL variants return 401/404; that does not establish every ingress rule.
 
-92\. UNVERIFIED — Which historical terminal bonus rows actually need repair; no blanket reset.
+96\. DEFERRED BY USER — Cloudflare analytics setting, actor and enablement history. Dashboard was signed out; no configuration changed.
 
-93\. UNVERIFIED — Installed tracker credential exposure through provider GUIDs.
+97\. DEFERRED BY USER — Historical claim of beacon errors on every page remains unproven. A beacon is present on one tested public edge and blocked by strict CSP; earlier NAS-side public HTML lacked it.
 
-94\. UNVERIFIED — Deployed ingress normalization of bypass representations.
+## Incomplete / evidence required
 
-95\. UNVERIFIED — Installed/supported qBittorrent auth-code semantics.
+91\. INCOMPLETE / GENUINE EVENT REQUIRED — Installed rescan journal: 17 observed, 17 linked, 0 dispatch; 0 eligible pending candidates. Direct linking does not prove automatic dispatch. No claims reset or arrivals manufactured. A new genuine qualifying arrival is required.
 
-96\. UNVERIFIED — Cloudflare analytics setting/actor/enablement time.
+98\. INCOMPLETE / ARCHIVE ACCESS REQUIRED — Original Negev_b19ef66_Review_Evidence.zip and Negev_v336_Review_Evidence.zip links located in the connected review chat. ChatGPT Library is signed out in the built-in browser; original bytes and acceptance run are still outstanding. Reconstructed evidence is published separately and is not labelled original.
 
-97\. UNVERIFIED HISTORICAL CLAIM — Beacon console error on every page was not established. Current public HTML has no injected analytics script/marker; dashboard history remains unverified (item 96).
+99\. INCOMPLETE / HISTORICAL TRACE UNAVAILABLE — No matching historical slow-request trace found in 79 retained logs. Current post-deployment HTML 33 ms; five anonymous session samples 26/24/11/12/12 ms. These measurements do not prove the cause of the earlier 30–60-second browser delay.
 
-98\. UNVERIFIED — Original acceptance archive remains unavailable.
+102\. INCOMPLETE / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Missing title/episode requested for a normal new acquisition; no completed claim reactivated.
 
-99\. UNVERIFIED — Historic 30–60 second login-delay cause.
-
-102\. UNVERIFIED — Actual installed download/import/exact-file playback workflow beyond controlled probes.
-
-103\. UNVERIFIED — Exact cause of the historical 15-second scroll stall and installed performance after the item 39 change.
+103\. INCOMPLETE / HISTORICAL CAUSE UNVERIFIED — Exact cause of the historical 15-second scroll stall is not established. Controlled cold-detail regression is fixed and tested (39). Post-deployment authenticated scrolling must be recorded separately; a new measurement cannot establish the old incident’s cause.

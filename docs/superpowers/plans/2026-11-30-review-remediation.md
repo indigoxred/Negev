@@ -18,7 +18,7 @@ Spec: the user's approved 102-entry numbered checklist in this chat, recorded in
 - Keep Discover distinct from Airing. History expanded by default and choice remembered. Analytics off; no CSP relaxation. Keep current navigation breakpoint.
 - Never mark installed proof complete from controlled fixtures; no fabricated media/events.
 - Optional items are now authorized for investigation and sensible improvements; if measurement does not justify a change, record the evidence/ruling rather than churn code.
-- Preserve stable IDs1–102. Each entry records pending, in progress, fixed/unmerged, merged/verified, baseline verified, or unverified evidence.
+- Preserve original IDs 1–102 and the added item 103. Each entry records pending, in progress, fixed/unmerged, merged/verified, baseline verified, or unverified evidence.
 
 ## Review focus
 
@@ -56,6 +56,8 @@ Each batch follows: RED new regressions; verify intended failures; minimal GREEN
 
 ## Progress
 
-Completed 30 November 2026. All actionable implementation batches were independently reviewed, tested and merged in order (PRs 540–576). The final main tree exactly matched the tested PR 576 tree. Final native suite: 4,664 passed, 17 skipped, zero failures; Linux browser/historical, Windows hashing and container CI passed. Fresh acceptance and the registry audit passed.
+Updated 30 November 2026. Reviewed implementation batches are merged through PR 578, and v0.0.342 is deployed. The failed v0.0.341 publisher was corrected by fetching pinned historical Git objects; no safety tests were skipped. PR CI and the corrected publisher passed.
 
-The [numbered checklist](2026-11-30-review-remediation-checklist.md) records 91 complete/verified items, including existing behaviours, and 12 unverified evidence items. Conditional trusted-ingress handling remains unenabled without configuration proof. No deployment was performed.
+Fresh native unit suite: 4,664 passed, 17 skipped, zero failures. Official-image rehearsal preserved 106 existing tables and columns and was idempotent. Installed source/public assets, database integrity, credentials, runtime settings, public access controls and bounded exact-file delivery passed post-deployment checks.
+
+The [numbered checklist](2026-11-30-review-remediation-checklist.md) records 94 complete/verified/not-required items, four Cloudflare items deferred by the owner, and five incomplete evidence items. Original archive links are located but need ChatGPT Library authentication. Authenticated live UI checks need Negev sign-in; a fresh acquisition needs genuine missing media. No automatic-rescan candidate exists. Historical login/scroll causes remain unproven.
