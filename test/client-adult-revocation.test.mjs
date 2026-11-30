@@ -136,10 +136,10 @@ test('successful filtered responses synchronize permission while ordinary forbid
   assert.equal(refreshes, 1, 'an unchanged blocked title does not refresh or sign out');
 });
 
-for(const transition of ['account','permission'])test('current-season metadata is cleared on '+transition+' change',()=>{
- const f=fixture();f.byId('discover-current-list').replaceChildren({text:'Prior title'});
+for(const transition of ['account','permission'])test('Discover metadata is cleared on '+transition+' change',()=>{
+ const f=fixture();f.byId('season-list').replaceChildren({text:'Prior title'});
  f.controller.showSession({user:{id:transition==='account'?2:1,role:'member',adultAllowed:false},csrfToken:'fresh'});
- assert.deepEqual(f.byId('discover-current-list').children,[]);
+ assert.deepEqual(f.byId('season-list').children,[]);
 });
 
 test('session startup delegates page reads to routing without unrelated request/admin traffic',async()=>{
