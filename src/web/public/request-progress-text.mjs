@@ -165,8 +165,11 @@ export function requestHasPendingAcquisition(item) {
       p.targetCount>0&&p.publicVerifiedTargets===p.targetCount);
 }
 export function requestNeedsReleaseChoice(item) {
-  return requestHasPendingAcquisition(item)&&['selecting','proposal'].includes(item?.releaseSelection?.phase)&&
-    !['active','queued'].includes(item?.progress?.transfer?.transferState);
+  const choice = item?.releaseSelection;
+  return requestHasPendingAcquisition(item)&&(choice?.phase==='chosen'&&
+    choice.mode==='manual'&&choice.reselectionRequired===true ||
+    ['selecting','proposal'].includes(choice?.phase)&&
+    !['active','queued'].includes(item?.progress?.transfer?.transferState));
 }
 export function requestCanEditReleasePreference(item) {
   return item?.status==='held'&&item.kind==='series'&&item.monitorFuture===true&&!item.watchClosed;

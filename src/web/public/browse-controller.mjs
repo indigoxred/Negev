@@ -32,9 +32,10 @@ export function createBrowseController({
   const seasonWindowKey=({year,season,after=0,kind,tag,sort='newest',status='all',featured=false})=>
     JSON.stringify([year,season,after,kind,tag,sort,status,featured]);
   const visibility=()=>JSON.stringify([state.showAdult,state.showChinese,state.preferEnglish]);
-  function resumeSeasonal(choice){
+  function resumeSeasonal(choice,{fromTitle=false,titleOriginRoute=null,freshNavigation=false}={}){
     const saved=discoverWindow,list=byId('season-list');
-    if(!saved||saved.route!==location.hash||saved.key!==seasonWindowKey(choice)||
+    if(!fromTitle||freshNavigation||!saved||titleOriginRoute!==saved.route||
+        saved.route!==location.hash||saved.key!==seasonWindowKey(choice)||
         !sessionResponses.isCurrent(saved.session)||saved.userId!==state.user?.id||
         saved.visibility!==visibility()||
         list.children.length!==saved.count||list.querySelector('.poster-card')!==saved.first)return false;

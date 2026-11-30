@@ -170,12 +170,12 @@ export function createDetailController({
             (status.lastVerifiedAvailableCount ?? status.recentAvailableCount) -
               status.recentAvailableCount);
           const olderText = olderCount
-            ? ` · ${olderCount} found earlier, recheck needed` : '';
+            ? ` · ${olderCount} earlier result${olderCount===1?'':'s'} expired; check again. Other episode checks may be newer.` : '';
           progress.textContent = status.totalCount === null
             ? `Loading the episode list…${olderText}`
-            : `${status.state === 'done' ? 'Finished: ' : ''}` +
+            : `${status.state === 'done' ? 'Last whole-title check: ' : 'Whole-title check: '}` +
               `${status.checkedCount} of ${status.totalCount} checked · ` +
-              `${status.recentAvailableCount} playable in Plex${olderText}`;
+              `${status.recentAvailableCount} verified by this check${olderText}`;
         }
         if (['loading', 'checking'].includes(status.state)) {
           pollTimer = setTimeout(() => { void showProgress(); }, 15_000);
