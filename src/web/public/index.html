@@ -131,7 +131,7 @@
         </section>
       </section>
       <section id="view-airing" class="page-view" hidden>
-        <header class="page-head"><h1>Airing</h1></header><div class="browse-search-lane airing-search-lane">            <label class="browse-query"><span class="sr-only">Search all anime</span>
+        <header class="page-head"><h1>Airing</h1><button id="jump-weekly" class="quiet weekly-jump" type="button">Jump to this week ↓</button></header><div class="browse-search-lane airing-search-lane">            <label class="browse-query"><span class="sr-only">Search all anime</span>
               <input id="airing-query" type="search" minlength="2" maxlength="120" placeholder="Search all anime…" autocomplete="off">
             </label>
             <button id="airing-search-button" class="primary" type="button">Search</button><button id="airing-filters-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="airing-form">Filters</button>            <label class="browse-sort"><span class="sr-only">Sort</span><select id="airing-sort" form="airing-form" name="sort">
@@ -180,8 +180,8 @@
           <div id="airing-active-filters" class="active-filters" aria-label="Active Airing filters" hidden></div><p id="airing-season-state" class="muted" role="status"></p>
           <div id="airing-season-list" class="poster-grid"></div>
         </section>
-        <section class="section" aria-labelledby="weekly-title"><div class="section-head"><h2 id="weekly-title">This week's episodes</h2></div>
-        <div id="airing-state" class="muted"></div>
+        <section class="section" aria-labelledby="weekly-title"><div class="section-head"><h2 id="weekly-title" tabindex="-1">Titles scheduled this week</h2></div>
+        <p class="muted">One entry per title, showing its earliest scheduled episode this week. Availability is checked separately.</p><div id="airing-state" class="muted"></div>
         <div id="airing-list" class="poster-grid"><p class="muted">Loading this week's schedule…</p></div>
         </section>
       </section>

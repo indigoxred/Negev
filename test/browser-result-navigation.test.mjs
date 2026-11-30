@@ -15,6 +15,6 @@ test('actual app links, title focus, back-to-result focus and Requests button st
   });
   const match=/<pre id="navigation-result"[^>]*>([^<]+)<\/pre>/.exec(html);assert.ok(match,'real browser completed navigation sequence');
   assert.ok(!match[1].startsWith('ERROR'),match[1]);assert.deepEqual(JSON.parse(match[1].replaceAll('&quot;','"')),
-   {discoverHref:'#/title/42',searchHref:'#/title/42',titleFocus:'main-content',discoverReturn:true,searchReturn:true,weeklyReturn:true,role:'group',watchingPressed:true,historyPressed:true});
+   {discoverHref:'#/title/42',searchHref:'#/title/42',titleFocus:'main-content',discoverReturn:true,searchReturn:true,weeklyReturn:true,weeklyJump:true,role:'group',watchingPressed:true,historyPressed:true});
  }finally{await fixture.close();await rm(profile,{recursive:true,force:true});}
 });

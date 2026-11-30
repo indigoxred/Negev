@@ -18,6 +18,7 @@ export async function navigationPageServer({checkScript}={}){
   await until(()=>location.hash==='#/discover?q=fixture'&&document.querySelector('#results a.result')!==result&&document.activeElement===document.querySelector('#results a.result'));
   const searchReturn=true;location.hash='#/airing';
   await until(()=>document.querySelector('#airing-list button.result')&&document.querySelector('#airing-season-list a.poster-card'));
+  document.querySelector('#jump-weekly').click();const weeklyJump=document.activeElement.id==='weekly-title';
   const weekly=document.querySelector('#airing-list button.result'),ongoing=document.querySelector('#airing-season-list a.poster-card');weekly.focus();weekly.click();
   await until(()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
   await until(()=>location.hash==='#/airing'&&document.querySelector('#airing-list button.result')!==weekly&&document.querySelector('#airing-season-list a.poster-card')!==ongoing&&document.querySelector('#airing-season-list a.poster-card')&&document.activeElement===document.querySelector('#airing-list button.result'));
@@ -25,7 +26,7 @@ export async function navigationPageServer({checkScript}={}){
   const group=document.querySelector('.request-tabs'),historyButton=group.querySelector('[data-request-tab=history]'),watching=group.querySelector('[data-request-tab=watching]');
   watching.click();const watchingPressed=watching.getAttribute('aria-pressed')==='true'&&historyButton.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-watching').hidden;
   historyButton.click();const historyPressed=historyButton.getAttribute('aria-pressed')==='true'&&watching.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-history').hidden;
-  const out=document.createElement('pre');out.id='navigation-result';out.hidden=true;out.textContent=JSON.stringify({discoverHref,searchHref,titleFocus,discoverReturn,searchReturn,weeklyReturn,role:group.getAttribute('role'),watchingPressed,historyPressed});document.body.append(out);
+  const out=document.createElement('pre');out.id='navigation-result';out.hidden=true;out.textContent=JSON.stringify({discoverHref,searchHref,titleFocus,discoverReturn,searchReturn,weeklyReturn,weeklyJump,role:group.getAttribute('role'),watchingPressed,historyPressed});document.body.append(out);
  })().catch(error=>{const out=document.createElement('pre');out.id='navigation-result';out.textContent='ERROR '+error.message;document.body.append(out);});`;
  const server=createServer(async(req,res)=>{
   try{
