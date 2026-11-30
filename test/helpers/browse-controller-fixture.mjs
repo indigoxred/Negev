@@ -18,7 +18,7 @@ export function createBrowseFixture(overrides = {}) {
     libraryResponses: createResponseEpoch(), seasonalResponses: createResponseEpoch(),
     genreSelections: { airing: new Set(), season: new Set() },
     api: () => new Promise(() => {}), location: { hash: '#/library' },
-    window: { scrollY: 0, innerHeight: 900 }, document: { createDocumentFragment: () => element() },
+    window: { scrollY: 0, innerHeight: 900 }, document: { createDocumentFragment: () => element(),createTextNode:value=>element('#text',value) },
     ...overrides };
   return { controller: createBrowseController(deps), deps, nodes, byId };
 }

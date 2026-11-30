@@ -1,3 +1,4 @@
+import { correspondenceLevel } from '../acquisition/release-selection.mjs';
 const pick=(value,keys)=>Object.fromEntries(keys.filter(key=>value?.[key]!==undefined).map(key=>[key,value[key]]));
 const candidateView=(candidate,index=0)=>{
  const resolution=Number.isSafeInteger(candidate?.resolution)&&candidate.resolution>0?candidate.resolution:null;
@@ -24,7 +25,7 @@ const inspectionView=(value,targets)=>{
   .filter(proof=>files.some(file=>file.name===proof.name&&file.size===proof.size))
   .map(proof=>pick(proof,['name','size','state'])):[];
  return {...pick(value,['state','requestId','selectionStatus','reason','coverage']),
-  files,metadataHidden:true,
+  files,metadataHidden:true,registration:correspondenceLevel(value),
   ...(Array.isArray(value?.episodeIds)?{episodeIds:value.episodeIds.filter(id=>targets.has(id))}:{}),
   ...(value?.correspondence?{correspondence:{files:correspondence}}:{})};
 };

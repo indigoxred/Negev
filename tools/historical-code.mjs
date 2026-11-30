@@ -14,6 +14,8 @@ export async function materializeHistoricalCode({repo,output,tag,roots}) {
   if(!pinned[tag]||!Array.isArray(roots)||!roots.length)throw Error('Unsupported historical qualification');
   const git=args=>{
     const result=spawnSync('git',args,{cwd:repo,encoding:'utf8',windowsHide:true,maxBuffer:4000000});
+    if(result.error?.code==='ENOENT')throw Error('Git executable unavailable; install Git and ensure it is on PATH',{cause:result.error});
+    if(result.error)throw Error('Git could not be run; check its installation and executable permissions',{cause:result.error});
     if(result.status!==0)throw Error('Historical Git object unavailable; fetch the pinned '+tag+' tag first');
     return result.stdout;
   };

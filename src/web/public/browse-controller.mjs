@@ -29,6 +29,22 @@ export function createBrowseController({
   clearTimeout = globalThis.clearTimeout
 }) {
   let discoverShelfGeneration=0;
+  let discoverWindow=null;
+  const seasonWindowKey=({year,season,after=0,kind,tag,sort='newest',status='all',featured=false})=>
+    JSON.stringify([year,season,after,kind,tag,sort,status,featured]);
+  const visibility=()=>JSON.stringify([state.showAdult,state.showChinese,state.preferEnglish]);
+  function resumeSeasonal(choice){
+    const saved=discoverWindow,list=byId('season-list');
+    if(!saved||saved.route!==location.hash||saved.key!==seasonWindowKey(choice)||
+        !sessionResponses.isCurrent(saved.session)||saved.userId!==state.user?.id||
+        saved.visibility!==visibility()||!saved.shelfState.ready||
+        list.children.length!==saved.count||list.querySelector('.poster-card')!==saved.first)return false;
+    seasonalResponses.invalidate();discoverShelfGeneration++;
+    stopBrowsePageObserver('discover');
+    if(saved.nextAfter!==null)appendBrowsePageMarker('discover',list,retry=>
+      loadSeasonal({...choice,after:saved.nextAfter,revision:saved.revision},0,retry));
+    restoreRoutePosition();return true;
+  }
   let airingFilters = { year: 0, season: 'ALL', kind: 'all', tag: '', sort: 'popular_desc' };
   const seasonNames={WINTER:'Winter',SPRING:'Spring',SUMMER:'Summer',FALL:'Fall'};
   const upcoming=item=>['UPCOMING','NOT_YET_RELEASED','ANNOUNCED'].includes(String(item.releaseStatus??'').toUpperCase());
@@ -295,19 +311,23 @@ export function createBrowseController({
     render();
   }
 
-  function catalogueReadError(notice, list) {
+  function catalogueReadError(notice, list, retryLoad) {
     notice.className = 'catalogue-error';
     const copy = element('span');
     copy.append(element('strong', 'The catalogue could not be refreshed'),
       element('p', list.querySelector('.poster-card') ? 'Your previous results are still shown.' : 'Try again to load titles.', 'muted'));
     const retry = element('button', 'Retry', 'primary');
-    retry.addEventListener('click', () => byId('season-form').requestSubmit());
+    retry.addEventListener('click', retryLoad);
     notice.replaceChildren(copy, retry);
   }
 
   async function loadSeasonal({ year, season, after, kind, tag, sort = 'newest', status = 'all', featured = false, revision },
     scoreRefresh = 0, continuation = null) {
     const append = continuation !== null;
+    const previousWindow=discoverWindow;
+    const rootAfter=append?(previousWindow?.after??0):(after??0);
+    const shelfState=append?(previousWindow?.shelfState??{ready:true}):{ready:!featured};
+    if(!append)discoverWindow=null;
     const shelfGeneration=append?discoverShelfGeneration:++discoverShelfGeneration;
     if (!append) { stopBrowsePageObserver('discover'); prefetchBudgets.discover.reset(); }
     const route = location.hash;
@@ -316,6 +336,11 @@ export function createBrowseController({
     const userId = state.user?.id;
     const list = byId('season-list');
     const notice = byId('season-state');
+    const retryLoad=()=>{
+      if(!sessionResponses.isCurrent(session)||!seasonalResponses.isCurrent(epoch)||
+          state.user?.id!==userId||location.hash!==route)return;
+      void loadSeasonal({year,season,after,kind,tag,sort,status,featured,revision});
+    };
     if (!append) {
       byId('season-year').value = String(year);
       byId('season-name').value = season;
@@ -352,19 +377,20 @@ export function createBrowseController({
         const shelf=byId('discover-current-list');
         for(const item of seasonPage?.items?.slice(0,6)??[])shelf.append(trackedCard(discoveryCard(item,item.type),item));
         byId('discover-current-state').textContent=seasonPage?.state==='unavailable'?'This season could not be loaded.':seasonPage?.state==='partial'?'Some title details could not be checked.':shelf.children.length?'': 'No verified released titles to show yet.';
-      })().catch(()=>{if(shelfCurrent())byId('discover-current-state').textContent='This season could not be loaded.';});
+        shelfState.ready=true;
+      })().catch(()=>{if(shelfCurrent()){byId('discover-current-state').textContent='This season could not be loaded.';shelfState.ready=true;}});
       const page=await mainRead;
       if (!sessionResponses.isCurrent(session) ||
           !seasonalResponses.isCurrent(epoch) || state.user?.id !== userId ||
           location.hash !== route) return;
       if(page.state==='changed') {
         if(continuation)continuation.showChanged(()=>loadSeasonal({year,season,kind,tag,sort,status,featured,after:0}));
-        else catalogueReadError(notice,list);
+        else catalogueReadError(notice,list,retryLoad);
         return;
       }
       if (page.state === 'unavailable') {
         if (append) continuation.showError();
-        else catalogueReadError(notice, list);
+        else catalogueReadError(notice, list,retryLoad);
         return;
       }
       syncCatalogueYears(page.availableYears,'season-year',year);
@@ -399,9 +425,16 @@ export function createBrowseController({
           active.hidden = labels.length === 0;
         }
       }
-      if (page.items.length === 0 && page.nextAfter === null) list.append(element('p',
-        'No verified titles on this page. Search may find titles missing from the season map.',
-        'empty-state'));
+      if (page.items.length === 0 && page.nextAfter === null) {
+        const empty=element('p',status==='released'
+          ? 'No released titles match these filters. Announced titles are hidden. '
+          : 'No verified titles on this page. Search may find titles missing from the season map.','empty-state');
+        if(status==='released'){
+          const include=element('a','Include announced titles','text-link');
+          include.href=seasonRoute(year,season,0,{kind,tag,sort,status:'all'});empty.append(include);
+        }
+        list.append(empty);
+      }
       for (const item of page.items) {
         const button = markAdult(element('a', undefined, 'poster-card'), item);
         button.href = titleRoute(item.anidbId);
@@ -429,6 +462,12 @@ export function createBrowseController({
         state.searchItems.set(item.anidbId, item);
         list.append(trackedCard(button, item));
       }
+      // Retain the one currently rendered window, not a second catalogue.
+      // Session, visibility and DOM identity fence every Back restoration.
+      if(!append||previousWindow?.route===route)discoverWindow={route,session,userId,
+        visibility:visibility(),key:seasonWindowKey({year,season,after:rootAfter,kind,tag,sort,status,featured}),
+        after:rootAfter,shelfState,nextAfter:page.nextAfter,revision:page.catalogueRevision,
+        count:list.children.length,first:list.querySelector('.poster-card')};
       if (page.nextAfter !== null) appendBrowsePageMarker('discover', list,
         (retry) => loadSeasonal({ year, season, after: page.nextAfter,
           kind, tag, sort, status, featured, revision:page.catalogueRevision }, 0, retry));
@@ -449,7 +488,7 @@ export function createBrowseController({
           !seasonalResponses.isCurrent(epoch) || state.user?.id !== userId ||
           location.hash !== route) return;
       if (append) continuation.showError();
-      else catalogueReadError(notice, list);
+      else catalogueReadError(notice, list,retryLoad);
     }
   }
 
@@ -723,5 +762,5 @@ export function createBrowseController({
   };
   function handleWeeklyJump(){const heading=byId('weekly-title');heading.focus({preventScroll:true});heading.scrollIntoView({block:'start',behavior:'auto'});}
 
-  return { handleWeeklyJump, loadLibrary, loadSeasonal, loadAiring, loadCurrentAiring, seasonChoice, stopLibraryPageObserver, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
+  return { handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, stopLibraryPageObserver, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
 }

@@ -107,3 +107,58 @@ for (const boundary of ['session', 'route']) {
     assert.deepEqual(f.byId('library-list').children, []);
   });
 }
+
+
+for(const boundary of ['return','session','account','preference','cleared'])test('Discover restores its complete loaded window only in the original scope: '+boundary,async t=>{
+  const previous=globalThis.IntersectionObserver;globalThis.IntersectionObserver=class{observe(){}disconnect(){}};t.after(()=>globalThis.IntersectionObserver=previous);
+  let reads=0;const choice={year:0,season:'ALL',after:0,kind:'all',tag:'',sort:'score_desc',status:'released',featured:false};
+  const f=createBrowseFixture({location:{hash:'#/discover?sort=score_desc'},api:async url=>{
+    reads++;const after=Number(new URL(url,'http://local').searchParams.get('after')??0);
+    return{state:'ready',items:Array.from({length:18},(_,i)=>({anidbId:after+i+1,title:'Title '+(after+i+1)})),availableTags:[],nextAfter:after+18,catalogueRevision:'a'.repeat(64)};
+  },markAdult:n=>n,titleLabel:item=>f.deps.element('span',item.title),posterImage:()=>f.deps.element('img'),trackedCard:n=>n,restoreRoutePosition:()=>{}});
+  f.byId('season-form').querySelector=()=>f.deps.element();
+  await f.controller.loadSeasonal(choice);
+  await f.controller.loadSeasonal({...choice,after:18},0,{showError:()=>assert.fail('unexpected error')});
+  await f.controller.loadSeasonal({...choice,after:36},0,{showError:()=>assert.fail('unexpected error')});
+  const list=f.byId('season-list'),card45=list.querySelectorAll('.poster-card')[44];assert.ok(card45);
+  f.controller.stopBrowsePageObserver('discover');f.deps.location.hash='#/title/45';
+  f.deps.location.hash='#/discover?sort=score_desc';
+  if(boundary==='session')f.deps.sessionResponses.invalidate();
+  if(boundary==='account')f.deps.state.user={id:2};
+  if(boundary==='preference')f.deps.state.showAdult=false;
+  if(boundary==='cleared')list.replaceChildren();
+  assert.equal(f.controller.resumeSeasonal?.(choice)??false,boundary==='return');
+  if(boundary==='return'){
+    assert.equal(list.querySelectorAll('.poster-card').length,54);assert.equal(list.querySelectorAll('.poster-card')[44],card45);assert.equal(reads,3);
+    assert.ok(list.nextSibling,'continuation is rearmed from the saved revision and offset');
+  }
+});
+
+
+for(const obsolete of [false,true])test('default Discover Retry keeps both sections and the original guarded route: '+obsolete,async()=>{
+  let healthy=false;const calls=[];
+  const f=createBrowseFixture({location:{hash:'#/discover'},restoreRoutePosition(){},now:()=>Date.UTC(2026,10,30),
+    api:async url=>{calls.push(url);return !healthy&&url.includes('year=0')?{state:'unavailable'}:{state:'ready',items:[],availableTags:[],nextAfter:null};}});
+  f.byId('season-form').querySelector=()=>f.deps.element();f.byId('season-form').requestSubmit=()=>f.controller.handleSeasonSubmit({preventDefault(){}});
+  const choice=f.controller.seasonChoice({page:'discover'});await f.controller.loadSeasonal(choice);await new Promise(r=>setImmediate(r));
+  const retry=f.byId('season-state').children.find(n=>n.tag==='button');assert.ok(retry);
+  healthy=true;if(obsolete)f.deps.sessionResponses.invalidate();
+  const before=calls.length;retry.listeners.get('click')();await new Promise(r=>setImmediate(r));
+  assert.equal(f.deps.location.hash,'#/discover');
+  assert.equal(calls.length,before+(obsolete?0:2));
+  if(!obsolete){assert.equal(f.byId('discover-current-season').hidden,false);assert.equal(f.byId('discover-ranked-heading').hidden,false);}
+});
+
+
+for(const status of ['released','all'])test('empty future-year Discover explains released filtering and preserves choices: '+status,async()=>{
+  const f=createBrowseFixture({location:{hash:'#/discover?year=2030&season=ALL&kind=movies&tag=drama&sort=score_desc'},
+    restoreRoutePosition(){},api:async()=>({state:'ready',items:[],availableTags:[],nextAfter:null})});
+  f.byId('season-form').querySelector=()=>f.deps.element();
+  await f.controller.loadSeasonal({year:2030,season:'ALL',after:0,kind:'movies',tag:'drama',sort:'score_desc',status});
+  const empty=f.byId('season-list').children.find(n=>n.className==='empty-state');assert.ok(empty);
+  const link=empty.children.find(n=>n.tag==='a');
+  if(status==='released'){
+    assert.match(empty.textContent,/Announced titles are hidden/);assert.ok(link);
+    const params=new URLSearchParams(link.href.split('?')[1]);assert.equal(params.get('year'),'2030');assert.equal(params.get('kind'),'movies');assert.equal(params.get('tag'),'drama');assert.equal(params.get('sort'),'score_desc');assert.notEqual(params.get('status'),'released');
+  }else{assert.equal(link,undefined);assert.match(empty.textContent,/No verified titles/);}
+});

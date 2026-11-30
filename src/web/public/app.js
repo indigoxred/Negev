@@ -250,7 +250,7 @@ function renderRoute() {
     const key = `${choice.year}-${choice.season}-${choice.after}-${choice.kind}-${choice.tag}-${choice.sort}-${choice.status}-${choice.featured??false}`;
     if (state.seasonalRouteKey !== key) {
       state.seasonalRouteKey = key;
-      void loadSeasonal(choice);
+      if(!browse.resumeSeasonal(choice))void loadSeasonal(choice);
     }
   } else if (page === 'library' && route.query.length < 2 &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
