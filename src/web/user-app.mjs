@@ -692,8 +692,10 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         !(await confirmKnownTitle({ anidbId: body.anidbId }))) {
       return reply.code(404).send({ error: 'Title not found' });
     }
-    const result = accounts.changeAiringPreferences({ userId: request.negevUser.id,
-      sessionVersion: request.negevUser.sessionVersion, ...body });
+    const user = currentUser(request);
+    if (!user) return reply.code(401).send({ error: 'Sign in again to change tracking.' });
+    const result = accounts.changeAiringPreferences({ userId: user.id,
+      sessionVersion: user.sessionVersion, ...body });
     if (!result) return reply.code(401).send({ error: 'Sign in again to change tracking.' });
     if (result.state === 'held') return reply.code(400).send({
       error: 'You can track up to 200 titles. Stop tracking a title before adding another.' });
@@ -1507,7 +1509,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         if (!deniedStatus && saved.requesterId !== request.negevUser.id && request.negevUser.role !== 'admin') deniedStatus = 404;
         return deniedStatus ? { state: 'held', reason: 'account_access_changed' } : null;
       };
-      const choiceOptions={preserveFuturePreference:currentUser(request)?.adultAllowed!==true};
+      const choiceOptions={preserveFuturePreference:currentUser(request)?.adultAllowed!==true,
+        canChangeFuturePreference:()=>currentUser(request)?.adultAllowed===true};
       const result=request.params.previewId?await releasePreviews.command(request.params.previewId,request.negevUser.id,b,authorize,choiceOptions):b.action==='begin'?releaseSelection.begin(id,b.mode,b.revision):
         b.action==='inspect'?await releaseSelection.inspect(id,b.token):
         b.action==='choose'?await releaseSelection.choose(id,b.token,b.revision,b.preferFutureGroup??false,authorize,choiceOptions):
