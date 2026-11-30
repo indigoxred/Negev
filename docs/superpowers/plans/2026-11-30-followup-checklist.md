@@ -38,7 +38,7 @@ Counts: COMPLETE 20. Total 20.
 
 15. **COMPLETE** — Restore the loaded Discover extent and originating card on Back.
 
-16. **COMPLETE** — Keep both default Discover sections on first-page Retry.
+16. **COMPLETE** — Keep the default Discover view on first-page Retry. The owner correction in v0.0.346 removes the unapproved seasonal shelf; ranked-list Retry and stale-session guards still pass.
 
 17. **COMPLETE** — Keep focused-request expansion local to that view.
 
