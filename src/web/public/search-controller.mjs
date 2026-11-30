@@ -45,9 +45,12 @@ export function createSearchController({
       for (const node of document.querySelectorAll('#results [data-anidb-id], #library-search-results [data-anidb-id]')) {
         if (Number(node.dataset.anidbId) === id) {
           if ((!item?.title && entry?.title)||
-              (state.preferEnglish&&entry?.englishTitle!==item?.englishTitle)) {
-            node.replaceWith(searchResultCard(entry,
-              Boolean(node.closest('#library-search-results'))));
+              (entry?.englishTitle!==item?.englishTitle)) {
+            const focused = document.activeElement === node || node.contains?.(document.activeElement);
+            const replacement = searchResultCard(entry,
+              Boolean(node.closest('#library-search-results')));
+            node.replaceWith(replacement);
+            if (focused) replacement.focus({ preventScroll: true });
             continue;
           }
           node.dataset.adult = String(adult);

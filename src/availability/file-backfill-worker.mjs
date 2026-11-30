@@ -138,7 +138,10 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       try { outcome = await observeCandidate({ candidate,
         target: { ...pair, kind }, budget,
         readSourceRevision: id => {
-          const row = id === fileId ? source : inventory.getFile(id);
+          const row = inventory.getFile(id);
+          // Keep the incoming file bound to the original read, while making
+          // every later fence consult its current persisted generation too.
+          if(id===fileId && (row?.updated!==source.updated || row?.observedMs!==source.observedMs))return null;
           return row?.state === 'linked' ? { updated: row.updated, observedMs: row.observedMs } : null;
         } }); }
       catch { return sourceReadFailed(); }

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { HubConnection, JsonHubProtocol, NullLogger } from '@microsoft/signalr';
+import { createShokoFeedSupervisor } from '../src/availability/shoko-feed-supervisor.mjs';
 import { startShokoSignalRFeed } from '../src/availability/shoko-signalr-feed.mjs';
 
 const fakeConnection = ({ joined = ['file'] } = {}) => {
@@ -98,3 +100,73 @@ test('invalid endpoint or missing consumer prevents a connection', async () => {
     createConnection: () => { calls++; } }), TypeError);
   assert.equal(calls, 0);
 });
+
+test('obsolete rejected rejoin cannot stop a newer verified feed', async () => {
+  const connection = fakeConnection(), originalInvoke = connection.invoke;
+  let joins = 0, rejectOld;
+  connection.invoke = function(name, ...args) {
+    if (name === 'feed.join_single' && ++joins === 2) return new Promise((_, reject) => { rejectOld = reject; });
+    return originalInvoke.call(this, name, ...args);
+  };
+  const feed = await startShokoSignalRFeed({ baseUrl: 'http://shoko/', apiKey: 'x',
+    consumer: { accept() {}, flagReconciliation() {} }, createConnection: () => connection });
+  try {
+    connection.lifecycle.get('reconnecting')();
+    const old = connection.lifecycle.get('reconnected')();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(feed.getState().state, 'disconnected');
+    connection.lifecycle.get('reconnecting')();
+    await connection.lifecycle.get('reconnected')();
+    assert.equal(feed.getState().state, 'connected');
+    rejectOld(new Error('obsolete transport'));
+    await old;
+    assert.equal(feed.getState().state, 'connected');
+    assert.equal(connection.calls.filter(call => call[0] === 'stop').length, 0);
+  } finally { await feed.close(); }
+});
+
+for (const mode of ['single', 'second_disconnect', 'current_failure']) {
+  test(`installed SignalR reconnect lifecycle: ${mode}`, async () => {
+    let joins = 0, starts = 0, stops = 0, feed, nextTimer = 0;
+    const timers = new Map(), flags = [];
+    const wire = { features: {}, baseUrl: 'http://shoko/', connectionId: 'controlled',
+      async start() { starts++; }, async stop(error) { stops++; this.onclose?.(error); },
+      async send(data) {
+        for (const raw of data.split('\u001e').filter(Boolean)) {
+          const message = JSON.parse(raw);
+          if (message.protocol) queueMicrotask(() => this.onreceive('{}\u001e'));
+          if (message.type !== 1) continue;
+          if (message.target === 'feed.join_single' && ++joins === 2 && mode === 'second_disconnect') continue;
+          const completion = { type: 3, invocationId: message.invocationId,
+            ...(mode === 'current_failure' && joins === 2 ? { error: 'current join refused' }
+              : { result: message.target === 'feed.list_joined' ? ['file'] : null }) };
+          queueMicrotask(() => this.onreceive(JSON.stringify(completion) + '\u001e'));
+        }
+      } };
+    const hub = HubConnection.create(wire, NullLogger.instance, new JsonHubProtocol(),
+      { nextRetryDelayInMilliseconds: () => 0 }, 30000, 15000, 100000);
+    const setTimer = (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; };
+    const clearTimer = id => timers.delete(id);
+    const supervisor = createShokoFeedSupervisor({ setTimer, clearTimer, onGap() {},
+      connect: async ({ signal }) => (feed = await startShokoSignalRFeed({ baseUrl: 'http://shoko/', apiKey: 'x',
+        consumer: { accept() {}, flagReconciliation: reason => flags.push(reason) },
+        createConnection: () => hub, signal, setTimer, clearTimer })) });
+    try {
+      supervisor.start();
+      const initial = [...timers.values()][0]; timers.clear(); await initial.fn();
+      assert.equal(feed.getState().state, 'connected');
+      wire.onclose(new Error('first disconnect'));
+      for (let n = 0; n < 100 && joins < 2; n++) await new Promise(resolve => setTimeout(resolve, 1));
+      assert.equal(joins, 2);
+      if (mode === 'second_disconnect') wire.onclose(new Error('second disconnect'));
+      for (let n = 0; n < 100 && (mode === 'current_failure'
+        ? ![...timers.values()].some(timer => timer.ms === 300000)
+        : feed.getState().state !== 'connected'); n++) await new Promise(resolve => setTimeout(resolve, 1));
+      assert.equal(supervisor.getState().state, mode === 'current_failure' ? 'disconnected' : 'connected');
+      assert.equal(hub.state, mode === 'current_failure' ? 'Disconnected' : 'Connected');
+      assert.equal(starts, mode === 'second_disconnect' ? 3 : 2);
+      assert.equal(stops, mode === 'current_failure' ? 1 : 0);
+      assert.deepEqual([...timers.values()].map(timer => timer.ms), mode === 'current_failure' ? [300000] : []);
+    } finally { await supervisor.close(); }
+  });
+}

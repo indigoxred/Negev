@@ -76,13 +76,14 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   // could not save a later due time (for example a plan conflict, or a
   // journal error) would otherwise stay first in line and starve the rest,
   // so skip any bonus this process already tried within the last minute.
-  // Also retain a bounded traversal cursor: at the normal75s cadence the
-  // minute suppression expires, but a failed retry write must not monopolize it.
+  // Traverse a finite due cohort: failed writes cannot monopolize a turn,
+  // and newly due work cannot extend the current round indefinitely.
   const BONUS_RETRY_MS = 60_000;
   const triedBonuses = new Map();
   let bonusCursor;
+  let bonusRoundMs;
   const bonusPosition = item => Number.isSafeInteger(item?.attemptId)&&typeof item?.name==='string'
-    ? {attemptId:item.attemptId,name:item.name} : undefined;
+    ? {nextCheckMs:item.nextCheckMs,attemptId:item.attemptId,name:item.name} : undefined;
   const bonusWorker = typeof processBonus === 'function' &&
     typeof acquisitions.listPendingBonuses === 'function' ? {
       runOnce: async () => {
@@ -92,13 +93,15 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         }
         const key = (item) => `${item.attemptId}\u0000${item.name}`;
         let item;
+        if(bonusRoundMs===undefined || nowMs<bonusRoundMs){bonusRoundMs=nowMs;bonusCursor=undefined;}
         for(let pageNumber=0;pageNumber<2;pageNumber++) {
-          const page=acquisitions.listPendingBonuses({nowMs,limit:20,order:'identity',
+          const page=acquisitions.listPendingBonuses({nowMs:bonusRoundMs,limit:20,order:'due',
             ...(bonusCursor?{after:bonusCursor}:{})});
           item=page.find(candidate=>!triedBonuses.has(key(candidate)));
+          // Capture the complete due tuple before processing can move its date.
           if(item){bonusCursor=bonusPosition(item);break;}
           if(page.length===20)bonusCursor=bonusPosition(page.at(-1));
-          else if(bonusCursor)bonusCursor=undefined;
+          else if(bonusCursor || bonusRoundMs<nowMs){bonusCursor=undefined;bonusRoundMs=nowMs;}
           else break;
         }
         if (!item) return { state: 'idle' };

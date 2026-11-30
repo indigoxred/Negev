@@ -960,6 +960,21 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   // A searched title can be checked without a Negev request. This is vital
   // for a file imported manually through Shoko; only positive public proof
   // becomes Available and no identifier or path from the observer is exposed.
+  const optionalWorkAuthorization = async (request, anidbId) => {
+    const initiatingUser = currentUser(request);
+    const userId = initiatingUser?.id;
+    const adultAllowed = initiatingUser?.adultAllowed === true;
+    const denied = initiatingUser ? await titleAccess(request, anidbId) : 401;
+    const requiresAdultAccess = adultAllowed || request.negevAccessOwnerAllowed === true;
+    let status = denied || (!initiatingUser ? 401 : null);
+    const authorizeCommit = () => {
+      const user = currentUser(request);
+      status = status || (!user || user.id !== userId ? 401
+        : requiresAdultAccess && user.adultAllowed !== true ? 403 : null);
+      return status ? { state: 'held', reason: 'account_access_changed' } : null;
+    };
+    return { authorizeCommit, status: () => status };
+  };
   app.post('/api/catalogue/:id/title-check', { preHandler: writeGuards,
     config: { rateLimit: { max: 6, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -976,9 +991,13 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (typeof startTitleCheck !== 'function') {
       return reply.code(503).send({ error: 'Title checks unavailable' });
     }
+    const authorization = await optionalWorkAuthorization(request, id);
+    if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
     let result;
-    try { result = await startTitleCheck({ anidbId: id }); }
+    try { result = await startTitleCheck({ anidbId: id,
+      authorizeCommit: authorization.authorizeCommit }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Title checks unavailable' }); }
+    if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
     if (!['queued', 'shared'].includes(result?.state) ||
         !Number.isSafeInteger(result.generation) || result.generation < 1) {
       return reply.code(503).send({ error: 'Title checks unavailable' });
@@ -1001,9 +1020,13 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (typeof getTitleCheck !== 'function') {
       return reply.code(503).send({ error: 'Title checks unavailable' });
     }
+    const authorization = await optionalWorkAuthorization(request, id);
+    if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
     let result;
-    try { result = await getTitleCheck({ anidbId: id }); }
+    try { result = await getTitleCheck({ anidbId: id,
+      authorizeCommit: authorization.authorizeCommit }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Title checks unavailable' }); }
+    if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
     if (result === null) return { state: 'not_started' };
     if (!['loading', 'checking', 'done', 'held'].includes(result?.state) ||
         !Number.isSafeInteger(result.generation) || result.generation < 1 ||
@@ -1060,7 +1083,11 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (!(await confirmKnownTitle({ anidbId: id }))) {
       return reply.code(409).send({ state: 'held', reason: 'unknown_title' });
     }
-    const result = await hydrateTitle({ anidbId: id });
+    const authorization = await optionalWorkAuthorization(request, id);
+    if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
+    const result = await hydrateTitle({ anidbId: id,
+      authorizeCommit: authorization.authorizeCommit });
+    if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
     if (result.state === 'busy') return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
     if (result.state === 'pending') return reply.code(202).send(result);
     if (result.state === 'detail_ready') return result;

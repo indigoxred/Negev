@@ -662,7 +662,7 @@ test('failed bonus retry persistence stays fair at75s cadence beyond one bounded
  let clock=100;const seen=[],reads=[];
  const pending=Array.from({length:25},(_,i)=>({attemptId:i+1,name:'Extras/'+i+'.mkv',nextCheckMs:10}));
  const listPendingBonuses=({limit,after,order})=>{
-  assert.equal(order,'identity');
+  assert.equal(order,'due');
   reads.push(limit);return pending.filter(x=>!after||
    x.attemptId>after.attemptId||x.attemptId===after.attemptId&&x.name>after.name).slice(0,limit);
  };
@@ -713,3 +713,60 @@ test('real bonus queue retries the oldest failed save while later due times keep
     assert.ok(reads.every(n=>n===20));assert.ok(reads.length<=16);
   }finally{await pipeline.close();db.close();handoffs.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});}
 });
+
+for (const [restart, combined] of [[false,false], [true,false], [false,true], [true,true]]) {
+  test(`older optional retry is bounded under continuous new arrivals (restart=${restart}, failedWrite=${combined})`, async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'negev-bonus-arrivals-')), dbPath = path.join(root, 'state.sqlite');
+    const requests = openRequestLedger(dbPath), acquisitions = openAcquisitionLedger(dbPath), handoffs = openHandoffLedger(dbPath);
+    let clock = 100, pipeline, db;
+    const seen = [], reads = [];
+    const list = acquisitions.listPendingBonuses.bind(acquisitions);
+    acquisitions.listPendingBonuses = input => { const page = list(input); reads.push({ time: clock, limit: input.limit,
+      count: page.length, dueCount: list({ nowMs: clock, limit: 100 }).length }); return page; };
+    const add = n => {
+      const requestId = requests.submit({ requesterId: 1, requestKey: 'arrival' + n, nowMs: clock,
+        intent: { state: 'ready', anidbId: 100 + n, kind: 'series', episodeIds: [1000 + n], monitorFuture: false } }).requestId;
+      const candidate = { indexerId: 7, guid: 'arrival' + n }, hash = n.toString(16).padStart(40, 'a');
+      const attemptId = acquisitions.reserve({ requestId, candidate, episodeIds: [1000 + n], nowMs: clock }).attemptId;
+      acquisitions.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: clock });
+      acquisitions.recordFilePlan({ attemptId, hash, plannedFiles: [{ name: 'main.mkv', size: 10, episodeIds: [1000 + n] }], nowMs: clock });
+      assert.equal(acquisitions.recordBonusPlan({ attemptId, hash, nowMs: clock, files: [{ name: 'Extras/' + n + '.mkv', size: 10,
+        anidbId: 10000 + n, episodeIds: [20000 + n], kind: 'ova', evidence: 'shoko_filename_prediction' }] }).state, 'planned');
+    };
+    const open = () => openAcquisitionPipeline({ dbPath, acquisitions, qbBaseUrl, sessionGate: authorizedSession, now: () => clock,
+      processRequest: async () => {}, processStart: async () => {}, processCompletion: async () => {}, processPublish: async () => {},
+      processBonus: async ({ item }) => {
+        seen.push({ turn: (clock - 100) / 75000, id: item.attemptId });
+        if (combined && item.attemptId <= 2) return acquisitions.recordBonusProgress({ attemptId: item.attemptId,
+          name: item.name, status: 'selected', nextCheckMs: clock + 60000, nowMs: clock });
+        if (seen.length === 1) return acquisitions.recordBonusProgress({ attemptId: item.attemptId, name: item.name, status: 'selected', nextCheckMs: clock + 60000, nowMs: clock });
+        for (const status of ['published', 'identified', 'playable']) assert.equal(acquisitions.recordBonusProgress({ attemptId: item.attemptId, name: item.name,
+          status, fileId: 30000 + item.attemptId, nowMs: clock }).state, status);
+        return { state: 'playable' };
+      } });
+    try {
+      pipeline = open(); await pipeline.initialize(); add(0);
+      if (combined) {
+        add(1); db = new DatabaseSync(dbPath);
+        db.exec("CREATE TRIGGER fail_first_optional BEFORE UPDATE ON acquisition_bonus_files WHEN NEW.file_name='Extras/0.mkv' BEGIN SELECT RAISE(ABORT,'controlled oldest retry write failure'); END");
+      }
+      await pipeline.tickCompletions(); await new Promise(resolve => setImmediate(resolve));
+      if (restart) { await pipeline.close(); pipeline = open(); await pipeline.initialize(); }
+      for (let n = 1; n <= (combined ? 32 : 24); n++) {
+        clock += 75000; if (!combined || n >= 3) add(combined ? n - 1 : n);
+        await pipeline.tickCompletions(); await new Promise(resolve => setImmediate(resolve));
+      }
+      if (combined) {
+        assert.ok(seen.filter(item => item.id === 2).length >= 4,
+          'a failed older write plus newer arrivals cannot starve the durable second retry');
+      } else {
+        const retried = seen.find((item, index) => index > 0 && item.id === 1);
+        assert.ok(retried && retried.turn <= 2, 'older durable retry must run within two turns while newer identities arrive');
+        assert.ok(list({ nowMs: clock, limit: 100 }).length <= 2);
+        assert.ok(reads.every(read => read.dueCount <= 2), 'two-file starvation fixture stays bounded throughout');
+      }
+      assert.ok(reads.every(read => read.limit === 20 && read.count <= 20));
+      assert.ok(Object.values(Object.groupBy(reads, read => read.time)).every(turn => turn.length <= 2));
+    } finally { await pipeline?.close(); db?.close(); handoffs.close(); acquisitions.close(); requests.close(); await rm(root, { recursive: true, force: true }); }
+  });
+}

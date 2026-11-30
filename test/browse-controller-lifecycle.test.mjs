@@ -109,7 +109,7 @@ for (const boundary of ['session', 'route']) {
 }
 
 
-for(const boundary of ['return','session','account','preference','cleared'])test('Discover restores its complete loaded window only in the original scope: '+boundary,async t=>{
+for(const boundary of ['return','session','account','preference','cleared','fresh-navigation','other-title-origin','title-main-navigation'])test('Discover restores its complete loaded window only in the original scope: '+boundary,async t=>{
   const previous=globalThis.IntersectionObserver;globalThis.IntersectionObserver=class{observe(){}disconnect(){}};t.after(()=>globalThis.IntersectionObserver=previous);
   let reads=0;const choice={year:0,season:'ALL',after:0,kind:'all',tag:'',sort:'score_desc',status:'released',featured:false};
   const f=createBrowseFixture({location:{hash:'#/discover?sort=score_desc'},api:async url=>{
@@ -127,7 +127,7 @@ for(const boundary of ['return','session','account','preference','cleared'])test
   if(boundary==='account')f.deps.state.user={id:2};
   if(boundary==='preference')f.deps.state.showAdult=false;
   if(boundary==='cleared')list.replaceChildren();
-  assert.equal(f.controller.resumeSeasonal?.(choice)??false,boundary==='return');
+  assert.equal(f.controller.resumeSeasonal?.(choice,{fromTitle:boundary!=='fresh-navigation',titleOriginRoute:boundary==='other-title-origin'?'#/library':'#/discover?sort=score_desc',freshNavigation:boundary==='title-main-navigation'})??false,boundary==='return');
   if(boundary==='return'){
     assert.equal(list.querySelectorAll('.poster-card').length,54);assert.equal(list.querySelectorAll('.poster-card')[44],card45);assert.equal(reads,3);
     assert.ok(list.nextSibling,'continuation is rearmed from the saved revision and offset');

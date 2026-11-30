@@ -14,7 +14,7 @@ export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requ
   }
 
   return {
-    async load({ anidbId, missingEpisodeId, missingEpisodeNumber } = {}) {
+    async load({ anidbId, missingEpisodeId, missingEpisodeNumber, authorizeCommit } = {}) {
       if (!Number.isSafeInteger(anidbId) || anidbId <= 0) {
         throw new TypeError('Invalid AniDB ID');
       }
@@ -26,14 +26,23 @@ export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requ
           (!Number.isSafeInteger(missingEpisodeNumber) || missingEpisodeNumber < 1 || missingEpisodeNumber > 9999)) {
         throw new TypeError('Invalid missing episode number');
       }
+      if (authorizeCommit !== undefined && typeof authorizeCommit !== 'function') {
+        throw new TypeError('Invalid hydration authorization');
+      }
+      let denied = authorizeCommit?.();
+      if (denied) return denied;
       let known;
       try { known = await isKnownTitle({ anidbId }); }
       catch { return { state: 'held', reason: 'title_lookup_unavailable' }; }
+      denied = authorizeCommit?.();
+      if (denied) return denied;
       if (known !== true) return { state: 'held', reason: known === false ? 'unknown_title' : 'title_lookup_unavailable' };
 
       let detail;
       try { detail = await collectAniDbDetail({ anidbId, loadPage: loadDetail }); }
       catch { return { state: 'held', reason: 'detail_unavailable' }; }
+      denied = authorizeCommit?.();
+      if (denied) return denied;
       if (detail.state === 'partial_detail') return { state: 'pending', reason: 'detail_pagination_required' };
       if (detail.state === 'invalid_detail_evidence') return { state: 'held', reason: 'invalid_detail_evidence' };
       if (detail?.state === 'details') {
@@ -64,10 +73,14 @@ export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requ
           previous = await collectAniDbDetail({ anidbId: active.anidbId,
             loadPage: loadDetail });
         } catch { /* Keep the claim until exact detail can be read. */ }
+        denied = authorizeCommit?.();
+        if (denied) return denied;
         if (isCompleteAniDbDetail(previous, active.anidbId)) {
           ledger.finishFromDetail(active.id, previous, now());
         }
       }
+      denied = authorizeCommit?.();
+      if (denied) return denied;
       const claim = ledger.reserve({ anidbId, titleKnown: true,
         detailState: 'detail_pending', nowMs: now() });
       if (claim.state !== 'reserved') return { state: 'pending', reason: claim.reason };

@@ -116,7 +116,7 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
       ready=true;
       consumer.flagReconciliation('feed_reconnected');
     } catch {
-      if (stopping) return;
+      if (stopping||generation!==readinessGeneration) return;
       try { consumer.flagReconciliation('feed_disconnected'); } catch { flagConsumerFailure(); }
       await stop().catch(() => {});
     }

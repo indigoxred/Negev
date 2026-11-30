@@ -1,3 +1,4 @@
+import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { observeIndexedTarget } from './observe-indexed-target.mjs';
 import { probePhysicalCandidate } from './physical-plex-part.mjs';
 import { includesProvenFile } from './multipart-availability.mjs';
@@ -7,7 +8,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const key = (value) => `${value.anidbId}:${value.episodeId}`;
 const sorted = values => JSON.stringify([...values].sort());
 const sameSource = (a,b) => a && b && a.updated===b.updated && a.observedMs===b.observedMs;
-const matchesEpisodeFile = (fresh,file,episode,target) => {
+const matchesEpisodeFile = (fresh,file,episode,target,part) => {
   if(fresh?.state!=='candidate'||fresh.fileId!==file.fileId||fresh.size!==file.size||
       fresh.anidbFileId!==file.anidbFileId||fresh.releaseEvidence!==(file.releaseEvidence??'registered')||
       !Array.isArray(fresh.sourcePaths)||!Array.isArray(file.sourcePaths)||
@@ -15,6 +16,11 @@ const matchesEpisodeFile = (fresh,file,episode,target) => {
       !Array.isArray(file.episodeIds)||sorted(fresh.pairs.filter(p=>p.anidbId===target.anidbId).map(p=>p.episodeId))!==sorted(file.episodeIds))return false;
   const identity=fresh.identities?.find(p=>p.anidbId===target.anidbId&&p.episodeId===target.episodeId);
   if(identity?.shokoEpisodeId!==episode.shokoEpisodeId||identity?.shokoSeriesId!==episode.shokoSeriesId)return false;
+  // A true Movie card is bound to the TMDB identity selected during its
+  // physical proof. Extra current mappings do not revoke that identity, and
+  // native Shoko episode cards use their episode/show identity instead.
+  if(part?.tmdbMovieId!==undefined && (!validId(part.tmdbMovieId) ||
+      !Array.isArray(identity.tmdbMovieIds) || !identity.tmdbMovieIds.includes(part.tmdbMovieId)))return false;
   const coverage=fresh.coverage??fresh.pairs.map(p=>({episodeId:p.episodeId,start:0,end:100}));
   if(!Array.isArray(coverage)||!Array.isArray(file.coverage))return false;
   const ranges=values=>values.filter(p=>p.episodeId===target.episodeId).map(p=>JSON.stringify([p.start,p.end]));
@@ -25,26 +31,40 @@ const matchesEpisodeFile = (fresh,file,episode,target) => {
 // episode response. Re-read each selected file, including unchanged-timestamp
 // replacements, before allowing a multipart witness into the durable journal.
 export async function verifyMultipartMetadata({ proof, episode, target,
-  readFileCandidate, readSourceRevision } = {}) {
+  readFileCandidate, readSourceRevision, sourceSnapshots, readFileMutationRevision, mutationSnapshots, onMetadataContradiction } = {}) {
   if (!Array.isArray(proof?.parts) || proof.parts.length < 2 ||
       proof.parts.length > 8 || !Array.isArray(episode?.files)) return unknown();
   const sources = proof.parts.map(part => {
-    const source = readSourceRevision?.(part.fileId);
-    return source ? {fileId:part.fileId,updated:source.updated,observedMs:source.observedMs} : null;
+    const source=sourceSnapshots ? sourceSnapshots.get(part.fileId) : readSourceRevision?.(part.fileId);
+    return source?{updated:source.updated,observedMs:source.observedMs}:null;
+  });
+  const mutations=proof.parts.map(part=>mutationSnapshots
+    ? mutationSnapshots.get(part.fileId) : readFileMutationRevision?.(part.fileId));
+  const current = () => proof.parts.every((part,i) => {
+    if(readFileMutationRevision && mutations[i]!==readFileMutationRevision(part.fileId))return false;
+    if(!readSourceRevision)return true;
+    const live=readSourceRevision(part.fileId)??null;
+    return sources[i] ? sameSource(sources[i],live) : live===null;
   });
   for (const [i,part] of proof.parts.entries()) {
-    const source=sources[i];
-    if(readSourceRevision && (!source || !sameSource(source,readSourceRevision(part.fileId))))return unknown();
+    if(!current())return unknown();
     let fresh;
     try { fresh=await readFileCandidate({fileId:part.fileId}); }
     catch { return {state:'unknown',reason:'observer_incomplete'}; }
     if(fresh?.reason==='read_budget_exhausted')return fresh;
-    if(fresh?.state==='busy'||fresh?.state==='unavailable')return {state:'unknown',reason:'observer_incomplete'};
+    if(fresh?.state!=='candidate')return {state:'unknown',reason:'observer_incomplete'};
     const file=episode.files.find(file=>file.fileId===part.fileId);
-    if(!file||!matchesEpisodeFile(fresh,file,episode,target)||
-        (source&&(fresh.updated!==source.updated||!sameSource(source,readSourceRevision(part.fileId)))))return unknown();
+    if(!file||!matchesEpisodeFile(fresh,file,episode,target,part)) {
+      onMetadataContradiction?.(part.fileId);
+      return unknown();
+    }
+    if(sources[i] && fresh.updated!==sources[i].updated)return unknown();
   }
-  return {state:'verified',...(readSourceRevision?{sourceRevisions:sources.map(source=>({...source,metadataVersion:1}))}:{})};
+  // The last asynchronous read may invalidate any earlier member. Check the
+  // entire captured set together before publishing even a live witness.
+  if(!current())return unknown();
+  return {state:'verified',...(sources.every(Boolean)
+    ? {sourceRevisions:sources.map((source,i)=>({...source,fileId:proof.parts[i].fileId,metadataVersion:MULTIPART_METADATA_VERSION}))} : {})};
 }
 
 // Reuse one fresh Shoko file candidate for its linked episodes. The public
@@ -53,7 +73,7 @@ export async function verifyMultipartMetadata({ proof, episode, target,
 export async function observeFileCandidateTarget({ candidate, target,
   publicLibraryIds, cardIndex, readPlex, shokoMount, plexMount, plexMounts,
   proveImpl, probeImpl = probePhysicalCandidate, now = Date.now,
-  readShoko, readSourceRevision, readFileCandidate } = {}) {
+  readShoko, readSourceRevision, readFileCandidate, readFileMutationRevision, onMetadataContradiction } = {}) {
   if (!validId(target?.anidbId) || !validId(target.episodeId) ||
       !['series', 'movie'].includes(target.kind) ||
       candidate?.state !== 'candidate' || !validId(candidate.fileId) ||
@@ -100,7 +120,7 @@ export async function observeFileCandidateTarget({ candidate, target,
   if (ranges?.length === 1 && Number.isFinite(ranges[0].start) && Number.isFinite(ranges[0].end) &&
       ranges[0].start >= 0 && ranges[0].end <= 100 && ranges[0].start < ranges[0].end &&
       (ranges[0].start > 0 || ranges[0].end < 100) && typeof readShoko === 'function') {
-    if (typeof readSourceRevision !== 'function' || typeof readFileCandidate !== 'function') return unknown();
+    if (typeof readFileCandidate !== 'function') return unknown();
     let episode;
     try { episode = await readShoko({ anidbId: target.anidbId, episodeId: target.episodeId }); }
     catch { return { state: 'unknown', reason: 'observer_incomplete' }; }
@@ -118,9 +138,10 @@ export async function observeFileCandidateTarget({ candidate, target,
         JSON.stringify([...incoming[0].sourcePaths].sort()) !== JSON.stringify([...candidate.sourcePaths].sort())) return unknown();
     // Snapshot every possible member before the asynchronous physical/card
     // proof. Only its selected (at most eight) members may enter the journal.
-    const revisions = new Map();
+    const revisions = new Map(), mutations=new Map();
     for (const file of episode.files) {
-      const source = readSourceRevision(file.fileId);
+      if(readFileMutationRevision)mutations.set(file.fileId,readFileMutationRevision(file.fileId));
+      const source = readSourceRevision?.(file.fileId);
       if (source && typeof source.updated === 'string' && Number.isFinite(Date.parse(source.updated)) &&
           Number.isSafeInteger(source.observedMs) && source.observedMs >= 0) {
         revisions.set(file.fileId, { fileId: file.fileId, updated: source.updated, observedMs: source.observedMs });
@@ -128,25 +149,14 @@ export async function observeFileCandidateTarget({ candidate, target,
     }
     const result = await observeIndexedTarget({ target: { ...target, fileId: candidate.fileId },
       publicLibraryIds, cardIndex, readShoko: async () => episode, readPlex,
-      shokoMount, plexMount, plexMounts, proveImpl, probeImpl, now, includeProof: true });
+      shokoMount, plexMount, plexMounts, proveImpl, probeImpl, now, includeProof: true, onMetadataContradiction });
     if (result.multipart !== true || !includesProvenFile(result, candidate.fileId)) return unknown();
-    const sourceRevisions = result.proof.parts.map(part => revisions.get(part.fileId));
-    if (sourceRevisions.some(source => !source)) return unknown();
-    // Episode responses may contain an older sibling, even when inventory
-    // already knows its replacement generation. Independently read each
-    // selected file's metadata and bind it to the fenced physical witness.
-    for(const source of sourceRevisions){
-      if(!sameSource(source,readSourceRevision(source.fileId)))return unknown();
-      let fresh;
-      try{fresh=await readFileCandidate({fileId:source.fileId});}catch{return {state:'unknown',reason:'observer_incomplete'};}
-      if(fresh?.reason==='read_budget_exhausted')return fresh;
-      if(fresh?.state==='busy'||fresh?.state==='unavailable')return {state:'unknown',reason:'observer_incomplete'};
-      const file=episode.files.find(file=>file.fileId===source.fileId);
-      if(!file||fresh?.updated!==source.updated||!matchesEpisodeFile(fresh,file,episode,target)||
-          !sameSource(source,readSourceRevision(source.fileId)))return unknown();
-    }
-    return { ...result, proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:1}))},
-      sourceRevisions:sourceRevisions.map(source=>({...source,metadataVersion:1})) };
+    const metadata=await verifyMultipartMetadata({proof:result.proof,episode,target,
+      readSourceRevision,readFileCandidate,sourceSnapshots:revisions,readFileMutationRevision,mutationSnapshots:mutations,onMetadataContradiction});
+    if(metadata.state!=='verified')return metadata;
+    return { ...result, proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:MULTIPART_METADATA_VERSION}))},
+      ...(metadata.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) };
+
   }
   const shoko = { state: 'ok', complete: true,
     shokoEpisodeId: identity.shokoEpisodeId,

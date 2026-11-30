@@ -50,7 +50,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const priorDetails = !append && !silent ? expandedRequestDetails(list) : null;
     let expandedGroups = !watching && !append
       ? new Map([...list.querySelectorAll('details.request-group')]
-        .filter(group=>!group.negevFocusForced)
+        .filter(group=>!group.negevFocusForced && (!state.focusedRequestId || group.negevFocusedRequestId===state.focusedRequestId))
         .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
     if (!append && !silent) {
       state.nextBeforeId[view] = null;
@@ -68,7 +68,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = append ? new Map() : silent ? expandedRequestDetails(list) : priorDetails;
       if (silent && !watching && !append) expandedGroups = new Map([...list.querySelectorAll('details.request-group')]
-        .filter(group=>!group.negevFocusForced)
+        .filter(group=>!group.negevFocusForced && (!state.focusedRequestId || group.negevFocusedRequestId===state.focusedRequestId))
         .map(group=>[group.dataset.requestGroup,group.open]));
       if (!append) {
         list.replaceChildren();
@@ -166,7 +166,9 @@ export function createRequestController({ api, byId, element, message, posterIma
         if (!item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');
-          for(const [mode,label] of [['auto','Auto-Pick'],['manual','Manual Pick']]) {
+          const choices = item.releaseSelection?.reselectionRequired
+            ? [['manual','Choose remaining episodes']] : [['auto','Auto-Pick'],['manual','Manual Pick']];
+          for(const [mode,label] of choices) {
             const search=element('button',label,'quiet');
             search.addEventListener('click',()=>{void releaseDialog.open({requestId:item.id,title:preferredDisplayTitle(item)??'Anime request',mode});});
             tools.append(search);
@@ -197,7 +199,12 @@ export function createRequestController({ api, byId, element, message, posterIma
         if (watching) list.append(row);
         else requestGroupRows(list, presentation.group, expandedGroups).append(row);
       }
-      if (focused) for(const group of list.querySelectorAll('details.request-group')) { group.negevFocusForced=true;group.negevTemporaryOpen=true;group.open=true; }
+      if (focused) for(const group of list.querySelectorAll('details.request-group')) {
+        group.negevFocusedRequestId=focused;
+        if(!expandedGroups.has(group.dataset.requestGroup)) {
+          group.negevFocusForced=true;group.negevTemporaryOpen=true;group.open=true;
+        }
+      }
       if (!watching) updateHistoryGroupCounts(list);
       restoreRoutePosition();
       state.nextBeforeId[view] = page.nextBeforeId;
@@ -259,10 +266,11 @@ export function createRequestController({ api, byId, element, message, posterIma
         section.open=expandedGroups.has(category)?expandedGroups.get(category):historyOpen(owner,category);
         let lastOpen=section.open;
         section.addEventListener('toggle',()=>{
-          if(section.open===lastOpen)return;
+          if(section.open===lastOpen&&!(section.negevFocusForced&&!section.open))return;
           lastOpen=section.open;
           if(section.negevTemporaryOpen&&section.open){delete section.negevTemporaryOpen;return;}
           delete section.negevTemporaryOpen;
+          delete section.negevFocusForced;
           if(!section.isConnected||state.user?.id!==owner||!sessionResponses.isCurrent(session))return;
           const key=preferenceKey(owner,category);historyPreferences.set(key,section.open);
           try{(storage??globalThis.localStorage)?.setItem(key,section.open?'open':'closed');}catch{}
@@ -308,6 +316,11 @@ export function createRequestController({ api, byId, element, message, posterIma
   }
 
   function requestItemPresentation(item) {
+    if(requestNeedsReleaseChoice(item)&&item.releaseSelection?.reselectionRequired) {
+      return {stage:'Choose remaining episodes',
+        detail:'An older Manual Pick needs a new choice. Open Manual Pick and select only the remaining episodes.',
+        note:'Existing files, downloads and previous choice history stay protected.',group:'attention'};
+    }
     if(requestNeedsReleaseChoice(item)&&item.releaseSelection?.phase==='selecting'&&item.releaseSelection.mode==='auto') {
       return {stage:'Choosing a release',detail:'Auto-Pick is comparing eligible releases.',note:'Your request is saved; you can leave this page.',group:'active'};
     }

@@ -10,7 +10,8 @@ const REQUEST_CHILD_TABLES = ['request_targets', 'rss_watch_timing',
   'acquisition_request_checks', 'acquisition_request_suspensions',
   'preferred_release_waits', 'acquisition_quality_retry', 'rss_release_wakes'];
 const RESERVATION_CHILD_TABLES = ['acquisition_target_claims', 'acquisition_file_plans',
-  'acquisition_bonus_files', 'acquisition_bonus_plans', 'acquisition_releases'];
+  'acquisition_bonus_files', 'acquisition_bonus_plans', 'acquisition_releases',
+  'acquisition_release_choices'];
 const EXTERNAL_ATTEMPT_TABLES = ['handoff_intents', 'pure_move_intents', 'completion_checks',
   'start_checks', 'recognition_recoveries', 'acquisition_dispatch_refusals',
   'acquisition_start_rejections', 'acquisition_retirements',
@@ -86,10 +87,32 @@ export function deleteAccount(dbPath, { adminUserId, userId }) {
       // Retain settled refusal receipts when a sibling download requires this
       // request's history. Otherwise remove only demonstrably unsent attempts.
       for (const attempt of refused) if (!startedIds.has(attempt.request_id)) {
-        db.prepare('DELETE FROM acquisition_dispatch_refusals WHERE attempt_id=?').run(attempt.id);
         reservations.push(attempt.id);
       }
-      for (const attemptId of reservations) {
+      const removableAttempts = new Set(reservations.filter(id => !startedIds.has(
+        db.prepare('SELECT request_id FROM acquisition_attempts WHERE id=?').get(id).request_id)));
+      if (has('acquisition_unsent_replacements')) {
+        // Preserve a complete journal chain when either endpoint is retained
+        // download history (including an endpoint owned by another account).
+        const links=db.prepare('SELECT attempt_id,replacement_attempt_id FROM acquisition_unsent_replacements').all();
+        let changed=true;
+        while(changed) {
+          changed=false;
+          for(const link of links) if(removableAttempts.has(link.attempt_id)!==removableAttempts.has(link.replacement_attempt_id)) {
+            const retained=removableAttempts.has(link.attempt_id)?link.attempt_id:link.replacement_attempt_id;
+            removableAttempts.delete(retained);
+            const requestId=db.prepare('SELECT request_id FROM acquisition_attempts WHERE id=?').get(retained).request_id;
+            if(requestIds.includes(requestId)) startedIds.add(requestId);
+            changed=true;
+          }
+          for(const id of removableAttempts) if(startedIds.has(db.prepare('SELECT request_id FROM acquisition_attempts WHERE id=?').get(id).request_id)) {
+            removableAttempts.delete(id);changed=true;
+          }
+        }
+        for(const id of removableAttempts) db.prepare('DELETE FROM acquisition_unsent_replacements WHERE attempt_id=? OR replacement_attempt_id=?').run(id,id);
+      }
+      for (const attemptId of removableAttempts) {
+        if(has('acquisition_dispatch_refusals')) db.prepare('DELETE FROM acquisition_dispatch_refusals WHERE attempt_id=?').run(attemptId);
         for (const table of RESERVATION_CHILD_TABLES.filter(has)) {
           db.prepare(`DELETE FROM ${table} WHERE attempt_id=?`).run(attemptId);
         }

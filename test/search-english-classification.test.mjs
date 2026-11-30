@@ -13,6 +13,6 @@ for(const hasTitle of [false,true])for(const preferEnglish of [false,true])for(c
   assert.equal(reads,1);
   assert.equal(result.englishTitle,stale?undefined:'English spelling');
   if(!stale){assert.equal(result.title,hasTitle?'Original spelling':'Provider spelling');if(hasTitle)assert.equal(result.libraryPresence.state,'unknown');}
-  const shouldReplace=!stale&&(!hasTitle||preferEnglish);
+  const shouldReplace=!stale;
   assert.equal(Boolean(replacement),shouldReplace);if(shouldReplace&&preferEnglish)assert.equal(replacement.label,'English spelling');
 });

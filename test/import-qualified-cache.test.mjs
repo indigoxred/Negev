@@ -1,3 +1,4 @@
+import { MULTIPART_METADATA_VERSION } from '../src/availability/multipart-proof-components.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm,stat,rename} from 'node:fs/promises';
@@ -51,7 +52,7 @@ for(const mode of ['scalar','incomplete','duplicate','complete'])test(`qualified
   const first={...receipt.proof,mediaId:700,partIndex:0,partCount:2};
   const second={fileId:8,libraryId:102,ratingKey:500,partId:601,storageKey:secondKey,mediaId:700,partIndex:1,partCount:2};
   receipt.proof.parts=mode==='incomplete'?[first]:mode==='duplicate'?[first,first]:[first,second];
-  receipt.revision.sources=[{fileId:7,updated,observedMs:100,metadataVersion:1},{fileId:8,updated,observedMs:100,metadataVersion:1}];
+  receipt.revision.sources=[{fileId:7,updated,observedMs:100,metadataVersion:MULTIPART_METADATA_VERSION},{fileId:8,updated,observedMs:100,metadataVersion:MULTIPART_METADATA_VERSION}];
  }
  const result=await importQualifiedAvailability({...f,positiveLifetimeMs:10000,now:()=>2000});
  assert.equal(result.recorded,mode==='complete'?1:0);const current=f.proofs.getCurrent({anidbId:42,episodeId:1001});

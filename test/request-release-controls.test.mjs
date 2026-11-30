@@ -33,3 +33,11 @@ test('future preference controls remain independent of completion and consumed c
  assert.equal(present({...item,preferredWait:{group:'SubsPlease',deadlineMs:Date.now()+3600000}}).stage,'Watching for the next episode');
  assert.equal(present({...item,status:'cancelled'}).stage,'Cancelled');
 });
+
+test('legacy subset disposition offers a guarded Manual reselection without masking completion',()=>{
+ const item={...waiting,kind:'series',releaseSelection:{mode:'manual',phase:'chosen',reselectionRequired:true}};assert.equal(requestNeedsReleaseChoice(item),true);assert.equal(present(item).stage,'Choose remaining episodes');assert.match(present(item).detail,/Manual Pick/);
+ assert.equal(requestNeedsReleaseChoice({...item,releaseSelection:{mode:'manual',phase:'chosen'}}),false);assert.equal(requestNeedsReleaseChoice({...item,progress:{...item.progress,publicAvailability:'verified_recently',publicVerifiedTargets:24}}),false);
+});
+for(const transferState of ['queued','active'])test('explicit legacy reselection remains actionable while an older subset is '+transferState,()=>{
+ const item={...waiting,kind:'series',releaseSelection:{mode:'manual',phase:'chosen',reselectionRequired:true},progress:{...waiting.progress,transfer:{transferState}}};assert.equal(requestNeedsReleaseChoice(item),true);assert.equal(present(item).stage,'Choose remaining episodes');assert.equal(requestNeedsReleaseChoice({...item,status:'cancelled'}),false);assert.equal(requestNeedsReleaseChoice({...item,progress:{...item.progress,oneTimeAcquisitionComplete:true}}),false);
+});

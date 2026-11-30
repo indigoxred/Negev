@@ -212,3 +212,11 @@ test('known valid zero-episode series can request hydration without becoming req
   assert.equal(result.reason,'refresh_queued');assert.equal(posts,1);
   assert.notEqual(result.requestable,true);
 }));
+for(const boundary of ['known','detail','complete-detail','previous-claim'])test('hydration authorization is current at every ledger write: '+boundary,async()=>withLedger(async ledger=>{
+ let authorized=true,reservations=0,finishes=0,posts=0;
+ if(boundary==='previous-claim')ledger.reserve({anidbId:4321,titleKnown:true,detailState:'detail_pending',nowMs:nowMs-1000});
+ const guarded={...ledger,reserve(input){reservations++;return ledger.reserve(input);},finishFromDetail(...args){finishes++;return ledger.finishFromDetail(...args);},finishLatestFromDetail(...args){finishes++;return ledger.finishLatestFromDetail(...args);}};
+ const hydrator=createCatalogueHydrator({isKnownTitle:async()=>{if(boundary==='known')authorized=false;return true;},loadDetail:async({anidbId})=>{if(anidbId===4321){authorized=false;return{...detail,anidbId:4321};}if(boundary==='detail'||boundary==='complete-detail')authorized=false;return boundary==='complete-detail'?detail:{state:'detail_pending',anidbId};},ledger:guarded,requestHydration:async()=>{posts++;return{state:'queued'};},now:()=>nowMs});
+ const result=await hydrator.load({anidbId:1234,authorizeCommit:()=>authorized?null:{state:'held',reason:'account_access_changed'}});
+ assert.equal(result.reason,'account_access_changed');assert.equal(reservations,0);assert.equal(finishes,0);assert.equal(posts,0);
+}));

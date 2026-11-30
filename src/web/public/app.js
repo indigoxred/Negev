@@ -67,12 +67,17 @@ document.querySelector('.skip-link')?.addEventListener('click', event => {
 const routePositions = new Map();
 const routeFocus=createRouteFocus({document,location,byId});
 let renderedHash = null;
+// Title Back may restore its originating window; explicit Discover links start fresh.
+let titleOriginHash = null;
+let freshDiscoverNavigation = false;
 let pendingScrollRestore = null;
 function resetRoutePosition() {
   routeFocus.reset();
   routePositions.clear();
   pendingScrollRestore = null;
   renderedHash = null;
+  titleOriginHash = null;
+  freshDiscoverNavigation = false;
 }
 function restoreRoutePosition() {
   routeFocus.restore();
@@ -88,6 +93,13 @@ window.addEventListener('scroll', () => {
   if (renderedHash && renderedHash === location.hash && !pendingScrollRestore) routePositions.set(renderedHash, window.scrollY);
 }, { passive: true });
 document.addEventListener('click', (event) => {
+  const link = event.target.closest?.('a[href]');
+  if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey &&
+      !event.shiftKey && !event.altKey && (event.button === undefined || event.button === 0) &&
+      link?.id !== 'back-to-discover' &&
+      link?.getAttribute('href')?.startsWith('#/discover')) {
+    freshDiscoverNavigation = true;
+  }
   for (const menu of document.querySelectorAll(dropdownSelector)) {
     if (!menu.contains(event.target)) menu.open = false;
   }
@@ -177,7 +189,13 @@ function renderRoute() {
   const previousRoute = renderedHash === null ? null : parseConsumerRoute(renderedHash);
   const librarySearchCleared = route.page === 'library' && route.query.length < 2 &&
     previousRoute?.page === 'library' && previousRoute.query.length >= 2;
+  const discoverNavigation = { fromTitle: previousRoute?.page === 'title',
+    titleOriginRoute: titleOriginHash, freshNavigation: freshDiscoverNavigation };
   if (renderedHash !== location.hash) {
+    if (route.page === 'title' && previousRoute?.page !== 'title') {
+      titleOriginHash = renderedHash;
+    }
+    freshDiscoverNavigation = false;
     search.invalidate();
     message('');
     for (const menu of document.querySelectorAll(dropdownSelector)) menu.open = false;
@@ -250,7 +268,7 @@ function renderRoute() {
     const key = `${choice.year}-${choice.season}-${choice.after}-${choice.kind}-${choice.tag}-${choice.sort}-${choice.status}-${choice.featured??false}`;
     if (state.seasonalRouteKey !== key) {
       state.seasonalRouteKey = key;
-      if(!browse.resumeSeasonal(choice))void loadSeasonal(choice);
+      if(!browse.resumeSeasonal(choice,discoverNavigation))void loadSeasonal(choice);
     }
   } else if (page === 'library' && route.query.length < 2 &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {

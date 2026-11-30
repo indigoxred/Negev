@@ -1,3 +1,4 @@
+import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 // Filter stale multipart cache rows with SELECTs, never cleanup writes on a
 // request path. The normal source-change transactions own invalidation.
 export function prepareCurrentFileProofRead(db, sql) {
@@ -12,7 +13,7 @@ export function prepareCurrentFileProofRead(db, sql) {
       const components = "CASE WHEN json_valid(a.components_json) THEN a.components_json ELSE '[]' END";
       const valid = available ? `json_array_length(${components}) BETWEEN 2 AND 8
         AND NOT EXISTS (SELECT 1 FROM json_each(${components}) j WHERE
-          COALESCE(json_extract(j.value,'$.metadataVersion'),0)<>1 OR NOT EXISTS (
+          COALESCE(json_extract(j.value,'$.metadataVersion'),0)<>${MULTIPART_METADATA_VERSION} OR NOT EXISTS (
           SELECT 1 FROM shoko_inventory_files f
           JOIN shoko_inventory_pairs e ON e.file_id=f.file_id
           JOIN plex_card_observations c ON c.library_id=a.library_id AND c.rating_key=a.rating_key
