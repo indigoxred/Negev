@@ -174,9 +174,9 @@ export function createBonusPackLedger(db) {
       if (!validId(attemptId)) throw new TypeError('Invalid bonus attempt');
       return rows.all(attemptId).filter(row=>row.excluded_before_start).map(canonicalRow);
     },
-    listPendingBonuses({ nowMs, limit = 5, after }) {
-      if (!validTime(nowMs) || !validId(limit) || limit > 100 ||
-          after !== undefined && (!validTime(after?.nextCheckMs) || !validId(after?.attemptId) ||
+    listPendingBonuses({ nowMs, limit = 5, after, order = 'due' }) {
+      if (!validTime(nowMs) || !validId(limit) || limit > 100 || !['due','identity'].includes(order)||
+          after !== undefined && (order==='due'&&!validTime(after?.nextCheckMs) || !validId(after?.attemptId) ||
             typeof after?.name !== 'string' || !after.name || after.name.length > 1000)) throw new TypeError('Invalid bonus check');
       // Releases concern only main targets. A released main may still own pending bonuses.
       const exclusions = ['acquisition_retirements', 'acquisition_rejections',
@@ -185,9 +185,9 @@ export function createBonusPackLedger(db) {
       return db.prepare(`SELECT b.* FROM acquisition_bonus_files b
         JOIN acquisition_attempts a ON a.id=b.attempt_id
         WHERE (b.active=1 OR b.claim_released_ms IS NOT NULL) AND b.status NOT IN ('playable','skipped') AND b.next_check_ms<=?
-        ${exclusions} ${after ? 'AND (b.next_check_ms,b.attempt_id,b.file_name)>(?,?,?)' : ''}
-        ORDER BY b.next_check_ms,b.attempt_id,b.file_name LIMIT ?`)
-        .all(nowMs,...(after?[after.nextCheckMs,after.attemptId,after.name]:[]),limit)
+        ${exclusions} ${after ? order==='identity'?'AND (b.attempt_id,b.file_name)>(?,?)':'AND (b.next_check_ms,b.attempt_id,b.file_name)>(?,?,?)' : ''}
+        ORDER BY ${order==='identity'?'b.attempt_id,b.file_name':'b.next_check_ms,b.attempt_id,b.file_name'} LIMIT ?`)
+        .all(nowMs,...(after?order==='identity'?[after.attemptId,after.name]:[after.nextCheckMs,after.attemptId,after.name]:[]),limit)
         .map((row) => ({ attemptId: row.attempt_id, ...canonicalRow(row), status: row.status,
           fileId: row.shoko_file_id, reason: row.reason, nextCheckMs: row.next_check_ms,
           checkedMs: row.checked_ms, createdMs: row.created_ms, claimReleasedMs: row.claim_released_ms }));

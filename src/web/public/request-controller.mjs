@@ -50,6 +50,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const priorDetails = !append && !silent ? expandedRequestDetails(list) : null;
     let expandedGroups = !watching && !append
       ? new Map([...list.querySelectorAll('details.request-group')]
+        .filter(group=>!group.negevFocusForced)
         .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
     if (!append && !silent) {
       state.nextBeforeId[view] = null;
@@ -67,6 +68,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = append ? new Map() : silent ? expandedRequestDetails(list) : priorDetails;
       if (silent && !watching && !append) expandedGroups = new Map([...list.querySelectorAll('details.request-group')]
+        .filter(group=>!group.negevFocusForced)
         .map(group=>[group.dataset.requestGroup,group.open]));
       if (!append) {
         list.replaceChildren();
@@ -195,7 +197,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         if (watching) list.append(row);
         else requestGroupRows(list, presentation.group, expandedGroups).append(row);
       }
-      if (focused) for(const group of list.querySelectorAll('details.request-group')) { group.negevTemporaryOpen=true;group.open=true; }
+      if (focused) for(const group of list.querySelectorAll('details.request-group')) { group.negevFocusForced=true;group.negevTemporaryOpen=true;group.open=true; }
       if (!watching) updateHistoryGroupCounts(list);
       restoreRoutePosition();
       state.nextBeforeId[view] = page.nextBeforeId;

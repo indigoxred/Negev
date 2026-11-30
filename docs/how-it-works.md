@@ -31,13 +31,17 @@ The current source includes guarded components for these flows. Genuine installe
 
 ## Development
 
-Use Node.js 24 and pnpm 11:
+Use Node.js 24, pnpm 11 and Git. Fetch the repository's tags before testing:
 
 ```sh
+git fetch origin --tags
 pnpm install --frozen-lockfile
 pnpm test          # everything, browser files one at a time (as CI runs it)
 pnpm test:unit     # everything except the browser fixtures
 ```
+
+Upgrade tests require the pinned historical releases, including in shallow
+checkouts. Missing Git or missing tags must be corrected; these checks are not skipped.
 
 The Dockerfile builds a non-root image. Starting the account server requires explicit configuration and private secret files; there are no public example credentials or server-specific paths in this repository. Keep tokens, databases, media, logs, installed configuration, and operational evidence outside Git.
 

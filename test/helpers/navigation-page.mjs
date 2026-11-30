@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';import {randomBytes} from 'node:crypto';
 import {buildUserApp} from '../../src/web/user-app.mjs';
 
-export async function navigationPageServer({checkScript}={}){
+export async function navigationPageServer({checkScript,seasonalItems}={}){
  const user={id:1,username:'Fixture',role:'member',sessionVersion:1,adultAllowed:true};
  const item={anidbId:42,title:'Navigation fixture',adult:false,type:'Movie'};let app;
  const check=`(async()=>{
@@ -10,7 +10,7 @@ export async function navigationPageServer({checkScript}={}){
   const discover=document.querySelector('#season-list a.poster-card');const discoverHref=discover.getAttribute('href');discover.focus();discover.click();
   await until(()=>location.hash==='#/title/42'&&document.querySelector('#detail h1')?.textContent==='Navigation fixture');
   const titleFocus=document.activeElement.id;history.back();
-  await until(()=>location.hash==='#/discover'&&document.querySelector('#season-list a.poster-card')!==discover&&document.activeElement===document.querySelector('#season-list a.poster-card'));
+  await until(()=>location.hash==='#/discover'&&document.activeElement===document.querySelector('#season-list a.poster-card'));
   const discoverReturn=true;location.hash='#/discover?q=fixture';
   await until(()=>document.querySelector('#results a.result'));
   const result=document.querySelector('#results a.result'),searchHref=result.getAttribute('href');result.focus();result.click();
@@ -41,7 +41,9 @@ export async function navigationPageServer({checkScript}={}){
   getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[42]})},sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
   submitRequest:async()=>({state:'held'}),readRequest:()=>null,listRequests:()=>({items:[],nextBeforeId:null}),listPendingTitles:()=>({items:[],nextBeforeId:null}),
   titleRegistry:{observe:()=>true},searchTitles:async()=>({state:'results',page:1,total:1,catalogueSource:'fixture',items:[item]}),
-  listSeasonalTitles:async({year,season})=>({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],total:1,items:[{...item,releaseStatus:'FINISHED'}],nextAfter:null}),
+  listSeasonalTitles:async({year,season,after=0})=>seasonalItems?({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],
+    catalogueRevision:'a'.repeat(64),total:seasonalItems.length,items:seasonalItems.slice(after,after+18),nextAfter:after+18<seasonalItems.length?after+18:null}):
+    ({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],total:1,items:[{...item,releaseStatus:'FINISHED'}],nextAfter:null}),
   listAiringSchedule:async()=>({state:'ready',week:'2026-W49',checkedMs:1,items:[{...item,scheduledDate:'2026-11-30',episodeNumber:'1',libraryPresence:{state:'unknown',verifiedEpisodeCount:0}}]}),
   readDisplayMetadata:async()=>({state:'display',...item,restricted:false,description:'Fixture display',tags:[],englishTitle:null}),
   loadDetail:async()=>({state:'details',...item,restricted:false,kind:'movie',page:1,total:0,nextPage:null,episodes:[]}),

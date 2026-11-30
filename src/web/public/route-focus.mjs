@@ -31,9 +31,9 @@ export function createRouteFocus({document=globalThis.document,location=globalTh
       const candidate=visible(origin.link)?origin.link:
         [...container.querySelectorAll('a[href],button.result,button.poster-card')]
           .find(node=>visible(node)&&resultFor(node,origin.id));
-      if(!candidate)return;
       const active=document.activeElement;
       if(active&&active!==document.body&&active!==byId('main-content')&&active!==origin.link&&active!==candidate)return;
+      if(!candidate){byId('main-content')?.focus({preventScroll:true});return;}
       candidate.focus({preventScroll:true});origin.link=candidate;
       // Keep the target through a pending result refresh. User intent cancels
       // this, so a late render cannot steal focus from a new control.

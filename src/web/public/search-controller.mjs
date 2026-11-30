@@ -39,11 +39,13 @@ export function createSearchController({
     await adultSearchVerifier.verify(ids, (id, adult, display) => {
       if (!current()) return;
       const item = state.searchItems.get(id);
-      const entry = item && { ...item, ...(!item.title ? display : {}), adult };
+      const entry = item && { ...item, ...(!item.title ? display : {}),
+        ...(typeof display?.englishTitle==='string'&&display.englishTitle.trim()?{englishTitle:display.englishTitle}:{}),adult };
       if (entry) state.searchItems.set(id, entry);
       for (const node of document.querySelectorAll('#results [data-anidb-id], #library-search-results [data-anidb-id]')) {
         if (Number(node.dataset.anidbId) === id) {
-          if (!item?.title && entry?.title) {
+          if ((!item?.title && entry?.title)||
+              (state.preferEnglish&&entry?.englishTitle!==item?.englishTitle)) {
             node.replaceWith(searchResultCard(entry,
               Boolean(node.closest('#library-search-results'))));
             continue;

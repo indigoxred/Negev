@@ -661,9 +661,10 @@ test('failed bonus retry persistence stays fair at75s cadence beyond one bounded
  const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath);
  let clock=100;const seen=[],reads=[];
  const pending=Array.from({length:25},(_,i)=>({attemptId:i+1,name:'Extras/'+i+'.mkv',nextCheckMs:10}));
- const listPendingBonuses=({limit,after})=>{
-  reads.push(limit);return pending.filter(x=>!after||x.nextCheckMs>after.nextCheckMs||x.nextCheckMs===after.nextCheckMs&&
-   (x.attemptId>after.attemptId||x.attemptId===after.attemptId&&x.name>after.name)).slice(0,limit);
+ const listPendingBonuses=({limit,after,order})=>{
+  assert.equal(order,'identity');
+  reads.push(limit);return pending.filter(x=>!after||
+   x.attemptId>after.attemptId||x.attemptId===after.attemptId&&x.name>after.name).slice(0,limit);
  };
  const pipeline=openAcquisitionPipeline({dbPath,acquisitions:{...acquisitions,listPendingBonuses},qbBaseUrl,sessionGate:authorizedSession,
   processRequest:async()=>{},processStart:async()=>{},processCompletion:async()=>({state:'pass_complete'}),processPublish:async()=>{},
@@ -688,4 +689,27 @@ test('missing recent baseline holds startup until explicit initialization withou
   assert.equal((await pipeline.tickRequests()).reason,'reconciliation_required');assert.equal(reads,0);
   ready=true;assert.equal((await pipeline.initialize()).state,'reconciled');
  }finally{await pipeline.close();handoffs.close();acquisitions.close();requests.close();await rm(dir,{recursive:true,force:true});}
+});
+
+
+test('real bonus queue retries the oldest failed save while later due times keep moving',async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'negev-bonus-moving-')),dbPath=path.join(root,'state.sqlite');
+  const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath),db=new DatabaseSync(dbPath);
+  const requestId=requests.submit({requesterId:1,requestKey:'bonus-moving',nowMs:1,intent:{state:'ready',anidbId:42,kind:'series',episodeIds:[1001],monitorFuture:false}}).requestId;
+  const candidate={indexerId:7,guid:'bonus-pack'},hash='a'.repeat(40),attemptId=acquisitions.reserve({requestId,candidate,episodeIds:[1001],nowMs:2}).attemptId;
+  acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:3});acquisitions.recordFilePlan({attemptId,hash,plannedFiles:[{name:'main.mkv',size:10,episodeIds:[1001]}],nowMs:4});
+  const bonuses=['A','B'].map((name,i)=>({name:'Extras/'+name+'.mkv',size:10,anidbId:43,episodeIds:[2001+i],kind:'ova',evidence:'shoko_filename_prediction'}));
+  assert.equal(acquisitions.recordBonusPlan({attemptId,hash,files:bonuses,nowMs:5}).state,'planned');
+  db.exec("CREATE TRIGGER fail_old_bonus BEFORE UPDATE ON acquisition_bonus_files WHEN NEW.file_name='Extras/A.mkv' BEGIN SELECT RAISE(ABORT,'controlled oldest save failure'); END");
+  let clock=100;const seen=[],reads=[];const list=acquisitions.listPendingBonuses.bind(acquisitions);
+  acquisitions.listPendingBonuses=input=>{reads.push(input.limit);return list(input);};
+  const pipeline=openAcquisitionPipeline({dbPath,acquisitions,qbBaseUrl,sessionGate:authorizedSession,now:()=>clock,
+    processRequest:async()=>{},processStart:async()=>{},processCompletion:async()=>{},processPublish:async()=>{},
+    processBonus:async({item})=>{seen.push(item.name);return acquisitions.recordBonusProgress({attemptId:item.attemptId,name:item.name,status:'selected',nextCheckMs:clock+60000,nowMs:clock});}});
+  try{
+    await pipeline.initialize();
+    for(let i=0;i<8;i++){await pipeline.tickCompletions();await new Promise(r=>setImmediate(r));clock+=75000;}
+    assert.deepEqual(seen,Array.from({length:8},(_,i)=>bonuses[i%2].name));
+    assert.ok(reads.every(n=>n===20));assert.ok(reads.length<=16);
+  }finally{await pipeline.close();db.close();handoffs.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});}
 });

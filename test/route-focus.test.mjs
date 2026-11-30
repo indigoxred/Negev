@@ -36,3 +36,10 @@ test('a control inside a closed disclosure is not a visible restoration target',
  const x=fixture();x.navigate('discover');x.document.activeElement=x.link;x.navigate('title',42);x.navigate('discover');
  x.link.getClientRects=()=>[];x.focus.restore();assert.equal(x.document.activeElement,x.main);
 });
+
+
+test('a legitimately removed originating card falls back to the main landmark',()=>{
+  const x=fixture();x.navigate('discover');x.document.activeElement=x.link;x.navigate('title',42);x.navigate('discover');
+  x.link.isConnected=false;x.container.querySelectorAll=()=>[];x.document.activeElement=x.document.body;
+  x.focus.restore();assert.equal(x.document.activeElement,x.main);
+});

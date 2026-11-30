@@ -81,8 +81,8 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   const BONUS_RETRY_MS = 60_000;
   const triedBonuses = new Map();
   let bonusCursor;
-  const bonusPosition = item => Number.isSafeInteger(item?.nextCheckMs)
-    ? {nextCheckMs:item.nextCheckMs,attemptId:item.attemptId,name:item.name} : undefined;
+  const bonusPosition = item => Number.isSafeInteger(item?.attemptId)&&typeof item?.name==='string'
+    ? {attemptId:item.attemptId,name:item.name} : undefined;
   const bonusWorker = typeof processBonus === 'function' &&
     typeof acquisitions.listPendingBonuses === 'function' ? {
       runOnce: async () => {
@@ -93,7 +93,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         const key = (item) => `${item.attemptId}\u0000${item.name}`;
         let item;
         for(let pageNumber=0;pageNumber<2;pageNumber++) {
-          const page=acquisitions.listPendingBonuses({nowMs,limit:20,
+          const page=acquisitions.listPendingBonuses({nowMs,limit:20,order:'identity',
             ...(bonusCursor?{after:bonusCursor}:{})});
           item=page.find(candidate=>!triedBonuses.has(key(candidate)));
           if(item){bonusCursor=bonusPosition(item);break;}

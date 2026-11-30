@@ -107,6 +107,12 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
           likely &&= ['previously_verified', 'likely'].includes(proof?.state);
           body.append(element('p', `${file.name} · AniDB episode ${file.episodeIds.join(', ')} · ${evidenceLabel(proof?.state)}`));
         }
+        // Redaction can remove the weakest members. The server computes the
+        // pack tier before filtering filenames; visible members cannot upgrade it.
+        if(preview.metadataHidden){
+          confirmed=preview.registration==='confirmed';
+          likely=['confirmed','likely'].includes(preview.registration);
+        }
         for(const file of preview.subtitles??[])body.append(sizedFile(file,'subtitle'));
         if(preview.bonusFiles?.length){
           body.append(element('p','Optional bonuses · separate from season coverage','muted'));
