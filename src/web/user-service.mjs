@@ -294,7 +294,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     };
     if (plex) {
       plexObserver = createPlexAvailabilityService({ dbPath,
-        shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true });
+        shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
+        readSourceRevision:fileId=>inventory.getFile(fileId) });
     }
     if (fileBackfill) {
       // Resume the saved sweep and bounded proofs after restart. Accepted

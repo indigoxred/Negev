@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
+import { currentMultipartMetadata } from './multipart-proof-components.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -79,15 +80,22 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     lease_until_ms=? WHERE anidb_id=? AND version=?`);
   const countTargets = db.prepare(`SELECT COUNT(*) AS count FROM title_check_targets
     WHERE anidb_id=? AND generation=?`);
-  const nextTarget = db.prepare(`SELECT episode_id AS episodeId FROM title_check_targets
+  // For pending rows checked_ms is the next permitted attempt time; completed
+  // rows retain its original meaning (the observation time). This preserves
+  // durable per-target pacing without turning incomplete reads into results.
+  const nextTarget = db.prepare(`SELECT episode_id AS episodeId,
+    COALESCE(checked_ms,0) AS retryAtMs FROM title_check_targets
     WHERE anidb_id=? AND generation=? AND state='pending'
-    ORDER BY ordinal LIMIT 1`);
+    ORDER BY COALESCE(checked_ms,0),ordinal LIMIT 1`);
+  const deferTarget = db.prepare(`UPDATE title_check_targets SET checked_ms=?
+    WHERE anidb_id=? AND generation=? AND episode_id=? AND state='pending'`);
   const hasTarget = db.prepare(`SELECT 1 FROM title_check_targets
     WHERE anidb_id=? AND generation=? AND episode_id=?`);
   const targetStatus = db.prepare(`SELECT state,checked_ms AS checkedMs
     FROM title_check_targets WHERE anidb_id=? AND generation=? AND episode_id=?`);
   const proofStatus = db.prepare(`SELECT checked_ms AS checkedMs
-    FROM title_check_positive_proofs WHERE anidb_id=? AND episode_id=?`);
+    FROM title_check_positive_proofs WHERE anidb_id=? AND episode_id=?
+    AND ${currentMultipartMetadata('proof_json',true)}`);
   const upsertProof = db.prepare(`INSERT INTO title_check_positive_proofs
     (anidb_id,episode_id,checked_ms,proof_json) VALUES (?,?,?,?)
     ON CONFLICT(anidb_id,episode_id) DO UPDATE SET checked_ms=excluded.checked_ms,proof_json=excluded.proof_json
@@ -123,11 +131,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       AND state<>'pending'`);
   const positiveCount = db.prepare(`SELECT COUNT(*) AS count
     FROM title_check_positive_proofs WHERE anidb_id=?
+      AND ${currentMultipartMetadata('proof_json',true)}
       AND checked_ms>? AND checked_ms<=?`);
   const lastVerifiedCount = db.prepare(`SELECT COUNT(*) AS count
-    FROM title_check_positive_proofs WHERE anidb_id=? AND checked_ms<=?`);
+    FROM title_check_positive_proofs WHERE anidb_id=? AND checked_ms<=?
+      AND ${currentMultipartMetadata('proof_json',true)}`);
   const recentPositiveIds = db.prepare(`SELECT episode_id AS episodeId
     FROM title_check_positive_proofs WHERE anidb_id=?
+      AND ${currentMultipartMetadata('proof_json',true)}
       AND checked_ms>? AND checked_ms<=?
     ORDER BY episode_id LIMIT 10001`);
   const eventId = (table) => db.prepare('SELECT 1 FROM sqlite_master WHERE name=?').get(table)
@@ -138,9 +149,10 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       parts.some(p => ![p?.fileId,p?.libraryId,p?.ratingKey,p?.partId].every(validId))) return null;
     if (proof.parts !== undefined && (parts.length < 2 || parts.some((p,i) =>
       p.libraryId !== proof.libraryId || p.ratingKey !== proof.ratingKey ||
-      !validId(p.mediaId) || p.mediaId !== proof.mediaId || p.partIndex !== i ||
+      p.metadataVersion!==1 || !validId(p.mediaId) || p.mediaId !== proof.mediaId || p.partIndex !== i ||
       p.partCount !== parts.length) || ['fileId','partId'].some(k => new Set(parts.map(p=>p[k])).size !== parts.length))) return null;
-    return parts.map(({fileId,libraryId,ratingKey,partId})=>({fileId,libraryId,ratingKey,partId}));
+    return parts.map(({fileId,libraryId,ratingKey,partId,metadataVersion})=>({fileId,libraryId,ratingKey,partId,
+      ...(proof.parts?{metadataVersion}: {})}));
   };
   const changed = (table, fence, sql, params) => eventId(table) > (fence ?? 0) &&
     db.prepare(`SELECT 1 FROM ${table} WHERE id>? AND ${sql} LIMIT 1`).get(fence ?? 0,...params);
@@ -182,6 +194,10 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         if (job.state === 'checking' && !episode) {
           release.run('done', job.anidbId, job.generation, job.version);
           return { state: 'idle' };
+        }
+        if(episode && episode.retryAtMs>nowMs){
+          defer.run(episode.retryAtMs,job.anidbId,job.generation,job.version);
+          return {state:'idle'};
         }
         const updated = claim.run(nowMs + leaseMs, job.anidbId, job.version);
         if (updated.changes !== 1) return { state: 'idle' };
@@ -319,7 +335,13 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
               ? 'loading' : 'checking')) {
           return { state: 'held', reason: 'stale_claim' };
         }
-        defer.run(retryAtMs, receipt.anidbId,
+        let dueMs=retryAtMs;
+        if(receipt.state==='claimed_target'){
+          if(!validId(receipt.episodeId)||deferTarget.run(retryAtMs,receipt.anidbId,
+              receipt.generation,receipt.episodeId).changes!==1)return {state:'held',reason:'stale_claim'};
+          dueMs=nextTarget.get(receipt.anidbId,receipt.generation)?.retryAtMs??retryAtMs;
+        }
+        defer.run(dueMs, receipt.anidbId,
           receipt.generation, receipt.version);
         return { state: 'deferred' };
       });

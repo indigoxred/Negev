@@ -1,4 +1,5 @@
 import { directAvailabilityQueries } from './direct-availability-queries.mjs';
+import { currentMultipartMetadata } from './multipart-proof-components.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
 
@@ -9,7 +10,7 @@ const validProof = (proof) => validId(proof?.fileId) &&
   validId(proof.partId) &&
   [undefined, 'alternate_card'].includes(proof.presentation) &&
   (proof.parts === undefined || (Array.isArray(proof.parts) && proof.parts.length>=2 && proof.parts.length<=8 &&
-    proof.parts.every((part,i)=>[part?.fileId,part?.libraryId,part?.ratingKey,part?.partId,part?.mediaId].every(validId) &&
+    proof.parts.every((part,i)=>part?.metadataVersion===1 && [part?.fileId,part?.libraryId,part?.ratingKey,part?.partId,part?.mediaId].every(validId) &&
       part.libraryId===proof.libraryId && part.ratingKey===proof.ratingKey && part.mediaId===proof.mediaId &&
       part.partIndex===i && part.partCount===proof.parts.length) &&
     ['fileId','partId'].every(key=>new Set(proof.parts.map(part=>part[key])).size===proof.parts.length)));
@@ -108,6 +109,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   const witnessRevisions=createWitnessRevisions(db);
   const find = db.prepare(`SELECT observed_ms AS observedMs,due_ms AS dueMs,
     version,state,interactive_until_ms AS interactiveUntilMs,verified_ms AS verifiedMs,
+    ${currentMultipartMetadata('proof_components_json')} AS metadataCurrent,
     proof_presentation AS proofPresentation FROM direct_availability_targets
     WHERE anidb_id=? AND episode_id=?`);
   const insert = db.prepare(`INSERT INTO direct_availability_targets
@@ -153,6 +155,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       AND state='checking'`);
   const positiveForAnime = db.prepare(`SELECT episode_id AS episodeId
     FROM direct_availability_targets WHERE anidb_id=? AND state='available'
+    AND ${currentMultipartMetadata('proof_components_json')}
     AND verified_ms>? AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
   return {
     getWitnessVersion() { return witnessRevisions.version(); },
@@ -201,7 +204,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         throw new TypeError('Invalid availability status query');
       }
       const row = find.get(anidbId, episodeId);
-      return row?.state === 'available' && validTime(row.verifiedMs) &&
+      return row?.state === 'available' && row.metadataCurrent===1 && validTime(row.verifiedMs) &&
         row.verifiedMs <= nowMs && row.verifiedMs + positiveLifetimeMs > nowMs
         ? { state: 'available', verifiedAtMs: row.verifiedMs,
           ...(row.proofPresentation === 'alternate_card'

@@ -24,7 +24,7 @@ export function createRecordArrivalProof({ inventory, proofs, cursor,
             episodeId: target.episodeId, proof,
             revision: { source: { updated: source.updated,
               observedMs: source.observedMs }, card: outcome.cardRevision,
-              ...(Array.isArray(proof.parts)?{sources:proof.parts.map(p=>{const s=inventory.getFile(p.fileId);return{fileId:p.fileId,updated:s?.updated,observedMs:s?.observedMs};})}:{}) },
+              ...(Array.isArray(proof.parts)?{sources:outcome.sourceRevisions}:{}) },
             checkedMs: observedMs });
         }
       } catch { /* Fall back to the bounded file pass. */ }

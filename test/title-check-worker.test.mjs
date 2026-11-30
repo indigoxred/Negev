@@ -105,3 +105,27 @@ for (const reason of ['observer_incomplete', 'card_discovery_incomplete', 'physi
     } finally { ledger.close(); }
   });
 }
+
+
+test('transient first target yields to later episodes and remains retryable after restart',async()=>{
+  let ledger=await setup({requireProof:true}),clock=10,outage=true;
+  const seen=[];
+  const make=()=>createTitleCheckWorker({ledger,now:()=>clock,
+    loadDetail:async()=>({state:'details',anidbId:42,page:1,kind:'series',total:2,nextPage:null,episodes:[{id:1001},{id:1002}]}),
+    observeTarget:async({episodeId})=>{seen.push(episodeId);return episodeId===1001&&outage?
+      {state:'unknown',reason:'observer_incomplete'}:{state:'available',proof:{fileId:51,libraryId:102,ratingKey:500,partId:9}};}});
+  let worker=make();
+  try{
+    await worker.runOnce();assert.equal((await worker.runOnce()).state,'deferred');
+    assert.equal((await worker.runOnce()).episodeId,1002);
+    assert.equal(ledger.getProgress({anidbId:42,nowMs:clock}).checkedCount,1);
+    assert.equal(ledger.getTargetStatus({anidbId:42,episodeId:1001,nowMs:clock}).state,'unknown');
+    assert.equal((await worker.runOnce()).state,'idle');
+    // Reopen the same durable ledger rather than resetting the retry.
+    const dir=cleanup.at(-1);ledger.close();ledger=openTitleCheckLedger(path.join(dir,'negev.sqlite'),{requireProof:true});worker=make();
+    assert.equal((await worker.runOnce()).state,'idle');clock+=300001;outage=false;
+    assert.equal((await worker.runOnce()).episodeId,1001);
+    assert.equal(ledger.getProgress({anidbId:42,nowMs:clock}).state,'done');
+    assert.deepEqual(seen,[1001,1002,1001]);
+  }finally{ledger.close();}
+});

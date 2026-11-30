@@ -4,19 +4,19 @@ Owner approved all20items in order. No safety checks may be weakened. Each batch
 
 [Implementation plan](2026-11-30-followup-implementation.md). Statuses are for this new20-item list, separate from the earlier103-item audit.
 
-Counts: TESTED 2; PENDING 18. Total20.
+Counts: MERGED 2; TESTED 4; PENDING 14. Total20.
 
-1\. **TESTED** — Recheck the device session before saving Airing tracking. 48 targeted and4674 native unit tests pass(17 skipped). Independent review/CI pending;not deployed.
+1\. **MERGED** — Recheck the device session before saving Airing tracking. PR581 merged after independent review and all three CI jobs passed; deployment remains pending.
 
-2\. **TESTED** — Recheck permission before changing a saved release-group preference. 48 targeted and4674 native unit tests pass(17 skipped). Independent review/CI pending;not deployed.
+2\. **MERGED** — Recheck permission before changing a saved release-group preference. PR581 merged after independent review and all three CI jobs passed; deployment remains pending.
 
-3\. **PENDING** — Prevent stale multipart evidence from marking an episode complete.
+3\. **TESTED** — Prevent stale multipart evidence from marking an episode complete. Multipart provenance and delayed positive-card regressions pass; awaiting batch review, CI and deployment.
 
-4\. **PENDING** — Stop a delayed Plex positive from reviving a newer removal.
+4\. **TESTED** — Stop a delayed Plex positive from reviving a newer removal. Multipart provenance and delayed positive-card regressions pass; awaiting batch review, CI and deployment.
 
-5\. **PENDING** — Let whole-title checks progress past missing or temporarily unavailable episodes.
+5\. **TESTED** — Let whole-title checks progress past missing or temporarily unavailable episodes. Healthy missing targets finish unknown; transient targets yield with durable retry; scope-expiry proof preservation passes.
 
-6\. **PENDING** — Keep valid title-check evidence when only the Plex scope lease expires.
+6\. **TESTED** — Keep valid title-check evidence when only the Plex scope lease expires. Healthy missing targets finish unknown; transient targets yield with durable retry; scope-expiry proof preservation passes.
 
 7\. **PENDING** — Recover failed result saves in the start, completion and publish queues.
 
