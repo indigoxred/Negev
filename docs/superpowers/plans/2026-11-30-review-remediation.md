@@ -2,7 +2,7 @@
 
 > For agentic workers: use superpowers:executing-plans and test-driven-development. The user authorized this ordered implementation, testing/review of each batch, and merge to main after gates pass.
 
-Goal: complete the user's 102-entry review checklist without weakening acquisition, identity, authorization, physical-proof or rate-limit safeguards.
+Goal: complete the user's approved review checklist (102 original entries plus the explicit historical-scroll qualification at item 103) without weakening acquisition, identity, authorization, physical-proof or rate-limit safeguards.
 
 Architecture: retain existing controllers, durable ledgers and worker boundaries. Reproduce each defect through the real consumer before changing it. Use a small fix branch per batch; review the entire batch, pass relevant and full tests, then pass remote CI before merge. Operational evidence is tracked separately from source fixes.
 
@@ -56,4 +56,6 @@ Each batch follows: RED new regressions; verify intended failures; minimal GREEN
 
 ## Progress
 
-Started 30 November2026 from clean main7d801238298fda3fdb087ee8fac002af773ffb2e. Batches A (PR540), B (PR541), and C1 (PR542) merged after independent review and exact-head CI. Items1–40 merged after independent review and exact-head CI (PRs540–565). Items41–44 are fixed/unmerged after review and native tests. Detailed current per-item status and evidence are in `2026-11-30-review-remediation-checklist.md`; deployment remains separate.
+Completed 30 November 2026. All actionable implementation batches were independently reviewed, tested and merged in order (PRs 540–576). The final main tree exactly matched the tested PR 576 tree. Final native suite: 4,664 passed, 17 skipped, zero failures; Linux browser/historical, Windows hashing and container CI passed. Fresh acceptance and the registry audit passed.
+
+The [numbered checklist](2026-11-30-review-remediation-checklist.md) records 91 complete/verified items, including existing behaviours, and 12 unverified evidence items. Conditional trusted-ingress handling remains unenabled without configuration proof. No deployment was performed.
