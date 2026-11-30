@@ -1,10 +1,26 @@
 # Review remediation checklist
 
-Updated 30 November 2026 (Sydney). Reviewed fixes are merged and v0.0.342 is deployed. Official-image rehearsal preserved all 106 existing tables; live integrity, source/assets, security and bounded exact-file delivery checks passed.
+Updated 30 November 2026 (Sydney). Reviewed fixes are merged and v0.0.343 is deployed. [Deployment verification](../../releases/v0.0.343-verification.md) records the source, tests, preservation checks and evidence limits.
 
-93 items are complete, verified or require no additional change; this includes existing behaviours and bounded investigations, not 93 new fixes. Six items are deferred by the owner: Cloudflare configuration/history and fresh acquisition/rescan proof. Item 47 is reopened after live testing; original archive testing (98) is active again following the owner's clarification. Two historical incident causes remain unverified (99 and 103). Original IDs 1–102 are preserved.
+94 items are complete, verified or require no additional change; these include existing behaviours and bounded investigations, not 94 new fixes. Seven items are deferred by the owner. Two historical incident causes remain unverified. All original IDs 1–102 plus 103 are retained once.
 
-Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-head Linux/browser/historical, Windows hashing, container and versioned publisher checks passed. No safety checks were weakened.
+Validation: 4,665 native unit tests passed, 17 skipped, zero failures; exact-head CI and versioned publisher passed, including browser tests. No safety checks were weakened.
+
+## Deferred by owner
+
+57\. DEFERRED BY USER — Trusted-hop and forwarded-header configuration. Existing peer/account limits remain; no blanket proxy trust enabled.
+
+91\. DEFERRED BY USER / GENUINE EVENT REQUIRED — Installed rescan journal: 17 observed, 17 linked, 0 dispatch; 0 eligible pending candidates. Direct linking does not prove automatic dispatch. No claims reset or arrivals manufactured. A new genuine qualifying arrival is required.
+
+94\. DEFERRED BY USER — Cloudflare ingress configuration and normalization audit. Tested public anonymous URL variants return 401/404; that does not establish every ingress rule.
+
+96\. DEFERRED BY USER — Cloudflare analytics setting, actor and enablement history. Dashboard was signed out; no configuration changed.
+
+97\. DEFERRED BY USER — Historical claim of beacon errors on every page remains unproven. A beacon is present on one tested public edge and blocked by strict CSP; earlier NAS-side public HTML lacked it.
+
+98\. DEFERRED BY USER / ORIGINAL LINKS LOCATED — Original archive links were found independently, but their bytes/checks remain behind ChatGPT Library sign-in. Owner permits independently recovered checks to continue; reconstructed acceptance was rerun and published separately. No original archive execution is claimed, and no further owner input was requested.
+
+102\. DEFERRED BY USER / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Fresh acquisition testing deferred by the owner; no completed claim reactivated.
 
 ## Complete / verified / not required
 
@@ -100,9 +116,9 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 46\. MERGED / VERIFIED — Cards show source year/season and explicitly announced titles show Upcoming; no availability inference. PR #567 merge 19a7763f2b65e026a0652bf5abf9c63205fc7c45, head 71a4439 CI run 46319944432 all three jobs passed.
 
-47\. REOPENED / FIX IN REVIEW — Live testing found that a changed catalogue continuation loses the default seasonal shelf when refreshed. Regression reproduced through the real continuation controls; fix retains featured context without reloading the shelf on every appended page. Default released ranking and separate Airing purpose remain unchanged. Prior work: PR #568 and #575.
+47\. MERGED / DEPLOYED / VERIFIED — PR #579 (fce1ae4081b75ccef4208b011d99812b0e681246), exact-head CI 46340875813 passed. Real continuation controls reproduced the lost seasonal-shelf context; the regression passes with context retained and no shelf fetch on appended pages. Installed v0.0.343 scrolling reached 54 ranked cards in a 2,011 ms continuation while retaining six visible seasonal cards without duplication. Catalogue revision, session and pacing guards remain intact; Airing remains separate.
 
-48\. MERGED / VERIFIED — Completed/cancelled groups start expanded; focused-request opening remains temporary. PR #569 merge a4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, head cfbfcc4 CI run 46321886700 all three jobs passed.
+48\. MERGED / VERIFIED — Completed/cancelled groups start expanded; focused-request opening remains temporary. PR #569 merge a4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, head cfbfcc4 CI run 46321886700 all three jobs passed. Live signed-in check: completed history starts expanded, remembers collapse across navigation, and was restored expanded.
 
 49\. MERGED / VERIFIED — Per-account/group local preference, safe storage fallback; refresh preserves visible open/closed state and ignores stale/detached toggles. PR #569 merge a4ed7e6bceb94936bc0d7aa3090dc5471323a3a9, head cfbfcc4 CI run 46321886700 all three jobs passed.
 
@@ -158,7 +174,7 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 76\. BASELINE VERIFIED — v338 recent-baseline upgrade warning/commands.
 
-77\. DEPLOYED / VERIFIED — v0.0.342 is installed and healthy. Official image and installed source match the released Git blobs; public versioned assets match the installation.
+77\. DEPLOYED / VERIFIED — v0.0.343 is installed and healthy. All 348 installed source files match released Git blobs; all 46 public versioned assets match the installation. Six accounts, 73 requests, five credential files, 16 mounts, runtime settings and 29 unrelated containers preserved.
 
 78\. BASELINE VERIFIED — Session timeout/body-abort/retry behavior.
 
@@ -184,7 +200,7 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 89\. VERIFIED — Clean released-source acceptance: 27 reconstructed scenarios, all separate groups and 11 pinned historical API checks passed. Groups overlap; this is not installed automatic-rescan proof.
 
-90\. VERIFIED — Published v0.0.342 reconstructed acceptance archive, SHA256 c7cc3de52304ade4a9081e631a843aa2aeb116c05339e93bdb5ddab255d372d8. This is new reproducible evidence; the original archive remains missing (98).
+90\. VERIFIED — Published clean v0.0.343 reconstructed acceptance archive, SHA256 f80961f68f9e9c42c5f22c8a865c621a2986af94b7c6ac81e046af5aeea02cbd; GitHub digest and 249116-byte size verified. 27 reconstructed scenarios, all separate groups and 11 historical API checks passed. This is independently reconstructed evidence; original archive testing remains deferred (98).
 
 92\. NOT REQUIRED AFTER INSTALLED AUDIT — The live bonus ledger has one row, already playable and inactive, with no hold reason. No terminal bonus rows need repair; no reset performed.
 
@@ -194,26 +210,10 @@ Validation: 4,664 native unit tests passed, 17 skipped, zero failures. Exact-hea
 
 100\. MERGED / VERIFIED — Proved recovery of a real v0.0.336 saved attempt after its first descriptor export failed: no start on failure, another restart, then one add/start. Physical publication excludes the skipped OVA/exclusive subtitle and keeps the main subtitle. Controlled proof; no installed-prevalence claim. PR #576 merge 9fefb38d5336bdbae1898abf147323cb54962a63, head 6f891c3 CI run 46325676707 all three jobs passed.
 
-101\. VERIFIED — PR #578 exact head d1a19e09b2ff8e331c960fab856b9e78ce967319 passed all CI jobs (46336120214); released tree 309f9c3b81b17a3ec0b04eb048c7b8a4d1c8ee53 matches it. Tagged v0.0.342 publisher passed after fetching full historical Git objects. Failed unpublished v0.0.341 tag retained; no safety tests skipped. Final status-only documentation changes no tested application code.
+101\. VERIFIED — PR #579 exact head a96f5115fe615e59afa1b7c77db7aa5a02f2d9b2 passed all CI jobs (46340875813), including browser, Windows hashing and container checks. Released tree fce1ae4081b75ccef4208b011d99812b0e681246 matches it. Tagged v0.0.343 publisher 46342086725 passed. Final documentation updates change no tested runtime code.
 
-## Deferred by owner
+## Unverified historical causes
 
-57\. DEFERRED BY USER — Trusted-hop and forwarded-header configuration. Existing peer/account limits remain; no blanket proxy trust enabled.
+99\. UNVERIFIED / HISTORICAL TRACE UNAVAILABLE — No matching historical slow-request trace found in 79 retained logs. Latest post-deployment HTML 30 ms; five anonymous session samples 23/11/10/23/11 ms. Earlier signed-out built-in browser check displayed the v0.0.342 login form in 176 ms. Current measurements do not prove the cause of the historical 30–60-second browser delay.
 
-91\. DEFERRED BY USER / GENUINE EVENT REQUIRED — Installed rescan journal: 17 observed, 17 linked, 0 dispatch; 0 eligible pending candidates. Direct linking does not prove automatic dispatch. No claims reset or arrivals manufactured. A new genuine qualifying arrival is required.
-
-94\. DEFERRED BY USER — Cloudflare ingress configuration and normalization audit. Tested public anonymous URL variants return 401/404; that does not establish every ingress rule.
-
-96\. DEFERRED BY USER — Cloudflare analytics setting, actor and enablement history. Dashboard was signed out; no configuration changed.
-
-97\. DEFERRED BY USER — Historical claim of beacon errors on every page remains unproven. A beacon is present on one tested public edge and blocked by strict CSP; earlier NAS-side public HTML lacked it.
-
-102\. DEFERRED BY USER / FRESH ACQUISITION REQUIRED — Post-deployment exact current Shoko/Plex proof passes for genuine attempt 330, file 20532; public part 554113 serves 65536 bytes matching the source. The current inode differs from its historical publication journal, so this is not fresh same-inode end-to-end proof. Fresh acquisition testing deferred by the owner; no completed claim reactivated.
-
-## Incomplete / evidence required
-
-98\. ACTIVE / ORIGINAL LINKS LOCATED — Owner permits continuing with the original Negev_b19ef66_Review_Evidence.zip and Negev_v336_Review_Evidence.zip links found independently in the connected review chat. Original bytes and acceptance run remain outstanding; ChatGPT Library previously required sign-in in the built-in browser. Reconstructed evidence remains separate and is not labelled original.
-
-99\. INCOMPLETE / HISTORICAL TRACE UNAVAILABLE — No matching historical slow-request trace found in 79 retained logs. Current post-deployment HTML 33 ms; five anonymous session samples 26/24/11/12/12 ms. These measurements do not prove the cause of the earlier 30–60-second browser delay.
-
-103\. INCOMPLETE / HISTORICAL CAUSE UNVERIFIED — Exact cause of the historical 15-second scroll stall is not established. Controlled cold-detail regression is fixed and tested (39). Post-deployment authenticated scrolling must be recorded separately; a new measurement cannot establish the old incident’s cause.
+103\. UNVERIFIED / HISTORICAL CAUSE — The historical 15-second scroll stall cannot be attributed from available traces. Cold-detail regression is fixed (39); latest installed v0.0.343 real scroll continuation loaded the next page in 2,011 ms, retained six seasonal cards, and had no horizontal overflow. Current success does not establish the earlier incident’s cause.
