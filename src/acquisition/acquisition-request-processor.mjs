@@ -86,7 +86,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
     let pinned=control?.phase==='chosen'?control.selection:null;
     if(pinned&&readChosenAttempt) {
       const owned=await readChosenAttempt({requestId,candidate:pinned.candidate,
-        episodeIds:pinned.preview.episodeIds});
+        episodeIds:pinned.preview.episodeIds,files:pinned.preview.files,
+        torrentHash:pinned.preview.torrentHash,revision:control.revision});
       if(owned?.torrentHash===pinned.preview.torrentHash&&
           sameReleaseFiles(owned.files,pinned.preview.files)) {
         if(consumeReleaseChoice?.(requestId,control.revision)===false)return held('release_choice_changed');pinned=null;
@@ -435,6 +436,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         try { claim = await inspectCandidateTargets({ requestId, candidate,
           episodeIds: preview.episodeIds }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
+        preview={...preview,unsentReplacements:claim?.unsentReplacements??[]};
         if (claim?.state === 'skip_active') continue;
         if (claim?.state === 'partially_active' || claim?.state === 'reserved_subset') {
           const reserved = claim.state === 'reserved_subset';
@@ -451,7 +453,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
           // Reuse only the physical partition rule. An active download is NOT
           // public ownership and must never enter exactAvailable or the saved
           // request scope. Final reservation still checks every retained claim.
-          const remaining = selectMissingFiles(preview.files, preview.episodeIds, ids);
+          const remaining = selectMissingFiles(preview.files, preview.episodeIds,
+            [...new Set([...ids,...exactAvailable])]);
           if (remaining.state !== 'missing_files') continue;
           activeEpisodeIds = reserved ? [] : ids;
           resumingReservation = reserved;
@@ -621,6 +624,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,
+      unsentReplacements:selected.preview.unsentReplacements??[],
       ...(selected.preview.activeEpisodeIds?.length ? { activeEpisodeIds: selected.preview.activeEpisodeIds } : {}),
       expectedHash: selected.preview.torrentHash.toLowerCase(),
       ...(selected.preview.searchQuery === undefined ? {} :

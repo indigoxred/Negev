@@ -4,31 +4,31 @@ Owner approved all20items in order. No safety checks may be weakened. Each batch
 
 [Implementation plan](2026-11-30-followup-implementation.md). Statuses are for this new20-item list, separate from the earlier103-item audit.
 
-Counts: MERGED 2; TESTED 4; PENDING 14. Total20.
+Counts: MERGED 6; TESTED 6; PENDING 8. Total20.
 
 1\. **MERGED** — Recheck the device session before saving Airing tracking. PR581 merged after independent review and all three CI jobs passed; deployment remains pending.
 
 2\. **MERGED** — Recheck permission before changing a saved release-group preference. PR581 merged after independent review and all three CI jobs passed; deployment remains pending.
 
-3\. **TESTED** — Prevent stale multipart evidence from marking an episode complete. Multipart provenance and delayed positive-card regressions pass; awaiting batch review, CI and deployment.
+3\. **MERGED** — Prevent stale multipart evidence from marking an episode complete. PR582 merged after independent review, full unit suite and all three CI jobs passed; deployment pending.
 
-4\. **TESTED** — Stop a delayed Plex positive from reviving a newer removal. Multipart provenance and delayed positive-card regressions pass; awaiting batch review, CI and deployment.
+4\. **MERGED** — Stop a delayed Plex positive from reviving a newer removal. PR582 merged after independent review, full unit suite and all three CI jobs passed; deployment pending.
 
-5\. **TESTED** — Let whole-title checks progress past missing or temporarily unavailable episodes. Healthy missing targets finish unknown; transient targets yield with durable retry; scope-expiry proof preservation passes.
+5\. **MERGED** — Let whole-title checks progress past missing or temporarily unavailable episodes. PR582 merged after independent review, full unit suite and all three CI jobs passed; deployment pending.
 
-6\. **TESTED** — Keep valid title-check evidence when only the Plex scope lease expires. Healthy missing targets finish unknown; transient targets yield with durable retry; scope-expiry proof preservation passes.
+6\. **MERGED** — Keep valid title-check evidence when only the Plex scope lease expires. PR582 merged after independent review, full unit suite and all three CI jobs passed; deployment pending.
 
-7\. **PENDING** — Recover failed result saves in the start, completion and publish queues.
+7\. **TESTED** — Recover failed result saves in the start, completion and publish queues. Live media-save recovery and provably unsent watch/Manual reservation restart controls pass; uncertain dispatch remains held.
 
-8\. **PENDING** — Resume provably unsent reservations after restart.
+8\. **TESTED** — Resume provably unsent reservations after restart. Live media-save recovery and provably unsent watch/Manual reservation restart controls pass; uncertain dispatch remains held.
 
-9\. **PENDING** — Consume an observed Manual subset against its original saved choice.
+9\. **TESTED** — Consume an observed Manual subset against its original saved choice. Exact full-choice receipt persists with reservation; subset completion consumes only matching original revision, hash and files. Real stage regression and controls pass.
 
-10\. **PENDING** — Recover a provably unsent Auto reservation when the listing changes.
+10\. **TESTED** — Recover a provably unsent Auto reservation when the listing changes. Transport/metainfo Auto replacement, whole-file exclusion safety, and reconnect/rejoin readiness controls pass.
 
-11\. **PENDING** — Skip a combined video only when all episodes in that file are safely excluded.
+11\. **TESTED** — Skip a combined video only when all episodes in that file are safely excluded. Transport/metainfo Auto replacement, whole-file exclusion safety, and reconnect/rejoin readiness controls pass.
 
-12\. **PENDING** — Report Shoko feed readiness correctly during disconnect and rejoin.
+12\. **TESTED** — Report Shoko feed readiness correctly during disconnect and rejoin. Transport/metainfo Auto replacement, whole-file exclusion safety, and reconnect/rejoin readiness controls pass.
 
 13\. **PENDING** — Prevent an older bonus retry from being starved by a moving due date.
 

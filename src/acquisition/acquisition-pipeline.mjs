@@ -68,6 +68,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   let initialization;
   let recovery;
   let requestRecoveryNeeded = false;
+  const mediaRecoveryNeeded={starts:false,completions:false,publishes:false};
   let closed = false;
   let closing;
   const running = { request: false, media: false, bonus: false };
@@ -138,6 +139,22 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     }).catch(() => {});
     return task;
   };
+  const reconcileMedia=(queue,key)=>{
+    const reviewed=queue.reconcileUnresolved({nowMs:now()});
+    mediaRecoveryNeeded[key]=reviewed.held.length>0;
+    return reviewed;
+  };
+  // Called only while owning the serialized media lane. A failed result save
+  // belongs to a finished worker, so the existing crash journal can reconcile
+  // it without mistaking a currently running operation for a crash leftover.
+  const runMediaWorker=async(worker,queue,key)=>{
+    if(mediaRecoveryNeeded[key]){
+      try{reconcileMedia(queue,key);}catch{return held('queue_unavailable');}
+    }
+    const result=await worker.runOnce();
+    if(result?.reason==='queue_unavailable')mediaRecoveryNeeded[key]=true;
+    return result;
+  };
   // Pure mode only renames selected files; the legacy hashing/copy path stays
   // one attempt per turn. Serialize claims and preserve stage fairness even
   // when a backlog is large or a provider is failing.
@@ -149,7 +166,8 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       if (closed && index > 0) break;
       const result = await worker.runOnce();
       if (result?.state !== 'processed') return results.length > 0
-        ? { ...results.at(-1), processedCount: results.length, results } : result;
+        ? { ...(result?.reason==='queue_unavailable'?result:results.at(-1)),
+          processedCount: results.length, results } : result;
       results.push(result);
       await afterEach(result);
       if (now() - beganMs >= 5_000 ||
@@ -170,7 +188,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         if(ready?.state!=='ready')return Promise.resolve(held(typeof ready?.reason==='string'&&/^[a-z][a-z0-9_]{0,79}$/.test(ready.reason)?ready.reason:'readiness_unverified'));
       }
       if (closed) return Promise.resolve(held('pipeline_closed'));
-      if (recovery && !requestRecoveryNeeded && [recovery.requests, recovery.starts,
+      if (recovery && !requestRecoveryNeeded && !Object.values(mediaRecoveryNeeded).some(Boolean) && [recovery.requests, recovery.starts,
         recovery.completions, recovery.publishes]
         .every((result) => result.held.length === 0)) return Promise.resolve(recovery);
       if (!initialization) {
@@ -193,11 +211,11 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
               return reviewed;
             });
           const starts = await withLane('media', previous?.starts,
-            () => startQueue.reconcileUnresolved({ nowMs: now() }));
+            () => reconcileMedia(startQueue,'starts'));
           const completions = await withLane('media', previous?.completions,
-            () => completionQueue.reconcileUnresolved({ nowMs: now() }));
+            () => reconcileMedia(completionQueue,'completions'));
           const publishes = await withLane('media', previous?.publishes,
-            () => publishQueue.reconcileUnresolved({ nowMs: now() }));
+            () => reconcileMedia(publishQueue,'publishes'));
           // Each queue excludes its own unresolved claims. Keep those claims
           // for review while independent items continue through the workers.
           recovery = { state: 'reconciled', requests, resumedRequests, starts,
@@ -231,7 +249,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       requestQueue.wakeHydratedTitle(input),
     listMetadataRetries: () => closed ? [] :
       requestQueue.listMetadataRetries({ nowMs: now() }),
-    tickStarts: () => run(startWorker),
+    tickStarts: () => run({runOnce:()=>runMediaWorker(startWorker,startQueue,'starts')}),
     ...(recognitionRecoveries || shokoRescans ? { tickRecovery: () => run({
       runOnce: async () => {
         const due = shokoRescans?.listDue({ nowMs: now(), limit: 1,
@@ -277,7 +295,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     }) } : {}),
     tickCompletions: () => run({ runOnce: async () => {
       if(bonusWorker)void run(bonusWorker,'bonus').catch(()=>{});
-      return runMediaBatch(completionWorker, async (result) => {
+      return runMediaBatch({runOnce:()=>runMediaWorker(completionWorker,completionQueue,'completions')}, async (result) => {
         if (result?.result?.reason === 'media_retired' &&
             Number.isSafeInteger(result.attemptId)) {
           const attempt = acquisitions.getAttempt(result.attemptId);
@@ -288,7 +306,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         }
       });
     } }),
-    tickPublish: () => run({ runOnce: () => runMediaBatch(publishWorker) }),
+    tickPublish: () => run({ runOnce: () => runMediaBatch({runOnce:()=>runMediaWorker(publishWorker,publishQueue,'publishes')}) }),
     beginShutdown() { closed = true; },
     closeUnstarted() {
       if (initialization || recovery || active.size || Object.values(running).some(Boolean)) {

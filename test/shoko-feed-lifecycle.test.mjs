@@ -120,3 +120,25 @@ test('supervisor cancels its wait even when a custom connector ignores the shutd
   assert.equal(closeCalls, 1, 'a late connection is disposed, never installed');
   assert.equal(scheduled.length, 0);
 });
+
+
+for(const secondDisconnect of [false,true])test('supervisor is unready until the current subscription rejoin completes: '+secondDisconnect,async()=>{
+  const connection=transport('rejoin'),timers=clock(),flags=[],scheduled=[];
+  const supervisor=createShokoFeedSupervisor({connect:input=>startShokoSignalRFeed(options(connection,timers,flags,input.signal)),
+    onGap:reason=>flags.push(reason),setTimer:fn=>{scheduled.push(fn);return scheduled.length;},clearTimer(){}});
+  supervisor.start();await scheduled.shift()();
+  try{
+    assert.equal(supervisor.getState().state,'connected');
+    connection.lifecycle.get('reconnecting')();assert.equal(supervisor.getState().state,'disconnected');
+    const pending=connection.lifecycle.get('reconnected')();await connection.entered;
+    assert.equal(supervisor.getState().state,'disconnected');
+    if(secondDisconnect)connection.lifecycle.get('reconnecting')();
+    connection.release();await pending;
+    assert.equal(supervisor.getState().state,secondDisconnect?'disconnected':'connected');
+    if(secondDisconnect){
+      assert.equal(flags.filter(x=>x==='feed_reconnected').length,0,'an obsolete join cannot publish readiness');
+      await connection.lifecycle.get('reconnected')();assert.equal(supervisor.getState().state,'connected');
+    }
+    assert.equal(flags.filter(x=>x==='feed_reconnected').length,1);
+  }finally{connection.release();await supervisor.close();}
+});

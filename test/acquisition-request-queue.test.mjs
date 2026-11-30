@@ -112,7 +112,7 @@ test('a recent multi-episode empty search is revisited once under a new query po
   }
 });
 
-test('an interrupted watch resumes only when every saved attempt is observed and scoped',
+test('an interrupted watch with an uncertain send resumes only after every attempt is observed and scoped',
   async () => fixture(async (dbPath) => {
     const acquisitions = openAcquisitionLedger(dbPath);
     const queue = openAcquisitionRequestQueue(dbPath);
@@ -124,7 +124,7 @@ test('an interrupted watch resumes only when every saved attempt is observed and
       assert.deepEqual(queue.resumeObservedAttemptHolds({ nowMs: 200 }), []);
       db.prepare(`INSERT INTO acquisition_attempts
         (request_id,anidb_id,indexer_id,candidate_digest,status,created_ms,updated_ms)
-        VALUES (1,41,5,'first','reserved',1,1)`).run();
+        VALUES (1,41,5,'first','dispatch_unknown',1,1)`).run();
       db.prepare(`INSERT INTO acquisition_target_claims
         (attempt_id,anidb_id,episode_id) VALUES (1,41,1001)`).run();
       assert.deepEqual(queue.resumeObservedAttemptHolds({ nowMs: 200 }), []);

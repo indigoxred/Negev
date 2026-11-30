@@ -41,6 +41,7 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     throw new TypeError('Invalid Shoko SignalR connection');
   }
   let stopping = false;
+  let ready = false, readinessGeneration = 0;
   let closing;
   const shutdown = new AbortController();
   let resolveClosed;
@@ -82,6 +83,7 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
   const stop = () => {
     if (closing) return closing;
     stopping = true;
+    ready=false;readinessGeneration++;
     shutdown.abort();
     signal?.removeEventListener('abort', abortFeed);
     for (const [target, handler] of handlers) connection.off(target, handler);
@@ -101,13 +103,17 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     }
   };
   connection.onreconnecting(() => {
+    ready=false;readinessGeneration++;
     if (!stopping) consumer.flagReconciliation('feed_disconnected');
   });
   connection.onreconnected(async () => {
     if (stopping) return;
+    ready=false;
+    const generation=++readinessGeneration;
     try {
       await join();
-      if (stopping) return;
+      if (stopping||generation!==readinessGeneration) return;
+      ready=true;
       consumer.flagReconciliation('feed_reconnected');
     } catch {
       if (stopping) return;
@@ -116,6 +122,7 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     }
   });
   connection.onclose(() => {
+    ready=false;readinessGeneration++;
     if (!stopping) {
       try { consumer.flagReconciliation('feed_disconnected'); } catch { flagConsumerFailure(); }
       void stop().catch(() => {});
@@ -123,9 +130,11 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     resolveClosed();
   });
   try {
+    const generation=readinessGeneration;
     await bounded(() => connection.start());
     await join();
-    if (stopping) throw new DOMException('Shoko feed stopped', 'AbortError');
+    if (stopping||generation!==readinessGeneration) throw new DOMException('Shoko feed stopped', 'AbortError');
+    ready=true;
     consumer.flagReconciliation('feed_started');
   } catch (error) {
     await stop().catch(() => {});
@@ -134,5 +143,6 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
   return {
     closed,
     close: stop,
+    getState:()=>({state:ready&&!stopping?'connected':'disconnected'}),
   };
 }

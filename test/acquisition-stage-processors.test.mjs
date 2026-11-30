@@ -537,3 +537,38 @@ test('enabled source runtime reconciles before scheduling and closes without pro
   }
   assert.equal(runtime.getStatus().state, 'stopped');
 });
+
+
+for(const mode of ['subset','full','new_revision','wrong_file','wrong_hash','unobserved','legacy_no_receipt'])test('observed Manual selection consumes only its original full receipt: '+mode,async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'negev-chosen-receipt-')),dbPath=path.join(root,'state.sqlite');
+  let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath);
+  const {DatabaseSync}=await import('node:sqlite');const db=new DatabaseSync(dbPath);let searches=[];
+  t.after(async()=>{db.close();handoffs.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});});
+  const requestId=requests.submit({requesterId:1,requestKey:'manual-pack',nowMs:1,intent:{state:'ready',anidbId:42,kind:'series',episodeIds:[1001,1002],monitorFuture:false}}).requestId;
+  const candidate={indexerId:7,guid:'manual-pack',title:'Example Season 1',size:20,evidence:'unverified'},hash='a'.repeat(40);
+  const files=[1,2].map(n=>({name:'Example - 0'+n+'.mkv',size:10,episodeIds:[1000+n]}));
+  const control=requests.getReleaseControl(requestId,2);
+  assert.equal(requests.updateReleaseControl(requestId,control.revision,{mode:'manual',phase:'chosen',selection:{candidate,preview:{state:'preflight',requestId,anidbId:42,torrentHash:hash,episodeIds:[1001,1002],files}}},2).state,'updated');
+  const selected=mode==='full'?files:[files[1]],ids=selected.flatMap(f=>f.episodeIds);
+  const reservation=acquisitions.reserve({requestId,candidate,episodeIds:ids,preparedHash:hash,plannedFiles:selected,availableEpisodeIds:mode==='full'?[]:[1001],nowMs:10});
+  assert.equal(reservation.state,'reserved',JSON.stringify(reservation));const attemptId=reservation.attemptId;
+  acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:11});acquisitions.recordFilePlan({attemptId,hash,plannedFiles:selected,nowMs:12});
+  if(mode!=='unobserved'){acquisitions.beginDispatch({attemptId,nowMs:13});acquisitions.recordTorrent({attemptId,hash,nowMs:14});}
+  if(['new_revision','wrong_file','wrong_hash'].includes(mode)){
+    const c=JSON.parse(db.prepare('SELECT release_control FROM requests WHERE id=?').get(requestId).release_control);
+    if(mode==='new_revision')c.revision++;
+    if(mode==='wrong_file')c.selection.preview.files[0].size++;
+    if(mode==='wrong_hash')c.selection.preview.torrentHash='b'.repeat(40);
+    db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify(c),requestId);
+  }
+  if(mode==='legacy_no_receipt'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_release_choices'").get())db.exec('DELETE FROM acquisition_release_choices');
+  handoffs.close();acquisitions.close();requests.close();requests=openRequestLedger(dbPath);acquisitions=openAcquisitionLedger(dbPath);handoffs=openHandoffLedger(dbPath);
+  const stages=createAcquisitionStageProcessors({...options([]),requests,acquisitions,handoffs,
+    readPublicCoverage:async()=>({verifiedTargets:0,targetCount:2,availableEpisodeIds:[]}),
+    discoverCandidates:async input=>{searches.push(input);return{state:'candidates',requestId,anidbId:42,items:[]};}});
+  await stages.processRequest({requestId,qbittorrent:{baseUrl:'http://qb/',sessionId:'synthetic'},fetchImpl:async()=>{throw Error('no downloader write expected');},providerFetchImpl:async()=>{throw Error('no provider read expected');}});
+  const expected=['subset','full'].includes(mode)?'consumed':'chosen';
+  assert.equal(requests.getReleaseControl(requestId,200).phase,expected);
+  assert.equal(searches.length,expected==='consumed'?1:0);
+  if(mode==='subset')assert.equal(searches[0].searchTargetEpisodeId,1001);
+});

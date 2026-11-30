@@ -338,14 +338,16 @@ test('active-claim preview skips other releases but preserves unfinished replay'
       assert.equal(reserved.state, 'reserved');
       assert.deepEqual(ledger.inspectCandidateTargets(input),
         { state: 'eligible' });
-      assert.deepEqual(ledger.inspectCandidateTargets({ ...input,
-        candidate: other }), { state: 'skip_active' });
+      assert.equal(ledger.inspectCandidateTargets({ ...input,
+        candidate: other }).state, 'eligible');
       assert.deepEqual(ledger.inspectCandidateTargets({ ...input,
         candidate: other, episodeIds: [1002] }), { state: 'eligible' });
       const hash = 'a'.repeat(40);
       ledger.bindPreparedTorrent({ attemptId: reserved.attemptId,
         candidate, hash, nowMs: 201 });
       ledger.beginDispatch({ attemptId: reserved.attemptId, nowMs: 202 });
+      assert.deepEqual(ledger.inspectCandidateTargets({...input,candidate:other}),{state:'skip_active'},
+        'uncertain dispatch is never a replaceable reservation');
       assert.deepEqual(ledger.inspectCandidateTargets(input),
         { state: 'eligible' });
       ledger.recordTorrent({ attemptId: reserved.attemptId, hash, nowMs: 203 });
@@ -958,4 +960,47 @@ test('an independently claimed pack bonus prevents another main request without 
   assert.equal(ledger.recordBonusPlan({attemptId,hash,files:[bonus],nowMs:203}).state,'planned');assert.deepEqual(ledger.getAttempt(attemptId).episodeIds,[1001]);
   assert.equal(ledger.reserve({requestId:thirdId,candidate:{indexerId:7,guid:'other'},episodeIds:[1004],nowMs:204}).reason,'target_busy');
  }finally{ledger.close()}
+}));
+
+
+for(const mode of ['subset-same-bytes','other-owner','uncertain','rollback'])test('atomic Auto unsent replacement controls: '+mode,async()=>withLedger(async({dbPath,firstId,secondId})=>{
+  const ledger=openAcquisitionLedger(dbPath),db=new DatabaseSync(dbPath);
+  try{
+    const hash='a'.repeat(40),oldFiles=[{name:'02.mkv',size:10,episodeIds:[1002]}];
+    const old=ledger.reserve({requestId:firstId,candidate,episodeIds:[1002],nowMs:200});
+    ledger.bindPreparedTorrent({attemptId:old.attemptId,candidate,hash,nowMs:201});ledger.recordFilePlan({attemptId:old.attemptId,hash,plannedFiles:oldFiles,nowMs:202});
+    if(mode==='uncertain')ledger.beginDispatch({attemptId:old.attemptId,nowMs:203});
+    const input={requestId:mode==='other-owner'?secondId:firstId,candidate:{indexerId:7,guid:'fresh-verified'},episodeIds:mode==='other-owner'?[1002]:[1001,1002],preparedHash:hash,
+      plannedFiles:mode==='other-owner'?oldFiles:[{name:'01.mkv',size:10,episodeIds:[1001]},...oldFiles],nowMs:204};
+    input.unsentReplacements=ledger.inspectCandidateTargets(input).unsentReplacements??[];
+    if(mode==='rollback')db.exec("CREATE TRIGGER fail_replacement BEFORE INSERT ON acquisition_target_claims WHEN NEW.attempt_id<>"+old.attemptId+" BEGIN SELECT RAISE(ABORT,'controlled replacement failure'); END");
+    if(mode==='rollback')assert.throws(()=>ledger.reserve(input),/controlled replacement failure/);
+    else{
+      const result=ledger.reserve(input);assert.equal(result.state,mode==='subset-same-bytes'?'reserved':'held',JSON.stringify(result));
+      if(result.state==='reserved')assert.equal(ledger.bindPreparedTorrent({attemptId:result.attemptId,candidate:input.candidate,hash,nowMs:205}).state,'prepared');
+    }
+    const success=mode==='subset-same-bytes';
+    assert.equal(db.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(old.attemptId).active,success?0:1);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM acquisition_unsent_replacements').get().n,success?1:0);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM acquisition_attempts').get().n,success?2:1);
+  }finally{db.close();ledger.close();}
+}));
+
+
+for(const phase of ['bind','plan','dispatch'])test('Auto replacement rejects a same-clock change after its snapshot: '+phase,async()=>withLedger(async({dbPath,firstId})=>{
+  const ledger=openAcquisitionLedger(dbPath),db=new DatabaseSync(dbPath);try{
+    const hash='a'.repeat(40),old=ledger.reserve({requestId:firstId,candidate,episodeIds:[1001],nowMs:200});
+    const plan=[{name:'01.mkv',size:10,episodeIds:[1001]}];
+    if(phase!=='bind')ledger.bindPreparedTorrent({attemptId:old.attemptId,candidate,hash,nowMs:200});
+    if(phase==='dispatch')ledger.recordFilePlan({attemptId:old.attemptId,hash,plannedFiles:plan,nowMs:200});
+    const input={requestId:firstId,candidate:{indexerId:7,guid:'replacement'},episodeIds:[1001],preparedHash:hash,plannedFiles:plan,nowMs:200};
+    input.unsentReplacements=ledger.inspectCandidateTargets(input).unsentReplacements;
+    assert.equal(input.unsentReplacements.length,1);
+    if(phase==='bind')ledger.bindPreparedTorrent({attemptId:old.attemptId,candidate,hash,nowMs:200});
+    if(phase==='plan')ledger.recordFilePlan({attemptId:old.attemptId,hash,plannedFiles:plan,nowMs:200});
+    if(phase==='dispatch')ledger.beginDispatch({attemptId:old.attemptId,nowMs:200});
+    assert.equal(ledger.reserve(input).reason,'target_busy');
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM acquisition_attempts').get().n,1);
+    assert.equal(db.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(old.attemptId).active,1);
+  }finally{db.close();ledger.close();}
 }));

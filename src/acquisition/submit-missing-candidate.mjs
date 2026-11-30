@@ -53,7 +53,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // the release and exact episode subset; a title match alone cannot do that.
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
-  plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [],
+  plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
   allowRestrictedBonuses = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
@@ -85,6 +85,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if (!isCompleteAniDbDetail(detail, request?.anidbId) ||
       detail.kind !== request.kind) return held('detail_unavailable');
   if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
+  // Direct callers snapshot before provider/absence awaits. Processor callers
+  // supply their earlier observation, including an explicit empty snapshot:
+  // a reservation created during preflight must still win its claim race.
+  unsentReplacements??=ledger.inspectCandidateTargets?.({requestId:request.id,candidate,
+    episodeIds:request.episodeIds})?.unsentReplacements??[];
   const catalogueIds = new Set(detail.episodes.map((episode) => episode.id));
   if (!Array.isArray(request.episodeIds) || request.episodeIds.length === 0 ||
       request.episodeIds.some((id) => !catalogueIds.has(id))) {
@@ -246,7 +251,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
   const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
-    preparedHash:prepared.expected.hash,plannedFiles,
+    preparedHash:prepared.expected.hash,plannedFiles,unsentReplacements,
     readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, beforeReserve, authorizeRequest });
   if (!['reserved', 'existing'].includes(reserved.state)) return reserved;
   // Once the stopped torrent is recorded, start/completion workers own it.
