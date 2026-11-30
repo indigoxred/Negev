@@ -11,7 +11,7 @@ import { openFileBackfillCursor } from '../src/availability/file-backfill-cursor
 import { createFileBackfillWorker } from '../src/availability/file-backfill-worker.mjs';
 import { observeFileCandidateTarget } from '../src/availability/observe-file-candidate-target.mjs';
 
-for (const scenario of ['complete', 'gap', 'overlap', 'missing_part', 'foreign_inode', 'source_changed', 'source_changed_first', 'stale_sibling', 'midread_sibling', 'same_timestamp_sibling', 'legacy_proof']) {
+for (const scenario of ['complete', 'gap', 'overlap', 'missing_part', 'foreign_inode', 'source_changed', 'source_changed_first', 'stale_sibling', 'midread_sibling', 'same_timestamp_sibling', 'final_read_incoming', 'legacy_proof']) {
   test(`historical file backfill requires a complete exact multipart witness: ${scenario}`, async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'negev-multipart-backfill-'));
     const dbPath = path.join(root, 'state.sqlite');
@@ -53,12 +53,17 @@ for (const scenario of ['complete', 'gap', 'overlap', 'missing_part', 'foreign_i
     index.recordCard({ libraryId: 102, ratingKey: 500, kind: 'episode', parts, observedMs: 200 });
     if (scenario === 'foreign_inode') await writeFile(path.join(root, 'foreign.mkv'), Buffer.alloc(6, 97));
     let episodeReads = 0, changed = false;
-    const readIds = [];
+    const readIds = [], observations = [];
     const make = () => createFileBackfillWorker({ cursor, inventory, proofs, now: () => clock,
       readCandidate: async ({ fileId }) => { readIds.push(fileId); return candidates.find(candidate => candidate.fileId === fileId); }, resolveKind: async () => 'series',
-      observeCandidate: input => observeFileCandidateTarget({ ...input, publicLibraryIds: [102], cardIndex: index,
+      observeCandidate: async input => { const result=await observeFileCandidateTarget({ ...input, publicLibraryIds: [102], cardIndex: index,
         shokoMount: { appRoot: '/pure', localRoot: root }, plexMount: { appRoot: '/plex', localRoot: root }, now: () => clock,
-        readFileCandidate:async({fileId})=>candidates.find(item=>item.fileId===fileId),
+        readFileCandidate:async({fileId})=>{
+          if(scenario==='final_read_incoming' && fileId===52 && !changed){
+            changed=true;inventory.invalidateFileEvent({fileId:51,observedMs:350});
+          }
+          return candidates.find(item=>item.fileId===fileId);
+        },
         readShoko: async () => { episodeReads++;
           if(scenario==='midread_sibling'&&!changed){changed=true;candidates[1].coverage[0].start=60;candidates[1].updated='2026-11-23T00:00:00Z';
             inventory.recordFileObservation({item:{fileId:52,updated:candidates[1].updated,state:'linked',pairs:candidates[1].pairs,
@@ -74,10 +79,11 @@ for (const scenario of ['complete', 'gap', 'overlap', 'missing_part', 'foreign_i
           }
           return { state: 'ok', complete: true, parts: scenario === 'missing_part' ? parts.slice(0, 1)
             : scenario === 'foreign_inode' ? [parts[0], { ...parts[1], plexPath: '/plex/foreign.mkv' }] : parts };
-        } }) });
+        } }); observations.push(result);return result;} });
     const arrivingId = scenario === 'source_changed_first' ? 52 : 51;
     cursor.prioritizeFile({ fileId: arrivingId, observedMs: 200 });
     const first = await make().runOnce();
+    if(scenario==='final_read_incoming')assert.notEqual(observations[0]?.state,'available','the live file observer must fence the incoming member too');
     assert.equal(first.available ?? 0, ['complete','legacy_proof'].includes(scenario) ? 1 : 0, JSON.stringify(first));
     if(scenario==='legacy_proof') {
       assert.equal(proofs.getCurrent(target).state,'available');

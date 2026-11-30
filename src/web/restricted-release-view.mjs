@@ -43,10 +43,12 @@ export function restrictedReleaseView(value,savedRequest){
  const result=pick(value,['state','requestId','created','normalRequestId','intentId','previewId','queued','reason','waitingFor','exhaustive','filteredOut',
   'nextOffset','releaseState','completedSeries','confirmedAiring','searchIncomplete']);
  result.metadataRestricted=true;
+ if(value?.reselectionRequired===true)result.reselectionRequired=true;
  if(value&&'preferredGroup' in value)result.preferredGroupHidden=Boolean(value.preferredGroup);
  if(value?.preferredWait)result.preferredWait=waitView(value.preferredWait);
  if(value?.context){
   result.context={...pick(value.context,['completedSeries','confirmedAiring']),metadataRestricted:true,
+   ...(value.context.reselectionRequired===true?{reselectionRequired:true}:{}),
    preferredGroupHidden:Boolean(value.context.preferredGroup)};
   if(value.context.preferredWait)result.context.preferredWait=waitView(value.context.preferredWait);
  }

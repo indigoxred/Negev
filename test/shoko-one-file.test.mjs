@@ -8,7 +8,7 @@ const json = (value) => new Response(JSON.stringify(value), { status: 200 });
 test('event-triggered read checks only the exact Shoko file ID', async () => {
   const result = await readShokoOneFile({ ...base, fetchImpl: async (url, init) => {
     assert.equal(url.pathname, '/api/v3/File/10');
-    assert.deepEqual(url.searchParams.getAll('include'), ['XRefs']);
+    assert.deepEqual(url.searchParams.getAll('include'), ['XRefs,ReleaseInfo']);
     assert.equal(init.method, 'GET');
     return json({ ID: 10, Updated: '2026-10-31T00:00:00Z',
       SeriesIDs: [{ SeriesID: { AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }] });

@@ -1,3 +1,5 @@
+import { localRangeRelease, normalizeShokoCoverage } from './shoko-coverage.mjs';
+import { createHash } from 'node:crypto';
 import {normalizeManagedRelativePath} from './shoko-folder-path.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { normalizeShokoFile } from './shoko-file-page.mjs';
@@ -16,7 +18,7 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof includeMissing !== 'boolean' || typeof includePaths !== 'boolean' || typeof fetchImpl !== 'function') throw new TypeError('Invalid Shoko file observation');
   const url = new URL(`/api/v3/File/${fileId}`, base);
-  url.searchParams.append('include', includePaths ? 'XRefs,AbsolutePaths' : 'XRefs');
+  url.searchParams.append('include', includePaths ? 'XRefs,ReleaseInfo,AbsolutePaths' : 'XRefs,ReleaseInfo');
   try {
     const response = await fetchImpl(url, { method: 'GET', redirect: 'manual',
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
@@ -27,6 +29,24 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
     }
     const raw=await readBoundedJson(response,100_000);
     const item = normalizeShokoFile(raw);
+    // A targeted XRefs response can contradict a proof without changing
+    // Shoko's Updated field. Retain a canonical fingerprint of the metadata
+    // actually returned; missing optional fields never invent an observation.
+    if(item && Array.isArray(raw?.Release?.CrossReferences) && raw.Release.CrossReferences.length<=100) {
+      const animeIds=new Set(item.pairs.map(pair=>pair.anidbId));
+      // Match the availability parser's effective coverage, including local
+      // AniDB ranges that repair a Release's serialized empty 0-0 links.
+      const release=raw.Release.ProviderName==='AniDB' && animeIds.size===1
+        ? localRangeRelease(raw,[...animeIds][0])??raw.Release : raw.Release;
+      const coverage=normalizeShokoCoverage(release.CrossReferences);
+      const refs=release.CrossReferences.map((ref,i)=>[ref.AnidbAnimeID,ref.AnidbEpisodeID,
+        coverage?.[i]?.start??null,coverage?.[i]?.end??null]).map(JSON.stringify).sort();
+      const identities=(raw.SeriesIDs??[]).flatMap(series=>(series.EpisodeIDs??[]).map(episode=>
+        JSON.stringify([series.SeriesID?.AniDB,series.SeriesID?.ID,episode.AniDB,episode.ID,
+          [...(episode.TMDB?.Movie??[])].sort((a,b)=>a-b)]))).sort();
+      item.metadataSignature=createHash('sha256').update(JSON.stringify([refs,identities,
+        raw.Release.ID,raw.Release.ProviderName,raw.Release.ReleaseURI,raw.Release.IsCorrupted,raw.Size])).digest('hex');
+    }
     const observedPaths=includePaths&&Array.isArray(raw?.Locations)&&raw.Locations.length<=20
       ? raw.Locations.filter(l=>l?.FileID===fileId&&l.IsAccessible===true&&Number.isSafeInteger(l.ManagedFolderID)&&l.ManagedFolderID>0&&typeof l.RelativePath==='string')
         .map(l=>({ManagedFolderID:l.ManagedFolderID,RelativePath:normalizeManagedRelativePath(l.RelativePath)})).filter(l=>l.RelativePath!==null) : [];

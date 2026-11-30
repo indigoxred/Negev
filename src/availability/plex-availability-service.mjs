@@ -1,3 +1,4 @@
+import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { readShokoEpisodeFiles } from './shoko-episode-files.mjs';
 import { readPlexSectionKeys } from './plex-section-keys.mjs';
 import { readPlexItemParts } from './plex-item-parts.mjs';
@@ -38,7 +39,7 @@ const validSections = (sections) => sections &&
 export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   shokoApiKey, plexBaseUrl, plexToken, publicSections, shokoMount,
   plexMount, plexMounts, guidProbe = false, sourcePolicy = null,
-  fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision } = {}) {
+  fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision, readFileMutationRevision, onMetadataContradiction } = {}) {
   if (!validSections(publicSections) ||
       typeof shokoBaseUrl !== 'string' || !shokoBaseUrl ||
       typeof shokoApiKey !== 'string' || !shokoApiKey ||
@@ -150,7 +151,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     elapsedMs: Math.max(0, Math.ceil(performance.now() - started)) });
   const readShoko = (input) => readShokoEpisodeFiles({ baseUrl: shokoBaseUrl,
     apiKey: shokoApiKey, ...input, purpose: 'availability', fetchImpl });
-  const indexProvenGuidCard = async (result, target, shoko, generation) => {
+  const indexProvenGuidCard = async (result, target, shoko, generation, sourceSnapshots, mutationSnapshots) => {
     const proof = result?.proof;
     if (result?.state !== 'available' || !validId(proof?.libraryId) ||
         !validId(proof.ratingKey) || !validId(proof.partId) ||
@@ -170,7 +171,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         knownCards: [{ libraryId: proof.libraryId,
           ratingKey: proof.ratingKey, kind }],
         shokoMount, plexMount, plexMounts,
-        readShoko: shoko ? async () => shoko : readShoko, readPlex: async () => card });
+        readShoko: shoko ? async () => shoko : readShoko, readPlex: async () => card, onMetadataContradiction });
       if (rechecked.state !== 'available' ||
           rechecked.proof?.fileId !== proof.fileId ||
           rechecked.proof?.partId !== proof.partId ||
@@ -180,7 +181,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if(result.multipart){
         const episode=shoko??await readShoko(target);
         metadata=await verifyMultipartMetadata({proof:rechecked.proof,episode,target,
-          readSourceRevision,
+          readSourceRevision, sourceSnapshots, readFileMutationRevision, mutationSnapshots, onMetadataContradiction,
           readFileCandidate:input=>readShokoFileCandidate({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...input,fetchImpl})});
         if(metadata.state!=='verified')return metadata;
       }
@@ -192,7 +193,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const cardRevision = index.getCardRevision({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey });
       return cardRevision ? { ...result, cardRevision,
-        ...(result.multipart?{proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:1}))}}:{}),
+        ...(result.multipart?{proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:MULTIPART_METADATA_VERSION}))}}:{}),
         ...(metadata?.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) } : changedCard();
     } catch { return changedCard(); }
   };
@@ -238,7 +239,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       try {
         const result=await observeFileCandidateTarget({ candidate, target,
           publicLibraryIds, cardIndex: scopedIndex(generation), readPlex: readBudgetedCard,
-          probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now, readSourceRevision,
+          probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now, readSourceRevision, readFileMutationRevision, onMetadataContradiction,
           readFileCandidate: input => {
             if((shared.sourceReads??0)>=8)return {state:'unknown',reason:'read_budget_exhausted'};
             shared.sourceReads=(shared.sourceReads??0)+1;
@@ -329,10 +330,26 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if (publicLibraryIds.length === 0) {
         return { state: 'unknown', reason: 'public_library_unconfigured' };
       }
-      let shoko = observedShoko;
+      let shoko = observedShoko, sourceSnapshots, mutationSnapshots;
+      const snapshotShoko = episode => {
+        if(!sourceSnapshots && episode?.state==='ok' && Array.isArray(episode.files)) {
+          if(readFileMutationRevision)mutationSnapshots=new Map(episode.files.map(file=>[file.fileId,readFileMutationRevision(file.fileId)]));
+          sourceSnapshots=new Map(episode.files.map(file=>{
+            const source=readSourceRevision?.(file.fileId);
+            return [file.fileId,source?{updated:source.updated,observedMs:source.observedMs}:null];
+          }));
+        }
+        return episode;
+      };
+      if(shoko)snapshotShoko(shoko);
+      const readObservedShoko=async input=>{
+        if(!shoko)shoko=await readShoko(input);
+        return snapshotShoko(shoko);
+      };
+      let discoveryIncomplete=false;
       if (guidProbe) {
         if (!shoko) {
-          try { shoko = await readShoko(target); }
+          try { shoko = await readObservedShoko(target); }
           catch { return { state: 'unknown', reason: 'observer_incomplete' }; }
         }
         if (shoko?.state === 'ok' && validId(shoko.shokoEpisodeId) &&
@@ -349,7 +366,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           for (const lookup of lookups) {
             const found = await readPlexGuidCards({ baseUrl: plexBaseUrl,
               token: plexToken, ...lookup, fetchImpl });
-            if (found.state !== 'cards' || found.complete !== true) break;
+            if (found.state !== 'cards' || found.complete !== true) {discoveryIncomplete=true;break;}
             cards.push(...found.cards);
             if (cards.length > 10) return { state: 'unknown',
               reason: 'card_discovery_incomplete' };
@@ -357,25 +374,27 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           if (cards.length > 0) {
             const result = await observePublicTarget({ target, publicLibraryIds,
               knownCards: cards, shokoMount, plexMount, plexMounts,
-              readShoko: async () => shoko, readPlex: readCard });
+              readShoko: async () => shoko, readPlex: readCard, onMetadataContradiction });
             if (result.state === 'available') {
               if(!sameScope(generation))return changedCard();
-              return publicResult(includeProof
-                ? await indexProvenGuidCard(result, target, shoko,generation) : result,
+              return publicResult(includeProof || result.multipart === true
+                ? await indexProvenGuidCard(result, target, shoko,generation,sourceSnapshots,mutationSnapshots) : result,
               includeProof);
             }
+            if(result.reason==='observer_incomplete')discoveryIncomplete=true;
           }
         }
       }
       let result;
       try {result = await observeIndexedTarget({ target, publicLibraryIds,
-        includeProof,
+        includeProof: true,
         cardIndex: scopedIndex(generation), shokoMount, plexMount, plexMounts,
-        readShoko: shoko ? async () => shoko : readShoko,
-        readPlex: readCard });}catch{return changedCard();}
+        readShoko: readObservedShoko,
+        readPlex: readCard, onMetadataContradiction });}catch{return changedCard();}
       if(!sameScope(generation))return changedCard();
-      return publicResult(includeProof && result.multipart === true
-        ? await indexProvenGuidCard(result, target, shoko,generation) : result, includeProof);
+      if(result.state!=='available' && discoveryIncomplete)return {state:'unknown',reason:'observer_incomplete'};
+      return publicResult(result.multipart === true
+        ? await indexProvenGuidCard(result, target, shoko,generation,sourceSnapshots,mutationSnapshots) : result, includeProof);
     },
     close() { closed=true; scopeAbort.abort(); index.close(); scope?.close(); },
   };

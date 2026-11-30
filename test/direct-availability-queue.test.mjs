@@ -1,3 +1,4 @@
+import { MULTIPART_METADATA_VERSION } from '../src/availability/multipart-proof-components.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -593,7 +594,7 @@ test('a clock rollback cannot save a future availability proof', async () => {
   });
 });
 
-test('a change to the second multipart file rejects an in-flight direct result',async()=>{await fixture(async ctx=>{const target={anidbId:42,episodeId:1001};ctx.queue.enqueue({...target,observedMs:100});const claim=ctx.queue.claimNext({nowMs:100});const db=new DatabaseSync(ctx.dbPath);db.prepare('INSERT INTO shoko_file_change_events(file_id,observed_ms) VALUES(8,101)').run();db.close();const parts=[7,8].map((fileId,i)=>({fileId,libraryId:102,ratingKey:500,partId:600+i,mediaId:900,partIndex:i,partCount:2,metadataVersion:1}));assert.equal(ctx.queue.recordResult({claim,state:'available',checkedMs:102,proof:{...parts[0],parts}}).reason,'shoko_changed');assert.equal(ctx.queue.getStatus({...target,nowMs:102}).state,'unknown');});});
+test('a change to the second multipart file rejects an in-flight direct result',async()=>{await fixture(async ctx=>{const target={anidbId:42,episodeId:1001};ctx.queue.enqueue({...target,observedMs:100});const claim=ctx.queue.claimNext({nowMs:100});const db=new DatabaseSync(ctx.dbPath);db.prepare('INSERT INTO shoko_file_change_events(file_id,observed_ms) VALUES(8,101)').run();db.close();const parts=[7,8].map((fileId,i)=>({fileId,libraryId:102,ratingKey:500,partId:600+i,mediaId:900,partIndex:i,partCount:2,metadataVersion:MULTIPART_METADATA_VERSION}));assert.equal(ctx.queue.recordResult({claim,state:'available',checkedMs:102,proof:{...parts[0],parts}}).reason,'shoko_changed');assert.equal(ctx.queue.getStatus({...target,nowMs:102}).state,'unknown');});});
 
 
 test('interactive proof advances past event backlog, survives restart and coalesces active clicks', async () => {

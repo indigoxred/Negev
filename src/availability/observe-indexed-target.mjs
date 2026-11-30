@@ -11,7 +11,7 @@ const unknown = (reason) => ({ state: 'unknown', reason });
 export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex,
   readShoko, readPlex, shokoMount, plexMount, plexMounts, proveImpl,
   probeImpl = probePhysicalCandidate, now = Date.now,
-  includeProof = false } = {}) {
+  includeProof = false, onMetadataContradiction } = {}) {
   if (typeof cardIndex?.lookupCards !== 'function' ||
       typeof readShoko !== 'function' || typeof readPlex !== 'function' ||
       typeof probeImpl !== 'function' || typeof now !== 'function') {
@@ -120,7 +120,7 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
       }
       const outcome = await observePublicTarget({ target,
         publicLibraryIds, knownCards, shokoMount, plexMount, plexMounts,
-        readShoko: async () => shoko, readPlex: readKnownCard, proveImpl });
+        readShoko: async () => shoko, readPlex: readKnownCard, proveImpl, onMetadataContradiction });
       const proof = outcome?.proof;
       const revision = proof && revisions.get(
         `${proof.libraryId}:${proof.ratingKey}`);

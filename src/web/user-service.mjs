@@ -295,7 +295,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (plex) {
       plexObserver = createPlexAvailabilityService({ dbPath,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
-        readSourceRevision:fileId=>inventory.getFile(fileId) });
+        readSourceRevision:fileId=>inventory.getFile(fileId),
+        readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
+        onMetadataContradiction:fileId=>inventory.invalidateFileEvent({fileId,observedMs:now()}) });
     }
     if (fileBackfill) {
       // Resume the saved sweep and bounded proofs after restart. Accepted
@@ -366,12 +368,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     });
     const observeCurrentPublic = (target, observedShoko,
       includeProof = false) => {
-      if (directAvailability.getObservation(target) &&
-          inventory.getObservedFileIds(target).length === 0) {
-        return Promise.resolve({ state: 'unknown', reason: 'shoko_identity_changed' });
-      }
-      return metadata.run(() => plexObserver.observeTarget(target,
-        observedShoko, { includeProof }));
+      const identityChanged = directAvailability.getObservation(target) &&
+        inventory.getObservedFileIds(target).length === 0;
+      return metadata.run(async () => {
+        const result=await plexObserver.observeTarget(target,observedShoko,{includeProof});
+        // Multipart has independently re-read every selected file's current
+        // metadata. A sparse inventory cannot veto that live proof; scalar
+        // observations retain their existing unlink protection.
+        return identityChanged && result.state==='available' && result.multipart!==true
+          ? {state:'unknown',reason:'shoko_identity_changed'} : result;
+      });
     };
     const observeDisplayPublic = async (target) => {
       const live = await observeCurrentPublic(target,undefined,true);
@@ -452,6 +458,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     });
     const hydrateAndWake = async (input) => {
       const result = await metadata.run(() => hydrator.load(input));
+      const denied=input.authorizeCommit?.();
+      if(denied)return denied;
       if (result?.state === 'detail_ready' &&
           result.detail?.anidbId === input.anidbId) {
         candidateChecks?.invalidateTitle(input.anidbId);
@@ -600,6 +608,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     };
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
       requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
+      readReselectionRequired:id=>acquisitions?.needsLegacyReleaseReselection(id)===true,
       loadDetail:input=>loadCurrentDetail(input),
       wake:id=>acquisitionRuntime?.wakeRequest(id),now }):undefined;
     releasePreviews = releaseSelection ? createReleasePreviews({requests,prepare:preparePreview,now,
@@ -810,7 +819,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,
             releaseSelection: (()=>{const c=releaseControl;
               return ['selecting','proposal','chosen'].includes(c.phase)
-                ? {mode:c.mode,phase:c.phase,expiresMs:c.expiresMs??null}:null;})(),
+                ? {mode:c.mode,phase:c.phase,expiresMs:c.expiresMs??null,
+                  ...(acquisitions.needsLegacyReleaseReselection(item.id)?{reselectionRequired:true}:{})}:null;})(),
             englishTitle: englishTitles[index],
             requesterName: ownerNames.get(item.requesterId) ?? `User #${item.requesterId}`,
             progress: { ...local,
@@ -1014,10 +1024,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             title, file }) };
         }) };
       },
-      startTitleCheck: titleChecks ? ({ anidbId }) =>
-        titleChecks.start({ anidbId, nowMs: now() }) : undefined,
-      getTitleCheck: titleChecks ? async ({ anidbId }) => {
+      startTitleCheck: titleChecks ? ({ anidbId, authorizeCommit }) =>
+        authorizeCommit?.() ?? titleChecks.start({ anidbId, nowMs: now() }) : undefined,
+      getTitleCheck: titleChecks ? async ({ anidbId, authorizeCommit }) => {
+        const before=authorizeCommit?.();
+        if(before)return before;
         await plexObserver?.ensureScope();
+        const after=authorizeCommit?.();
+        if(after)return after;
         return titleChecks.getProgress({ anidbId, nowMs: now() });
       } : undefined,
       discoverCandidates, previewCandidate, releaseSelection, releasePreviews,

@@ -65,7 +65,7 @@ export function chooseReleaseProposal(selections) {
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
 export function createReleaseSelection({requests,discoverCandidates,previewCandidate,
-  readPublicCoverage,loadDetail,readGroupRegistry=async()=>null,wake=()=>{},now=Date.now}) {
+  readPublicCoverage,loadDetail,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now}) {
   const receipts=new Map();
   const inFlight=new Map();
   const contexts=new Map();
@@ -76,12 +76,16 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     contexts.set(id,{completedSeries:request.kind==='series'&&releaseState==='completed',confirmedAiring:request.kind==='series'&&request.monitorFuture&&!request.watchClosed&&releaseState==='airing',until:now()+300_000});
     while(contexts.size>100)contexts.delete(contexts.keys().next().value);
   };
-  const contextValue=(id,request,saved)=>({
+  const contextValue=(id,request,saved)=>{
+    const control=snapshot(id);
+    return {
     completedSeries:saved?.completedSeries===true,
     confirmedAiring:saved?.confirmedAiring===true,
     preferredWait:request?.preview?null:requests.getPreferredWait?.(id,now())??null,
-    preferredGroup:snapshot(id)?.preference?.group??null,
-  });
+    preferredGroup:control?.preference?.group??null,
+    ...(!request?.preview && control?.mode==='manual' && control.phase==='chosen' &&
+      readReselectionRequired(id)===true ? {reselectionRequired:true} : {}),
+  };};
   const context=id=>{
     const request=requests.getRequest(id),saved=contexts.get(id);
     if(saved?.until>now())return Promise.resolve(contextValue(id,request,saved));

@@ -198,8 +198,11 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       preferredWait = null,
       preferenceInitialized = false,
       metadataRestricted = false,
-      preferredGroupHidden = false;
+      preferredGroupHidden = false,
+      reselectionRequired = false;
     const current = () => dialog.isConnected && active === dialog;
+    const canReselect = () => Boolean(requestId) && reselectionRequired &&
+      control?.mode === 'manual' && control.phase === 'chosen';
     const basePath = () =>
       requestId ? `/api/requests/${requestId}` : `/api/release-previews/${previewId}`;
     const accept = (data) => {
@@ -233,6 +236,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       manual.setAttribute('aria-pressed', String(value === 'manual'));
     };
     const updateContext = (ctx) => {
+      reselectionRequired = ctx?.reselectionRequired === true;
       if (!ctx) return;
       metadataRestricted=ctx.metadataRestricted===true;
       preferredGroupHidden=ctx.preferredGroupHidden===true;
@@ -344,10 +348,11 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       const submitted =
         queuedAuto ||
         existing ||
-        control.phase === 'chosen' ||
+        (control.phase === 'chosen' && !canReselect()) ||
         control.phase === 'consumed';
       dialog.classList.toggle('is-submitted', submitted);
-      modes.hidden = actions.hidden = submitted;
+      modes.hidden = submitted || canReselect();
+      actions.hidden = submitted;
       if (submitted) {
         preferLabel.hidden = preferenceEditor.hidden = true;
       } else {
@@ -483,7 +488,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
           results.append(button);
         }
       } else if (
-        control.phase === 'chosen' ||
+        (control.phase === 'chosen' && !canReselect()) ||
         (control.phase === 'consumed' && control.selection)
       ) {
         status.textContent = `Request #${requestId} submitted`;
@@ -510,7 +515,9 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         results.append(details);
       } else
         status.textContent =
-          control.mode === 'manual' && control.phase === 'selecting'
+          canReselect()
+            ? 'Choose only the remaining episodes. Your earlier choice and existing downloads stay protected until you pick.'
+            : control.mode === 'manual' && control.phase === 'selecting'
             ? requestId
               ? 'Choose a release below. This request will not start an automatic grab while you select.'
               : 'Choose a release below. Browsing and closing this window do not submit a request.'
@@ -546,8 +553,10 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     };
     const search = async (append = false, offset = 0) => {
       if (busy || existing || preferenceOnly) return;
+      if (control?.phase === 'chosen' && !canReselect()) return;
+      const recovering = canReselect(), recoveryRevision = control?.revision;
       dialog.classList.remove('is-submitted');
-      modes.hidden = false;
+      modes.hidden = canReselect();
       const phrase = query.value.trim();
       const filterKey = JSON.stringify([
         phrase,
@@ -624,7 +633,11 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                   : command({ action: 'inspect', token: c.token }),
               choose: async () => {
                 await refresh();
-                if (control.phase !== 'selecting' || control.mode !== 'manual') {
+                if (!current() || rowEpoch !== rowVersion ||
+                    recovering && (!canReselect() || control.revision !== recoveryRevision)) {
+                  throw Object.assign(Error('This request changed.'), {reason:'stale_release_selection'});
+                }
+                if (!recovering && (control.phase !== 'selecting' || control.mode !== 'manual')) {
                   const begun = await command({ action: 'begin', mode: 'manual' });
                   control = begun.control;
                 }
@@ -679,7 +692,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       }
     };
     const runAuto = async () => {
-      if (busy || existing || preferenceOnly) return;
+      if (busy || existing || preferenceOnly || canReselect()) return;
       buttons(true);
       version++;
       rowVersion++;
@@ -691,6 +704,10 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       status.className = 'muted';
       try {
         await refresh(true);
+        if (canReselect()) {
+          if (current()) showControl();
+          return;
+        }
         if (control.phase === 'proposal') {
           showControl();
           return;
@@ -803,11 +820,11 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         preferenceOnly ||
         existing ||
         control.phase === 'proposal' ||
-        control.phase === 'chosen' ||
+        (control.phase === 'chosen' && !canReselect()) ||
         (requestId && control.mode === 'auto' && control.phase === 'selecting')
       )
         return;
-      if (mode === 'auto') await runAuto();
+      if (mode === 'auto' && !canReselect()) await runAuto();
       else await search();
     } catch (e) {
       if (current()) status.textContent = errorText(e);

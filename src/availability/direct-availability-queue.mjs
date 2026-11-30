@@ -1,5 +1,5 @@
 import { directAvailabilityQueries } from './direct-availability-queries.mjs';
-import { currentMultipartMetadata } from './multipart-proof-components.mjs';
+import { currentMultipartMetadata, MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
 
@@ -10,7 +10,7 @@ const validProof = (proof) => validId(proof?.fileId) &&
   validId(proof.partId) &&
   [undefined, 'alternate_card'].includes(proof.presentation) &&
   (proof.parts === undefined || (Array.isArray(proof.parts) && proof.parts.length>=2 && proof.parts.length<=8 &&
-    proof.parts.every((part,i)=>part?.metadataVersion===1 && [part?.fileId,part?.libraryId,part?.ratingKey,part?.partId,part?.mediaId].every(validId) &&
+    proof.parts.every((part,i)=>part?.metadataVersion===MULTIPART_METADATA_VERSION && [part?.fileId,part?.libraryId,part?.ratingKey,part?.partId,part?.mediaId].every(validId) &&
       part.libraryId===proof.libraryId && part.ratingKey===proof.ratingKey && part.mediaId===proof.mediaId &&
       part.partIndex===i && part.partCount===proof.parts.length) &&
     ['fileId','partId'].every(key=>new Set(proof.parts.map(part=>part[key])).size===proof.parts.length)));

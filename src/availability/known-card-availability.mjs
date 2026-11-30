@@ -27,7 +27,7 @@ export const localPath = (remote, mapping) => {
 // discovery cannot prove absence or authorize acquisition.
 export async function observeKnownCardAvailability({ target, shoko, plex,
   publicLibraryIds, shokoMount, plexMount, plexMounts, maxChecks = 64,
-  proveImpl = provePhysicalPlexPart } = {}) {
+  proveImpl = provePhysicalPlexPart, onMetadataContradiction } = {}) {
   const mounts = plexMounts ?? (plexMount ? [plexMount] : []);
   if (!Number.isSafeInteger(target?.anidbId) || target.anidbId <= 0 ||
       !Number.isSafeInteger(target.episodeId) || target.episodeId <= 0 ||
@@ -168,6 +168,8 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
           const proof = { fileId: file.fileId, libraryId: part.libraryId,
             ratingKey: part.ratingKey, partId: part.partId,
             storageKey: witness.storageKey,
+            ...(part.cardType==='movie' && part.partCount>1
+              ? {tmdbMovieId:shoko.tmdbMovieIds[0]} : {}),
             ...(part.mediaId !== undefined ? { mediaId: part.mediaId,
               partIndex: part.partIndex, partCount: part.partCount } : {}),
             ...(part.cardType === 'episode' && part.itemGuid !== episodeGuid &&
@@ -217,6 +219,21 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
     const witnessed = proof ? { ...result, proof } : result;
     return target.fileId === undefined || includesProvenFile(witnessed,target.fileId,target.storageKey)
       ? witnessed : unknown('requested_file_unverified');
+  }
+  if (result.state === 'held' && result.reason==='partial_episode' && shoko.complete===true &&
+      typeof onMetadataContradiction==='function') {
+    // Every physical member of this card is present, but its fresh coverage
+    // contradicts the saved full-episode witness. Withdraw it immediately.
+    const groups=new Map();
+    for(const part of provenParts){const key=[part.libraryId,part.ratingKey,part.mediaId].join(':');
+      if(!groups.has(key))groups.set(key,[]);groups.get(key).push(part);}
+    for(const group of groups.values()) {
+      group.sort((a,b)=>a.partIndex-b.partIndex);
+      if(group.length<2 || group.length>8 || !Number.isSafeInteger(group[0].mediaId) ||
+          group.some((part,i)=>part.partIndex!==i || part.partCount!==group.length) ||
+          ['fileId','partId','storageKey'].some(key=>new Set(group.map(part=>part[key])).size!==group.length))continue;
+      for(const part of group)onMetadataContradiction(part.fileId);
+    }
   }
   if (result.state === 'held') return result;
   if (unmapped) return unknown('path_mapping_failed');

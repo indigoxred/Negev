@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
-import { currentMultipartMetadata } from './multipart-proof-components.mjs';
+import { currentMultipartMetadata, MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -149,7 +149,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       parts.some(p => ![p?.fileId,p?.libraryId,p?.ratingKey,p?.partId].every(validId))) return null;
     if (proof.parts !== undefined && (parts.length < 2 || parts.some((p,i) =>
       p.libraryId !== proof.libraryId || p.ratingKey !== proof.ratingKey ||
-      p.metadataVersion!==1 || !validId(p.mediaId) || p.mediaId !== proof.mediaId || p.partIndex !== i ||
+      p.metadataVersion!==MULTIPART_METADATA_VERSION || !validId(p.mediaId) || p.mediaId !== proof.mediaId || p.partIndex !== i ||
       p.partCount !== parts.length) || ['fileId','partId'].some(k => new Set(parts.map(p=>p[k])).size !== parts.length))) return null;
     return parts.map(({fileId,libraryId,ratingKey,partId,metadataVersion})=>({fileId,libraryId,ratingKey,partId,
       ...(proof.parts?{metadataVersion}: {})}));

@@ -36,6 +36,7 @@ export function createFileProofInvalidator(db) {
       EXISTS(SELECT 1 FROM json_each(proof_components_json) w WHERE ${where})`).run(...params);
   };
   return {
+    getFileMutationRevision:fileId=>witnessRevisions.fileVersion(fileId),
     invalidateFile(fileId) {
       witnessRevisions.changeFile(fileId);
       invalidateTitle("json_extract(w.value,'$.fileId')=?",[fileId]);
