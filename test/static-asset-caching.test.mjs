@@ -1,3 +1,6 @@
+import zlib from 'node:zlib';
+import fsPromises from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -125,5 +128,18 @@ test('browser and deployment icons use small square renditions of the original a
  const page=(await app.inject({method:'GET',url:'/'})).body;
  assert.match(page,/rel="icon"[^>]*href="\/favicon-32.png"/);
  assert.match(page,/rel="apple-touch-icon"[^>]*href="\/apple-touch-icon.png"/);
- assert.match(page,/class="brand-mark" src="\/icon-192.png"/);
+ assert.match(page,/class="brand-mark" src="\/favicon-32.png"/);
 }));
+
+test('legacy and release aliases share one compressed representation per encoding',()=>withApp(async app=>{
+ const revision=(await app.inject({url:'/api/client-revision'})).json().revision;
+ const original=zlib.brotliCompressSync;let calls=0;zlib.brotliCompressSync=(...args)=>{calls++;return original(...args)};syncBuiltinESMExports();
+ try{const plain=await app.inject({url:'/app.js',headers:{'accept-encoding':'br'}}),hashed=await app.inject({url:'/assets/'+revision+'/app.js',headers:{'accept-encoding':'br'}});
+ assert.equal(calls,1);assert.deepEqual(plain.rawPayload,hashed.rawPayload);assert.equal(plain.headers.etag,hashed.headers.etag);assert.equal(plain.headers['cache-control'],'no-cache');assert.equal(hashed.headers['cache-control'],'public, max-age=31536000, immutable');
+ }finally{zlib.brotliCompressSync=original;syncBuiltinESMExports();}
+}));
+test('original README artwork loads once on demand rather than during service startup',async()=>{
+ const original=fsPromises.readFile;let reads=0;fsPromises.readFile=(...args)=>{if(String(args[0]).endsWith('/negev.png'))reads++;return original(...args)};syncBuiltinESMExports();
+ try{await withApp(async app=>{assert.equal(reads,0);const responses=await Promise.all([app.inject({url:'/negev.png'}),app.inject({url:'/negev.png'})]);assert.equal(reads,1);assert.equal(responses[0].statusCode,200);assert.deepEqual(responses[0].rawPayload,responses[1].rawPayload);assert.deepEqual(responses[0].rawPayload,await original(new URL('../src/web/public/negev.png',import.meta.url)));});}
+ finally{fsPromises.readFile=original;syncBuiltinESMExports();}
+});

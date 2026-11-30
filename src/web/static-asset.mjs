@@ -45,12 +45,12 @@ export function createStaticAsset(body, { contentType, cacheControl, headers = {
     }
     return encoded.get(encoding);
   };
-  return (request, reply) => {
+  const respond = (request, reply, policy) => {
     const encoding = chooseEncoding(request.headers['accept-encoding'], raw.length, allowCompression);
     if (encoding === null) return reply.headers(headers).header('Vary', 'Accept-Encoding')
       .header('Cache-Control', 'no-store').code(406).send();
     const etag = `"${tag}${encoding === 'identity' ? '' : `-${encoding}`}"`;
-    reply.headers(headers).header('Cache-Control', cacheControl)
+    reply.headers(headers).header('Cache-Control', policy)
       .header('Vary', 'Accept-Encoding').header('ETag', etag).type(contentType);
     const known = String(request.headers['if-none-match'] ?? '').split(',')
       .map((value) => value.trim().replace(/^W\//, ''));
@@ -58,4 +58,8 @@ export function createStaticAsset(body, { contentType, cacheControl, headers = {
     if (encoding !== 'identity') reply.header('Content-Encoding', encoding);
     return reply.send(bodyFor(encoding));
   };
+  const handler=(request,reply)=>respond(request,reply,cacheControl);
+  // Aliases keep their own cache policy while sharing bytes, tags and compression.
+  handler.withCacheControl=policy=>(request,reply)=>respond(request,reply,policy);
+  return handler;
 }

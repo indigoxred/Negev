@@ -200,13 +200,19 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     const contentType = name === 'index.html' ? 'text/html; charset=utf-8'
       : name.endsWith('.css') ? 'text/css; charset=utf-8'
         : 'text/javascript; charset=utf-8';
-    app.get(url, createStaticAsset(assets.get(name),
-      { contentType, cacheControl: 'no-cache', headers: pageHeaders }));
-    if (name !== 'index.html') app.get(assetBase + name,
-      createStaticAsset(assets.get(name), { contentType,
-        cacheControl: 'public, max-age=31536000, immutable', headers: pageHeaders }));
+    const asset=createStaticAsset(assets.get(name),{contentType,cacheControl:'no-cache',headers:pageHeaders});
+    app.get(url,asset);
+    if(name!=='index.html')app.get(assetBase+name,asset.withCacheControl('public, max-age=31536000, immutable'));
   }
-  for (const name of ['negev.png','favicon-32.png','apple-touch-icon.png','icon-192.png','icon-512.png']) {
+  // The original README artwork is not needed by the page. Load/share it only on demand.
+  let originalArt;
+  app.get('/negev.png',async(request,reply)=>{
+    originalArt??=readFile(new URL('./public/negev.png',import.meta.url))
+      .then(body=>createStaticAsset(body,{contentType:'image/png',cacheControl:'no-cache',headers:pageHeaders}))
+      .catch(error=>{originalArt=null;throw error;});
+    return (await originalArt)(request,reply);
+  });
+  for (const name of ['favicon-32.png','apple-touch-icon.png','icon-192.png','icon-512.png']) {
     const icon = await readFile(new URL('./public/'+name, import.meta.url));
     app.get('/'+name, createStaticAsset(icon, {
       contentType:'image/png',cacheControl:'no-cache',headers:pageHeaders }));
