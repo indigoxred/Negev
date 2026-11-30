@@ -343,7 +343,7 @@ export function createBrowseController({
       const date=new Date(now()),currentYear=date.getUTCFullYear(),currentSeason=['WINTER','SPRING','SUMMER','FALL'][Math.floor(date.getUTCMonth()/3)];
       const shelfCurrent=()=>sessionResponses.isCurrent(session)&&state.user?.id===userId&&location.hash===route&&shelfGeneration===discoverShelfGeneration;
       const mainRead=api(`/api/seasons?${params}`,{catalogueCurrent:current});
-      if(featured)void (async()=>{
+      if(featured&&!append)void (async()=>{
         let seasonPage;
         try{seasonPage=await api(`/api/seasons?year=${currentYear}&season=${currentSeason}&status=released&sort=score_desc`,{catalogueCurrent:shelfCurrent});}
         catch{seasonPage={state:'unavailable'};}
@@ -431,7 +431,7 @@ export function createBrowseController({
       }
       if (page.nextAfter !== null) appendBrowsePageMarker('discover', list,
         (retry) => loadSeasonal({ year, season, after: page.nextAfter,
-          kind, tag, sort, status, revision:page.catalogueRevision }, 0, retry));
+          kind, tag, sort, status, featured, revision:page.catalogueRevision }, 0, retry));
       restoreRoutePosition();
       if (!append && page.scorePending && scoreRefresh < 2) {
         setTimeout(() => {
