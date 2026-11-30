@@ -2,7 +2,7 @@
 
 > Use superpowers:executing-plans, test-driven-development and requesting-code-review.
 
-**Goal:** Complete the owner-approved20-item follow-up in numerical order, then deploy and verify live.
+**Goal:** Complete the owner-approved 20-item follow-up in numerical order, then deploy and verify live.
 
 **Architecture:** Keep existing boundaries; repair commit-time authorization, evidence provenance and durable queue recovery, then bounded browser defects. No broad refactor or changed download policy.
 
@@ -188,7 +188,7 @@ Acceptance: Confirmed scheduler/cursor behavior with a faithful moving-due queue
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 14. Make Manual Pick’s pack badge agree with its receipt.
 
@@ -200,7 +200,7 @@ Acceptance: Compute the pack-wide registration tier before hiding filenames. Mix
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 15. Restore the loaded Discover extent and originating card on Back.
 
@@ -212,7 +212,7 @@ Acceptance: Live pointer reproduction: 54 cards, open card45, return settles at3
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 16. Keep both default Discover sections on first-page Retry.
 
@@ -224,7 +224,7 @@ Acceptance: The real Retry handler changes to an explicit-filter route and loses
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 17. Keep focused-request expansion local to that view.
 
@@ -236,7 +236,7 @@ Acceptance: Show all requests inherits temporary open=true even though the saved
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 18. Use an already-returned English title on the first search result.
 
@@ -248,7 +248,7 @@ Acceptance: Classification supplies the translation, but an existing original ti
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 19. Explain an empty future-year Released titles filter.
 
@@ -260,7 +260,7 @@ Acceptance: The generic empty-state hint suggests missing catalogue data even wh
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
 ### 20. Distinguish missing Git from missing historical objects and document prerequisites.
 
@@ -272,5 +272,5 @@ Acceptance: historical-code.mjs maps executable-not-found to a tag error. Mentio
 - [x] Observe expected RED.
 - [x] Implement minimal fix and observe GREEN.
 - [x] Run relevant existing checks; record in ledger/checklist.
-- [ ] Include in the ordered batch review and merge gate.
+- [x] Include in the ordered batch review and merge gate.
 
