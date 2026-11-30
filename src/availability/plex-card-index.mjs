@@ -291,7 +291,7 @@ export function openPlexCardIndex(dbPath) {
         throw error;
       }
     },
-    recordCard({ libraryId, ratingKey, kind, parts, observedMs }) {
+    recordCard({ libraryId, ratingKey, kind, parts, observedMs, expectedRevision }) {
       if (!validId(libraryId) || !validId(ratingKey) ||
           !['episode', 'movie'].includes(kind) ||
           !Number.isSafeInteger(observedMs) || observedMs < 0 ||
@@ -313,6 +313,15 @@ export function openPlexCardIndex(dbPath) {
         db.exec('BEGIN IMMEDIATE'); begun = true;
         const old = previous.get(libraryId, ratingKey);
         const removed = previousRemoval.get(libraryId, ratingKey);
+        if (expectedRevision !== undefined && (expectedRevision === null ? !!old :
+            !old || old.observed_ms !== expectedRevision.observedMs ||
+            old.identity_signature !== expectedRevision.identitySignature)) {
+          db.exec('ROLLBACK'); begun=false; return {state:'stale_card'};
+        }
+        if(expectedRevision && old?.observed_ms===observedMs && !removed &&
+            old.identity_signature===cardSignature(kind,parts)){
+          db.exec('ROLLBACK'); begun=false; return {state:'unchanged_card'};
+        }
         if ((old && old.observed_ms >= observedMs) ||
             (removed && removed.observed_ms >= observedMs)) {
           db.exec('ROLLBACK'); begun = false;

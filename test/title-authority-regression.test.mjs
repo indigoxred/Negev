@@ -42,7 +42,7 @@ test('the second multipart source invalidates title witness and its in-flight re
  const inventory=openShokoInventoryLedger(dbPath);
  try {
   for(const fileId of [7,8])inventory.recordFileObservation({item:{fileId,updated:'2026-11-01T00:00:00Z',state:'linked',pairs:[target]},observedMs:1});
-  const parts=[7,8].map((fileId,i)=>({...proof,fileId,partId:600+i,mediaId:900,partIndex:i,partCount:2}));
+  const parts=[7,8].map((fileId,i)=>({...proof,fileId,partId:600+i,mediaId:900,partIndex:i,partCount:2,metadataVersion:1}));
   const composite={...parts[0],parts};
   titles.recordTarget({claim:claim(titles),status:'available',checkedMs:5,proof:composite});
   assert.equal(titles.getTargetStatus({...target,nowMs:6}).state,'available');

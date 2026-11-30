@@ -2,7 +2,8 @@
 // public availability observation. Scheduling and NAS load limits belong to
 // the caller; this worker never triggers a Shoko refresh or an acquisition.
 const incompleteObservation = new Set(['observer_incomplete', 'card_discovery_incomplete',
-  'physical_evidence_incomplete', 'comparison_budget_exceeded']);
+  'physical_evidence_incomplete', 'comparison_budget_exceeded',
+  'card_changed_during_observation', 'public_scope_unverified']);
 export function createTitleCheckWorker({ ledger, loadDetail, observeTarget,
   now = Date.now } = {}) {
   if (typeof ledger?.claimNext !== 'function' ||

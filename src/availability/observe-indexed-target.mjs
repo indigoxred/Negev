@@ -21,6 +21,8 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
   try { shoko = await readShoko({ anidbId: target?.anidbId,
     episodeId: target?.episodeId }); }
   catch { return unknown('observer_incomplete'); }
+  if(shoko?.state==='not_imported'||
+      (shoko?.state==='ok'&&shoko.complete===true&&Array.isArray(shoko.files)&&shoko.files.length===0))return unknown('not_imported');
   if (shoko?.state !== 'ok' || !Array.isArray(shoko.files) ||
       shoko.files.length === 0 || shoko.files.length > 50 ||
       shoko.files.some((file) => !Number.isSafeInteger(file?.size) ||
@@ -75,7 +77,7 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
     }
   }
   catch { return unknown('card_discovery_incomplete'); }
-  if (cards.length === 0) return unknown('card_discovery_incomplete');
+  if (cards.length === 0) return unknown('not_indexed');
   try {
     let missingCard = false;
     let uncertainCard = false;

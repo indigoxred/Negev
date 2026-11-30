@@ -141,7 +141,7 @@ test('a direct Shoko import becomes Available only after public Plex card discov
   const service = createPlexAvailabilityService(config);
   const target = { anidbId: 42, episodeId: 1001, kind: 'series' };
   assert.deepEqual(await service.observeTarget(target),
-    { state: 'unknown', reason: 'card_discovery_incomplete' });
+    { state: 'unknown', reason: 'not_indexed' });
   assert.deepEqual(await service.tick({ libraryId: 102, kind: 'episode' }),
     { state: 'page_indexed', processed: 1, nextOffset: 0 });
   assert.deepEqual(await service.observeTarget(target),
@@ -485,7 +485,7 @@ test('trusted Shoko observation avoids a second episode request during GUID disc
   service.close();
 });
 
-async function multipartServiceFixture(){const x=await fixture();const root=x.config.shokoMount.localRoot;await writeFile(path.join(root,'Anime','two.mkv'),'videos');const original=x.config.fetchImpl;const files=[0,1].map(i=>{const size=5+i,digest=(i?'B':'A').repeat(32);return{ID:51+i,Size:size,IsIgnored:false,Updated:'2026-11-23T00:00:00Z',Hashes:[{Type:'ED2K',Value:digest}],Locations:[{FileID:51+i,IsAccessible:true,AbsolutePath:'/pure/Anime/'+(i?'two':'one')+'.mkv'}],SeriesIDs:[{SeriesID:{ID:99,AniDB:42},EpisodeIDs:[{AniDB:1001}]}],Release:{ID:'anidb://'+digest+'+'+size,ProviderName:'AniDB',ReleaseURI:'https://anidb.net/file/'+(800+i),FileSize:size,IsCorrupted:false,Hashes:[{Type:'ED2K',Value:digest}],CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:i*50,PercentageEnd:(i+1)*50}]}}});const card={ratingKey:'500',type:'episode',librarySectionID:102,guid:'tv.plex.agents.custom.shoko://episode/e555',grandparentGuid:'tv.plex.agents.custom.shoko://show/99',Media:[{id:700,Part:files.map((f,i)=>({id:900+i,size:f.Size,file:'/source-pure/Anime/'+(i?'two':'one')+'.mkv'}))}]};x.config.fetchImpl=async url=>{if(url.hostname==='shoko'){if(url.pathname==='/api/v3/Series/AniDB/Search')return Response.json({Total:1,List:[{ID:42,Title:'Example'}]});if(url.pathname==='/api/v3/Series/AniDB/42')return Response.json({ID:42,Title:'Example',Type:'TV',AirDate:'2020-01-01',EndDate:'2020-02-01',EpisodeCount:1,Restricted:false});if(url.pathname==='/api/v3/Series/AniDB/42/Episode')return Response.json({Total:1,List:[{ID:1001,AnimeID:42,EpisodeNumber:1,Type:'Episode',Title:'One',AirDate:'2020-01-01'}]});if(url.pathname==='/api/v3/Episode/AniDB/1001/Episode')return Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:files});if(url.pathname==='/api/v3/File/51'||url.pathname==='/api/v3/File/52')return Response.json(files[Number(url.pathname.split('/').at(-1))-51]);}if(url.hostname==='plex'&&url.pathname==='/library/metadata/500')return Response.json({MediaContainer:{size:1,Metadata:[card]}});return original(url)};return{...x,root,files,card};}
+async function multipartServiceFixture(){const x=await fixture();const root=x.config.shokoMount.localRoot;await writeFile(path.join(root,'Anime','two.mkv'),'videos');const original=x.config.fetchImpl;const files=[0,1].map(i=>{const size=5+i,digest=(i?'B':'A').repeat(32);return{ID:51+i,Size:size,IsIgnored:false,Updated:'2026-11-23T00:00:00Z',Hashes:[{Type:'ED2K',Value:digest}],Locations:[{FileID:51+i,IsAccessible:true,AbsolutePath:'/pure/Anime/'+(i?'two':'one')+'.mkv'}],SeriesIDs:[{SeriesID:{ID:99,AniDB:42},EpisodeIDs:[{ID:555,AniDB:1001}]}],Release:{ID:'anidb://'+digest+'+'+size,ProviderName:'AniDB',ReleaseURI:'https://anidb.net/file/'+(800+i),FileSize:size,IsCorrupted:false,Hashes:[{Type:'ED2K',Value:digest}],CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:i*50,PercentageEnd:(i+1)*50}]}}});const card={ratingKey:'500',type:'episode',librarySectionID:102,guid:'tv.plex.agents.custom.shoko://episode/e555',grandparentGuid:'tv.plex.agents.custom.shoko://show/99',Media:[{id:700,Part:files.map((f,i)=>({id:900+i,size:f.Size,file:'/source-pure/Anime/'+(i?'two':'one')+'.mkv'}))}]};x.config.fetchImpl=async url=>{if(url.hostname==='shoko'){if(url.pathname==='/api/v3/Series/AniDB/Search')return Response.json({Total:1,List:[{ID:42,Title:'Example'}]});if(url.pathname==='/api/v3/Series/AniDB/42')return Response.json({ID:42,Title:'Example',Type:'TV',AirDate:'2020-01-01',EndDate:'2020-02-01',EpisodeCount:1,Restricted:false});if(url.pathname==='/api/v3/Series/AniDB/42/Episode')return Response.json({Total:1,List:[{ID:1001,AnimeID:42,EpisodeNumber:1,Type:'Episode',Title:'One',AirDate:'2020-01-01'}]});if(url.pathname==='/api/v3/Episode/AniDB/1001/Episode')return Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:files});if(url.pathname==='/api/v3/File/51'||url.pathname==='/api/v3/File/52')return Response.json(files[Number(url.pathname.split('/').at(-1))-51]);}if(url.hostname==='plex'&&url.pathname==='/library/metadata/500')return Response.json({MediaContainer:{size:1,Metadata:[card]}});return original(url)};return{...x,root,files,card};}
 
 test('partial file observations use bounded fresh episode reads and preserve every source snapshot', async () => {
   const { config, files } = await multipartServiceFixture();
@@ -522,9 +522,141 @@ test('partial file observations use bounded fresh episode reads and preserve eve
     assert.equal((await service.observeFileCandidate({ ...input, candidate: candidates[0] })).reason, 'read_budget_exhausted');
     assert.equal(episodeReads, 2, 'one shared batch cannot make unbounded sibling discovery reads');
     assert.deepEqual(budget, prior, 'exhaustion does not issue another card read or physical probe');
+    const exhaustedSources={cardReads:0,physicalProbes:0,sourceReads:8};
+    const limited=await service.observeFileCandidate({...input,budget:exhaustedSources,candidate:candidates[0]});
+    assert.equal(limited.reason,'read_budget_exhausted');
+    assert.equal(exhaustedSources.sourceReads,8,'canonical file metadata reads obey their separate cap');
   } finally { service.close(); inventory.close(); }
 });
 
 test('native Plex availability retains the composite marker while withholding private witnesses',async()=>{const{config}=await multipartServiceFixture();const service=createPlexAvailabilityService(config);try{await service.tick({libraryId:102,kind:'episode'});assert.deepEqual(await service.observeTarget({anidbId:42,episodeId:1001,kind:'series'}),{state:'available',fileId:51,multipart:true});}finally{service.close()}});
 
 for(const guidProbe of [false,true])test('authenticated composite read reaches actual user-service worker and durable catalogue coverage (GUID '+guidProbe+')',async()=>{const{createUserService}=await import('./helpers/scoped-user-service.mjs');const{openAccountLedger}=await import('../src/auth/account-ledger.mjs');const{openDirectAvailabilityQueue}=await import('../src/availability/direct-availability-queue.mjs');const{randomBytes}=await import('node:crypto');const x=await multipartServiceFixture(),dbPath=x.config.dbPath,accounts=openAccountLedger(dbPath);await accounts.bootstrapAdmin({username:'Owner',password:'long-owner-passphrase'});accounts.close();let clock=500;const service=await createUserService({dbPath,shokoBaseUrl:x.config.shokoBaseUrl,shokoApiKey:'synthetic',sessionKey:randomBytes(32),publicOrigin:'http://localhost:3000',secureCookies:false,shokoInventoryHints:true,fileBackfill:true,fileProofLifetimeMs:1800000,now:()=>clock,plex:{guidProbe,plexBaseUrl:x.config.plexBaseUrl,plexToken:'synthetic',publicSections:x.config.publicSections,shokoMount:x.config.shokoMount,plexMounts:[x.config.plexMount]},fetchImpl:x.config.fetchImpl});try{const login=await service.app.inject({method:'POST',url:'/api/login',headers:{origin:'http://localhost:3000'},payload:{username:'Owner',password:'long-owner-passphrase'}});assert.equal(login.statusCode,200,login.body);const cookie=login.headers['set-cookie'].split(';')[0],headers={cookie};await service.app.inject({url:'/api/catalogue/search?q=Example',headers});assert.equal((await service.refreshShokoFile(51)).state,'recorded_file');assert.equal((await service.refreshShokoFile(52)).state,'recorded_file');clock=600;await service.tickPublicPlexPage({libraryId:102,kind:'episode'});const staleIndex=openPlexCardIndex(dbPath);staleIndex.recordCard({libraryId:102,ratingKey:500,kind:'episode',observedMs:600,parts:[{libraryId:102,partId:900,size:5,plexPath:'/source-pure/Anime/one.mkv',itemGuid:'tv.plex.agents.custom.shoko://episode/e666',showGuid:'tv.plex.agents.custom.shoko://show/99'}]});staleIndex.close();const q=openDirectAvailabilityQueue(dbPath);try{const claim=q.claimNext({nowMs:600});assert.equal(claim.state,'claimed',JSON.stringify(service.getDirectAvailabilityStatus({anidbId:42,episodeId:1001})));q.recordResult({claim,state:'available',proof:{fileId:51,libraryId:102,ratingKey:500,partId:900},checkedMs:600});for(let i=0;i<150;i++)q.enqueue({anidbId:10000+i,episodeId:20000+i,observedMs:599,priority:'event'});}finally{q.close()}const response=await service.app.inject({url:'/api/catalogue/42/episodes/1001/availability?kind=series',headers});assert.equal(response.statusCode,200,response.body);assert.deepEqual(response.json(),{state:'available'});clock=700;let turn=await service.tickDirectAvailability();if(turn.state==='held'&&turn.reason==='card_changed'){clock=710;turn=await service.tickDirectAvailability();}assert.equal(turn.state,'checked',JSON.stringify(turn));assert.equal(turn.result,'available');const detail=await service.app.inject({url:'/api/catalogue/42',headers});assert.equal(detail.json().regularSeason.verified,1,detail.body);const library=await service.app.inject({url:'/api/library',headers});assert.equal(library.json().items.find(i=>i.anidbId===42)?.verifiedEpisodeCount,1,library.body);const db=new DatabaseSync(dbPath,{readOnly:true});try{const proof=db.prepare('SELECT components_json FROM file_availability_proofs WHERE anidb_id=42 AND episode_id=1001').get();assert.deepEqual(JSON.parse(proof.components_json).map(p=>p.fileId),[51,52]);}finally{db.close()}x.files[1].SeriesIDs=[];x.files[1].Updated='2026-11-23T01:00:00Z';await rm(path.join(x.root,'Anime','two.mkv'));clock=800;await service.refreshShokoFile(52);assert.equal(service.getDirectAvailabilityStatus({anidbId:42,episodeId:1001}).state,'unknown');const withdrawn=await service.app.inject({url:'/api/catalogue/42',headers});assert.equal(withdrawn.json().regularSeason.verified,0,withdrawn.body);}finally{await service.close()}});
+
+
+for (const mode of ['complete','stale','midread','same_timestamp']) {
+  test('multipart metadata remains truthful across user-service restart: '+mode, async () => {
+    const {createUserService}=await import('./helpers/scoped-user-service.mjs');
+    const {openAccountLedger}=await import('../src/auth/account-ledger.mjs');
+    const {randomBytes}=await import('node:crypto');
+    const x=await multipartServiceFixture();
+    const old=structuredClone(x.files), current=structuredClone(x.files[1]);
+    if(mode!=='complete')current.Release.CrossReferences[0].PercentageStart=60;
+    if(mode!=='same_timestamp'&&mode!=='complete')current.Updated='2026-11-23T01:00:00Z';
+    let clock=500, backfill=false, advanced=mode!=='midread';
+    const original=x.config.fetchImpl;
+    x.config.fetchImpl=async(url,init)=>{
+      if(url.hostname==='shoko'&&url.pathname==='/api/v3/File/52')return Response.json(advanced?current:old[1]);
+      if(url.hostname==='shoko'&&url.pathname==='/api/v3/Episode/AniDB/1001/Episode'){
+        if(backfill&&mode==='midread'&&!advanced){
+          advanced=true;
+          const inventory=openShokoInventoryLedger(x.config.dbPath);
+          try {inventory.recordFileObservation({item:{fileId:52,updated:current.Updated,state:'linked',
+            pairs:[{anidbId:42,episodeId:1001}],hint:{size:6,sourcePaths:['/pure/Anime/two.mkv']}},observedMs:clock});}
+          finally{inventory.close();}
+        }
+        return Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:old});
+      }
+      return original(url,init);
+    };
+    const accounts=openAccountLedger(x.config.dbPath);
+    await accounts.bootstrapAdmin({username:'Owner',password:'long-owner-passphrase'});accounts.close();
+    const sessionKey=randomBytes(32);
+    const make=()=>createUserService({dbPath:x.config.dbPath,shokoBaseUrl:x.config.shokoBaseUrl,
+      shokoApiKey:'synthetic',sessionKey,publicOrigin:'http://localhost:3000',secureCookies:false,
+      shokoInventoryHints:true,fileBackfill:true,fileProofLifetimeMs:1800000,now:()=>clock,
+      plex:{guidProbe:false,plexBaseUrl:x.config.plexBaseUrl,plexToken:'synthetic',
+        publicSections:x.config.publicSections,shokoMount:x.config.shokoMount,plexMounts:[x.config.plexMount]},
+      fetchImpl:x.config.fetchImpl});
+    let service=await make();
+    try{
+      const login=await service.app.inject({method:'POST',url:'/api/login',headers:{origin:'http://localhost:3000'},payload:{username:'Owner',password:'long-owner-passphrase'}});
+      assert.equal(login.statusCode,200,login.body);
+      const headers={cookie:login.headers['set-cookie'].split(';')[0]};
+      await service.app.inject({url:'/api/catalogue/search?q=Example',headers});
+      await service.refreshShokoFile(51);await service.refreshShokoFile(52);
+      clock=600;await service.tickPublicPlexPage({libraryId:102,kind:'episode'});
+      backfill=true;for(let i=0;i<2;i++){clock+=10;await service.tickFileBackfill();}
+      backfill=false;await service.close();clock+=10;service=await make();
+      await service.app.inject({url:'/api/catalogue/search?q=Example',headers});
+      const api=await service.app.inject({url:'/api/catalogue/42/episodes/1001/availability?kind=series',headers});
+      const detail=await service.app.inject({url:'/api/catalogue/42',headers});
+      const library=await service.app.inject({url:'/api/library',headers});
+      assert.equal(api.statusCode,200,api.body);
+      assert.equal(api.json().state,mode==='complete'?'available':'unknown',api.body);
+      assert.equal(detail.json().regularSeason.verified,mode==='complete'?1:0,detail.body);
+      assert.equal(library.json().items.find(i=>i.anidbId===42)?.verifiedEpisodeCount??0,mode==='complete'?1:0,library.body);
+    }finally{await service.close();}
+  });
+}
+
+
+test('delayed positive GUID response cannot resurrect a newer card removal',async()=>{
+  const x=await fixture();let clock=100,reads=0,release,started;
+  const gate=new Promise(r=>release=r),start=new Promise(r=>started=r),original=x.config.fetchImpl;
+  x.config.now=()=>clock;
+  x.config.fetchImpl=async(url,init)=>{const response=await original(url,init);
+    if(url.pathname==='/library/metadata/500'&&++reads===2){started();await gate;}return response;};
+  const service=createPlexAvailabilityService({...x.config,guidProbe:true});
+  const index=openPlexCardIndex(x.config.dbPath);
+  try{
+    await service.tick({libraryId:102,kind:'episode'});reads=0;
+    const pending=service.observeTarget({anidbId:42,episodeId:1001,kind:'series'},undefined,{includeProof:true});
+    await start;clock=200;index.forgetCard({libraryId:102,ratingKey:500,observedMs:clock});
+    clock=300;release();const result=await pending;
+    assert.equal(result.state,'unknown',JSON.stringify(result));
+    assert.equal(index.getCardRevision({libraryId:102,ratingKey:500}),null);
+  }finally{release?.();index.close();service.close();}
+});
+
+
+for(const mode of ['empty_files','not_imported','empty_plex','transient'])test('whole-title check progresses beyond '+mode,async()=>{
+  const {openTitleCheckLedger}=await import('../src/availability/title-check-ledger.mjs');
+  const {createTitleCheckWorker}=await import('../src/availability/title-check-worker.mjs');
+  const x=await fixture(),original=x.config.fetchImpl;let clock=100;
+  x.config.now=()=>clock;
+  x.config.fetchImpl=async(url,init)=>{
+    if(url.hostname==='shoko'&&url.pathname==='/api/v3/Episode/AniDB/1000')return Response.json({ID:1000,AnimeID:42});
+    if(url.hostname==='shoko'&&url.pathname==='/api/v3/Episode/AniDB/1000/Episode'){
+      if(mode==='not_imported')return new Response(null,{status:404});
+      if(mode==='transient')return new Response(null,{status:503});
+      if(mode==='empty_plex')return Response.json({IDs:{ID:554,ParentSeries:99,AniDB:1000},Files:[{ID:50,Size:7,IsIgnored:false,Hashes:[{Type:'ED2K',Value:digest}],Release:{ID:'anidb://'+digest+'+7',ProviderName:'AniDB',ReleaseURI:'https://anidb.net/file/799',FileSize:7,IsCorrupted:false,Hashes:[{Type:'ED2K',Value:digest}],CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1000,PercentageStart:0,PercentageEnd:100}]},Locations:[{FileID:50,IsAccessible:true,AbsolutePath:'/pure/Anime/missing.mkv'}]}]});
+      return Response.json({IDs:{ID:554,ParentSeries:99,AniDB:1000},Files:[]});
+    }return original(url,init);
+  };
+  const service=createPlexAvailabilityService(x.config),ledger=openTitleCheckLedger(x.config.dbPath,{requireProof:true});
+  const worker=createTitleCheckWorker({ledger,now:()=>clock,loadDetail:async()=>({state:'details',anidbId:42,page:1,kind:'series',total:2,nextPage:null,episodes:[{id:1000},{id:1001}]}),observeTarget:t=>service.observeTarget(t,undefined,{includeProof:true})});
+  try{
+    await service.tick({libraryId:102,kind:'episode'});ledger.start({anidbId:42,nowMs:clock});
+    await worker.runOnce();const first=await worker.runOnce(),second=await worker.runOnce();
+    assert.equal(second.episodeId,1001,JSON.stringify({first,second}));assert.equal(second.result,'available');
+    assert.equal(ledger.getTargetStatus({anidbId:42,episodeId:1000,nowMs:clock}).state,'unknown');
+    const progress=ledger.getProgress({anidbId:42,nowMs:clock});
+    assert.equal(progress.checkedCount,mode==='transient'?1:2);
+    assert.equal(progress.state,mode==='transient'?'checking':'done');
+  }finally{ledger.close();service.close();}
+});
+
+test('scope lease expiring mid-read preserves prior title proof and retries',async()=>{
+  const {openTitleCheckLedger}=await import('../src/availability/title-check-ledger.mjs');
+  const {createTitleCheckWorker}=await import('../src/availability/title-check-worker.mjs');
+  const x=await fixture();let clock=100,expire=false;const original=x.config.fetchImpl;
+  x.config.now=()=>clock;x.config.enforceScope=true;
+  x.config.fetchImpl=async(url,init)=>{
+    if(url.pathname==='/identity')return Response.json({MediaContainer:{machineIdentifier:'same-server'}});
+    const response=await original(url,init);
+    if(expire&&url.pathname==='/library/metadata/500'){clock+=300001;expire=false;}return response;
+  };
+  const service=createPlexAvailabilityService(x.config),ledger=openTitleCheckLedger(x.config.dbPath,{requireProof:true});
+  const worker=createTitleCheckWorker({ledger,now:()=>clock,loadDetail:async()=>({state:'details',anidbId:42,page:1,kind:'series',total:1,nextPage:null,episodes:[{id:1001}]}),observeTarget:t=>service.observeTarget(t,undefined,{includeProof:true})});
+  try{
+    await service.tick({libraryId:102,kind:'episode'});ledger.start({anidbId:42,nowMs:clock});
+    await worker.runOnce();assert.equal((await worker.runOnce()).result,'available');
+    clock+=10;ledger.start({anidbId:42,nowMs:clock});await worker.runOnce();expire=true;
+    assert.equal((await worker.runOnce()).state,'deferred');
+    assert.equal(ledger.getProgress({anidbId:42,nowMs:clock}).checkedCount,0);
+    assert.equal(ledger.getTargetStatus({anidbId:42,episodeId:1001,nowMs:clock}).state,'available');
+    clock+=300001;assert.equal((await worker.runOnce()).result,'available');
+    assert.equal(ledger.getProgress({anidbId:42,nowMs:clock}).state,'done');
+  }finally{ledger.close();service.close();}
+});

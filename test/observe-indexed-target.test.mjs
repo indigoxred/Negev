@@ -261,7 +261,7 @@ test('empty, incomplete or overloaded index remains Unknown', async () => {
   assert.deepEqual(await observeIndexedTarget({ ...base,
     readShoko: async () => ({ state: 'not_imported' }),
     cardIndex: { lookupCards: () => { throw new Error('should not read'); } } }),
-  { state: 'unknown', reason: 'observer_incomplete' });
+  { state: 'unknown', reason: 'not_imported' });
 });
 
 test('a definitively missing Plex card is removed from the candidate index', async () => {

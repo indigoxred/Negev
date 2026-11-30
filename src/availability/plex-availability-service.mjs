@@ -5,7 +5,8 @@ import { openPlexCardIndex } from './plex-card-index.mjs';
 import { createPlexCardPageWorker, indexPlexCardPage,
   retryOnePlexCard } from './plex-card-page-worker.mjs';
 import { observeIndexedTarget } from './observe-indexed-target.mjs';
-import { observeFileCandidateTarget } from './observe-file-candidate-target.mjs';
+import { observeFileCandidateTarget, verifyMultipartMetadata } from './observe-file-candidate-target.mjs';
+import { readShokoFileCandidate } from './shoko-file-candidate.mjs';
 import { observePublicTarget } from './observe-public-target.mjs';
 import { readPlexGuidCards } from './plex-guid-cards.mjs';
 import { probeFirstTimePublicSections } from
@@ -37,7 +38,7 @@ const validSections = (sections) => sections &&
 export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   shokoApiKey, plexBaseUrl, plexToken, publicSections, shokoMount,
   plexMount, plexMounts, guidProbe = false, sourcePolicy = null,
-  fetchImpl = fetch, now = Date.now, enforceScope = false } = {}) {
+  fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision } = {}) {
   if (!validSections(publicSections) ||
       typeof shokoBaseUrl !== 'string' || !shokoBaseUrl ||
       typeof shokoApiKey !== 'string' || !shokoApiKey ||
@@ -157,6 +158,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     const kind = publicSections.movie.includes(proof.libraryId)
       ? 'movie' : 'episode';
     try {
+      const observedMs=now();
+      const expectedRevision=index.getCardRevision(proof);
       const card = await readCardForIndex({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey, expectedType: kind });
       if (card?.state !== 'ok' || card.complete !== true ||
@@ -173,13 +176,24 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           rechecked.proof?.partId !== proof.partId ||
           rechecked.proof?.storageKey !== proof.storageKey ||
           (result.multipart && JSON.stringify(rechecked.proof?.parts) !== JSON.stringify(proof.parts))) return changedCard();
+      let metadata;
+      if(result.multipart){
+        const episode=shoko??await readShoko(target);
+        metadata=await verifyMultipartMetadata({proof:rechecked.proof,episode,target,
+          readSourceRevision,
+          readFileCandidate:input=>readShokoFileCandidate({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...input,fetchImpl})});
+        if(metadata.state!=='verified')return metadata;
+      }
       if(!sameScope(generation)) return changedCard();
-      index.recordCard({ libraryId: proof.libraryId,
+      const saved=index.recordCard({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey, kind, parts: card.parts,
-        observedMs: now() });
+        observedMs, expectedRevision });
+      if(!['recorded_card','unchanged_card'].includes(saved.state))return changedCard();
       const cardRevision = index.getCardRevision({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey });
-      return cardRevision ? { ...result, cardRevision } : changedCard();
+      return cardRevision ? { ...result, cardRevision,
+        ...(result.multipart?{proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:1}))}}:{}),
+        ...(metadata?.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) } : changedCard();
     } catch { return changedCard(); }
   };
   return {
@@ -198,7 +212,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           !Number.isSafeInteger(shared.physicalProbes) ||
           shared.physicalProbes < 0 || shared.physicalProbes > 64 ||
           (shared.episodeReads !== undefined && (!Number.isSafeInteger(shared.episodeReads) ||
-            shared.episodeReads < 0 || shared.episodeReads > 2))) {
+            shared.episodeReads < 0 || shared.episodeReads > 2)) ||
+          (shared.sourceReads !== undefined && (!Number.isSafeInteger(shared.sourceReads) ||
+            shared.sourceReads < 0 || shared.sourceReads > 8))) {
         throw new TypeError('Invalid file availability read budget');
       }
       if (shared.cardReads === 10 || shared.physicalProbes === 64) {
@@ -223,6 +239,11 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         const result=await observeFileCandidateTarget({ candidate, target,
           publicLibraryIds, cardIndex: scopedIndex(generation), readPlex: readBudgetedCard,
           probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now, readSourceRevision,
+          readFileCandidate: input => {
+            if((shared.sourceReads??0)>=8)return {state:'unknown',reason:'read_budget_exhausted'};
+            shared.sourceReads=(shared.sourceReads??0)+1;
+            return readShokoFileCandidate({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...input,fetchImpl});
+          },
           readShoko: input => {
             if ((shared.episodeReads ?? 0) >= 2) return { state: 'unknown', reason: 'read_budget_exhausted' };
             shared.episodeReads = (shared.episodeReads ?? 0) + 1;
