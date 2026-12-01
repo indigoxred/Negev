@@ -209,6 +209,16 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
   }
   // One known card cannot establish a complete negative observation.
   if (result.state === 'absent') return unknown('observer_incomplete');
+  if (shoko.complete && typeof onMetadataContradiction === 'function' &&
+      (result.state === 'available' || (result.state === 'held' && result.reason === 'partial_episode'))) {
+    // Each fully witnessed Media has its own generation. A competing newer
+    // proof protects that Media without vetoing a verified alternate.
+    let conflicted = false;
+    for (const { parts, complete } of multipartCoverageGroups({ target, files, provenParts })) {
+      if (!complete && onMetadataContradiction({ parts })?.state === 'held') conflicted = true;
+    }
+    if (conflicted && result.state !== 'available') return { state: 'held', reason: 'source_generation_changed' };
+  }
   if (result.state === 'available') {
     if (result.multipart) return target.fileId === undefined || includesProvenFile(result,target.fileId,target.storageKey)
       ? result : unknown('requested_file_unverified');
@@ -219,17 +229,6 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
     const witnessed = proof ? { ...result, proof } : result;
     return target.fileId === undefined || includesProvenFile(witnessed,target.fileId,target.storageKey)
       ? witnessed : unknown('requested_file_unverified');
-  }
-  if (result.state === 'held' && result.reason==='partial_episode' && shoko.complete===true &&
-      typeof onMetadataContradiction==='function') {
-    // Every physical member of this card is present, but its fresh coverage
-    // contradicts the saved full-episode witness. Withdraw it immediately.
-    let conflicted = false;
-    for (const { parts, complete } of multipartCoverageGroups({ target, files, provenParts })) {
-      if (complete) continue;
-      if (onMetadataContradiction({ parts })?.state === 'held') conflicted = true;
-    }
-    if (conflicted) return { state: 'held', reason: 'source_generation_changed' };
   }
   if (result.state === 'held') return result;
   if (unmapped) return unknown('path_mapping_failed');

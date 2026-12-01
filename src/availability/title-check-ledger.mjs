@@ -278,7 +278,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         const multipart = status === 'available' && parts?.length > 1 ? proof.parts[0] : null;
         if ((multipart && witnessRevisions.multipartWithdrawn(receipt, multipart,
           proof.observationVersion ?? receipt.witnessVersion ?? 0)) || (parts && parts.some(part =>
-          witnessRevisions.changed(part,receipt.witnessVersion ?? 0) ||
+          witnessRevisions.changed(part,receipt.witnessVersion ?? 0,receipt) ||
           changed('plex_card_change_events',receipt.changeId,'library_id=? AND rating_key=?',[part.libraryId,part.ratingKey]) ||
           changed('shoko_file_change_events',receipt.shokoChangeId,'file_id=?',[part.fileId])))) {
           requeueJob.run(receipt.anidbId,receipt.generation);

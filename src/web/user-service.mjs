@@ -298,7 +298,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
         readWitnessVersion: () => inventory.getWitnessVersion(),
-        hasWitnessMutation: (part, version) => inventory.hasWitnessMutation(part, version),
+        hasWitnessMutation: (part, version, target) => inventory.hasWitnessMutation(part, version, target),
         hasMultipartWithdrawal: (target, part, version) => inventory.hasMultipartWithdrawal(target, part, version),
         onMetadataContradiction: contradiction => inventory.withdrawContradictedProofs({
           ...contradiction, observedMs: now() }) });
@@ -315,7 +315,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (plexObserver) void plexObserver.ensureScope();
     let recentImportUntilMs = 0;
     const acquisitionCoverageCache = new Map();
-    const enqueueChangedFile = ({ before, after, observedMs,
+    const enqueueChangedFile = ({ before, after, affectedPairs, observedMs,
       priority = 'reconcile' }) => {
       if (priority === 'event' && after?.state === 'linked' &&
           after.pairs?.length) {
@@ -324,7 +324,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         fileCursor?.prioritizeFile({ fileId: after.fileId, observedMs });
       }
       const pairs = new Map();
-      for (const pair of [...(before?.pairs ?? []), ...(after?.pairs ?? [])]) {
+      for (const pair of affectedPairs ?? [...(before?.pairs ?? []), ...(after?.pairs ?? [])]) {
         pairs.set(`${pair.anidbId}:${pair.episodeId}`, pair);
       }
       for (const pair of pairs.values()) {
@@ -1132,7 +1132,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const startingRevision = inventory.getFile(fileId)?.observedMs;
         const startingGeneration = eventConsumer?.getState().generation;
         const result = await metadata.run(() => readShokoOneFile({
-          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includeMissing, includePaths:pathTokens.length>0,
+          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includeMissing, includePaths: true,
         }));
         if (inventory.getFile(fileId)?.observedMs !== startingRevision ||
             ((includeMissing || startingRevision === undefined) &&

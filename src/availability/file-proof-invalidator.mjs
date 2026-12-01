@@ -58,6 +58,29 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         json_extract(w.value,'$.ratingKey')=json_extract(c.value,'$.ratingKey') AND
         json_extract(w.value,'$.partId')=json_extract(c.value,'$.partId')))`;
   return {
+    invalidateEpisodeFile(target, fileId) {
+      const { anidbId, episodeId } = target;
+      witnessRevisions.changeCoverage(target, fileId);
+      const referencesFile = column => `EXISTS (SELECT 1 FROM json_each(${column}) w
+        WHERE json_extract(w.value,'$.fileId')=?)`;
+      const params = [anidbId, episodeId, fileId];
+      invalidateTitle(`p.anidb_id=? AND p.episode_id=? AND ${referencesFile('p.proof_json')}`,
+        params, { scoped: true });
+      invalidateDirectComponents(`anidb_id=? AND episode_id=? AND ${referencesFile('proof_components_json')}`, params);
+      if (db.prepare('PRAGMA table_info(direct_availability_targets)').all().some(c => c.name === 'proof_file_id')) {
+        db.prepare(`UPDATE direct_availability_targets SET state='pending',due_ms=MIN(due_ms,observed_ms),
+          priority=1,version=version+1,verified_ms=NULL,proof_file_id=NULL,proof_library_id=NULL,
+          proof_rating_key=NULL,proof_part_id=NULL
+          WHERE anidb_id=? AND episode_id=? AND proof_file_id=? AND state='available'`).run(...params);
+      }
+      const columns = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
+      if (columns.some(c => c.name === 'file_id')) {
+        const component = columns.some(c => c.name === 'components_json');
+        db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
+          AND (file_id=?${component ? ' OR ' + referencesFile('components_json') : ''})`)
+          .run(...params, ...(component ? [fileId] : []));
+      }
+    },
     invalidateEpisodeParts({ anidbId, episodeId, parts }) {
       const params = [anidbId, episodeId, JSON.stringify(parts)];
       invalidateTitle(`p.anidb_id=? AND p.episode_id=? AND ${multipartMatches('p.proof_json')}`, params, { scoped: true });

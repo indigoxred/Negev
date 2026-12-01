@@ -11,6 +11,9 @@ export function createWitnessRevisions(db) {
       PRIMARY KEY(kind,source_id,card_id)) STRICT;
     CREATE TABLE IF NOT EXISTS availability_file_observation_revisions (
       file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS availability_file_coverage_revisions (
+      file_id INTEGER NOT NULL,anidb_id INTEGER NOT NULL,episode_id INTEGER NOT NULL,version INTEGER NOT NULL,
+      PRIMARY KEY(file_id,anidb_id,episode_id)) STRICT;
     CREATE TABLE IF NOT EXISTS availability_file_publication_revisions (
       file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS availability_multipart_revisions (
@@ -33,6 +36,10 @@ export function createWitnessRevisions(db) {
     ON CONFLICT(file_id) DO UPDATE SET version=excluded.version`);
   const changed=db.prepare(`SELECT 1 FROM availability_witness_revisions WHERE version>?
     AND ((kind='file' AND source_id=?) OR (kind='card' AND source_id=? AND card_id=?)) LIMIT 1`);
+  const coverageChanged = db.prepare(`SELECT 1 FROM availability_file_coverage_revisions
+    WHERE file_id=? AND anidb_id=? AND episode_id=? AND version>?`);
+  const changeCoverage = db.prepare(`INSERT INTO availability_file_coverage_revisions VALUES(?,?,?,?)
+    ON CONFLICT(file_id,anidb_id,episode_id) DO UPDATE SET version=excluded.version`);
   const mediaKey = (target, part) =>
     [target.anidbId, target.episodeId, part.libraryId, part.ratingKey, part.mediaId];
   const multipartVersion = db.prepare(`SELECT published,withdrawn FROM availability_multipart_revisions
@@ -71,5 +78,8 @@ export function createWitnessRevisions(db) {
     withdrawMultipart: (target, part) => withdrawMultipart.run(...mediaKey(target, part), advance.get().version),
     changeFile:id=>change('file',id,0),
     changeCard:(libraryId,ratingKey)=>change('card',libraryId,ratingKey),
-    changed:(part,version)=>!!changed.get(version,part.fileId,part.libraryId,part.ratingKey)};
+    changeCoverage: (target, fileId) =>
+      changeCoverage.run(fileId, target.anidbId, target.episodeId, advance.get().version),
+    changed: (part, version, target) => !!changed.get(version, part.fileId, part.libraryId, part.ratingKey) ||
+      (!!target && !!coverageChanged.get(part.fileId, target.anidbId, target.episodeId, version))};
 }

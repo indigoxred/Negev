@@ -2,9 +2,9 @@
 
 Scope: owner-approved items1–8 following v0.0.347. Completion requires tests, independent review, main integration, deployment and checks afterward.
 
-Counts: {"REVIEWED":7,"IN_PROGRESS":1}. Total8.
+Counts: {"IN_PROGRESS":4,"REVIEWED":4}. Total8.
 
-1. **REVIEWED** — Scoped multipart withdrawal Regression tests and independent review passed; final main/deployment checks pending.
+1. **IN_PROGRESS** — Scoped multipart withdrawal Final review reproduced accepted-refresh and scalar deletion races; fixing before merge.
 
 2. **REVIEWED** — Safe unsent claim release on account deletion Owning and coordinator tests plus independent review passed; deployment checks pending.
 
@@ -16,6 +16,6 @@ Counts: {"REVIEWED":7,"IN_PROGRESS":1}. Total8.
 
 6. **IN_PROGRESS** — Reverify release identity and Back controls Preparing full-suite, exact-head CI, installed-image and live verification.
 
-7. **REVIEWED** — Resolve stale-response generation safety Regression tests and independent review passed; final main/deployment checks pending.
+7. **IN_PROGRESS** — Resolve stale-response generation safety Final review reproduced accepted-refresh and scalar deletion races; fixing before merge.
 
-8. **REVIEWED** — Resolve identical-refresh conflict handling Regression tests and independent review passed; final main/deployment checks pending.
+8. **IN_PROGRESS** — Resolve identical-refresh conflict handling Final review also found a scalar positive crossing an accepted deletion; correcting before release.

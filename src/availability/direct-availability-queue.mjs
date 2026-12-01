@@ -163,7 +163,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       const parts=proof?.parts??(proof?[proof]:[]);
       return validTime(version) && Array.isArray(parts) && parts.length>0 && parts.length<=8 &&
         parts.every(part=>validId(part?.fileId)&&validId(part.libraryId)&&validId(part.ratingKey)&&
-          !witnessRevisions.changed(part,version)) &&
+          !witnessRevisions.changed(part,version,target)) &&
         (!proof?.parts || (validId(target?.anidbId) && validId(target.episodeId) && validId(parts[0]?.mediaId) &&
           !witnessRevisions.multipartWithdrawn(target, parts[0], version)));
     },
@@ -351,7 +351,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         const multipart = proof?.parts?.[0];
         if ((multipart && witnessRevisions.multipartWithdrawn(receipt.target, multipart,
           proof.observationVersion ?? receipt.witnessVersion ?? 0)) ||
-          (proof && (proof.parts??[proof]).some(part=>witnessRevisions.changed(part,receipt.witnessVersion??0)))) {
+          (proof && (proof.parts??[proof]).some(part=>witnessRevisions.changed(part,receipt.witnessVersion??0,receipt.target)))) {
           releaseChanged.run(checkedMs,receipt.target.anidbId,receipt.target.episodeId,receipt.observedMs,receipt.version);
           db.exec('COMMIT');begun=false;return {state:'held',reason:'source_generation_changed'};
         }

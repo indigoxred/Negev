@@ -187,7 +187,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     const expectedVersion = readWitnessVersion?.();
     return {
       observationVersion: expectedVersion,
-      hasSourceChanged: part => hasWitnessMutation?.(part, expectedVersion),
+      hasSourceChanged: part => hasWitnessMutation?.(part, expectedVersion, target),
       hasWithdrawalChanged: part => hasMultipartWithdrawal?.(target, part, expectedVersion),
       onMetadataContradiction: canWithdraw && onMetadataContradiction ? contradiction =>
         authorizeCommit?.() ?? (sameScope(generation)
@@ -239,6 +239,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const denied = authorizeCommit?.();
       if (denied) return denied;
       if(!sameScope(generation)) return changedCard();
+      if (!result.multipart && sourceFence.hasSourceChanged(rechecked.proof)) return sourceGenerationChanged();
       const saved=index.recordCard({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey, kind, parts: card.parts,
         observedMs, expectedRevision });
@@ -447,6 +448,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
             if (result.reason === 'source_generation_changed') return sourceGenerationChanged();
             if (result.state === 'available') {
               if(!sameScope(generation))return changedCard();
+              if (!result.multipart && sourceFence.hasSourceChanged(result.proof)) return sourceGenerationChanged();
               return publicResult(includeProof || result.multipart === true
                 ? await indexProvenGuidCard(result, target, shoko, generation,
                   sourceSnapshots, mutationSnapshots, observation) : result,
@@ -466,6 +468,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if (denied) return denied;
       if(!sameScope(generation))return changedCard();
       if (result.reason === 'source_generation_changed') return sourceGenerationChanged();
+      if (result.state === 'available' && !result.multipart && sourceFence.hasSourceChanged(result.proof)) {
+        return sourceGenerationChanged();
+      }
       if(result.state!=='available' && discoveryIncomplete)return {state:'unknown',reason:'observer_incomplete'};
       return publicResult(result.multipart === true
         ? await indexProvenGuidCard(result, target, shoko, generation,

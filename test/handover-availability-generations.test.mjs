@@ -6,6 +6,7 @@ import test from 'node:test';
 import { openDirectAvailabilityQueue } from '../src/availability/direct-availability-queue.mjs';
 import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { observeKnownCardAvailability } from '../src/availability/known-card-availability.mjs';
+import { openPlexCardIndex } from '../src/availability/plex-card-index.mjs';
 import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-worker.mjs';
 import { readShokoOneFile } from '../src/availability/shoko-one-file.mjs';
 import { openTitleCheckLedger } from '../src/availability/title-check-ledger.mjs';
@@ -672,3 +673,239 @@ test('a newer scoped withdrawal prevents an older file-wide retirement of the sa
     try { await peer?.close(); } finally { await z.finish(); }
   }
 });
+function assertPositiveEpisodes(z, ids) {
+  const { fileProofs, directProofs, titleProofs } = snapshot(z);
+  assert.deepEqual(fileProofs, ids, 'file proofs');
+  assert.deepEqual(directProofs, ids, 'direct proofs');
+  assert.deepEqual(titleProofs.map(row => row.episode_id), ids, 'title proofs');
+}
+
+test('a changed checksum on a user-linked file prevents range-only change delivery', async () => {
+  const z = await setup();
+  const inventory = openShokoInventoryLedger(z.x.config.dbPath);
+  try {
+    shareFilesWithSecondEpisode(z);
+    const file = z.x.files[1];
+    Object.assign(file.Release, { ProviderName: 'User', ID: null, ReleaseURI: null });
+    const save = async observedMs => {
+      const { item } = await readShokoOneFile({ baseUrl: z.x.config.shokoBaseUrl, apiKey: 'synthetic',
+        fileId: 52, includePaths: true, fetchImpl: z.x.config.fetchImpl });
+      assert.equal(inventory.recordFileObservation({ item, observedMs }).state, 'recorded_file');
+      const events = [];
+      inventory.deliverPendingChanges({ handle: event => { events.push(event); } });
+      assert.equal(events.length, 1);
+      return events[0];
+    };
+    await save(700);
+    file.Hashes[0].Value = 'F'.repeat(32);
+    file.Release.CrossReferences[0].PercentageStart = 60;
+    const change = await save(800);
+    assert.equal(change.affectedPairs, undefined, 'replacement must invalidate every linked target');
+  } finally {
+    inventory.close();
+    await z.finish();
+  }
+});
+
+async function loopbackAvailability(z, episodeId = 1001) {
+  const app = z.s.app;
+  if (!app.server.listening) await app.listen({ host: '127.0.0.1', port: 0 });
+  const url = new URL('/api/catalogue/42/episodes/' + episodeId + '/availability?kind=series',
+    'http://127.0.0.1:' + app.server.address().port);
+  const response = await fetch(url, { headers: z.headers });
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  return JSON.parse(body);
+}
+
+for (const change of ['range', 'range without live read', 'path', 'incomplete ranges', 'legacy signature', 'legacy missing release']) {
+  test('ordinary targeted refresh scopes ' + change + ' through delivery and reopen', async () => {
+    const z = await setup({ guidProbe: false });
+    try {
+      shareFilesWithSecondEpisode(z);
+      fileCoversSecondEpisode(z, 52);
+      const api = await client(z);
+      await seedBackfill(z);
+      await api.start();
+      for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+      for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+      assertPositiveEpisodes(z, [1001, 1002]);
+      const file = z.x.files[1];
+      if (change.startsWith('legacy')) {
+        const db = new DatabaseSync(z.x.config.dbPath);
+        // Recreate the deployed signature-only table with its actual stored digest.
+        db.exec('CREATE TEMP TABLE old_signatures AS SELECT file_id,signature FROM shoko_file_metadata_signatures');
+        db.exec('DROP TABLE shoko_file_metadata_signatures');
+        db.exec('CREATE TABLE shoko_file_metadata_signatures(file_id INTEGER PRIMARY KEY,signature TEXT NOT NULL) STRICT');
+        db.exec('INSERT INTO shoko_file_metadata_signatures SELECT * FROM old_signatures');
+        db.close();
+      }
+      await z.reopen();
+      z.clock(700);
+      const scoped = change.startsWith('range');
+      if (change === 'legacy missing release') delete file.Release.CrossReferences;
+      else if (change === 'path') file.Locations[0].AbsolutePath = '/pure/Anime/replacement.mkv';
+      else file.Release.CrossReferences[0].PercentageStart = change === 'incomplete ranges' ? -1 : 60;
+      if (change === 'range') {
+        assert.equal((await loopbackAvailability(z, 1001)).state, 'unknown');
+        assertPositiveEpisodes(z, [1002]);
+      }
+      assert.equal((await z.s.refreshShokoFile(52)).state, 'recorded_file');
+      const retained = scoped ? [1002] : [];
+      assertPositiveEpisodes(z, retained);
+      await z.reopen();
+      assertPositiveEpisodes(z, retained);
+      const reopened = await client(z);
+      assert.deepEqual(await reopened.counts(), { detail: retained.length, library: retained.length });
+      if (scoped) assert.equal((await loopbackAvailability(z, 1002)).state, 'available');
+    } finally { await z.finish(); }
+  });
+}
+
+for (const guidProbe of [false, true]) {
+  for (const event of ['selected file', 'unrelated file', 'selected card', 'unrelated card']) {
+    test('scalar HTTP read fences ' + event + ' deletion with GUID lookup=' + guidProbe, async () => {
+      const z = await setup({ guidProbe });
+      try {
+        shareFilesWithSecondEpisode(z);
+        fileCoversSecondEpisode(z, 52);
+        await seedBackfill(z);
+        assert.equal((await loopbackAvailability(z, 1002)).state, 'available');
+        z.clock(700);
+        const fetchImpl = z.x.config.fetchImpl;
+        let cardReads = 0;
+        z.x.config.fetchImpl = async (url, init) => {
+          const response = await fetchImpl(url, init);
+          if (url.pathname === '/library/metadata/500' && ++cardReads === (guidProbe ? 2 : 1)) {
+            if (event.endsWith('file')) {
+              z.s.acceptShokoEvent('file:deleted', [{ FileID: event === 'selected file' ? 52 : 99 }]);
+            } else {
+              const index = openPlexCardIndex(z.x.config.dbPath);
+              try {
+                const result = index.forgetCard({ libraryId: 102,
+                  ratingKey: event === 'selected card' ? 500 : 999, observedMs: 700 });
+                assert.equal(result.state, event === 'selected card' ? 'card_forgotten' : 'card_absent');
+              } finally { index.close(); }
+            }
+          }
+          return response;
+        };
+        const result = await loopbackAvailability(z, 1002);
+        assert.equal(cardReads, guidProbe ? 2 : 1);
+        assert.equal(result.state, event.startsWith('selected') ? 'unknown' : 'available');
+        if (event.endsWith('file')) assert.equal((await loopbackAvailability(z, 1002)).state, result.state);
+      } finally { await z.finish(); }
+    });
+  }
+}
+
+async function addAlternateMedia(z) {
+  const secondary = structuredClone(z.x.files);
+  const secondaryMedia = structuredClone(z.x.card.Media[0]);
+  secondaryMedia.id = 701;
+  for (const [i, file] of secondary.entries()) {
+    const name = ['three.mkv', 'four.mkv'][i];
+    await writeFile(path.join(z.x.root, 'Anime', name), ['other', 'others'][i]);
+    const hash = ['C', 'D'][i].repeat(32);
+    file.ID += 2;
+    file.Hashes[0].Value = hash;
+    file.Release.Hashes[0].Value = hash;
+    file.Release.ID = 'anidb://' + hash + '+' + file.Size;
+    file.Release.ReleaseURI = 'https://anidb.net/file/' + (802 + i);
+    Object.assign(file.Locations[0], { FileID: file.ID, AbsolutePath: '/pure/Anime/' + name });
+    Object.assign(secondaryMedia.Part[i], { id: 902 + i, file: '/source-pure/Anime/' + name });
+  }
+  z.x.card.Media.push(secondaryMedia);
+  const fetchImpl = z.x.config.fetchImpl;
+  z.x.config.fetchImpl = (url, init) => {
+    const file = secondary.find(file => isShokoRead(url, '/api/v3/File/' + file.ID));
+    return file ? Response.json(file) : fetchImpl(url, init);
+  };
+  for (const file of secondary) assert.equal((await z.s.refreshShokoFile(file.ID)).state, 'recorded_file');
+  return secondary;
+}
+
+test('unscoped HTTP read retires a fully observed gapped Media while returning the healthy Media', async () => {
+  const z = await setup({ guidProbe: false });
+  try {
+    const secondary = await addAlternateMedia(z);
+    await seedBackfill(z);
+    const db = new DatabaseSync(z.x.config.dbPath, { readOnly: true });
+    try {
+      const saved = () => db.prepare('SELECT DISTINCT file_id FROM file_availability_proofs ORDER BY file_id')
+        .all().map(row => row.file_id);
+      const api = await client(z);
+      assert.deepEqual(saved(), [51]);
+      z.x.files.push(...secondary);
+      z.x.files[1].Release.CrossReferences[0].PercentageStart = 60;
+      z.clock(700);
+      assert.equal((await loopbackAvailability(z)).state, 'available');
+      assert.deepEqual(saved(), [], 'the cached Media 700 lost its full coverage');
+      z.clock(800);
+      for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+      assert.deepEqual(saved(), [53], 'the healthy Media 701 has its own verified witness');
+      assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
+      z.s.acceptShokoEvent('file:deleted', [{ FileID: 54 }]);
+      z.x.files.splice(2);
+      assert.deepEqual(saved(), []);
+      assert.deepEqual(await api.counts(), { detail: 0, library: 0 });
+      assert.equal((await loopbackAvailability(z)).state, 'unknown');
+    } finally { db.close(); }
+  } finally { await z.finish(); }
+});
+
+for (const boundary of ['newer proof', 'logout']) {
+  test('unscoped mixed Media read preserves the gapped witness after ' + boundary, async () => {
+    const z = await setup({ guidProbe: false });
+    let peer;
+    try {
+      const secondary = await addAlternateMedia(z);
+      await seedBackfill(z);
+      const original = z.x.config.fetchImpl;
+      if (boundary === 'newer proof') {
+        peer = await z.openPeer(original);
+        await peer.app.inject({ url: '/api/catalogue/search?q=Example', headers: z.headers });
+        await (await client({ s: peer, headers: z.headers })).start();
+        assert.equal((await peer.tickTitleCheck()).state, 'page_loaded');
+      }
+      const stale = structuredClone([...z.x.files, ...secondary]);
+      stale[1].Release.CrossReferences[0].PercentageStart = 60;
+      let cardRead = false;
+      z.x.config.fetchImpl = async (url, init) => {
+        if (isShokoRead(url, episodePath(1001))) {
+          return Response.json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 1001 }, Files: stale });
+        }
+        const response = await original(url, init);
+        if (url.pathname === '/library/metadata/500' && !cardRead) {
+          cardRead = true;
+          z.clock(800);
+          if (peer) assert.equal((await peer.tickTitleCheck()).result, 'available');
+          else {
+            const session = await z.s.app.inject({ url: '/api/session', headers: z.headers });
+            const logout = await z.s.app.inject({ method: 'POST', url: '/api/logout',
+              headers: { ...z.headers, origin: 'http://localhost:3000', 'x-negev-csrf': session.json().csrfToken },
+              payload: { everywhere: false } });
+            assert.equal(logout.statusCode, 204);
+          }
+        }
+        return response;
+      };
+      z.clock(700);
+      if (peer) {
+        // The service result names B even when A's intervening publication
+        // supersedes its observed gap. The HTTP display omits this file ID.
+        const result = await z.s.observePublicTarget({ anidbId: 42, episodeId: 1001, kind: 'series' });
+        assert.deepEqual(result, { state: 'available', fileId: 53, multipart: true });
+        assert.deepEqual(snapshot(z).titleProofs.map(row => row.checked_ms), [800]);
+      } else {
+        const response = await z.s.app.inject({ url: '/api/catalogue/42/episodes/1001/availability?kind=series',
+          headers: z.headers });
+        assert.equal(response.statusCode, 401);
+      }
+      assert.equal(cardRead, true);
+      assert.deepEqual(snapshot(z).fileProofs, [1001]);
+    } finally {
+      try { await peer?.close(); } finally { await z.finish(); }
+    }
+  });
+}

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {normalizeManagedRelativePath} from './shoko-folder-path.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { normalizeShokoFile } from './shoko-file-page.mjs';
+import { normalizeShokoFileCandidate } from './shoko-file-candidate.mjs';
 
 // Targeted event follow-up. A 404 is inconclusive during Shoko's import
 // pipeline and never by itself removes an availability claim. The optional
@@ -44,8 +45,31 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
       const identities=(raw.SeriesIDs??[]).flatMap(series=>(series.EpisodeIDs??[]).map(episode=>
         JSON.stringify([series.SeriesID?.AniDB,series.SeriesID?.ID,episode.AniDB,episode.ID,
           [...(episode.TMDB?.Movie??[])].sort((a,b)=>a-b)]))).sort();
-      item.metadataSignature=createHash('sha256').update(JSON.stringify([refs,identities,
-        raw.Release.ID,raw.Release.ProviderName,raw.Release.ReleaseURI,raw.Release.IsCorrupted,raw.Size])).digest('hex');
+      const hashes = Array.isArray(raw.Hashes)
+        ? raw.Hashes.map(hash => JSON.stringify([hash?.Type, hash?.Value])).sort() : null;
+      const locations = Array.isArray(raw.Locations) ? raw.Locations.map(location => JSON.stringify([
+        location?.FileID, location?.IsAccessible, location?.AbsolutePath,
+        location?.ManagedFolderID, location?.RelativePath,
+      ])).sort() : null;
+      const fileIdentity = [item.fileId, raw.Size, raw.IsIgnored, hashes, locations, identities,
+        raw.Release.ID, raw.Release.ProviderName, raw.Release.ReleaseURI, raw.Release.IsCorrupted,
+        release.CrossReferences.map(ref => JSON.stringify([ref.AnidbAnimeID, ref.AnidbEpisodeID])).sort()];
+      const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+      item.metadataSignature = digest([fileIdentity, refs]);
+      // A range-only classification needs the same complete identity and
+      // playable links required by the file availability observer.
+      const candidate = normalizeShokoFileCandidate(raw, fileId, item);
+      const checksums = Array.isArray(raw.Hashes) ? raw.Hashes.filter(hash => hash?.Type === 'ED2K') : [];
+      if (candidate.state === 'candidate' && coverage && candidate.pairs.length === item.pairs.length &&
+          checksums.length === 1 && /^[a-f0-9]{32}$/i.test(checksums[0].Value)) {
+        const ranges = item.pairs.map(({ anidbId, episodeId }) => {
+          const { start, end } = coverage.find(range => range.episodeId === episodeId);
+          return [anidbId, episodeId, start, end];
+        }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        item.coverageClassification = {
+          identity: digest(fileIdentity), ranges,
+        };
+      }
     }
     const observedPaths=includePaths&&Array.isArray(raw?.Locations)&&raw.Locations.length<=20
       ? raw.Locations.filter(l=>l?.FileID===fileId&&l.IsAccessible===true&&Number.isSafeInteger(l.ManagedFolderID)&&l.ManagedFolderID>0&&typeof l.RelativePath==='string')
