@@ -32,7 +32,9 @@ export function createRouteFocus({document=globalThis.document,location=globalTh
         [...container.querySelectorAll('a[href],button.result,button.poster-card')]
           .find(node=>visible(node)&&resultFor(node,origin.id));
       const active=document.activeElement;
-      if(active&&active!==document.body&&active!==byId('main-content')&&active!==origin.link&&active!==candidate)return;
+      // The hidden title Back link can still hold focus during this render.
+      const leavingBack=active?.id==='back-to-discover'&&active.closest('[hidden]');
+      if(active&&!leavingBack&&active!==document.body&&active!==byId('main-content')&&active!==origin.link&&active!==candidate)return;
       if(!candidate){byId('main-content')?.focus({preventScroll:true});return;}
       candidate.focus({preventScroll:true});origin.link=candidate;
       // Keep the target through a pending result refresh. User intent cancels

@@ -40,3 +40,14 @@ for(const page of ['requests','admin'])test('initial '+page+' route owns its req
  if(page==='requests')assert.ok(result.requests.some(url=>url.startsWith('/api/requests')));
  else assert.equal(result.requests.filter(url=>url==='/api/admin/review').length,1);
 });
+
+for (const mode of ['fresh', 'history', 'title-link']) {
+  test('real Discover route lifecycle preserves the right position on '+mode+' navigation', () => {
+    const result = JSON.parse(execFileSync(process.execPath, [
+      fileURLToPath(new URL('./helpers/client-entry-probe.mjs', import.meta.url)),
+      'member', '#/discover', mode,
+    ], { encoding: 'utf8' }));
+    assert.deepEqual(result.discoverPosition, mode === 'fresh'
+      ? { firstReturn: 0, nextBack: 0 } : { firstReturn: 2600 });
+  });
+}
