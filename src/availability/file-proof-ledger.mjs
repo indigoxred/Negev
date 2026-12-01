@@ -107,9 +107,13 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
           (![undefined, 'alternate_card'].includes(proof.presentation) || proof.parts !== undefined)) return held();
       const identity = [anidbId, episodeId, proof.fileId,
         proof.libraryId, proof.ratingKey, proof.partId];
-      const saved = upsert.run(...identity, checkedMs,
-        proof.presentation ?? 'exact',null);
-      return { state: saved.changes === 1 ? 'recorded' : 'stale' };
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const saved = upsert.run(...identity, checkedMs, proof.presentation ?? 'exact', null);
+        if (saved.changes === 1) witnessRevisions.publishProof({ anidbId, episodeId }, [proof]);
+        db.exec('COMMIT');
+        return { state: saved.changes === 1 ? 'recorded' : 'stale' };
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     observeGuarded({ anidbId, episodeId, proof, revision,
       checkedMs } = {}) {
@@ -175,7 +179,7 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         const saved = upsert.run(anidbId, episodeId, proof.fileId,
           proof.libraryId, proof.ratingKey, proof.partId, checkedMs,
           proof.presentation ?? 'exact',components ? JSON.stringify(components) : null);
-        if (saved.changes === 1 && components) witnessRevisions.publishMultipart(target, components[0]);
+        if (saved.changes === 1) witnessRevisions.publishProof(target, components ?? [proof]);
         db.exec('COMMIT');
         return { state: saved.changes === 1 ? 'recorded' : 'stale' };
       } catch (error) { db.exec('ROLLBACK'); throw error; }

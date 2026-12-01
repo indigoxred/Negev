@@ -476,3 +476,199 @@ test('a scoped gap does not revoke an in-flight title claim for a different epis
     try { await peer?.close(); } finally { await z.finish(); }
   }
 });
+
+function fileCoversSecondEpisode(z, fileId) {
+  for (const file of z.x.files) {
+    const refs = file.Release.CrossReferences;
+    const links = file.SeriesIDs[0].EpisodeIDs;
+    if (file.ID === fileId) {
+      const second = refs.find(ref => ref.AnidbEpisodeID === 1002);
+      Object.assign(second, { PercentageStart: 0, PercentageEnd: 100 });
+    } else {
+      file.Release.CrossReferences = refs.filter(ref => ref.AnidbEpisodeID !== 1002);
+      file.SeriesIDs[0].EpisodeIDs = links.filter(link => link.AniDB !== 1002);
+    }
+  }
+}
+
+async function replacementPathResponse(response) {
+  const file = await response.json();
+  file.Locations[0].AbsolutePath = '/pure/Anime/replacement.mkv';
+  return Response.json(file);
+}
+
+for (const newerProof of ['multipart', 'scalar']) {
+  test('a newer cross-episode ' + newerProof + ' title proof protects the shared file from a stale retirement', async () => {
+    const z = await setup({ guidProbe: false });
+    let peer, gate, pending;
+    try {
+      shareFilesWithSecondEpisode(z);
+      if (newerProof === 'scalar') fileCoversSecondEpisode(z, 52);
+      await seedBackfill(z);
+      const api = await client(z);
+      const fetchImpl = z.x.config.fetchImpl;
+      peer = await z.openPeer(fetchImpl);
+      const search = await peer.app.inject({ url: '/api/catalogue/search?q=Example', headers: z.headers });
+      assert.equal(search.statusCode, 200, search.body);
+      await api.start();
+      assert.equal((await z.s.tickTitleCheck()).state, 'page_loaded');
+      z.clock(700);
+      assert.equal((await z.s.tickTitleCheck()).episodeId, 1001);
+      assert.deepEqual(snapshot(z).fileProofs, [1001, 1002]);
+      assert.deepEqual(snapshot(z).titleProofs.map(row => row.episode_id), [1001]);
+
+      gate = pauseProviderResponse(z, fetchImpl, '/api/v3/File/52', replacementPathResponse);
+      pending = api.availability();
+      await gate.untilEntered(pending);
+      z.clock(800);
+      assert.deepEqual(await peer.tickTitleCheck(),
+        { state: 'target_checked', anidbId: 42, episodeId: 1002, result: 'available' });
+      const before = snapshot(z);
+      assert.deepEqual(before.titleProofs.map(row => row.checked_ms), [700, 800]);
+      gate.release();
+      await pending;
+      assert.deepEqual(snapshot(z), before);
+      assert.deepEqual(await api.counts(), { detail: 2, library: 2 });
+
+      z.s.acceptShokoEvent('file:deleted', [{ FileID: 52 }]);
+      assert.deepEqual(snapshot(z).fileProofs, []);
+      assert.deepEqual(snapshot(z).titleProofs, []);
+      assert.equal(snapshot(z).files.find(row => row.file_id === 52).state, 'unverified');
+    } finally {
+      gate?.release();
+      if (pending) await pending.catch(() => {});
+      try { await peer?.close(); } finally { await z.finish(); }
+    }
+  });
+}
+
+function readScalarProof(dbPath, episodeId) {
+  const db = new DatabaseSync(dbPath);
+  try {
+    const current = db.prepare(`SELECT p.file_id AS fileId, p.library_id AS libraryId, p.rating_key AS ratingKey,
+        p.part_id AS partId, pc.candidate_key AS storageKey, f.updated, f.observed_ms AS sourceObservedMs,
+        c.identity_signature AS identitySignature, c.observed_ms AS cardObservedMs
+      FROM file_availability_proofs p JOIN shoko_inventory_files f ON f.file_id=p.file_id
+      JOIN plex_card_observations c ON c.library_id=p.library_id AND c.rating_key=p.rating_key
+      JOIN plex_part_candidates pc ON pc.library_id=p.library_id AND pc.rating_key=p.rating_key AND pc.part_id=p.part_id
+      WHERE p.episode_id=? AND p.components_json IS NULL`).get(episodeId);
+    assert.ok(current, 'the prior backfill should have persisted a scalar witness');
+    const { fileId, libraryId, ratingKey, partId, storageKey, updated, sourceObservedMs,
+      identitySignature, cardObservedMs } = current;
+    return { proof: { fileId, libraryId, ratingKey, partId, storageKey },
+      revision: { source: { updated, observedMs: sourceObservedMs },
+        card: { identitySignature, observedMs: cardObservedMs } } };
+  } finally { db.close(); }
+}
+
+for (const publisher of ['guarded file', 'unguarded file', 'direct', 'unrelated guarded file']) {
+  test('file-wide provider retirement respects a newer ' + publisher + ' scalar publication', async () => {
+    const z = await setup({ guidProbe: false });
+    let gate, pending, ledger;
+    try {
+      const unrelated = publisher.startsWith('unrelated');
+      shareFilesWithSecondEpisode(z);
+      fileCoversSecondEpisode(z, unrelated ? 51 : 52);
+      await seedBackfill(z);
+      const api = await client(z);
+      assert.deepEqual(snapshot(z).fileProofs, [1001, 1002]);
+      const dbPath = z.x.config.dbPath;
+      const { proof, revision } = readScalarProof(dbPath, 1002);
+      assert.equal(proof.fileId, unrelated ? 51 : 52);
+      const target = { anidbId: 42, episodeId: 1002 };
+      const fetchImpl = z.x.config.fetchImpl;
+      if (unrelated) {
+        await writeFile(path.join(z.x.root, 'Anime', 'replacement.mkv'), 'newvid');
+        z.x.files[1].Locations[0].AbsolutePath = '/pure/Anime/replacement.mkv';
+      }
+      z.clock(700);
+      gate = pauseProviderResponse(z, fetchImpl, '/api/v3/File/52', replacementPathResponse);
+      // For a genuine replacement the episode response is an older snapshot
+      // of otherwise valid evidence, as it can be before the file read.
+      if (unrelated) {
+        const readPaused = z.x.config.fetchImpl;
+        const old = structuredClone(z.x.files);
+        old[1].Locations[0].AbsolutePath = '/pure/Anime/two.mkv';
+        z.x.config.fetchImpl = (url, init) => isShokoRead(url, episodePath(1001))
+          ? Response.json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 1001 }, Files: old })
+          : readPaused(url, init);
+      }
+      pending = api.availability();
+      await gate.untilEntered(pending);
+      z.clock(800);
+      if (publisher === 'direct') {
+        ledger = openDirectAvailabilityQueue(dbPath);
+        const [claim] = ledger.claimAssociated({ targets: [target], nowMs: 800 });
+        assert.deepEqual(ledger.recordResult({ claim, state: 'available', proof, checkedMs: 800 }), { state: 'recorded' });
+      } else {
+        ledger = openFileProofLedger(dbPath, { positiveLifetimeMs: 1_800_000, now: () => 800 });
+        const saved = publisher === 'unguarded file'
+          ? ledger.observe({ ...target, proof, checkedMs: 800 })
+          : ledger.observeGuarded({ ...target, proof, revision, checkedMs: 800 });
+        assert.deepEqual(saved, { state: 'recorded' });
+      }
+      const before = snapshot(z);
+      gate.release();
+      await pending;
+      const after = snapshot(z);
+      if (unrelated) {
+        assert.deepEqual(after.fileProofs, [1002]);
+        assert.equal(after.files.find(row => row.file_id === 52).state, 'unverified');
+        assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
+      } else {
+        assert.deepEqual(after, before);
+        assert.deepEqual(await api.counts(), { detail: 2, library: 2 });
+      }
+    } finally {
+      gate?.release();
+      if (pending) await pending.catch(() => {});
+      ledger?.close();
+      await z.finish();
+    }
+  });
+}
+
+test('a newer scoped withdrawal prevents an older file-wide retirement of the same witness', async () => {
+  const z = await setup({ guidProbe: false });
+  let peer, gate, pending, inventory;
+  try {
+    shareFilesWithSecondEpisode(z);
+    await seedBackfill(z);
+    inventory = openShokoInventoryLedger(z.x.config.dbPath);
+    const expectedVersion = inventory.getWitnessVersion();
+    const db = new DatabaseSync(z.x.config.dbPath);
+    let parts;
+    try {
+      parts = JSON.parse(db.prepare('SELECT components_json FROM file_availability_proofs WHERE episode_id=1001')
+        .get().components_json);
+    } finally { db.close(); }
+    const api = await client(z);
+    const fetchImpl = z.x.config.fetchImpl;
+    peer = await z.openPeer(fetchImpl);
+    const search = await peer.app.inject({ url: '/api/catalogue/search?q=Example', headers: z.headers });
+    assert.equal(search.statusCode, 200, search.body);
+    const peerApi = await client({ s: peer, headers: z.headers });
+    z.clock(700);
+    gate = pauseProviderResponse(z, fetchImpl, '/api/v3/File/52', replacementPathResponse);
+    pending = api.availability();
+    await gate.untilEntered(pending);
+    z.clock(800);
+    z.x.files[1].Release.CrossReferences[0].PercentageStart = 60;
+    assert.equal((await peerApi.availability()).state, 'unknown');
+    const before = snapshot(z);
+    assert.deepEqual(before.fileProofs, [1002]);
+    gate.release();
+    assert.equal((await pending).state, 'unknown');
+    assert.deepEqual(snapshot(z), before);
+    assert.deepEqual(inventory.withdrawContradictedProofs({
+      target: { anidbId: 42, episodeId: 1001 }, parts, changedFileId: 52, expectedVersion, observedMs: 800,
+    }), { state: 'held', reason: 'source_generation_changed' });
+    assert.deepEqual(snapshot(z), before);
+    assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
+  } finally {
+    gate?.release();
+    if (pending) await pending.catch(() => {});
+    inventory?.close();
+    try { await peer?.close(); } finally { await z.finish(); }
+  }
+});

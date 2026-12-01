@@ -365,7 +365,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           proof?.parts ? JSON.stringify(proof.parts) : null,
           receipt.target.anidbId, receipt.target.episodeId,
           receipt.observedMs, receipt.version);
-        if (updated.changes === 1 && multipart) witnessRevisions.publishMultipart(receipt.target, multipart);
+        if (updated.changes === 1 && proof) witnessRevisions.publishProof(receipt.target, proof.parts ?? [proof]);
         db.exec('COMMIT'); begun = false;
         return updated.changes === 1 ? { state: 'recorded' } :
           { state: 'held', reason: 'stale_claim' };

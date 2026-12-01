@@ -291,7 +291,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         if (status === 'available') {
           const saved = upsertProof.run(receipt.anidbId, receipt.episodeId, checkedMs,
             parts ? JSON.stringify(parts) : null);
-          if (saved.changes === 1 && multipart) witnessRevisions.publishMultipart(receipt, multipart);
+          if (saved.changes === 1 && parts) witnessRevisions.publishProof(receipt, proof.parts ?? parts);
         } else {
           removeProof.run(receipt.anidbId, receipt.episodeId, checkedMs);
         }

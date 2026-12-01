@@ -360,9 +360,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           !Number.isSafeInteger(observedMs) || observedMs < 0) return held('invalid_contradiction');
       db.exec('BEGIN IMMEDIATE');
       try {
+        const proofChanged = changedFileId === undefined
+          ? witnessRevisions.multipartChanged(target, parts[0], expectedVersion)
+          : witnessRevisions.filePublishedAfter(changedFileId, expectedVersion) ||
+            witnessRevisions.multipartWithdrawn(target, parts[0], expectedVersion);
         let result;
-        if (parts.some(part => witnessRevisions.observationChanged(part, expectedVersion)) ||
-            witnessRevisions.multipartChanged(target, parts[0], expectedVersion)) {
+        if (proofChanged || parts.some(part => witnessRevisions.observationChanged(part, expectedVersion))) {
           result = held('source_generation_changed');
         } else if (changedFileId !== undefined) {
           result = retireInventoryFile(changedFileId, observedMs);

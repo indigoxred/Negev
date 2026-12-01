@@ -11,6 +11,8 @@ export function createWitnessRevisions(db) {
       PRIMARY KEY(kind,source_id,card_id)) STRICT;
     CREATE TABLE IF NOT EXISTS availability_file_observation_revisions (
       file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS availability_file_publication_revisions (
+      file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS availability_multipart_revisions (
       anidb_id INTEGER NOT NULL,episode_id INTEGER NOT NULL,
       library_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,media_id INTEGER NOT NULL,
@@ -25,6 +27,9 @@ export function createWitnessRevisions(db) {
   const fileRevision=db.prepare("SELECT version FROM availability_witness_revisions WHERE kind='file' AND source_id=? AND card_id=0");
   const fileObservation = db.prepare('SELECT version FROM availability_file_observation_revisions WHERE file_id=?');
   const observeFile = db.prepare(`INSERT INTO availability_file_observation_revisions VALUES(?,?)
+    ON CONFLICT(file_id) DO UPDATE SET version=excluded.version`);
+  const filePublication = db.prepare('SELECT version FROM availability_file_publication_revisions WHERE file_id=?');
+  const publishFile = db.prepare(`INSERT INTO availability_file_publication_revisions VALUES(?,?)
     ON CONFLICT(file_id) DO UPDATE SET version=excluded.version`);
   const changed=db.prepare(`SELECT 1 FROM availability_witness_revisions WHERE version>?
     AND ((kind='file' AND source_id=?) OR (kind='card' AND source_id=? AND card_id=?)) LIMIT 1`);
@@ -55,7 +60,14 @@ export function createWitnessRevisions(db) {
     },
     multipartWithdrawn: (target, part, version) =>
       (multipartVersion.get(...mediaKey(target, part))?.withdrawn ?? 0) > version,
-    publishMultipart: (target, part) => publishMultipart.run(...mediaKey(target, part), advance.get().version),
+    filePublishedAfter: (fileId, version) => (filePublication.get(fileId)?.version ?? 0) > version,
+    // Record each dependent file, even when this is a scalar proof or a
+    // different episode's view of a shared multipart file.
+    publishProof(target, parts) {
+      const version = advance.get().version;
+      for (const { fileId } of parts) publishFile.run(fileId, version);
+      if (parts.length > 1) publishMultipart.run(...mediaKey(target, parts[0]), version);
+    },
     withdrawMultipart: (target, part) => withdrawMultipart.run(...mediaKey(target, part), advance.get().version),
     changeFile:id=>change('file',id,0),
     changeCard:(libraryId,ratingKey)=>change('card',libraryId,ratingKey),
