@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { combinedMultipartProof, includesProvenFile } from './multipart-availability.mjs';
+import { combinedMultipartProof, includesProvenFile, multipartCoverageGroups } from './multipart-availability.mjs';
 import { evaluateExactAvailability } from './exact-availability.mjs';
 import { provePhysicalPlexPart } from './physical-plex-part.mjs';
 
@@ -209,6 +209,16 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
   }
   // One known card cannot establish a complete negative observation.
   if (result.state === 'absent') return unknown('observer_incomplete');
+  if (shoko.complete && typeof onMetadataContradiction === 'function' &&
+      (result.state === 'available' || (result.state === 'held' && result.reason === 'partial_episode'))) {
+    // Each fully witnessed Media has its own generation. A competing newer
+    // proof protects that Media without vetoing a verified alternate.
+    let conflicted = false;
+    for (const { parts, complete } of multipartCoverageGroups({ target, files, provenParts })) {
+      if (!complete && onMetadataContradiction({ parts })?.state === 'held') conflicted = true;
+    }
+    if (conflicted && result.state !== 'available') return { state: 'held', reason: 'source_generation_changed' };
+  }
   if (result.state === 'available') {
     if (result.multipart) return target.fileId === undefined || includesProvenFile(result,target.fileId,target.storageKey)
       ? result : unknown('requested_file_unverified');
@@ -219,21 +229,6 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
     const witnessed = proof ? { ...result, proof } : result;
     return target.fileId === undefined || includesProvenFile(witnessed,target.fileId,target.storageKey)
       ? witnessed : unknown('requested_file_unverified');
-  }
-  if (result.state === 'held' && result.reason==='partial_episode' && shoko.complete===true &&
-      typeof onMetadataContradiction==='function') {
-    // Every physical member of this card is present, but its fresh coverage
-    // contradicts the saved full-episode witness. Withdraw it immediately.
-    const groups=new Map();
-    for(const part of provenParts){const key=[part.libraryId,part.ratingKey,part.mediaId].join(':');
-      if(!groups.has(key))groups.set(key,[]);groups.get(key).push(part);}
-    for(const group of groups.values()) {
-      group.sort((a,b)=>a.partIndex-b.partIndex);
-      if(group.length<2 || group.length>8 || !Number.isSafeInteger(group[0].mediaId) ||
-          group.some((part,i)=>part.partIndex!==i || part.partCount!==group.length) ||
-          ['fileId','partId','storageKey'].some(key=>new Set(group.map(part=>part[key])).size!==group.length))continue;
-      for(const part of group)onMetadataContradiction(part.fileId);
-    }
   }
   if (result.state === 'held') return result;
   if (unmapped) return unknown('path_mapping_failed');

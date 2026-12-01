@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { createFileProofInvalidator } from './file-proof-invalidator.mjs';
+import { createWitnessRevisions } from './witness-revisions.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -45,6 +46,22 @@ const MAX_PAIRS = 100;
 const boundPairs = (item) => Array.isArray(item?.pairs) && item.pairs.length > MAX_PAIRS
   ? { ...item, state: 'unverified', pairs: [] } : item;
 
+// Both observations must account for every linked target exactly once.
+// Missing, legacy or ambiguous metadata always keeps file-wide invalidation.
+function changedCoveragePairs(before, after, pairs) {
+  if (!before || !after || before.identity !== after.identity ||
+      !/^[a-f0-9]{64}$/.test(after.identity)) return null;
+  const matchesPairs = ranges => Array.isArray(ranges) && ranges.length === pairs.length &&
+    ranges.every((range, i) => Array.isArray(range) && range.length === 4 &&
+      range[0] === pairs[i].anidbId && range[1] === pairs[i].episodeId &&
+      Number.isFinite(range[2]) && Number.isFinite(range[3]) &&
+      range[2] >= 0 && range[2] < range[3] && range[3] <= 100);
+  if (!matchesPairs(before.ranges) || !matchesPairs(after.ranges)) return null;
+  const changed = pairs.filter((_, i) => before.ranges[i][2] !== after.ranges[i][2] ||
+    before.ranges[i][3] !== after.ranges[i][3]);
+  return changed.length ? changed : null;
+}
+
 // Inventory is positive discovery only. Old rows are never deleted by a
 // partial pass, and they cannot by themselves establish current availability.
 export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
@@ -75,6 +92,10 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     db.exec(`CREATE TABLE IF NOT EXISTS shoko_file_metadata_signatures (
       file_id INTEGER PRIMARY KEY, signature TEXT NOT NULL
     ) STRICT`);
+    if (!db.prepare('PRAGMA table_info(shoko_file_metadata_signatures)').all()
+      .some(column => column.name === 'classification_json')) {
+      db.exec('ALTER TABLE shoko_file_metadata_signatures ADD COLUMN classification_json TEXT');
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS shoko_inventory_pairs (
       file_id INTEGER NOT NULL REFERENCES shoko_inventory_files(file_id),
       anidb_id INTEGER NOT NULL CHECK(anidb_id>0),
@@ -174,9 +195,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     ON CONFLICT(file_id) DO UPDATE SET updated=excluded.updated,state=excluded.state,
       pairs_json=excluded.pairs_json,seen_pass=excluded.seen_pass,
       observed_ms=excluded.observed_ms`);
-  const readMetadataSignature=db.prepare('SELECT signature FROM shoko_file_metadata_signatures WHERE file_id=?');
-  const saveMetadataSignature=db.prepare(`INSERT INTO shoko_file_metadata_signatures(file_id,signature) VALUES (?,?)
-    ON CONFLICT(file_id) DO UPDATE SET signature=excluded.signature`);
+  const readMetadataSignature = db.prepare(`SELECT signature, classification_json AS classification
+    FROM shoko_file_metadata_signatures WHERE file_id=?`);
+  const saveMetadataSignature = db.prepare(`INSERT INTO shoko_file_metadata_signatures
+    (file_id,signature,classification_json) VALUES (?,?,?)
+    ON CONFLICT(file_id) DO UPDATE SET signature=excluded.signature,classification_json=excluded.classification_json`);
+  const clearMetadata = db.prepare('DELETE FROM shoko_file_metadata_signatures WHERE file_id=?');
   const removePairs = db.prepare('DELETE FROM shoko_inventory_pairs WHERE file_id=?');
   const markEventUnverified = db.prepare(`UPDATE shoko_inventory_files SET
     state='unverified',pairs_json='[]',observed_ms=? WHERE file_id=?`);
@@ -224,7 +248,8 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   const markDelivered = db.prepare(`UPDATE shoko_file_change_events SET
     delivered=1 WHERE id=? AND delivered=0`);
   let invalidateDirect = null;
-  const invalidateFileProof = createFileProofInvalidator(db);
+  const witnessRevisions = createWitnessRevisions(db);
+  const invalidateFileProof = createFileProofInvalidator(db, { witnessRevisions });
   const invalidateProvenFile = (fileId, observedMs) => {
     if (!invalidateDirect) {
       const columns = new Set(db.prepare(
@@ -240,6 +265,18 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     }
     invalidateDirect?.run(observedMs, fileId);
     invalidateFileProof.invalidateFile(fileId);
+  };
+  const retireInventoryFile = (fileId, observedMs) => {
+    const previous = find.get(fileId);
+    const fencedMs = Math.max(observedMs, (previous?.observedMs ?? -1) + 1);
+    if (!Number.isSafeInteger(fencedMs)) return held('invalid_file_event');
+    invalidateProvenFile(fileId, fencedMs);
+    if (previous) {
+      markEventUnverified.run(fencedMs, fileId);
+      removePairs.run(fileId);
+      removeHint.run(fileId);
+    }
+    return { state: 'invalidated', fileId };
   };
   function saveObservation(item, seenPass, observedMs) {
     const previous = find.get(item.fileId);
@@ -262,7 +299,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       (!hintValid || oldHint.size !== item.hint.size ||
         canonicalStoredPaths(oldHint.pathsJson, oldHint.size) !== pathsJson);
     const signatureProvided=typeof item.metadataSignature==='string' && /^[a-f0-9]{64}$/.test(item.metadataSignature);
-    const metadataChanged=signatureProvided && readMetadataSignature.get(item.fileId)?.signature!==item.metadataSignature;
+    const stored = readMetadataSignature.get(item.fileId);
+    const classification = signatureProvided ? item.coverageClassification ?? null : null;
+    const classificationJson = classification && JSON.stringify(classification);
+    const metadataChanged = signatureProvided
+      ? stored?.signature !== item.metadataSignature || (stored?.classification ?? null) !== classificationJson
+      : seenPass === 0 && stored !== undefined;
     const identityChanged = !previous || previous.updated !== item.updated ||
       previous.state !== item.state ||
       JSON.stringify(previousPairs) !== pairsJson;
@@ -270,6 +312,11 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     // unchanged Shoko timestamp. Advance its durable generation so in-flight
     // component snapshots cannot survive the invalidation transaction.
     if(previous && metadataChanged)observedMs=Math.max(observedMs,previous.observedMs+1);
+    let affectedPairs = null;
+    if (metadataChanged && !identityChanged && !hintChanged && stored?.classification && classification) {
+      try { affectedPairs = changedCoveragePairs(JSON.parse(stored.classification), classification, pairs); }
+      catch { /* An unreadable classification cannot protect a sibling proof. */ }
+    }
     if (identityChanged || hintChanged || metadataChanged) {
       const before = previous ? { fileId: item.fileId,
         updated: previous.updated, state: previous.state,
@@ -278,14 +325,18 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       // Change receipts carry identity, never optional source paths or other
       // page-only hints from a Shoko response.
       const after = { fileId: item.fileId, updated: item.updated,
-        state: item.state, pairs, seenPass, observedMs };
+        state: item.state, pairs, seenPass, observedMs, ...(affectedPairs ? { affectedPairs } : {}) };
       saveChange.run(item.fileId, observedMs,
         JSON.stringify(before), JSON.stringify(after));
     }
     if (previous && (identityChanged || hintChanged || metadataChanged)) {
-      invalidateProvenFile(item.fileId, observedMs);
+      if (affectedPairs) {
+        for (const target of affectedPairs) invalidateFileProof.invalidateEpisodeFile(target, item.fileId);
+      } else invalidateProvenFile(item.fileId, observedMs);
     }
-    if(signatureProvided)saveMetadataSignature.run(item.fileId,item.metadataSignature);
+    witnessRevisions.observeFile(item.fileId);
+    if (signatureProvided) saveMetadataSignature.run(item.fileId, item.metadataSignature, classificationJson);
+    else if (identityChanged || hintChanged || metadataChanged) clearMetadata.run(item.fileId);
     save.run(item.fileId, item.updated, item.state, pairsJson,
       seenPass, observedMs);
     if (item.state !== 'provisional') clearProvisionalAttempt.run(item.fileId);
@@ -301,9 +352,13 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     for (const pair of pairs) addPair.run(item.fileId, pair.anidbId, pair.episodeId);
   }
   return {
+    getWitnessVersion: () => witnessRevisions.version(),
+    hasWitnessMutation: (part, expectedVersion, target) => witnessRevisions.changed(part, expectedVersion, target),
+    hasMultipartWithdrawal: (target, part, expectedVersion) =>
+      witnessRevisions.multipartWithdrawn(target, part, expectedVersion),
     getFileMutationRevision(fileId) {
       if(!validId(fileId))throw new TypeError('Invalid Shoko file ID');
-      return invalidateFileProof.getFileMutationRevision(fileId);
+      return witnessRevisions.fileVersion(fileId);
     },
     getOldestProvisionalFile({ beforeMs } = {}) {
       if (!Number.isSafeInteger(beforeMs) || beforeMs < 0) {
@@ -323,21 +378,40 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           observedMs < 0) return held('invalid_file_event');
       db.exec('BEGIN IMMEDIATE');
       try {
-        const previous = find.get(fileId);
-        const fencedMs = Math.max(observedMs,
-          (previous?.observedMs ?? -1) + 1);
-        if (!Number.isSafeInteger(fencedMs)) {
-          db.exec('ROLLBACK');
-          return held('invalid_file_event');
-        }
-        invalidateProvenFile(fileId, fencedMs);
-        if (previous) {
-          markEventUnverified.run(fencedMs, fileId);
-          removePairs.run(fileId);
-          removeHint.run(fileId);
+        const result = retireInventoryFile(fileId, observedMs);
+        db.exec('COMMIT');
+        return result;
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+    withdrawContradictedProofs({ target, parts, contradicted = parts,
+      changedFileId, expectedVersion, observedMs }) {
+      const validPart = part => [part?.fileId, part?.libraryId, part?.ratingKey, part?.partId, part?.mediaId].every(validId);
+      if (!validId(target?.anidbId) || !validId(target.episodeId) ||
+          !Array.isArray(parts) || parts.length < 2 || parts.length > 8 || !parts.every(validPart) ||
+          !parts.every(part => ['libraryId', 'ratingKey', 'mediaId'].every(key => part[key] === parts[0][key])) ||
+          !Array.isArray(contradicted) || contradicted.length === 0 ||
+          !contradicted.every(part => parts.includes(part)) ||
+          (changedFileId !== undefined && !parts.some(part => part.fileId === changedFileId)) ||
+          !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 ||
+          !Number.isSafeInteger(observedMs) || observedMs < 0) return held('invalid_contradiction');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const proofChanged = changedFileId === undefined
+          ? witnessRevisions.multipartChanged(target, parts[0], expectedVersion)
+          : witnessRevisions.filePublishedAfter(changedFileId, expectedVersion) ||
+            witnessRevisions.multipartWithdrawn(target, parts[0], expectedVersion);
+        let result;
+        if (proofChanged || parts.some(part => witnessRevisions.observationChanged(part, expectedVersion))) {
+          result = held('source_generation_changed');
+        } else if (changedFileId !== undefined) {
+          result = retireInventoryFile(changedFileId, observedMs);
+        } else {
+          invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
+          witnessRevisions.withdrawMultipart(target, parts[0]);
+          result = { state: 'invalidated' };
         }
         db.exec('COMMIT');
-        return { state: 'invalidated', fileId };
+        return result;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     deliverPendingChanges({ handle, limit = 100 } = {}) {
@@ -348,8 +422,11 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         const change = nextUndelivered.get();
         if (!change) break;
         try {
-          const result = handle({ before: JSON.parse(change.beforeJson),
-            after: JSON.parse(change.afterJson),
+          const after = JSON.parse(change.afterJson);
+          const affectedPairs = after?.affectedPairs;
+          if (affectedPairs) delete after.affectedPairs;
+          const result = handle({ before: JSON.parse(change.beforeJson), after,
+            ...(affectedPairs ? { affectedPairs } : {}),
             observedMs: change.observedMs });
           if (result && typeof result.then === 'function') {
             void Promise.resolve(result).catch(() => {});

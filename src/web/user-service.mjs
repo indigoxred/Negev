@@ -297,7 +297,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
-        onMetadataContradiction:fileId=>inventory.invalidateFileEvent({fileId,observedMs:now()}) });
+        readWitnessVersion: () => inventory.getWitnessVersion(),
+        hasWitnessMutation: (part, version, target) => inventory.hasWitnessMutation(part, version, target),
+        hasMultipartWithdrawal: (target, part, version) => inventory.hasMultipartWithdrawal(target, part, version),
+        onMetadataContradiction: contradiction => inventory.withdrawContradictedProofs({
+          ...contradiction, observedMs: now() }) });
     }
     if (fileBackfill) {
       // Resume the saved sweep and bounded proofs after restart. Accepted
@@ -311,7 +315,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (plexObserver) void plexObserver.ensureScope();
     let recentImportUntilMs = 0;
     const acquisitionCoverageCache = new Map();
-    const enqueueChangedFile = ({ before, after, observedMs,
+    const enqueueChangedFile = ({ before, after, affectedPairs, observedMs,
       priority = 'reconcile' }) => {
       if (priority === 'event' && after?.state === 'linked' &&
           after.pairs?.length) {
@@ -320,7 +324,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         fileCursor?.prioritizeFile({ fileId: after.fileId, observedMs });
       }
       const pairs = new Map();
-      for (const pair of [...(before?.pairs ?? []), ...(after?.pairs ?? [])]) {
+      for (const pair of affectedPairs ?? [...(before?.pairs ?? []), ...(after?.pairs ?? [])]) {
         pairs.set(`${pair.anidbId}:${pair.episodeId}`, pair);
       }
       for (const pair of pairs.values()) {
@@ -367,11 +371,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       loadDetail: input => loadCurrentDetail(input),
     });
     const observeCurrentPublic = (target, observedShoko,
-      includeProof = false) => {
+      includeProof = false, authorizeCommit) => {
       const identityChanged = directAvailability.getObservation(target) &&
         inventory.getObservedFileIds(target).length === 0;
       return metadata.run(async () => {
-        const result=await plexObserver.observeTarget(target,observedShoko,{includeProof});
+        const denied = authorizeCommit?.();
+        if (denied) return denied;
+        const result = await plexObserver.observeTarget(target, observedShoko,
+          { includeProof, authorizeCommit });
         // Multipart has independently re-read every selected file's current
         // metadata. A sparse inventory cannot veto that live proof; scalar
         // observations retain their existing unlink protection.
@@ -379,11 +386,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ? {state:'unknown',reason:'shoko_identity_changed'} : result;
       });
     };
-    const observeDisplayPublic = async (target) => {
-      const live = await observeCurrentPublic(target,undefined,true);
+    const observeDisplayPublic = async (target, { authorizeCommit } = {}) => {
+      const live = await observeCurrentPublic(target, undefined, true, authorizeCommit);
+      const denied = authorizeCommit?.();
+      if (denied) return denied;
       if (live?.state === 'available') {
         const canonical=fileProofs?.getCurrent(target);
-      queueCompositeObservation({queue:directAvailability,target,result:live,nowMs:now(),canonicalAvailable:canonical?.state==='available',canonicalPresentation:canonical?.presentation});
+        queueCompositeObservation({ queue: directAvailability, target, result: live,
+          nowMs: now(), canonicalAvailable: canonical?.state === 'available',
+          canonicalPresentation: canonical?.presentation });
         return live.proof?.presentation==='alternate_card'?{...live,presentation:'alternate_card'}:live;
       }
       const hasShokoFile = target.kind === 'series' &&
@@ -1102,8 +1113,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             observeCurrentPublic(target, observedShoko),
         }) : undefined,
       hydrateTitle: shokoHydration ? hydrateAndWake : undefined,
-      observePublicTarget: (target) => plexObserver ?
-        observeDisplayPublic(target) :
+      observePublicTarget: (target, authorization) => plexObserver ?
+        observeDisplayPublic(target, authorization) :
         { state: 'unknown', reason: 'observer_not_configured' },
     });
     const track = (task) => {
@@ -1121,7 +1132,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const startingRevision = inventory.getFile(fileId)?.observedMs;
         const startingGeneration = eventConsumer?.getState().generation;
         const result = await metadata.run(() => readShokoOneFile({
-          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includeMissing, includePaths:pathTokens.length>0,
+          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includeMissing, includePaths: true,
         }));
         if (inventory.getFile(fileId)?.observedMs !== startingRevision ||
             ((includeMissing || startingRevision === undefined) &&

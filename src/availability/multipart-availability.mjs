@@ -1,5 +1,6 @@
-// Only ordered, physically witnessed Parts of one Plex Media combine; versions never do.
-export function combinedMultipartProof({ target, files, provenParts }) {
+// A coverage verdict requires every ordered part of one physical Media and
+// a unique, valid range for each part. Other versions supply no evidence.
+export function* multipartCoverageGroups({ target, files, provenParts }) {
   const groups = new Map();
   for (const part of provenParts) {
     if (!Number.isSafeInteger(part.mediaId) || part.mediaId < 1 || !Number.isSafeInteger(part.ratingKey) || part.ratingKey < 1 || !Number.isSafeInteger(part.partIndex) || part.partIndex < 0 || !Number.isSafeInteger(part.partCount) || part.partCount < 2 || part.partCount > 8) continue;
@@ -13,15 +14,26 @@ export function combinedMultipartProof({ target, files, provenParts }) {
     parts.sort((a,b) => a.partIndex-b.partIndex);
     const count = parts[0].partCount;
     if (parts.length !== count || parts.some((p,i) => p.partCount !== count || p.partIndex !== i) || ['partId','fileId','storageKey'].some(key => new Set(parts.map(p=>p[key])).size !== count)) continue;
-    let end = 0, valid = true;
+    let end = 0, continuous = true, known = true;
     for (const part of parts) {
       const matches = files.filter(f => f.fileId === part.fileId && f.storageKey === part.storageKey && f.anidbId === target.anidbId);
       const signatures = new Set(matches.map(f => JSON.stringify(f.coverage)));
       const range = matches[0]?.coverage?.find(r=>r.episodeId === target.episodeId);
-      if (signatures.size !== 1 || !range || range.start !== end || !Number.isFinite(range.end) || range.end <= end || range.end > 100) { valid = false; break; }
+      if (signatures.size !== 1 || !Number.isFinite(range?.start) || !Number.isFinite(range.end) ||
+          range.start < 0 || range.end <= range.start || range.end > 100) {
+        known = false;
+        break;
+      }
+      if (range.start !== end) continuous = false;
       end = range.end;
     }
-    if (valid && end === 100) return { state:'available', fileId:parts[0].fileId, fileIds:parts.map(p=>p.fileId), multipart:true, proof:{...parts[0],parts} };
+    if (known) yield { parts, complete: continuous && end === 100 };
+  }
+}
+
+export function combinedMultipartProof(input) {
+  for (const { parts, complete } of multipartCoverageGroups(input)) {
+    if (complete) return { state:'available', fileId:parts[0].fileId, fileIds:parts.map(p=>p.fileId), multipart:true, proof:{...parts[0],parts} };
   }
   return null;
 }

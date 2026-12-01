@@ -362,12 +362,18 @@ export function openAcquisitionRequestQueue(dbPath,
   // A saved choice is new evidence, unlike an unchanged periodic search.
   // Remember the revision at claim time so a choice saved during an active
   // search is not swallowed by that search's eventual empty result.
-  const newChoice = `c.reason IN ('no_safe_release','no_release_candidates') AND
+  const newChoice = `(c.reason IN ('no_safe_release','no_release_candidates') AND
     (json_extract(r.release_control,'$.phase')='chosen' OR
       (json_extract(r.release_control,'$.mode')='auto' AND
        json_extract(r.release_control,'$.phase')='consumed' AND
        json_extract(r.release_control,'$.selection') IS NULL)) AND
-    json_extract(r.release_control,'$.revision')>c.checked_release_revision`;
+    json_extract(r.release_control,'$.revision')>c.checked_release_revision) OR
+    (c.reason='legacy_release_choice_reselection_required' AND
+      json_extract(r.release_control,'$.mode')='manual' AND
+      json_extract(r.release_control,'$.phase')='chosen' AND
+      json_type(r.release_control,'$.choiceRevision')='integer' AND
+      json_extract(r.release_control,'$.choiceRevision')<=json_extract(r.release_control,'$.revision') AND
+      json_extract(r.release_control,'$.choiceRevision')>c.checked_release_revision)`;
   const nextSql = `SELECT r.id,r.anidb_id AS anidbId,
       CASE WHEN ${newChoice} THEN 0 ELSE COALESCE(c.candidate_offset,0) END AS candidateOffset,
       CASE WHEN ${newChoice} THEN NULL ELSE c.candidate_fingerprint END AS candidateFingerprint FROM requests r
@@ -406,21 +412,16 @@ export function openAcquisitionRequestQueue(dbPath,
       ELSE COALESCE(acquisition_request_checks.scan_started_ms,excluded.scan_started_ms) END,
     scan_scope=excluded.scan_scope,scan_target_count=excluded.scan_target_count,
     scan_targets_json=excluded.scan_targets_json,
-    checked_release_revision=COALESCE((SELECT json_extract(release_control,'$.revision')
-      FROM requests WHERE id=excluded.request_id),0),
-    candidate_offset=CASE WHEN reason IN ('no_safe_release','no_release_candidates')
-      AND COALESCE((SELECT json_extract(release_control,'$.revision') FROM requests
-        WHERE id=excluded.request_id),0)>checked_release_revision THEN 0 ELSE candidate_offset END,
-    candidate_fingerprint=CASE WHEN reason IN ('no_safe_release','no_release_candidates')
-      AND COALESCE((SELECT json_extract(release_control,'$.revision') FROM requests
-        WHERE id=excluded.request_id),0)>checked_release_revision THEN NULL ELSE candidate_fingerprint END`);
+    checked_release_revision=excluded.checked_release_revision,
+    candidate_offset=?,candidate_fingerprint=?`);
   const targetScope = db.prepare(`SELECT t.anidb_id,t.episode_id FROM targets t
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id,t.anidb_id`);
-  const claimRequest = (id, pass, nowMs) => {
+  const claimRequest = ({ id, candidateOffset, candidateFingerprint }, pass, nowMs) => {
     const targets = targetScope.all(id);
     return claim.run(id, pass, nowMs,
       createHash('sha256').update(JSON.stringify(targets)).digest('hex'), targets.length,
-      JSON.stringify(targets.map(t => [t.anidb_id,t.episode_id])), id);
+      JSON.stringify(targets.map(t => [t.anidb_id,t.episode_id])), id,
+      candidateOffset, candidateFingerprint);
   };
   const save = db.prepare(`UPDATE acquisition_request_checks SET
     state=?,reason=?,attempt_id=?,checked_ms=?,next_due_ms=?,empty_since_ms=?,
@@ -709,7 +710,7 @@ export function openAcquisitionRequestQueue(dbPath,
           if (row) {
             const ownership = ownershipGate?.status(row.anidbId) ?? 'eligible';
             if (ownership === 'eligible') {
-              claimRequest(row.id, position.pass, nowMs);
+              claimRequest(row, position.pass, nowMs);
               return { state: 'claimed', requestId: row.id, pass: position.pass,
                 ...(row.candidateOffset > 0 ? { candidateOffset: row.candidateOffset } : {}),
                 ...(row.candidateFingerprint ?
@@ -738,7 +739,7 @@ export function openAcquisitionRequestQueue(dbPath,
           }
           afterId = row.id;
           if (ownership !== 'eligible') continue;
-          claimRequest(row.id, position.pass, nowMs);
+          claimRequest(row, position.pass, nowMs);
           return { state: 'claimed', requestId: row.id, pass: position.pass,
             ...(row.candidateOffset > 0 ? { candidateOffset: row.candidateOffset } : {}),
             ...(row.candidateFingerprint ?

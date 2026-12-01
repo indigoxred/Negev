@@ -195,6 +195,10 @@ function renderRoute() {
     if (route.page === 'title' && previousRoute?.page !== 'title') {
       titleOriginHash = renderedHash;
     }
+    if (route.page === 'discover' && freshDiscoverNavigation) {
+      // Clear the saved position even when already at the top and no scroll fires.
+      routePositions.delete(location.hash);
+    }
     freshDiscoverNavigation = false;
     search.invalidate();
     message('');

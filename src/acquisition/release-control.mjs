@@ -78,6 +78,9 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   }
   rememberLegacyControl(db,next);
   const value={...durableControl(next),...(next.preference===undefined&&current.preference!==undefined?{preference:current.preference}:{}),revision:revision+1};
+  // The control revision also changes for preferences. Keep the exact
+  // Manual save revision so a preference edit cannot wake legacy recovery.
+  if (next.mode==='manual' && next.phase==='chosen') value.choiceRevision=revision+1;
   const changed=db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control IS ?')
     .run(JSON.stringify(value),id,row.release_control).changes;
   return changed ? {state:'updated',control:value} : {state:'held',reason:'stale_release_selection'};

@@ -24,7 +24,7 @@ globalThis.document = {
   querySelectorAll: () => [], hidden: false,
   addEventListener(type, callback) { listeners.push({ target: 'document', type, callback }); },
 };
-globalThis.window = { scrollY: 0, scrollTo() {},
+globalThis.window = { scrollY: 0, innerHeight: 600, scrollTo() {},
   addEventListener(type, callback) { listeners.push({ target: 'window', type, callback }); } };
 globalThis.location = { hash: '#/discover', origin: 'https://fixture.invalid',
   pathname: '/', search: '', reload() {reloads++} };
@@ -48,5 +48,40 @@ globalThis.fetch = async url => {
 await import('../../src/web/public/app.js');
 await new Promise(resolve => setImmediate(resolve));
 if(updateMode){node('update-banner').hidden=true;node('register-form').elements.username.value='In progress';await intervals.find(i=>i.callback.name==='refreshClientRevision').callback();}
+const navigationMode = process.argv[4];
+let discoverPosition;
+if (navigationMode) {
+  const dispatch = (target, type, event) => {
+    for (const listener of listeners.filter(listener => listener.target === target && listener.type === type)) {
+      listener.callback(event);
+    }
+  };
+  // An unchanged scroll position produces no scroll event.
+  window.scrollTo = ({ top }) => {
+    if (window.scrollY === top) return;
+    window.scrollY = top;
+    dispatch('window', 'scroll');
+  };
+  const navigate = (hash, type = 'hashchange') => {
+    location.hash = hash;
+    dispatch('window', type);
+  };
+  const clickDiscover = id => dispatch('document', 'click', { target: {
+    closest: () => ({ id, getAttribute: () => '#/discover' }),
+  } });
+  document.documentElement.scrollHeight = 5000;
+  window.scrollTo({ top: 2600 });
+  navigate('#/title/45');
+  if (navigationMode !== 'history') {
+    clickDiscover(navigationMode === 'fresh' ? 'main-discover' : 'back-to-discover');
+  }
+  navigate('#/discover', navigationMode === 'history' ? 'popstate' : 'hashchange');
+  discoverPosition = { firstReturn: window.scrollY };
+  if (navigationMode === 'fresh') {
+    navigate('#/title/1');
+    navigate('#/discover', 'popstate');
+    discoverPosition.nextBack = window.scrollY;
+  }
+}
 console.log(JSON.stringify({reloads,bannerHidden:node('update-banner').hidden,hash:location.hash,registerCode:node('register-form').elements.code.value,resetCode:node('reset-form').elements.code.value,username:node('register-form').elements.username.value, listeners: listeners.map(({ target, type }) => `${target}:${type}`),
-  signedOut: node('workspace').hidden, adminHidden: node('admin-link').hidden, requests }));
+  discoverPosition, signedOut: node('workspace').hidden, adminHidden: node('admin-link').hidden, requests }));

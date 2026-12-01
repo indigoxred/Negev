@@ -43,3 +43,17 @@ test('a legitimately removed originating card falls back to the main landmark',(
   x.link.isConnected=false;x.container.querySelectorAll=()=>[];x.document.activeElement=x.document.body;
   x.focus.restore();assert.equal(x.document.activeElement,x.main);
 });
+
+for (const hidden of [true, false]) {
+  test('title Back can return focus only after its focused link is hidden: '+hidden, () => {
+    const x = fixture();
+    const titleBack = { id: 'back-to-discover', closest: selector => selector === '[hidden]' && hidden ? {} : null };
+    x.navigate('discover');
+    x.document.activeElement = x.link;
+    x.navigate('title', 42);
+    x.document.activeElement = titleBack;
+    x.navigate('discover');
+    x.focus.restore();
+    assert.equal(x.document.activeElement, hidden ? x.link : titleBack);
+  });
+}

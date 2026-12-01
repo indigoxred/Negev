@@ -39,7 +39,10 @@ export async function readShokoFileCandidate({ baseUrl, apiKey, fileId,
     }
     file = await readBoundedJson(response, 200_000);
   } catch { return unavailable(); }
-  const item = normalizeShokoFile(file);
+  return normalizeShokoFileCandidate(file, fileId);
+}
+
+export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoFile(file)) {
   // This reader nominates existing files for public Plex availability only.
   // An AniDB-flagged release still needs exact registration and same-file
   // proof; the acquisition verifier keeps its separate clean-release rule.

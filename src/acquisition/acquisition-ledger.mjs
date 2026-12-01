@@ -12,6 +12,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { requestAccessHold } from './request-owner.mjs';
+import { initializeAccountDeletionReleases } from './account-deletion-releases.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -148,6 +149,7 @@ export function openAcquisitionLedger(dbPath) {
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       released_ms INTEGER NOT NULL CHECK(released_ms >= 0)
     ) STRICT`);
+    initializeAccountDeletionReleases(db);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_starts (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       torrent_hash TEXT NOT NULL,
@@ -265,10 +267,11 @@ export function openAcquisitionLedger(dbPath) {
         (SELECT 1 FROM acquisition_dispatch_refusals d WHERE d.attempt_id=attempt.id) LIMIT 1`);
   const busyHash = db.prepare(`SELECT a.id FROM acquisition_attempts a
     LEFT JOIN acquisition_retirements r ON r.attempt_id=a.id
-    WHERE a.expected_hash=? AND a.id<>? AND NOT EXISTS (
-      SELECT 1 FROM acquisition_unsent_replacements u JOIN acquisition_releases released
-      ON released.attempt_id=u.attempt_id WHERE u.attempt_id=a.id
-        AND a.status='reserved' AND a.torrent_hash IS NULL) AND NOT EXISTS
+    WHERE a.expected_hash=? AND a.id<>? AND NOT (
+      a.status='reserved' AND a.torrent_hash IS NULL AND EXISTS (
+        SELECT 1 FROM acquisition_releases released WHERE released.attempt_id=a.id AND (
+          EXISTS (SELECT 1 FROM acquisition_unsent_replacements u WHERE u.attempt_id=a.id) OR
+          EXISTS (SELECT 1 FROM acquisition_account_deletion_releases d WHERE d.attempt_id=a.id)))) AND NOT EXISTS
       (SELECT 1 FROM acquisition_dispatch_refusals d JOIN acquisition_releases released
         ON released.attempt_id=d.attempt_id WHERE d.attempt_id=a.id) AND
       (r.reason IS NULL OR r.reason NOT IN ('file_wrong_identity','policy_reset')
@@ -305,6 +308,8 @@ export function openAcquisitionLedger(dbPath) {
   const insertPlan = db.prepare('INSERT INTO acquisition_file_plans(attempt_id,file_name,file_size,episode_key) VALUES (?,?,?,?)');
   const touchAttempt = db.prepare('UPDATE acquisition_attempts SET updated_ms=? WHERE id=?');
   const findRelease = db.prepare('SELECT released_ms FROM acquisition_releases WHERE attempt_id=?');
+  const findUnsentReplacement = db.prepare('SELECT 1 FROM acquisition_unsent_replacements WHERE attempt_id=?');
+  const findAccountDeletionRelease = db.prepare('SELECT 1 FROM acquisition_account_deletion_releases WHERE attempt_id=?');
   const findDispatchRefusal = db.prepare('SELECT torrent_hash,refused_ms,indexer_id,candidate_base FROM acquisition_dispatch_refusals WHERE attempt_id=?');
   const latestDispatchRefusal = db.prepare(`SELECT attempt_id FROM acquisition_dispatch_refusals
     WHERE indexer_id=? AND anidb_id=? AND candidate_base=? ORDER BY attempt_id DESC LIMIT 1`);
@@ -349,13 +354,16 @@ export function openAcquisitionLedger(dbPath) {
       digest=aliasedDigest(candidate.indexerId,hashIdentity(['wrong-installment-reassignment-v1',anidbId,guid]));
     }
     // Each proven-unsent replacement is a new intent, including A -> B -> A.
-    // Follow only receipts committed with release under the reservation lock.
+    // Follow only receipts committed under the same lock as the release.
     for (;;) {
       const prior=candidateRow.get(candidate.indexerId,digest);
-      if(!prior || prior.anidb_id!==anidbId || prior.status!=='reserved' ||
-          prior.torrent_hash!==null || !findRelease.get(prior.id) ||
-          !db.prepare('SELECT 1 FROM acquisition_unsent_replacements WHERE attempt_id=?').get(prior.id))return digest;
-      digest=hashIdentity(['unsent-replacement-retry-v1',anidbId,guid,prior.id]);
+      if (!prior || prior.anidb_id !== anidbId || prior.status !== 'reserved' ||
+          prior.torrent_hash !== null || !findRelease.get(prior.id)) return digest;
+      if (findUnsentReplacement.get(prior.id)) {
+        digest = hashIdentity(['unsent-replacement-retry-v1', anidbId, guid, prior.id]);
+      } else if (findAccountDeletionRelease.get(prior.id)) {
+        digest = hashIdentity(['account-deletion-retry-v1', anidbId, guid, prior.id]);
+      } else return digest;
     }
   };
   const findPrestartMismatchRetirement = db.prepare(

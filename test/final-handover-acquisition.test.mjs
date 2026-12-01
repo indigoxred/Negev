@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createAcquisitionStageProcessors } from
   '../src/acquisition/acquisition-stage-processors.mjs';
+import { createAcquisitionAccess } from '../src/acquisition/acquisition-access.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openHandoffLedger } from '../src/acquisition/handoff-ledger.mjs';
@@ -235,3 +236,235 @@ for(const endpoint of ['attempt_id','replacement_attempt_id'])test('delete prese
  assert.equal(deleteAccount(x.dbPath,{adminUserId:x.owner.id,userId:x.member.id}).state,'deleted');
  assert.equal(x.db.prepare('SELECT COUNT(*) n FROM acquisition_attempts').get().n,2);assert.equal(x.db.prepare('SELECT COUNT(*) n FROM acquisition_unsent_replacements').get().n,1);assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+const testOrigin = 'http://localhost:3000';
+const startedHash = '1'.repeat(40);
+const unsentHash = '2'.repeat(40);
+const startedBonus = { name: 'Started Bonus.mkv', size: 500, anidbId: 43,
+  episodeIds: [2001], kind: 'ova', evidence: 'shoko_filename_prediction' };
+const unsentBonus = { ...startedBonus, name: 'Unsent Bonus.mkv', episodeIds: [2002] };
+
+async function accountDeleteRoute(t, x) {
+  const app = await buildUserApp({ accounts: x.accounts, sessionKey: randomBytes(32),
+    publicOrigin: testOrigin, secureCookies: false, submitRequest: async () => null,
+    readRequest: () => null, deleteAccount: input => deleteAccount(x.dbPath, input) });
+  t.after(() => app.close());
+  const login = await app.inject({ method: 'POST', url: '/api/login', headers: { origin: testOrigin },
+    payload: { username: 'Owner', password: 'long-owner-passphrase' } });
+  assert.equal(login.statusCode, 200, login.body);
+  const cookie = login.headers['set-cookie'].split(';')[0];
+  const session = await app.inject({ url: '/api/session', headers: { cookie } });
+  return async () => {
+    const disabled = x.accounts.setDisabled({ adminUserId: x.owner.id,
+      userId: x.member.id, disabled: true });
+    assert.equal(disabled.state, 'updated');
+    return app.inject({ method: 'POST', url: '/api/admin/users/' + x.member.id + '/delete',
+      headers: { cookie: session.headers['set-cookie']?.split(';')[0] ?? cookie,
+        origin: testOrigin, 'x-negev-csrf': session.json().csrfToken }, payload: {} });
+  };
+}
+
+function startFirstEpisode(x) {
+  const { state, attemptId } = x.reserve('first-episode', [1001], 'strict', startedHash);
+  assert.equal(state, 'reserved');
+  assert.equal(x.acquisitions.recordBonusPlan({ attemptId, hash: startedHash,
+    files: [startedBonus], nowMs: 200 }).state, 'planned');
+  assert.equal(x.acquisitions.beginDispatch({ attemptId, nowMs: 201 }).sendNow, true);
+  assert.equal(x.acquisitions.recordTorrent({ attemptId, hash: startedHash, nowMs: 202 })
+    .state, 'torrent_observed');
+  assert.equal(x.acquisitions.beginStart({ attemptId, hash: startedHash,
+    manifestDigest: 'c'.repeat(64), nowMs: 203 }).sendNow, true);
+  return attemptId;
+}
+
+function activeClaims(x) {
+  return {
+    regular: x.db.prepare('SELECT attempt_id,episode_id FROM acquisition_target_claims WHERE active=1 ORDER BY episode_id')
+      .all().map(row => [row.attempt_id, row.episode_id]),
+    bonus: x.db.prepare('SELECT attempt_id,episode_id FROM acquisition_bonus_files WHERE active=1 ORDER BY episode_id')
+      .all().map(row => [row.attempt_id, row.episode_id]),
+  };
+}
+
+for (const nextCandidate of ['same prepared release', 'different eligible release']) {
+  test('HTTP deletion releases unsent regular, bonus and hash claims beside a start for a ' + nextCandidate, async t => {
+    const x = await fixture(t, { account: true, episodes: [1001, 1002] });
+    const remove = await accountDeleteRoute(t, x);
+    const started = startFirstEpisode(x);
+    const { code } = x.accounts.createInvite({ adminUserId: x.owner.id, expiresMs: 900_000 });
+    const nextMember = await x.accounts.registerInvite({ code, username: 'NextMember',
+      password: 'second-member-passphrase' });
+    const first = x.reserve('original-unsent', [1002], 'strict', unsentHash);
+    const second = x.reserve('middle-unsent', [1002], 'strict', unsentHash);
+    const current = x.reserve('current-unsent', [1002], 'strict', unsentHash);
+    for (const result of [first, second, current]) assert.equal(result.state, 'reserved');
+    const attemptId = current.attemptId;
+    const bonusPlan = x.acquisitions.recordBonusPlan({ attemptId, hash: unsentHash,
+      files: [unsentBonus], nowMs: 200 });
+    assert.deepEqual(bonusPlan.files, [unsentBonus]);
+    const links = () => x.db.prepare('SELECT * FROM acquisition_unsent_replacements ORDER BY attempt_id').all();
+    const history = links();
+    assert.deepEqual(history.map(row => [row.attempt_id, row.replacement_attempt_id]),
+      [[first.attemptId, second.attemptId], [second.attemptId, attemptId]]);
+    assert.deepEqual(activeClaims(x), {
+      regular: [[started, 1001], [attemptId, 1002]], bonus: [[started, 2001], [attemptId, 2002]],
+    });
+    const startReceipt = x.acquisitions.getStart(started);
+    const response = await remove();
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(x.requests.getRequest(x.id).watchClosed, true);
+    assert.equal(x.db.prepare('SELECT 1 FROM users WHERE id=?').get(x.member.id), undefined);
+    assert.deepEqual(x.acquisitions.getStart(started), startReceipt);
+    assert.deepEqual(x.acquisitions.getFilePlan(started), x.files([1001]));
+    assert.deepEqual(links(), history);
+    assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(), []);
+
+    const nextRequest = x.requests.submit({ requesterId: nextMember.id, requestKey: 'remaining',
+      nowMs: 300, intent: { state: 'ready', anidbId: 42, kind: 'series',
+        episodeIds: [1002], monitorFuture: false } });
+    const same = nextCandidate === 'same prepared release';
+    const candidate = x.c(same ? 'current-unsent' : 'new-release');
+    const hash = same ? unsentHash : '3'.repeat(40);
+    const plannedFiles = x.files([1002]);
+    const next = x.acquisitions.reserve({ requestId: nextRequest.requestId, candidate,
+      episodeIds: [1002], preparedHash: hash, plannedFiles,
+      evidencePolicy: 'first_time_permissive', nowMs: 301 });
+    assert.equal(next.state, 'reserved', JSON.stringify(next));
+    assert.ok(next.attemptId > attemptId);
+    const prepared = x.acquisitions.bindPreparedTorrent({ attemptId: next.attemptId, candidate,
+      hash, nowMs: 301 });
+    assert.equal(prepared.state, 'prepared', JSON.stringify(prepared));
+    assert.equal(x.acquisitions.recordFilePlan({ attemptId: next.attemptId, hash,
+      plannedFiles, nowMs: 301 }).state, 'planned');
+    assert.deepEqual(x.acquisitions.recordBonusPlan({ attemptId: next.attemptId, hash,
+      files: [unsentBonus], nowMs: 301 }).files, [unsentBonus]);
+    assert.deepEqual(activeClaims(x), {
+      regular: [[started, 1001], [next.attemptId, 1002]],
+      bonus: [[started, 2001], [next.attemptId, 2002]],
+    });
+    assert.deepEqual(links(), history);
+    assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(), []);
+  });
+}
+
+test('HTTP deletion holds an ambiguous episode beside a started sibling and keeps both kinds of claims', async t => {
+  const x = await fixture(t, { account: true, episodes: [1001, 1002] });
+  const remove = await accountDeleteRoute(t, x);
+  const started = startFirstEpisode(x);
+  const { state, attemptId } = x.reserve('ambiguous', [1002], 'strict', unsentHash);
+  assert.equal(state, 'reserved');
+  assert.deepEqual(x.acquisitions.recordBonusPlan({ attemptId, hash: unsentHash,
+    files: [unsentBonus], nowMs: 200 }).files, [unsentBonus]);
+  assert.equal(x.acquisitions.beginDispatch({ attemptId, nowMs: 201 }).sendNow, true);
+  const before = activeClaims(x);
+  const response = await remove();
+  assert.equal(response.statusCode, 409, response.body);
+  assert.equal(response.json().reason, 'acquisition_unsettled');
+  assert.ok(x.db.prepare('SELECT 1 FROM users WHERE id=?').get(x.member.id));
+  assert.equal(x.requests.getRequest(x.id).watchClosed, false);
+  assert.equal(x.acquisitions.getAttempt(attemptId).status, 'dispatch_unknown');
+  assert.equal(x.acquisitions.getStart(started).status, 'start_unknown');
+  assert.deepEqual(activeClaims(x), before);
+  assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('a stale bonus plan cannot recreate a claim for a retained unsent attempt', async t => {
+  const x = await fixture(t, { account: true, episodes: [1001, 1002] });
+  const remove = await accountDeleteRoute(t, x);
+  const started = startFirstEpisode(x);
+  const old = x.reserve('unbound-parent', [1002], 'strict', unsentHash);
+  const current = x.reserve('bonus-parent', [1002], 'strict', unsentHash);
+  assert.equal(old.state, 'reserved');
+  assert.equal(current.state, 'reserved');
+  assert.equal(x.acquisitions.getRecordedBonusPlan(current.attemptId), null);
+  const response = await remove();
+  assert.equal(response.statusCode, 200, response.body);
+  assert.ok(x.acquisitions.getAttempt(current.attemptId), 'the replacement receipt keeps this row');
+  const stalePlan = x.acquisitions.recordBonusPlan({ attemptId: current.attemptId,
+    hash: unsentHash, files: [unsentBonus], nowMs: 301 });
+  assert.equal(stalePlan.state, 'held', JSON.stringify(stalePlan));
+  assert.deepEqual(activeClaims(x).bonus, [[started, 2001]]);
+});
+
+for (const boundary of ['reserve', 'dispatch']) {
+  test('deleting the owner at the real worker ' + boundary + ' boundary leaves only the started claim', async t => {
+    const x = await fixture(t, { account: true, episodes: [1001, 1002] });
+    const remove = await accountDeleteRoute(t, x);
+    const started = startFirstEpisode(x);
+    const files = x.files([1002]);
+    const info = bencode({ files: files.map(f => ({ length: f.size, path: [f.name] })),
+      name: 'Example', 'piece length': 16384, pieces: Buffer.alloc(20, 98) });
+    const hash = createHash('sha1').update(info).digest('hex');
+    const bytes = Buffer.concat([Buffer.from('d4:info'), info, Buffer.from('e')]);
+    const candidate = { ...x.c('stale-worker'), indexerId: 3 };
+    const preview = { state: 'preflight', requestId: x.id, anidbId: 42,
+      torrentHash: hash, episodeIds: [1002], files };
+    assert.equal(x.requests.updateReleaseControl(x.id, 0, {
+      mode: 'manual', phase: 'chosen', selection: { candidate, preview },
+    }, 300).state, 'updated');
+    const detail = async () => ({ state: 'details', complete: true, total: 2, anidbId: 42,
+      kind: 'series', title: 'Example', restricted: false, airDate: '2016-04-05',
+      endDate: '2016-06-28', episodes: x.episodes.map((id, n) =>
+        ({ id, number: n + 1, type: 'Episode' })) });
+    const access = createAcquisitionAccess({ readRequest: id => x.requests.getRequest(id),
+      readAttempt: id => x.acquisitions.getAttempt(id),
+      readUser: userId => x.accounts.getActiveUser({ userId }),
+      readBonuses: id => x.acquisitions.getBonusPlan(id), loadDetail: detail });
+    let response, afterReserve, versions = 0, sends = 0, authorized = false;
+    const fetchImpl = async (url, init) => {
+      if (init.method === 'POST') { sends++; return new Response('Ok.'); }
+      if (new URL(url).pathname.endsWith('/version')) { versions++; return new Response('v5.3.0'); }
+      assert.match(new URL(url).pathname, /\/info$/);
+      return Response.json([]);
+    };
+    const stages = createAcquisitionStageProcessors({ ...options([]), requests: x.requests,
+      acquisitions: x.acquisitions, handoffs: x.handoffs,
+      authorizeRequest: async input => {
+        const result = await access(input);
+        if (input.requestId === x.id && result.state === 'authorized') authorized = true;
+        return result;
+      },
+      prowlarr: { ...options([]).prowlarr, indexerIds: [3] },
+      discoverCandidates: async ({ requestId }) => ({ state: 'candidates', requestId,
+        anidbId: 42, releaseState: 'completed', items: [candidate] }),
+      previewCandidate: async () => ({ ...preview, shokoPreview: 'exact',
+        correspondence: { files: files.map(file => ({ ...file, state: 'likely' })) } }),
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42, items: [] }),
+      readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }),
+      readPublicCoverage: async ({ episodeIds }) => ({ verifiedTargets: 0,
+        targetCount: episodeIds.length, availableEpisodeIds: [] }),
+      loadDetail: detail, now: () => 400,
+      readEvidence: async ({ episodeIds }) => {
+        if (boundary === 'reserve') response = await remove();
+        return { anidbId: 42, episodeIds, observedAtMs: 400,
+          importFence: { state: 'target_rechecked', anidbId: 42, episodeIds,
+            beforeObservedAtMs: 399, afterObservedAtMs: 400 },
+          shoko: { state: 'unimported_targets', anidbId: 42, episodeIds },
+          plex: { state: 'ok', complete: true, probeCoverage: 'health_only',
+            sourceVerified: true, libraryIds: [102], parts: [] } };
+      },
+      verifyStagingRoot: async () => {
+        if (boundary === 'dispatch' && versions > 0) {
+          afterReserve = activeClaims(x).regular.find(([, episodeId]) => episodeId === 1002);
+          response = await remove();
+        }
+        return { state: 'verified_staging_root' };
+      },
+    });
+    const providerFetchImpl = async url => new URL(url).pathname.endsWith('/search')
+      ? Response.json([{ ...candidate, protocol: 'torrent',
+        downloadUrl: 'http://prowlarr:9696/3/download?apikey=synthetic&link=abc123&file=Example' }])
+      : new Response(bytes, { headers: { 'content-type': 'application/x-bittorrent' } });
+    const result = await stages.processRequest({ requestId: x.id,
+      qbittorrent: { baseUrl: 'http://qb/', sessionId: 'synthetic' }, fetchImpl, providerFetchImpl });
+    assert.equal(authorized, true, JSON.stringify(result));
+    assert.equal(response?.statusCode, 200, response?.body ?? JSON.stringify(result));
+    assert.equal(result.state, 'held');
+    assert.match(result.reason, /^(account_access_changed|attempt_missing|candidate_released)$/);
+    if (boundary === 'dispatch') assert.ok(afterReserve);
+    else assert.equal(versions, 0);
+    assert.equal(sends, 0);
+    assert.deepEqual(activeClaims(x), { regular: [[started, 1001]], bonus: [[started, 2001]] });
+    assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(), []);
+  });
+}
