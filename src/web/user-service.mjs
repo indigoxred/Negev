@@ -371,11 +371,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       loadDetail: input => loadCurrentDetail(input),
     });
     const observeCurrentPublic = (target, observedShoko,
-      includeProof = false) => {
+      includeProof = false, authorizeCommit) => {
       const identityChanged = directAvailability.getObservation(target) &&
         inventory.getObservedFileIds(target).length === 0;
       return metadata.run(async () => {
-        const result=await plexObserver.observeTarget(target,observedShoko,{includeProof});
+        const denied = authorizeCommit?.();
+        if (denied) return denied;
+        const result = await plexObserver.observeTarget(target, observedShoko,
+          { includeProof, authorizeCommit });
         // Multipart has independently re-read every selected file's current
         // metadata. A sparse inventory cannot veto that live proof; scalar
         // observations retain their existing unlink protection.
@@ -383,11 +386,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ? {state:'unknown',reason:'shoko_identity_changed'} : result;
       });
     };
-    const observeDisplayPublic = async (target) => {
-      const live = await observeCurrentPublic(target,undefined,true);
+    const observeDisplayPublic = async (target, { authorizeCommit } = {}) => {
+      const live = await observeCurrentPublic(target, undefined, true, authorizeCommit);
+      const denied = authorizeCommit?.();
+      if (denied) return denied;
       if (live?.state === 'available') {
         const canonical=fileProofs?.getCurrent(target);
-      queueCompositeObservation({queue:directAvailability,target,result:live,nowMs:now(),canonicalAvailable:canonical?.state==='available',canonicalPresentation:canonical?.presentation});
+        queueCompositeObservation({ queue: directAvailability, target, result: live,
+          nowMs: now(), canonicalAvailable: canonical?.state === 'available',
+          canonicalPresentation: canonical?.presentation });
         return live.proof?.presentation==='alternate_card'?{...live,presentation:'alternate_card'}:live;
       }
       const hasShokoFile = target.kind === 'series' &&
@@ -1106,8 +1113,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             observeCurrentPublic(target, observedShoko),
         }) : undefined,
       hydrateTitle: shokoHydration ? hydrateAndWake : undefined,
-      observePublicTarget: (target) => plexObserver ?
-        observeDisplayPublic(target) :
+      observePublicTarget: (target, authorization) => plexObserver ?
+        observeDisplayPublic(target, authorization) :
         { state: 'unknown', reason: 'observer_not_configured' },
     });
     const track = (task) => {

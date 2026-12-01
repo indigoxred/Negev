@@ -453,18 +453,6 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(403).send({ error: 'Request token rejected' });
     }
   };
-  const publicAvailability = async (target) => {
-    if (typeof observePublicTarget !== 'function') {
-      return { state: 'unknown', reason: 'observer_not_configured' };
-    }
-    let result;
-    try { result = await observePublicTarget(target); }
-    catch { return { state: 'unknown', reason: 'observer_unavailable' }; }
-    return result?.state === 'available' ? { state: 'available',
-      ...(result.presentation === 'alternate_card'
-        ? { presentation: 'alternate_card' } : {}) } :
-      { state: 'unknown', reason: 'evidence_incomplete' };
-  };
   const writeGuards = [requireOrigin, requireUser, requireCsrf];
   const authRate = { max: 5, timeWindow: '1 minute', keyGenerator: peerRateKey };
   app.get('/health/live', async () => ({ status: 'ok' }));
@@ -975,6 +963,22 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     };
     return { authorizeCommit, status: () => status };
   };
+  const publicAvailability = async (request, reply, target) => {
+    const authorization = await optionalWorkAuthorization(request, target.anidbId);
+    const { authorizeCommit } = authorization;
+    if (authorizeCommit()) return deniedPayload(reply, authorization.status());
+    if (typeof observePublicTarget !== 'function') {
+      return { state: 'unknown', reason: 'observer_not_configured' };
+    }
+    let result;
+    let reason = 'evidence_incomplete';
+    try { result = await observePublicTarget(target, { authorizeCommit }); }
+    catch { reason = 'observer_unavailable'; }
+    if (authorizeCommit()) return deniedPayload(reply, authorization.status());
+    return result?.state === 'available' ? { state: 'available',
+      ...(result.presentation === 'alternate_card'
+        ? { presentation: 'alternate_card' } : {}) } : { state: 'unknown', reason };
+  };
   app.post('/api/catalogue/:id/title-check', { preHandler: writeGuards,
     config: { rateLimit: { max: 6, timeWindow: '1 minute' } },
   }, async (request, reply) => {
@@ -1063,7 +1067,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (!(await confirmKnownTitle({ anidbId: id }))) {
       return reply.code(404).send({ error: 'Title not found' });
     }
-    return publicAvailability({ anidbId: id, episodeId,
+    return publicAvailability(request, reply, { anidbId: id, episodeId,
       kind: request.query.kind });
   });
   app.post('/api/catalogue/:id/load-detail', { preHandler: writeGuards,
@@ -1618,7 +1622,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         !saved.episodeIds?.includes(episodeId)) {
       return reply.code(404).send({ error: 'Request target not found' });
     }
-    return publicAvailability({ anidbId: saved.anidbId,
+    return publicAvailability(request, reply, { anidbId: saved.anidbId,
       episodeId, kind: saved.kind });
   });
   return app;
