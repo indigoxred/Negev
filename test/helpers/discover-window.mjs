@@ -158,6 +158,6 @@ export async function checkDiscoverWindow(browser, check, {
     return { ...await runBrowser(browser, profile, url, viewport, reads), reads };
   } finally {
     await fixture.close();
-    await rm(profile, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
