@@ -1,21 +1,23 @@
 # Re-review eight-item checklist
 
-Scope: owner-approved items1–8 following v0.0.347. Completion requires tests, independent review, main integration, deployment and checks afterward.
+Scope: owner-approved items 1–8 following v0.0.347. Completion requires tests, independent review, main integration, deployment and checks afterward.
 
-Counts: {"IN_PROGRESS":4,"REVIEWED":4}. Total8.
+**8 complete · 0 incomplete · 0 deferred · 0 not required. Total: 8.**
 
-1. **IN_PROGRESS** — Scoped multipart withdrawal Final review reproduced accepted-refresh and scalar deletion races; fixing before merge.
+1. **COMPLETE** — Scoped multipart withdrawal. Episode and Media withdrawal, ordinary refresh and healthy-alternate controls passed; unaffected proofs survive.
 
-2. **REVIEWED** — Safe unsent claim release on account deletion Owning and coordinator tests plus independent review passed; deployment checks pending.
+2. **COMPLETE** — Safe unsent claim release on account deletion. Proven-unsent regular and bonus claims are released safely; started and uncertain history stays protected.
 
-3. **REVIEWED** — Direct availability authorization Both routes and in-flight permission changes pass tests and independent review; deployment checks pending.
+3. **COMPLETE** — Direct availability authorization. Both availability routes authorize before provider work and writes; revocation controls and the live allowed episode check passed.
 
-4. **REVIEWED** — Immediate legacy-choice queue wake Owning and coordinator tests plus independent review passed; deployment checks pending.
+4. **COMPLETE** — Immediate legacy-choice queue wake. An explicit new Manual choice wakes the actual queue immediately; preferences, stale choices and unsafe ownership do not.
 
-5. **REVIEWED** — Fresh Discover starts at top Lifecycle tests, real desktop/phone clicks and independent review passed; exact release checks pending.
+5. **COMPLETE** — Fresh Discover starts at top. Fresh visits start at zero; both Back controls preserve cards, scroll and focus. Desktop and phone checks passed.
 
-6. **IN_PROGRESS** — Reverify release identity and Back controls Preparing full-suite, exact-head CI, installed-image and live verification.
+6. **COMPLETE** — Reverify release identity and Back controls. Released and deployed v0.0.348; 349 source files and 46 assets match. CI, rehearsal, installed-image tests and final health checks passed.
 
-7. **IN_PROGRESS** — Resolve stale-response generation safety Final review reproduced accepted-refresh and scalar deletion races; fixing before merge.
+7. **COMPLETE** — Resolve stale-response generation safety. Conditional source and proof generations protect newer evidence; selected scalar file and card changes fence delayed positives.
 
-8. **IN_PROGRESS** — Resolve identical-refresh conflict handling Final review also found a scalar positive crossing an accepted deletion; correcting before release.
+8. **COMPLETE** — Resolve identical-refresh conflict handling. Identical-refresh conflicts retry without erasing current proof; genuine identity changes, deletions and uncertain legacy changes remain conservative.
+
+Release: [v0.0.348](https://github.com/indigoxred/Negev/releases/tag/v0.0.348). [Verification record](../../releases/v0.0.348-verification.md).
