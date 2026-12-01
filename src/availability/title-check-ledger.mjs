@@ -275,10 +275,12 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         }
         const parts = witnesses(proof);
         if (status === 'available' && requireProof && !parts) status = 'unknown';
-        if (parts && parts.some(part =>
+        const multipart = status === 'available' && parts?.length > 1 ? proof.parts[0] : null;
+        if ((multipart && witnessRevisions.multipartWithdrawn(receipt, multipart,
+          proof.observationVersion ?? receipt.witnessVersion ?? 0)) || (parts && parts.some(part =>
           witnessRevisions.changed(part,receipt.witnessVersion ?? 0) ||
           changed('plex_card_change_events',receipt.changeId,'library_id=? AND rating_key=?',[part.libraryId,part.ratingKey]) ||
-          changed('shoko_file_change_events',receipt.shokoChangeId,'file_id=?',[part.fileId]))) {
+          changed('shoko_file_change_events',receipt.shokoChangeId,'file_id=?',[part.fileId])))) {
           requeueJob.run(receipt.anidbId,receipt.generation);
           return { state:'held', reason:'source_generation_changed' };
         }
@@ -287,8 +289,9 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
           return { state: 'held', reason: 'stale_claim' };
         }
         if (status === 'available') {
-          upsertProof.run(receipt.anidbId, receipt.episodeId, checkedMs,
+          const saved = upsertProof.run(receipt.anidbId, receipt.episodeId, checkedMs,
             parts ? JSON.stringify(parts) : null);
+          if (saved.changes === 1 && multipart) witnessRevisions.publishMultipart(receipt, multipart);
         } else {
           removeProof.run(receipt.anidbId, receipt.episodeId, checkedMs);
         }

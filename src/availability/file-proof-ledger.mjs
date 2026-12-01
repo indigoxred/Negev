@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { compositeComponents } from './multipart-proof-components.mjs';
 import { prepareCurrentFileProofRead } from './current-file-proof-read.mjs';
+import { createWitnessRevisions } from './witness-revisions.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -62,6 +63,7 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
     // saved source generation.
     if (discardPriorProofs) db.exec('DELETE FROM file_availability_proofs');
   } catch (error) { db.close(); throw error; }
+  const witnessRevisions = createWitnessRevisions(db);
   const upsert = db.prepare(`INSERT INTO file_availability_proofs
     (anidb_id,episode_id,file_id,library_id,rating_key,part_id,verified_ms,presentation,components_json)
     VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
@@ -155,6 +157,10 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
             AND p.part_id=? AND p.candidate_key=? LIMIT 1`);
         const components = compositeComponents(proof,revision,checkedMs);
         if (proof.parts !== undefined && !components) { db.exec('ROLLBACK'); return held(); }
+        const target = { anidbId, episodeId };
+        if (components && witnessRevisions.multipartWithdrawn(target, components[0], proof.observationVersion ?? 0)) {
+          db.exec('ROLLBACK'); return { state: 'held', reason: 'source_generation_changed' };
+        }
         if (components && components.some(part=>!sourceStillCurrent.get(part.libraryId,part.ratingKey,part.fileId,part.sourceUpdated,part.sourceObservedMs,anidbId,episodeId,card.observedMs,card.identitySignature,part.partId,part.storageKey))) {
           db.exec('ROLLBACK'); return {state:'held',reason:'source_generation_changed'};
         }
@@ -169,6 +175,7 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         const saved = upsert.run(anidbId, episodeId, proof.fileId,
           proof.libraryId, proof.ratingKey, proof.partId, checkedMs,
           proof.presentation ?? 'exact',components ? JSON.stringify(components) : null);
+        if (saved.changes === 1 && components) witnessRevisions.publishMultipart(target, components[0]);
         db.exec('COMMIT');
         return { state: saved.changes === 1 ? 'recorded' : 'stale' };
       } catch (error) { db.exec('ROLLBACK'); throw error; }

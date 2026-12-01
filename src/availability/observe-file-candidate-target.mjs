@@ -5,6 +5,11 @@ import { includesProvenFile } from './multipart-availability.mjs';
 
 const unknown = () => ({ state: 'unknown', reason: 'file_identity_unverified' });
 export const sourceGenerationChanged = () => ({ state: 'unknown', reason: 'source_generation_changed' });
+export const verifiedMultipartProof = (proof, observationVersion) => ({
+  ...proof,
+  ...(Number.isSafeInteger(observationVersion) ? { observationVersion } : {}),
+  parts: proof.parts.map(part => ({ ...part, metadataVersion: MULTIPART_METADATA_VERSION })),
+});
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const key = (value) => `${value.anidbId}:${value.episodeId}`;
 const sorted = values => JSON.stringify([...values].sort());
@@ -32,7 +37,7 @@ const metadataContradiction = (fresh,file,episode,target,part) => {
 // replacements, before allowing a multipart witness into the durable journal.
 export async function verifyMultipartMetadata({ proof, episode, target,
   readFileCandidate, readSourceRevision, sourceSnapshots, readFileMutationRevision,
-  mutationSnapshots, hasSourceChanged, onMetadataContradiction } = {}) {
+  mutationSnapshots, hasSourceChanged, hasWithdrawalChanged, onMetadataContradiction } = {}) {
   if (!Array.isArray(proof?.parts) || proof.parts.length < 2 ||
       proof.parts.length > 8 || !Array.isArray(episode?.files)) return unknown();
   const sources = proof.parts.map(part => {
@@ -41,7 +46,7 @@ export async function verifyMultipartMetadata({ proof, episode, target,
   });
   const mutations=proof.parts.map(part=>mutationSnapshots
     ? mutationSnapshots.get(part.fileId) : readFileMutationRevision?.(part.fileId));
-  const current = () => proof.parts.every((part,i) => {
+  const current = () => !hasWithdrawalChanged?.(proof.parts[0]) && proof.parts.every((part,i) => {
     if(hasSourceChanged?.(part))return false;
     if(readFileMutationRevision && mutations[i]!==readFileMutationRevision(part.fileId))return false;
     if(!readSourceRevision)return true;
@@ -80,7 +85,7 @@ export async function observeFileCandidateTarget({ candidate, target,
   publicLibraryIds, cardIndex, readPlex, shokoMount, plexMount, plexMounts,
   proveImpl, probeImpl = probePhysicalCandidate, now = Date.now,
   readShoko, readSourceRevision, readFileCandidate, readFileMutationRevision,
-  hasSourceChanged, onMetadataContradiction } = {}) {
+  hasSourceChanged, hasWithdrawalChanged, observationVersion, onMetadataContradiction } = {}) {
   if (!validId(target?.anidbId) || !validId(target.episodeId) ||
       !['series', 'movie'].includes(target.kind) ||
       candidate?.state !== 'candidate' || !validId(candidate.fileId) ||
@@ -161,10 +166,11 @@ export async function observeFileCandidateTarget({ candidate, target,
     if (result.multipart !== true || !includesProvenFile(result, candidate.fileId)) return unknown();
     const metadata=await verifyMultipartMetadata({proof:result.proof,episode,target,
       readSourceRevision,readFileCandidate,sourceSnapshots:revisions,readFileMutationRevision,
-      mutationSnapshots:mutations,hasSourceChanged,onMetadataContradiction});
+      mutationSnapshots:mutations,hasSourceChanged,hasWithdrawalChanged,onMetadataContradiction});
     if(metadata.state!=='verified')return metadata;
-    if (result.proof.parts.some(part => hasSourceChanged?.(part))) return sourceGenerationChanged();
-    return { ...result, proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:MULTIPART_METADATA_VERSION}))},
+    if (hasWithdrawalChanged?.(result.proof.parts[0]) ||
+        result.proof.parts.some(part => hasSourceChanged?.(part))) return sourceGenerationChanged();
+    return { ...result, proof:verifiedMultipartProof(result.proof, observationVersion),
       ...(metadata.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) };
 
   }

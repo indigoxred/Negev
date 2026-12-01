@@ -17,15 +17,24 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
     if (columns.some(c=>c.name==='components_json') && sql.includes('WHERE file_id=?')) sql=sql.replace('WHERE file_id=?',"WHERE file_id=?1 OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) p WHERE json_extract(p.value,'$.fileId')=?1))");
     return db.prepare(sql);
   };
-  const invalidateTitle = (where, params) => {
+  const invalidateTitle = (where, params, { scoped = false } = {}) => {
     const columns = db.prepare('PRAGMA table_info(title_check_positive_proofs)').all();
     if (!columns.some(c => c.name === 'proof_json')) return;
     const predicate = `EXISTS(SELECT 1 FROM title_check_positive_proofs p
       WHERE p.anidb_id=title_check_targets.anidb_id AND p.episode_id=title_check_targets.episode_id AND ${where})`;
     const affected = db.prepare(`SELECT DISTINCT anidb_id AS id FROM title_check_targets WHERE ${predicate}`).all(...params);
     db.prepare(`UPDATE title_check_targets SET state='pending',checked_ms=NULL WHERE ${predicate}`).run(...params);
-    for (const {id} of affected) db.prepare(`UPDATE title_check_jobs SET state=CASE WHEN state='done' THEN 'checking' ELSE state END,
-      version=version+1,lease_until_ms=0 WHERE anidb_id=?`).run(id);
+    // The matching multipart generation protects this target's in-flight
+    // receipt. Keep an unrelated target's claim in the same title job.
+    const requeue = scoped
+      ? `UPDATE title_check_jobs SET state='checking',version=version+1,lease_until_ms=0
+        WHERE anidb_id=? AND state='done'`
+      : `UPDATE title_check_jobs SET state=CASE WHEN state='done' THEN 'checking' ELSE state END,
+        version=version+1,lease_until_ms=0 WHERE anidb_id=?`;
+    if (affected.length) {
+      const job = db.prepare(requeue);
+      for (const { id } of affected) job.run(id);
+    }
     db.prepare(`DELETE FROM title_check_positive_proofs AS p WHERE ${where}`).run(...params);
   };
   const invalidateDirectComponents=(where,params)=>{
@@ -51,7 +60,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   return {
     invalidateEpisodeParts({ anidbId, episodeId, parts }) {
       const params = [anidbId, episodeId, JSON.stringify(parts)];
-      invalidateTitle(`p.anidb_id=? AND p.episode_id=? AND ${multipartMatches('p.proof_json')}`, params);
+      invalidateTitle(`p.anidb_id=? AND p.episode_id=? AND ${multipartMatches('p.proof_json')}`, params, { scoped: true });
       invalidateDirectComponents(`anidb_id=? AND episode_id=? AND ${multipartMatches('proof_components_json')}`, params);
       if (!db.prepare('PRAGMA table_info(file_availability_proofs)').all().some(c=>c.name==='components_json')) return;
       db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?

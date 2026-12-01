@@ -11,6 +11,7 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 import {createRequestCompletionReader} from '../src/requests/request-completion-history.mjs';
 import {openDirectAvailabilityQueue} from '../src/availability/direct-availability-queue.mjs';
 import {openPlexCardIndex} from '../src/availability/plex-card-index.mjs';
+import {openShokoInventoryLedger} from '../src/availability/shoko-inventory-worker.mjs';
 import {verifyCachedPositiveCoverage} from '../src/acquisition/verify-cached-positive-coverage.mjs';
 import {recentPublicCoverage} from '../src/availability/recent-public-coverage.mjs';
 
@@ -86,4 +87,43 @@ for(const mode of ['stable_after_index','withdrawn','keeps_changing'])test(`firs
   assert.equal(reads,2,'a witness-changing first read gets one fresh bounded observation');
   assert.deepEqual(result.uncertainEpisodeIds??[],mode==='stable_after_index'?[]:[1001]);
  }finally{cards.close();direct.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('a scoped multipart withdrawal retires only the matching acquisition cache witness', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'negev-multipart-cache-'));
+  const dbPath = path.join(root, 'state.sqlite');
+  const direct = openDirectAvailabilityQueue(dbPath);
+  const inventory = openShokoInventoryLedger(dbPath);
+  try {
+    const request = { id: 1, anidbId: 42, kind: 'series', episodeIds: [1001, 1002] };
+    const parts = [51, 52].map((fileId, index) => ({
+      fileId, libraryId: 102, ratingKey: 500, mediaId: 700, partId: 900 + index,
+    }));
+    const proof = { ...parts[0], parts };
+    const reads = [];
+    let gap = false;
+    const input = { request, cache: new Map(), ownedEpisodeIds: [1001, 1002], now: () => 1_000,
+      cached: { verifiedTargets: 0, targetCount: 2, availableEpisodeIds: [] },
+      readWitnessVersion: () => direct.getWitnessVersion(),
+      isWitnessCurrent: input => direct.isWitnessCurrent(input),
+      readShoko: async () => ({ state: 'ok', complete: true, files: [{ fileId: 51 }] }),
+      readPublic: async ({ episodeId }) => {
+        reads.push(episodeId);
+        return episodeId === 1001 && gap ? { state: 'unknown' } : { state: 'available', proof };
+      },
+    };
+    assert.deepEqual((await verifyCachedPositiveCoverage(input)).availableEpisodeIds, [1001, 1002]);
+    const withdrawn = inventory.withdrawContradictedProofs({ target: { anidbId: 42, episodeId: 1001 },
+      parts, observedMs: 1_000, expectedVersion: inventory.getWitnessVersion() });
+    assert.equal(withdrawn.state, 'invalidated');
+    gap = true;
+    const after = await verifyCachedPositiveCoverage(input);
+    assert.deepEqual(after.availableEpisodeIds, [1002]);
+    assert.deepEqual(after.uncertainEpisodeIds, [1001]);
+    assert.deepEqual(reads, [1001, 1002, 1001]);
+  } finally {
+    inventory.close();
+    direct.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

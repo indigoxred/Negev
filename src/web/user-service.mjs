@@ -298,7 +298,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
         readWitnessVersion: () => inventory.getWitnessVersion(),
-        hasObservationChanged: (part, version) => inventory.hasObservationChanged(part, version),
+        hasWitnessMutation: (part, version) => inventory.hasWitnessMutation(part, version),
+        hasMultipartWithdrawal: (target, part, version) => inventory.hasMultipartWithdrawal(target, part, version),
         onMetadataContradiction: contradiction => inventory.withdrawContradictedProofs({
           ...contradiction, observedMs: now() }) });
     }

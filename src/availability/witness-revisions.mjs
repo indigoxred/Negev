@@ -10,7 +10,12 @@ export function createWitnessRevisions(db) {
       source_id INTEGER NOT NULL,card_id INTEGER NOT NULL,version INTEGER NOT NULL,
       PRIMARY KEY(kind,source_id,card_id)) STRICT;
     CREATE TABLE IF NOT EXISTS availability_file_observation_revisions (
-      file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT`);
+      file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS availability_multipart_revisions (
+      anidb_id INTEGER NOT NULL,episode_id INTEGER NOT NULL,
+      library_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,media_id INTEGER NOT NULL,
+      published INTEGER NOT NULL DEFAULT 0,withdrawn INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(anidb_id,episode_id,library_id,rating_key,media_id)) STRICT`);
   const current=db.prepare('SELECT version FROM availability_witness_clock WHERE id=1');
   const advance = db.prepare('UPDATE availability_witness_clock SET version=version+1 WHERE id=1 RETURNING version');
   const change=(kind,id,cardId)=>{
@@ -23,6 +28,16 @@ export function createWitnessRevisions(db) {
     ON CONFLICT(file_id) DO UPDATE SET version=excluded.version`);
   const changed=db.prepare(`SELECT 1 FROM availability_witness_revisions WHERE version>?
     AND ((kind='file' AND source_id=?) OR (kind='card' AND source_id=? AND card_id=?)) LIMIT 1`);
+  const mediaKey = (target, part) =>
+    [target.anidbId, target.episodeId, part.libraryId, part.ratingKey, part.mediaId];
+  const multipartVersion = db.prepare(`SELECT published,withdrawn FROM availability_multipart_revisions
+    WHERE anidb_id=? AND episode_id=? AND library_id=? AND rating_key=? AND media_id=?`);
+  const setMultipartVersion = column => db.prepare(`INSERT INTO availability_multipart_revisions
+    (anidb_id,episode_id,library_id,rating_key,media_id,${column}) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(anidb_id,episode_id,library_id,rating_key,media_id)
+    DO UPDATE SET ${column}=excluded.${column}`);
+  const publishMultipart = setMultipartVersion('published');
+  const withdrawMultipart = setMultipartVersion('withdrawn');
   return {version:()=>current.get().version,
     fileVersion:id=>fileRevision.get(id)?.version??0,
     // Identical refreshes fence stale replies without invalidating the
@@ -31,6 +46,17 @@ export function createWitnessRevisions(db) {
     observationChanged:(part,version)=>
       (fileObservation.get(part.fileId)?.version??0)>version ||
       !!changed.get(version,part.fileId,part.libraryId,part.ratingKey),
+    // Publication and withdrawal share the source clock, but only fence the
+    // same episode and Media. A new publication cannot erase a withdrawal
+    // which an older positive still needs to see.
+    multipartChanged(target, part, version) {
+      const row = multipartVersion.get(...mediaKey(target, part));
+      return (row?.published ?? 0) > version || (row?.withdrawn ?? 0) > version;
+    },
+    multipartWithdrawn: (target, part, version) =>
+      (multipartVersion.get(...mediaKey(target, part))?.withdrawn ?? 0) > version,
+    publishMultipart: (target, part) => publishMultipart.run(...mediaKey(target, part), advance.get().version),
+    withdrawMultipart: (target, part) => withdrawMultipart.run(...mediaKey(target, part), advance.get().version),
     changeFile:id=>change('file',id,0),
     changeCard:(libraryId,ratingKey)=>change('card',libraryId,ratingKey),
     changed:(part,version)=>!!changed.get(version,part.fileId,part.libraryId,part.ratingKey)};

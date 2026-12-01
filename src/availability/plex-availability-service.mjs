@@ -1,4 +1,3 @@
-import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { readShokoEpisodeFiles } from './shoko-episode-files.mjs';
 import { readPlexSectionKeys } from './plex-section-keys.mjs';
 import { readPlexItemParts } from './plex-item-parts.mjs';
@@ -6,7 +5,8 @@ import { openPlexCardIndex } from './plex-card-index.mjs';
 import { createPlexCardPageWorker, indexPlexCardPage,
   retryOnePlexCard } from './plex-card-page-worker.mjs';
 import { observeIndexedTarget } from './observe-indexed-target.mjs';
-import { observeFileCandidateTarget, sourceGenerationChanged, verifyMultipartMetadata } from './observe-file-candidate-target.mjs';
+import { observeFileCandidateTarget, sourceGenerationChanged, verifiedMultipartProof,
+  verifyMultipartMetadata } from './observe-file-candidate-target.mjs';
 import { readShokoFileCandidate } from './shoko-file-candidate.mjs';
 import { observePublicTarget } from './observe-public-target.mjs';
 import { readPlexGuidCards } from './plex-guid-cards.mjs';
@@ -40,7 +40,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   shokoApiKey, plexBaseUrl, plexToken, publicSections, shokoMount,
   plexMount, plexMounts, guidProbe = false, sourcePolicy = null,
   fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision,
-  readFileMutationRevision, readWitnessVersion, hasObservationChanged, onMetadataContradiction } = {}) {
+  readFileMutationRevision, readWitnessVersion, hasWitnessMutation,
+  hasMultipartWithdrawal, onMetadataContradiction } = {}) {
   if (!validSections(publicSections) ||
       typeof shokoBaseUrl !== 'string' || !shokoBaseUrl ||
       typeof shokoApiKey !== 'string' || !shokoApiKey ||
@@ -157,7 +158,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     // Capture the watermark before awaiting it, then compare only its witnesses.
     const expectedVersion = readWitnessVersion?.();
     return {
-      hasSourceChanged: part => hasObservationChanged?.(part, expectedVersion),
+      observationVersion: expectedVersion,
+      hasSourceChanged: part => hasWitnessMutation?.(part, expectedVersion),
+      hasWithdrawalChanged: part => hasMultipartWithdrawal?.(target, part, expectedVersion),
       onMetadataContradiction: canWithdraw && onMetadataContradiction ? contradiction =>
         sameScope(generation)
           ? onMetadataContradiction({ target, ...contradiction, expectedVersion })
@@ -199,7 +202,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           readSourceRevision, sourceSnapshots, readFileMutationRevision, mutationSnapshots, ...sourceFence,
           readFileCandidate:input=>readShokoFileCandidate({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...input,fetchImpl})});
         if(metadata.state!=='verified')return metadata;
-        if (rechecked.proof.parts.some(sourceFence.hasSourceChanged)) return sourceGenerationChanged();
+        if (sourceFence.hasWithdrawalChanged(rechecked.proof.parts[0]) ||
+            rechecked.proof.parts.some(sourceFence.hasSourceChanged)) return sourceGenerationChanged();
       }
       if(!sameScope(generation)) return changedCard();
       const saved=index.recordCard({ libraryId: proof.libraryId,
@@ -209,7 +213,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const cardRevision = index.getCardRevision({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey });
       return cardRevision ? { ...result, cardRevision,
-        ...(result.multipart?{proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:MULTIPART_METADATA_VERSION}))}}:{}),
+        ...(result.multipart?{proof:verifiedMultipartProof(result.proof, sourceFence.observationVersion)}:{}),
         ...(metadata?.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) } : changedCard();
     } catch { return changedCard(); }
   };

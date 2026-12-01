@@ -159,11 +159,13 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     AND verified_ms>? AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
   return {
     getWitnessVersion() { return witnessRevisions.version(); },
-    isWitnessCurrent({proof,version} = {}) {
+    isWitnessCurrent({target,proof,version} = {}) {
       const parts=proof?.parts??(proof?[proof]:[]);
       return validTime(version) && Array.isArray(parts) && parts.length>0 && parts.length<=8 &&
         parts.every(part=>validId(part?.fileId)&&validId(part.libraryId)&&validId(part.ratingKey)&&
-          !witnessRevisions.changed(part,version));
+          !witnessRevisions.changed(part,version)) &&
+        (!proof?.parts || (validId(target?.anidbId) && validId(target.episodeId) && validId(parts[0]?.mediaId) &&
+          !witnessRevisions.multipartWithdrawn(target, parts[0], version)));
     },
     getObservation({ anidbId, episodeId }) {
       if (!validId(anidbId) || !validId(episodeId)) {
@@ -346,7 +348,10 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           db.exec('COMMIT'); begun = false;
           return { state: 'held', reason: 'card_changed' };
         }
-        if(proof && (proof.parts??[proof]).some(part=>witnessRevisions.changed(part,receipt.witnessVersion??0))){
+        const multipart = proof?.parts?.[0];
+        if ((multipart && witnessRevisions.multipartWithdrawn(receipt.target, multipart,
+          proof.observationVersion ?? receipt.witnessVersion ?? 0)) ||
+          (proof && (proof.parts??[proof]).some(part=>witnessRevisions.changed(part,receipt.witnessVersion??0)))) {
           releaseChanged.run(checkedMs,receipt.target.anidbId,receipt.target.episodeId,receipt.observedMs,receipt.version);
           db.exec('COMMIT');begun=false;return {state:'held',reason:'source_generation_changed'};
         }
@@ -360,6 +365,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           proof?.parts ? JSON.stringify(proof.parts) : null,
           receipt.target.anidbId, receipt.target.episodeId,
           receipt.observedMs, receipt.version);
+        if (updated.changes === 1 && multipart) witnessRevisions.publishMultipart(receipt.target, multipart);
         db.exec('COMMIT'); begun = false;
         return updated.changes === 1 ? { state: 'recorded' } :
           { state: 'held', reason: 'stale_claim' };

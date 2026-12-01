@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { combinedMultipartProof, includesProvenFile } from './multipart-availability.mjs';
+import { combinedMultipartProof, includesProvenFile, multipartCoverageGroups } from './multipart-availability.mjs';
 import { evaluateExactAvailability } from './exact-availability.mjs';
 import { provePhysicalPlexPart } from './physical-plex-part.mjs';
 
@@ -224,17 +224,12 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
       typeof onMetadataContradiction==='function') {
     // Every physical member of this card is present, but its fresh coverage
     // contradicts the saved full-episode witness. Withdraw it immediately.
-    const groups=new Map();
-    for(const part of provenParts){const key=[part.libraryId,part.ratingKey,part.mediaId].join(':');
-      if(!groups.has(key))groups.set(key,[]);groups.get(key).push(part);}
-    for(const group of groups.values()) {
-      group.sort((a,b)=>a.partIndex-b.partIndex);
-      if(group.length<2 || group.length>8 || !Number.isSafeInteger(group[0].mediaId) ||
-          group.some((part,i)=>part.partIndex!==i || part.partCount!==group.length) ||
-          ['fileId','partId','storageKey'].some(key=>new Set(group.map(part=>part[key])).size!==group.length))continue;
-      const withdrawal = onMetadataContradiction({ parts: group });
-      if (withdrawal?.state === 'held') return { state: 'held', reason: 'source_generation_changed' };
+    let conflicted = false;
+    for (const { parts, complete } of multipartCoverageGroups({ target, files, provenParts })) {
+      if (complete) continue;
+      if (onMetadataContradiction({ parts })?.state === 'held') conflicted = true;
     }
+    if (conflicted) return { state: 'held', reason: 'source_generation_changed' };
   }
   if (result.state === 'held') return result;
   if (unmapped) return unknown('path_mapping_failed');

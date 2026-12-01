@@ -56,7 +56,7 @@ export async function verifyCachedPositiveCoverage({ request, cached,
     try { revision = readRevision(target); } catch { uncertain.add(id); continue; }
     let witnessStale = false;
     if (saved?.state === 'available' && isWitnessCurrent) {
-      try { witnessStale = !isWitnessCurrent({proof:saved.proof,version:saved.witnessVersion}); }
+      try { witnessStale = !isWitnessCurrent({target,proof:saved.proof,version:saved.witnessVersion}); }
       catch { witnessStale = true; }
     }
     if (saved && saved.until > now() && saved.revision === revision && !witnessStale) {
@@ -95,14 +95,14 @@ export async function verifyCachedPositiveCoverage({ request, cached,
         // witness. Re-observe once from a new fence; never re-stamp that receipt.
         const changed = result?.reason === 'card_changed_during_observation' ||
           result?.state === 'available' && isWitnessCurrent &&
-          !isWitnessCurrent({proof:result.proof,version:witnessVersion});
+          !isWitnessCurrent({target,proof:result.proof,version:witnessVersion});
         if (changed && mayRefresh && !controller.signal.aborted) {
           revision=readRevision(target);
           return observe(false);
         }
         if (result?.state === 'available' && isWitnessCurrent) {
           proof = result.proof;
-          if (!isWitnessCurrent({proof,version:witnessVersion})) return 'uncertain';
+          if (!isWitnessCurrent({target,proof,version:witnessVersion})) return 'uncertain';
         }
         return result?.state === 'available' ? 'available' : 'uncertain';
       };
@@ -114,7 +114,7 @@ export async function verifyCachedPositiveCoverage({ request, cached,
           }, timeoutMs); })]);
         if (readRevision(target) !== revision) state = 'uncertain';
         if (state === 'available' && isWitnessCurrent &&
-            !isWitnessCurrent({proof,version:witnessVersion})) state = 'uncertain';
+            !isWitnessCurrent({target,proof,version:witnessVersion})) state = 'uncertain';
       } catch { state = 'uncertain'; }
       finally { clearTimeout(timer); }
       sweep.visited.set(id,revision);
@@ -132,11 +132,12 @@ export async function verifyCachedPositiveCoverage({ request, cached,
   // initial cache hit). Fence the complete result synchronously before it can
   // become durable request-completion evidence.
   for (const id of confirmed) {
+    const target = targetFor(id);
     const saved = cache.get(keyFor(id));
     let current = false;
     try {
-      current = saved?.state === 'available' && saved.revision === readRevision(targetFor(id)) &&
-        (!isWitnessCurrent || isWitnessCurrent({proof:saved.proof,version:saved.witnessVersion}));
+      current = saved?.state === 'available' && saved.revision === readRevision(target) &&
+        (!isWitnessCurrent || isWitnessCurrent({target,proof:saved.proof,version:saved.witnessVersion}));
     } catch { /* Source changes remain uncertainty, never absence. */ }
     if (!current) { confirmed.delete(id); uncertain.add(id); }
   }

@@ -299,9 +299,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     if (previous && (identityChanged || hintChanged || metadataChanged)) {
       invalidateProvenFile(item.fileId, observedMs);
     }
-    if (previous?.observedMs !== observedMs || identityChanged || hintChanged || metadataChanged) {
-      witnessRevisions.observeFile(item.fileId);
-    }
+    witnessRevisions.observeFile(item.fileId);
     if(signatureProvided)saveMetadataSignature.run(item.fileId,item.metadataSignature);
     save.run(item.fileId, item.updated, item.state, pairsJson,
       seenPass, observedMs);
@@ -319,8 +317,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   }
   return {
     getWitnessVersion: () => witnessRevisions.version(),
-    hasObservationChanged: (part, expectedVersion) =>
-      witnessRevisions.observationChanged(part, expectedVersion),
+    hasWitnessMutation: (part, expectedVersion) => witnessRevisions.changed(part, expectedVersion),
+    hasMultipartWithdrawal: (target, part, expectedVersion) =>
+      witnessRevisions.multipartWithdrawn(target, part, expectedVersion),
     getFileMutationRevision(fileId) {
       if(!validId(fileId))throw new TypeError('Invalid Shoko file ID');
       return witnessRevisions.fileVersion(fileId);
@@ -350,9 +349,10 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     },
     withdrawContradictedProofs({ target, parts, contradicted = parts,
       changedFileId, expectedVersion, observedMs }) {
-      const validPart = part => [part?.fileId, part?.libraryId, part?.ratingKey, part?.partId].every(validId);
+      const validPart = part => [part?.fileId, part?.libraryId, part?.ratingKey, part?.partId, part?.mediaId].every(validId);
       if (!validId(target?.anidbId) || !validId(target.episodeId) ||
           !Array.isArray(parts) || parts.length < 2 || parts.length > 8 || !parts.every(validPart) ||
+          !parts.every(part => ['libraryId', 'ratingKey', 'mediaId'].every(key => part[key] === parts[0][key])) ||
           !Array.isArray(contradicted) || contradicted.length === 0 ||
           !contradicted.every(part => parts.includes(part)) ||
           (changedFileId !== undefined && !parts.some(part => part.fileId === changedFileId)) ||
@@ -361,12 +361,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       db.exec('BEGIN IMMEDIATE');
       try {
         let result;
-        if (parts.some(part => witnessRevisions.observationChanged(part, expectedVersion))) {
+        if (parts.some(part => witnessRevisions.observationChanged(part, expectedVersion)) ||
+            witnessRevisions.multipartChanged(target, parts[0], expectedVersion)) {
           result = held('source_generation_changed');
         } else if (changedFileId !== undefined) {
           result = retireInventoryFile(changedFileId, observedMs);
         } else {
           invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
+          witnessRevisions.withdrawMultipart(target, parts[0]);
           result = { state: 'invalidated' };
         }
         db.exec('COMMIT');
