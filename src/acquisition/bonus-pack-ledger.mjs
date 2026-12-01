@@ -131,6 +131,8 @@ export function createBonusPackLedger(db) {
           existing.input_json === JSON.stringify(canonical)
           ? currentPlan(attemptId) : held('bonus_plan_conflict');
         if (parent.status !== 'reserved' || terminated(attemptId) ||
+            (hasTable('acquisition_releases') &&
+              db.prepare('SELECT 1 FROM acquisition_releases WHERE attempt_id=?').get(attemptId)) ||
             db.prepare('SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attemptId)) return held('dispatch_already_begun');
         const main = db.prepare('SELECT * FROM acquisition_file_plans WHERE attempt_id=?').all(attemptId);
         if (!main.length) return held('main_plan_missing');

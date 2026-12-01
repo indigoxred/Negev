@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { rememberIdFloor } from '../runtime/durable-id.mjs';
+import { initializeAccountDeletionReleases } from '../acquisition/account-deletion-releases.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
@@ -13,10 +14,12 @@ const RESERVATION_CHILD_TABLES = ['acquisition_target_claims', 'acquisition_file
   'acquisition_bonus_files', 'acquisition_bonus_plans', 'acquisition_releases',
   'acquisition_release_choices'];
 const EXTERNAL_ATTEMPT_TABLES = ['handoff_intents', 'pure_move_intents', 'completion_checks',
-  'start_checks', 'recognition_recoveries', 'acquisition_dispatch_refusals',
+  'pure_move_completion_checks', 'start_checks', 'recognition_recoveries',
+  'acquisition_rejections', 'acquisition_dispatch_refusals',
   'acquisition_start_rejections', 'acquisition_retirements',
   'acquisition_prestart_mismatch_retirements', 'acquisition_stall_retirement_intents',
-  'acquisition_media_retirement_intents'];
+  'acquisition_media_retirement_intents', 'shoko_rescan_attempts', 'shoko_rescan_files',
+  'shoko_recovery_observations'];
 
 // Permanently removes a disabled account and its requests, in one
 // transaction. A request that already started a download keeps its record,
@@ -86,11 +89,11 @@ export function deleteAccount(dbPath, { adminUserId, userId }) {
       if (has('acquisition_attempts')) rememberIdFloor(db, 'acquisition_attempts');
       // Retain settled refusal receipts when a sibling download requires this
       // request's history. Otherwise remove only demonstrably unsent attempts.
-      for (const attempt of refused) if (!startedIds.has(attempt.request_id)) {
-        reservations.push(attempt.id);
-      }
       const removableAttempts = new Set(reservations.filter(id => !startedIds.has(
         db.prepare('SELECT request_id FROM acquisition_attempts WHERE id=?').get(id).request_id)));
+      for (const attempt of refused) if (!startedIds.has(attempt.request_id)) {
+        removableAttempts.add(attempt.id);
+      }
       if (has('acquisition_unsent_replacements')) {
         // Preserve a complete journal chain when either endpoint is retained
         // download history (including an endpoint owned by another account).
@@ -110,6 +113,23 @@ export function deleteAccount(dbPath, { adminUserId, userId }) {
           }
         }
         for(const id of removableAttempts) db.prepare('DELETE FROM acquisition_unsent_replacements WHERE attempt_id=? OR replacement_attempt_id=?').run(id,id);
+      }
+      const retainedReservations = reservations.filter(id => !removableAttempts.has(id));
+      if (retainedReservations.length) {
+        initializeAccountDeletionReleases(db);
+        const release = db.prepare(`INSERT OR IGNORE INTO acquisition_releases(attempt_id,released_ms)
+          SELECT id,MAX(updated_ms,?) FROM acquisition_attempts WHERE id=?`);
+        const receipt = db.prepare('INSERT OR IGNORE INTO acquisition_account_deletion_releases(attempt_id) VALUES (?)');
+        const clearTargets = db.prepare('UPDATE acquisition_target_claims SET active=0 WHERE attempt_id=? AND active=1');
+        const clearBonuses = has('acquisition_bonus_files') ? db.prepare(`UPDATE acquisition_bonus_files
+          SET active=0,status='skipped',reason='account_deleted' WHERE attempt_id=? AND active=1`) : null;
+        const nowMs = Date.now();
+        for (const attemptId of retainedReservations) {
+          release.run(nowMs, attemptId);
+          receipt.run(attemptId);
+          clearTargets.run(attemptId);
+          clearBonuses?.run(attemptId);
+        }
       }
       for (const attemptId of removableAttempts) {
         if(has('acquisition_dispatch_refusals')) db.prepare('DELETE FROM acquisition_dispatch_refusals WHERE attempt_id=?').run(attemptId);
