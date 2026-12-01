@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { createFileProofInvalidator } from './file-proof-invalidator.mjs';
+import { createWitnessRevisions } from './witness-revisions.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -224,7 +225,8 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   const markDelivered = db.prepare(`UPDATE shoko_file_change_events SET
     delivered=1 WHERE id=? AND delivered=0`);
   let invalidateDirect = null;
-  const invalidateFileProof = createFileProofInvalidator(db);
+  const witnessRevisions = createWitnessRevisions(db);
+  const invalidateFileProof = createFileProofInvalidator(db, { witnessRevisions });
   const invalidateProvenFile = (fileId, observedMs) => {
     if (!invalidateDirect) {
       const columns = new Set(db.prepare(
@@ -240,6 +242,18 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     }
     invalidateDirect?.run(observedMs, fileId);
     invalidateFileProof.invalidateFile(fileId);
+  };
+  const retireInventoryFile = (fileId, observedMs) => {
+    const previous = find.get(fileId);
+    const fencedMs = Math.max(observedMs, (previous?.observedMs ?? -1) + 1);
+    if (!Number.isSafeInteger(fencedMs)) return held('invalid_file_event');
+    invalidateProvenFile(fileId, fencedMs);
+    if (previous) {
+      markEventUnverified.run(fencedMs, fileId);
+      removePairs.run(fileId);
+      removeHint.run(fileId);
+    }
+    return { state: 'invalidated', fileId };
   };
   function saveObservation(item, seenPass, observedMs) {
     const previous = find.get(item.fileId);
@@ -285,6 +299,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     if (previous && (identityChanged || hintChanged || metadataChanged)) {
       invalidateProvenFile(item.fileId, observedMs);
     }
+    if (previous?.observedMs !== observedMs || identityChanged || hintChanged || metadataChanged) {
+      witnessRevisions.observeFile(item.fileId);
+    }
     if(signatureProvided)saveMetadataSignature.run(item.fileId,item.metadataSignature);
     save.run(item.fileId, item.updated, item.state, pairsJson,
       seenPass, observedMs);
@@ -301,9 +318,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     for (const pair of pairs) addPair.run(item.fileId, pair.anidbId, pair.episodeId);
   }
   return {
+    getWitnessVersion: () => witnessRevisions.version(),
+    hasObservationChanged: (part, expectedVersion) =>
+      witnessRevisions.observationChanged(part, expectedVersion),
     getFileMutationRevision(fileId) {
       if(!validId(fileId))throw new TypeError('Invalid Shoko file ID');
-      return invalidateFileProof.getFileMutationRevision(fileId);
+      return witnessRevisions.fileVersion(fileId);
     },
     getOldestProvisionalFile({ beforeMs } = {}) {
       if (!Number.isSafeInteger(beforeMs) || beforeMs < 0) {
@@ -323,21 +343,34 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           observedMs < 0) return held('invalid_file_event');
       db.exec('BEGIN IMMEDIATE');
       try {
-        const previous = find.get(fileId);
-        const fencedMs = Math.max(observedMs,
-          (previous?.observedMs ?? -1) + 1);
-        if (!Number.isSafeInteger(fencedMs)) {
-          db.exec('ROLLBACK');
-          return held('invalid_file_event');
-        }
-        invalidateProvenFile(fileId, fencedMs);
-        if (previous) {
-          markEventUnverified.run(fencedMs, fileId);
-          removePairs.run(fileId);
-          removeHint.run(fileId);
+        const result = retireInventoryFile(fileId, observedMs);
+        db.exec('COMMIT');
+        return result;
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+    withdrawContradictedProofs({ target, parts, contradicted = parts,
+      changedFileId, expectedVersion, observedMs }) {
+      const validPart = part => [part?.fileId, part?.libraryId, part?.ratingKey, part?.partId].every(validId);
+      if (!validId(target?.anidbId) || !validId(target.episodeId) ||
+          !Array.isArray(parts) || parts.length < 2 || parts.length > 8 || !parts.every(validPart) ||
+          !Array.isArray(contradicted) || contradicted.length === 0 ||
+          !contradicted.every(part => parts.includes(part)) ||
+          (changedFileId !== undefined && !parts.some(part => part.fileId === changedFileId)) ||
+          !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 ||
+          !Number.isSafeInteger(observedMs) || observedMs < 0) return held('invalid_contradiction');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        let result;
+        if (parts.some(part => witnessRevisions.observationChanged(part, expectedVersion))) {
+          result = held('source_generation_changed');
+        } else if (changedFileId !== undefined) {
+          result = retireInventoryFile(changedFileId, observedMs);
+        } else {
+          invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
+          result = { state: 'invalidated' };
         }
         db.exec('COMMIT');
-        return { state: 'invalidated', fileId };
+        return result;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     deliverPendingChanges({ handle, limit = 100 } = {}) {

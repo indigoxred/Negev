@@ -232,7 +232,8 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
       if(group.length<2 || group.length>8 || !Number.isSafeInteger(group[0].mediaId) ||
           group.some((part,i)=>part.partIndex!==i || part.partCount!==group.length) ||
           ['fileId','partId','storageKey'].some(key=>new Set(group.map(part=>part[key])).size!==group.length))continue;
-      for(const part of group)onMetadataContradiction(part.fileId);
+      const withdrawal = onMetadataContradiction({ parts: group });
+      if (withdrawal?.state === 'held') return { state: 'held', reason: 'source_generation_changed' };
     }
   }
   if (result.state === 'held') return result;

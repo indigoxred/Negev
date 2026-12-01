@@ -297,7 +297,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
-        onMetadataContradiction:fileId=>inventory.invalidateFileEvent({fileId,observedMs:now()}) });
+        readWitnessVersion: () => inventory.getWitnessVersion(),
+        hasObservationChanged: (part, version) => inventory.hasObservationChanged(part, version),
+        onMetadataContradiction: contradiction => inventory.withdrawContradictedProofs({
+          ...contradiction, observedMs: now() }) });
     }
     if (fileBackfill) {
       // Resume the saved sweep and bounded proofs after restart. Accepted

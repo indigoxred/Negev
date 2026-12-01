@@ -4,34 +4,35 @@ import { probePhysicalCandidate } from './physical-plex-part.mjs';
 import { includesProvenFile } from './multipart-availability.mjs';
 
 const unknown = () => ({ state: 'unknown', reason: 'file_identity_unverified' });
+export const sourceGenerationChanged = () => ({ state: 'unknown', reason: 'source_generation_changed' });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const key = (value) => `${value.anidbId}:${value.episodeId}`;
 const sorted = values => JSON.stringify([...values].sort());
 const sameSource = (a,b) => a && b && a.updated===b.updated && a.observedMs===b.observedMs;
-const matchesEpisodeFile = (fresh,file,episode,target,part) => {
-  if(fresh?.state!=='candidate'||fresh.fileId!==file.fileId||fresh.size!==file.size||
+const metadataContradiction = (fresh,file,episode,target,part) => {
+  if(fresh.fileId!==file.fileId||fresh.size!==file.size||
       fresh.anidbFileId!==file.anidbFileId||fresh.releaseEvidence!==(file.releaseEvidence??'registered')||
       !Array.isArray(fresh.sourcePaths)||!Array.isArray(file.sourcePaths)||
-      sorted(fresh.sourcePaths)!==sorted(file.sourcePaths)||!Array.isArray(fresh.pairs)||
-      !Array.isArray(file.episodeIds)||sorted(fresh.pairs.filter(p=>p.anidbId===target.anidbId).map(p=>p.episodeId))!==sorted(file.episodeIds))return false;
+      sorted(fresh.sourcePaths)!==sorted(file.sourcePaths))return 'file';
   const identity=fresh.identities?.find(p=>p.anidbId===target.anidbId&&p.episodeId===target.episodeId);
-  if(identity?.shokoEpisodeId!==episode.shokoEpisodeId||identity?.shokoSeriesId!==episode.shokoSeriesId)return false;
+  if(identity?.shokoEpisodeId!==episode.shokoEpisodeId||identity?.shokoSeriesId!==episode.shokoSeriesId)return 'episode';
   // A true Movie card is bound to the TMDB identity selected during its
   // physical proof. Extra current mappings do not revoke that identity, and
   // native Shoko episode cards use their episode/show identity instead.
   if(part?.tmdbMovieId!==undefined && (!validId(part.tmdbMovieId) ||
-      !Array.isArray(identity.tmdbMovieIds) || !identity.tmdbMovieIds.includes(part.tmdbMovieId)))return false;
+      !Array.isArray(identity.tmdbMovieIds) || !identity.tmdbMovieIds.includes(part.tmdbMovieId)))return 'episode';
   const coverage=fresh.coverage??fresh.pairs.map(p=>({episodeId:p.episodeId,start:0,end:100}));
-  if(!Array.isArray(coverage)||!Array.isArray(file.coverage))return false;
+  if(!Array.isArray(coverage)||!Array.isArray(file.coverage))return 'episode';
   const ranges=values=>values.filter(p=>p.episodeId===target.episodeId).map(p=>JSON.stringify([p.start,p.end]));
-  return sorted(ranges(coverage))===sorted(ranges(file.coverage));
+  return sorted(ranges(coverage))===sorted(ranges(file.coverage)) ? null : 'episode';
 };
 
 // A current inventory timestamp alone does not prove the coverage in an
 // episode response. Re-read each selected file, including unchanged-timestamp
 // replacements, before allowing a multipart witness into the durable journal.
 export async function verifyMultipartMetadata({ proof, episode, target,
-  readFileCandidate, readSourceRevision, sourceSnapshots, readFileMutationRevision, mutationSnapshots, onMetadataContradiction } = {}) {
+  readFileCandidate, readSourceRevision, sourceSnapshots, readFileMutationRevision,
+  mutationSnapshots, hasSourceChanged, onMetadataContradiction } = {}) {
   if (!Array.isArray(proof?.parts) || proof.parts.length < 2 ||
       proof.parts.length > 8 || !Array.isArray(episode?.files)) return unknown();
   const sources = proof.parts.map(part => {
@@ -41,28 +42,33 @@ export async function verifyMultipartMetadata({ proof, episode, target,
   const mutations=proof.parts.map(part=>mutationSnapshots
     ? mutationSnapshots.get(part.fileId) : readFileMutationRevision?.(part.fileId));
   const current = () => proof.parts.every((part,i) => {
+    if(hasSourceChanged?.(part))return false;
     if(readFileMutationRevision && mutations[i]!==readFileMutationRevision(part.fileId))return false;
     if(!readSourceRevision)return true;
     const live=readSourceRevision(part.fileId)??null;
     return sources[i] ? sameSource(sources[i],live) : live===null;
   });
   for (const [i,part] of proof.parts.entries()) {
-    if(!current())return unknown();
+    if(!current())return sourceGenerationChanged();
     let fresh;
     try { fresh=await readFileCandidate({fileId:part.fileId}); }
     catch { return {state:'unknown',reason:'observer_incomplete'}; }
+    if(!current())return sourceGenerationChanged();
     if(fresh?.reason==='read_budget_exhausted')return fresh;
     if(fresh?.state!=='candidate')return {state:'unknown',reason:'observer_incomplete'};
     const file=episode.files.find(file=>file.fileId===part.fileId);
-    if(!file||!matchesEpisodeFile(fresh,file,episode,target,part)) {
-      onMetadataContradiction?.(part.fileId);
+    if(!file)return unknown();
+    const contradiction=metadataContradiction(fresh,file,episode,target,part);
+    if(contradiction) {
+      const withdrawal = onMetadataContradiction?.({ parts: proof.parts, contradicted: [part],
+        ...(contradiction === 'file' ? { changedFileId: part.fileId } : {}) });
+      if (withdrawal?.state === 'held') return sourceGenerationChanged();
       return unknown();
     }
     if(sources[i] && fresh.updated!==sources[i].updated)return unknown();
   }
   // The last asynchronous read may invalidate any earlier member. Check the
   // entire captured set together before publishing even a live witness.
-  if(!current())return unknown();
   return {state:'verified',...(sources.every(Boolean)
     ? {sourceRevisions:sources.map((source,i)=>({...source,fileId:proof.parts[i].fileId,metadataVersion:MULTIPART_METADATA_VERSION}))} : {})};
 }
@@ -73,7 +79,8 @@ export async function verifyMultipartMetadata({ proof, episode, target,
 export async function observeFileCandidateTarget({ candidate, target,
   publicLibraryIds, cardIndex, readPlex, shokoMount, plexMount, plexMounts,
   proveImpl, probeImpl = probePhysicalCandidate, now = Date.now,
-  readShoko, readSourceRevision, readFileCandidate, readFileMutationRevision, onMetadataContradiction } = {}) {
+  readShoko, readSourceRevision, readFileCandidate, readFileMutationRevision,
+  hasSourceChanged, onMetadataContradiction } = {}) {
   if (!validId(target?.anidbId) || !validId(target.episodeId) ||
       !['series', 'movie'].includes(target.kind) ||
       candidate?.state !== 'candidate' || !validId(candidate.fileId) ||
@@ -150,10 +157,13 @@ export async function observeFileCandidateTarget({ candidate, target,
     const result = await observeIndexedTarget({ target: { ...target, fileId: candidate.fileId },
       publicLibraryIds, cardIndex, readShoko: async () => episode, readPlex,
       shokoMount, plexMount, plexMounts, proveImpl, probeImpl, now, includeProof: true, onMetadataContradiction });
+    if (result.reason === 'source_generation_changed') return sourceGenerationChanged();
     if (result.multipart !== true || !includesProvenFile(result, candidate.fileId)) return unknown();
     const metadata=await verifyMultipartMetadata({proof:result.proof,episode,target,
-      readSourceRevision,readFileCandidate,sourceSnapshots:revisions,readFileMutationRevision,mutationSnapshots:mutations,onMetadataContradiction});
+      readSourceRevision,readFileCandidate,sourceSnapshots:revisions,readFileMutationRevision,
+      mutationSnapshots:mutations,hasSourceChanged,onMetadataContradiction});
     if(metadata.state!=='verified')return metadata;
+    if (result.proof.parts.some(part => hasSourceChanged?.(part))) return sourceGenerationChanged();
     return { ...result, proof:{...result.proof,parts:result.proof.parts.map(part=>({...part,metadataVersion:MULTIPART_METADATA_VERSION}))},
       ...(metadata.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) };
 
