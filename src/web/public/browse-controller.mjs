@@ -2,6 +2,8 @@ import { catalogueAvailability } from './card-availability.mjs';
 import { observeCatalogueContinuation, createCataloguePrefetchBudget } from './search-pages.mjs';
 import { parseConsumerRoute, titleRoute, seasonRoute } from './consumer-route.mjs';
 
+const LIBRARY_WINDOW_MAX_AGE_MS = 60_000;
+
 // Owns catalogue browse pages, filters, continuation observers and pacing budgets. Construction does not register event handlers.
 export function createBrowseController({
   airingResponses,
@@ -207,22 +209,35 @@ export function createBrowseController({
     browsePageObservers[view] = { observer, marker };
   }
 
-  async function loadLibrary(append = false, continuation = null, { fromTitle = false, originId } = {}) {
+  async function loadLibrary(append = false, continuation = null,
+    { fromTitle = false, originId, retryPages = 1 } = {}) {
     if (!append) { stopLibraryPageObserver(); prefetchBudgets.library.reset(); }
     const route = location.hash;
     const session = sessionResponses.current();
-    const epoch = libraryResponses.invalidate();
     const userId = state.user?.id;
-    const hideAdult = state.showAdult === false;
+    const adultAllowed = state.user?.adultAllowed;
+    const hideAdult = state.showAdult === false || adultAllowed === false;
     const list = byId('library-list');
     const notice=byId('library-state');
     const prior = libraryWindow;
     const previous = state.libraryLoaded && prior?.session === session && prior.userId === userId &&
-      prior.route === route && prior.hideAdult === hideAdult
+      prior.route === route && prior.hideAdult === hideAdult && prior.adultAllowed === adultAllowed
       ? prior : null;
+    if (append && (!previous || previous.partial || state.libraryAfter == null)) return;
+    const epoch = libraryResponses.invalidate();
     const current = () => sessionResponses.isCurrent(session) &&
       libraryResponses.isCurrent(epoch) && state.user?.id === userId &&
-      (state.showAdult === false) === hideAdult && location.hash === route;
+      state.user?.adultAllowed === adultAllowed &&
+      (state.showAdult === false || adultAllowed === false) === hideAdult && location.hash === route;
+    const showRetry = (text, pages) => {
+      notice.replaceChildren(element('span', text));
+      const retry = element('button', 'Retry', 'quiet');
+      retry.type = 'button';
+      retry.addEventListener('click', () => {
+        if (current()) return loadLibrary(false, null, { fromTitle, originId, retryPages: pages });
+      });
+      notice.append(retry);
+    };
     const readPage = (after) => {
       const params = new URLSearchParams();
       if (after) params.set('afterAnidbId', String(after));
@@ -233,9 +248,13 @@ export function createBrowseController({
       list.className = 'poster-grid';
       notice.textContent='Loading the library…';
       list.querySelector('.library-page-marker')?.remove();
-      if(!list.querySelector('.poster-card'))list.replaceChildren();
+      if (!previous || !list.querySelector('.poster-card')) list.replaceChildren();
+      if (!previous) {
+        state.libraryLoaded = false;
+        state.libraryAfter = null;
+      }
       if (previous) {
-        if (fromTitle && previous.nextAfter !== null) {
+        if (fromTitle && !previous.partial && previous.nextAfter !== null) {
           state.libraryAfter = previous.nextAfter;
           appendLibraryPageMarker(list, false);
         }
@@ -243,25 +262,31 @@ export function createBrowseController({
       }
     }
     try {
-      let page = await readPage(append ? state.libraryAfter : 0);
+      const firstCheckedMs = append ? previous.firstCheckedMs : now();
+      let after = append ? state.libraryAfter : 0;
+      let page = await readPage(after);
       if (!current()) return;
       const items = [...page.items];
       let pages = 1;
-      const pageCount = !append && fromTitle && previous ? previous.pages : 1;
+      const pageCount = fromTitle && previous ? Math.max(previous.pages, retryPages) : retryPages;
       const followOrigin = !append && fromTitle && previous && Number.isSafeInteger(originId) &&
         originId <= previous.tailId;
       let tailId = page.nextAfterAnidbId ?? page.items.at(-1)?.anidbId ?? 0;
       // Library IDs are ordered. Once the cursor reaches the former origin,
       // it was either returned in the live page or is no longer eligible.
-      while (page.nextAfterAnidbId !== null &&
+      while (page.classificationStatus !== 'partial' && page.nextAfterAnidbId !== null &&
           (pages < pageCount || followOrigin && page.nextAfterAnidbId < originId)) {
-        page = await readPage(page.nextAfterAnidbId);
+        if (page.nextAfterAnidbId <= after) throw new Error('Library page could not advance.');
+        after = page.nextAfterAnidbId;
+        page = await readPage(after);
         if (!current()) return;
         items.push(...page.items);
         tailId = page.nextAfterAnidbId ?? page.items.at(-1)?.anidbId ?? tailId;
         pages++;
       }
-      if (!append) list.replaceChildren();
+      const partial = page.classificationStatus === 'partial';
+      const ageMs = now() - firstCheckedMs;
+      if (!append || partial && (ageMs < 0 || ageMs >= LIBRARY_WINDOW_MAX_AGE_MS)) list.replaceChildren();
       else continuation?.marker.remove();
       state.libraryLoaded = true;notice.replaceChildren();
       if(items.length)for(const empty of list.querySelectorAll('.empty-state'))empty.remove();
@@ -271,21 +296,21 @@ export function createBrowseController({
           'In library', true), item));
       }
       state.libraryAfter = page.nextAfterAnidbId;
-      libraryWindow = { session, userId, route, hideAdult,
-        pages: append ? (prior?.pages ?? 1) + 1 : pages, nextAfter: page.nextAfterAnidbId,
-        tailId: append ? Math.max(prior?.tailId ?? 0, tailId) : tailId };
-      if (state.libraryAfter !== null) appendLibraryPageMarker(list);
+      libraryWindow = { session, userId, route, hideAdult, adultAllowed, firstCheckedMs, partial,
+        pages: append ? previous.pages + 1 : pages, nextAfter: page.nextAfterAnidbId,
+        tailId: append ? Math.max(previous.tailId, tailId) : tailId };
+      if (partial) {
+        showRetry('Some titles could not be checked against your 18+ settings. ',
+          Math.max(pageCount, libraryWindow.pages));
+      } else if (state.libraryAfter !== null) appendLibraryPageMarker(list);
       else if(!list.querySelector('.poster-card')&&!list.querySelector('.empty-state'))list.append(element('p',
         'Nothing is confirmed available here yet. Try searching the catalogue.','empty-state'));
       restoreRoutePosition();
     } catch {
       if (!current()) return;
       if (!append) {
-        notice.replaceChildren(element('span', 'The library could not be refreshed. '));
-        const retry=element('button','Retry','quiet');retry.type='button';
-        retry.addEventListener('click',()=>{ if (current()) void loadLibrary(false, null, { fromTitle, originId }); });
-        notice.append(retry);
-        if (previous && previous.nextAfter !== null) {
+        showRetry('The library could not be refreshed. ', retryPages);
+        if (previous && !previous.partial && previous.nextAfter !== null) {
           list.querySelector('.library-page-marker')?.remove();
           state.libraryAfter = previous.nextAfter;
           appendLibraryPageMarker(list);

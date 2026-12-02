@@ -10,11 +10,14 @@ import { createStaticAsset } from './static-asset.mjs';
 import { createClassificationGate } from './classification-gate.mjs';
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
 import secureSession from '@fastify/secure-session';
-import { invitedAccountValidation, SESSION_IDLE_MS } from '../auth/account-ledger.mjs';
+import { invitedAccountValidation, SESSION_IDLE_MS, SESSION_TOUCH_MS } from '../auth/account-ledger.mjs';
 import { publicRelease, correspondenceLevel } from '../acquisition/release-selection.mjs';
 import { restrictedReleaseView, restrictedHistoryReleaseView } from './restricted-release-view.mjs';
 import { validReleaseFilters, DEFAULT_RELEASE_FILTERS } from './public/release-choice-fields.mjs';
 import { parsePlexWebUrl } from './public/plex-web-url.mjs';
+
+const FILTERED_LIBRARY_SAFETY_MAX_AGE_MS = 60_000;
+const FILTERED_LIBRARY_SAFETY_MAX_ENTRIES = 2048;
 
 const safeImportReasons = new Set(['incomplete_import_baseline',
   'invalid_sidecar_evidence', 'invalid_import_file',
@@ -244,9 +247,6 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       ...(sessionId === undefined ? {} : { sessionId }),
     });
     if (!user) return reply.code(401).send({ error: 'Sign in required' });
-    // Re-issue the cookie with a fresh expiry while the device is in use.
-    // The ledger reports activity at most every few minutes.
-    if (sessionId !== undefined && user.sessionTouched) session.touch();
     const { sessionTouched: _touched, ...negevUser } = user;
     request.negevUser = negevUser;
   };
@@ -260,8 +260,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       version: session.get('version'),
       ...(sessionId === undefined ? {} : { sessionId }) });
   };
-  const classifiedSafe = async (anidbId, {signal} = {}) => {
-    if (!Number.isSafeInteger(anidbId) || anidbId < 1) return false;
+  const classifyTitleSafety = async (anidbId, {signal} = {}) => {
+    if (!Number.isSafeInteger(anidbId) || anidbId < 1) return null;
     try {
       const dedicated=typeof readTitleClassification==='function';
       const classify=dedicated?readTitleClassification:readDisplayMetadata;
@@ -273,11 +273,36 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       if (!dedicated && typeof value?.restricted !== 'boolean' && typeof classify === 'function') {
         value = await loadDetail?.({ anidbId, page: 1, ...(signal?{signal}:{}) });
       }
-      return value?.restricted === false;
-    } catch { return false; }
+      return typeof value?.restricted === 'boolean' ? !value.restricted : null;
+    } catch { return null; }
   };
-  const listingClassification = createClassificationGate({read:classifiedSafe,timeoutMs:classificationTimeoutMs});
+  const listingClassification = createClassificationGate({read:classifyTitleSafety,timeoutMs:classificationTimeoutMs});
   app.addHook('onClose',async()=>listingClassification.close());
+  const filteredLibrarySafety = new Map();
+  let filteredLibraryRead = 0;
+  function filteredLibraryKey(request, user) {
+    // Only voluntary filtering can reuse a recent classification. Account
+    // restrictions always require a current positive answer from the classifier.
+    const sessionToken = sessionFor(request).get('csrfToken');
+    return user?.adultAllowed === true && typeof sessionToken === 'string'
+      ? createHash('sha256').update(JSON.stringify([sessionToken, user.id, user.role])).digest('base64url')
+      : null;
+  }
+  function useFilteredLibrarySafety(key, anidbId, safe, sequence, checkedMs) {
+    const entryKey = `${key}:${anidbId}`;
+    const prior = filteredLibrarySafety.get(entryKey);
+    if (safe !== null && (!prior || prior.sequence < sequence)) {
+      filteredLibrarySafety.delete(entryKey);
+      filteredLibrarySafety.set(entryKey, { safe, sequence, checkedMs });
+      if (filteredLibrarySafety.size > FILTERED_LIBRARY_SAFETY_MAX_ENTRIES) {
+        filteredLibrarySafety.delete(filteredLibrarySafety.keys().next().value);
+      }
+      return safe;
+    }
+    // A late response must not overwrite or supersede a more recent result.
+    return safe !== false && prior?.safe === true && checkedMs >= prior.checkedMs &&
+      checkedMs - prior.checkedMs < FILTERED_LIBRARY_SAFETY_MAX_AGE_MS;
+  }
   const titleAccess = async (request, anidbId, ownerId = null) => {
     let user = currentUser(request);
     if (!user) return 401;
@@ -286,15 +311,15 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     const inactiveOwner = () => ownerId !== null && ownerId !== user.id &&
       typeof accounts.getActiveUser === 'function' && !owner();
     if (inactiveOwner()) return 403;
-    let safe = null;
+    let safe;
     if (user.adultAllowed !== true || owner()?.adultAllowed !== true) {
-      safe = await classifiedSafe(anidbId);
+      safe = await classifyTitleSafety(anidbId);
     }
     user = currentUser(request);
     if (!user) return 401;
     if (inactiveOwner()) return 403;
     if (user.adultAllowed !== true || owner()?.adultAllowed !== true) {
-      if (safe === null) safe = await classifiedSafe(anidbId);
+      if (safe === undefined) safe = await classifyTitleSafety(anidbId);
       if (!currentUser(request)) return 401;
       if (!safe) return 403;
     }
@@ -412,25 +437,21 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     }
     const history = route === '/api/requests' || route === '/api/request-preparations' ||
       route === '/api/admin/review';
-    const listing = history || route === '/api/library' || route === '/api/airing' ||
+    const library = route === '/api/library';
+    const listing = history || library || route === '/api/airing' ||
       route === '/api/seasons' || route === '/api/catalogue/:id/related';
-    const hideLibraryAdult = route === '/api/library' && request.query.hideAdult === 'true';
+    const hideLibraryAdult = library && request.query.hideAdult === 'true';
+    const listingUser = listing ? currentUser(request) : null;
+    let classified = null, safetyKey = null, sequence = 0;
     if (listing && Array.isArray(data?.items) &&
-        (hideLibraryAdult || currentUser(request)?.adultAllowed !== true)) {
+        (hideLibraryAdult || listingUser?.adultAllowed !== true)) {
       // Complete every restricted projection even if permission briefly changes.
       // Queue and deadline are shared across list responses; unknown stays hidden.
-      const classified = await Promise.all(data.items.map(async item=>({item,
+      safetyKey = hideLibraryAdult ? filteredLibraryKey(request, listingUser) : null;
+      sequence = safetyKey ? ++filteredLibraryRead : 0;
+      classified = await Promise.all(data.items.map(async item=>({item,
         safe:await listingClassification.classify(item.anidbId,()=>Boolean(currentUser(request)))})));
       if (!currentUser(request)) return deniedPayload(reply, 401);
-      if (hideLibraryAdult || currentUser(request)?.adultAllowed !== true) {
-        data = { ...data, items: classified.flatMap(({ item, safe }) =>
-          safe ? [history ? restrictedHistoryReleaseView(item) :
-            hideLibraryAdult ? { ...item, adult: false } : item] :
-            history ? [safeHistory(item)] : []) };
-        requiresAdultAccess = false;
-      } else {
-        requiresAdultAccess = true;
-      }
     }
     if (route === '/api/catalogue/search' && Array.isArray(data?.items)) {
       user = currentUser(request);
@@ -448,6 +469,22 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if (!user) return deniedPayload(reply, 401);
     const scopeError = deniedScope();
     if (scopeError) return scopeError;
+    if (classified && (hideLibraryAdult || user.adultAllowed !== true)) {
+      const canReuse = safetyKey && safetyKey === filteredLibraryKey(request, user);
+      const checkedMs = now();
+      const items = classified.flatMap(({ item, safe }) => {
+        const visible = canReuse
+          ? useFilteredLibrarySafety(safetyKey, item.anidbId, safe, sequence, checkedMs)
+          : safe === true;
+        if (!visible) return history ? [safeHistory(item)] : [];
+        return [history ? restrictedHistoryReleaseView(item) :
+          library ? { ...item, adult: false } : item];
+      });
+      data = { ...data, items,
+        ...(library && classified.some(({ safe }) => safe === null)
+          ? { classificationStatus: 'partial' } : {}) };
+      requiresAdultAccess = false;
+    }
     const accessError = finalAccessError();
     if (accessError) return accessError;
     reply.header('X-Negev-Adult-Allowed', String(user.adultAllowed === true));
@@ -557,21 +594,33 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     session.set('version', user.sessionVersion);
     if (perDeviceSessions) {
       session.set('sid', accounts.createSession({ userId: user.id }).sessionId);
+      session.set('renewedMs', now());
     }
     session.set('csrfToken', randomBytes(32).toString('hex'));
     return { user: { id: user.id, username: user.username, role: user.role,
       adultAllowed: user.adultAllowed } };
   });
-  app.get('/api/session', { preHandler: requireUser }, async (request, reply) => {
+  app.get('/api/session', { preHandler: requireUser }, (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const { id, username, role, adultAllowed } = request.negevUser;
+    const user = currentUser(request);
+    if (!user) return reply.code(401).send({ error: 'Sign in required' });
+    const { id, username, role, adultAllowed } = user;
     const reportedState = getAcquisitionStatus()?.state;
     const acquisitionState = ['disabled', 'setup_required', 'waiting', 'waiting_with_review',
       'running', 'reconciling', 'reconciliation_held',
       'reconciliation_failed', 'stopping', 'stopped']
       .includes(reportedState) ? reportedState : 'unknown';
+    // Renew only on this synchronous read. A slow provider response must
+    // never send a cookie for a device that has since signed back in.
+    const session = sessionFor(request);
+    const renewedMs = session.get('renewedMs');
+    const at = now();
+    if (session.get('sid') !== undefined &&
+        (!Number.isSafeInteger(renewedMs) || at - renewedMs >= SESSION_TOUCH_MS)) {
+      session.set('renewedMs', at);
+    }
     return { user: { id, username, role, adultAllowed },
-      csrfToken: sessionFor(request).get('csrfToken'),
+      csrfToken: session.get('csrfToken'),
       capabilities: { releaseSearch: Boolean(releaseSelection),
       detailLoad: typeof hydrateTitle === 'function',
       availabilityChecks: publicAvailabilityConfigured,

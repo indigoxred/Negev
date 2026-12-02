@@ -345,14 +345,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       onChangedFile: enqueueChangedFile,
       readFile: fileId => metadata.run(() => readShokoOneFile({
         baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includePaths: true,
+        includeLinkEvidence: true,
       })),
       readPage: (input) => metadata.run(() => readShokoFilePage({
         baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...input,
-        includeHints: shokoInventoryHints, fetchImpl,
+        includeHints: shokoInventoryHints, includeLinkEvidence: true, fetchImpl,
       })) });
     const titleRegistry = createObservedTitleRegistry({ now });
     const confirmKnownTitle = createKnownTitleResolver({
-      registry: titleRegistry, source: titleSource });
+      registry: titleRegistry, source: titleSource,
+      isVerifiedBrowseTitle: seasonalCatalogue.hasVerifiedTitle });
     const loadDetail = ({ anidbId, page }) => loadAniDbDetail({
       baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, page, fetchImpl,
     });
@@ -1065,7 +1067,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const p=releaseProviders;
           return track(reconcilePendingRemoval({ledger:acquisitions,attemptId,authorizeAction,
             baseUrl:p.qbBaseUrl,stagingRoot:p.stagingHostPath,
-            verifyStagingRoot:p.verifyStagingRoot,sessionGate:p.sessionGate,now}));
+            verifyStagingRoot:p.verifyStagingRoot,sessionGate:p.sessionGate,now,fetchImpl}));
         }
         if (action === 'retry') {
           if (stage === 'start_hold') {
@@ -1088,7 +1090,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (recorded.state !== 'release_recorded') return recorded;
         const p = releaseProviders;
         return track(runPrestartMismatchRetirement({ ledger: acquisitions,
-          attemptId, hash: attempt.torrentHash, baseUrl: p.qbBaseUrl,
+          attemptId, hash: attempt.torrentHash, baseUrl: p.qbBaseUrl, authorizeAction, fetchImpl,
           stagingRoot: p.stagingHostPath, saveRoot: p.qbitStagingRoot,
           verifyStagingRoot: p.verifyStagingRoot, sessionGate: p.sessionGate, now }));
       },
@@ -1139,6 +1141,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const startingGeneration = eventConsumer?.getState().generation;
         const result = await metadata.run(() => readShokoOneFile({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includeMissing, includePaths: true,
+          includeLinkEvidence: true,
         }));
         if (inventory.getFile(fileId)?.observedMs !== startingRevision ||
             ((includeMissing || startingRevision === undefined) &&
@@ -1148,7 +1151,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if(result?.state==='not_found')return{state:'missing_file',fileId,observedRevision:startingRevision??null,generation:startingGeneration};
         if (result?.state !== 'file') return { state: 'held', reason: 'file_unavailable' };
         const observedMs = Math.max(now(), (startingRevision ?? -1) + 1);
-        const saved = inventory.recordFileObservation({ item: result.item, observedMs });
+        const saved = inventory.recordFileObservation({ item: result.item, observedMs,
+          explicitLinks: result.explicitLinks });
         if (saved.state !== 'recorded_file') return saved;
         // Capture the persisted normalization before yielding to any event.
         const observed = inventory.getFile(fileId);

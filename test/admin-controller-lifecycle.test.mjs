@@ -19,7 +19,7 @@ function node(tag, text = '', className='') {
 const text = item => [item.textContent, ...item.children.map(text)].join(' ');
 const button = (item, label) => item.tag === 'button' && item.textContent === label ? item :
   item.children.map(child => button(child, label)).find(Boolean);
-function fixture({ pendingLink } = {}) {
+function fixture({ pendingLink, renderRoute } = {}) {
   const nodes = new Map(), pending = [], messages = [], epoch = createResponseEpoch();
   const state = { user: { id: 1, username: 'First', role: 'admin', adultAllowed: true },
     csrf: 'first-csrf', searchItems: new Map(), detailHydrationQueued: new Set(), searchToken: 0 };
@@ -43,10 +43,13 @@ function fixture({ pendingLink } = {}) {
     location: { origin: 'https://negev.test' }, window: { confirm: () => true },
     titleLabel: item => node('span', item.title) });
   const noop = () => {};
+  const location = { hash: pendingLink ? `#${pendingLink}=${'a'.repeat(64)}` : '', pathname: '/', search: '' };
+  const history = { replaceState: (_state, _title, target) => {
+    location.hash = new URL(target, 'https://negev.test').hash;
+  } };
   const auth = createAuthController({ api, byId, state, sessionResponses: epoch,
     clearWorkspace: options => session.clearWorkspace(options),
-    message: value => messages.push(value), history: { replaceState: noop },
-    location: { hash: pendingLink ? `#${pendingLink}=${'a'.repeat(64)}` : '', pathname: '/', search: '' } });
+    message: value => messages.push(value), history, location });
   const sessionArgs = { document,api, state, byId, element: node, sessionResponses: epoch,
     admin: controller, auth, applyPendingLinkCode: auth.applyPendingLinkCode,
     message: value => messages.push(value), tracking: { resetTracking: noop }, browse: { setAiringFilters: noop },
@@ -59,16 +62,52 @@ function fixture({ pendingLink } = {}) {
   for (const name of ['resetRoutePosition', 'stopLibraryPageObserver', 'stopBrowsePageObserver',
     'invalidateRequestResponses', 'dismissRequestDialogs', 'applyAdultVisibility', 'applyTitlePreference',
     'renderRoute', 'renderTrackedTitles', 'updateRequestScopeButtons']) sessionArgs[name] = noop;
+  if (renderRoute) sessionArgs.renderRoute = () => renderRoute(messages);
   session = createSessionController(sessionArgs);
   const switchSession = () => {
     session.clearWorkspace();
     session.showSession({ user: { id: 2, username: 'Second', role: 'admin', adultAllowed: true }, csrfToken: 'second-csrf' });
     messages.length = 0;
   };
-  return { auth, api, controller, byId, state, pending, messages, switchSession, epoch,session,document,get capabilityRefreshes(){return capabilityRefreshes} };
+  return { auth, api, controller, byId, state, pending, messages, switchSession,
+    epoch, session, document, location, get capabilityRefreshes(){return capabilityRefreshes} };
 }
 const users = name => ({ items: [{ id: 3, username: name, role: 'member', disabled: false, adultAllowed: true }] });
 const invites = name => ({ items: [{ id: 7, status: 'used', usedBy: name, usedMs: 1, createdMs: 1 }] });
+
+for (const link of ['invite', 'reset']) {
+  test(`startup route rendering leaves the active-session ${link} notice visible until sign-out`, async () => {
+    const f = fixture({ pendingLink: link, renderRoute: messages => messages.push('') });
+    f.session.showSession({ user: f.state.user });
+    assert.equal(f.location.hash, '');
+    assert.match(f.messages.at(-1), /while signed in.*Sign out first/);
+    const form = f.byId(link === 'invite' ? 'register-form' : 'reset-form');
+    assert.ok(!form.elements.code.value);
+    const outgoing = f.auth.signOut(false);
+    f.pending[0].finish({}); await outgoing;
+    assert.equal(form.elements.code.value, 'a'.repeat(64));
+    assert.equal(f.auth.pendingLink, null);
+    assert.match(f.messages.at(-1), /Invitation found|Choose a new password/);
+  });
+
+  test(`an in-page ${link} fragment keeps the route and opens only after sign-out`, async () => {
+    const f = fixture({ renderRoute: messages => messages.push('') });
+    f.session.showSession({ user: f.state.user });
+    f.location.hash = `#${link}=${'b'.repeat(64)}`;
+    assert.equal(f.auth.handleLink('#/requests'), true);
+    assert.equal(f.location.hash, '#/requests');
+    assert.match(f.messages.at(-1), /while signed in.*Sign out first/);
+    assert.equal(f.auth.handleLink('#/requests'), false);
+    const form = f.byId(link === 'invite' ? 'register-form' : 'reset-form');
+    assert.ok(!form.elements.code.value);
+    const outgoing = f.auth.signOut(false);
+    f.pending[0].finish({}, 401); await outgoing;
+    assert.equal(form.elements.code.value, 'b'.repeat(64));
+    assert.equal(f.auth.pendingLink, null);
+    f.session.showSession({ user: { ...f.state.user, id: 2, username: 'Member' } });
+    assert.equal(form.elements.code.value, '');
+  });
+}
 
 for (const [link, path] of [['invite', '/api/logout'], ['reset', '/api/requests'], ['reset', '/api/session']]) {
   test(`expired ${path} session opens the pending ${link} once`, async () => {

@@ -49,7 +49,9 @@ test('an uncooperative cold detail cannot hold the page or seed a late verified 
  try{
   await new Promise(resolve=>setTimeout(resolve,100));assert.equal(settled,true,'page deadline is independent of provider cooperation');
   assert.deepEqual((await reading).items,[]);finish();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reader.hasVerifiedTitle(1), false);
   const healthy=await reader.read({year:0,season:'ALL',limit:18});assert.equal(calls,2,'late timed-out metadata cannot seed verified cache');assert.equal(healthy.items[0].title,'Late title');
+  assert.equal(reader.hasVerifiedTitle(1), true);
  }finally{finish();await reading;}
 });
 test('a page deadline retains already-validated cached facts beside a stalled title',async()=>{

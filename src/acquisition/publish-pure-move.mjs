@@ -20,8 +20,8 @@ async function syncDirectory(directory) {
   finally { await handle.close(); }
 }
 
-export async function inspectPureMoveTree(root, files) {
-  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_TORRENT_FILES) return false;
+async function findPureMoveTreeFiles(root, files) {
+  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_TORRENT_FILES) return null;
   const expected = new Map(files.map((file) => [file.name, file]));
   const expectedDirs = new Set();
   for (const name of expected.keys()) {
@@ -52,9 +52,13 @@ export async function inspectPureMoveTree(root, files) {
     return true;
   }
   try {
-    return await walk(root, '', 0) && found.size === expected.size &&
-      seenDirs.size === expectedDirs.size;
-  } catch { return false; }
+    return await walk(root, '', 0) ? found : null;
+  } catch { return null; }
+}
+
+export async function inspectPureMoveTree(root, files) {
+  const found = await findPureMoveTreeFiles(root, files);
+  return found !== null && found.size === files.length;
 }
 
 async function pathStatus(target) {
@@ -66,7 +70,7 @@ async function pathStatus(target) {
 // holding. A whole-directory rename is the only watched-folder mutation.
 // If a crash follows rename, the exact destination tree resolves the outcome.
 export async function publishPureMove({ attemptId, ledger, holdingRoot,
-  importRoot, nowMs, renamePrepared = rename } = {}) {
+  importRoot, nowMs, renamePrepared = rename, reconcileOnly = false } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       typeof ledger?.getIntent !== 'function' ||
@@ -74,7 +78,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
       typeof ledger?.markPublished !== 'function' ||
       typeof holdingRoot !== 'string' || !path.isAbsolute(holdingRoot) ||
       typeof importRoot !== 'string' || !path.isAbsolute(importRoot) ||
-      typeof renamePrepared !== 'function') {
+      typeof renamePrepared !== 'function' || typeof reconcileOnly !== 'boolean') {
     throw new TypeError('Invalid pure publish configuration');
   }
   const row = ledger.getIntent(attemptId);
@@ -107,15 +111,26 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   } catch (error) { return heldAfter(error, 'publish_outcome_unknown'); }
   if (to && from) return held('destination_exists');
   if (to && row.status === 'publish_unknown') {
-    if (!to.isDirectory() || to.isSymbolicLink() ||
-        !await inspectPureMoveTree(destination, manifest.files)) return held('publish_outcome_unknown');
-    return ledger.markPublished({ attemptId, nowMs });
+    if (!to.isDirectory() || to.isSymbolicLink()) return held('publish_outcome_unknown');
+    try {
+      const found = await findPureMoveTreeFiles(destination, manifest.files);
+      if (!found) return held('publish_outcome_unknown');
+      const final = await pathStatus(destination);
+      if (!final?.isDirectory() || to.dev !== final.dev || to.ino !== final.ino ||
+          to.mtimeNs !== final.mtimeNs || await pathStatus(manifest.holdingPath)) {
+        return held('publish_outcome_unknown');
+      }
+      if (found.size === manifest.files.length) return ledger.markPublished({ attemptId, nowMs });
+      return { ...held('published_tree_partial'),
+        remainingFiles: manifest.files.filter(file => found.has(file.name)).map(file => file.name) };
+    } catch (error) { return heldAfter(error, 'publish_outcome_unknown'); }
   }
   // Shoko may consume the watched directory before a failed journal write is
   // retried. Its absence is uncertain, not evidence that file bytes changed.
   if (!from && !to && row.status === 'publish_unknown') {
     return held('published_tree_absent');
   }
+  if (reconcileOnly) return held('publish_outcome_unknown');
   if (!from || to || !from.isDirectory() || from.isSymbolicLink() ||
       from.dev !== (await lstat(roots[0], { bigint: true })).dev ||
       !await inspectPureMoveTree(manifest.holdingPath, manifest.files)) {

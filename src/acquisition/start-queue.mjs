@@ -2,9 +2,11 @@ import { activeRequestOwnerSql } from './request-owner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireAttemptOperation } from './attempt-operation-ownership.mjs';
 import { LIVE_ATTEMPTS } from './live-attempts.mjs';
+import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
+  ORPHANED_PRESTART_REVIEW } from './orphaned-prestart-attempts.mjs';
 import { TRANSIENT_START_HOLDS, START_SESSION_RETRY_HOLDS,
   START_METADATA_RETRY_HOLDS, actOnReviewHold, isTransientStartHold,
-  reviveTransientHolds, transientRetryDelayMs } from './stage-hold-policy.mjs';
+  ensureOperatorReviewLog, reviveTransientHolds, transientRetryDelayMs } from './stage-hold-policy.mjs';
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 // A parked start check an admin may act on: its attempt is still live (see
 // live-attempts.mjs) and has not crossed the start boundary.
@@ -126,13 +128,27 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     WHERE attempt_id=? AND version=? AND state IS NULL`);
   const unresolved = db.prepare(`SELECT attempt_id AS attemptId,version FROM start_checks
     WHERE attempt_id>? AND state IS NULL ORDER BY attempt_id LIMIT ?`);
-  const reviewNeeded = db.prepare(`SELECT c.attempt_id AS attemptId,
-    c.reason,c.checked_ms AS checkedMs FROM start_checks c
-    JOIN ${LIVE_ATTEMPTS} a ON a.id=c.attempt_id
-    LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
-    WHERE c.attempt_id>? AND c.state='held' AND c.next_due_ms IS NULL
-      AND s.attempt_id IS NULL
-    ORDER BY c.attempt_id LIMIT ?`);
+  // Restoring an owner ends the reason for this release. An unsent removal
+  // can return to normal start, while any uncertain send keeps its journal.
+  const clearRestoredOwnerIntent = db.prepare(`DELETE FROM acquisition_stall_retirement_intents
+    WHERE status='requested' AND owner_unavailable=1 AND EXISTS (
+      SELECT 1 FROM acquisition_attempts a
+      WHERE a.id=acquisition_stall_retirement_intents.attempt_id
+        AND a.status='torrent_observed' AND ${activeRequestOwnerSql(db, 'a.request_id')}
+        AND NOT EXISTS (SELECT 1 FROM acquisition_starts s WHERE s.attempt_id=a.id)
+    )`);
+  const reviewNeeded = () => db.prepare(`SELECT c.attempt_id AS attemptId,
+      c.reason,c.checked_ms AS checkedMs FROM start_checks c
+      JOIN ${LIVE_ATTEMPTS} a ON a.id=c.attempt_id
+      WHERE c.attempt_id>?1 AND c.state='held' AND c.next_due_ms IS NULL
+        AND ${activeRequestOwnerSql(db, 'a.request_id')}
+        AND NOT EXISTS (SELECT 1 FROM acquisition_starts s WHERE s.attempt_id=a.id)
+    UNION ALL
+    SELECT a.id,'${ORPHANED_PRESTART_REASON}',a.updated_ms
+      FROM (${orphanedPrestartAttemptsSql(db)}) a WHERE a.id>?1
+        AND NOT EXISTS (SELECT 1 FROM acquisition_stall_retirement_intents i
+          WHERE i.attempt_id=a.id AND i.status='delete_unknown')
+    ORDER BY attemptId LIMIT ?2`);
   const transact = (action) => {
     let begun = false;
     try {
@@ -154,18 +170,41 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     // Admin: give a parked start check one more guarded turn now.
     retryReview({ attemptId, actorId, nowMs = Date.now() } = {}) {
       return actOnReviewHold(db, { stage: 'start', table: 'start_checks',
-        attemptId, actorId, nowMs, action: 'retry', extraWhere: REVIEWABLE_START });
+        attemptId, actorId, nowMs, action: 'retry', extraWhere: `${REVIEWABLE_START}
+          AND ${activeRequestOwnerSql(db, '(SELECT a.request_id FROM acquisition_attempts a WHERE a.id=start_checks.attempt_id)')}` });
     },
     // Admin: record that this parked, never-started attempt may be released.
     // The guarded prestart retirement still removes the stopped torrent and
     // proves its staging folder empty before any episode claim is freed.
     recordReleaseRequest({ attemptId, actorId, nowMs = Date.now() } = {}) {
+      if (!validId(attemptId) || !validId(actorId) || !validTime(nowMs)) {
+        throw new TypeError('Invalid review action');
+      }
+      ensureOperatorReviewLog(db);
+      const orphanAction = transact(() => {
+        const row = db.prepare(`SELECT a.updated_ms FROM (${orphanedPrestartAttemptsSql(db)}) a
+          WHERE a.id=? AND NOT EXISTS (SELECT 1 FROM acquisition_stall_retirement_intents i
+            WHERE i.attempt_id=a.id AND i.status='delete_unknown')`).get(attemptId);
+        if (!row) return null;
+        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin' AND disabled=0").get(actorId)) {
+          return held('admin_required');
+        }
+        if (nowMs < row.updated_ms) return held('not_in_review');
+        db.prepare(`INSERT INTO operator_review_actions
+          (stage,attempt_id,check_version,action,reason,checked_ms,actor_id,acted_ms)
+          VALUES (?,?,1,'release',?,?,?,?)`).run(ORPHANED_PRESTART_REVIEW,
+          attemptId, ORPHANED_PRESTART_REASON, row.updated_ms, actorId, nowMs);
+        return { state: 'release_recorded', version: 1 };
+      });
+      if (orphanAction) return orphanAction;
       return actOnReviewHold(db, { stage: 'start', table: 'start_checks',
-        attemptId, actorId, nowMs, action: 'release', extraWhere: REVIEWABLE_START });
+        attemptId, actorId, nowMs, action: 'release', extraWhere: `${REVIEWABLE_START}
+          AND ${activeRequestOwnerSql(db, '(SELECT a.request_id FROM acquisition_attempts a WHERE a.id=start_checks.attempt_id)')}` });
     },
     claimNext({ nowMs = Date.now() } = {}) {
       if (!validTime(nowMs)) throw new TypeError('Invalid start clock');
       return transact(() => {
+        clearRestoredOwnerIntent.run();
         let afterId = 0;
         while (true) {
           const row = next.get(nowMs, afterId);
@@ -219,7 +258,7 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
           !Number.isSafeInteger(limit) || limit < 1 || limit > 21) {
         throw new TypeError('Invalid start review page');
       }
-      return reviewNeeded.all(afterAttemptId, limit).map((row) => ({ ...row }));
+      return reviewNeeded().all(afterAttemptId, limit).map((row) => ({ ...row }));
     },
     reconcileUnresolved({ nowMs = Date.now(), limit = 20 } = {}) {
       if (!validTime(nowMs) || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {

@@ -12,19 +12,58 @@ export function createAuthController({
   FormData = globalThis.FormData,
   confirm = (prompt) => globalThis.confirm(prompt)
 }) {
-  // Read one-time codes from the fragment, then remove them from the address bar.
-  let pendingLinkCode = (() => {
-    const match = /^#(invite|reset)=([a-f0-9]{64})$/i.exec(location.hash);
-    if (!match) return null;
-    try { history.replaceState(null, '', location.pathname + location.search); }
-    catch { /* The code still applies; it only stays visible in the address bar. */ }
-    return { kind: match[1].toLowerCase(), code: match[2].toLowerCase() };
-  })();
+  let pendingLinkCode = null;
+  let appliedLink = null;
+  let unstrippedFragment = null;
+  let linkFormEpoch = 0;
+
+  function captureLink(returnHash = '') {
+    const hash = location.hash;
+    if (hash === unstrippedFragment) return true;
+    unstrippedFragment = null;
+    const match = /^#(invite|reset)=([a-f0-9]{64})$/i.exec(hash);
+    if (!match) return false;
+    pendingLinkCode = { kind: match[1].toLowerCase(), code: match[2].toLowerCase() };
+    const route = returnHash.startsWith('#/') ? returnHash : '';
+    try { history.replaceState(history.state ?? null, '', location.pathname + location.search + route); }
+    catch { unstrippedFragment = hash; }
+    return true;
+  }
+  captureLink();
+
+  function clearLinkForms() {
+    linkFormEpoch++;
+    appliedLink = null;
+    for (const id of ['register-form', 'reset-form']) {
+      const form = byId(id);
+      form?.reset?.();
+      for (const field of ['code', 'password']) {
+        if (form?.elements?.[field]) form.elements[field].value = '';
+      }
+    }
+  }
+
+  function showPendingLinkNotice() {
+    if (!pendingLinkCode) return;
+    message(pendingLinkCode.kind === 'invite'
+      ? 'You opened an invitation link while signed in. Sign out first if it is for a new account.'
+      : 'You opened a password reset link while signed in. Sign out first to use it.');
+  }
+
+  function handleLink(returnHash) {
+    const previous = pendingLinkCode;
+    if (!captureLink(returnHash)) return false;
+    if (pendingLinkCode === previous) return true;
+    if (state.user) showPendingLinkNotice();
+    else if (!byId('auth').hidden) applyPendingLinkCode();
+    return true;
+  }
 
   function applyPendingLinkCode() {
     const link = pendingLinkCode;
     if (!link) return;
     pendingLinkCode = null;
+    clearLinkForms();
     if (link.kind === 'invite') {
       authTab(true);
       byId('register-form').elements.code.value = link.code;
@@ -39,9 +78,11 @@ export function createAuthController({
       message('Choose a new password for your account.');
       form.elements.password.focus();
     }
+    appliedLink = link.kind;
   }
 
   function authTab(register) {
+    if (appliedLink && (!register || appliedLink !== 'invite')) clearLinkForms();
     byId('login-form').hidden = register;
     byId('register-form').hidden = !register;
     const reset = byId('reset-form');
@@ -76,15 +117,19 @@ export function createAuthController({
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
+    const formEpoch = linkFormEpoch;
     try {
       await api('/api/register', { method: 'POST', body: JSON.stringify({
         code: fields.get('code'), username: fields.get('username'),
         password: fields.get('password'),
       }) });
+      if (linkFormEpoch !== formEpoch) return;
       form.reset();
+      appliedLink = null;
       authTab(false);
       message('Account created. Sign in to continue.');
     } catch (error) {
+      if (linkFormEpoch !== formEpoch) return;
       message(error.message, true);
       if (['code','username','password'].includes(error.field)) form.elements.namedItem(error.field)?.focus();
     }
@@ -99,7 +144,7 @@ export function createAuthController({
         body: everywhere ? JSON.stringify({ everywhere: true }) : '{}' });
     } catch (error) {
       if (error.status === 401) {
-        if (!state.user && !hadPendingLink) message('Signed out.');
+        if (!state.user && !hadPendingLink && !appliedLink) message('Signed out.');
         return;
       }
       if (sessionResponses.isCurrent(session)) message(error.message, true);
@@ -115,15 +160,23 @@ export function createAuthController({
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
+    const formEpoch = linkFormEpoch;
     try {
       const result = await api('/api/password-reset', { method: 'POST', body: JSON.stringify({
         code: fields.get('code'), password: fields.get('password') }) });
+      if (linkFormEpoch !== formEpoch) return;
       form.reset();
+      appliedLink = null;
       authTab(false);
       byId('login-form').elements.username.value = result.username;
       message('Password changed. Sign in with your new password.');
       byId('login-form').elements.password.focus();
-    } catch (error) { message(error.message, true); }
+    } catch (error) {
+      if (linkFormEpoch === formEpoch) message(error.message, true);
+    }
   };
-  return { applyPendingLinkCode, authTab, retrySession, handleLoginSubmit, handleRegisterSubmit, signOut, handleResetSubmit, get pendingLink() { return pendingLinkCode; } };
+  return { applyPendingLinkCode, authTab, retrySession, handleLoginSubmit,
+    handleRegisterSubmit, signOut, handleResetSubmit, clearLinkForms, handleLink,
+    showPendingLinkNotice,
+    get pendingLink() { return pendingLinkCode ? { kind: pendingLinkCode.kind } : null; } };
 }

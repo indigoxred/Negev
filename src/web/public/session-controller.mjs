@@ -115,14 +115,10 @@ export function createSessionController({
     state.showChinese = readChinesePreference(data.user.id);
     state.preferEnglish = readEnglishTitlePreference(data.user.id);
     applyCapabilities(data);
+    auth.clearLinkForms?.();
     byId('auth').hidden = true;
     byId('session-loading').hidden = true;
     byId('workspace').hidden = false;
-    if (auth.pendingLink) {
-      message(auth.pendingLink.kind === 'invite'
-        ? 'You opened an invitation link while signed in. Sign out first if it is for a new account.'
-        : 'You opened a password reset link while signed in. Sign out first to use it.');
-    }
     byId('main-nav').hidden = false;
     byId('mobile-nav').hidden = false;
     byId('search-form').hidden = false;
@@ -143,6 +139,7 @@ export function createSessionController({
       ? 'Follow everyone’s anime requests.' : 'Follow your anime requests.';
     updateRequestScopeButtons();
     renderRoute();
+    auth.showPendingLinkNotice?.();
   }
 
   function clearWorkspace({ applyPendingLink = false } = {}) {

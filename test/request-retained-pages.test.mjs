@@ -6,7 +6,8 @@ import { element } from './helpers/controller-dom.mjs';
 
 function fixture() {
   const nodes = new Map();
-  const calls = [];
+  const calls = [], messages = [];
+  const sessionResponses = createResponseEpoch();
   const state = { user: { id: 7, role: 'member' }, requestScope: 'mine',
     routePage: 'requests', nextBeforeId: {} };
   const byId = id => {
@@ -34,12 +35,13 @@ function fixture() {
   };
   const controller = createRequestController({ byId, element: makeElement, state,
     api: url => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
-    sessionResponses: createResponseEpoch(),
+    sessionResponses,
     requestResponses: Object.fromEntries(['history', 'watching', 'preparing']
       .map(view => [view, createResponseEpoch()])),
     posterImage: () => element('img'), titleLabel: item => element('strong', item.title),
-    restoreRoutePosition() {}, message() {}, document: { hidden: false, querySelectorAll: () => [] } });
-  return { byId, calls, controller, state };
+    restoreRoutePosition() {}, message: (...args) => messages.push(args),
+    document: { hidden: false, querySelectorAll: () => [] } });
+  return { byId, calls, controller, state, messages, sessionResponses };
 }
 
 function requestItem(id, title, overrides = {}) {
@@ -51,6 +53,115 @@ function requestItem(id, title, overrides = {}) {
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const page = (items, nextBeforeId = null) => ({ items, nextBeforeId });
+
+const historyPage = (start, end, nextBeforeId = end) => page(
+  Array.from({ length: start - end + 1 }, (_, i) => requestItem(start - i, `History ${start - i}`)),
+  nextBeforeId);
+const historyRows = f => f.byId('request-list').querySelectorAll('.request-row');
+const historyIds = f => historyRows(f).map(row => +row.dataset.requestId);
+
+async function loadTwoHistoryPages(f) {
+  let pending = f.controller.loadRequestView('history');
+  f.calls.shift().resolve(historyPage(60, 41)); await pending;
+  pending = f.controller.loadRequestView('history', true);
+  assert.match(f.calls[0].url, /beforeId=41/);
+  f.calls.shift().resolve(historyPage(40, 21)); await pending;
+  assert.equal(historyRows(f).length, 40);
+  assert.equal(f.state.nextBeforeId.history, 21);
+}
+
+test('manual Refresh and returning to Requests revalidate the complete loaded history', async () => {
+  const f = fixture();
+  await loadTwoHistoryPages(f);
+  f.state.routePage = 'library';
+  for (const returning of [false, true]) {
+    if (returning) f.state.routePage = 'requests';
+    const pending = f.controller.loadRequestView('history');
+    assert.equal(historyRows(f).length, 40, 'the loaded rows stay usable while Refresh is pending');
+    f.calls.shift().resolve(historyPage(60, 41));
+    await settle();
+    assert.match(f.calls[0]?.url ?? '', /beforeId=41/);
+    f.calls.shift().resolve(historyPage(40, 21)); await pending;
+    assert.equal(historyRows(f).length, 40);
+    assert.equal(f.state.nextBeforeId.history, 21);
+    assert.equal(f.byId('more-requests').hidden, false);
+  }
+});
+
+test('a failed manual history refresh preserves all rows and the retry cursor', async () => {
+  const f = fixture();
+  await loadTwoHistoryPages(f);
+  const rows = historyRows(f);
+  let pending = f.controller.loadRequestView('history');
+  f.calls.shift().reject(new Error('History unavailable'));
+  await pending;
+  assert.equal(historyRows(f).length, rows.length);
+  assert.ok(historyRows(f).every((row, index) => row === rows[index]));
+  assert.equal(f.state.nextBeforeId.history, 21);
+  assert.deepEqual(f.messages.at(-1), ['History unavailable', true]);
+  pending = f.controller.loadRequestView('history');
+  f.calls.shift().resolve(historyPage(60, 41)); await settle();
+  assert.match(f.calls[0]?.url ?? '', /beforeId=41/);
+  f.calls.shift().reject(new Error('Older history unavailable')); await pending;
+  assert.equal(historyRows(f).length, rows.length);
+  assert.ok(historyRows(f).every((row, index) => row === rows[index]));
+  assert.equal(f.state.nextBeforeId.history, 21);
+  assert.equal(f.byId('more-requests').hidden, false);
+});
+
+test('a poll reconciles changed history membership through the loaded frontier', async () => {
+  const f = fixture();
+  await loadTwoHistoryPages(f);
+  f.controller.refreshVisibleRequests();
+  const historyRead = () => f.calls.splice(f.calls.findIndex(call => call.url.includes('view=history')), 1)[0];
+  const first = historyRead();
+  for (const call of f.calls.splice(0)) call.resolve(page([]));
+  first.resolve(page([requestItem(61, 'New history row'),
+    ...historyPage(60, 41).items.filter(item => item.id !== 50)], 41));
+  await settle();
+  assert.equal(historyRows(f).length, 40, 'the live pages commit together');
+  assert.match(f.calls[0]?.url ?? '', /beforeId=41/);
+  historyRead().resolve(historyPage(40, 21)); await settle();
+  assert.equal(historyRows(f).length, 40);
+  assert.ok(historyIds(f).includes(61));
+  assert.ok(historyIds(f).includes(21));
+  assert.ok(!historyIds(f).includes(50));
+  const next = f.controller.loadRequestView('history', true);
+  assert.match(f.calls[0]?.url ?? '', /beforeId=21/);
+  historyRead().resolve(historyPage(20, 1, null)); await next;
+  assert.equal(new Set(historyIds(f)).size, 60);
+  assert.equal(historyRows(f).length, 60);
+});
+
+test('front-page insertions preserve the loaded history boundary without silently loading older requests', async () => {
+  const f = fixture();
+  await loadTwoHistoryPages(f);
+  const pending = f.controller.loadRequestView('history', false, true);
+  f.calls.shift().resolve(historyPage(61, 42)); await settle();
+  assert.match(f.calls[0]?.url ?? '', /beforeId=42/);
+  f.calls.shift().resolve(historyPage(41, 22)); await settle();
+  assert.match(f.calls[0]?.url ?? '', /beforeId=22/);
+  f.calls.shift().resolve(historyPage(21, 2, null)); await pending;
+  assert.equal(historyRows(f).length, 41);
+  assert.equal(Math.min(...historyIds(f)), 21);
+  assert.equal(f.state.nextBeforeId.history, 21);
+});
+
+test('history does not reuse a retained cursor for a different request scope or account session', async () => {
+  const f = fixture();
+  await loadTwoHistoryPages(f);
+  f.state.requestScope = 'all';
+  let pending = f.controller.loadRequestView('history');
+  assert.equal(historyRows(f).length, 0);
+  assert.equal(f.state.nextBeforeId.history, null);
+  f.calls.shift().resolve(historyPage(100, 81)); await pending;
+  assert.equal(f.calls.length, 0);
+  f.sessionResponses.invalidate();
+  pending = f.controller.loadRequestView('history');
+  assert.equal(historyRows(f).length, 0);
+  f.calls.shift().resolve(historyPage(120, 101)); await pending;
+  assert.equal(f.calls.length, 0);
+});
 
 for (const view of ['watching', 'preparing']) {
   test(`a ${view} poll commits the whole loaded window and retains it on a later-page failure`, async () => {
@@ -147,11 +258,11 @@ test('expanded history adds and removes the Plex link as playback verification c
   assert.equal(f.state.requestHistoryExpanded, true);
   assert.equal(link(), undefined);
 
-  pending = f.controller.refreshExpandedHistory();
+  pending = f.controller.loadRequestView('history', false, true);
   f.calls.shift().resolve(page([{ ...entries[0], progress: ready }, ...entries.slice(1)])); await pending;
   assert.equal(link()?.href, f.state.plexWebUrl);
 
-  pending = f.controller.refreshExpandedHistory();
+  pending = f.controller.loadRequestView('history', false, true);
   f.calls.shift().resolve(page(entries)); await pending;
   assert.equal(link(), undefined);
 });

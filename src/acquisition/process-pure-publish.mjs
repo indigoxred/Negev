@@ -39,23 +39,45 @@ export async function processPurePublish({ attemptId, nowMs, pureMoves,
     const saved = pureMoves.markPrepared({ attemptId, nowMs });
     if (saved?.state !== 'prepared') return held('move_outcome_unknown');
   }
-  const result = await publish({ attemptId, ledger: pureMoves,
-    holdingRoot, importRoot, nowMs });
-  if (result?.reason !== 'published_tree_absent' ||
+  const input = { attemptId, ledger: pureMoves, holdingRoot, importRoot, nowMs };
+  const result = await publish(input);
+  if (!['published_tree_absent', 'published_tree_partial'].includes(result?.reason) ||
       row.status !== 'publish_unknown') return result;
   if (!target || !shokoMount || typeof readEpisode !== 'function' ||
       typeof pureMoves.recordContentPresent !== 'function') {
     return held('publish_outcome_unknown');
   }
+  const remaining = new Set(result.remainingFiles ?? []);
+  const videos = manifest.files.filter(file => Array.isArray(file.episodeIds) && file.scope !== 'bonus');
+  const missingVideos = videos.filter(file => !remaining.has(file.name));
+  if (!missingVideos.length) return held('publish_outcome_unknown');
+  // An exact remaining file, including a sidecar, corroborates the watched
+  // tree. An empty directory by itself cannot establish publication.
+  const split = remaining.size > 0;
+  if (split && manifest.files.some(file => !remaining.has(file.name) &&
+      !missingVideos.includes(file))) return held('publish_outcome_unknown');
   let observed;
   try { observed = await observe({ move: row, target, shokoMount,
-    readEpisode }); }
+    readEpisode, ...(split ? { fileNames: missingVideos.map(file => file.name) } : {}) }); }
   catch (error) { return heldAfter(error, 'publish_outcome_unknown'); }
   if (observed?.state !== 'shoko_files_identified') {
     return observed?.reason === 'ambiguous_shoko_file'
       ? observed : held('publish_outcome_unknown');
   }
   try {
+    if (result.reason === 'published_tree_partial') {
+      const checked = await publish({ ...input, reconcileOnly: true });
+      if (checked?.state === 'published_observed') return checked;
+      if (checked?.reason === 'published_tree_partial' &&
+          checked.remainingFiles.length === remaining.size &&
+          checked.remainingFiles.every(file => remaining.has(file))) {
+        // The exact remaining tree and each moved inode account for every
+        // file. The receipt describes physical publication only.
+        if (split) return pureMoves.markPublished({ attemptId, nowMs });
+      } else if (split || checked?.reason !== 'published_tree_absent') {
+        return held('publish_outcome_unknown');
+      }
+    }
     const saved = pureMoves.recordContentPresent({ attemptId,
       files: observed.files, nowMs });
     return saved?.state === 'content_present'

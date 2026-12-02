@@ -20,7 +20,7 @@ const digest = (value) => createHash('sha256').update(value, 'utf8').digest('hex
 export const SESSION_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 export const SESSION_MAX_MS = 30 * 24 * 60 * 60 * 1000;
 // Activity is written at most this often, not on every request.
-const SESSION_TOUCH_MS = 5 * 60 * 1000;
+export const SESSION_TOUCH_MS = 5 * 60 * 1000;
 const validSessionId = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export function invitedAccountValidation({ code, username, password } = {}) {
   if (typeof code !== 'string' || !/^[a-f0-9]{64}$/.test(code)) return {

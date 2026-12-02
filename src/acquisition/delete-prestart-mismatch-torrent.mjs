@@ -15,6 +15,7 @@ const validHash = (value) => typeof value === 'string' &&
 // files are allowed, and an uncertain qBittorrent response is never retried.
 export async function deletePrestartMismatchTorrent({ ledger, attemptId,
   baseUrl, sessionId, stagingRoot, saveRoot, verifyStagingRoot, nowMs,
+  authorizeDelete,
   fetchImpl = fetch, timeoutMs = 10_000,
   lstatImpl = lstat, readdirImpl = readdir } = {}) {
   let base;
@@ -29,6 +30,7 @@ export async function deletePrestartMismatchTorrent({ ledger, attemptId,
       stagingRoot === '/' || path.posix.normalize(stagingRoot) !== stagingRoot ||
       /[\\\0\r\n]/.test(stagingRoot) || !validStagingSaveRoot(saveRoot) ||
       typeof verifyStagingRoot !== 'function' ||
+      (authorizeDelete !== undefined && typeof authorizeDelete !== 'function') ||
       typeof ledger?.getAttempt !== 'function' ||
       typeof ledger?.getStalledRetirementIntent !== 'function' ||
       typeof ledger?.beginPrestartMismatchDelete !== 'function' ||
@@ -102,6 +104,10 @@ export async function deletePrestartMismatchTorrent({ ledger, attemptId,
         !['', savePath].includes(properties?.download_path)) {
       return held('torrent_ownership_changed');
     }
+  }
+  if (authorizeDelete !== undefined) {
+    try { if (authorizeDelete() !== true) return held('account_access_changed'); }
+    catch { return held('account_access_changed'); }
   }
   const send = ledger.beginPrestartMismatchDelete({ attemptId, hash, nowMs });
   if (send.state !== 'delete_unknown' || !send.sendNow) return send;
