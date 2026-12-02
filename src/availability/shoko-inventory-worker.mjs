@@ -458,6 +458,19 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           !Number.isSafeInteger(observedMs) || observedMs < 0) return held('invalid_contradiction');
       db.exec('BEGIN IMMEDIATE');
       try {
+        // Shoko revisions belong to a file, even when several Plex Media or
+        // historical and current journals refer to it. Read the newest saved
+        // evidence under the write lock so an older unlink cannot retire it.
+        const savedProviderRevisions = new Map();
+        if (omissions !== undefined) {
+          for (const { parts } of invalidateFileProof.readSavedMultipart(target)) {
+            for (const { fileId, sourceUpdated } of parts) {
+              if (typeof sourceUpdated !== 'string' || !Number.isFinite(Date.parse(sourceUpdated))) continue;
+              const saved = savedProviderRevisions.get(fileId);
+              if (!saved || providerRevisionOlder(saved, sourceUpdated)) savedProviderRevisions.set(fileId, sourceUpdated);
+            }
+          }
+        }
         const accepted = witnesses.filter(({ parts, providerRevisions, historicalTitle }) => {
           let proofChanged;
           if (historicalTitle) {
@@ -470,7 +483,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           }
           return !proofChanged &&
             !parts.some(part => witnessRevisions.observationChanged(part, expectedVersion)) &&
-            !providerRevisions.some(({ fileId, updated }) => providerRevisionOlder(updated, getProviderRevision(fileId)));
+            !providerRevisions.some(({ fileId, updated }) =>
+              providerRevisionOlder(updated, getProviderRevision(fileId)) ||
+              providerRevisionOlder(updated, savedProviderRevisions.get(fileId)));
         });
         const applied = [];
         let result;

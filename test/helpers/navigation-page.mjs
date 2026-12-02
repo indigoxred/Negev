@@ -1,43 +1,47 @@
 import {createServer} from 'node:http';import {randomBytes} from 'node:crypto';
 import {buildUserApp} from '../../src/web/user-app.mjs';
 
-export async function navigationPageServer({checkScript,seasonalItems}={}){
+export async function navigationPageServer({checkScript,seasonalItems,libraryUnavailable=false}={}){
  const user={id:1,username:'Fixture',role:'member',sessionVersion:1,adultAllowed:true};
  const item={anidbId:42,title:'Navigation fixture',adult:false,type:'Movie'};let app;
  const check=`(async()=>{
-  const until=async test=>{for(let i=0;i<600;i++){if(test())return;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('Navigation condition timed out');};
-  await until(()=>document.querySelector('#season-list a.poster-card'));
+  const until=async (stage,test)=>{
+   document.documentElement.dataset.navigationFixtureStage=stage;
+   for(let i=0;i<850;i++){if(test())return;await new Promise(resolve=>setTimeout(resolve,20));}
+   throw Error('Navigation condition timed out at '+stage);
+  };
+  await until('initial Discover catalogue',()=>document.querySelector('#season-list a.poster-card'));
   const discover=document.querySelector('#season-list a.poster-card');const discoverHref=discover.getAttribute('href');discover.focus();discover.click();
-  await until(()=>location.hash==='#/title/42'&&document.querySelector('#detail h1')?.textContent==='Navigation fixture');
+  await until('opening the Discover title',()=>location.hash==='#/title/42'&&document.querySelector('#detail h1')?.textContent==='Navigation fixture');
   const titleFocus=document.activeElement.id;history.back();
-  await until(()=>location.hash==='#/discover'&&document.activeElement===document.querySelector('#season-list a.poster-card'));
+  await until('restoring the Discover card focus',()=>location.hash==='#/discover'&&document.activeElement===document.querySelector('#season-list a.poster-card'));
   const discoverReturn=true;location.hash='#/discover?q=fixture';
-  await until(()=>document.querySelector('#results button'));
+  await until('first search page and continuation',()=>document.querySelector('#results button'));
   document.querySelector('#results button').click();
   const searchResult=()=>document.querySelector('#results a[href="#/title/42"]');
-  await until(searchResult);
+  await until('second search page',searchResult);
   const result=searchResult(),searchHref=result.getAttribute('href');result.focus();result.click();
-  await until(()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
-  await until(()=>location.hash==='#/discover?q=fixture'&&searchResult()!==result&&document.activeElement===searchResult());
+  await until('opening the second-page search title',()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
+  await until('refreshing both search pages and restoring focus',()=>location.hash==='#/discover?q=fixture'&&searchResult()!==result&&document.activeElement===searchResult());
   const searchReturn=document.querySelectorAll('#results a.result').length===2;
   location.hash='#/library';
-  await until(()=>document.querySelector('#library-list .poster-card'));
+  await until('first Library page',()=>document.querySelector('#library-list .poster-card'));
   const libraryResult=()=>document.querySelector('#library-list a[href="#/title/42"]');
   if(!libraryResult())document.querySelector('#library-list .library-page-marker button')?.click();
-  await until(libraryResult);
+  await until('second Library page',libraryResult);
   const library=libraryResult();library.focus();library.click();
-  await until(()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');
+  await until('opening the second-page Library title',()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');
   document.querySelector('#back-to-discover').focus();
   document.querySelector('#back-to-discover').click();
-  await until(()=>location.hash==='#/library'&&libraryResult()!==library&&document.activeElement===libraryResult());
+  await until('refreshing both paced Library pages and restoring focus',()=>location.hash==='#/library'&&libraryResult()!==library&&document.activeElement===libraryResult());
   const libraryReturn=document.querySelectorAll('#library-list a.poster-card').length===2;
   location.hash='#/airing';
-  await until(()=>document.querySelector('#airing-list button.result')&&document.querySelector('#airing-season-list a.poster-card'));
+  await until('weekly schedule and ongoing catalogue',()=>document.querySelector('#airing-list button.result')&&document.querySelector('#airing-season-list a.poster-card'));
   document.querySelector('#jump-weekly').click();const weeklyJump=document.activeElement.id==='weekly-title';
   const weekly=document.querySelector('#airing-list button.result'),ongoing=document.querySelector('#airing-season-list a.poster-card');weekly.focus();weekly.click();
-  await until(()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
-  await until(()=>location.hash==='#/airing'&&document.querySelector('#airing-list button.result')!==weekly&&document.querySelector('#airing-season-list a.poster-card')!==ongoing&&document.querySelector('#airing-season-list a.poster-card')&&document.activeElement===document.querySelector('#airing-list button.result'));
-  const weeklyReturn=true;location.hash='#/requests';await until(()=>!document.querySelector('#view-requests').hidden);
+  await until('opening the weekly schedule title',()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
+  await until('refreshing both Airing lists and restoring focus',()=>location.hash==='#/airing'&&document.querySelector('#airing-list button.result')!==weekly&&document.querySelector('#airing-season-list a.poster-card')!==ongoing&&document.querySelector('#airing-season-list a.poster-card')&&document.activeElement===document.querySelector('#airing-list button.result'));
+  const weeklyReturn=true;location.hash='#/requests';await until('opening Requests',()=>!document.querySelector('#view-requests').hidden);
   const group=document.querySelector('.request-tabs'),historyButton=group.querySelector('[data-request-tab=history]'),watching=group.querySelector('[data-request-tab=watching]');
   watching.click();const watchingPressed=watching.getAttribute('aria-pressed')==='true'&&historyButton.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-watching').hidden;
   historyButton.click();const historyPressed=historyButton.getAttribute('aria-pressed')==='true'&&watching.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-history').hidden;
@@ -56,7 +60,7 @@ export async function navigationPageServer({checkScript,seasonalItems}={}){
   getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[42]})},sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
   submitRequest:async()=>({state:'held'}),readRequest:()=>null,listRequests:()=>({items:[],nextBeforeId:null}),listPendingTitles:()=>({items:[],nextBeforeId:null}),
   titleRegistry:{observe:()=>true},searchTitles:async({page})=>({state:'results',page,total:2,catalogueSource:'fixture',items:[page===1?{...item,anidbId:41,title:'Earlier fixture'}:item]}),
-  listLibraryTitles:async({afterAnidbId})=>({state:'current_proofs',
+  listLibraryTitles:libraryUnavailable?undefined:async({afterAnidbId})=>({state:'current_proofs',
     items:[{anidbId:afterAnidbId?42:41,title:afterAnidbId?item.title:'Earlier fixture',
       verifiedEpisodeCount:1,lastVerifiedMs:1}],nextAfterAnidbId:afterAnidbId?null:41}),
   listSeasonalTitles:async({year,season,after=0})=>seasonalItems?({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],

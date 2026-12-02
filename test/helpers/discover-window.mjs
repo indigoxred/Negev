@@ -7,11 +7,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { navigationPageServer } from './navigation-page.mjs';
 
-const snapshotExpression = `({
-  result: document.querySelector('#discover-check')?.textContent ?? null,
-  stage: document.documentElement?.dataset.discoverWindowStage ?? document.readyState,
+const snapshotExpression = resultId => `({
+  result: document.getElementById(${JSON.stringify(resultId)})?.textContent ?? null,
+  stage: document.documentElement?.dataset.navigationFixtureStage ??
+    document.documentElement?.dataset.discoverWindowStage ?? document.readyState,
   hash: location.hash,
   cards: document.querySelectorAll('#season-list a.poster-card').length,
+  libraryCards: document.querySelectorAll('#library-list a.poster-card').length,
+  searchCards: document.querySelectorAll('#results a.result, #library-search-results a.result').length,
+  libraryStatus: document.querySelector('#library-state')?.textContent,
+  airingStatus: document.querySelector('#airing-state')?.textContent,
   y: scrollY,
   focus: document.activeElement?.id || document.activeElement?.getAttribute('href') || document.activeElement?.tagName,
 })`;
@@ -37,7 +42,9 @@ async function debuggerPage(profile, origin, signal) {
 }
 
 // Keep Chromium running until the fixture reports, including its animation frames.
-async function runBrowser(browser, profile, url, viewport, reads) {
+export async function runNavigationBrowser(browser, profile, url, {
+  viewport = '1140,480', resultId = 'discover-check', reads = [],
+} = {}) {
   const deadline = AbortSignal.timeout(45_000);
   const disconnected = new AbortController();
   const signal = AbortSignal.any([deadline, disconnected.signal]);
@@ -65,7 +72,7 @@ async function runBrowser(browser, profile, url, viewport, reads) {
     for (let id = 1; ; id++) {
       signal.throwIfAborted();
       socket.send(JSON.stringify({ id, method: 'Runtime.evaluate',
-        params: { expression: snapshotExpression, returnByValue: true } }));
+        params: { expression: snapshotExpression(resultId), returnByValue: true } }));
       let message;
       do {
         const { value: [event] } = await messages.next();
@@ -85,7 +92,7 @@ async function runBrowser(browser, profile, url, viewport, reads) {
     const reason = deadline.aborted ? 'Navigation browser timed out after 45 seconds' :
       (signal.aborted ? signal.reason : error).message;
     throw Error(reason + ' while ' + stage + '; last page state: ' +
-      JSON.stringify(snapshot ?? null) + '; catalogue offsets: ' + JSON.stringify(reads), { cause: error });
+      JSON.stringify(snapshot ?? null) + '; observed reads: ' + JSON.stringify(reads), { cause: error });
   } finally {
     socket?.close();
     child.kill();
@@ -155,7 +162,7 @@ export async function checkDiscoverWindow(browser, check, {
     if (request.pathname === '/api/seasons') reads.push(Number(request.searchParams.get('after') || 0));
   });
   try {
-    return { ...await runBrowser(browser, profile, url, viewport, reads), reads };
+    return { ...await runNavigationBrowser(browser, profile, url, { viewport, reads }), reads };
   } finally {
     await fixture.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

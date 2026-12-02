@@ -1219,6 +1219,43 @@ test('a title-only proof with no inventory rejects an older exact-file omission 
   } finally { await z.finish(); }
 });
 
+test('a current direct component revision protects a historical title proof from an older omission', async () => {
+  const z = await setup({ inventory: false });
+  try {
+    assert.equal((await z.s.refreshShokoFile(51)).state, 'recorded_file');
+    z.clock(600);
+    const api = await client(z);
+    await api.start();
+    for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+    for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+    const title = readTitleWitness(z, true);
+    const before = snapshot(z);
+    assert.deepEqual(before.files.map(row => row.file_id), [51]);
+    assert.deepEqual(before.fileProofs, []);
+    assert.deepEqual(before.directProofs, [1001]);
+    assert.equal(before.titleProofs.length, 1);
+    const db = new DatabaseSync(z.x.config.dbPath, { readOnly: true });
+    try {
+      const direct = db.prepare('SELECT proof_components_json FROM direct_availability_targets WHERE state=?').get('available');
+      assert.equal(JSON.parse(direct.proof_components_json).find(part => part.fileId === 52).sourceUpdated,
+        '2026-11-23T00:00:00Z');
+    } finally { db.close(); }
+    const fetchImpl = z.x.config.fetchImpl;
+    omitMultipartComponent(z, 'older');
+    z.clock(700);
+    await z.reopen();
+    assert.equal((await z.api()).state, 'unknown');
+    assert.deepEqual(snapshot(z), before);
+    assert.deepEqual(readTitleWitness(z), title);
+    z.x.config.fetchImpl = fetchImpl;
+    omitMultipartComponent(z);
+    z.clock(800);
+    assert.equal((await z.api()).state, 'unknown');
+    assert.deepEqual(snapshot(z).titleProofs, []);
+    assert.deepEqual(snapshot(z).directProofs, []);
+  } finally { await z.finish(); }
+});
+
 test('an exact file observation during omission verification protects the saved witness', async () => {
   const z = await setup();
   let peer;
