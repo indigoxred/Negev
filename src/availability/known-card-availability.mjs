@@ -215,7 +215,9 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
     // proof protects that Media without vetoing a verified alternate.
     let conflicted = false;
     for (const { parts, complete } of multipartCoverageGroups({ target, files, provenParts })) {
-      if (!complete && onMetadataContradiction({ parts })?.state === 'held') conflicted = true;
+      if (!complete && (await onMetadataContradiction({ parts, episode: shoko }))?.state === 'held') {
+        conflicted = true;
+      }
     }
     if (conflicted && result.state !== 'available') return { state: 'held', reason: 'source_generation_changed' };
   }

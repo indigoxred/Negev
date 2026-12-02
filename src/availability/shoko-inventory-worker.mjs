@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { createFileProofInvalidator } from './file-proof-invalidator.mjs';
 import { createWitnessRevisions } from './witness-revisions.mjs';
+import { compareProviderRevisions, providerRevisionOlder } from './shoko-provider-revision.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('availability/shoko-inventory-worker');
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
+const sortInventoryPairs = pairs => [...pairs].sort((a, b) => a.anidbId - b.anidbId || a.episodeId - b.episodeId);
 const validHintPath = (value) => typeof value === 'string' &&
   value.length <= 4096 && path.posix.isAbsolute(value) &&
   path.posix.normalize(value) === value && !/[\0\r\n\\]/.test(value);
@@ -88,6 +90,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       pairs_json TEXT NOT NULL,
       seen_pass INTEGER NOT NULL CHECK(seen_pass>=0),
       observed_ms INTEGER NOT NULL CHECK(observed_ms>=0)
+    ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS shoko_provider_revision_floors (
+      file_id INTEGER PRIMARY KEY, updated TEXT NOT NULL
     ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS shoko_file_metadata_signatures (
       file_id INTEGER PRIMARY KEY, signature TEXT NOT NULL
@@ -179,6 +184,16 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   const cursor = db.prepare('SELECT page,pass,page_size AS pageSize FROM shoko_inventory_cursor WHERE id=1');
   const find = db.prepare(`SELECT file_id AS fileId,updated,state,pairs_json AS pairsJson,
     seen_pass AS seenPass,observed_ms AS observedMs FROM shoko_inventory_files WHERE file_id=?`);
+  const markSeen = db.prepare('UPDATE shoko_inventory_files SET seen_pass=MAX(seen_pass,?) WHERE file_id=?');
+  const findProviderFloor = db.prepare('SELECT updated FROM shoko_provider_revision_floors WHERE file_id=?');
+  const saveProviderFloor = db.prepare(`INSERT INTO shoko_provider_revision_floors VALUES (?,?)
+    ON CONFLICT(file_id) DO UPDATE SET updated=excluded.updated`);
+  const clearProviderFloor = db.prepare('DELETE FROM shoko_provider_revision_floors WHERE file_id=?');
+  const getProviderRevision = fileId => {
+    const inventoryRevision = find.get(fileId)?.updated;
+    const floor = findProviderFloor.get(fileId)?.updated;
+    return floor && (!inventoryRevision || providerRevisionOlder(inventoryRevision, floor)) ? floor : inventoryRevision;
+  };
   const oldestProvisional = db.prepare(`SELECT f.file_id AS fileId,
     f.observed_ms AS observedMs FROM shoko_inventory_files f
     LEFT JOIN shoko_provisional_rechecks r ON r.file_id=f.file_id
@@ -278,18 +293,26 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     }
     return { state: 'invalidated', fileId };
   };
-  function saveObservation(item, seenPass, observedMs) {
+  function saveObservation(item, seenPass, observedMs, { omission = false } = {}) {
     const previous = find.get(item.fileId);
+    if (!omission && providerRevisionOlder(item.updated, getProviderRevision(item.fileId))) {
+      // The page still proves this ID was present for omission reconciliation.
+      if (seenPass > 0) markSeen.run(seenPass, item.fileId);
+      return held('stale_provider_revision');
+    }
     if (previous && (previous.observedMs > observedMs ||
         (previous.observedMs === observedMs &&
           previous.seenPass === 0 && seenPass > 0))) return;
+    // Keep the persisted spelling for witnesses that bind to this revision.
+    if (previous && item.updated !== previous.updated &&
+        compareProviderRevisions(item.updated, previous.updated) === 0) {
+      item = { ...item, updated: previous.updated };
+    }
     // Shoko links and locations are unordered. Their response order must not
     // invalidate a file proof or enqueue a false identity change.
-    const sortPairs = (pairs) => [...pairs].sort((a, b) =>
-      a.anidbId - b.anidbId || a.episodeId - b.episodeId);
-    const pairs = sortPairs(item.pairs);
+    const pairs = sortInventoryPairs(item.pairs);
     const pairsJson = JSON.stringify(pairs);
-    const previousPairs = previous ? sortPairs(JSON.parse(previous.pairsJson)) : null;
+    const previousPairs = previous ? sortInventoryPairs(JSON.parse(previous.pairsJson)) : null;
     const oldHint = findHint.get(item.fileId);
     const hintProvided = Object.hasOwn(item, 'hint');
     const hintValid = hintProvided && validHint(item.hint);
@@ -305,7 +328,11 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     const metadataChanged = signatureProvided
       ? stored?.signature !== item.metadataSignature || (stored?.classification ?? null) !== classificationJson
       : seenPass === 0 && stored !== undefined;
-    const identityChanged = !previous || previous.updated !== item.updated ||
+    // Only complete, equal exact-file metadata can establish a timestamp-only
+    // refresh. Page hints and incomplete metadata still invalidate normally.
+    const timestampOnly = previous?.state === 'linked' && item.state === 'linked' &&
+      stored?.classification && classification && !metadataChanged && !hintChanged;
+    const identityChanged = !previous || (previous.updated !== item.updated && !timestampOnly) ||
       previous.state !== item.state ||
       JSON.stringify(previousPairs) !== pairsJson;
     // A metadata-only change can arrive in the same clock tick with an
@@ -339,6 +366,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     else if (identityChanged || hintChanged || metadataChanged) clearMetadata.run(item.fileId);
     save.run(item.fileId, item.updated, item.state, pairsJson,
       seenPass, observedMs);
+    if (!omission) clearProviderFloor.run(item.fileId);
     if (item.state !== 'provisional') clearProvisionalAttempt.run(item.fileId);
     if (item.state !== 'linked' ||
         (previous && previous.updated !== item.updated) ||
@@ -352,6 +380,15 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     for (const pair of pairs) addPair.run(item.fileId, pair.anidbId, pair.episodeId);
   }
   return {
+    getProviderRevision,
+    needsPageMetadata(item) {
+      if (!validItem(item) || item.state !== 'linked') return false;
+      const stored = find.get(item.fileId);
+      return stored?.state === 'linked' && providerRevisionOlder(stored.updated, item.updated) &&
+        !providerRevisionOlder(item.updated, getProviderRevision(item.fileId)) &&
+        stored.pairsJson === JSON.stringify(sortInventoryPairs(item.pairs)) &&
+        Boolean(readMetadataSignature.get(item.fileId)?.classification);
+    },
     getWitnessVersion: () => witnessRevisions.version(),
     hasWitnessMutation: (part, expectedVersion, target) => witnessRevisions.changed(part, expectedVersion, target),
     hasMultipartWithdrawal: (target, part, expectedVersion) =>
@@ -384,13 +421,16 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     withdrawContradictedProofs({ target, parts, contradicted = parts,
-      changedFileId, expectedVersion, observedMs }) {
+      changedFileId, expectedVersion, observedMs, providerRevisions = [] }) {
       const validPart = part => [part?.fileId, part?.libraryId, part?.ratingKey, part?.partId, part?.mediaId].every(validId);
       if (!validId(target?.anidbId) || !validId(target.episodeId) ||
           !Array.isArray(parts) || parts.length < 2 || parts.length > 8 || !parts.every(validPart) ||
           !parts.every(part => ['libraryId', 'ratingKey', 'mediaId'].every(key => part[key] === parts[0][key])) ||
           !Array.isArray(contradicted) || contradicted.length === 0 ||
           !contradicted.every(part => parts.includes(part)) ||
+          !Array.isArray(providerRevisions) || providerRevisions.length > parts.length ||
+          !providerRevisions.every(revision => contradicted.some(part => part.fileId === revision?.fileId) &&
+            typeof revision.updated === 'string' && Number.isFinite(Date.parse(revision.updated))) ||
           (changedFileId !== undefined && !parts.some(part => part.fileId === changedFileId)) ||
           !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 ||
           !Number.isSafeInteger(observedMs) || observedMs < 0) return held('invalid_contradiction');
@@ -401,7 +441,8 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           : witnessRevisions.filePublishedAfter(changedFileId, expectedVersion) ||
             witnessRevisions.multipartWithdrawn(target, parts[0], expectedVersion);
         let result;
-        if (proofChanged || parts.some(part => witnessRevisions.observationChanged(part, expectedVersion))) {
+        if (proofChanged || parts.some(part => witnessRevisions.observationChanged(part, expectedVersion)) ||
+            providerRevisions.some(({ fileId, updated }) => providerRevisionOlder(updated, getProviderRevision(fileId)))) {
           result = held('source_generation_changed');
         } else if (changedFileId !== undefined) {
           result = retireInventoryFile(changedFileId, observedMs);
@@ -409,6 +450,17 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
           witnessRevisions.withdrawMultipart(target, parts[0]);
           result = { state: 'invalidated' };
+        }
+        if (result.state === 'invalidated') {
+          // A contradiction can arrive ahead of inventory. Remember its
+          // provider revision so replayed payloads cannot restore old proof.
+          for (const { fileId, updated } of providerRevisions) {
+            const current = getProviderRevision(fileId);
+            if (!current || providerRevisionOlder(current, updated)) {
+              saveProviderFloor.run(fileId, updated);
+              witnessRevisions.observeFile(fileId);
+            }
+          }
         }
         db.exec('COMMIT');
         return result;
@@ -494,9 +546,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       let begun = false;
       try {
         db.exec('BEGIN IMMEDIATE'); begun = true;
-        saveObservation(item, 0, observedMs);
+        const skipped = saveObservation(item, 0, observedMs);
         db.exec('COMMIT'); begun = false;
-        return { state: 'recorded_file', fileId: item.fileId };
+        return skipped ?? { state: 'recorded_file', fileId: item.fileId };
       } catch (error) {
         if (begun) db.exec('ROLLBACK');
         throw error;
@@ -582,7 +634,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
                 state: before.state, pairs: JSON.parse(before.pairsJson),
                 seenPass: before.seenPass, observedMs: before.observedMs };
               saveObservation({ fileId: old.fileId, updated: old.updated,
-                state: 'unverified', pairs: [] }, current.pass, observedMs);
+                state: 'unverified', pairs: [] }, current.pass, observedMs, { omission: true });
               retired.push({ before: old, after: { ...old,
                 state: 'unverified', pairs: [], seenPass: current.pass,
                 observedMs } });
@@ -612,11 +664,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
 
 // One explicitly called tick reads at most one bounded Shoko page. There is
 // no timer and no acquisition or Plex status side effect.
-export function createShokoInventoryWorker({ ledger, readPage, now = Date.now,
+export function createShokoInventoryWorker({ ledger, readPage, readFile, now = Date.now,
   onChangedFile } = {}) {
   if (typeof ledger?.getCursor !== 'function' || typeof ledger?.recordPage !== 'function' ||
       typeof ledger?.deliverPendingChanges !== 'function' ||
       typeof readPage !== 'function' || typeof now !== 'function' ||
+      (readFile !== undefined && (typeof readFile !== 'function' || typeof ledger.needsPageMetadata !== 'function')) ||
       (onChangedFile !== undefined && typeof onChangedFile !== 'function')) {
     throw new TypeError('Invalid Shoko inventory worker');
   }
@@ -634,6 +687,32 @@ export function createShokoInventoryWorker({ ledger, readPage, now = Date.now,
       try { result = await readPage({ page: expected.page, pageSize: expected.pageSize }); }
       catch (error) { return heldAfter(error, 'file_page_unavailable'); }
       if (result?.state !== 'page') return held('file_page_unavailable');
+      if (readFile && Array.isArray(result.items)) {
+        // A page omits exact metadata. Corroborate a few timestamp-only
+        // candidates without making the sweep depend on extra reads succeeding.
+        const items = [...result.items];
+        let remaining = 4;
+        for (const [index, item] of items.entries()) {
+          if (remaining === 0) break;
+          if (!ledger.needsPageMetadata(item)) continue;
+          remaining--;
+          try {
+            const exact = await readFile(item.fileId);
+            const fresh = exact?.item;
+            if (exact?.state === 'file' && fresh.fileId === item.fileId &&
+                compareProviderRevisions(fresh.updated, item.updated) === 0 && fresh.state === item.state &&
+                JSON.stringify(sortInventoryPairs(fresh.pairs)) === JSON.stringify(sortInventoryPairs(item.pairs)) &&
+                (!Object.hasOwn(item, 'hint') || (validHint(item.hint) &&
+                  item.hint.size === exact.metadataHint?.size &&
+                  JSON.stringify([...item.hint.sourcePaths].sort()) === JSON.stringify(exact.metadataHint.sourcePaths))) &&
+                fresh.coverageClassification) {
+              items[index] = { ...item, metadataSignature: fresh.metadataSignature,
+                coverageClassification: fresh.coverageClassification };
+            }
+          } catch { /* Incomplete evidence takes the normal invalidation path. */ }
+        }
+        result = { ...result, items };
+      }
       const saved = ledger.recordPage({ expected, result, observedMs });
       if (saved.state === 'recorded' && onChangedFile) {
         const delivery = ledger.deliverPendingChanges({ handle: onChangedFile });

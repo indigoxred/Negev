@@ -57,6 +57,7 @@ export async function observePublicTarget({ target, publicLibraryIds, knownCards
     shokoMount, plexMount, plexMounts, onMetadataContradiction,
     ...(proveImpl ? { proveImpl } : {}) });
   if (result.state === 'available') return result;
+  if (result.reason === 'source_generation_changed') return result;
   if (incomplete) return unknown('observer_incomplete');
   if (result.reason === 'card_identity_unverified') return result;
   if (result.state === 'held') return result;
