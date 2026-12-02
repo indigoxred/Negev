@@ -302,6 +302,176 @@ async function historicalAccountDeletionApis(t) {
   };
 }
 
+for (const ownerState of ['absent', 'absent after v350 allocation', 'reused']) {
+  test(`upgrades a v331 reserved-only deletion with an owner ID that is ${ownerState}`, async t => {
+    const reusedOwner = ownerState === 'reused';
+    const { materializeHistoricalCode } = await import('../tools/historical-code.mjs');
+    const directory = await mkdtemp(path.join(tmpdir(), 'negev-v331-delete-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const dbPath = path.join(directory, 'state.sqlite');
+    const output = path.join(directory, 'historical');
+    const modules = ['src/auth/account-ledger.mjs', 'src/auth/delete-account.mjs',
+      'src/requests/request-ledger.mjs', 'src/acquisition/acquisition-ledger.mjs'];
+    await materializeHistoricalCode({ repo: process.cwd(), output, tag: 'v0.0.331', roots: modules });
+    const [oldAuth, oldDeletion, oldRequest, oldAcquisition] = await Promise.all(
+      modules.map(name => import(pathToFileURL(path.join(output, name)))));
+    let now = 100;
+    const accounts = oldAuth.openAccountLedger(dbPath, { now: () => now });
+    const requests = oldRequest.openRequestLedger(dbPath);
+    const acquisitions = oldAcquisition.openAcquisitionLedger(dbPath);
+    const candidate = { indexerId: 7, guid: 'legacy-reserved' };
+    const hash = 'a'.repeat(40);
+    const intent = { state: 'ready', anidbId: 42, kind: 'series', title: 'Example',
+      episodeIds: [1001], monitorFuture: false };
+    let owner, former, replacement, requestId, attemptId, dispatchedId, inconsistentId;
+    try {
+      owner = await accounts.bootstrapAdmin({ username: 'Owner', password: 'long-owner-passphrase' });
+      const invite = accounts.createInvite({ adminUserId: owner.id, expiresMs: 900_000 });
+      former = await accounts.registerInvite({ code: invite.code, username: 'Former',
+        password: 'long-former-passphrase' });
+      requestId = requests.submit({ requesterId: former.id, requestKey: 'former',
+        intent, nowMs: 110 }).requestId;
+      const reserved = acquisitions.reserve({ requestId, candidate, episodeIds: [1001], nowMs: 120 });
+      assert.equal(reserved.state, 'reserved');
+      attemptId = reserved.attemptId;
+      assert.equal(acquisitions.bindPreparedTorrent({ attemptId, candidate,
+        hash, nowMs: 121 }).state, 'prepared');
+      assert.equal(acquisitions.getStart(attemptId), null);
+      const dispatched = requests.submit({ requesterId: former.id, requestKey: 'unsettled',
+        intent: { ...intent, episodeIds: [1002] }, nowMs: 111 });
+      const otherCandidate = { indexerId: 7, guid: 'legacy-unsettled' };
+      dispatchedId = acquisitions.reserve({ requestId: dispatched.requestId, candidate: otherCandidate,
+        episodeIds: [1002], nowMs: 120 }).attemptId;
+      assert.equal(acquisitions.bindPreparedTorrent({ attemptId: dispatchedId, candidate: otherCandidate,
+        hash: 'b'.repeat(40), nowMs: 121 }).state, 'prepared');
+      assert.equal(acquisitions.beginDispatch({ attemptId: dispatchedId, nowMs: 122 }).sendNow, true);
+      const inconsistent = requests.submit({ requesterId: former.id, requestKey: 'inconsistent',
+        intent: { ...intent, episodeIds: [1003] }, nowMs: 111 });
+      const third = acquisitions.reserve({ requestId: inconsistent.requestId,
+        candidate: { indexerId: 7, guid: 'legacy-inconsistent' }, episodeIds: [1003], nowMs: 120 });
+      assert.equal(third.state, 'reserved');
+      inconsistentId = third.attemptId;
+      const deletion = { adminUserId: owner.id, userId: former.id };
+      assert.equal(accounts.setDisabled({ ...deletion, disabled: true }).state, 'updated');
+      assert.equal(oldDeletion.deleteAccount(dbPath, deletion).keptStartedRequests, 3);
+      assert.equal(requests.getRequest(requestId).watchClosed, true);
+      if (reusedOwner) {
+        now = 150;
+        const newInvite = accounts.createInvite({ adminUserId: owner.id, expiresMs: 900_000 });
+        replacement = await accounts.registerInvite({ code: newInvite.code, username: 'Replacement',
+          password: 'long-replacement-passphrase' });
+        assert.equal(replacement.id, former.id);
+      }
+    } finally { acquisitions.close(); requests.close(); accounts.close(); }
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      const active = (id = attemptId) => db.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(id).active;
+      assert.equal(active(), 1);
+      assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='durable_id_counters'").get(), undefined);
+      // A damaged or imported target link cannot establish the same proof.
+      db.prepare('UPDATE acquisition_target_claims SET episode_id=1004 WHERE attempt_id=?').run(inconsistentId);
+      if (ownerState === 'absent after v350 allocation') {
+        const intermediate = path.join(directory, 'v350');
+        const roots = ['src/auth/account-ledger.mjs', 'src/acquisition/acquisition-ledger.mjs'];
+        await materializeHistoricalCode({ repo: process.cwd(), output: intermediate, tag: 'v0.0.350', roots });
+        const [auth350, acquisition350] = await Promise.all(
+          roots.map(name => import(pathToFileURL(path.join(intermediate, name)))));
+        const accounts350 = auth350.openAccountLedger(dbPath, { now: () => 160 });
+        try {
+          const { code } = accounts350.createInvite({ adminUserId: owner.id, expiresMs: 900_000 });
+          const member = await accounts350.registerInvite({ code, username: 'NewMember',
+            password: 'long-new-member-passphrase' });
+          assert.ok(member.id > former.id);
+          assert.ok(db.prepare("SELECT last_id FROM durable_id_counters WHERE table_name='users'")
+            .get().last_id >= former.id);
+          const ledger350 = acquisition350.openAcquisitionLedger(dbPath);
+          try { assert.equal(active(), 1); } finally { ledger350.close(); }
+        } finally { accounts350.close(); }
+      }
+      const upgradedRequests = openRequestLedger(dbPath);
+      const upgraded = openAcquisitionLedger(dbPath);
+      try {
+        const receipt = (id = attemptId) => db.prepare(`SELECT released_ms FROM acquisition_account_deletion_releases
+          JOIN acquisition_releases USING(attempt_id) WHERE attempt_id=?`).get(id);
+        assert.equal(active(dispatchedId), 1);
+        assert.equal(receipt(dispatchedId), undefined);
+        assert.equal(active(inconsistentId), 1);
+        assert.equal(receipt(inconsistentId), undefined);
+        if (reusedOwner) {
+          assert.equal(active(), 1);
+          assert.equal(receipt(), undefined);
+          const history = upgradedRequests.listRequests({ requesterId: replacement.id, view: 'history' });
+          assert.deepEqual(history.items, []);
+          const adminHistory = upgradedRequests.listRequests({ requesterId: owner.id, view: 'history', scope: 'all' });
+          const earlierOwner = adminHistory.items.find(item => item.id === requestId);
+          assert.equal(earlierOwner.requesterId, null);
+          assert.equal(earlierOwner.ownershipUncertain, true);
+          assert.deepEqual(upgraded.beginDispatch({ attemptId, nowMs: 201, restricted: false }),
+            { state: 'held', reason: 'account_access_changed' });
+          assert.deepEqual(upgradedRequests.submit({ requesterId: replacement.id, requestKey: 'former',
+            intent, nowMs: 200 }), { state: 'held', reason: 'idempotency_key_conflict' });
+          const accountLedger = openAccountLedger(dbPath, { now: () => 210 });
+          const app = await buildUserApp({ accounts: accountLedger, sessionKey: randomBytes(32),
+            publicOrigin: testOrigin, secureCookies: false, submitRequest: async () => null,
+            readRequest: id => upgradedRequests.getRequest(id),
+            listRequests: input => upgradedRequests.listRequests(input),
+            cancelRequest: input => upgradedRequests.cancelRequest(input),
+            deleteAccount: input => deleteAccount(dbPath, input),
+          });
+          try {
+            const headersFor = async (username, password) => {
+              const login = await app.inject({ method: 'POST', url: '/api/login',
+                headers: { origin: testOrigin }, payload: { username, password } });
+              assert.equal(login.statusCode, 200, login.body);
+              const cookie = login.headers['set-cookie'].split(';')[0];
+              const session = await app.inject({ url: '/api/session', headers: { cookie } });
+              return { origin: testOrigin, cookie: session.headers['set-cookie']?.split(';')[0] ?? cookie,
+                'x-negev-csrf': session.json().csrfToken };
+            };
+            const replacementHeaders = await headersFor('Replacement', 'long-replacement-passphrase');
+            const mine = await app.inject({ url: '/api/requests?view=history', headers: replacementHeaders });
+            assert.equal(mine.statusCode, 200, mine.body);
+            assert.deepEqual(mine.json().items, []);
+            const olderUrl = `/api/requests/${requestId}`;
+            assert.equal((await app.inject({ url: olderUrl, headers: replacementHeaders })).statusCode, 404);
+            const adminHeaders = await headersFor('Owner', 'long-owner-passphrase');
+            const older = await app.inject({ url: olderUrl, headers: adminHeaders });
+            assert.equal(older.statusCode, 200, older.body);
+            assert.equal(older.json().ownershipUncertain, true);
+            assert.equal((await app.inject({ method: 'POST', url: `${olderUrl}/cancel`,
+              headers: adminHeaders, payload: {} })).statusCode, 404);
+            accountLedger.setDisabled({ adminUserId: owner.id, userId: replacement.id, disabled: true });
+            const deleteResponse = await app.inject({ method: 'POST', url: `/api/admin/users/${replacement.id}/delete`,
+              headers: adminHeaders, payload: {} });
+            assert.equal(deleteResponse.statusCode, 409, deleteResponse.body);
+            assert.equal(deleteResponse.json().reason, 'request_ownership_uncertain');
+            assert.equal(active(), 1);
+            assert.equal(receipt(), undefined);
+          } finally { await app.close(); accountLedger.close(); }
+        } else {
+          assert.equal(active(), 0);
+          const originalReceipt = receipt();
+          assert.ok(originalReceipt);
+          const restarted = openAcquisitionLedger(dbPath);
+          try {
+            assert.deepEqual(receipt(), originalReceipt);
+            const next = upgradedRequests.submit({ requesterId: owner.id, requestKey: 'available',
+              intent, nowMs: 200 });
+            const reserve = restarted.reserve({ requestId: next.requestId, candidate,
+              episodeIds: [1001], nowMs: 201, restricted: false });
+            assert.equal(reserve.state, 'reserved', JSON.stringify(reserve));
+            assert.notEqual(reserve.attemptId, attemptId);
+            assert.equal(restarted.bindPreparedTorrent({ attemptId: reserve.attemptId, candidate,
+              hash, nowMs: 202 }).state, 'prepared');
+          } finally { restarted.close(); }
+        }
+        assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      } finally { upgraded.close(); upgradedRequests.close(); }
+    } finally { db.close(); }
+  });
+}
+
 test('upgrading a v347 deletion releases stranded unsent regular, bonus and hash claims once', async t => {
   const { oldDelete, openOld } = await historicalAccountDeletionApis(t);
   const x = await fixture(t, { account: true, episodes: [1001, 1002], openAcquisitions: openOld });

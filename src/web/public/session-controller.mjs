@@ -1,3 +1,5 @@
+import { parsePlexWebUrl } from './plex-web-url.mjs';
+
 // Owns session transitions and signed-out workspace reset. Construction does not register event handlers.
 export function createSessionController({
   cancelCatalogueReads = () => {},
@@ -48,6 +50,7 @@ export function createSessionController({
     state.releaseSearch = data.capabilities?.releaseSearch === true;
     state.detailLoad = data.capabilities?.detailLoad === true;
     state.titleChecks = data.capabilities?.titleChecks === true;
+    state.plexWebUrl = parsePlexWebUrl(data.capabilities?.plexWebUrl);
     state.acquisitionState = data.capabilities?.acquisitionState || 'disabled';
     detail.refreshCapabilities?.();
     byId('service-notice').textContent = data.capabilities?.availabilityChecks === true
@@ -142,7 +145,7 @@ export function createSessionController({
     renderRoute();
   }
 
-  function clearWorkspace() {
+  function clearWorkspace({ applyPendingLink = false } = {}) {
     if(document)document.title='Negev';
     resetRoutePosition();
     for (const id of ['results', 'library-search-results']) {
@@ -192,6 +195,7 @@ export function createSessionController({
     state.releaseSearch = false;
     state.detailLoad = false;
     state.titleChecks = false;
+    state.plexWebUrl = null;
     state.acquisitionState = 'disabled';
     byId('service-notice').textContent =
       'Negev is in preview. Sign in to see acquisition status.';
@@ -218,6 +222,7 @@ export function createSessionController({
     byId('workspace').hidden = true;
     byId('session-loading').hidden = true;
     byId('auth').hidden = false;
+    if (applyPendingLink) applyPendingLinkCode();
   }
 
   async function readSession({ background = false } = {}) {
@@ -237,8 +242,7 @@ export function createSessionController({
     } catch (error) {
       if (!sessionResponses.isCurrent(started)) return false;
       if ([401, 403].includes(error?.status)) {
-        clearWorkspace();
-        applyPendingLinkCode();
+        clearWorkspace({ applyPendingLink: true });
       } else if (!background) {
         byId('session-loading-text').textContent =
           'Could not check your session.';

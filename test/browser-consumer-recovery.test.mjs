@@ -570,13 +570,12 @@ test('title and library controls recover from pending and failed reads without d
       await navigate("#/library");
       await until("!document.querySelector('#view-library').hidden");
       await navigate("#/requests");
-      await until("document.querySelector('#watch-list')?.textContent.includes('Loading watches')");
-      // Rendering the loading state precedes receipt of its HTTP request.
-      // Wait for the same server-side observation used by the other holds.
+      // A previously loaded watch list stays visible during this refresh.
       for (let attempt = 0; attempt < 80 && heldWatchingResponses.length < 1; attempt++) {
         await wait(100);
       }
       assert.equal(heldWatchingResponses.length, 1);
+      assert.equal(await evaluate("document.querySelector('#watch-list')?.textContent.includes('No Airing shows')"), true);
       for (let attempt = 0; attempt < 80 && historyReads === historyBeforeHeldWatch; attempt++) {
         await wait(100);
       }
@@ -588,8 +587,13 @@ test('title and library controls recover from pending and failed reads without d
       }
       assert.equal(heldWatchingResponses.length, 2);
       holdWatchingRequests = false;
-      heldWatchingResponses.shift().end(JSON.stringify({ items: [], nextBeforeId: null }));
+      heldWatchingResponses.shift().end(JSON.stringify({ items: [{
+        id: 13, anidbId: 3, title: 'Outdated watch response', kind: 'series',
+        episodeIds: [31], monitorFuture: true, watchClosed: false,
+        progress: { state: 'saved', targetCount: 1, publicAvailability: 'unverified' },
+      }], nextBeforeId: null }));
       await wait(100);
+      assert.equal(await evaluate("document.querySelector('#watch-list')?.textContent.includes('No Airing shows')"), true);
       heldWatchingResponses.shift().end(JSON.stringify({ items: [], nextBeforeId: null }));
       await until("document.querySelector('#watch-list')?.textContent.includes('No Airing shows')");
       proofReady = false;

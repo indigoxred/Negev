@@ -18,7 +18,7 @@ for(const width of [360,375,709,1200])test('expanded native episode selector fit
   const result=JSON.parse(match[1].replaceAll('&quot;','"'));assert.ok(result.width<=width&&result.width>=width-20);
   assert.ok(result.collapsed<=result.width);assert.ok(result.expanded<=result.width,JSON.stringify(result));
   assert.ok(result.select.left>=0&&result.select.right<=result.width&&result.select.width>0);assert.equal(result.select.disabled,false);assert.equal(result.select.focused,true);
-  assert.match(result.labels[0],/Upcoming · scheduled 2027-01-15 · title not published yet/);assert.match(result.labels[1],/remain complete inside the native episode selector/);
+  assert.match(result.labels[0],/Upcoming · scheduled 2027-01-15 · episode name unavailable/);assert.match(result.labels[1],/remain complete inside the native episode selector/);
   assert.equal(result.requestDisabled,true,'upcoming episode request guard remains');
  }finally{await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}
 });

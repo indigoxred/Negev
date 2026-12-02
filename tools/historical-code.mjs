@@ -8,6 +8,8 @@ const pinned={
   'v0.0.338':'c4f188c7c44ae19513753d861e4f5231201218ef',
   'v0.0.347':'61c182e93580164e8d7aa6474dbc77823b3274d7',
   'v0.0.326':'5cec4c638f635bcd7377cde9309751141027ca0a',
+  'v0.0.331':'3ad077556959e29811ae2cc76def21e336726ec5',
+  'v0.0.350':'dad699317cfadc5c1d7cb9a7e2302bc24bdd9db8',
 };
 // Reconstruct old APIs without switching a checkout or mutating old source.
 // Callers must close those APIs before opening the resulting DB with new code.

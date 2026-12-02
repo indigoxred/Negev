@@ -46,3 +46,18 @@ test('an invitation fragment is removed from the URL and consumed only once', ()
   f.controller.applyPendingLinkCode();
   assert.equal(f.messages.length, messages);
 });
+
+test('signing out all devices requires confirmation while signing out this device does not', async () => {
+  const sent = [], prompts = [];
+  let confirmed = false;
+  const f = fixture({ api: async (_url, options) => sent.push(JSON.parse(options.body)),
+    confirm: prompt => { prompts.push(prompt); return confirmed; } });
+  await f.controller.signOut(true);
+  assert.deepEqual(sent, []);
+  await f.controller.signOut(false);
+  assert.deepEqual(sent, [{}]);
+  confirmed = true;
+  await f.controller.signOut(true);
+  assert.deepEqual(sent, [{}, { everywhere: true }]);
+  assert.deepEqual(prompts, Array(2).fill('Sign out of Negev on all devices?'));
+});

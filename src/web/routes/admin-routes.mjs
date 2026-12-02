@@ -203,6 +203,7 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
       cannot_delete_self: 'You cannot delete your own account.',
       disable_first: 'Disable the account before deleting it.',
       acquisition_unsettled: 'A download is still being prepared or reconciled. Wait for it to settle before deleting the account.',
+      request_ownership_uncertain: 'Older request history may belong to a previous account with this ID. Review it before deleting this account.',
     };
     return reply.code(messages[result.reason] ? 409 : 404).send({
       error: messages[result.reason] ?? 'Account unavailable', reason: result.reason });

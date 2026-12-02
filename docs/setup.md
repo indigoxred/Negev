@@ -103,6 +103,7 @@ All settings are environment variables. On/off settings take `1` or `0`, and uns
 | `NEGEV_SHOKO_IMPORT_ROOT`, `NEGEV_SHOKO_IMPORT_FOLDER_ID` | unset | The Shoko Import folder Negev watches: path and managed-folder ID |
 | `NEGEV_PLEX_OBSERVER` | off | Check public Plex for playable files. Needs the next five settings |
 | `NEGEV_PLEX_URL` | | Plex base URL |
+| `NEGEV_PLEX_WEB_URL` | | Optional HTTPS Plex web address for the Open in Plex button on ready requests. Use an address members can open, without credentials, query parameters or a fragment. |
 | `secrets/plex.token` | | Plex token (`NEGEV_PLEX_TOKEN_FILE` optional) |
 | `NEGEV_PLEX_SECTIONS` | | JSON library IDs, for example `{"episode":[102],"movie":[103]}` |
 | `NEGEV_SHOKO_MEDIA_MOUNT` | | JSON `{"appRoot":"/shoko/path","localRoot":"/path/in/negev"}` |

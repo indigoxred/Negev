@@ -9,7 +9,8 @@ export function createAuthController({
   state,
   location = globalThis.location,
   history = globalThis.history,
-  FormData = globalThis.FormData
+  FormData = globalThis.FormData,
+  confirm = (prompt) => globalThis.confirm(prompt)
 }) {
   // Read one-time codes from the fragment, then remove them from the address bar.
   let pendingLinkCode = (() => {
@@ -90,12 +91,17 @@ export function createAuthController({
   };
 
   async function signOut(everywhere) {
+    if (everywhere && !confirm('Sign out of Negev on all devices?')) return;
     const session = sessionResponses.current();
+    const hadPendingLink = Boolean(pendingLinkCode);
     try {
       await api('/api/logout', { method: 'POST',
         body: everywhere ? JSON.stringify({ everywhere: true }) : '{}' });
     } catch (error) {
-      if (error.status === 401) { if (!state.user) message('Signed out.'); return; }
+      if (error.status === 401) {
+        if (!state.user && !hadPendingLink) message('Signed out.');
+        return;
+      }
       if (sessionResponses.isCurrent(session)) message(error.message, true);
       return;
     }

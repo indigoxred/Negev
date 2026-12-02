@@ -52,21 +52,27 @@ export function repairDeletedAccountReservations(db, transact) {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'")
       .all().map(row => row.name));
     const hasTable = name => tables.has(name);
-    if (!hasTable('durable_id_counters')) return;
-    // Old deletion saved the user ID floor before removing the account.
-    // Closing a watch and losing its owner alone can also come from imports.
-    const candidates = db.prepare(`SELECT a.id,a.request_id,a.status,a.torrent_hash FROM acquisition_attempts a
+    const hasUserFloor = hasTable('durable_id_counters') ? `EXISTS (SELECT 1 FROM durable_id_counters d
+      WHERE d.table_name='users' AND d.last_id>=r.requester_id)` : '0';
+    const candidates = db.prepare(`SELECT a.id,a.request_id,a.status,a.torrent_hash,
+      ${hasUserFloor} AS has_user_floor,
+      a.anidb_id=r.anidb_id AND a.created_ms>=r.created_ms AND r.cancelled_ms IS NULL
+      AND EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)
+      AND NOT EXISTS (
+        SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1
+          AND (c.anidb_id<>r.anidb_id OR NOT EXISTS (
+            SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
+            WHERE rt.request_id=r.id AND t.anidb_id=c.anidb_id AND t.episode_id=c.episode_id))
+      ) AS linked_reservation FROM acquisition_attempts a
       JOIN requests r ON r.id=a.request_id
       WHERE r.watch_closed=1 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=r.requester_id)
-        AND EXISTS (SELECT 1 FROM durable_id_counters d
-          WHERE d.table_name='users' AND d.last_id>=r.requester_id)
         AND NOT EXISTS (SELECT 1 FROM acquisition_releases l WHERE l.attempt_id=a.id)
         AND (EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)
           OR EXISTS (SELECT 1 FROM acquisition_bonus_files b WHERE b.attempt_id=a.id AND b.active=1))`).all();
     const unsent = candidates.filter(attempt => isUnsentAccountReservation(db, hasTable, attempt));
     if (!unsent.length) return;
 
-    // The old deletion retained whole requests with a start or a link to an
+    // Later deletion retained whole requests with a start or a link to an
     // attempt outside the deletion set. A link to another owner is outside
     // that set even without a start. Follow preserved links in either
     // direction through all the departing owner's closed requests.
@@ -98,6 +104,11 @@ export function repairDeletedAccountReservations(db, transact) {
       )
       SELECT id FROM kept`).all().map(row => row.id));
     releaseDeletedAccountReservations(db, hasTable, unsent
-      .filter(attempt => retained.has(attempt.request_id)).map(attempt => attempt.id));
+      .filter(attempt => (attempt.has_user_floor && retained.has(attempt.request_id)) ||
+        // Older deletion retained requests with a reservation. Intact,
+        // chronological target links still prove that reservation after a
+        // later account allocation creates a user-ID floor.
+        attempt.linked_reservation)
+      .map(attempt => attempt.id));
   });
 }

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { createFileProofInvalidator } from './file-proof-invalidator.mjs';
+import { createFileProofInvalidator, historicalTitleMultipart } from './file-proof-invalidator.mjs';
 import { createWitnessRevisions } from './witness-revisions.mjs';
 import { compareProviderRevisions, providerRevisionOlder } from './shoko-provider-revision.mjs';
 
@@ -335,6 +335,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     const identityChanged = !previous || (previous.updated !== item.updated && !timestampOnly) ||
       previous.state !== item.state ||
       JSON.stringify(previousPairs) !== pairsJson;
+    const rebaseRevision = timestampOnly && !identityChanged && previous.updated !== item.updated;
     // A metadata-only change can arrive in the same clock tick with an
     // unchanged Shoko timestamp. Advance its durable generation so in-flight
     // component snapshots cannot survive the invalidation transaction.
@@ -361,6 +362,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         for (const target of affectedPairs) invalidateFileProof.invalidateEpisodeFile(target, item.fileId);
       } else invalidateProvenFile(item.fileId, observedMs);
     }
+    if (rebaseRevision) invalidateFileProof.rebaseMultipartFileRevision({
+      fileId: item.fileId, previous: previous.updated, updated: item.updated,
+    });
     witnessRevisions.observeFile(item.fileId);
     if (signatureProvided) saveMetadataSignature.run(item.fileId, item.metadataSignature, classificationJson);
     else if (identityChanged || hintChanged || metadataChanged) clearMetadata.run(item.fileId);
@@ -374,6 +378,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       if (item.state === 'linked' && hintValid) {
         saveHint.run(item.fileId, item.updated, item.hint.size,
           pathsJson, observedMs);
+      } else if (rebaseRevision && !hintProvided && oldHint?.updated === previous.updated) {
+        saveHint.run(item.fileId, item.updated, oldHint.size, oldHint.pathsJson,
+          oldHint.observedMs);
       } else removeHint.run(item.fileId);
     }
     removePairs.run(item.fileId);
@@ -381,6 +388,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   }
   return {
     getProviderRevision,
+    readSavedMultipart: target => invalidateFileProof.readSavedMultipart(target),
     needsPageMetadata(item) {
       if (!validItem(item) || item.state !== 'linked') return false;
       const stored = find.get(item.fileId);
@@ -421,40 +429,89 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     withdrawContradictedProofs({ target, parts, contradicted = parts,
-      changedFileId, expectedVersion, observedMs, providerRevisions = [] }) {
+      changedFileId, expectedVersion, observedMs, providerRevisions = [], omissions }) {
       const validPart = part => [part?.fileId, part?.libraryId, part?.ratingKey, part?.partId, part?.mediaId].every(validId);
+      const validContradiction = witness => {
+        const { parts, contradicted, providerRevisions, historicalTitle } = witness ?? {};
+        if (!Array.isArray(parts) || parts.length < 2 || parts.length > 8 ||
+            !Array.isArray(contradicted) || !contradicted.length || !contradicted.every(part => parts.includes(part)) ||
+            !Array.isArray(providerRevisions) || providerRevisions.length > parts.length ||
+            !providerRevisions.every(revision => contradicted.some(part => part.fileId === revision?.fileId) &&
+              typeof revision.updated === 'string' && Number.isFinite(Date.parse(revision.updated)))) return false;
+        if (historicalTitle === undefined) {
+          return parts.every(validPart) &&
+            parts.every(part => ['libraryId', 'ratingKey', 'mediaId'].every(key => part[key] === parts[0][key]));
+        }
+        if (!omissions || !historicalTitleMultipart(parts) ||
+            !Number.isSafeInteger(historicalTitle?.checkedMs) || historicalTitle.checkedMs < 0 ||
+            typeof historicalTitle.proofJson !== 'string' || historicalTitle.proofJson.length > 4096 ||
+            !contradicted.every(part => providerRevisions.some(revision => revision.fileId === part.fileId))) return false;
+        try { return JSON.stringify(JSON.parse(historicalTitle.proofJson)) === JSON.stringify(parts); }
+        catch { return false; }
+      };
+      const witnesses = omissions === undefined ? [{ parts, contradicted, providerRevisions }] : omissions;
       if (!validId(target?.anidbId) || !validId(target.episodeId) ||
-          !Array.isArray(parts) || parts.length < 2 || parts.length > 8 || !parts.every(validPart) ||
-          !parts.every(part => ['libraryId', 'ratingKey', 'mediaId'].every(key => part[key] === parts[0][key])) ||
-          !Array.isArray(contradicted) || contradicted.length === 0 ||
-          !contradicted.every(part => parts.includes(part)) ||
-          !Array.isArray(providerRevisions) || providerRevisions.length > parts.length ||
-          !providerRevisions.every(revision => contradicted.some(part => part.fileId === revision?.fileId) &&
-            typeof revision.updated === 'string' && Number.isFinite(Date.parse(revision.updated))) ||
-          (changedFileId !== undefined && !parts.some(part => part.fileId === changedFileId)) ||
+          !Array.isArray(witnesses) || witnesses.length < 1 || witnesses.length > 24 ||
+          !witnesses.every(validContradiction) ||
+          (changedFileId !== undefined && (omissions !== undefined || !parts.some(part => part.fileId === changedFileId))) ||
           !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 ||
           !Number.isSafeInteger(observedMs) || observedMs < 0) return held('invalid_contradiction');
       db.exec('BEGIN IMMEDIATE');
       try {
-        const proofChanged = changedFileId === undefined
-          ? witnessRevisions.multipartChanged(target, parts[0], expectedVersion)
-          : witnessRevisions.filePublishedAfter(changedFileId, expectedVersion) ||
-            witnessRevisions.multipartWithdrawn(target, parts[0], expectedVersion);
+        // Shoko revisions belong to a file, even when several Plex Media or
+        // historical and current journals refer to it. Read the newest saved
+        // evidence under the write lock so an older unlink cannot retire it.
+        const savedProviderRevisions = new Map();
+        if (omissions !== undefined) {
+          for (const { parts } of invalidateFileProof.readSavedMultipart(target)) {
+            for (const { fileId, sourceUpdated } of parts) {
+              if (typeof sourceUpdated !== 'string' || !Number.isFinite(Date.parse(sourceUpdated))) continue;
+              const saved = savedProviderRevisions.get(fileId);
+              if (!saved || providerRevisionOlder(saved, sourceUpdated)) savedProviderRevisions.set(fileId, sourceUpdated);
+            }
+          }
+        }
+        const accepted = witnesses.filter(({ parts, providerRevisions, historicalTitle }) => {
+          let proofChanged;
+          if (historicalTitle) {
+            proofChanged = parts.some(part => witnessRevisions.filePublishedAfter(part.fileId, expectedVersion));
+          } else if (changedFileId === undefined) {
+            proofChanged = witnessRevisions.multipartChanged(target, parts[0], expectedVersion);
+          } else {
+            proofChanged = witnessRevisions.filePublishedAfter(changedFileId, expectedVersion) ||
+              witnessRevisions.multipartWithdrawn(target, parts[0], expectedVersion);
+          }
+          return !proofChanged &&
+            !parts.some(part => witnessRevisions.observationChanged(part, expectedVersion)) &&
+            !providerRevisions.some(({ fileId, updated }) =>
+              providerRevisionOlder(updated, getProviderRevision(fileId)) ||
+              providerRevisionOlder(updated, savedProviderRevisions.get(fileId)));
+        });
+        const applied = [];
         let result;
-        if (proofChanged || parts.some(part => witnessRevisions.observationChanged(part, expectedVersion)) ||
-            providerRevisions.some(({ fileId, updated }) => providerRevisionOlder(updated, getProviderRevision(fileId)))) {
-          result = held('source_generation_changed');
-        } else if (changedFileId !== undefined) {
+        if (accepted.length && changedFileId !== undefined) {
           result = retireInventoryFile(changedFileId, observedMs);
+          applied.push(...accepted);
         } else {
-          invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
-          witnessRevisions.withdrawMultipart(target, parts[0]);
-          result = { state: 'invalidated' };
+          for (const witness of accepted) {
+            const { parts, contradicted, historicalTitle } = witness;
+            if (historicalTitle) {
+              // Older receipts have no Media identity. Withdraw only the
+              // exact persisted title row and fence that target's file.
+              if (!invalidateFileProof.invalidateHistoricalTitleMultipart({ ...target, ...historicalTitle })) continue;
+              for (const { fileId } of contradicted) witnessRevisions.changeCoverage(target, fileId);
+            } else {
+              invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
+              witnessRevisions.withdrawMultipart(target, parts[0]);
+            }
+            applied.push(witness);
+          }
+          result = applied.length ? { state: 'invalidated' } : held('source_generation_changed');
         }
         if (result.state === 'invalidated') {
           // A contradiction can arrive ahead of inventory. Remember its
           // provider revision so replayed payloads cannot restore old proof.
-          for (const { fileId, updated } of providerRevisions) {
+          for (const { fileId, updated } of applied.flatMap(witness => witness.providerRevisions)) {
             const current = getProviderRevision(fileId);
             if (!current || providerRevisionOlder(current, updated)) {
               saveProviderFloor.run(fileId, updated);

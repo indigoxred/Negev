@@ -11,6 +11,8 @@ const requestDateFormat = new Intl.DateTimeFormat(undefined, {
 // Owns request lists, preparation history and request status rendering. Construction does not register event handlers.
 export function createRequestController({ api, byId, element, message, posterImage, preferredDisplayTitle, releaseDialog, requestResponses, restoreRoutePosition, sessionResponses, state, titleLabel, storage, document = globalThis.document, window = globalThis.window }) {
   const historyPreferences=new Map();
+  const watchPages = { key: null, loaded: false, oldestId: null, read: null };
+  const preparationPages = { key: null, loaded: false, oldestId: null, read: null };
   const preferenceKey=(owner,group)=>`negev.history.${owner}.${group}`;
   function historyOpen(owner,group){
     const key=preferenceKey(owner,group);
@@ -37,14 +39,70 @@ export function createRequestController({ api, byId, element, message, posterIma
         new Set([...row.querySelectorAll('details[open]')].map(details => details.className))]));
   }
 
+  async function readPages(url, suffix, through, isCurrent) {
+    const items = new Map();
+    let previousCursor = null;
+    let nextBeforeId = null;
+    do {
+      const page = await api(url + suffix);
+      if (!isCurrent()) return null;
+      for (const item of page.items) items.set(item.id, item);
+      nextBeforeId = page.nextBeforeId;
+      if (nextBeforeId == null || through == null || nextBeforeId <= through) break;
+      if (previousCursor !== null && nextBeforeId >= previousCursor) {
+        throw new Error('Request page could not advance.');
+      }
+      previousCursor = nextBeforeId;
+      suffix = `${url.includes('?') ? '&' : '?'}beforeId=${nextBeforeId}`;
+    } while (true);
+    return { items: [...items.values()], nextBeforeId };
+  }
+
+  function rememberPage(retained, items, append) {
+    if (!append) retained.oldestId = null;
+    for (const { id } of items) {
+      if (retained.oldestId === null || id < retained.oldestId) retained.oldestId = id;
+    }
+    retained.loaded = true;
+  }
+
+  function updatePlexLink(actions, item, presentation) {
+    const existing = actions.querySelector('.request-plex-link');
+    if (item.metadataHidden || !state.plexWebUrl || presentation.stage !== 'Ready to watch') {
+      existing?.remove();
+      return;
+    }
+    const link = existing ?? element('a', 'Open in Plex', 'text-link request-plex-link');
+    link.href = state.plexWebUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    if (!existing) actions.append(link);
+  }
+
   async function loadRequestView(view, append = false, silent = false) {
     if (!state.user) return;
     const session = sessionResponses.current();
     const responseEpoch = requestResponses[view];
-    const listRequest = responseEpoch.invalidate();
     const userId = state.user?.id;
     const scope = state.requestScope;
     const watching = view === 'watching';
+    const focused = state.focusedRequestId;
+    const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
+    const retained = watching && watchPages.key === key;
+    if (retained && silent && watchPages.read !== null &&
+        responseEpoch.isCurrent(watchPages.read)) return;
+    const listRequest = responseEpoch.invalidate();
+    if (watching) {
+      if (!retained) {
+        watchPages.loaded = false;
+        watchPages.oldestId = null;
+      }
+      watchPages.key = key;
+      watchPages.read = listRequest;
+    }
+    const isCurrent = () => sessionResponses.isCurrent(session) &&
+      responseEpoch.isCurrent(listRequest) && state.user?.id === userId &&
+      state.requestScope === scope && state.focusedRequestId === focused;
     const list = byId(watching ? 'watch-list' : 'request-list');
     const more = byId(watching ? 'more-watches' : 'more-requests');
     const priorDetails = !append && !silent ? expandedRequestDetails(list) : null;
@@ -52,7 +110,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       ? new Map([...list.querySelectorAll('details.request-group')]
         .filter(group=>!group.negevFocusForced && (!state.focusedRequestId || group.negevFocusedRequestId===state.focusedRequestId))
         .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
-    if (!append && !silent) {
+    if (!append && !silent && (!retained || !watchPages.loaded)) {
       state.nextBeforeId[view] = null;
       more.hidden = true;
       list.replaceChildren(element('p', watching ? 'Loading watches…' : 'Loading requests…', 'muted'));
@@ -60,11 +118,10 @@ export function createRequestController({ api, byId, element, message, posterIma
     const suffix = append && state.nextBeforeId[view]
       ? `&beforeId=${state.nextBeforeId[view]}` : '';
     try {
-      const focused = state.focusedRequestId;
-      const page = await api(`/api/requests?view=${focused?'all':view}&scope=${scope}${focused?`&requestId=${focused}`:suffix}`);
-      if (!sessionResponses.isCurrent(session) ||
-          !responseEpoch.isCurrent(listRequest) || state.user?.id !== userId ||
-          state.requestScope !== scope) return;
+      const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
+      const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
+        watching && !append ? watchPages.oldestId : null, isCurrent);
+      if (!page || !isCurrent()) return;
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = append ? new Map() : silent ? expandedRequestDetails(list) : priorDetails;
       if (silent && !watching && !append) expandedGroups = new Map([...list.querySelectorAll('details.request-group')]
@@ -113,6 +170,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           details.append(technical);
         }
         const presentation = requestItemPresentation(item);
+        updatePlexLink(actions, item, presentation);
         const status = element('div', undefined,
           `request-status status-${presentation.group}`);
         status.negevRequest = item;
@@ -157,13 +215,13 @@ export function createRequestController({ api, byId, element, message, posterIma
             }
           });
           actions.append(cancel);
-        } else if (item.status === 'held' && item.canCancel === false) {
+        } else if (!item.ownershipUncertain && item.status === 'held' && item.canCancel === false) {
           const cancellationInfo = element('details', undefined, 'request-cancellation-info');
           cancellationInfo.append(element('summary', 'Cancellation'), element('small',
             'Cancellation is unavailable once release processing starts, even before a download begins.', 'muted'));
           details.append(cancellationInfo);
         }
-        if (!item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
+        if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');
           const choices = item.releaseSelection?.reselectionRequired
@@ -177,7 +235,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           releaseOptions.append(element('summary', 'Release options'), tools);
           details.append(releaseOptions);
         }
-        if(!item.metadataHidden&&state.releaseSearch&&requestCanEditReleasePreference(item)&&
+        if(!item.ownershipUncertain&&!item.metadataHidden&&state.releaseSearch&&requestCanEditReleasePreference(item)&&
             (state.user?.role==='admin'||item.requesterId===state.user?.id)) {
           const preference=element('div',undefined,'request-group-preference');
           const edit=element('button','Release-group preference','quiet');
@@ -208,6 +266,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (!watching) updateHistoryGroupCounts(list);
       restoreRoutePosition();
       state.nextBeforeId[view] = page.nextBeforeId;
+      if (watching) rememberPage(watchPages, page.items, append);
       if (append && !watching) state.requestHistoryExpanded = true;
       more.hidden = state.nextBeforeId[view] === null;
       if (watching && state.requestHistoryExpanded) {
@@ -227,13 +286,13 @@ export function createRequestController({ api, byId, element, message, posterIma
         ? `Loaded ${page.items.length} older request${page.items.length === 1 ? '' : 's'}. Section counts show loaded requests.`
         : 'No more older requests.');
     } catch (error) {
-      if (sessionResponses.isCurrent(session) &&
-          responseEpoch.isCurrent(listRequest) && state.user?.id === userId &&
-          state.requestScope === scope) {
-        if (!append && !silent) list.replaceChildren(element('p',
+      if (isCurrent()) {
+        if (!append && !silent && (!watching || !watchPages.loaded)) list.replaceChildren(element('p',
           'Could not load requests. Select Refresh to try again.', 'error'));
         if (!silent) message(error.message, true);
       }
+    } finally {
+      if (watching && watchPages.read === listRequest) watchPages.read = null;
     }
   }
 
@@ -392,6 +451,8 @@ export function createRequestController({ api, byId, element, message, posterIma
         const presentation = requestItemPresentation(item);
         renderRequestStatus(status, presentation);
         const row = status.closest('.request-row');
+        const actions = row?.querySelector('.request-actions');
+        if (actions) updatePlexLink(actions, item, presentation);
         if (row && row.parentElement !== requestGroupRows(list, presentation.group)) {
           requestGroupRows(list, presentation.group).append(row);
         }
@@ -407,6 +468,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     if (!state.user) return;
     if (state.focusedRequestId) {
       requestResponses.preparing.invalidate();requestResponses.watching.invalidate();
+      preparationPages.key = null;watchPages.key = null;
       byId('preparing-list').replaceChildren();byId('watch-list').replaceChildren();
       void loadRequestView('history',false,silent);return;
     }
@@ -416,18 +478,30 @@ export function createRequestController({ api, byId, element, message, posterIma
   }
 
   async function loadPreparations(silent = false, append = false) {
+    if (!state.user) return;
     const session = sessionResponses.current();
-    const epoch = requestResponses.preparing.invalidate();
     const userId = state.user?.id;
+    const key = `${session}:${userId}`;
+    const responseEpoch = requestResponses.preparing;
+    if (preparationPages.key !== key) {
+      preparationPages.loaded = false;
+      preparationPages.oldestId = null;
+    }
+    else if (silent && preparationPages.read !== null &&
+        responseEpoch.isCurrent(preparationPages.read)) return;
+    const epoch = responseEpoch.invalidate();
+    preparationPages.key = key;
+    preparationPages.read = epoch;
+    const isCurrent = () => sessionResponses.isCurrent(session) &&
+      responseEpoch.isCurrent(epoch) && state.user?.id === userId && !state.focusedRequestId;
     const list = byId('preparing-list');
     const more = byId('more-preparations');
     try {
       const suffix = append && state.nextBeforeId.preparing
         ? `?beforeId=${state.nextBeforeId.preparing}` : '';
-      const page = await api(`/api/request-preparations${suffix}`);
-      if (!sessionResponses.isCurrent(session) ||
-          !requestResponses.preparing.isCurrent(epoch) ||
-          state.user?.id !== userId) return;
+      const page = await readPages('/api/request-preparations', suffix,
+        append ? null : preparationPages.oldestId, isCurrent);
+      if (!page || !isCurrent()) return;
       if (!append) list.replaceChildren();
       let section = list.querySelector('[data-request-group="preparing"]');
       if (!section && page.items?.some((item) => item.state !== 'cancelled')) {
@@ -470,13 +544,17 @@ export function createRequestController({ api, byId, element, message, posterIma
         rows.append(row);
       }
       state.nextBeforeId.preparing = page.nextBeforeId;
+      rememberPage(preparationPages, page.items, append);
       more.hidden = page.nextBeforeId === null;
     } catch {
-      if (!silent && sessionResponses.isCurrent(session) &&
-          requestResponses.preparing.isCurrent(epoch)) {
-        if (!append) list.replaceChildren(element('p',
-          'Preparing requests are temporarily unavailable.', 'muted'));
+      if (!silent && isCurrent()) {
+        if (!append && !preparationPages.loaded) list.replaceChildren(element('p',
+          'Could not load preparations. Select Refresh to try again.', 'muted'));
+        else message(append ? 'Could not load more preparations. Select Show older preparations to try again.'
+          : 'Could not refresh preparations. Select Refresh to try again.', true);
       }
+    } finally {
+      if (preparationPages.read === epoch) preparationPages.read = null;
     }
   }
 

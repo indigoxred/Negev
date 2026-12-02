@@ -16,10 +16,12 @@ test('aired, future and undated entries remain distinct', () => {
       total: 3, asOf: '2026-11-13',
       nextAirDate: '2026-11-14', nextEpisodeNumber: 2 });
   assert.equal(episodeScheduleLabel(episodes[1], '2026-11-13'),
-    'Upcoming · scheduled 2026-11-14 · title not published yet');
+    'Upcoming · scheduled 2026-11-14 · episode name unavailable');
   assert.equal(episodeScheduleLabel(episodes[2], '2026-11-13'),
-    'Air date and title not published yet');
+    'Air date and episode name unavailable');
   assert.equal(episodeScheduleLabel(episodes[0], '2026-11-13'), 'Aired');
+  assert.equal(episodeScheduleLabel(episodes[1], '2026-11-15'),
+    'Aired · episode name unavailable');
 });
 
 test('the next air date uses the earliest dated regular entry and excludes specials', () => {

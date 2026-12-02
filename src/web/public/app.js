@@ -68,16 +68,16 @@ const routePositions = new Map();
 const routeFocus=createRouteFocus({document,location,byId});
 let renderedHash = null;
 // Title Back may restore its originating window; explicit Discover links start fresh.
-let titleOriginHash = null;
-let freshDiscoverNavigation = false;
+let titleOrigin = null;
+let freshBrowseNavigation = false;
 let pendingScrollRestore = null;
 function resetRoutePosition() {
   routeFocus.reset();
   routePositions.clear();
   pendingScrollRestore = null;
   renderedHash = null;
-  titleOriginHash = null;
-  freshDiscoverNavigation = false;
+  titleOrigin = null;
+  freshBrowseNavigation = false;
 }
 function restoreRoutePosition() {
   routeFocus.restore();
@@ -97,8 +97,8 @@ document.addEventListener('click', (event) => {
   if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey &&
       !event.shiftKey && !event.altKey && (event.button === undefined || event.button === 0) &&
       link?.id !== 'back-to-discover' &&
-      link?.getAttribute('href')?.startsWith('#/discover')) {
-    freshDiscoverNavigation = true;
+      /^#\/(?:discover|library)(?:\?|$)/.test(link?.getAttribute('href') ?? '')) {
+    freshBrowseNavigation = true;
   }
   for (const menu of document.querySelectorAll(dropdownSelector)) {
     if (!menu.contains(event.target)) menu.open = false;
@@ -165,7 +165,7 @@ function applyAdultVisibility() {
     const known = state.searchItems.get(Number(node.dataset.anidbId));
     node.hidden = !state.showAdult && (node.dataset.adult === 'true' ||
       state.searchItems.get(Number(node.dataset.anidbId))?.adult === true ||
-      (node.closest('#results') || node.closest('#library-search-results')) &&
+      (node.closest('#results') || node.closest('#library-search-results') || node.closest('#library-list')) &&
         node.dataset.adult !== 'false') ||
       hideChineseProduction(state.showChinese,
         node.dataset.chineseProduction === 'true' || known?.chineseProduction);
@@ -190,16 +190,18 @@ function renderRoute() {
   const librarySearchCleared = route.page === 'library' && route.query.length < 2 &&
     previousRoute?.page === 'library' && previousRoute.query.length >= 2;
   const discoverNavigation = { fromTitle: previousRoute?.page === 'title',
-    titleOriginRoute: titleOriginHash, freshNavigation: freshDiscoverNavigation };
+    titleOriginRoute: titleOrigin?.hash, freshNavigation: freshBrowseNavigation };
+  const titleBack = discoverNavigation.fromTitle && titleOrigin?.hash === location.hash &&
+    !freshBrowseNavigation;
   if (renderedHash !== location.hash) {
     if (route.page === 'title' && previousRoute?.page !== 'title') {
-      titleOriginHash = renderedHash;
+      titleOrigin = { hash: renderedHash, anidbId: route.anidbId };
     }
-    if (route.page === 'discover' && freshDiscoverNavigation) {
+    if (route.page === 'discover' && freshBrowseNavigation) {
       // Clear the saved position even when already at the top and no scroll fires.
       routePositions.delete(location.hash);
     }
-    freshDiscoverNavigation = false;
+    freshBrowseNavigation = false;
     search.invalidate();
     message('');
     for (const menu of document.querySelectorAll(dropdownSelector)) menu.open = false;
@@ -264,7 +266,8 @@ function renderRoute() {
     else byId('search-verified-library').href = librarySearchRoute(route.query);
     if (route.query.length >= 2 &&
         (returning || `${page}:${route.query}` !== state.lastSearchQuery)) {
-      byId('search-form').requestSubmit();
+      if (titleBack) void search.refreshReturnedSearch(route.query, page, titleOrigin.anidbId);
+      else byId('search-form').requestSubmit();
     }
   }
   if (page === 'discover' && route.query.length < 2) {
@@ -276,7 +279,7 @@ function renderRoute() {
     }
   } else if (page === 'library' && route.query.length < 2 &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
-    void loadLibrary();
+    void loadLibrary(false, null, { fromTitle: titleBack, originId: titleOrigin?.anidbId });
   } else if (page === 'requests' && (firstVisit || returning || focusChanged)) {
     const focus = byId('request-focus');
     focus.hidden = !state.focusedRequestId;
@@ -293,7 +296,7 @@ function renderRoute() {
     }
     void loadRequests();
   } else if (page === 'airing') {
-    if (!state.airingLoaded) void loadAiring();
+    if (!state.airingLoaded && (firstVisit || returning)) void loadAiring();
   } else if (page === 'admin') {
     if(!state.usersLoaded){void loadUsers();void loadInvites();}
     if(firstVisit||returning)void loadOperationalReview();
@@ -469,7 +472,9 @@ byId('adult-toggle').addEventListener('click', () => {
     state.showAdult ? 'on' : 'off'); } catch { /* Choice still applies this session. */ }
   applyAdultVisibility();
   void classifySearchCards(state.searchToken);
-  if (parseConsumerRoute(location.hash).page === 'title' && state.selected) {
+  const route = parseConsumerRoute(location.hash);
+  if (route.page === 'library' && route.query.length < 2) void loadLibrary();
+  if (route.page === 'title' && state.selected) {
     const item = state.searchItems.get(state.selected) ??
       { anidbId: state.selected, title: `Anime ${state.selected}` };
     void showDetail(item);

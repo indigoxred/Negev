@@ -4,6 +4,7 @@ import { titleRoute, requestRoute } from './consumer-route.mjs';
 // Owns account tools, invitation links and operational review pagination. Construction does not register event handlers.
 export function createAdminController({ api, applyAdultVisibility, byId, element, message, titleLabel, readAdultPreference, reviewResponses, sessionResponses, state, window = globalThis.window, location = globalThis.location, navigator = globalThis.navigator }) {
   let nextReviewAttemptId = null;
+  let reviewLoaded = false;
   let invitesRead = 0;
   let usersRead = 0;
 
@@ -34,7 +35,9 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     const read = reviewResponses.invalidate();
     const userId = state.user.id;
     const list = byId('review-list');
-    if (!append) list.replaceChildren(element('p', 'Checking held work…', 'muted'));
+    const pageError = byId('review-page-error');
+    pageError.hidden = true;
+    if (!reviewLoaded) list.replaceChildren(element('p', 'Checking held work…', 'muted'));
     const suffix = append && nextReviewAttemptId !== null
       ? `?afterAttemptId=${nextReviewAttemptId}` : '';
     try {
@@ -89,11 +92,16 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         list.append(row);
       }
       nextReviewAttemptId = page.nextAfterAttemptId;
+      reviewLoaded = true;
       byId('more-review').hidden = nextReviewAttemptId === null;
     } catch (error) {
       if (sessionResponses.isCurrent(session) &&
           reviewResponses.isCurrent(read) && state.user?.id === userId) {
-        list.replaceChildren(element('p', error.message, 'muted'));
+        if (!reviewLoaded) list.replaceChildren();
+        pageError.textContent = append
+          ? 'Could not load more review items. Select Show more to try again.'
+          : 'Could not load review items. Select Refresh to try again.';
+        pageError.hidden = false;
       }
     }
   }
@@ -328,5 +336,10 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       list.replaceChildren(element('p', 'Account settings are unavailable right now.', 'muted'));
     }
   }
-  return { reviewActionsFor, loadOperationalReview, showShareLink, createInviteLink, loadInvites, loadUsers, resetReview() { nextReviewAttemptId = null; } };
+  return { reviewActionsFor, loadOperationalReview, showShareLink, createInviteLink, loadInvites, loadUsers, resetReview() {
+    nextReviewAttemptId = null;
+    reviewLoaded = false;
+    byId('review-page-error').hidden = true;
+    byId('more-review').hidden = true;
+  } };
 }

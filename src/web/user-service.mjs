@@ -143,7 +143,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
   titleCheck = false, fileBackfill = false, fileProofLifetimeMs = null,
   fileBackfillFilesPerTick = 1,
   shokoRecent = false, shokoInventoryHints = false, anidbTitleDump = false,
-  plex = null, prowlarr = null, fetchImpl = fetch,
+  plex = null, plexWebUrl = null, prowlarr = null, fetchImpl = fetch,
   onShokoReconciliationNeeded,
   readShokoConnectionState = () => ({ state: 'disconnected' }),
   importFenceTrace,
@@ -297,6 +297,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readProviderRevision: fileId => inventory.getProviderRevision(fileId),
+        readSavedMultipart: target => inventory.readSavedMultipart(target),
         readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
         readWitnessVersion: () => inventory.getWitnessVersion(),
         hasWitnessMutation: (part, version, target) => inventory.hasWitnessMutation(part, version, target),
@@ -723,7 +724,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       }),
     });
     app = await buildUserApp({ accounts, sessionKey, publicOrigin,
-      localOrigin, secureCookies, logger,
+      localOrigin, secureCookies, plexWebUrl, logger,
       readImportActivity,
       getAcquisitionStatus: () => acquisitionRuntime && recent && recent.getBaselineState()!=='ready'
         ? {state:'setup_required'} : acquisitionRuntime?.getStatus() ?? {state:'disabled'},
@@ -821,7 +822,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const local = progress.read(item.id,{availableEpisodeIds});
           const scheduledToday = watchingSchedules.pendingToday(item, availableEpisodeIds);
           if(coverage){const {availableEpisodeIds,...publicCoverage}=coverage;coverage=publicCoverage;}
-          const preparedMs = pendingTitles.getRequestCreatedMs({ requestId: item.id,
+          const preparedMs = item.ownershipUncertain ? null : pendingTitles.getRequestCreatedMs({ requestId: item.id,
             requesterId: item.requesterId, anidbId: item.anidbId });
           return { ...item,
             // Presentation only: keep the acquisition ledger's creation clock.
@@ -832,12 +833,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             preferredWait:requests.getPreferredWait(item.id,checkedMs),
             releasePreference:item.status==='held'&&item.kind==='series'&&item.monitorFuture&&!item.watchClosed&&releaseControl.preference
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,
-            releaseSelection: (()=>{const c=releaseControl;
+            releaseSelection: item.ownershipUncertain ? null : (()=>{const c=releaseControl;
               return ['selecting','proposal','chosen'].includes(c.phase)
                 ? {mode:c.mode,phase:c.phase,expiresMs:c.expiresMs??null,
                   ...(acquisitions.needsLegacyReleaseReselection(item.id)?{reselectionRequired:true}:{})}:null;})(),
             englishTitle: englishTitles[index],
-            requesterName: ownerNames.get(item.requesterId) ?? `User #${item.requesterId}`,
+            requesterName: item.ownershipUncertain ? 'Unknown (account needs review)' :
+              ownerNames.get(item.requesterId) ?? `User #${item.requesterId}`,
             progress: { ...local,
               ...(coverage?.verifiedTargets > 0 ? { publicAvailability: 'verified_recently',
                 publicVerifiedTargets: coverage.verifiedTargets } : {}),

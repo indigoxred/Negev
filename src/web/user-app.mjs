@@ -14,6 +14,7 @@ import { invitedAccountValidation, SESSION_IDLE_MS } from '../auth/account-ledge
 import { publicRelease, correspondenceLevel } from '../acquisition/release-selection.mjs';
 import { restrictedReleaseView, restrictedHistoryReleaseView } from './restricted-release-view.mjs';
 import { validReleaseFilters, DEFAULT_RELEASE_FILTERS } from './public/release-choice-fields.mjs';
+import { parsePlexWebUrl } from './public/plex-web-url.mjs';
 
 const safeImportReasons = new Set(['incomplete_import_baseline',
   'invalid_sidecar_evidence', 'invalid_import_file',
@@ -41,7 +42,7 @@ const privateLanHost = (hostname) => {
 // Account-backed HTTP boundary. Acquisition and availability are injected
 // separately; no browser can supply a requester ID or torrent URL.
 export async function buildUserApp({ accounts, sessionKey, publicOrigin,
-  localOrigin = null, secureCookies = true,
+  localOrigin = null, secureCookies = true, plexWebUrl = null,
   now = Date.now, submitRequest, queuePendingTitle,
   cancelRequest, reviewHeldRequest, readRequest, listRequests,
   findActiveWatch = () => null,
@@ -65,6 +66,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   classificationTimeoutMs = 4000,
   logger = false } = {}) {
   let origin, local;
+  const playbackUrl = parsePlexWebUrl(plexWebUrl);
   try { origin = new URL(publicOrigin); } catch { throw new TypeError('Invalid public origin'); }
   if (localOrigin !== null) {
     try { local = new URL(localOrigin); }
@@ -384,7 +386,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return payload;
     }
     const safeHistory = (item) => {
-      const keys = ['id', 'requesterId', 'requesterName', 'state',
+      const keys = ['id', 'requesterId', 'requesterName', 'ownershipUncertain', 'state',
         'status', 'canCancel', 'monitorFuture', 'watchClosed', 'kind',
         'reason', 'createdMs', 'nowMs', 'updatedMs', 'scope',
         'attemptId', 'requestId', 'stage', 'observedMs'];
@@ -412,15 +414,19 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       route === '/api/admin/review';
     const listing = history || route === '/api/library' || route === '/api/airing' ||
       route === '/api/seasons' || route === '/api/catalogue/:id/related';
-    if (listing && Array.isArray(data?.items) && currentUser(request)?.adultAllowed !== true) {
+    const hideLibraryAdult = route === '/api/library' && request.query.hideAdult === 'true';
+    if (listing && Array.isArray(data?.items) &&
+        (hideLibraryAdult || currentUser(request)?.adultAllowed !== true)) {
       // Complete every restricted projection even if permission briefly changes.
       // Queue and deadline are shared across list responses; unknown stays hidden.
       const classified = await Promise.all(data.items.map(async item=>({item,
         safe:await listingClassification.classify(item.anidbId,()=>Boolean(currentUser(request)))})));
       if (!currentUser(request)) return deniedPayload(reply, 401);
-      if (currentUser(request)?.adultAllowed !== true) {
+      if (hideLibraryAdult || currentUser(request)?.adultAllowed !== true) {
         data = { ...data, items: classified.flatMap(({ item, safe }) =>
-          safe ? [history ? restrictedHistoryReleaseView(item) : item] : history ? [safeHistory(item)] : []) };
+          safe ? [history ? restrictedHistoryReleaseView(item) :
+            hideLibraryAdult ? { ...item, adult: false } : item] :
+            history ? [safeHistory(item)] : []) };
         requiresAdultAccess = false;
       } else {
         requiresAdultAccess = true;
@@ -570,6 +576,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       detailLoad: typeof hydrateTitle === 'function',
       availabilityChecks: publicAvailabilityConfigured,
       acquisitionState,
+      ...(playbackUrl ? { plexWebUrl: playbackUrl } : {}),
       ...(typeof startTitleCheck === 'function' &&
         typeof getTitleCheck === 'function' ? { titleChecks: true } : {}) } };
   });
@@ -578,7 +585,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const raw = request.query.afterAnidbId;
-    if (Object.keys(request.query).some((key) => key !== 'afterAnidbId') ||
+    if (Object.keys(request.query).some((key) => key !== 'afterAnidbId' && key !== 'hideAdult') ||
+        request.query.hideAdult !== undefined && request.query.hideAdult !== 'true' ||
         raw !== undefined && (typeof raw !== 'string' ||
           !/^(0|[1-9]\d*)$/.test(raw))) {
       return reply.code(400).send({ error: 'Invalid library page' });
@@ -631,9 +639,15 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         typeof listAiringSchedule !== 'function') {
       return reply.code(503).send({ error: 'Airing schedule unavailable' });
     }
+    let airingPreference;
+    try {
+      airingPreference = await accounts.getAiringPreferences?.({ userId: request.negevUser.id });
+    } catch (error) {
+      request.log.warn({ err: error }, 'Airing preferences unavailable while reading weekly schedule');
+    }
     let schedule;
     try { schedule = await listAiringSchedule({ airingPreference:
-      accounts.getAiringPreferences({ userId: request.negevUser.id }) }); }
+      airingPreference ?? { mode: 'all', trackedAnidbIds: [] } }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Airing schedule unavailable' }); }
     const scheduleProblem = airingScheduleProblem(schedule, now());
     if (scheduleProblem) {
@@ -641,6 +655,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(503).send({ error: 'Airing schedule unavailable' });
     }
     return { state: schedule.state, week: schedule.week,
+      ...(!airingPreference ? { preferencesUnavailable: true } : {}),
       checkedMs: schedule.checkedMs,
       items: schedule.items.filter((item) =>
         request.negevUser.adultAllowed || !item.adult).map((item) => ({ anidbId: item.anidbId,
@@ -1424,7 +1439,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(400).send({ error: 'Invalid cancellation' });
     }
     const existing = readRequest(requestId);
-    if (!existing || (existing.requesterId !== request.negevUser.id &&
+    if (!existing || existing.ownershipUncertain || (existing.requesterId !== request.negevUser.id &&
         request.negevUser.role !== 'admin')) {
       return reply.code(404).send({ error: 'Request not found' });
     }
@@ -1459,7 +1474,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     request.releaseSelector=isPreview?releasePreviews.selection:releaseSelection;
     if(!Number.isSafeInteger(id)||id<1) {reply.code(400).send({error:'Invalid request ID'});return null;}
     const saved=isPreview?releasePreviews.readRequest(id):readRequest?.(id);
-    if(!saved || (saved.requesterId!==request.negevUser.id&&request.negevUser.role!=='admin')) {
+    if(!saved || saved.ownershipUncertain || (saved.requesterId!==request.negevUser.id&&request.negevUser.role!=='admin')) {
       reply.code(404).send({error:'Request not found'});return null;
     }
     if(!releaseSelection) {reply.code(503).send({error:'Release search unavailable'});return null;}
