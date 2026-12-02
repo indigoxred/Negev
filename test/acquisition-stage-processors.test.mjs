@@ -102,7 +102,7 @@ for (const linked of [false,true]) test('live rescan stage '+(linked?'verifies t
         dev:String(physical.dev),ino:String(physical.ino),mtimeNs:String(physical.mtimeNs) },
     ] },
   } });
-  assert.equal(result.state, linked ? 'linked' : 'rescan_requested');
+  assert.equal(result.state, linked ? 'linked' : 'rescan_requested', JSON.stringify(result));
   assert.deepEqual(calls, linked ? ['request:1'] : ['rescan']);
 });
 

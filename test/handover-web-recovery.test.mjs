@@ -55,6 +55,105 @@ test('Library omits 18+ and unverified cards before they can load artwork', asyn
   assert.deepEqual((await read('/api/library')).items.map(item => item.anidbId), [1]);
 });
 
+test('a filtered Library outage reports partial results and only reuses fresh same-session safe evidence', async t => {
+  const origin = 'http://localhost:3000';
+  let now = 2000, safeProof = true, outage = false, safeRestricted = false;
+  const user = { id: 1, username: 'Member', role: 'member', sessionVersion: 1, adultAllowed: true };
+  const app = await buildUserApp({
+    accounts: {
+      authenticate: async () => user, getSessionUser: ({ userId }) => userId === user.id ? user : null,
+      registerInvite: async () => null, createInvite: () => null, revokeSessions: () => false,
+    },
+    sessionKey: randomBytes(32), publicOrigin: origin, secureCookies: false, now: () => now,
+    submitRequest: async () => null, readRequest: () => null,
+    readTitleClassification: async ({ anidbId }) => {
+      if (anidbId === 1 && safeRestricted) return { restricted: true };
+      if (outage) throw new Error('classifier offline');
+      return { restricted: anidbId === 1 ? false : anidbId === 2 ? true : null };
+    },
+    listLibraryTitles: async () => ({
+      state: 'current_proofs',
+      items: ['Safe title', 'Restricted title', 'Never classified'].flatMap((title, index) =>
+        index || safeProof ? [{ anidbId: index + 1, title, verifiedEpisodeCount: 1, lastVerifiedMs: 1 }] : []),
+      nextAfterAnidbId: 3,
+    }),
+  });
+  t.after(() => app.close());
+  const startSession = async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/login', headers: { origin },
+      payload: { username: user.username, password: 'fixture-only-password' } });
+    assert.equal(res.statusCode, 200);
+    return res.headers['set-cookie'].split(';')[0];
+  };
+  const cookie = await startSession();
+  const read = async (usingCookie = cookie) => {
+    const res = await app.inject({ url: '/api/library?hideAdult=true', headers: { cookie: usingCookie } });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.doesNotMatch(res.body, /Restricted title|Never classified/);
+    const body = res.json();
+    return { ids: body.items.map(item => item.anidbId), status: body.classificationStatus };
+  };
+  assert.deepEqual(await read(), { ids: [1], status: 'partial' });
+  outage = true;
+  assert.deepEqual(await read(), { ids: [1], status: 'partial' });
+  assert.deepEqual(await read(await startSession()), { ids: [], status: 'partial' });
+  user.adultAllowed = false;
+  assert.deepEqual(await read(), { ids: [], status: 'partial' });
+  user.adultAllowed = true;
+  safeProof = false;
+  assert.deepEqual(await read(), { ids: [], status: 'partial' });
+  safeProof = true;
+  now += 5 * 60_000;
+  assert.deepEqual(await read(), { ids: [], status: 'partial' });
+  outage = false;
+  assert.deepEqual(await read(), { ids: [1], status: 'partial' });
+  safeRestricted = true;
+  assert.deepEqual(await read(), { ids: [], status: 'partial' });
+  safeRestricted = false;
+  outage = true;
+  assert.deepEqual(await read(), { ids: [], status: 'partial' });
+});
+
+test('a partial Library page shows a manual retry instead of an empty result or auto-continuation', async () => {
+  const item = { anidbId: 5, title: 'Previously verified safe title', adult: false };
+  const calls = [];
+  let outage = false, cold = false;
+  const f = createBrowseFixture({
+    api: async url => {
+      calls.push(url);
+      return { items: cold ? [] : [item], nextAfterAnidbId: outage ? 10 : null,
+        ...(outage ? { classificationStatus: 'partial' } : {}) };
+    },
+    markAdult: node => node, trackedCard: node => node,
+    restoreRoutePosition() {}, titleLabel: entry => element('span', entry.title),
+    posterImage: () => f.deps.element('img'),
+  });
+  f.deps.state.showAdult = false;
+  const list = f.byId('library-list');
+  const notice = f.byId('library-state');
+  await f.controller.loadLibrary();
+  outage = true;
+  await f.controller.loadLibrary();
+  assert.equal(list.querySelectorAll('.poster-card').length, 1);
+  assert.equal(list.querySelector('.library-page-marker'), null);
+  assert.equal(list.querySelector('.empty-state'), null);
+  assert.match(notice.children[0].textContent, /could not be checked against your 18\+ settings/);
+  assert.equal(calls.length, 2);
+  outage = false;
+  await notice.children.find(node => node.tag === 'button').listeners.get('click')();
+  assert.equal(list.querySelectorAll('.poster-card').length, 1);
+  assert.equal(notice.children.length, 0);
+  assert.equal(calls.length, 3);
+  f.deps.sessionResponses.invalidate();
+  outage = true;
+  cold = true;
+  await f.controller.loadLibrary();
+  assert.equal(list.querySelectorAll('.poster-card').length, 0);
+  assert.equal(list.querySelector('.empty-state'), null);
+  assert.equal(list.querySelector('.library-page-marker'), null);
+  assert.match(notice.children[0].textContent, /could not be checked against your 18\+ settings/);
+});
+
 for (const route of ['discover', 'library']) for (const failed of [false, true]) {
   test(`returning to ${route} search preserves loaded cards and continuation during ${failed ? 'failed' : 'successful'} revalidation`, async () => {
     const nodes = new Map();

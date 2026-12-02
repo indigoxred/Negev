@@ -9,6 +9,7 @@ const heldAfter = heldReporter('acquisition/run-prestart-mismatch-retirement');
 // cancels the intent; an uncertain delete is reconciled, never repeated.
 export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
   baseUrl, stagingRoot, saveRoot, verifyStagingRoot, sessionGate,
+  authorizeAction, fetchImpl,
   now = Date.now, deleteImpl = deletePrestartMismatchTorrent,
   reconcileImpl = retirePrestartMismatchAbsent } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -20,8 +21,13 @@ export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
       typeof ledger?.cancelStalledRetirement !== 'function' ||
       typeof sessionGate?.get !== 'function' ||
       typeof verifyStagingRoot !== 'function' || typeof now !== 'function' ||
+      (authorizeAction !== undefined && typeof authorizeAction !== 'function') ||
       typeof deleteImpl !== 'function' || typeof reconcileImpl !== 'function') {
     throw new TypeError('Invalid prestart mismatch retirement operation');
+  }
+  if (authorizeAction) {
+    try { if (authorizeAction() !== true) return held('account_access_changed'); }
+    catch { return held('account_access_changed'); }
   }
   const normalizedHash = hash.toLowerCase();
   const attempt = ledger.getAttempt(attemptId);
@@ -52,7 +58,8 @@ export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
   }
   const args = { ledger, attemptId, baseUrl,
     sessionId: session.sessionId, stagingRoot, saveRoot,
-    verifyStagingRoot, nowMs };
+    verifyStagingRoot, nowMs, fetchImpl, authorizeDelete: authorizeAction,
+    authorizeRetirement: authorizeAction };
   let deletion;
   try { deletion = await deleteImpl(args); }
   catch {

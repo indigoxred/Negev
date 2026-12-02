@@ -203,7 +203,8 @@ function renderRoute() {
     }
     freshBrowseNavigation = false;
     search.invalidate();
-    message('');
+    if (auth.pendingLink) auth.showPendingLinkNotice();
+    else message('');
     for (const menu of document.querySelectorAll(dropdownSelector)) menu.open = false;
     pendingScrollRestore = { hash: location.hash, y: routePositions.get(location.hash) ?? 0 };
     renderedHash = location.hash;
@@ -302,8 +303,6 @@ function renderRoute() {
     if(firstVisit||returning)void loadOperationalReview();
   }
 }
-window.addEventListener('hashchange', renderRoute);
-window.addEventListener('popstate', renderRoute);
 for (const tab of document.querySelectorAll('[data-request-tab]')) {
   tab.addEventListener('click', () => {
     if (state.focusedRequestId) location.hash='#/requests';
@@ -360,6 +359,11 @@ const auth = createAuthController({
   state
 });
 const { applyPendingLinkCode, authTab, retrySession, handleLoginSubmit, handleRegisterSubmit, signOut, handleResetSubmit } = auth;
+function handleLocationChange() {
+  if (!auth.handleLink(renderedHash ?? '')) renderRoute();
+}
+window.addEventListener('hashchange', handleLocationChange);
+window.addEventListener('popstate', handleLocationChange);
 
 const requestsView = createRequestController({
   api: (...args) => api(...args),
@@ -375,7 +379,7 @@ const requestsView = createRequestController({
   state,
   titleLabel
 });
-const { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, refreshExpandedHistory, loadRequests, loadPreparations, refreshVisibleRequests } = requestsView;
+const { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests } = requestsView;
 
 setInterval(refreshVisibleRequests, 60_000);
 document.addEventListener('visibilitychange', refreshVisibleRequests);

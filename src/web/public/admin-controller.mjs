@@ -15,12 +15,13 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       state.user?.id === userId && state.user?.role === 'admin';
   }
 
-  function reviewActionsFor(stage) {
+  function reviewActionsFor(stage, reason) {
     if (stage === 'removal_hold') return [
       ['retry','Check removal','Check whether the recorded removal finished? This only reads the downloader and staging folder; it does not delete anything.'],
     ];
     if (stage === 'start_hold') return [
-      ['retry', 'Retry now', 'Check this download again now? Every normal safety check runs again.'],
+      ...(reason === 'request_owner_unavailable' ? [] :
+        [['retry', 'Retry now', 'Check this download again now? Every normal safety check runs again.']]),
       ['release', 'Release download', 'Release this download? Negev removes the stopped torrent from qBittorrent (no files are deleted) and frees its episodes so another release can be chosen.'],
     ];
     if (stage === 'import_hold') return [
@@ -65,7 +66,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         copy.append(link, element('strong', label), reason);
         const actions = element('div', undefined, 'request-actions');
         if(!item.metadataHidden){const openTitle=element('a','View title →','text-link');openTitle.href=titleRoute(item.anidbId);actions.append(openTitle);}
-        for (const [action, label, prompt] of reviewActionsFor(item.stage)) {
+        for (const [action, label, prompt] of reviewActionsFor(item.stage, item.reason)) {
           const control = element('button', label, action === 'retry' ? 'primary' : 'quiet');
           control.type = 'button';
           control.addEventListener('click', async () => {
@@ -322,8 +323,8 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
               if (!mutationCurrent()) return;
               message(`Deleted ${result.username}: ${result.deletedRequests} request` +
                 `${result.deletedRequests === 1 ? '' : 's'} removed` +
-                (result.keptStartedRequests ? `, ${result.keptStartedRequests} started ` +
-                  `download${result.keptStartedRequests === 1 ? '' : 's'} kept as history.` : '.'));
+                (result.keptStartedRequests ? `, ${result.keptStartedRequests} download ` +
+                  `record${result.keptStartedRequests === 1 ? '' : 's'} kept as history.` : '.'));
               void loadUsers();
             } catch (error) { if (mutationCurrent()) { message(error.message, true); remove.disabled = false; } }
           });

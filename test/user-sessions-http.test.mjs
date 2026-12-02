@@ -18,7 +18,7 @@ async function withApp(run, options = {}) {
     { now: () => clock.time });
   await accounts.bootstrapAdmin({ username: 'Owner', password });
   const app = await buildUserApp({ accounts, sessionKey: randomBytes(32),
-    publicOrigin: origin, secureCookies: false,
+    publicOrigin: origin, secureCookies: false, now: () => clock.time,
     submitRequest: async () => null, readRequest: () => null, ...options });
   try { await run({ app, accounts, clock }); }
   finally {
@@ -96,7 +96,7 @@ test('signing in again on the same browser replaces its old session', () =>
     assert.equal(await sessionStatus(app, cookieOf(again)), 200);
   }));
 
-test('an active session cookie is re-issued once activity is recorded', () =>
+test('the session endpoint renews the cookie even after another read recorded activity', () =>
   withApp(async ({ app, clock }) => {
     const { cookie } = await signIn(app);
     clock.time += 60_000;
@@ -105,11 +105,60 @@ test('an active session cookie is re-issued once activity is recorded', () =>
     assert.equal(quiet.statusCode, 200);
     assert.equal(quiet.headers['set-cookie'], undefined);
     clock.time += 5 * 60_000;
+    const ordinary = await app.inject({ url: '/api/catalogue/search?q=test',
+      headers: { cookie } });
+    assert.equal(ordinary.statusCode, 200, ordinary.body);
+    assert.equal(ordinary.headers['set-cookie'], undefined);
     const touched = await app.inject({ method: 'GET', url: '/api/session',
       headers: { cookie } });
     assert.equal(touched.statusCode, 200);
     assert.match(String(touched.headers['set-cookie']), /Max-Age=604800/);
+  }, { titleRegistry: { observe: () => true },
+    searchTitles: async () => ({ state: 'results', page: 1, total: 0, items: [] }) }));
+
+test('a valid pre-upgrade device cookie receives its first renewal on the session endpoint', () =>
+  withApp(async ({ app }) => {
+    const { cookie } = await signIn(app);
+    const split = cookie.indexOf('=');
+    const legacy = app.decodeSecureSession(decodeURIComponent(cookie.slice(split + 1)));
+    legacy.set('renewedMs', undefined);
+    const oldCookie = cookie.slice(0, split + 1) + encodeURIComponent(app.encodeSecureSession(legacy));
+    const upgraded = await app.inject({ url: '/api/session', headers: { cookie: oldCookie } });
+    assert.equal(upgraded.statusCode, 200, upgraded.body);
+    const upgradedCookie = cookieOf(upgraded);
+    assert.ok(upgradedCookie);
+    const quiet = await app.inject({ url: '/api/session', headers: { cookie: upgradedCookie } });
+    assert.equal(quiet.statusCode, 200, quiet.body);
+    assert.equal(quiet.headers['set-cookie'], undefined);
   }));
+
+test('a late protected response cannot replace the cookie after logout and sign-in', () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  return withApp(async ({ app, clock }) => {
+    const first = await signIn(app);
+    clock.time += 5 * 60_000 + 1;
+    const pending = app.inject({ url: '/api/catalogue/search?q=test',
+      headers: { cookie: first.cookie } });
+    try {
+      await entered.promise;
+      assert.equal((await signOut(app, first)).statusCode, 204);
+      const next = await signIn(app);
+      release.resolve();
+      const late = await pending;
+      assert.equal(late.statusCode, 401, late.body);
+      assert.equal(late.headers['set-cookie'], undefined);
+      assert.equal(await sessionStatus(app, next.cookie), 200);
+    } finally {
+      release.resolve();
+      await pending;
+    }
+  }, { titleRegistry: { observe: () => true }, searchTitles: async () => {
+    entered.resolve();
+    await release.promise;
+    return { state: 'results', page: 1, total: 0, items: [] };
+  } });
+});
 
 test('an idle session is rejected after seven days', () =>
   withApp(async ({ app, clock }) => {

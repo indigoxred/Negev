@@ -7,7 +7,7 @@ import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
 import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 import { processPurePublish } from '../src/acquisition/process-pure-publish.mjs';
 
-async function withPrepared(run) {
+async function withPrepared(run, extraFiles = []) {
   // Match the canonical roots journalled by preparePureMove, including Windows
   // temporary-directory aliases whose spelling differs from realpath.
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'negev-pure-publish-')));
@@ -19,9 +19,10 @@ async function withPrepared(run) {
     mkdir(dir, { recursive: true })));
   await mkdir(path.join(stagingRoot, 'Show'));
   await writeFile(path.join(stagingRoot, 'Show/01.mkv'), 'abc');
+  for (const file of extraFiles) await writeFile(path.join(stagingRoot, file.name), 'def');
   const prepared = await preparePureMove({ attemptId: 7, torrentHash: hash,
     stagingRoot, holdingRoot, importRoot,
-    files: [{ name: 'Show/01.mkv', size: 3, episodeIds: [1001] }],
+    files: [{ name: 'Show/01.mkv', size: 3, episodeIds: [1001] }, ...extraFiles],
     recordIntent: async () => ({ state: 'recorded' }) });
   assert.equal(prepared.state, 'prepared');
   const row = { status: 'prepared', manifest: { attemptId: 7, torrentHash: hash,
@@ -125,3 +126,61 @@ test('consumed unknown move records the exact Shoko file without rereading video
     assert.equal((await readFile(path.join(shokoRoot, 'Consumed/Show/01.mkv'))).toString(),
       'abc');
   }));
+
+for (const variant of ['empty leaf', 'split pack', 'watched sidecar', 'changed remaining member']) {
+  test(`lost publish receipt reconciles a ${variant} without republishing`, async () => {
+    const extra = variant === 'empty leaf' ? [] : variant === 'watched sidecar'
+      ? [{ name: 'Show/01.srt', size: 3 }]
+      : [{ name: 'Show/02.mkv', size: 3, episodeIds: [1002] }];
+    await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+      const markPublished = ledger.markPublished;
+      ledger.markPublished = () => { throw Error('journal unavailable'); };
+      assert.deepEqual(await publishPureMove({ attemptId: 7, ledger,
+        holdingRoot, importRoot, nowMs: 100 }),
+      { state: 'held', reason: 'publish_outcome_unknown' });
+      const leaf = path.join(importRoot, 'negev-7-aaaaaaaaaaaaaaaa', 'Show');
+      const library = path.join(path.dirname(importRoot), 'Library');
+      await mkdir(library);
+      await rename(path.join(leaf, '01.mkv'), path.join(library, '01.mkv'));
+      if (variant === 'changed remaining member') {
+        await writeFile(path.join(leaf, '02.mkv'), 'wrong bytes');
+      }
+      let content;
+      let reads = 0;
+      ledger.markPublished = markPublished;
+      ledger.recordContentPresent = (input) => {
+        content = input.files;
+        return { state: 'content_present', publicationProven: false };
+      };
+      const result = await processPurePublish({ attemptId: 7, pureMoves: ledger,
+        nowMs: 101, stagingHostPath: path.dirname(row.manifest.stagingRoot),
+        holdingRoot, importRoot, target: { anidbId: 42,
+          episodeIds: [1001, ...extra.flatMap(file => file.episodeIds ?? [])] },
+        shokoMount: { appRoot: '/pure', localRoot: library },
+        readEpisode: async ({ episodeId }) => {
+          assert.equal(episodeId, 1001, 'only the consumed member needs provider evidence');
+          reads++;
+          return { state: 'ok', complete: true, files: [{
+            fileId: 77, anidbId: 42, episodeIds: [1001], size: 3,
+            coverage: [{ episodeId: 1001, start: 0, end: 100 }],
+            releaseEvidence: 'registered', sourcePaths: ['/pure/01.mkv'],
+          }] };
+        },
+        publish: input => publishPureMove({ ...input,
+          renamePrepared: async () => { assert.fail('never republish a consumed handoff'); } }),
+      });
+      if (variant === 'empty leaf') {
+        assert.deepEqual(result, { state: 'held', reason: 'content_present_unattributed' });
+        assert.deepEqual(content, [{ name: 'Show/01.mkv', fileId: 77, releaseEvidence: 'registered' }]);
+        assert.equal(row.status, 'publish_unknown');
+      } else if (variant === 'split pack' || variant === 'watched sidecar') {
+        assert.deepEqual(result, { state: 'published_observed' });
+        assert.equal(row.status, 'published_observed');
+      } else {
+        assert.deepEqual(result, { state: 'held', reason: 'publish_outcome_unknown' });
+        assert.equal(row.status, 'publish_unknown');
+      }
+      assert.equal(reads, variant === 'changed remaining member' ? 0 : 1);
+    }, extra);
+  });
+}

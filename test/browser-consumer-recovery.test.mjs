@@ -37,6 +37,7 @@ test('title and library controls recover from pending and failed reads without d
     let requestReads = 0;
     let historyReads = 0;
     let historyBarrier = null;
+    let failHistory = false;
     let operationalReads = 0;
     let olderRequestReads = 0;
     let proofReady = false;
@@ -188,6 +189,10 @@ test('title and library controls recover from pending and failed reads without d
         }
         const history = url.searchParams.get('view') === 'history';
         if (history) { historyReads++; if(historyBarrier)await historyBarrier; }
+        if (history && failHistory) {
+          json(response, { error: 'Request history unavailable' }, 503);
+          return;
+        }
         const older = url.searchParams.get('beforeId') === '7';
         if (history && older) olderRequestReads++;
         json(response, { items: history
@@ -530,19 +535,26 @@ test('title and library controls recover from pending and failed reads without d
       newHistoryRequest = true;
       await evaluate("document.dispatchEvent(new Event('visibilitychange'))");
       await until("document.querySelector('#request-list')?.textContent.includes('New request')");
-      assert.equal(await evaluate("document.querySelectorAll('#request-list .request-row').length"), 2);
-      assert.equal(await evaluate("document.querySelector('#request-list')?.textContent.includes('Older completed title')"), false);
+      assert.equal(await evaluate("document.querySelectorAll('#request-list .request-row').length"), 3);
+      assert.equal(await evaluate("document.querySelector('#request-list')?.textContent.includes('Older completed title')"), true);
       newHistoryRequest = false;
+      failHistory = true;
+      await evaluate("document.querySelector('#refresh-requests').click()");
+      await until("document.querySelector('#message')?.textContent === 'Request history unavailable'");
+      assert.equal(await evaluate("document.querySelectorAll('#request-list .request-row').length"), 3);
+      assert.equal(await evaluate("document.querySelector('#more-requests').hidden"), true);
+      failHistory = false;
       assert.equal(await evaluate("document.querySelector('#request-list [data-request-group=completed]').open"),true,'Completed history starts expanded');
       await evaluate("document.querySelector('#request-list [data-request-group=completed] > summary').click()");
       await until("!document.querySelector('#request-list [data-request-group=completed]').open");
       await evaluate("document.querySelector('#refresh-requests').click()");
-      await until("document.querySelector('#request-list')?.textContent.includes('Ready to watch')");
+      await until("!document.querySelector('#request-list')?.textContent.includes('New request')");
+      assert.equal(await evaluate("document.querySelectorAll('#request-list .request-row').length"), 2);
       assert.equal(await evaluate("document.querySelector('#request-list [data-request-group=completed]').open"),false,'Refresh remembers the native closed choice');
       await evaluate("document.querySelector('#request-list [data-request-group=completed] > summary').click()");
       await evaluate("document.querySelector('#request-list [data-request-group=completed]').open=true;document.querySelector('[data-request-id=\"7\"] .request-more').open=true;document.querySelector('[data-request-id=\"7\"] .request-technical').open=true");
-      await evaluate("document.querySelector('#refresh-requests').click()");
-      await until("document.querySelector('#request-list')?.textContent.includes('Ready to watch')");
+      await evaluate("window.__retainedHistoryRow=document.querySelector('[data-request-id=\"6\"]'); document.querySelector('#refresh-requests').click()");
+      await until("!window.__retainedHistoryRow.isConnected");
       assert.equal(await evaluate("document.querySelector('#request-list [data-request-group=completed]').open"),true,'manual Refresh preserves the opened Completed group');
       assert.equal(await evaluate("document.querySelector('[data-request-id=\"7\"] .request-more').open"),true,'manual Refresh preserves the opened card');
       assert.equal(await evaluate("document.querySelector('[data-request-id=\"7\"] .request-technical').open"),true,'manual Refresh preserves nested technical details');

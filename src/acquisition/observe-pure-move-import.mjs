@@ -41,7 +41,8 @@ export async function probePureMovedFile({ filePath, allowedRoot, expectedSize }
 // a new handoff. Only the physical inode recorded before the pure move can
 // associate Shoko's file ID with this attempt, without rehashing the video.
 export async function observePureMoveImport({ move, target, shokoMount,
-  readEpisode, probeImpl = probePureMovedFile, allowIncompletePositive = false } = {}) {
+  readEpisode, probeImpl = probePureMovedFile, allowIncompletePositive = false,
+  fileNames = null } = {}) {
   // An uncertain durable move may have been consumed by Shoko before Negev
   // saved publication. The exact inode match proves downstream content, not
   // that Negev's publication journal completed.
@@ -49,24 +50,29 @@ export async function observePureMoveImport({ move, target, shokoMount,
     return held('publish_not_observed');
   }
   const manifestFiles = move.manifest?.files;
-  const files = Array.isArray(manifestFiles) ? manifestFiles.filter((file) =>
+  const videos = Array.isArray(manifestFiles) ? manifestFiles.filter((file) =>
     Array.isArray(file.episodeIds) && file.scope !== 'bonus') : null;
   if (!validId(target?.anidbId) || !Array.isArray(target.episodeIds) ||
       target.episodeIds.length < 1 || target.episodeIds.length > MAX_ACQUISITION_TARGETS ||
       target.episodeIds.some((id) => !validId(id)) ||
-      !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
-      files.some((file) => !Array.isArray(file.episodeIds) ||
+      !Array.isArray(videos) || videos.length < 1 || videos.length > MAX_ACQUISITION_VIDEOS ||
+      videos.some((file) => !Array.isArray(file.episodeIds) ||
         file.episodeIds.length < 1 || file.episodeIds.some((id) => !validId(id)) ||
         !validId(file.size) || !/^\d+$/.test(file.dev) ||
         !/^\d+$/.test(file.ino) || !/^\d+$/.test(file.mtimeNs)) ||
-      !sameIds([...new Set(files.flatMap((file) => file.episodeIds))],
+      !sameIds([...new Set(videos.flatMap((file) => file.episodeIds))],
         target.episodeIds) || !validMount(shokoMount) ||
+      (fileNames !== null && (!Array.isArray(fileNames) || fileNames.length < 1 ||
+        new Set(fileNames).size !== fileNames.length ||
+        fileNames.some(name => !videos.some(file => file.name === name)))) ||
       typeof readEpisode !== 'function' || typeof probeImpl !== 'function' ||
       typeof allowIncompletePositive !== 'boolean') {
     throw new TypeError('Invalid pure import observation');
   }
+  const files = fileNames === null ? videos : videos.filter(file => fileNames.includes(file.name));
+  const episodeIds = new Set(files.flatMap(file => file.episodeIds));
   const episodes = new Map();
-  for (const episodeId of target.episodeIds) {
+  for (const episodeId of episodeIds) {
     let result;
     try { result = await readEpisode({ anidbId: target.anidbId, episodeId }); }
     catch (error) { return heldAfter(error, 'shoko_unavailable'); }

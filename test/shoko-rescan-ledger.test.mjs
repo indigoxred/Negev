@@ -1,7 +1,7 @@
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -61,6 +61,226 @@ async function fixture({ policyBeforeAttempt = true } = {}) {
     close: async () => { rescan.close(); moves.close(); acquisition.close();
       await rm(root, { recursive: true, force: true }); } };
 }
+
+test('a slow rescan yields the turn and advances past the timed-out member across restart', async () => {
+  const saved = await fixture();
+  let reopened;
+  try {
+    let clock = 400_000;
+    const lookup = [];
+    const run = (ledger) => processShokoRescan({ item: ledger.listDue({ nowMs: clock })[0],
+      ledger, importRoot: path.join(saved.root, 'import'),
+      shokoMount: { localRoot: saved.root, appRoot: '/import' }, nowMs: clock, now: () => clock,
+      readQueue: async () => ({ state: 'queue_idle_unverified' }),
+      readFile: async ({ sourcePath }) => {
+        lookup.push(sourcePath);
+        clock += 10_000;
+        throw Error('fixture provider timed out');
+      },
+      rescan: async () => { throw Error('no rescan expected'); },
+      verifyPlex: async () => { throw Error('no public lookup expected'); },
+    });
+    assert.equal((await run(saved.rescan)).reason, 'shoko_provider_unavailable');
+    assert.equal(lookup.length, 1);
+    assert.ok(lookup[0].endsWith(saved.files[0].name));
+    reopened = openShokoRescanLedger(saved.dbPath);
+    clock += 60_000;
+    assert.equal((await run(reopened)).reason, 'shoko_provider_unavailable');
+    assert.equal(lookup.length, 2);
+    assert.ok(lookup[1].endsWith(saved.files[1].name));
+    assert.equal(reopened.getAttemptStatus(saved.attemptId), 'pending');
+  } finally {
+    reopened?.close();
+    await saved.close();
+  }
+});
+
+test('a provider outage after a conflicting pack member leaves the identity reason in review', async () => {
+  const saved = await fixture();
+  try {
+    const clock = 400_000;
+    const result = await processShokoRescan({ item: saved.rescan.listDue({ nowMs: clock })[0],
+      ledger: saved.rescan, importRoot: path.join(saved.root, 'import'),
+      shokoMount: { localRoot: saved.root, appRoot: '/import' }, nowMs: clock,
+      readQueue: async () => ({ state: 'queue_idle_unverified' }),
+      readFile: async ({ sourcePath }) => {
+        if (!sourcePath.endsWith(saved.files[0].name)) throw Error('fixture provider unavailable');
+        return [{ ID: 81, Size: saved.files[0].size,
+          Locations: [{ AbsolutePath: sourcePath, IsAccessible: true }],
+          SeriesIDs: [{ SeriesID: { ID: 7, AniDB: 99 }, EpisodeIDs: [{ AniDB: 1001 }] }] }];
+      },
+      rescan: async () => { throw Error('no rescan expected'); },
+      verifyPlex: async () => { throw Error('no public lookup expected'); },
+    });
+    assert.equal(result.state, 'rescan_unresolved');
+    assert.equal(saved.rescan.listReviewNeeded()[0].reason, 'shoko_identity_conflict');
+  } finally { await saved.close(); }
+});
+
+for (const queueAvailable of [true, false]) {
+  test(`a slow ${queueAvailable ? 'idle queue permits its paired send' : 'failed queue yields without a send'}`, async () => {
+    const saved = await fixture();
+    try {
+      let clock = 400_000;
+      const ledger = saved.rescan;
+      const video = saved.files[0];
+      ledger.observeFile({ attemptId: saved.attemptId, fileName: video.name, fileId: 81, nowMs: 300_209 });
+      const calls = [];
+      const result = await processShokoRescan({ item: ledger.listDue({ nowMs: clock })[0],
+        ledger, importRoot: path.join(saved.root, 'import'),
+        shokoMount: { localRoot: saved.root, appRoot: '/import' }, nowMs: clock, now: () => clock,
+        readFile: async ({ sourcePath }) => {
+          assert.ok(sourcePath.endsWith(video.name));
+          calls.push('file');
+          return [{ ID: 81, Size: video.size, SeriesIDs: [],
+            Locations: [{ AbsolutePath: sourcePath, IsAccessible: true }] }];
+        },
+        readQueue: async () => {
+          calls.push('queue');
+          clock += 8500;
+          if (!queueAvailable) throw Error('fixture queue timed out');
+          return { state: 'queue_idle_unverified' };
+        },
+        rescan: async ({ fileId }) => {
+          calls.push('send');
+          assert.equal(fileId, 81);
+          assert.equal(ledger.getFile(saved.attemptId, video.name).status, 'dispatched');
+          return { state: 'accepted' };
+        },
+        verifyPlex: async () => { assert.fail('no public lookup expected'); },
+      });
+      assert.deepEqual(calls, queueAvailable ? ['file', 'queue', 'send'] : ['file', 'queue']);
+      assert.equal(result.state, queueAvailable ? 'rescan_requested' : 'awaiting_shoko');
+      assert.equal(ledger.getFile(saved.attemptId, video.name).status, queueAvailable ? 'dispatched' : 'observed');
+    } finally { await saved.close(); }
+  });
+}
+
+test('a turn cutoff cannot turn partly checked moved candidates into a unique Shoko match', async () => {
+  const saved = await fixture();
+  try {
+    let clock = 400_000;
+    const item = saved.rescan.listDue({ nowMs: clock })[0];
+    const video = item.manifest.files[0];
+    const matches = [81, 82].map(fileId => ({ ID: fileId, Size: video.size,
+      Locations: [{ AbsolutePath: `/import/Library/${fileId}/${path.posix.basename(video.name)}`,
+        IsAccessible: true }],
+      SeriesIDs: [{ SeriesID: { ID: 7, AniDB: 42 }, EpisodeIDs: [{ AniDB: video.episodeIds[0] }] }] }));
+    const result = await runShokoRescan({ item, ledger: saved.rescan,
+      importRoot: path.join(saved.root, 'import'),
+      shokoMount: { localRoot: saved.root, appRoot: '/import' }, nowMs: clock, now: () => clock,
+      readQueue: async () => ({ state: 'queue_idle_unverified' }),
+      readFile: async ({ sourcePath }) => sourcePath.includes('/Library/') ||
+        sourcePath.includes('/negev-') ? [] : matches,
+      probeImpl: async () => {
+        clock += 10_000;
+        return { state: 'candidate',
+          candidateKey: `${video.dev}:${video.ino}:${video.size}:${video.mtimeNs}` };
+      },
+      rescan: async () => { throw Error('no rescan expected'); },
+      verifyPlex: async () => { throw Error('no public lookup expected'); },
+    });
+    assert.notEqual(result.state, 'linked');
+    assert.equal(saved.rescan.getFile(saved.attemptId, video.name), null);
+  } finally { await saved.close(); }
+});
+
+for (const route of ['basename', 'renamed unique', 'renamed ambiguous']) {
+  test(`slow successful discovery resumes through ${route} after reopening`, async () => {
+    const saved = await fixture();
+    let ledger = saved.rescan;
+    try {
+      let clock = 400_000;
+      const reads = [];
+      const item = ledger.listDue({ nowMs: clock })[0];
+      const video = item.manifest.files[0];
+      const matching = (fileId, name) => ({ ID: fileId, Size: video.size,
+        Locations: [{ AbsolutePath: `/import/Library/${fileId}/${name}`, IsAccessible: true }],
+        SeriesIDs: [{ SeriesID: { ID: 7, AniDB: 42 },
+          EpisodeIDs: [{ AniDB: video.episodeIds[0] }] }] });
+      const slow = (what, result) => {
+        reads.push(what);
+        clock += 8500;
+        return result;
+      };
+      let result;
+      for (let turn = 0; turn < 8; turn++) {
+        result = await runShokoRescan(withRescanPublicProof({
+          item: { ...item, manifest: { ...item.manifest, files: [video] } }, ledger,
+          importRoot: path.join(saved.root, 'import'),
+          shokoMount: { localRoot: saved.root, appRoot: '/import' }, nowMs: clock, now: () => clock,
+          readFile: async ({ sourcePath }) => sourcePath.includes('/negev-') ? slow('source', []) :
+            slow('basename', route === 'basename' ? [matching(81, path.posix.basename(video.name))] : []),
+          findFileIds: async () => slow('episode', [81, 82]),
+          readFileById: async ({ fileId }) => slow(fileId, matching(fileId, 'renamed.mkv')),
+          readQueue: async () => ({ state: 'queue_idle_unverified' }),
+          probeImpl: async ({ filePath }) => route === 'renamed unique' && filePath.includes(`${path.sep}82${path.sep}`)
+            ? { state: 'held' } : { state: 'candidate',
+              candidateKey: `${video.dev}:${video.ino}:${video.size}:${video.mtimeNs}` },
+          rescan: async () => { throw Error('no rescan expected'); },
+          verifyPlex: async () => slow('public', { state: 'available', fileId: 81 }),
+        }));
+        if (['linked', 'rescan_unresolved'].includes(result.state)) break;
+        if (ledger !== saved.rescan) ledger.close();
+        ledger = openShokoRescanLedger(saved.dbPath);
+        clock += 60_000;
+      }
+      const expected = {
+        basename: ['source', 'basename', 'public'],
+        'renamed unique': ['source', 'basename', 'episode', 81, 82, 81, 'public'],
+        'renamed ambiguous': ['source', 'basename', 'episode', 81, 82],
+      };
+      assert.deepEqual(reads, expected[route]);
+      assert.equal(result.state, route === 'renamed ambiguous' ? 'rescan_unresolved' : 'linked');
+      if (route === 'renamed ambiguous') {
+        assert.equal(ledger.getFile(saved.attemptId, video.name), null);
+        assert.equal(ledger.listReviewNeeded()[0].reason, 'shoko_identity_ambiguous');
+      } else {
+        assert.equal(ledger.getFile(saved.attemptId, video.name).fileId, 81);
+      }
+    } finally {
+      if (ledger !== saved.rescan) ledger.close();
+      await saved.close();
+    }
+  });
+}
+
+test('a watched source that reappears invalidates saved moved discovery', async () => {
+  const saved = await fixture();
+  try {
+    let clock = 400_000;
+    let sourceReads = 0;
+    const item = saved.rescan.listDue({ nowMs: clock })[0];
+    const video = item.manifest.files[0];
+    const importRoot = path.join(saved.root, 'import');
+    const run = () => runShokoRescan({
+      item: { ...item, manifest: { ...item.manifest, files: [video] } },
+      ledger: saved.rescan, importRoot,
+      shokoMount: { localRoot: saved.root, appRoot: '/import' }, nowMs: clock, now: () => clock,
+      readFile: async ({ sourcePath }) => {
+        assert.match(sourcePath, /\/negev-/);
+        sourceReads++;
+        clock += 8500;
+        return sourceReads === 1 ? [] : [{
+          ID: 81, Size: video.size + 1,
+          Locations: [{ AbsolutePath: sourcePath, IsAccessible: true }],
+        }];
+      },
+      readQueue: async () => { assert.fail('no queue observation expected'); },
+      rescan: async () => { assert.fail('no rescan expected'); },
+      verifyPlex: async () => { assert.fail('no public lookup expected'); },
+    });
+    assert.equal((await run()).state, 'awaiting_shoko');
+    const source = path.join(importRoot, `negev-${item.attemptId}-${item.manifest.torrentHash.slice(0, 16)}`,
+      ...video.name.split('/'));
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, 'unrelated replacement');
+    clock += 60_000;
+    assert.equal((await run()).reason, 'shoko_file_mismatch');
+    assert.equal(sourceReads, 2);
+    assert.equal(saved.rescan.getFile(saved.attemptId, video.name), null);
+  } finally { await saved.close(); }
+});
 
 test('a season pack journals independent one-shot rescans across restart', async () => {
   const saved = await fixture();

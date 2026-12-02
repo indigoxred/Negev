@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { createFileProofInvalidator } from './file-proof-invalidator.mjs';
+import { createWitnessRevisions } from './witness-revisions.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validPath = (value) => typeof value === 'string' && value.length <= 4096 &&
@@ -11,12 +12,45 @@ const validCandidateKey = (value, size) => typeof value === 'string' &&
   (size === undefined || value.slice(value.lastIndexOf(':') + 1) === String(size));
 const validGuid = (value) => value == null || (typeof value === 'string' &&
   value.length <= 512 && !/[\0\r\n]/.test(value));
+const partSignature = part => [
+  part.partId, part.size, part.plexPath, part.itemGuid ?? null,
+  part.showGuid ?? null, [...(part.externalGuids ?? [])].sort(),
+  part.candidateKey ?? null, part.mediaId ?? null,
+  part.partIndex ?? null, part.partCount ?? null,
+];
 const cardSignature = (kind, parts) => JSON.stringify([kind,
-  [...parts].sort((a, b) => a.partId - b.partId).map((part) => [
-    part.partId, part.size, part.plexPath, part.itemGuid ?? null,
-    part.showGuid ?? null, [...(part.externalGuids ?? [])].sort(),
-    part.candidateKey ?? null, part.mediaId ?? null,
-    part.partIndex ?? null, part.partCount ?? null])]);
+  [...parts].sort((a, b) => a.partId - b.partId).map(partSignature)]);
+
+const samePartMetadata = (before, after) =>
+  JSON.stringify(before.filter((_, i) => i !== 2 && i !== 6)) ===
+  JSON.stringify(after.filter((_, i) => i !== 2 && i !== 6));
+
+function compareExactParts(kind, parts, previousSignature) {
+  let previous;
+  try {
+    const [oldKind, rows] = JSON.parse(previousSignature);
+    if (oldKind !== kind || !Array.isArray(rows) ||
+        rows.some(row => !Array.isArray(row) || row.length !== 10 || !validId(row[0]))) return null;
+    previous = new Map(rows.map(row => [row[0], row]));
+  } catch { return null; }
+  const current = new Map(parts.map(part => [part.partId, partSignature(part)]));
+  const sizeMismatches = new Set(parts.filter(part => part.physicalSizeMismatch === true).map(part => part.partId));
+  const changed = [...previous.values()].filter(before => {
+    const after = current.get(before[0]);
+    return !after || !samePartMetadata(before, after) ||
+      (before[6] !== null && (sizeMismatches.has(before[0]) ||
+        (after[6] !== null && before[6] !== after[6])));
+  }).map(row => row[0]);
+  // Missing physical evidence is transient. Keep the last verified key and
+  // path until the exact card can settle that Part's physical identity.
+  const merged = parts.map(part => {
+    const before = previous.get(part.partId);
+    return before?.[6] && part.candidateKey == null && !sizeMismatches.has(part.partId) &&
+      samePartMetadata(before, current.get(part.partId))
+      ? { ...part, plexPath: before[2], candidateKey: before[6] } : part;
+  });
+  return { changed, merged };
+}
 
 // Positive discovery only. Stored paths are private candidates, not playback
 // proof. A target check must re-read each card and prove the physical Part.
@@ -111,7 +145,7 @@ export function openPlexCardIndex(dbPath) {
     db.exec('CREATE INDEX IF NOT EXISTS plex_retry_due ON plex_card_retries(library_id,kind,due_ms)');
     db.exec('PRAGMA foreign_keys=ON');
   } catch (error) { db.close(); throw error; }
-  const previous = db.prepare(`SELECT observed_ms,identity_signature
+  const previous = db.prepare(`SELECT observed_ms,identity_signature,kind
     FROM plex_card_observations
     WHERE library_id=? AND rating_key=?`);
   const previousRemoval = db.prepare(`SELECT observed_ms FROM plex_card_removals
@@ -119,7 +153,8 @@ export function openPlexCardIndex(dbPath) {
   const saveChange = db.prepare(`INSERT INTO plex_card_change_events
     (library_id,rating_key,observed_ms) VALUES (?,?,?)`);
   let invalidateProof = null;
-  const invalidateFileProof = createFileProofInvalidator(db);
+  const witnessRevisions = createWitnessRevisions(db);
+  const invalidateFileProof = createFileProofInvalidator(db, { witnessRevisions });
   const invalidateProvenCard = (observedMs, libraryId, ratingKey) => {
     if (!invalidateProof) {
       const columns = new Set(db.prepare(
@@ -156,6 +191,10 @@ export function openPlexCardIndex(dbPath) {
   const addPart = db.prepare(`INSERT INTO plex_part_candidates
     (library_id,rating_key,part_id,file_size,plex_path,candidate_key)
     VALUES (?,?,?,?,?,?)`);
+  const legacyParts = db.prepare(`SELECT part_id AS partId, file_size AS size, plex_path AS plexPath,
+    candidate_key AS candidateKey
+    FROM plex_part_candidates WHERE library_id=? AND rating_key=?
+    ORDER BY part_id`);
   const oldRetry = db.prepare(`SELECT attempts FROM plex_card_retries
     WHERE library_id=? AND rating_key=?`);
   const saveRetry = db.prepare(`INSERT INTO plex_card_retries
@@ -241,12 +280,13 @@ export function openPlexCardIndex(dbPath) {
     return identityQueries.get(libraryCount);
   };
   return {
-    getCardRevision({ libraryId, ratingKey } = {}) {
+    getWitnessVersion: () => witnessRevisions.version(),
+    getCardRevision({ libraryId, ratingKey, includeLegacy = false } = {}) {
       if (!validId(libraryId) || !validId(ratingKey)) {
         throw new TypeError('Invalid Plex card revision target');
       }
       const row = previous.get(libraryId, ratingKey);
-      return row?.identity_signature == null ? null : {
+      return !row || (row.identity_signature == null && !includeLegacy) ? null : {
         observedMs: row.observed_ms,
         identitySignature: row.identity_signature };
     },
@@ -291,7 +331,8 @@ export function openPlexCardIndex(dbPath) {
         throw error;
       }
     },
-    recordCard({ libraryId, ratingKey, kind, parts, observedMs, expectedRevision }) {
+    recordCard({ libraryId, ratingKey, kind, parts, observedMs, expectedRevision,
+      exactVersion, changesOnly = false }) {
       if (!validId(libraryId) || !validId(ratingKey) ||
           !['episode', 'movie'].includes(kind) ||
           !Number.isSafeInteger(observedMs) || observedMs < 0 ||
@@ -318,25 +359,53 @@ export function openPlexCardIndex(dbPath) {
             old.identity_signature !== expectedRevision.identitySignature)) {
           db.exec('ROLLBACK'); begun=false; return {state:'stale_card'};
         }
-        if(expectedRevision && old?.observed_ms===observedMs && !removed &&
-            old.identity_signature===cardSignature(kind,parts)){
+        let exact = old && expectedRevision && Number.isSafeInteger(exactVersion)
+          ? compareExactParts(kind, parts, old.identity_signature) : null;
+        const legacy = old && expectedRevision?.identitySignature === null;
+        if (legacy && Number.isSafeInteger(exactVersion) && old.kind === kind) {
+          // Old size-only rows can gain an exact signature if their complete
+          // saved membership agrees with the live card. Adding the verified
+          // key in that case does not change or renew an existing proof.
+          const indexed = legacyParts.all(libraryId, ratingKey);
+          const current = parts.map(({ partId, size, plexPath }) => ({ partId, size, plexPath, candidateKey: null }))
+            .sort((a, b) => a.partId - b.partId);
+          if (JSON.stringify(indexed) === JSON.stringify(current)) exact = { changed: [], merged: parts };
+        }
+        if (changesOnly && !exact?.changed.length) {
+          db.exec('ROLLBACK'); begun = false; return { state: 'unchanged_card' };
+        }
+        if ((legacy && !exact) || (Number.isSafeInteger(exactVersion) &&
+            witnessRevisions.cardChangedAfter(libraryId, ratingKey, exactVersion)) ||
+            exact?.changed.some(partId => {
+              const part = { libraryId, ratingKey, partId };
+              return witnessRevisions.partPublishedAfter(part, exactVersion) ||
+                witnessRevisions.partChangedAfter(part, exactVersion);
+            })) {
+          db.exec('ROLLBACK'); begun = false; return { state: 'stale_card' };
+        }
+        const accepted = exact?.merged ?? parts;
+        const signature = cardSignature(kind, accepted);
+        if (expectedRevision && old?.observed_ms === observedMs && !removed &&
+            old.identity_signature === signature) {
           db.exec('ROLLBACK'); begun=false; return {state:'unchanged_card'};
         }
-        if ((old && old.observed_ms >= observedMs) ||
+        if ((old && (old.observed_ms > observedMs || (old.observed_ms === observedMs && !exact))) ||
             (removed && removed.observed_ms >= observedMs)) {
           db.exec('ROLLBACK'); begun = false;
           return { state: 'stale_card' };
         }
-        const signature = cardSignature(kind, parts);
         const changed = !old || old.identity_signature !== signature;
         saveCard.run(libraryId, ratingKey, kind, observedMs, signature);
-        if (changed) {
+        if (changed && exact) {
+          invalidateFileProof.reconcileCardParts(libraryId, ratingKey, exact.changed,
+            old.identity_signature, signature);
+        } else if (changed) {
           saveChange.run(libraryId, ratingKey, observedMs);
           invalidateProvenCard(observedMs, libraryId, ratingKey);
         }
         if (removed) clearRemoval.run(libraryId, ratingKey);
         clearParts.run(libraryId, ratingKey);
-        for (const part of parts) addPart.run(libraryId, ratingKey,
+        for (const part of accepted) addPart.run(libraryId, ratingKey,
           part.partId, part.size, part.plexPath, part.candidateKey ?? null);
         clearRetry.run(libraryId, ratingKey);
         db.exec('COMMIT'); begun = false;

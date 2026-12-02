@@ -52,7 +52,7 @@ export function normalizeShokoFile(file) {
 // One read-only inventory page, including Shoko's import-limbo files that its
 // default list hides. An empty page never proves an older file was deleted.
 export async function readShokoFilePage({ baseUrl, apiKey, page = 1,
-  pageSize = 100, includeHints = false,
+  pageSize = 100, includeHints = false, includeLinkEvidence = false,
   fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Shoko URL'); }
@@ -61,7 +61,7 @@ export async function readShokoFilePage({ baseUrl, apiKey, page = 1,
       typeof apiKey !== 'string' || !apiKey ||
       !Number.isSafeInteger(page) || page < 1 || page > 10_000 ||
       !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
-      typeof includeHints !== 'boolean' ||
+      typeof includeHints !== 'boolean' || typeof includeLinkEvidence !== 'boolean' ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof fetchImpl !== 'function') throw new TypeError('Invalid Shoko file page');
 
@@ -90,6 +90,9 @@ export async function readShokoFilePage({ baseUrl, apiKey, page = 1,
     const item = normalizeShokoFile(file);
     if (!item || seenFiles.has(item.fileId)) return unavailable();
     seenFiles.add(item.fileId);
+    if (includeLinkEvidence && Array.isArray(file.SeriesIDs) && item.state !== 'unverified') {
+      item.explicitLinks = true;
+    }
     items.push(includeHints ? { ...item,
       hint: item.state === 'linked' ? physicalHint(file) : null } : item);
   }

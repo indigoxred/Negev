@@ -16,6 +16,10 @@ export function createWitnessRevisions(db) {
       PRIMARY KEY(file_id,anidb_id,episode_id)) STRICT;
     CREATE TABLE IF NOT EXISTS availability_file_publication_revisions (
       file_id INTEGER PRIMARY KEY,version INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS availability_plex_part_revisions (
+      library_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,part_id INTEGER NOT NULL,
+      published INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(library_id,rating_key,part_id)) STRICT;
     CREATE TABLE IF NOT EXISTS availability_multipart_revisions (
       anidb_id INTEGER NOT NULL,episode_id INTEGER NOT NULL,
       library_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,media_id INTEGER NOT NULL,
@@ -50,13 +54,25 @@ export function createWitnessRevisions(db) {
     DO UPDATE SET ${column}=excluded.${column}`);
   const publishMultipart = setMultipartVersion('published');
   const withdrawMultipart = setMultipartVersion('withdrawn');
+  const partKey = part => [part.libraryId ?? null, part.ratingKey ?? null, part.partId ?? null];
+  const partVersion = db.prepare(`SELECT published,changed FROM availability_plex_part_revisions
+    WHERE library_id=? AND rating_key=? AND part_id=?`);
+  const setPartVersion = column => db.prepare(`INSERT INTO availability_plex_part_revisions
+    (library_id,rating_key,part_id,${column}) VALUES (?,?,?,?)
+    ON CONFLICT(library_id,rating_key,part_id) DO UPDATE SET ${column}=excluded.${column}`);
+  const publishPart = setPartVersion('published');
+  const changePart = setPartVersion('changed');
   return {version:()=>current.get().version,
     fileVersion:id=>fileRevision.get(id)?.version??0,
     // Identical refreshes fence stale replies without invalidating the
     // existing positive witness or its semantic mutation revision.
     observeFile:id=>observeFile.run(id,advance.get().version),
+    fileObservedAfter: (id, version) =>
+      (fileObservation.get(id)?.version ?? 0) > version ||
+      (fileRevision.get(id)?.version ?? 0) > version,
     observationChanged:(part,version)=>
       (fileObservation.get(part.fileId)?.version??0)>version ||
+      (partVersion.get(...partKey(part))?.changed ?? 0) > version ||
       !!changed.get(version,part.fileId,part.libraryId,part.ratingKey),
     // Publication and withdrawal share the source clock, but only fence the
     // same episode and Media. A new publication cannot erase a withdrawal
@@ -68,18 +84,29 @@ export function createWitnessRevisions(db) {
     multipartWithdrawn: (target, part, version) =>
       (multipartVersion.get(...mediaKey(target, part))?.withdrawn ?? 0) > version,
     filePublishedAfter: (fileId, version) => (filePublication.get(fileId)?.version ?? 0) > version,
+    partPublishedAfter: (part, version) => (partVersion.get(...partKey(part))?.published ?? 0) > version,
+    partChangedAfter: (part, version) => (partVersion.get(...partKey(part))?.changed ?? 0) > version,
+    cardChangedAfter: (libraryId, ratingKey, version) => !!changed.get(version, null, libraryId, ratingKey),
     // Record each dependent file, even when this is a scalar proof or a
     // different episode's view of a shared multipart file.
     publishProof(target, parts) {
       const version = advance.get().version;
-      for (const { fileId } of parts) publishFile.run(fileId, version);
+      for (const part of parts) {
+        publishFile.run(part.fileId, version);
+        if (part.partId != null) publishPart.run(...partKey(part), version);
+      }
       if (parts.length > 1) publishMultipart.run(...mediaKey(target, parts[0]), version);
     },
     withdrawMultipart: (target, part) => withdrawMultipart.run(...mediaKey(target, part), advance.get().version),
     changeFile:id=>change('file',id,0),
     changeCard:(libraryId,ratingKey)=>change('card',libraryId,ratingKey),
+    changeParts(libraryId, ratingKey, partIds) {
+      const version = advance.get().version;
+      for (const partId of partIds) changePart.run(libraryId, ratingKey, partId, version);
+    },
     changeCoverage: (target, fileId) =>
       changeCoverage.run(fileId, target.anidbId, target.episodeId, advance.get().version),
     changed: (part, version, target) => !!changed.get(version, part.fileId, part.libraryId, part.ratingKey) ||
+      (partVersion.get(...partKey(part))?.changed ?? 0) > version ||
       (!!target && !!coverageChanged.get(part.fileId, target.anidbId, target.episodeId, version))};
 }

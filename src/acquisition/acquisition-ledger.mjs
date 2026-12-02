@@ -12,6 +12,8 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { requestAccessHold } from './request-owner.mjs';
+import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
+  ORPHANED_PRESTART_REVIEW } from './orphaned-prestart-attempts.mjs';
 import { initializeAccountDeletionReleases, repairDeletedAccountReservations } from './account-deletion-releases.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
@@ -211,8 +213,14 @@ export function openAcquisitionLedger(dbPath) {
       torrent_hash TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('requested','delete_unknown')),
       created_ms INTEGER NOT NULL CHECK(created_ms >= 0),
-      updated_ms INTEGER NOT NULL CHECK(updated_ms >= created_ms)
+      updated_ms INTEGER NOT NULL CHECK(updated_ms >= created_ms),
+      owner_unavailable INTEGER NOT NULL DEFAULT 0 CHECK(owner_unavailable IN (0,1))
     ) STRICT`);
+    if (!db.prepare('PRAGMA table_info(acquisition_stall_retirement_intents)').all()
+      .some(column => column.name === 'owner_unavailable')) {
+      db.exec(`ALTER TABLE acquisition_stall_retirement_intents ADD COLUMN
+        owner_unavailable INTEGER NOT NULL DEFAULT 0 CHECK(owner_unavailable IN (0,1))`);
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_media_retirement_intents (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       torrent_hash TEXT NOT NULL,
@@ -286,7 +294,14 @@ export function openAcquisitionLedger(dbPath) {
   // wrong-installment check, or an admin release of that exact parked check.
   const hasTable = (name) => Boolean(db.prepare(
     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  const orphanRelease = (attemptId) => hasTable('operator_review_actions') &&
+    db.prepare(`SELECT 1 FROM operator_review_actions
+      WHERE attempt_id=? AND stage=? AND action='release' AND reason=? LIMIT 1`)
+      .get(attemptId, ORPHANED_PRESTART_REVIEW, ORPHANED_PRESTART_REASON);
+  const stillOrphaned = (attemptId) => db.prepare(
+    `SELECT 1 FROM (${orphanedPrestartAttemptsSql(db)}) a WHERE a.id=?`).get(attemptId);
   const prestartRetirementBasis = (attemptId) => {
+    if (stillOrphaned(attemptId)) return orphanRelease(attemptId) ? 'owner_unavailable' : null;
     if (!hasTable('start_checks')) return null;
     if (db.prepare(`SELECT 1 FROM start_checks WHERE attempt_id=? AND
       state='held' AND reason='related_installment_mismatch'`).get(attemptId)) {
@@ -371,7 +386,7 @@ export function openAcquisitionLedger(dbPath) {
     'SELECT retired_ms FROM acquisition_prestart_mismatch_retirements WHERE attempt_id=?');
   const insertPrestartMismatchRetirement = db.prepare(
     'INSERT INTO acquisition_prestart_mismatch_retirements(attempt_id,retired_ms) VALUES (?,?)');
-  const findStallIntent = db.prepare(`SELECT torrent_hash,status,created_ms,updated_ms
+  const findStallIntent = db.prepare(`SELECT torrent_hash,status,created_ms,updated_ms,owner_unavailable
     FROM acquisition_stall_retirement_intents WHERE attempt_id=?`);
   const findMediaIntent = db.prepare(`SELECT torrent_hash,reason,status,created_ms,updated_ms
     FROM acquisition_media_retirement_intents WHERE attempt_id=?`);
@@ -385,8 +400,8 @@ export function openAcquisitionLedger(dbPath) {
     SET status='requested',updated_ms=?
     WHERE attempt_id=? AND torrent_hash=? AND status='delete_unknown'`);
   const insertStallIntent = db.prepare(`INSERT INTO acquisition_stall_retirement_intents
-    (attempt_id,torrent_hash,status,created_ms,updated_ms)
-    VALUES (?,?,'requested',?,?)`);
+    (attempt_id,torrent_hash,status,created_ms,updated_ms,owner_unavailable)
+    VALUES (?,?,'requested',?,?,?)`);
   const beginStallDelete = db.prepare(`UPDATE acquisition_stall_retirement_intents
     SET status='delete_unknown',updated_ms=?
     WHERE attempt_id=? AND torrent_hash=? AND status='requested'`);
@@ -809,8 +824,10 @@ export function openAcquisitionLedger(dbPath) {
           ? { state: existing.status === 'requested'
             ? 'retirement_requested' : 'delete_unknown' }
           : held('torrent_conflict');
-        if (!prestartRetirementBasis(attemptId)) return held('mismatch_not_recorded');
-        insertStallIntent.run(attemptId, normalizedHash, nowMs, nowMs);
+        const basis = prestartRetirementBasis(attemptId);
+        if (!basis) return held('mismatch_not_recorded');
+        insertStallIntent.run(attemptId, normalizedHash, nowMs, nowMs,
+          Number(basis === 'owner_unavailable'));
         return { state: 'retirement_requested' };
       });
     },
@@ -833,6 +850,10 @@ export function openAcquisitionLedger(dbPath) {
             nowMs < intent.updated_ms) return held('prestart_state_changed');
         if (intent.status === 'delete_unknown') {
           return { state: 'delete_unknown', sendNow: false };
+        }
+        const basis = prestartRetirementBasis(attemptId);
+        if (!basis || (intent.owner_unavailable && basis !== 'owner_unavailable')) {
+          return held('prestart_state_changed');
         }
         return beginStallDelete.run(nowMs, attemptId, normalizedHash).changes === 1
           ? { state: 'delete_unknown', sendNow: true }
@@ -864,9 +885,10 @@ export function openAcquisitionLedger(dbPath) {
               db.prepare('SELECT 1 FROM completion_checks WHERE attempt_id=?').get(attemptId))) {
           return held('prestart_state_changed');
         }
-        const basis = prestartRetirementBasis(attemptId);
-        if (!basis) return held('mismatch_not_recorded');
         const intent = findStallIntent.get(attemptId);
+        const basis = intent?.owner_unavailable && orphanRelease(attemptId)
+          ? 'operator_release' : prestartRetirementBasis(attemptId);
+        if (!basis) return held('mismatch_not_recorded');
         if (intent?.torrent_hash !== normalizedHash ||
             intent.status !== 'delete_unknown') {
           return held('retirement_not_requested');
@@ -875,7 +897,7 @@ export function openAcquisitionLedger(dbPath) {
         // An admin release says nothing about the file's identity: retire it
         // as a policy reset so the same release can be chosen again later.
         insertRetirement.run(attemptId, normalizedHash,
-          basis === 'operator_release' ? 'policy_reset' : 'file_wrong_identity', nowMs);
+          basis === 'mismatch' ? 'file_wrong_identity' : 'policy_reset', nowMs);
         insertPrestartMismatchRetirement.run(attemptId, nowMs);
         deactivateClaims.run(attemptId);
         bonuses.deactivateBonuses(attemptId,nowMs);
@@ -978,7 +1000,7 @@ export function openAcquisitionLedger(dbPath) {
               (state IS NULL OR state <> 'held')`).get(attemptId)) {
           return held('completion_in_progress');
         }
-        insertStallIntent.run(attemptId, normalizedHash, nowMs, nowMs);
+        insertStallIntent.run(attemptId, normalizedHash, nowMs, nowMs, 0);
         return { state: 'retirement_requested' };
       });
     },

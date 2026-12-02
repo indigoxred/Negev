@@ -17,9 +17,8 @@ const RESERVATION_CHILD_TABLES = ['acquisition_target_claims', 'acquisition_file
   'acquisition_release_choices'];
 
 // Permanently removes a disabled account and its requests, in one
-// transaction. A request that already started a download keeps its record,
-// because that record describes files already in Plex or still downloading;
-// it stops watching for new episodes so nothing more is fetched for it.
+// transaction. A request with a start or completed retirement keeps its
+// external history and stops watching for new episodes.
 // An undispatched reservation is removable under the same write lock as the
 // dispatch transition. Anything sent without a start receipt must reconcile
 // first. Foreign keys stay enabled; used invitations lose their creator link.
@@ -63,6 +62,20 @@ export function deleteAccount(dbPath, { adminUserId, userId }) {
         for (const attempt of attempts) {
           if (has('acquisition_starts') && db.prepare(
             'SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attempt.id)) {
+            startedIds.add(attempt.request_id);
+          } else if (attempt.status === 'torrent_observed' &&
+              attempt.torrent_hash === attempt.expected_hash &&
+              ['acquisition_retirements', 'acquisition_prestart_mismatch_retirements',
+                'acquisition_stall_retirement_intents'].every(has) &&
+              db.prepare(`SELECT 1 FROM acquisition_retirements retired
+                JOIN acquisition_prestart_mismatch_retirements receipt
+                  ON receipt.attempt_id=retired.attempt_id AND receipt.retired_ms=retired.retired_ms
+                JOIN acquisition_stall_retirement_intents intent
+                  ON intent.attempt_id=retired.attempt_id AND intent.torrent_hash=retired.torrent_hash
+                    AND intent.status='delete_unknown'
+                WHERE retired.attempt_id=? AND retired.torrent_hash=?`).get(attempt.id, attempt.torrent_hash) &&
+              !db.prepare('SELECT 1 FROM acquisition_target_claims WHERE attempt_id=? AND active=1').get(attempt.id) &&
+              !(has('acquisition_bonus_files') && db.prepare('SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? AND active=1').get(attempt.id))) {
             startedIds.add(attempt.request_id);
           } else if (attempt.status === 'dispatch_unknown' && attempt.torrent_hash === null &&
               has('acquisition_dispatch_refusals') && has('acquisition_releases') &&

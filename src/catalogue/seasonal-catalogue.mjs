@@ -291,6 +291,8 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
   }
   return { isChineseProduction(anidbId) {
     return chineseIds.has(anidbId);
+  }, hasVerifiedTitle(anidbId) {
+    return cachedDetail(anidbId, now())?.kind === 'verified';
   }, async read({ year, season, after = 0, limit = 12,
     kind = 'all', tag = '', status = 'all', sort = 'newest',
     eligibleIds, eligibleTitle, revision } = {}) {

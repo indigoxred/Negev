@@ -42,13 +42,13 @@ export async function probePhysicalCandidate({ filePath, allowedRoot,
     if (!before.isFile() || before.dev < 0n || before.ino <= 0n) {
       return held('file_unavailable');
     }
-    if (before.size !== BigInt(expectedSize)) return held('size_mismatch');
     const [after, fileRealAfter] = await Promise.all([
       stat(filePath, { bigint: true }), realpath(filePath),
     ]);
     if (!unchanged(before, after) || fileRealAfter !== fileReal) {
       return held('file_changed');
     }
+    if (before.size !== BigInt(expectedSize)) return held('size_mismatch');
     return { state: 'candidate', candidateKey: identity(before) };
   } catch (error) { return heldAfter(error, 'file_unavailable'); }
 }

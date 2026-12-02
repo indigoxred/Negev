@@ -22,6 +22,12 @@ import { openAvailabilityScope } from './availability-scope.mjs';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
+const keyedParts = revision => {
+  try {
+    return new Set(JSON.parse(revision.identitySignature)[1]
+      .filter(part => part[6]).map(part => part[0]));
+  } catch { return new Set(); }
+};
 const changedCard = () => ({ state: 'unknown',
   reason: 'card_changed_during_observation' });
 const publicResult = (result, includeProof) => includeProof ||
@@ -158,7 +164,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   const scopedIndex = (generation, authorizeCommit) => Object.fromEntries([
     'getCursor','advanceCursor','recordCard','forgetCard','deferCard','nextRetry',
     'clearRetry','scheduleOldestCardRecheck','lookupCards','lookupCardsByCandidateKey',
-    'getCardRevision',
+    'getCardRevision','getWitnessVersion',
   ].filter(name=>typeof index[name]==='function').map(name=>[name,(...args)=>{
     if (authorizeCommit?.()) throw new Error('Account access changed');
     if(!sameScope(generation)) throw new Error('Public scope generation changed');
@@ -168,7 +174,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     ['episode', 'movie'].includes(kind) && publicSections[kind].includes(libraryId);
   const readCard = (input, fetchForOperation = fetchImpl) => readPlexItemParts({
     baseUrl: plexBaseUrl, token: plexToken, ...input, fetchImpl: fetchForOperation });
-  const addCandidateKeys = async (card, load) => {
+  const addCandidateKeys = async (card, load, { shouldProbe = () => true,
+    detectSizeMismatch = false } = {}) => {
     if (card?.state !== 'ok' || !Array.isArray(card.parts) ||
         card.parts.length > 40) return card;
     const mounts = (plexMounts ?? (plexMount ? [plexMount] : []))
@@ -177,7 +184,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       ? [shokoMount.localRoot] : [];
     const parts = [];
     for (const part of card.parts) {
-      if (!validId(part.size)) { parts.push(part); continue; }
+      if (!validId(part.size) || !shouldProbe(part)) { parts.push(part); continue; }
       const mapping = mounts.find((mount) => localPath(part.plexPath, mount));
       if (!mapping) { parts.push(part); continue; }
       const filePath = localPath(part.plexPath, mapping);
@@ -188,14 +195,28 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         allowedRoot: mapping.localRoot, backingRoots,
         expectedSize: part.size }); }
       catch { parts.push(part); continue; }
-      parts.push(candidate.state === 'candidate'
-        ? { ...part, candidateKey: candidate.candidateKey } : part);
+      if (candidate.state === 'candidate') {
+        parts.push({ ...part, candidateKey: candidate.candidateKey });
+      } else if (detectSizeMismatch && candidate.reason === 'size_mismatch') {
+        parts.push({ ...part, physicalSizeMismatch: true });
+      } else parts.push(part);
     }
     return { ...card, parts };
   };
-  const readCardForIndex = async (input, load, fetchForOperation) => {
+  const readCardForIndex = async (input, load, fetchForOperation, options) => {
     if (load) load.exactCardReads++;
-    return addCandidateKeys(await readCard(input, fetchForOperation), load);
+    return addCandidateKeys(await readCard(input, fetchForOperation), load, options);
+  };
+  const beginExactCardRead = (bound, input, exactVersion) => ({
+    libraryId: input.libraryId, ratingKey: input.ratingKey, kind: input.expectedType,
+    observedMs: now(), expectedRevision: bound.getCardRevision({ ...input, includeLegacy: true }), exactVersion,
+  });
+  const admitCardChanges = (bound, read, card) => {
+    if (read.expectedRevision && card?.state === 'ok' && card.complete === true &&
+        card.parts?.length) {
+      return bound.recordCard({ ...read, parts: card.parts, changesOnly: true });
+    }
+    return { state: 'unchanged_card' };
   };
   const readPage = async (input, load) => {
     if (load) load.sectionPages++;
@@ -232,7 +253,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     };
   };
   const indexProvenGuidCard = async (result, target, shoko, generation, sourceSnapshots,
-    mutationSnapshots, { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged }) => {
+    mutationSnapshots, { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged,
+      exactVersion }) => {
     const proof = result?.proof;
     if (result?.state !== 'available' || !validId(proof?.libraryId) ||
         !validId(proof.ratingKey) || !validId(proof.partId) ||
@@ -240,10 +262,13 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     const kind = publicSections.movie.includes(proof.libraryId)
       ? 'movie' : 'episode';
     try {
-      const observedMs=now();
-      const expectedRevision=index.getCardRevision(proof);
-      const card = await readCardForIndex({ libraryId: proof.libraryId,
-        ratingKey: proof.ratingKey, expectedType: kind }, undefined, fetchForOperation);
+      const bound = scopedIndex(generation, authorizeCommit);
+      const input = { libraryId: proof.libraryId, ratingKey: proof.ratingKey, expectedType: kind };
+      const read = beginExactCardRead(bound, input, exactVersion);
+      const card = await readCardForIndex(input, undefined, fetchForOperation, { detectSizeMismatch: true });
+      const changes = admitCardChanges(bound, read, card);
+      if (changes.state === 'stale_card') return changedCard();
+      if (changes.state === 'recorded_card') read.expectedRevision = bound.getCardRevision(proof);
       if (card?.state !== 'ok' || card.complete !== true ||
           !card.parts.some((part) => part.partId === proof.partId &&
             part.candidateKey === proof.storageKey)) return changedCard();
@@ -277,11 +302,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if (denied) return denied;
       if(!sameScope(generation)) return changedCard();
       if (!result.multipart && scalarSourceChanged(rechecked.proof)) return sourceGenerationChanged();
-      const saved=index.recordCard({ libraryId: proof.libraryId,
-        ratingKey: proof.ratingKey, kind, parts: card.parts,
-        observedMs, expectedRevision });
+      const saved=bound.recordCard({ ...read, parts: card.parts });
       if(!['recorded_card','unchanged_card'].includes(saved.state))return changedCard();
-      const cardRevision = index.getCardRevision({ libraryId: proof.libraryId,
+      const cardRevision = bound.getCardRevision({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey });
       return cardRevision ? { ...result, cardRevision,
         ...(result.multipart ? { proof: verifiedMultipartProof(result.proof,
@@ -443,7 +466,51 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         if (authorizeCommit()) throw new Error('Account access changed');
         return fetchImpl(url, options);
       } : fetchImpl;
-      const readTargetCard = input => readCard(input, fetchForOperation);
+      const bound = scopedIndex(generation, authorizeCommit);
+      // All exact reads in this observation share the same fence. A second
+      // read must not undo a Part change accepted while the first was pending.
+      const exactVersion = bound.getWitnessVersion();
+      let partRecheckBudget = 64;
+      const keylessCards = new Map();
+      const cardKey = ({ libraryId, ratingKey }) => `${libraryId}:${ratingKey}`;
+      const readTargetCard = async input => {
+        if (observedShoko) return readCard(input, fetchForOperation);
+        const read = beginExactCardRead(bound, input, exactVersion);
+        const card = await readCard(input, fetchForOperation);
+        if (read.expectedRevision && card?.state === 'ok' && card.complete === true &&
+            sameScope(generation) && !authorizeCommit?.()) {
+          const keyed = keyedParts(read.expectedRevision);
+          const checked = await addCandidateKeys(card, undefined, {
+            detectSizeMismatch: true,
+            shouldProbe: part => {
+              if (!keyed.has(part.partId) || partRecheckBudget < 1) return false;
+              partRecheckBudget--;
+              return true;
+            },
+          });
+          const saved = admitCardChanges(bound, read, checked);
+          if (saved.state === 'recorded_card') read.expectedRevision = bound.getCardRevision(input);
+          if (saved.state !== 'stale_card' && checked.parts.some(part => !keyed.has(part.partId))) {
+            keylessCards.set(cardKey(input), { read, parts: checked.parts, keyed });
+          }
+        }
+        return card;
+      };
+      const anchorScalarPart = result => {
+        const proof = result.proof;
+        const card = proof && keylessCards.get(cardKey(proof));
+        if (!card || card.keyed.has(proof.partId)) return result;
+        // The exact observer already confirmed this Part's physical key.
+        // Persist that key under the same receipt before its proof can be
+        // cached, without probing other keyless Parts.
+        const parts = card.parts.map(part => part.partId === proof.partId
+          ? { ...part, candidateKey: proof.storageKey } : part);
+        try {
+          const saved = bound.recordCard({ ...card.read, parts });
+          return ['recorded_card', 'unchanged_card'].includes(saved.state)
+            ? { ...result, cardRevision: bound.getCardRevision(proof) } : result;
+        } catch { return changedCard(); }
+      };
       let shoko = observedShoko, sourceSnapshots, mutationSnapshots;
       const gapReads = new Map();
       const verifyGap = sourceFence.onMetadataContradiction && (gap =>
@@ -460,7 +527,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const scalarSourceChanged = proof => proof && (sourceFence.hasSourceChanged(proof) ||
         providerRevisionOlder(shoko?.files?.find(file => file.fileId === proof.fileId)?.updated,
           readProviderRevision?.(proof.fileId) ?? readSourceRevision?.(proof.fileId)?.updated));
-      const observation = { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged };
+      const observation = { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged,
+        exactVersion };
       const snapshotShoko = episode => {
         if(!sourceSnapshots && episode?.state==='ok' && Array.isArray(episode.files)) {
           if(readFileMutationRevision)mutationSnapshots=new Map(episode.files.map(file=>[file.fileId,readFileMutationRevision(file.fileId)]));
@@ -532,7 +600,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       let result;
       try {result = await observeIndexedTarget({ target, publicLibraryIds,
         includeProof: true,
-        cardIndex: scopedIndex(generation, authorizeCommit), shokoMount, plexMount, plexMounts,
+        cardIndex: bound, shokoMount, plexMount, plexMounts,
         readShoko: readObservedShoko,
         readPlex: readTargetCard, onMetadataContradiction: verifyGap });}catch{return changedCard();}
       denied = authorizeCommit?.();
@@ -543,6 +611,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         return sourceGenerationChanged();
       }
       if(result.state!=='available' && discoveryIncomplete)return {state:'unknown',reason:'observer_incomplete'};
+      if (result.state === 'available' && !result.multipart) result = anchorScalarPart(result);
       return publicResult(result.multipart === true
         ? await indexProvenGuidCard(result, target, shoko, generation,
           sourceSnapshots, mutationSnapshots, observation) : result, includeProof);

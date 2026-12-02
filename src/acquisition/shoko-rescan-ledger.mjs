@@ -54,6 +54,10 @@ export function openShokoRescanLedger(dbPath) {
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       state TEXT NOT NULL,reason TEXT NOT NULL,observed_ms INTEGER NOT NULL
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS shoko_rescan_sweeps (
+      attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
+      progress_json TEXT NOT NULL
+    ) STRICT`);
     db.prepare(`INSERT OR IGNORE INTO shoko_rescan_policy(id,minimum_attempt_id)
       SELECT 1,COALESCE(MAX(id),0)+1 FROM acquisition_attempts`).run();
   } catch (error) { db.close(); throw error; }
@@ -87,7 +91,8 @@ export function openShokoRescanLedger(dbPath) {
     WHERE attempt_id=?`);
   const reviewRows = db.prepare(`SELECT a.attempt_id AS attemptId,
     r.id AS requestId,r.anidb_id AS anidbId,
-    COALESCE(o.reason,'shoko_rescan_unresolved') AS reason,a.updated_ms AS observedMs
+    COALESCE(o.reason,'shoko_rescan_unresolved') AS reason,
+    COALESCE(o.observed_ms,a.updated_ms) AS observedMs
     FROM shoko_rescan_attempts a
     JOIN acquisition_attempts attempts ON attempts.id=a.attempt_id
     JOIN requests r ON r.id=attempts.request_id
@@ -116,6 +121,10 @@ export function openShokoRescanLedger(dbPath) {
   const eventRows = db.prepare(`SELECT id,attempt_id AS attemptId,file_name AS fileName,
     file_id AS fileId,event,observed_ms AS observedMs FROM shoko_rescan_events
     WHERE attempt_id=? AND id>? ORDER BY id LIMIT ?`);
+  const sweep = db.prepare('SELECT progress_json FROM shoko_rescan_sweeps WHERE attempt_id=?');
+  const writeSweep = db.prepare(`INSERT INTO shoko_rescan_sweeps VALUES (?,?)
+    ON CONFLICT(attempt_id) DO UPDATE SET progress_json=excluded.progress_json`);
+  const clearSweep = db.prepare('DELETE FROM shoko_rescan_sweeps WHERE attempt_id=?');
   const transact = (fn) => {
     db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); db.exec('COMMIT'); return result; }
@@ -137,7 +146,12 @@ export function openShokoRescanLedger(dbPath) {
       }
       db.prepare(`INSERT INTO shoko_recovery_observations VALUES(?,?,?,?)
         ON CONFLICT(attempt_id) DO UPDATE SET state=excluded.state,reason=excluded.reason,
-        observed_ms=excluded.observed_ms WHERE observed_ms<=excluded.observed_ms`)
+        observed_ms=excluded.observed_ms WHERE observed_ms<=excluded.observed_ms
+          AND (state<>'review' OR excluded.state='linked' OR
+            (excluded.state='review' AND (reason NOT IN ('shoko_identity_conflict',
+              'shoko_identity_ambiguous','shoko_file_changed','shoko_link_lost') OR
+              excluded.reason IN ('shoko_identity_conflict','shoko_identity_ambiguous',
+                'shoko_file_changed','shoko_link_lost'))))`)
         .run(attemptId,state,reason,nowMs);
     },
     getObservation(attemptId) {
@@ -151,6 +165,24 @@ export function openShokoRescanLedger(dbPath) {
     getAttemptStatus(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid rescan attempt');
       return attemptStatus.get(attemptId)?.status ?? null;
+    },
+    getSweep(attemptId) {
+      if (!validId(attemptId)) throw new TypeError('Invalid rescan sweep');
+      const value = sweep.get(attemptId);
+      return value ? JSON.parse(value.progress_json) : null;
+    },
+    saveSweep({ attemptId, progress, nextDueMs, nowMs }) {
+      if (!validId(attemptId) || !validTime(nextDueMs) || !validTime(nowMs) ||
+          !validTime(progress?.fileIndex) || progress.fileIndex >= MAX_ACQUISITION_VIDEOS ||
+          !eligible.get(attemptId)) throw new TypeError('Invalid rescan sweep');
+      transact(() => {
+        writeSweep.run(attemptId, JSON.stringify(progress));
+        upsertAttempt.run(attemptId, nextDueMs, nowMs);
+      });
+    },
+    clearSweep(attemptId) {
+      if (!validId(attemptId)) throw new TypeError('Invalid rescan sweep');
+      clearSweep.run(attemptId);
     },
     listDue({ nowMs, limit = 20, preferUrgent = false } = {}) {
       if (!validTime(nowMs) || typeof preferUrgent !== 'boolean' || !Number.isSafeInteger(limit) ||

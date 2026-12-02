@@ -19,6 +19,90 @@ const origin = 'http://localhost:3000';
 const auth = (cookie, csrfToken) => ({ cookie, origin, 'x-negev-csrf': csrfToken });
 const json = (value) => ({ status: 200, text: async () => JSON.stringify(value) });
 
+for (const anidbTitleDump of [false, true]) {
+  test(`Discover titles can be requested when the AniDB dump is ${anidbTitleDump ? 'missing the title' : 'disabled'}`, async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'negev-discover-title-'));
+    const dbPath = path.join(dir, 'negev.sqlite');
+    const now = () => Date.UTC(2026, 10, 29);
+    let service;
+    try {
+      const accounts = openAccountLedger(dbPath, { now });
+      let owner;
+      try { owner = await accounts.bootstrapAdmin({ username: 'Owner', password: 'long-owner-passphrase' }); }
+      finally { accounts.close(); }
+      const exactReads = [];
+      service = await createUserService({ dbPath, anidbTitleDump, now,
+        shokoBaseUrl: 'http://shoko.internal:8111', shokoApiKey: 'synthetic',
+        sessionKey: randomBytes(32), publicOrigin: origin, secureCookies: false,
+        today: () => '2026-11-29', fetchImpl: async input => {
+          const route = new URL(input).pathname;
+          if (route === '/api/anime-titles.dat.gz') {
+            return new Response(gzipSync('99|1|x-jat|Other Catalogue Entry\n'));
+          }
+          if (route === '/api/v1/map') {
+            return Response.json({ lastUpdate: '2026-11-29', data: [42, 43, 45].map(id => ({
+              title: `Seasonal Fixture ${id}`, type: 'TV', status: 'FINISHED',
+              animeSeason: { season: 'FALL', year: 2026 },
+              sources: [`https://anidb.net/anime/${id}`],
+            })) });
+          }
+          if (/^\/api\/anidb\/\d+$/.test(route)) {
+            exactReads.push(route);
+            const restricted = route.endsWith('/45');
+            const id = restricted ? 45 : 42;
+            return Response.json({ anidb_id: id, title: `Seasonal Fixture ${id}`,
+              restricted, type: 'TV Series', tags: [], episodecount: 1,
+              startdate: '2026-11-01', enddate: '2026-11-15' });
+          }
+          if (route === '/api/anidb/42/raw') {
+            return Response.json({ anime: { '@id': '42', '@restricted': 'false',
+              type: 'TV Series', startdate: '2026-11-01', enddate: '2026-11-15',
+              episodecount: '1', titles: { title: { '@type': 'main',
+                '#text': 'Seasonal Fixture 42' } }, episodes: { episode: {
+                '@id': '1001', epno: { '@type': '1', '#text': '1' },
+                title: { '#text': 'First' }, airdate: '2026-11-15',
+              } } } });
+          }
+          return new Response(null, { status: 404 });
+        } });
+      const { app } = service;
+      const login = await app.inject({ method: 'POST', url: '/api/login',
+        headers: { origin }, payload: { username: 'Owner', password: 'long-owner-passphrase' } });
+      assert.equal(login.statusCode, 200, login.body);
+      const cookie = login.headers['set-cookie'].split(';')[0];
+      const session = await app.inject({ url: '/api/session', headers: { cookie } });
+      const request = id => app.inject({ method: 'POST', url: '/api/requests',
+        headers: auth(cookie, session.json().csrfToken),
+        payload: { anidbId: id, scope: 'installment', requestKey: `fixture-${id}` } });
+      const browse = await app.inject({ url: '/api/seasons?year=2026&season=FALL',
+        headers: { cookie } });
+      assert.equal(browse.statusCode, 200, browse.body);
+      assert.deepEqual(browse.json().items.map(item => item.anidbId), [42, 45]);
+      const unknown = await request(44);
+      assert.equal(unknown.json().reason, 'unknown_title', unknown.body);
+      assert.ok(!exactReads.includes('/api/anidb/44'));
+      const mismatch = await request(43);
+      assert.equal(mismatch.json().reason, 'unknown_title', mismatch.body);
+      const saved = await request(42);
+      assert.equal(saved.statusCode, 202, saved.body);
+      assert.ok(saved.json().requestId);
+      const display = await app.inject({ url: '/api/catalogue/42/display', headers: { cookie } });
+      assert.equal(display.statusCode, 200, display.body);
+      assert.equal(display.json().title, 'Seasonal Fixture 42');
+      const policy = openAccountLedger(dbPath, { now });
+      try { policy.setAdultAllowed({ adminUserId: owner.id, userId: owner.id, allowed: false }); }
+      finally { policy.close(); }
+      const denied = await request(45);
+      assert.equal(denied.statusCode, 403, denied.body);
+      const protectedDisplay = await app.inject({ url: '/api/catalogue/45/display', headers: { cookie } });
+      assert.equal(protectedDisplay.statusCode, 403, protectedDisplay.body);
+    } finally {
+      await service?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('an exact older request link resolves full display titles without rewriting historical titles',async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),'negev-full-request-'));const dbPath=path.join(dir,'negev.sqlite');
   const accounts=openAccountLedger(dbPath,{now:()=>1000});

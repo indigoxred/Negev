@@ -195,5 +195,43 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       prioritizeCardFiles?.run(libraryId, ratingKey);
       return cardStatement?.run(libraryId, ratingKey).changes ?? 0;
     },
+    reconcileCardParts(libraryId, ratingKey, partIds, previousSignature, signature) {
+      if (partIds.length) {
+        witnessRevisions.changeParts(libraryId, ratingKey, partIds);
+        const ids = JSON.stringify(partIds);
+        const includesPart = `json_extract(w.value,'$.libraryId')=? AND json_extract(w.value,'$.ratingKey')=?
+          AND json_extract(w.value,'$.partId') IN (SELECT value FROM json_each(?))`;
+        invalidateReferencedParts(includesPart, [libraryId, ratingKey, ids]);
+        const direct = db.prepare('PRAGMA table_info(direct_availability_targets)').all();
+        if (direct.some(c => c.name === 'proof_part_id')) {
+          db.prepare(`UPDATE direct_availability_targets SET
+            state='pending',due_ms=MIN(due_ms,observed_ms),priority=1,version=version+1,
+            verified_ms=NULL,proof_file_id=NULL,proof_library_id=NULL,
+            proof_rating_key=NULL,proof_part_id=NULL
+            WHERE proof_library_id=? AND proof_rating_key=? AND state='available'
+              AND proof_part_id IN (SELECT value FROM json_each(?))`).run(libraryId, ratingKey, ids);
+        }
+        const file = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
+        if (file.some(c => c.name === 'part_id')) {
+          const multipart = file.some(c => c.name === 'components_json');
+          const idsQuery = 'SELECT value FROM json_each(?)';
+          db.prepare(`DELETE FROM file_availability_proofs WHERE library_id=? AND rating_key=?
+            AND (part_id IN (${idsQuery}) ${multipart
+              ? `OR EXISTS(SELECT 1 FROM json_each(components_json) w WHERE json_extract(w.value,'$.partId') IN (${idsQuery}))`
+              : ''})`).run(libraryId, ratingKey, ids, ...(multipart ? [ids] : []));
+        }
+      }
+      if (signature !== previousSignature &&
+          db.prepare('PRAGMA table_info(file_availability_proofs)').all().some(c => c.name === 'components_json')) {
+        // The remaining complete Media keep their original verification
+        // time and exact Part identities when another Media on the card changes.
+        db.prepare(`UPDATE file_availability_proofs SET components_json=(
+          SELECT json_group_array(json(CASE WHEN json_extract(w.value,'$.cardSignature')=?
+            THEN json_set(w.value,'$.cardSignature',?) ELSE w.value END))
+          FROM json_each(components_json) w)
+          WHERE library_id=? AND rating_key=? AND json_valid(components_json)`)
+          .run(previousSignature, signature, libraryId, ratingKey);
+      }
+    },
   };
 }

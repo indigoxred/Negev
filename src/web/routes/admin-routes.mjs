@@ -112,10 +112,10 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     try {
       const actorId=request.negevUser.id;
       result = await reviewOperationalItem({ stage, attemptId, action, actorId,
-        ...(stage==='removal_hold'?{authorizeAction:()=>{
+        ...(stage === 'removal_hold' || action === 'release' ? { authorizeAction: () => {
           const user=currentUser(request);
           return user?.id===actorId && user.role==='admin';
-        }}:{}) });
+        } } : {}) });
     } catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Review actions unavailable' }); }
     if (result?.state === 'retry_scheduled') return { state: 'retry_scheduled' };
     if (stage === 'removal_hold' && ['retired_prestart_mismatch','retired_stalled'].includes(result?.state)) return {state:'removal_confirmed'};

@@ -12,6 +12,7 @@ const requestDateFormat = new Intl.DateTimeFormat(undefined, {
 export function createRequestController({ api, byId, element, message, posterImage, preferredDisplayTitle, releaseDialog, requestResponses, restoreRoutePosition, sessionResponses, state, titleLabel, storage, document = globalThis.document, window = globalThis.window }) {
   const historyPreferences=new Map();
   const watchPages = { key: null, loaded: false, oldestId: null, read: null };
+  const historyPages = { key: null, loaded: false, oldestId: null, read: null };
   const preparationPages = { key: null, loaded: false, oldestId: null, read: null };
   const preferenceKey=(owner,group)=>`negev.history.${owner}.${group}`;
   function historyOpen(owner,group){
@@ -39,23 +40,46 @@ export function createRequestController({ api, byId, element, message, posterIma
         new Set([...row.querySelectorAll('details[open]')].map(details => details.className))]));
   }
 
-  async function readPages(url, suffix, through, isCurrent) {
+  function restoreRequestFocus(list, active) {
+    const requestId = active?.closest?.('.request-row')?.dataset.requestId;
+    const group = active?.closest?.('.request-group')?.dataset.requestGroup;
+    if (!requestId && !group) return;
+    const container = requestId ? list.querySelector(`.request-row[data-request-id="${requestId}"]`)
+      : list.querySelector(`.request-group[data-request-group="${group}"]`);
+    const matching = [...container?.querySelectorAll('a, button, summary') ?? []].find(node =>
+      node.tagName === active.tagName && node.className === active.className &&
+      node.getAttribute('href') === active.getAttribute('href') &&
+      (node.tagName === 'SUMMARY' ? node.parentElement.className === active.parentElement.className
+        : node.textContent === active.textContent));
+    (matching ?? byId('main-content'))?.focus({ preventScroll: true });
+  }
+
+  async function readPages(url, suffix, through, isCurrent, { beforeId = null, keepFrontier = false } = {}) {
     const items = new Map();
-    let previousCursor = null;
+    let previousCursor = beforeId;
     let nextBeforeId = null;
     do {
       const page = await api(url + suffix);
       if (!isCurrent()) return null;
       for (const item of page.items) items.set(item.id, item);
       nextBeforeId = page.nextBeforeId;
-      if (nextBeforeId == null || through == null || nextBeforeId <= through) break;
-      if (previousCursor !== null && nextBeforeId >= previousCursor) {
+      if (nextBeforeId != null && previousCursor !== null && nextBeforeId >= previousCursor) {
         throw new Error('Request page could not advance.');
       }
+      if (nextBeforeId == null || through == null || nextBeforeId <= through) break;
       previousCursor = nextBeforeId;
       suffix = `${url.includes('?') ? '&' : '?'}beforeId=${nextBeforeId}`;
     } while (true);
-    return { items: [...items.values()], nextBeforeId };
+    const rows = [...items.values()];
+    if (keepFrontier && through !== null) {
+      const window = rows.filter(item => item.id >= through);
+      // A new head row can push the retained boundary into the next page.
+      // Leave the untouched tail behind the user's Show older control.
+      if (window.length && window.length < rows.length) {
+        return { items: window, nextBeforeId: through };
+      }
+    }
+    return { items: rows, nextBeforeId };
   }
 
   function rememberPage(retained, items, append) {
@@ -88,59 +112,64 @@ export function createRequestController({ api, byId, element, message, posterIma
     const watching = view === 'watching';
     const focused = state.focusedRequestId;
     const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
-    const retained = watching && watchPages.key === key;
-    if (retained && silent && watchPages.read !== null &&
-        responseEpoch.isCurrent(watchPages.read)) return;
+    const retained = watching ? watchPages : historyPages;
+    const sameWindow = retained.key === key;
+    const loaded = sameWindow && retained.loaded;
+    const inFlight = retained.read !== null && responseEpoch.isCurrent(retained.read);
+    if (sameWindow && inFlight && (silent || (append && retained.appending))) return;
+    if (append && (!loaded || state.nextBeforeId[view] == null)) return;
     const listRequest = responseEpoch.invalidate();
-    if (watching) {
-      if (!retained) {
-        watchPages.loaded = false;
-        watchPages.oldestId = null;
-      }
-      watchPages.key = key;
-      watchPages.read = listRequest;
+    if (!sameWindow) {
+      retained.loaded = false;
+      retained.oldestId = null;
+      retained.error = null;
+      if (!watching) state.requestHistoryExpanded = false;
     }
+    retained.key = key;
+    retained.read = listRequest;
+    retained.appending = append;
     const isCurrent = () => sessionResponses.isCurrent(session) &&
       responseEpoch.isCurrent(listRequest) && state.user?.id === userId &&
       state.requestScope === scope && state.focusedRequestId === focused;
     const list = byId(watching ? 'watch-list' : 'request-list');
     const more = byId(watching ? 'more-watches' : 'more-requests');
-    const priorDetails = !append && !silent ? expandedRequestDetails(list) : null;
-    let expandedGroups = !watching && !append
-      ? new Map([...list.querySelectorAll('details.request-group')]
-        .filter(group=>!group.negevFocusForced && (!state.focusedRequestId || group.negevFocusedRequestId===state.focusedRequestId))
-        .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
-    if (!append && !silent && (!retained || !watchPages.loaded)) {
+    if (!append && !loaded) {
       state.nextBeforeId[view] = null;
       more.hidden = true;
-      list.replaceChildren(element('p', watching ? 'Loading watches…' : 'Loading requests…', 'muted'));
+      if (!silent || !sameWindow) {
+        list.replaceChildren(element('p', watching ? 'Loading watches…' : 'Loading requests…', 'muted'));
+      }
     }
-    const suffix = append && state.nextBeforeId[view]
-      ? `&beforeId=${state.nextBeforeId[view]}` : '';
+    const beforeId = append ? state.nextBeforeId[view] : null;
+    const suffix = beforeId === null ? '' : `&beforeId=${beforeId}`;
+    const through = !append && !focused && (watching || state.requestHistoryExpanded)
+      ? retained.oldestId : null;
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
       const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
-        watching && !append ? watchPages.oldestId : null, isCurrent);
+        through, isCurrent, { beforeId, keepFrontier: !watching });
       if (!page || !isCurrent()) return;
       // Read at commit time: respect sections toggled while the poll was pending.
-      const openDetails = append ? new Map() : silent ? expandedRequestDetails(list) : priorDetails;
-      if (silent && !watching && !append) expandedGroups = new Map([...list.querySelectorAll('details.request-group')]
-        .filter(group=>!group.negevFocusForced && (!state.focusedRequestId || group.negevFocusedRequestId===state.focusedRequestId))
-        .map(group=>[group.dataset.requestGroup,group.open]));
+      const openDetails = loaded && !append ? expandedRequestDetails(list) : new Map();
+      const expandedGroups = loaded && !watching && !append
+        ? new Map([...list.querySelectorAll('details.request-group')]
+          .filter(group=>!group.negevFocusForced && (!focused || group.negevFocusedRequestId===focused))
+          .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
+      const active = loaded && !append ? document?.activeElement : null;
+      const focusedControl = active && list.contains?.(active) ? active : null;
+      const loadedIds = append ? new Set([...list.querySelectorAll('.request-row[data-request-id]')]
+        .map(row => Number(row.dataset.requestId))) : null;
       if (!append) {
         list.replaceChildren();
-        state.nextBeforeId[view] = null;
-        more.hidden = true;
-        if (!watching) state.requestHistoryExpanded = false;
       }
       if (!append && page.items.length === 0) {
         list.append(element('p', watching ? 'No Airing shows are being watched.' :
           'No finished or one-time requests yet. Search for an anime to begin.', 'muted'));
       }
       for (const item of page.items) {
+        if (loadedIds?.has(item.id)) continue;
         const row = element('div', undefined, 'request-row request-entry');
         row.dataset.requestId=String(item.id);
-        row.dataset.recentPage = String(!append);
         row.append(requestArtwork(item));
         const heading = element('div',undefined,'request-heading');
         const targetCount = item.metadataHidden ? item.targetCount ?? item.progress?.targetCount ?? 0 : item.episodeIds.length;
@@ -265,8 +294,14 @@ export function createRequestController({ api, byId, element, message, posterIma
       }
       if (!watching) updateHistoryGroupCounts(list);
       restoreRoutePosition();
+      if (focusedControl) restoreRequestFocus(list, focusedControl);
       state.nextBeforeId[view] = page.nextBeforeId;
-      if (watching) rememberPage(watchPages, page.items, append);
+      const frontier = retained.oldestId;
+      rememberPage(retained, page.items, append);
+      // Keep the prior frontier when a live report contains fewer matching rows.
+      if (through !== null && (retained.oldestId === null || frontier < retained.oldestId)) {
+        retained.oldestId = frontier;
+      }
       if (append && !watching) state.requestHistoryExpanded = true;
       more.hidden = state.nextBeforeId[view] === null;
       if (watching && state.requestHistoryExpanded) {
@@ -285,14 +320,19 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (append && !watching && !silent) message(page.items.length
         ? `Loaded ${page.items.length} older request${page.items.length === 1 ? '' : 's'}. Section counts show loaded requests.`
         : 'No more older requests.');
+      else if (retained.error && byId('message').textContent === retained.error) message('');
+      retained.error = null;
     } catch (error) {
       if (isCurrent()) {
-        if (!append && !silent && (!watching || !watchPages.loaded)) list.replaceChildren(element('p',
+        if (!append && !loaded) list.replaceChildren(element('p',
           'Could not load requests. Select Refresh to try again.', 'error'));
-        if (!silent) message(error.message, true);
+        if (!silent) {
+          retained.error = error.message;
+          message(error.message, true);
+        }
       }
     } finally {
-      if (watching && watchPages.read === listRequest) watchPages.read = null;
+      if (retained.read === listRequest) retained.read = null;
     }
   }
 
@@ -410,60 +450,6 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
   }
 
-  async function refreshExpandedHistory() {
-    const session = sessionResponses.current();
-    const epoch = requestResponses.history.invalidate();
-    const userId = state.user?.id;
-    try {
-      const page = await api(`/api/requests?view=history&scope=${state.requestScope}&limit=50`);
-      if (!sessionResponses.isCurrent(session) ||
-          !requestResponses.history.isCurrent(epoch) ||
-          state.user?.id !== userId || !state.requestHistoryExpanded) return;
-      const latest = new Map(page.items.map((item) => [item.id, item]));
-      const list = byId('request-list');
-      const priorTop = [...list.querySelectorAll('.request-row[data-recent-page="true"]')]
-        .map((row) => row.querySelector('.request-status')?.negevRequest?.id)
-        .sort((a, b) => b - a);
-      const currentTop = page.items.slice(0, 20).map((item) => item.id)
-        .sort((a, b) => b - a);
-      if (priorTop.length !== currentTop.length ||
-          priorTop.some((id, index) => id !== currentTop[index])) {
-        // A new request or a history/watch move changes membership. Rebuild the
-        // newest page rather than leave a duplicate or hide the new request.
-        void loadRequestView('history', false, true);
-        return;
-      }
-      for (const status of list.querySelectorAll('.request-status')) {
-        const item = latest.get(status.negevRequest?.id);
-        if (!item) continue;
-        if (status.negevRequest?.canCancel !== item.canCancel ||
-            requestNeedsReleaseChoice(status.negevRequest) !== requestNeedsReleaseChoice(item)) {
-          void loadRequestView('history', false, true);
-          return;
-        }
-        if (status.negevRequest?.progress?.state !== item.progress?.state &&
-            (status.negevRequest?.progress?.state === 'owner_review_pending' ||
-              item.progress?.state === 'owner_review_pending')) {
-          void loadRequestView('history', false, true);
-          return;
-        }
-        status.negevRequest = item;
-        const presentation = requestItemPresentation(item);
-        renderRequestStatus(status, presentation);
-        const row = status.closest('.request-row');
-        const actions = row?.querySelector('.request-actions');
-        if (actions) updatePlexLink(actions, item, presentation);
-        if (row && row.parentElement !== requestGroupRows(list, presentation.group)) {
-          requestGroupRows(list, presentation.group).append(row);
-        }
-      }
-      for (const group of list.querySelectorAll('[data-request-group]')) {
-        if (!group.querySelector('.request-row')) group.remove();
-      }
-      updateHistoryGroupCounts(list);
-    } catch { /* Keep loaded history and its retry control on a failed poll. */ }
-  }
-
   function loadRequests({ silent = false } = {}) {
     if (!state.user) return;
     if (state.focusedRequestId) {
@@ -562,11 +548,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     if (!state.user || state.routePage !== 'requests') return;
     refreshRequestStatusAges();
     if (document.hidden) return;
-    if (state.requestHistoryExpanded) {
-      void loadPreparations(true);
-      void loadRequestView('watching', false, true);
-      void refreshExpandedHistory();
-    } else loadRequests({ silent: true });
+    loadRequests({ silent: true });
   }
-  return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, refreshExpandedHistory, loadRequests, loadPreparations, refreshVisibleRequests };
+  return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests };
 }
