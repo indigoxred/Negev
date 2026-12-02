@@ -11,6 +11,24 @@ const validPath = (value) => typeof value === 'string' &&
   value.length <= 4096 && path.posix.isAbsolute(value) &&
   path.posix.normalize(value) === value && !/[\0\r\n\\]/.test(value);
 const pairKey = (pair) => `${pair.anidbId}:${pair.episodeId}`;
+const isUserLink = release => release.ProviderName === 'User' && release.ID == null;
+
+// Compare the two representations before using a release's episode links.
+// User references may omit the anime ID when their episode resolves uniquely.
+export function matchingShokoReleaseReferences(release, pairs) {
+  const refs = release?.CrossReferences;
+  if (!Array.isArray(refs) || refs.length !== pairs.length) return null;
+  const linked = new Set(pairs.map(pairKey));
+  const userLink = isUserLink(release);
+  const keys = refs.map(ref => {
+    if (!validId(ref?.AnidbEpisodeID)) return null;
+    if (validId(ref.AnidbAnimeID)) return `${ref.AnidbAnimeID}:${ref.AnidbEpisodeID}`;
+    if (!userLink || ref.AnidbAnimeID !== null) return null;
+    const matches = pairs.filter(pair => pair.episodeId === ref.AnidbEpisodeID);
+    return matches.length === 1 ? pairKey(matches[0]) : null;
+  });
+  return keys.every(key => linked.has(key)) && new Set(keys).size === refs.length ? keys : null;
+}
 
 // Positive candidate discovery for a file already named by Shoko. Its
 // episode links and source paths still need exact public Plex card and
@@ -51,9 +69,9 @@ export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoF
       !Array.isArray(file.Locations) || file.Locations.length < 1 ||
       file.Locations.length > 20 ||
       ![true, false].includes(file.Release?.IsCorrupted) ||
-      (file.Release.IsCorrupted && file.Release.ProviderName !== 'AniDB') ||
-      !Array.isArray(file.Release.CrossReferences) ||
-      file.Release.CrossReferences.length !== item.pairs.length) return unavailable();
+      (file.Release.IsCorrupted && file.Release.ProviderName !== 'AniDB')) return unavailable();
+  const referenceKeys = matchingShokoReleaseReferences(file.Release, item.pairs);
+  if (!referenceKeys) return unavailable();
   const identities = [];
   for (const series of file.SeriesIDs) {
     const shokoSeriesId = series?.SeriesID?.ID;
@@ -68,23 +86,6 @@ export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoF
         episodeId: episode.AniDB, shokoSeriesId, shokoEpisodeId,
         tmdbMovieIds });
     }
-  }
-  const rawRefs = file.Release.CrossReferences;
-  const linked = new Set(item.pairs.map(pairKey));
-  const userLink = file.Release.ProviderName === 'User' &&
-    file.Release.ID == null;
-  const referenceKeys = rawRefs.map((ref) => {
-    if (validId(ref?.AnidbAnimeID)) {
-      return `${ref.AnidbAnimeID}:${ref.AnidbEpisodeID}`;
-    }
-    if (!userLink || ref?.AnidbAnimeID !== null) return null;
-    const matches = item.pairs.filter((pair) =>
-      pair.episodeId === ref.AnidbEpisodeID);
-    return matches.length === 1 ? pairKey(matches[0]) : null;
-  });
-  if (referenceKeys.some((key) => !linked.has(key)) ||
-      new Set(referenceKeys).size !== rawRefs.length) {
-    return unavailable();
   }
   const animeIds = new Set(item.pairs.map(pair=>pair.anidbId));
   const release = file.Release.ProviderName === 'AniDB' && animeIds.size === 1
@@ -117,7 +118,7 @@ export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoF
     anidbFileId = decision.fileId;
     releaseEvidence = decision.isCorrupted === true
       ? 'anidb_flagged' : 'registered';
-  } else if (userLink) {
+  } else if (isUserLink(file.Release)) {
     releaseEvidence = 'shoko_user_link';
   } else if (item.pairs.length === 1 &&
       exactShokoOfflineLink(file.Release, item.pairs[0].anidbId,

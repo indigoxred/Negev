@@ -148,6 +148,88 @@ for (const failed of [false, true]) test(`Library Back retains deep results afte
   assert.deepEqual(reads, [0, 1, 0, 1, 2]);
 });
 
+for (const shift of ['one position', 'beyond the refresh limit', 'removed']) {
+  test(`Back revalidates search when the title has shifted ${shift}`, async () => {
+    const nodes = new Map();
+    const byId = id => {
+      if (!nodes.has(id)) {
+        const node = element('div');
+        node.prepend = (...children) => {
+          node.children = [...children, ...node.children];
+          for (const child of children) child.parentNode = node;
+        };
+        nodes.set(id, node);
+      }
+      return nodes.get(id);
+    };
+    const location = { hash: '#/discover?q=example' };
+    byId('query').value = 'example';
+    const reads = [];
+    let returning = false, restored;
+    const results = byId('results');
+    const controller = createSearchController({ location, byId, element,
+      state: { user: { id: 1 }, searchToken: 0, searchItems: new Map(), showAdult: true },
+      sessionResponses: createResponseEpoch(), message() {},
+      restoreRoutePosition: () => { restored = results.querySelector('[data-anidb-id="40"]'); },
+      searchResultCard: item => {
+        const card = element('a', item.title);
+        card.dataset.anidbId = String(item.anidbId);
+        return card;
+      },
+      api: async url => {
+        const page = Number(new URL(url, 'http://localhost').searchParams.get('page') ?? 1);
+        reads.push(page);
+        let ids = Array.from({ length: 140 }, (_, index) => index + 1);
+        if (returning) {
+          if (shift === 'removed') ids = ids.slice(0, 59).filter(id => id !== 40);
+          else if (shift === 'one position') ids = [141, ...ids];
+          else ids = [...Array.from({ length: 42 }, (_, i) => 141 + i), ...ids];
+        }
+        return { state: 'results', page, total: ids.length, catalogueSource: 'anidb_dump',
+          items: ids.slice((page - 1) * 20, page * 20).map(anidbId => ({ anidbId, title: 'Title ' + anidbId })) };
+      },
+    });
+    await controller.handleSearchSubmit({ preventDefault() {} });
+    await results.querySelector('button').click();
+    const saved = results.querySelector('[data-anidb-id="40"]');
+    returning = true;
+    await controller.refreshReturnedSearch('example', 'discover', 40);
+    assert.equal(restored?.dataset.anidbId, shift === 'removed' ? undefined : '40');
+    if (shift === 'beyond the refresh limit') assert.equal(restored, saved);
+    assert.deepEqual(reads, shift === 'beyond the refresh limit'
+      ? [1, 2, 1, 2, 3, 4] : [1, 2, 1, 2, 3]);
+  });
+}
+
+test('Library Back follows a shifted title past the old page count', async t => {
+  const previous = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+  t.after(() => { globalThis.IntersectionObserver = previous; });
+  const reads = [];
+  let returning = false, restored;
+  const f = createBrowseFixture({ location: { hash: '#/library' },
+    api: async url => {
+      const after = Number(new URL(url, 'http://localhost').searchParams.get('afterAnidbId') ?? 0);
+      reads.push(after);
+      const [anidbId, more] = (returning ? [1, 2, 4, 6] : [2, 4, 6]).filter(id => id > after);
+      return { items: [{ anidbId, title: 'Title ' + anidbId, verifiedEpisodeCount: 1 }],
+        nextAfterAnidbId: more ? anidbId : null };
+    },
+    markAdult: node => node, posterImage: () => f.deps.element('img'),
+    titleLabel: item => f.deps.element('span', item.title), trackedCard: node => node,
+    restoreRoutePosition() {
+      restored = f.byId('library-list').querySelectorAll('.poster-card').find(card => card.href === '#/title/4');
+    },
+  });
+  const list = f.byId('library-list');
+  await f.controller.loadLibrary();
+  await f.controller.loadLibrary(true, { marker: list.querySelector('.library-page-marker') });
+  returning = true;
+  await f.controller.loadLibrary(false, null, { fromTitle: true, originId: 4 });
+  assert.equal(restored?.href, '#/title/4');
+  assert.deepEqual(reads, [0, 2, 0, 1, 2]);
+});
+
 test('a Library continuation takes priority over an in-flight Back revalidation', async t => {
   const previous = globalThis.IntersectionObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
@@ -216,3 +298,37 @@ test('Airing renders this week when preferences fail and retries the ongoing lis
   assert.match(reads[1], /^\/api\/seasons\?/);
   assert.match(f.byId('airing-state').textContent, /2026-W49/);
 });
+
+for (const delayed of [false, true]) {
+  test(`Airing labels the fallback and reapplies the saved weekly scope after preferences recover (delayed=${delayed})`, async () => {
+    let finishFallback, reads = 0, prefs = 0;
+    const fallback = { state: 'ready', week: '2026-W49', preferencesUnavailable: true, items: [] };
+    const pendingFallback = new Promise(resolve => { finishFallback = resolve; });
+    const f = createBrowseFixture({ location: { hash: '#/airing' }, restoreRoutePosition() {},
+      ensureTrackingPreferences: async () => {
+        if (++prefs === 1) throw Error('Temporary preferences failure');
+        return { mode: 'custom', trackedAnidbIds: [42] };
+      },
+      renderTrackedTitles() {},
+      api: async url => {
+        if (url !== '/api/airing') return { state: 'ready', items: [], availableTags: [], nextAfter: null };
+        if (++reads === 1) return delayed ? pendingFallback : fallback;
+        return { state: 'ready', week: '2026-W49', items: [] };
+      },
+    });
+    f.byId('airing-form').querySelector = () => f.deps.element();
+    const loading = f.controller.loadAiring();
+    await tick();
+    const notice = f.byId('airing-state');
+    if (!delayed) assert.match(notice.children[0]?.textContent ?? notice.textContent, /all airing titles/i);
+    const retry = f.byId('airing-season-state').children.find(node => node.tag === 'button');
+    retry.listeners.get('click')();
+    finishFallback(fallback);
+    await loading;
+    await tick();
+    assert.equal(reads, 2);
+    assert.equal(f.byId('airing-view-mode').value, 'custom');
+    assert.match(notice.textContent, /2026-W49/);
+    assert.doesNotMatch(notice.textContent, /all airing titles/i);
+  });
+}

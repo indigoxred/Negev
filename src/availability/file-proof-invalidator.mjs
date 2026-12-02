@@ -1,6 +1,17 @@
 import { createWitnessRevisions } from './witness-revisions.mjs';
 import { includesProvenFile } from './multipart-availability.mjs';
 import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
+import { providerRevisionOlder } from './shoko-provider-revision.mjs';
+const validId = value => Number.isSafeInteger(value) && value > 0;
+
+export function historicalTitleMultipart(parts) {
+  return Array.isArray(parts) && parts.length >= 2 && parts.length <= 8 &&
+    parts.every(part => part?.metadataVersion === MULTIPART_METADATA_VERSION &&
+      part.mediaId === undefined && part.partIndex === undefined && part.partCount === undefined &&
+      [part.fileId, part.libraryId, part.ratingKey, part.partId].every(validId) &&
+      part.libraryId === parts[0].libraryId && part.ratingKey === parts[0].ratingKey) &&
+    ['fileId', 'partId'].every(key => new Set(parts.map(part => part[key])).size === parts.length);
+}
 // Called inside an accepted source-change transaction. A source read may
 // have started before a proof but committed after it, so accepted changes
 // withdraw all proofs for that file/card regardless of read-start time.
@@ -23,7 +34,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   };
   const invalidateTitle = (where, params, { scoped = false } = {}) => {
     const columns = db.prepare('PRAGMA table_info(title_check_positive_proofs)').all();
-    if (!columns.some(c => c.name === 'proof_json')) return;
+    if (!columns.some(c => c.name === 'proof_json')) return 0;
     const predicate = `EXISTS(SELECT 1 FROM title_check_positive_proofs p
       WHERE p.anidb_id=title_check_targets.anidb_id AND p.episode_id=title_check_targets.episode_id AND ${where})`;
     const affected = db.prepare(`SELECT DISTINCT anidb_id AS id FROM title_check_targets WHERE ${predicate}`).all(...params);
@@ -39,7 +50,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       const job = db.prepare(requeue);
       for (const { id } of affected) job.run(id);
     }
-    db.prepare(`DELETE FROM title_check_positive_proofs AS p WHERE ${where}`).run(...params);
+    return db.prepare(`DELETE FROM title_check_positive_proofs AS p WHERE ${where}`).run(...params).changes;
   };
   const invalidateDirectComponents=(where,params)=>{
     if (!db.prepare('PRAGMA table_info(direct_availability_targets)').all().some(c=>c.name==='proof_components_json')) return;
@@ -71,22 +82,40 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       ]) {
         if (!savedMultipartReads.has(table)) {
           if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) continue;
-          savedMultipartReads.set(table, db.prepare(`SELECT ${column} AS parts
+          savedMultipartReads.set(table, db.prepare(`SELECT ${column} AS parts, ${checkedColumn} AS checkedMs
             FROM ${table} WHERE anidb_id=? AND episode_id=? AND ${column} IS NOT NULL AND ${condition}
             ORDER BY ${checkedColumn} DESC LIMIT 8`));
         }
         for (const row of savedMultipartReads.get(table).all(anidbId, episodeId)) {
           let parts;
           try { parts = JSON.parse(row.parts); } catch { continue; }
-          if (!Array.isArray(parts) || !parts.every(part => part?.metadataVersion === MULTIPART_METADATA_VERSION) ||
-              !includesProvenFile({ state: 'available', multipart: true, proof: { parts } }, parts[0]?.fileId)) continue;
+          const historical = table === 'title_check_positive_proofs' && historicalTitleMultipart(parts);
+          if (!historical && (!Array.isArray(parts) ||
+              !parts.every(part => part?.metadataVersion === MULTIPART_METADATA_VERSION) ||
+              !includesProvenFile({ state: 'available', multipart: true, proof: { parts } }, parts[0]?.fileId))) continue;
           const first = parts[0];
           const key = JSON.stringify([first.libraryId, first.ratingKey, first.mediaId,
             parts.map(part => [part.fileId, part.partId])]);
-          if (!witnesses.has(key)) witnesses.set(key, parts);
+          const saved = witnesses.get(key);
+          if (!saved) {
+            witnesses.set(key, { parts,
+              ...(historical ? { historicalTitle: { checkedMs: row.checkedMs, proofJson: row.parts } } : {}) });
+          } else {
+            // These ledgers can verify the same Media independently.
+            saved.parts = saved.parts.map((part, index) => {
+              const { sourceUpdated } = parts[index];
+              return typeof sourceUpdated === 'string' && Number.isFinite(Date.parse(sourceUpdated)) &&
+                (!part.sourceUpdated || providerRevisionOlder(part.sourceUpdated, sourceUpdated))
+                ? { ...part, sourceUpdated } : part;
+            });
+          }
         }
       }
       return [...witnesses.values()];
+    },
+    invalidateHistoricalTitleMultipart({ anidbId, episodeId, checkedMs, proofJson }) {
+      return invalidateTitle('p.anidb_id=? AND p.episode_id=? AND p.checked_ms=? AND p.proof_json=?',
+        [anidbId, episodeId, checkedMs, proofJson], { scoped: true });
     },
     rebaseMultipartFileRevision({ fileId, previous, updated }) {
       // Called only after exact metadata matches. Preserve the original

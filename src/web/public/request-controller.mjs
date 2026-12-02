@@ -58,12 +58,25 @@ export function createRequestController({ api, byId, element, message, posterIma
     return { items: [...items.values()], nextBeforeId };
   }
 
-  function rememberPage(window, items, append) {
-    if (!append) window.oldestId = null;
+  function rememberPage(retained, items, append) {
+    if (!append) retained.oldestId = null;
     for (const { id } of items) {
-      if (window.oldestId === null || id < window.oldestId) window.oldestId = id;
+      if (retained.oldestId === null || id < retained.oldestId) retained.oldestId = id;
     }
-    window.loaded = true;
+    retained.loaded = true;
+  }
+
+  function updatePlexLink(actions, item, presentation) {
+    const existing = actions.querySelector('.request-plex-link');
+    if (item.metadataHidden || !state.plexWebUrl || presentation.stage !== 'Ready to watch') {
+      existing?.remove();
+      return;
+    }
+    const link = existing ?? element('a', 'Open in Plex', 'text-link request-plex-link');
+    link.href = state.plexWebUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    if (!existing) actions.append(link);
   }
 
   async function loadRequestView(view, append = false, silent = false) {
@@ -157,13 +170,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           details.append(technical);
         }
         const presentation = requestItemPresentation(item);
-        if (!item.metadataHidden && state.plexWebUrl && presentation.stage === 'Ready to watch') {
-          const openPlex = element('a', 'Open in Plex', 'text-link');
-          openPlex.href = state.plexWebUrl;
-          openPlex.target = '_blank';
-          openPlex.rel = 'noopener noreferrer';
-          actions.append(openPlex);
-        }
+        updatePlexLink(actions, item, presentation);
         const status = element('div', undefined,
           `request-status status-${presentation.group}`);
         status.negevRequest = item;
@@ -444,6 +451,8 @@ export function createRequestController({ api, byId, element, message, posterIma
         const presentation = requestItemPresentation(item);
         renderRequestStatus(status, presentation);
         const row = status.closest('.request-row');
+        const actions = row?.querySelector('.request-actions');
+        if (actions) updatePlexLink(actions, item, presentation);
         if (row && row.parentElement !== requestGroupRows(list, presentation.group)) {
           requestGroupRows(list, presentation.group).append(row);
         }
@@ -541,7 +550,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (!silent && isCurrent()) {
         if (!append && !preparationPages.loaded) list.replaceChildren(element('p',
           'Could not load preparations. Select Refresh to try again.', 'muted'));
-        else message(append ? 'Could not load more preparations. Select Show more to try again.'
+        else message(append ? 'Could not load more preparations. Select Show older preparations to try again.'
           : 'Could not refresh preparations. Select Refresh to try again.', true);
       }
     } finally {

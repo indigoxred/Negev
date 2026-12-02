@@ -44,7 +44,8 @@ async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
   const linked = new Set(episode.files.map(file => file.fileId));
   const exactReads = new Map();
   const omissions = [];
-  for (const parts of readSavedMultipart(target)) {
+  for (const witness of readSavedMultipart(target)) {
+    const { parts } = witness;
     if (!publicLibraryIds.includes(parts[0].libraryId) ||
         (target.fileId !== undefined && !parts.some(part => part.fileId === target.fileId &&
           (target.storageKey === undefined || part.storageKey === target.storageKey)))) continue;
@@ -59,7 +60,7 @@ async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
           exact.item.pairs.some(pair => pair.anidbId === target.anidbId && pair.episodeId === target.episodeId) ||
           providerRevisionOlder(exact.item.updated, readProviderRevision?.(part.fileId)) ||
           providerRevisionOlder(exact.item.updated, part.sourceUpdated)) continue;
-      omissions.push({ parts, contradicted: [part],
+      omissions.push({ ...witness, contradicted: [part],
         providerRevisions: [{ fileId: part.fileId, updated: exact.item.updated }] });
       break;
     }
@@ -283,7 +284,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const cardRevision = index.getCardRevision({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey });
       return cardRevision ? { ...result, cardRevision,
-        ...(result.multipart?{proof:verifiedMultipartProof(result.proof, sourceFence.observationVersion)}:{}),
+        ...(result.multipart ? { proof: verifiedMultipartProof(result.proof,
+          sourceFence.observationVersion, metadata.providerRevisions) } : {}),
         ...(metadata?.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) } : changedCard();
     } catch { return changedCard(); }
   };

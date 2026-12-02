@@ -105,9 +105,10 @@ export function repairDeletedAccountReservations(db, transact) {
       SELECT id FROM kept`).all().map(row => row.id));
     releaseDeletedAccountReservations(db, hasTable, unsent
       .filter(attempt => (attempt.has_user_floor && retained.has(attempt.request_id)) ||
-        // Before the account ID floor existed, deletion retained any request
-        // with a reservation. Require agreement across its intact target links.
-        (!attempt.has_user_floor && attempt.linked_reservation))
+        // Older deletion retained requests with a reservation. Intact,
+        // chronological target links still prove that reservation after a
+        // later account allocation creates a user-ID floor.
+        attempt.linked_reservation)
       .map(attempt => attempt.id));
   });
 }

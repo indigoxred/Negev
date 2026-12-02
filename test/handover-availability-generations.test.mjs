@@ -1011,7 +1011,20 @@ function omitMultipartComponent(z, evidence = 'confirmed') {
   const omitted = structuredClone(z.x.files[1]);
   omitted.Updated = evidence === 'older' ? '2026-11-22T00:00:00Z' : '2026-11-24T00:00:00Z';
   omitted.SeriesIDs = [];
-  omitted.Release.CrossReferences = [];
+  if (evidence !== 'discordant release references') omitted.Release.CrossReferences = [];
+  if (evidence === 'missing release references') delete omitted.Release;
+  if (evidence === 'malformed release references') omitted.Release.CrossReferences = [{}];
+  if (['discordant User reference', 'consistent User reference'].includes(evidence)) {
+    const survivingEpisode = evidence === 'consistent User reference';
+    if (survivingEpisode) omitted.SeriesIDs = [{
+      ...z.x.files[1].SeriesIDs[0], EpisodeIDs: [{ ID: 556, AniDB: 1002 }],
+    }];
+    omitted.Release = {
+      ...omitted.Release, ProviderName: 'User', ID: null,
+      CrossReferences: [{ ...z.x.files[1].Release.CrossReferences[0],
+        AnidbAnimeID: null, AnidbEpisodeID: survivingEpisode ? 1002 : 1001 }],
+    };
+  }
   z.x.config.fetchImpl = async (url, init) => {
     if (isShokoRead(url, episodePath(1001))) {
       const response = await fetchImpl(url, init);
@@ -1061,7 +1074,8 @@ for (const guidProbe of [true, false]) {
 }
 
 for (const evidence of ['partial episode', 'partial file', 'partial file summary',
-  'file unavailable', 'file still linked', 'older']) {
+  'file unavailable', 'file still linked', 'older', 'discordant release references',
+  'missing release references', 'malformed release references', 'discordant User reference']) {
   test('an omitted component preserves saved proof with ' + evidence, async () => {
     const z = await setup();
     try {
@@ -1074,6 +1088,18 @@ for (const evidence of ['partial episode', 'partial file', 'partial file summary
     } finally { await z.finish(); }
   });
 }
+
+test('an omitted component may retain a different episode with a uniquely matched User reference', async () => {
+  const z = await setup();
+  try {
+    await seedBackfill(z);
+    assert.deepEqual(await z.counts(), { detail: 1, library: 1 });
+    omitMultipartComponent(z, 'consistent User reference');
+    z.clock(700);
+    assert.equal((await z.api()).state, 'unknown');
+    assert.deepEqual(await z.counts(), { detail: 0, library: 0 });
+  } finally { await z.finish(); }
+});
 
 test('omission can withdraw direct and title evidence when the file backfill is disabled', async () => {
   const z = await setup({ inventory: false });
@@ -1093,6 +1119,103 @@ test('omission can withdraw direct and title evidence when the file backfill is 
     const after = snapshot(z);
     assert.deepEqual(after.directProofs, []);
     assert.deepEqual(after.titleProofs, []);
+  } finally { await z.finish(); }
+});
+
+function readTitleWitness(z, historical = false) {
+  const db = new DatabaseSync(z.x.config.dbPath);
+  try {
+    const receipt = db.prepare('SELECT checked_ms AS checkedMs, proof_json AS proofJson FROM title_check_positive_proofs').get();
+    const parts = JSON.parse(receipt.proofJson);
+    if (!historical) return { ...receipt, parts };
+    // The v0.0.350 title writer retained only these witness fields.
+    const legacy = parts.map(({ fileId, libraryId, ratingKey, partId, metadataVersion }) =>
+      ({ fileId, libraryId, ratingKey, partId, metadataVersion }));
+    const proofJson = JSON.stringify(legacy);
+    db.prepare('UPDATE title_check_positive_proofs SET proof_json=?').run(proofJson);
+    return { ...receipt, proofJson, parts: legacy };
+  } finally { db.close(); }
+}
+
+for (const historical of [false, true]) {
+  test('omission withdraws a ' + (historical ? 'historical' : 'current') + ' title-only proof', async () => {
+    const z = await setup({ inventory: false });
+    try {
+      const api = await client(z);
+      await api.start();
+      for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+      const before = snapshot(z);
+      assert.deepEqual(before.fileProofs, []);
+      assert.deepEqual(before.directProofs, []);
+      assert.equal(before.titleProofs.length, 1);
+      assert.deepEqual(await api.counts(), { detail: 1, library: 0 });
+      const { parts } = readTitleWitness(z, historical);
+      omitMultipartComponent(z);
+      z.clock(700);
+      assert.equal((await api.availability()).state, 'unknown');
+      assert.deepEqual(snapshot(z).titleProofs, []);
+      assert.deepEqual(await api.counts(), { detail: 0, library: 0 });
+      if (!historical) {
+        assert.deepEqual(parts.map(({ mediaId, partIndex, partCount }) => [mediaId, partIndex, partCount]),
+          [[700, 0, 2], [700, 1, 2]]);
+        assert.ok(parts.every(part => typeof part.storageKey === 'string'));
+      }
+    } finally { await z.finish(); }
+  });
+}
+
+test('a same-millisecond historical title publication supersedes an older omission read', async () => {
+  const z = await setup({ inventory: false });
+  let peer;
+  try {
+    const api = await client(z);
+    await api.start();
+    for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+    const first = readTitleWitness(z, true);
+    peer = await z.openPeer(z.x.config.fetchImpl);
+    await peer.app.inject({ url: '/api/catalogue/search?q=Example', headers: z.headers });
+    await (await client({ s: peer, headers: z.headers })).start();
+    assert.equal((await peer.tickTitleCheck()).state, 'page_loaded');
+    omitMultipartComponent(z);
+    const fetchImpl = z.x.config.fetchImpl;
+    let published;
+    z.x.config.fetchImpl = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      if (!published && isShokoRead(url, '/api/v3/File/52')) {
+        const result = await peer.tickTitleCheck();
+        assert.equal(result.result, 'available');
+        published = readTitleWitness(z, true);
+      }
+      return response;
+    };
+    assert.equal((await api.availability()).state, 'unknown');
+    assert.deepEqual(published, first, 'the newer write has identical historical fields and time');
+    assert.deepEqual(readTitleWitness(z), first);
+    assert.deepEqual(await api.counts(), { detail: 1, library: 0 });
+  } finally {
+    try { await peer?.close(); } finally { await z.finish(); }
+  }
+});
+
+test('a title-only proof with no inventory rejects an older exact-file omission after reopen', async () => {
+  const z = await setup({ inventory: false });
+  try {
+    const api = await client(z);
+    await api.start();
+    for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+    const before = snapshot(z);
+    assert.deepEqual(before.files, []);
+    assert.deepEqual(before.fileProofs, []);
+    assert.deepEqual(before.directProofs, []);
+    assert.equal(before.titleProofs.length, 1);
+    omitMultipartComponent(z, 'older');
+    z.clock(700);
+    await z.reopen();
+    assert.equal((await z.api()).state, 'unknown');
+    assert.deepEqual(snapshot(z).titleProofs, before.titleProofs);
+    assert.deepEqual(await z.counts(), { detail: 1, library: 0 });
+    assert.deepEqual(readTitleWitness(z).parts.map(part => part.sourceUpdated),
+      ['2026-11-23T00:00:00Z', '2026-11-23T00:00:00Z']);
   } finally { await z.finish(); }
 });
 

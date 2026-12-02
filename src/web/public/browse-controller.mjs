@@ -207,7 +207,7 @@ export function createBrowseController({
     browsePageObservers[view] = { observer, marker };
   }
 
-  async function loadLibrary(append = false, continuation = null, { fromTitle = false } = {}) {
+  async function loadLibrary(append = false, continuation = null, { fromTitle = false, originId } = {}) {
     if (!append) { stopLibraryPageObserver(); prefetchBudgets.library.reset(); }
     const route = location.hash;
     const session = sessionResponses.current();
@@ -248,10 +248,17 @@ export function createBrowseController({
       const items = [...page.items];
       let pages = 1;
       const pageCount = !append && fromTitle && previous ? previous.pages : 1;
-      while (pages < pageCount && page.nextAfterAnidbId !== null) {
+      const followOrigin = !append && fromTitle && previous && Number.isSafeInteger(originId) &&
+        originId <= previous.tailId;
+      let tailId = page.nextAfterAnidbId ?? page.items.at(-1)?.anidbId ?? 0;
+      // Library IDs are ordered. Once the cursor reaches the former origin,
+      // it was either returned in the live page or is no longer eligible.
+      while (page.nextAfterAnidbId !== null &&
+          (pages < pageCount || followOrigin && page.nextAfterAnidbId < originId)) {
         page = await readPage(page.nextAfterAnidbId);
         if (!current()) return;
         items.push(...page.items);
+        tailId = page.nextAfterAnidbId ?? page.items.at(-1)?.anidbId ?? tailId;
         pages++;
       }
       if (!append) list.replaceChildren();
@@ -265,7 +272,8 @@ export function createBrowseController({
       }
       state.libraryAfter = page.nextAfterAnidbId;
       libraryWindow = { session, userId, route, hideAdult,
-        pages: append ? (prior?.pages ?? 1) + 1 : pages, nextAfter: page.nextAfterAnidbId };
+        pages: append ? (prior?.pages ?? 1) + 1 : pages, nextAfter: page.nextAfterAnidbId,
+        tailId: append ? Math.max(prior?.tailId ?? 0, tailId) : tailId };
       if (state.libraryAfter !== null) appendLibraryPageMarker(list);
       else if(!list.querySelector('.poster-card')&&!list.querySelector('.empty-state'))list.append(element('p',
         'Nothing is confirmed available here yet. Try searching the catalogue.','empty-state'));
@@ -275,7 +283,7 @@ export function createBrowseController({
       if (!append) {
         notice.replaceChildren(element('span', 'The library could not be refreshed. '));
         const retry=element('button','Retry','quiet');retry.type='button';
-        retry.addEventListener('click',()=>{ if (current()) void loadLibrary(false, null, { fromTitle }); });
+        retry.addEventListener('click',()=>{ if (current()) void loadLibrary(false, null, { fromTitle, originId }); });
         notice.append(retry);
         if (previous && previous.nextAfter !== null) {
           list.querySelector('.library-page-marker')?.remove();
@@ -700,12 +708,23 @@ export function createBrowseController({
     const route=location.hash;
     const current=()=>sessionResponses.isCurrent(session)&&airingResponses.isCurrent(epoch)&&
       state.user?.id===userId&&location.hash===route;
-    const weekly = loadWeeklySchedule(current);
-    await loadAiringPreferences(session, seasonEpoch, userId, current);
+    let weekly, weeklyRead = 0;
+    const refreshWeekly = () => {
+      const latest = ++weeklyRead;
+      weekly = loadWeeklySchedule(() => current() && latest === weeklyRead, refreshWeekly);
+      return weekly;
+    };
+    const preferencesRecovered = async () => {
+      const previousWeek = weekly;
+      const fallback = await previousWeek;
+      if (current() && weekly === previousWeek && fallback) await refreshWeekly();
+    };
+    refreshWeekly();
+    await loadAiringPreferences(session, seasonEpoch, userId, current, preferencesRecovered);
     if (current()) await weekly;
   }
 
-  async function loadAiringPreferences(session, seasonEpoch, userId, current) {
+  async function loadAiringPreferences(session, seasonEpoch, userId, current, onRecovered, retrying = false) {
     let preferences;
     try {
       preferences = await ensureTrackingPreferences();
@@ -719,7 +738,7 @@ export function createBrowseController({
       retry.addEventListener('click', () => {
         if (!current() || !airingSeasonResponses.isCurrent(seasonEpoch)) return;
         notice.textContent = 'Loading Airing preferences…';
-        void loadAiringPreferences(session, airingSeasonResponses.invalidate(), userId, current);
+        void loadAiringPreferences(session, airingSeasonResponses.invalidate(), userId, current, onRecovered, true);
       });
       notice.replaceChildren(element('span', 'Airing preferences are unavailable. '), retry);
       return;
@@ -735,20 +754,36 @@ export function createBrowseController({
     if (airingSeasonResponses.isCurrent(seasonEpoch)) {
       void loadCurrentAiring(session, seasonEpoch, userId);
     }
+    if (retrying) void onRecovered();
   }
 
-  async function loadWeeklySchedule(current) {
+  async function loadWeeklySchedule(current, refreshWeekly) {
     const list = byId('airing-list');
     const notice = byId('airing-state');
+    const showWeeklyRetry = text => {
+      const retry = element('button', 'Retry weekly schedule', 'quiet');
+      retry.type = 'button';
+      retry.addEventListener('click', () => {
+        if (current() && !retry.disabled) {
+          retry.disabled = true;
+          void refreshWeekly();
+        }
+      });
+      notice.replaceChildren(element('span', text), retry);
+    };
     notice.textContent = '';
     list.replaceChildren(element('p', 'Loading this week’s schedule…', 'muted'));
     try {
       const schedule = await api('/api/airing');
       if (!current()) return;
       state.airingLoaded = true;
-      notice.textContent = schedule.state === 'stale'
+      const scheduleNotice = schedule.state === 'stale'
         ? `AniDB schedule temporarily unavailable. Showing a saved ${schedule.week} snapshot; check dates before relying on it.`
         : `AniDB schedule · ${schedule.week}. Availability is checked separately.`;
+      const fallback = schedule.preferencesUnavailable === true;
+      if (fallback) showWeeklyRetry(scheduleNotice +
+        ' Showing all airing titles scheduled this week that your account can access. Saved Airing preferences are unavailable. ');
+      else notice.textContent = scheduleNotice;
       list.replaceChildren();
       if (schedule.items.length === 0) {
         list.append(element('p',
@@ -779,17 +814,10 @@ export function createBrowseController({
         list.append(trackedCard(button, item));
       }
       restoreRoutePosition();
+      return fallback;
     } catch {
       if (!current()) return;
-      const retry = element('button', 'Retry weekly schedule', 'quiet');
-      retry.type = 'button';
-      retry.addEventListener('click', () => {
-        if (current() && !retry.disabled) {
-          retry.disabled = true;
-          void loadWeeklySchedule(current);
-        }
-      });
-      notice.replaceChildren(element('span', 'This week’s AniDB schedule is unavailable right now. '), retry);
+      showWeeklyRetry('This week’s AniDB schedule is unavailable right now. ');
       list.replaceChildren(element('p',
         'Your existing requests and watches are unaffected.',
         'empty-state'));

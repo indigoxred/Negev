@@ -318,6 +318,52 @@ test('signed-in Airing preferences are owner scoped and require CSRF to change',
   } finally { await app.close(); }
 });
 
+test('weekly Airing falls back to the schedule when account preferences fail and restores the saved scope', async t => {
+  const user = { id: 7, username: 'Member', role: 'member',
+    sessionVersion: 1, adultAllowed: false };
+  let preferenceRead = 'throws';
+  const accounts = { authenticate: async () => user,
+    getSessionUser: ({ userId }) => userId === user.id ? user : null,
+    registerInvite: async () => null, createInvite: () => null, revokeSessions: () => false,
+    getAiringPreferences: () => {
+      if (preferenceRead === 'throws') throw new Error('preferences unavailable');
+      if (preferenceRead === 'missing') return null;
+      return { mode: 'custom', trackedAnidbIds: [8] };
+    } };
+  const shows = [7, 8, 9].map(anidbId => ({ anidbId, title: 'Show ' + anidbId,
+    scheduledDate: '2026-11-24', episodeNumber: '1', adult: anidbId === 9,
+    libraryPresence: { state: 'unknown', verifiedEpisodeCount: 0 } }));
+  const app = await buildUserApp({ accounts, sessionKey: randomBytes(32),
+    publicOrigin: origin, secureCookies: false,
+    submitRequest: async () => null, readRequest: () => null,
+    readTitleClassification: async ({ anidbId }) => ({ restricted: anidbId === 9 }),
+    listAiringSchedule: ({ airingPreference }) => ({
+      state: 'ready', week: '2026-W48', checkedMs: 1,
+      items: shows.filter(item => airingPreference.mode === 'all' ||
+        airingPreference.trackedAnidbIds.includes(item.anidbId)),
+    }) });
+  t.after(() => app.close());
+  const login = await app.inject({ method: 'POST', url: '/api/login',
+    headers: { origin }, payload: { username: 'Member', password: 'long-member-passphrase' } });
+  assert.equal(login.statusCode, 200, login.body);
+  const headers = { cookie: login.headers['set-cookie'].split(';')[0] };
+  const read = url => app.inject({ url, headers });
+  assert.equal((await app.inject({ url: '/api/airing' })).statusCode, 401);
+  assert.equal((await read('/api/airing/preferences')).statusCode, 503);
+  for (const outcome of ['throws', 'missing']) {
+    preferenceRead = outcome;
+    const fallback = await read('/api/airing');
+    assert.equal(fallback.statusCode, 200, fallback.body);
+    assert.equal(fallback.json().preferencesUnavailable, true);
+    assert.deepEqual(fallback.json().items.map(item => item.anidbId), [7, 8]);
+  }
+  preferenceRead = 'ready';
+  const recovered = await read('/api/airing');
+  assert.equal(recovered.statusCode, 200, recovered.body);
+  assert.equal(recovered.json().preferencesUnavailable, undefined);
+  assert.deepEqual(recovered.json().items.map(item => item.anidbId), [8]);
+});
+
 test('rapid signed-in title browsing retains a bounded detail read budget', async () => {
   const user = { id: 17, username: 'Owner', role: 'admin',
     sessionVersion: 1, adultAllowed: true };

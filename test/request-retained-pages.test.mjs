@@ -15,7 +15,21 @@ function fixture() {
   };
   const makeElement = (...args) => {
     const node = element(...args);
+    const append = node.append.bind(node);
+    node.append = (...children) => {
+      for (const child of children) {
+        if (child?.parentNode) child.parentNode.children = child.parentNode.children.filter(entry => entry !== child);
+      }
+      append(...children);
+    };
     Object.defineProperty(node, 'childElementCount', { get: () => node.children.length });
+    Object.defineProperty(node, 'parentElement', { get: () => node.parentNode });
+    node.closest = selector => {
+      for (let current = node; current; current = current.parentNode) {
+        if (current.classList.contains(selector.slice(1))) return current;
+      }
+      return null;
+    };
     return node;
   };
   const controller = createRequestController({ byId, element: makeElement, state,
@@ -117,4 +131,27 @@ test('ready requests link to the configured Plex app and hidden or unconfirmed r
   assert.equal(links[0].rel, 'noopener noreferrer');
   f.state.plexWebUrl = null;
   assert.equal((await load()).length, 0);
+});
+
+test('expanded history adds and removes the Plex link as playback verification changes', async () => {
+  const f = fixture();
+  f.state.plexWebUrl = 'https://plex.example.test/web/';
+  const ready = { state: 'saved', targetCount: 1, publicVerifiedTargets: 1,
+    publicAvailability: 'verified_recently' };
+  const entries = Array.from({ length: 21 }, (_, offset) => requestItem(21 - offset, 'Title ' + offset));
+  const link = () => f.byId('request-list').querySelectorAll('a').find(a => a.textContent === 'Open in Plex');
+  let pending = f.controller.loadRequestView('history');
+  f.calls.shift().resolve(page(entries.slice(0, 20), 2)); await pending;
+  pending = f.controller.loadRequestView('history', true);
+  f.calls.shift().resolve(page(entries.slice(20))); await pending;
+  assert.equal(f.state.requestHistoryExpanded, true);
+  assert.equal(link(), undefined);
+
+  pending = f.controller.refreshExpandedHistory();
+  f.calls.shift().resolve(page([{ ...entries[0], progress: ready }, ...entries.slice(1)])); await pending;
+  assert.equal(link()?.href, f.state.plexWebUrl);
+
+  pending = f.controller.refreshExpandedHistory();
+  f.calls.shift().resolve(page(entries)); await pending;
+  assert.equal(link(), undefined);
 });

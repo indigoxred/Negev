@@ -302,8 +302,9 @@ async function historicalAccountDeletionApis(t) {
   };
 }
 
-for (const reusedOwner of [false, true]) {
-  test(`upgrades a v331 reserved-only deletion with ${reusedOwner ? 'a reused' : 'an absent'} owner ID`, async t => {
+for (const ownerState of ['absent', 'absent after v350 allocation', 'reused']) {
+  test(`upgrades a v331 reserved-only deletion with an owner ID that is ${ownerState}`, async t => {
+    const reusedOwner = ownerState === 'reused';
     const { materializeHistoricalCode } = await import('../tools/historical-code.mjs');
     const directory = await mkdtemp(path.join(tmpdir(), 'negev-v331-delete-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
@@ -370,6 +371,24 @@ for (const reusedOwner of [false, true]) {
       assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='durable_id_counters'").get(), undefined);
       // A damaged or imported target link cannot establish the same proof.
       db.prepare('UPDATE acquisition_target_claims SET episode_id=1004 WHERE attempt_id=?').run(inconsistentId);
+      if (ownerState === 'absent after v350 allocation') {
+        const intermediate = path.join(directory, 'v350');
+        const roots = ['src/auth/account-ledger.mjs', 'src/acquisition/acquisition-ledger.mjs'];
+        await materializeHistoricalCode({ repo: process.cwd(), output: intermediate, tag: 'v0.0.350', roots });
+        const [auth350, acquisition350] = await Promise.all(
+          roots.map(name => import(pathToFileURL(path.join(intermediate, name)))));
+        const accounts350 = auth350.openAccountLedger(dbPath, { now: () => 160 });
+        try {
+          const { code } = accounts350.createInvite({ adminUserId: owner.id, expiresMs: 900_000 });
+          const member = await accounts350.registerInvite({ code, username: 'NewMember',
+            password: 'long-new-member-passphrase' });
+          assert.ok(member.id > former.id);
+          assert.ok(db.prepare("SELECT last_id FROM durable_id_counters WHERE table_name='users'")
+            .get().last_id >= former.id);
+          const ledger350 = acquisition350.openAcquisitionLedger(dbPath);
+          try { assert.equal(active(), 1); } finally { ledger350.close(); }
+        } finally { accounts350.close(); }
+      }
       const upgradedRequests = openRequestLedger(dbPath);
       const upgraded = openAcquisitionLedger(dbPath);
       try {

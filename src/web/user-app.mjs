@@ -639,9 +639,15 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         typeof listAiringSchedule !== 'function') {
       return reply.code(503).send({ error: 'Airing schedule unavailable' });
     }
+    let airingPreference;
+    try {
+      airingPreference = await accounts.getAiringPreferences?.({ userId: request.negevUser.id });
+    } catch (error) {
+      request.log.warn({ err: error }, 'Airing preferences unavailable while reading weekly schedule');
+    }
     let schedule;
     try { schedule = await listAiringSchedule({ airingPreference:
-      accounts.getAiringPreferences({ userId: request.negevUser.id }) }); }
+      airingPreference ?? { mode: 'all', trackedAnidbIds: [] } }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Airing schedule unavailable' }); }
     const scheduleProblem = airingScheduleProblem(schedule, now());
     if (scheduleProblem) {
@@ -649,6 +655,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(503).send({ error: 'Airing schedule unavailable' });
     }
     return { state: schedule.state, week: schedule.week,
+      ...(!airingPreference ? { preferencesUnavailable: true } : {}),
       checkedMs: schedule.checkedMs,
       items: schedule.items.filter((item) =>
         request.negevUser.adultAllowed || !item.adult).map((item) => ({ anidbId: item.anidbId,

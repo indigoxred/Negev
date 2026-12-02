@@ -68,7 +68,7 @@ const routePositions = new Map();
 const routeFocus=createRouteFocus({document,location,byId});
 let renderedHash = null;
 // Title Back may restore its originating window; explicit Discover links start fresh.
-let titleOriginHash = null;
+let titleOrigin = null;
 let freshBrowseNavigation = false;
 let pendingScrollRestore = null;
 function resetRoutePosition() {
@@ -76,7 +76,7 @@ function resetRoutePosition() {
   routePositions.clear();
   pendingScrollRestore = null;
   renderedHash = null;
-  titleOriginHash = null;
+  titleOrigin = null;
   freshBrowseNavigation = false;
 }
 function restoreRoutePosition() {
@@ -190,12 +190,12 @@ function renderRoute() {
   const librarySearchCleared = route.page === 'library' && route.query.length < 2 &&
     previousRoute?.page === 'library' && previousRoute.query.length >= 2;
   const discoverNavigation = { fromTitle: previousRoute?.page === 'title',
-    titleOriginRoute: titleOriginHash, freshNavigation: freshBrowseNavigation };
-  const titleBack = discoverNavigation.fromTitle && titleOriginHash === location.hash &&
+    titleOriginRoute: titleOrigin?.hash, freshNavigation: freshBrowseNavigation };
+  const titleBack = discoverNavigation.fromTitle && titleOrigin?.hash === location.hash &&
     !freshBrowseNavigation;
   if (renderedHash !== location.hash) {
     if (route.page === 'title' && previousRoute?.page !== 'title') {
-      titleOriginHash = renderedHash;
+      titleOrigin = { hash: renderedHash, anidbId: route.anidbId };
     }
     if (route.page === 'discover' && freshBrowseNavigation) {
       // Clear the saved position even when already at the top and no scroll fires.
@@ -266,7 +266,7 @@ function renderRoute() {
     else byId('search-verified-library').href = librarySearchRoute(route.query);
     if (route.query.length >= 2 &&
         (returning || `${page}:${route.query}` !== state.lastSearchQuery)) {
-      if (titleBack) void search.refreshReturnedSearch(route.query, page);
+      if (titleBack) void search.refreshReturnedSearch(route.query, page, titleOrigin.anidbId);
       else byId('search-form').requestSubmit();
     }
   }
@@ -279,7 +279,7 @@ function renderRoute() {
     }
   } else if (page === 'library' && route.query.length < 2 &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
-    void loadLibrary(false, null, { fromTitle: titleBack });
+    void loadLibrary(false, null, { fromTitle: titleBack, originId: titleOrigin?.anidbId });
   } else if (page === 'requests' && (firstVisit || returning || focusChanged)) {
     const focus = byId('request-focus');
     focus.hidden = !state.focusedRequestId;
@@ -296,7 +296,7 @@ function renderRoute() {
     }
     void loadRequests();
   } else if (page === 'airing') {
-    if (firstVisit || returning) void loadAiring();
+    if (!state.airingLoaded && (firstVisit || returning)) void loadAiring();
   } else if (page === 'admin') {
     if(!state.usersLoaded){void loadUsers();void loadInvites();}
     if(firstVisit||returning)void loadOperationalReview();

@@ -151,8 +151,11 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       p.libraryId !== proof.libraryId || p.ratingKey !== proof.ratingKey ||
       p.metadataVersion!==MULTIPART_METADATA_VERSION || !validId(p.mediaId) || p.mediaId !== proof.mediaId || p.partIndex !== i ||
       p.partCount !== parts.length) || ['fileId','partId'].some(k => new Set(parts.map(p=>p[k])).size !== parts.length))) return null;
-    return parts.map(({fileId,libraryId,ratingKey,partId,metadataVersion})=>({fileId,libraryId,ratingKey,partId,
-      ...(proof.parts?{metadataVersion}: {})}));
+    return parts.map(({ fileId, libraryId, ratingKey, partId, metadataVersion,
+      mediaId, partIndex, partCount, storageKey, sourceUpdated }) => ({ fileId, libraryId, ratingKey, partId,
+      ...(proof.parts ? { metadataVersion, mediaId, partIndex, partCount,
+        ...(typeof sourceUpdated === 'string' && Number.isFinite(Date.parse(sourceUpdated)) ? { sourceUpdated } : {}),
+        ...(typeof storageKey === 'string' && storageKey.length <= 256 ? { storageKey } : {}) } : {}) }));
   };
   const changed = (table, fence, sql, params) => eventId(table) > (fence ?? 0) &&
     db.prepare(`SELECT 1 FROM ${table} WHERE id>? AND ${sql} LIMIT 1`).get(fence ?? 0,...params);

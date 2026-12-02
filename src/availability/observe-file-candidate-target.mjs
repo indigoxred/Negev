@@ -8,10 +8,14 @@ const unknown = () => ({ state: 'unknown', reason: 'file_identity_unverified' })
 export const sourceGenerationChanged = () => ({ state: 'unknown', reason: 'source_generation_changed' });
 export const providerEvidenceSuperseded = (revisions, readProviderRevision) =>
   revisions.some(({ fileId, updated }) => providerRevisionOlder(updated, readProviderRevision?.(fileId)));
-export const verifiedMultipartProof = (proof, observationVersion) => ({
+export const verifiedMultipartProof = (proof, observationVersion, providerRevisions) => ({
   ...proof,
   ...(Number.isSafeInteger(observationVersion) ? { observationVersion } : {}),
-  parts: proof.parts.map(part => ({ ...part, metadataVersion: MULTIPART_METADATA_VERSION })),
+  parts: proof.parts.map(part => {
+    const sourceUpdated = providerRevisions.find(revision => revision.fileId === part.fileId)?.updated;
+    return { ...part, metadataVersion: MULTIPART_METADATA_VERSION,
+      ...(sourceUpdated ? { sourceUpdated } : {}) };
+  }),
 });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const key = (value) => `${value.anidbId}:${value.episodeId}`;
@@ -206,7 +210,7 @@ export async function observeFileCandidateTarget({ candidate, target,
     if (providerEvidenceSuperseded(metadata.providerRevisions, readProviderRevision) ||
         hasWithdrawalChanged?.(result.proof.parts[0]) ||
         result.proof.parts.some(part => hasSourceChanged?.(part))) return sourceGenerationChanged();
-    return { ...result, proof:verifiedMultipartProof(result.proof, observationVersion),
+    return { ...result, proof:verifiedMultipartProof(result.proof, observationVersion, metadata.providerRevisions),
       ...(metadata.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) };
 
   }

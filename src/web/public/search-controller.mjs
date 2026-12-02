@@ -80,7 +80,7 @@ export function createSearchController({
     byId('search-form').requestSubmit();
   }
 
-  async function loadSearch(query, inLibrary, refreshWindow = false) {
+  async function loadSearch(query, inLibrary, { refreshWindow = false, originId } = {}) {
     state.lastSearchQuery = `${inLibrary ? 'library' : 'discover'}:${query}`;
     const route = inLibrary ? librarySearchRoute(query) : searchRoute(query);
     if (location.hash !== route) location.hash = route;
@@ -154,11 +154,20 @@ export function createSearchController({
       // Keep the previous cards and cursor together until every requested page
       // is valid in the refreshed search. Never mix two catalogue snapshots.
       const pageCount = refreshWindow && preserveResults ? previous.pages : 1;
-      while (resultWindow.pages < pageCount && pager.nextPage !== null) {
+      const followOrigin = refreshWindow && preserveResults &&
+        previous.pager.items.some(item => item.anidbId === originId);
+      const lastPage = pageCount + (followOrigin ? 2 : 0);
+      let originFound = data.items.some(item => item.anidbId === originId);
+      while (pager.nextPage !== null && pager.nextPage <= 1000 && resultWindow.pages < lastPage &&
+          (resultWindow.pages < pageCount || !originFound)) {
         const page = await readPage(pager.nextPage);
         if (!current()) return;
         if (pager.append(page).state !== 'appended') throw new Error('Search results changed. Try again.');
+        originFound ||= page.items.some(item => item.anidbId === originId);
         resultWindow.pages++;
+      }
+      if (followOrigin && !originFound && pager.nextPage !== null) {
+        throw new Error('Could not finish refreshing the saved search.');
       }
       results.replaceChildren();
       if (data.catalogueStale) results.append(element('p',
@@ -194,6 +203,7 @@ export function createSearchController({
     if (query.length >= 2) return loadSearch(query, parseConsumerRoute(location.hash).page === 'library');
   };
   return { classifySearchCards, submitInlineSearch, handleSearchSubmit,
-    refreshReturnedSearch: (query, page) => loadSearch(query, page === 'library', true),
+    refreshReturnedSearch: (query, page, originId) =>
+      loadSearch(query, page === 'library', { refreshWindow: true, originId }),
     invalidate() { classificationToken++; } };
 }

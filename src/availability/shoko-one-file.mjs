@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import {normalizeManagedRelativePath} from './shoko-folder-path.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { normalizeShokoFile } from './shoko-file-page.mjs';
-import { normalizeShokoFileCandidate } from './shoko-file-candidate.mjs';
+import { matchingShokoReleaseReferences, normalizeShokoFileCandidate } from './shoko-file-candidate.mjs';
 
 // Targeted event follow-up. A 404 is inconclusive during Shoko's import
 // pipeline and never by itself removes an availability claim. The optional
@@ -80,7 +80,8 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
         .map(l=>({ManagedFolderID:l.ManagedFolderID,RelativePath:normalizeManagedRelativePath(l.RelativePath)})).filter(l=>l.RelativePath!==null) : [];
     const explicitLinks = includeLinkEvidence && item && item.state !== 'unverified' &&
       Number.isSafeInteger(raw.Size) && raw.Size > 0 && typeof raw.IsIgnored === 'boolean' &&
-      Array.isArray(raw.SeriesIDs);
+      Array.isArray(raw.SeriesIDs) && item.pairs.length <= 100 &&
+      matchingShokoReleaseReferences(raw.Release, item.pairs) !== null;
     return item?.fileId === fileId ? { state: 'file', item, ...(includePaths?{observedPaths}:{}) ,
       ...(explicitLinks ? { explicitLinks: true } : {}),
       ...(metadataHint ? { metadataHint } : {}) } : { state: 'unavailable' };
