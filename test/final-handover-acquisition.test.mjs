@@ -4,7 +4,6 @@ import { mkdtemp, rm, mkdir, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { createAcquisitionStageProcessors } from
   '../src/acquisition/acquisition-stage-processors.mjs';
 import { createAcquisitionAccess } from '../src/acquisition/acquisition-access.mjs';
@@ -55,19 +54,17 @@ import {openAccountLedger} from '../src/auth/account-ledger.mjs';
 import {deleteAccount} from '../src/auth/delete-account.mjs';
 import {buildUserApp} from '../src/web/user-app.mjs';
 import {randomBytes} from 'node:crypto';
-async function fixture(t,{episodes=[1001,1002,1003,1004,1005,1006],account=false,openAcquisitions=openAcquisitionLedger}={}) {
+async function fixture(t,{episodes=[1001,1002,1003,1004,1005,1006],account=false}={}) {
  const dir=await mkdtemp(path.join(tmpdir(),'rereview-acq-'));const dbPath=path.join(dir,'db.sqlite');
  let accounts,owner,member;
  if(account){accounts=openAccountLedger(dbPath,{now:()=>100});owner=await accounts.bootstrapAdmin({username:'Owner',password:'long-owner-passphrase'});const {code}=accounts.createInvite({adminUserId:owner.id,expiresMs:900000});member=await accounts.registerInvite({code,username:'Friend',password:'long-member-passphrase'});}
- const requests=openRequestLedger(dbPath),acquisitions=openAcquisitions(dbPath),handoffs=openHandoffLedger(dbPath),db=new DatabaseSync(dbPath);
+ const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath),db=new DatabaseSync(dbPath);
  const id=requests.submit({requesterId:member?.id??1,requestKey:'review',nowMs:1,intent:{state:'ready',anidbId:42,kind:'series',title:'Example',episodeIds:episodes,monitorFuture:false}}).requestId;
- let acquisitionOpen=true;
- const closeAcquisitions=()=>{if(acquisitionOpen){acquisitions.close();acquisitionOpen=false;}};
- t.after(async()=>{db.close();handoffs.close();closeAcquisitions();requests.close();accounts?.close();await rm(dir,{recursive:true,force:true})});
+ t.after(async()=>{db.close();handoffs.close();acquisitions.close();requests.close();accounts?.close();await rm(dir,{recursive:true,force:true})});
  const files=ids=>ids.map(id=>({name:`Example - ${String(id-1000).padStart(2,'0')}.mkv`,size:1000,episodeIds:[id]}));
  const c=guid=>({indexerId:7,guid,title:'Example Season 1 1080p',size:episodes.length*1000,seeders:10,evidence:'unverified'});
  const reserve=(guid,ids=episodes,policy='strict',hash='a'.repeat(40),available=[])=>{const candidate=c(guid),plannedFiles=files(ids),input={requestId:id,candidate,episodeIds:ids,evidencePolicy:policy,preparedHash:hash,plannedFiles,availableEpisodeIds:available,nowMs:200};input.unsentReplacements=acquisitions.inspectCandidateTargets(input).unsentReplacements??[];const r=acquisitions.reserve(input);if(['reserved','existing'].includes(r.state)){acquisitions.bindPreparedTorrent({attemptId:r.attemptId,candidate,hash,nowMs:200});acquisitions.recordFilePlan({attemptId:r.attemptId,hash,plannedFiles,nowMs:200});}return r;};
- return {dbPath,db,requests,acquisitions,closeAcquisitions,handoffs,id,files,c,reserve,episodes,accounts,owner,member};
+ return {dbPath,db,requests,acquisitions,handoffs,id,files,c,reserve,episodes,accounts,owner,member};
 }
 for(const policy of ['strict','first_time_permissive'])for(const mode of ['same_scope_same_hash','same_scope_new_hash','public_shrink_same_hash','public_shrink_new_hash','split','returning_A','ambiguous'])test(`ledger ${policy} ${mode}`,async t=>{
  const x=await fixture(t);const oldIds=mode.startsWith('public')||mode==='split'?x.episodes.slice(1):x.episodes;
@@ -267,8 +264,8 @@ async function accountDeleteRoute(t, x) {
   };
 }
 
-function startFirstEpisode(x, episodeId = 1001) {
-  const { state, attemptId } = x.reserve('first-episode', [episodeId], 'strict', startedHash);
+function startFirstEpisode(x) {
+  const { state, attemptId } = x.reserve('first-episode', [1001], 'strict', startedHash);
   assert.equal(state, 'reserved');
   assert.equal(x.acquisitions.recordBonusPlan({ attemptId, hash: startedHash,
     files: [startedBonus], nowMs: 200 }).state, 'planned');
@@ -288,160 +285,6 @@ function activeClaims(x) {
       .all().map(row => [row.attempt_id, row.episode_id]),
   };
 }
-
-async function historicalAccountDeletionApis(t) {
-  const { materializeHistoricalCode } = await import('../tools/historical-code.mjs');
-  const historical = await mkdtemp(path.join(tmpdir(), 'negev-v347-delete-'));
-  t.after(() => rm(historical, { recursive: true, force: true }));
-  await materializeHistoricalCode({ repo: process.cwd(), output: historical, tag: 'v0.0.347',
-    roots: ['src/auth/delete-account.mjs', 'src/acquisition/acquisition-ledger.mjs'] });
-  const load = name => import(pathToFileURL(path.join(historical, name)));
-  return {
-    oldDelete: (await load('src/auth/delete-account.mjs')).deleteAccount,
-    openOld: (await load('src/acquisition/acquisition-ledger.mjs')).openAcquisitionLedger,
-  };
-}
-
-test('upgrading a v347 deletion releases stranded unsent regular, bonus and hash claims once', async t => {
-  const { oldDelete, openOld } = await historicalAccountDeletionApis(t);
-  const x = await fixture(t, { account: true, episodes: [1001, 1002], openAcquisitions: openOld });
-  const started = startFirstEpisode(x);
-  const first = x.reserve('old-unsent', [1002], 'strict', unsentHash);
-  const { state, attemptId } = x.reserve('retained-unsent', [1002], 'strict', unsentHash);
-  assert.equal(first.state, 'reserved');
-  assert.equal(state, 'reserved');
-  assert.equal(x.acquisitions.recordBonusPlan({ attemptId, hash: unsentHash, files: [unsentBonus],
-    nowMs: 200 }).state, 'planned');
-  const start = x.acquisitions.getStart(started);
-  const links = () => x.db.prepare('SELECT * FROM acquisition_unsent_replacements ORDER BY attempt_id').all();
-  const history = links();
-  assert.equal(history.length, 1);
-
-  const owner = { adminUserId: x.owner.id, userId: x.member.id };
-  assert.equal(x.accounts.setDisabled({ ...owner, disabled: true }).state, 'updated');
-  assert.equal(oldDelete(x.dbPath, owner).state, 'deleted');
-  assert.equal(x.requests.getRequest(x.id).watchClosed, true);
-  assert.equal(x.db.prepare('SELECT 1 FROM users WHERE id=?').get(x.member.id), undefined);
-  assert.deepEqual(activeClaims(x), {
-    regular: [[started, 1001], [attemptId, 1002]], bonus: [[started, 2001], [attemptId, 2002]],
-  }, 'the legacy deletion leaves both unsent claims active');
-  x.closeAcquisitions();
-
-  const receipt = () => x.db.prepare(`SELECT released_ms FROM acquisition_releases
-    JOIN acquisition_account_deletion_releases USING(attempt_id) WHERE attempt_id=?`).get(attemptId);
-  const upgraded = openAcquisitionLedger(x.dbPath);
-  let firstReceipt;
-  try {
-    assert.deepEqual(activeClaims(x), { regular: [[started, 1001]], bonus: [[started, 2001]] });
-    firstReceipt = receipt();
-    assert.ok(firstReceipt);
-    assert.deepEqual(upgraded.getStart(started), start);
-    assert.deepEqual(upgraded.getFilePlan(started), x.files([1001]));
-    assert.deepEqual(links(), history);
-  } finally { upgraded.close(); }
-
-  const reopened = openAcquisitionLedger(x.dbPath);
-  try {
-    assert.deepEqual(receipt(), firstReceipt);
-    assert.deepEqual(activeClaims(x), { regular: [[started, 1001]], bonus: [[started, 2001]] });
-    const request = x.requests.submit({ requesterId: x.owner.id, requestKey: 'repair-remaining',
-      nowMs: 300, intent: { state: 'ready', anidbId: 42, kind: 'series',
-        episodeIds: [1002], monitorFuture: false } });
-    const candidate = x.c('retained-unsent');
-    const next = reopened.reserve({ requestId: request.requestId, candidate, episodeIds: [1002],
-      preparedHash: unsentHash, plannedFiles: x.files([1002]),
-      evidencePolicy: 'first_time_permissive', nowMs: 301 });
-    assert.equal(next.state, 'reserved', JSON.stringify(next));
-    assert.ok(next.attemptId > attemptId);
-    assert.equal(reopened.bindPreparedTorrent({ attemptId: next.attemptId, candidate,
-      hash: unsentHash, nowMs: 301 }).state, 'prepared');
-    assert.equal(reopened.recordFilePlan({ attemptId: next.attemptId, hash: unsentHash,
-      plannedFiles: x.files([1002]), nowMs: 301 }).state, 'planned');
-    assert.deepEqual(reopened.recordBonusPlan({ attemptId: next.attemptId, hash: unsentHash,
-      files: [unsentBonus], nowMs: 301 }).files, [unsentBonus]);
-    assert.deepEqual(reopened.beginDispatch({ attemptId, nowMs: 302 }),
-      { state: 'held', reason: 'candidate_released' });
-    assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(), []);
-  } finally { reopened.close(); }
-});
-
-test('upgrading a v347 deletion respects a retained cross-account replacement chain', async t => {
-  const { oldDelete, openOld } = await historicalAccountDeletionApis(t);
-  const x = await fixture(t, { account: true, episodes: [1001], openAcquisitions: openOld });
-  function reserveAdditional(owner, requestKey, episodeId) {
-    const { requestId } = x.requests.submit({ requesterId: owner.id, requestKey, nowMs: 190,
-      intent: { state: 'ready', anidbId: 42, kind: 'series', episodeIds: [episodeId], monitorFuture: false } });
-    const result = x.acquisitions.reserve({ requestId, candidate: x.c(requestKey),
-      episodeIds: [episodeId], nowMs: 200 });
-    assert.equal(result.state, 'reserved');
-    return result.attemptId;
-  }
-  const original = x.reserve('orphan-original', [1001]);
-  assert.equal(original.state, 'reserved');
-  const bridge = reserveAdditional(x.member, 'orphan-bridge', 1002);
-  const other = reserveAdditional(x.owner, 'living-endpoint', 1003);
-  // This imported journal cannot be produced by today's same-request
-  // reservation path. The v347 deletion explicitly retains such links.
-  const link = x.db.prepare('INSERT INTO acquisition_unsent_replacements VALUES (?,?,?,?)');
-  link.run(original.attemptId, bridge, 'a'.repeat(40), 200);
-  link.run(other, bridge, 'a'.repeat(40), 200);
-  const history = () => x.db.prepare('SELECT * FROM acquisition_unsent_replacements ORDER BY attempt_id').all();
-  const before = history();
-  const owner = { adminUserId: x.owner.id, userId: x.member.id };
-  assert.equal(x.accounts.setDisabled({ ...owner, disabled: true }).state, 'updated');
-  assert.equal(oldDelete(x.dbPath, owner).keptStartedRequests, 2);
-  assert.deepEqual(activeClaims(x).regular, [[original.attemptId, 1001], [bridge, 1002], [other, 1003]]);
-  x.closeAcquisitions();
-  const reopened = openAcquisitionLedger(x.dbPath);
-  try {
-    assert.deepEqual(activeClaims(x).regular, [[other, 1003]]);
-    assert.deepEqual(history(), before);
-    assert.deepEqual(x.db.prepare('PRAGMA foreign_key_check').all(), []);
-  } finally { reopened.close(); }
-});
-
-test('startup repair preserves living, unsettled, and unrelated historical claims', async t => {
-  const x = await fixture(t, { account: true, episodes: [1001, 1002, 1003, 1004, 1005] });
-  const reservations = [
-    x.reserve('disabled-owner', [1001], 'strict', '3'.repeat(40)),
-    x.reserve('pending-dispatch', [1002], 'strict', '4'.repeat(40)),
-    x.reserve('external-receipt', [1003], 'strict', '5'.repeat(40)),
-    x.reserve('unrelated-historical-owner', [1004], 'strict', '6'.repeat(40)),
-  ];
-  for (const result of reservations) assert.equal(result.state, 'reserved');
-  const [living, pending, external, unrelated] = reservations.map(result => result.attemptId);
-  const started = startFirstEpisode(x, 1005);
-  assert.equal(x.acquisitions.beginDispatch({ attemptId: pending, nowMs: 201 }).sendNow, true);
-  x.db.prepare(`INSERT INTO recognition_recoveries
-    (attempt_id,file_id,status,first_seen_ms,updated_ms) VALUES (?,1,'observed',201,201)`).run(external);
-  // Create a synthetic absent-owner control. A real deletion refuses these
-  // unsettled attempts. The migration must also refuse to release them.
-  const orphan = x.requests.submit({ requesterId: 199, requestKey: 'orphan-control', nowMs: 200,
-    intent: { state: 'ready', anidbId: 42, kind: 'series', episodeIds: [1002, 1003, 1005],
-      monitorFuture: false } });
-  const imported = x.requests.submit({ requesterId: 198, requestKey: 'diagnostic-control', nowMs: 201,
-    intent: { state: 'ready', anidbId: 42, kind: 'series', episodeIds: [1004], monitorFuture: false } });
-  x.db.prepare('UPDATE requests SET watch_closed=1 WHERE id IN (?,?,?)')
-    .run(x.id, orphan.requestId, imported.requestId);
-  x.db.prepare('UPDATE acquisition_attempts SET request_id=? WHERE id IN (?,?,?)')
-    .run(orphan.requestId, pending, external, started);
-  x.db.prepare('UPDATE acquisition_attempts SET request_id=? WHERE id=?').run(imported.requestId, unrelated);
-  // A later allocation records the missing requester IDs even when they came
-  // from a standalone database. A high ID floor alone does not prove deletion.
-  const { code } = x.accounts.createInvite({ adminUserId: x.owner.id, expiresMs: 900_000 });
-  const laterUser = await x.accounts.registerInvite({ code, username: 'Later',
-    password: 'later-member-passphrase' });
-  assert.ok(laterUser.id > 199);
-  assert.equal(x.accounts.setDisabled({ adminUserId: x.owner.id, userId: x.member.id,
-    disabled: true }).state, 'updated');
-  x.closeAcquisitions();
-  const reopened = openAcquisitionLedger(x.dbPath);
-  try {
-    assert.deepEqual(activeClaims(x).regular,
-      [[living, 1001], [pending, 1002], [external, 1003], [unrelated, 1004], [started, 1005]]);
-    assert.deepEqual(x.db.prepare('SELECT * FROM acquisition_account_deletion_releases').all(), []);
-  } finally { reopened.close(); }
-});
 
 for (const nextCandidate of ['same prepared release', 'different eligible release']) {
   test('HTTP deletion releases unsent regular, bonus and hash claims beside a start for a ' + nextCandidate, async t => {

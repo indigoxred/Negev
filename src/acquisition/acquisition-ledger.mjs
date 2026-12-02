@@ -12,7 +12,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { requestAccessHold } from './request-owner.mjs';
-import { initializeAccountDeletionReleases, repairDeletedAccountReservations } from './account-deletion-releases.mjs';
+import { initializeAccountDeletionReleases } from './account-deletion-releases.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -230,7 +230,6 @@ export function openAcquisitionLedger(dbPath) {
   try {
     bonuses = createBonusPackLedger(db);
     selections = createTorrentSelectionLedger(db, transact);
-    repairDeletedAccountReservations(db, transact);
   } catch(error) { db.close();throw error; }
   const requestRow = db.prepare('SELECT id,anidb_id,status FROM requests WHERE id=?');
   const attemptForRequest = db.prepare(`SELECT 1 AS present
