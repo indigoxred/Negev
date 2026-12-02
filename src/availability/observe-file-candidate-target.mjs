@@ -2,9 +2,12 @@ import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { observeIndexedTarget } from './observe-indexed-target.mjs';
 import { probePhysicalCandidate } from './physical-plex-part.mjs';
 import { includesProvenFile } from './multipart-availability.mjs';
+import { compareProviderRevisions, providerRevisionOlder } from './shoko-provider-revision.mjs';
 
 const unknown = () => ({ state: 'unknown', reason: 'file_identity_unverified' });
 export const sourceGenerationChanged = () => ({ state: 'unknown', reason: 'source_generation_changed' });
+export const providerEvidenceSuperseded = (revisions, readProviderRevision) =>
+  revisions.some(({ fileId, updated }) => providerRevisionOlder(updated, readProviderRevision?.(fileId)));
 export const verifiedMultipartProof = (proof, observationVersion) => ({
   ...proof,
   ...(Number.isSafeInteger(observationVersion) ? { observationVersion } : {}),
@@ -36,8 +39,9 @@ const metadataContradiction = (fresh,file,episode,target,part) => {
 // episode response. Re-read each selected file, including unchanged-timestamp
 // replacements, before allowing a multipart witness into the durable journal.
 export async function verifyMultipartMetadata({ proof, episode, target,
-  readFileCandidate, readSourceRevision, sourceSnapshots, readFileMutationRevision,
-  mutationSnapshots, hasSourceChanged, hasWithdrawalChanged, onMetadataContradiction } = {}) {
+  readFileCandidate, readSourceRevision, readProviderRevision, sourceSnapshots, readFileMutationRevision,
+  mutationSnapshots, hasSourceChanged, hasWithdrawalChanged, onMetadataContradiction,
+  coverageGap = false } = {}) {
   if (!Array.isArray(proof?.parts) || proof.parts.length < 2 ||
       proof.parts.length > 8 || !Array.isArray(episode?.files)) return unknown();
   const sources = proof.parts.map(part => {
@@ -53,29 +57,52 @@ export async function verifyMultipartMetadata({ proof, episode, target,
     const live=readSourceRevision(part.fileId)??null;
     return sources[i] ? sameSource(sources[i],live) : live===null;
   });
+  const providerRevisions = [];
   for (const [i,part] of proof.parts.entries()) {
     if(!current())return sourceGenerationChanged();
+    const file=episode.files.find(file=>file.fileId===part.fileId);
+    if(!file)return unknown();
+    const observedRevision = sources[i]?.updated;
+    const latestRevision = readProviderRevision?.(part.fileId) ?? observedRevision;
+    if (providerRevisionOlder(file.updated, latestRevision)) return sourceGenerationChanged();
     let fresh;
     try { fresh=await readFileCandidate({fileId:part.fileId}); }
     catch { return {state:'unknown',reason:'observer_incomplete'}; }
     if(!current())return sourceGenerationChanged();
     if(fresh?.reason==='read_budget_exhausted')return fresh;
     if(fresh?.state!=='candidate')return {state:'unknown',reason:'observer_incomplete'};
-    const file=episode.files.find(file=>file.fileId===part.fileId);
-    if(!file)return unknown();
+    if (providerRevisionOlder(fresh.updated, latestRevision) ||
+        providerRevisionOlder(fresh.updated, file.updated)) return sourceGenerationChanged();
+    const providerRevision = { fileId: part.fileId, updated: fresh.updated };
     const contradiction=metadataContradiction(fresh,file,episode,target,part);
     if(contradiction) {
+      if (coverageGap) return sourceGenerationChanged();
       const withdrawal = onMetadataContradiction?.({ parts: proof.parts, contradicted: [part],
+        providerRevisions: [providerRevision],
         ...(contradiction === 'file' ? { changedFileId: part.fileId } : {}) });
       if (withdrawal?.state === 'held') return sourceGenerationChanged();
       return unknown();
     }
-    if(sources[i] && fresh.updated!==sources[i].updated)return unknown();
+    if (!coverageGap && observedRevision !== undefined && compareProviderRevisions(fresh.updated, observedRevision) !== 0) {
+      return sourceGenerationChanged();
+    }
+    providerRevisions.push(providerRevision);
   }
   // The last asynchronous read may invalidate any earlier member. Check the
   // entire captured set together before publishing even a live witness.
-  return {state:'verified',...(sources.every(Boolean)
+  if (!current() || providerEvidenceSuperseded(providerRevisions, readProviderRevision)) return sourceGenerationChanged();
+  return {state:'verified',providerRevisions,...(sources.every(Boolean)
     ? {sourceRevisions:sources.map((source,i)=>({...source,fileId:proof.parts[i].fileId,metadataVersion:MULTIPART_METADATA_VERSION}))} : {})};
+}
+
+export function verifyGapBeforeWithdrawal({ onMetadataContradiction, ...options }) {
+  if (!onMetadataContradiction) return undefined;
+  return async ({ parts, episode }) => {
+    const result = await verifyMultipartMetadata({ ...options, proof: { parts },
+      episode, coverageGap: true });
+    return result.state === 'verified' ? onMetadataContradiction({ parts, providerRevisions: result.providerRevisions }) :
+      { state: 'held', reason: result.reason };
+  };
 }
 
 // Reuse one fresh Shoko file candidate for its linked episodes. The public
@@ -84,7 +111,8 @@ export async function verifyMultipartMetadata({ proof, episode, target,
 export async function observeFileCandidateTarget({ candidate, target,
   publicLibraryIds, cardIndex, readPlex, shokoMount, plexMount, plexMounts,
   proveImpl, probeImpl = probePhysicalCandidate, now = Date.now,
-  readShoko, readSourceRevision, readFileCandidate, readFileMutationRevision,
+  readShoko, readSourceRevision, readProviderRevision, readFileCandidate, readGapCandidate = readFileCandidate,
+  readFileMutationRevision,
   hasSourceChanged, hasWithdrawalChanged, observationVersion, onMetadataContradiction } = {}) {
   if (!validId(target?.anidbId) || !validId(target.episodeId) ||
       !['series', 'movie'].includes(target.kind) ||
@@ -109,6 +137,10 @@ export async function observeFileCandidateTarget({ candidate, target,
     !validId(item.shokoSeriesId) || !validId(item.shokoEpisodeId) ||
     !Array.isArray(item.tmdbMovieIds) || item.tmdbMovieIds.length > 20 ||
     item.tmdbMovieIds.some((id) => !validId(id)))) return unknown();
+  if (providerRevisionOlder(candidate.updated,
+    readProviderRevision?.(candidate.fileId) ?? readSourceRevision?.(candidate.fileId)?.updated)) {
+    return sourceGenerationChanged();
+  }
   const pairKeys = new Set(candidate.pairs.map(key));
   const identityKeys = new Set(candidate.identities.map(key));
   if (pairKeys.size !== candidate.pairs.length ||
@@ -159,16 +191,20 @@ export async function observeFileCandidateTarget({ candidate, target,
         revisions.set(file.fileId, { fileId: file.fileId, updated: source.updated, observedMs: source.observedMs });
       }
     }
+    const metadataOptions = { target, readSourceRevision, readProviderRevision, readFileCandidate,
+      sourceSnapshots: revisions, readFileMutationRevision, mutationSnapshots: mutations,
+      hasSourceChanged, hasWithdrawalChanged, onMetadataContradiction };
     const result = await observeIndexedTarget({ target: { ...target, fileId: candidate.fileId },
       publicLibraryIds, cardIndex, readShoko: async () => episode, readPlex,
-      shokoMount, plexMount, plexMounts, proveImpl, probeImpl, now, includeProof: true, onMetadataContradiction });
+      shokoMount, plexMount, plexMounts, proveImpl, probeImpl, now, includeProof: true,
+      onMetadataContradiction: verifyGapBeforeWithdrawal({
+        ...metadataOptions, readFileCandidate: readGapCandidate }) });
     if (result.reason === 'source_generation_changed') return sourceGenerationChanged();
     if (result.multipart !== true || !includesProvenFile(result, candidate.fileId)) return unknown();
-    const metadata=await verifyMultipartMetadata({proof:result.proof,episode,target,
-      readSourceRevision,readFileCandidate,sourceSnapshots:revisions,readFileMutationRevision,
-      mutationSnapshots:mutations,hasSourceChanged,hasWithdrawalChanged,onMetadataContradiction});
+    const metadata=await verifyMultipartMetadata({ ...metadataOptions, proof:result.proof, episode });
     if(metadata.state!=='verified')return metadata;
-    if (hasWithdrawalChanged?.(result.proof.parts[0]) ||
+    if (providerEvidenceSuperseded(metadata.providerRevisions, readProviderRevision) ||
+        hasWithdrawalChanged?.(result.proof.parts[0]) ||
         result.proof.parts.some(part => hasSourceChanged?.(part))) return sourceGenerationChanged();
     return { ...result, proof:verifiedMultipartProof(result.proof, observationVersion),
       ...(metadata.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) };
@@ -186,7 +222,13 @@ export async function observeFileCandidateTarget({ candidate, target,
       episodeIds, coverage: candidate.coverage ?? episodeIds.map((episodeId) => ({
         episodeId, start: 0, end: 100 })), size: candidate.size,
       sourcePaths: candidate.sourcePaths }] };
-  return observeIndexedTarget({ target, publicLibraryIds, cardIndex,
+  const result = await observeIndexedTarget({ target, publicLibraryIds, cardIndex,
     readShoko: async () => shoko, readPlex, shokoMount, plexMount,
     plexMounts, proveImpl, probeImpl, now, includeProof: true });
+  if (result.state === 'available' &&
+      providerRevisionOlder(candidate.updated,
+        readProviderRevision?.(candidate.fileId) ?? readSourceRevision?.(candidate.fileId)?.updated)) {
+    return sourceGenerationChanged();
+  }
+  return result;
 }

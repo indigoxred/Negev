@@ -184,6 +184,8 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       incomplete = true; continue;
     }
     files.push({ fileId: file.ID, anidbFileId: identity.fileId,
+      ...(typeof file.Updated === 'string' && Number.isFinite(Date.parse(file.Updated))
+        ? { updated: file.Updated } : {}),
       ...(identity.releaseEvidence ? { releaseEvidence: identity.releaseEvidence } : {}),
       ...(identity.releaseEvidence === 'shoko_offline_link'
         ? { releaseId: file.Release.ID } : {}),

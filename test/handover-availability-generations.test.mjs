@@ -7,6 +7,8 @@ import { openDirectAvailabilityQueue } from '../src/availability/direct-availabi
 import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { observeKnownCardAvailability } from '../src/availability/known-card-availability.mjs';
 import { openPlexCardIndex } from '../src/availability/plex-card-index.mjs';
+import { createPlexAvailabilityService } from '../src/availability/plex-availability-service.mjs';
+import { readShokoFileCandidate } from '../src/availability/shoko-file-candidate.mjs';
 import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-worker.mjs';
 import { readShokoOneFile } from '../src/availability/shoko-one-file.mjs';
 import { openTitleCheckLedger } from '../src/availability/title-check-ledger.mjs';
@@ -65,6 +67,123 @@ async function seedBackfill(z) {
   await z.s.tickPublicPlexPage({ libraryId: 102, kind: 'episode' });
   for (let i = 0; i < 6; i++) await z.s.tickFileBackfill();
 }
+
+for (const pathKind of ['exact file', 'episode', 'inventory']) {
+  test('older Shoko revision cannot replace saved evidence via ' + pathKind, async () => {
+    const z = await setup();
+    try {
+      const api = await client(z);
+      await seedBackfill(z);
+      await api.start();
+      for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+      const before = snapshot(z);
+      assert.deepEqual(before.fileProofs, [1001]);
+      assert.equal(before.titleProofs.length, 1);
+      z.clock(700);
+      if (pathKind === 'inventory') {
+        z.x.files[0].Updated = '2026-11-22T00:00:00Z';
+        z.x.files[0].SeriesIDs = [];
+        await z.s.refreshShokoFile(51);
+      } else {
+        const fetchImpl = z.x.config.fetchImpl;
+        const pathname = pathKind === 'episode' ? episodePath(1001) : '/api/v3/File/52';
+        z.x.config.fetchImpl = async (url, init) => {
+          const response = await fetchImpl(url, init);
+          if (!isShokoRead(url, pathname)) return response;
+          const data = await response.json();
+          const file = pathKind === 'episode' ? data.Files[1] : data;
+          file.Updated = '2026-11-22T00:00:00Z';
+          file.Release.CrossReferences[0].PercentageStart = 60;
+          return Response.json(data);
+        };
+        await api.availability();
+      }
+      assert.deepEqual(snapshot(z), before);
+    } finally { await z.finish(); }
+  });
+}
+
+test('a gap with no provider revision needs matching exact-file evidence', async () => {
+  const z = await setup({ guidProbe: false });
+  try {
+    const api = await client(z);
+    await seedBackfill(z);
+    const before = snapshot(z);
+    assert.deepEqual(before.fileProofs, [1001]);
+    const fetchImpl = z.x.config.fetchImpl;
+    z.x.config.fetchImpl = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      if (!isShokoRead(url, episodePath(1001))) return response;
+      const data = await response.json();
+      for (const file of data.Files) delete file.Updated;
+      data.Files[1].Release.CrossReferences[0].PercentageStart = 60;
+      return Response.json(data);
+    };
+    await api.availability();
+    assert.deepEqual(snapshot(z), before);
+  } finally { await z.finish(); }
+});
+
+test('an accepted newer gap stays withdrawn across restart and replay of older metadata', async () => {
+  const z = await setup();
+  try {
+    await seedBackfill(z);
+    assert.equal((await z.api()).state, 'available');
+    const old = structuredClone(z.x.files[1]);
+    z.x.files[1].Updated = '2026-11-24T00:00:00Z';
+    z.x.files[1].Release.CrossReferences[0].PercentageStart = 60;
+    z.clock(700);
+    assert.equal((await z.api()).state, 'unknown');
+    assert.deepEqual(snapshot(z).fileProofs, []);
+    z.x.files[1] = old;
+    await z.reopen();
+    assert.equal((await z.api()).state, 'unknown');
+    const result = await z.s.refreshShokoFile(52);
+    assert.equal(result.reason, 'stale_provider_revision');
+    assert.deepEqual(snapshot(z).fileProofs, []);
+    old.Updated = '2026-11-25T00:00:00Z';
+    await z.s.refreshShokoFile(52);
+    assert.equal((await z.api()).state, 'available');
+  } finally { await z.finish(); }
+});
+
+for (const catchUp of ['exact refresh', 'inventory page']) test(
+  'a timestamp-only provider advance keeps the previous result through ' + catchUp, async () => {
+  const z = await setup();
+  try {
+    const api = await client(z);
+    await seedBackfill(z);
+    await api.start();
+    for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+    const before = snapshot(z);
+    assert.equal(before.titleProofs.length, 1);
+    z.clock(700);
+    await api.start();
+    assert.equal((await z.s.tickTitleCheck()).state, 'page_loaded');
+    for (const file of z.x.files) file.Updated = '2026-11-24T00:00:00Z';
+    await z.s.tickTitleCheck();
+    const waiting = await api.progress();
+    assert.equal(waiting.state, 'checking');
+    assert.equal(waiting.checkedCount, 0);
+    assert.deepEqual(snapshot(z).titleProofs, before.titleProofs);
+    if (catchUp === 'inventory page') {
+      const fetchImpl = z.x.config.fetchImpl;
+      z.x.config.fetchImpl = (url, init) => isShokoRead(url, '/api/v3/File')
+        ? Response.json({ Total: z.x.files.length, List: z.x.files })
+        : fetchImpl(url, init);
+      assert.equal((await z.s.tickShokoInventory()).state, 'recorded');
+    } else {
+      for (const id of [51, 52]) await z.s.refreshShokoFile(id);
+    }
+    assert.deepEqual(snapshot(z).titleProofs, before.titleProofs);
+    z.clock(310_000);
+    for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+    const completed = await api.progress();
+    assert.equal(completed.generation, waiting.generation);
+    assert.equal(completed.state, 'done');
+    assert.equal(completed.recentAvailableCount, 1);
+  } finally { await z.finish(); }
+});
 
 function shareFilesWithSecondEpisode(z) {
   for (const file of z.x.files) {
@@ -189,6 +308,15 @@ for (const { branch, pathname, observedMs, accepted } of [
       // not the timestamp attached to the provider read, supplies the fence.
       await independentlyRefresh(z, fetchImpl, branch === 'episode' ? 52 : 51, observedMs);
       during = snapshot(z);
+      if (branch === 'episode' && !accepted) {
+        // The stale local write was discarded. The exact provider read still
+        // confirms the episode's gap for this observation.
+        z.x.config.fetchImpl = async (nextUrl, nextInit) => {
+          if (!isShokoRead(nextUrl, '/api/v3/File/52')) return fetchImpl(nextUrl, nextInit);
+          z.x.config.fetchImpl = fetchImpl;
+          return Response.json(stale.Files[1]);
+        };
+      }
       return Response.json(stale);
     };
     const result = await api.availability();
@@ -799,6 +927,53 @@ for (const guidProbe of [false, true]) {
   }
 }
 
+test('a GUID scalar recheck rejects an older provider revision after a concurrent gap', async () => {
+  const z = await setup();
+  let peer;
+  try {
+    shareFilesWithSecondEpisode(z);
+    fileCoversSecondEpisode(z, 52);
+    await seedFiles(z);
+    await z.s.tickPublicPlexPage({ libraryId: 102, kind: 'episode' });
+    const api = await client(z);
+    assert.equal((await api.availability(1002)).state, 'available');
+
+    const fetchImpl = z.x.config.fetchImpl;
+    peer = await z.openPeer(fetchImpl);
+    const search = await peer.app.inject({ url: '/api/catalogue/search?q=Example', headers: z.headers });
+    assert.equal(search.statusCode, 200, search.body);
+    const peerApi = await client({ s: peer, headers: z.headers });
+    const original = z.x.files[1];
+    const newer = structuredClone(original);
+    newer.Updated = '2026-11-24T00:00:00Z';
+    newer.Release.CrossReferences[0].PercentageStart = 60;
+    let cardReads = 0;
+    let gap;
+    z.clock(700);
+    z.x.config.fetchImpl = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      if (url.hostname === 'plex' && url.pathname === '/library/metadata/500' && ++cardReads === 2) {
+        // The scalar request has already captured its episode snapshot.
+        z.x.files[1] = newer;
+        try { gap = await peerApi.availability(); }
+        finally { z.x.files[1] = original; }
+      }
+      return response;
+    };
+
+    const delayed = await api.availability(1002);
+    assert.equal(cardReads, 2);
+    assert.equal(gap?.state, 'unknown');
+    const inventory = openShokoInventoryLedger(z.x.config.dbPath);
+    try { assert.equal(inventory.getProviderRevision(52), newer.Updated); }
+    finally { inventory.close(); }
+    assert.equal(delayed.state, 'unknown');
+  } finally {
+    await peer?.close();
+    await z.finish();
+  }
+});
+
 async function addAlternateMedia(z) {
   const secondary = structuredClone(z.x.files);
   const secondaryMedia = structuredClone(z.x.card.Media[0]);
@@ -824,6 +999,41 @@ async function addAlternateMedia(z) {
   for (const file of secondary) assert.equal((await z.s.refreshShokoFile(file.ID)).state, 'recorded_file');
   return secondary;
 }
+
+test('a competing gap preserves the exact read budget for a complete file-centric Media', async () => {
+  const z = await setup({ guidProbe: false });
+  let observer, inventory;
+  try {
+    const [, alternate] = await addAlternateMedia(z);
+    alternate.Release.CrossReferences[0].PercentageStart = 60;
+    Object.assign(z.x.card.Media[1].Part[0], { file: z.x.card.Media[0].Part[0].file });
+    z.x.files.push(alternate);
+    await seedBackfill(z);
+    inventory = openShokoInventoryLedger(z.x.config.dbPath);
+    observer = createPlexAvailabilityService({ ...z.x.config,
+      readSourceRevision: id => inventory.getFile(id),
+      readProviderRevision: id => inventory.getProviderRevision(id),
+      readWitnessVersion: () => inventory.getWitnessVersion(),
+      onMetadataContradiction: input => inventory.withdrawContradictedProofs({ ...input, observedMs: 700 }),
+    });
+    const candidate = await readShokoFileCandidate({ baseUrl: z.x.config.shokoBaseUrl,
+      apiKey: 'synthetic', fileId: 51, fetchImpl: z.x.config.fetchImpl });
+    const target = { anidbId: 42, episodeId: 1001, kind: 'series' };
+    assert.deepEqual(await observer.observeFileCandidate({
+      candidate: { ...candidate, updated: '2026-11-22T00:00:00Z' }, target,
+    }), { state: 'unknown', reason: 'source_generation_changed' });
+    const budget = { cardReads: 0, physicalProbes: 0, sourceReads: 6 };
+    const result = await observer.observeFileCandidate({ candidate, target, budget });
+    assert.equal(result.state, 'available');
+    assert.equal(result.proof.mediaId, 700);
+    assert.equal(budget.sourceReads, 8);
+    assert.equal(budget.gapSourceReads, 2);
+  } finally {
+    observer?.close();
+    inventory?.close();
+    await z.finish();
+  }
+});
 
 test('unscoped HTTP read retires a fully observed gapped Media while returning the healthy Media', async () => {
   const z = await setup({ guidProbe: false });

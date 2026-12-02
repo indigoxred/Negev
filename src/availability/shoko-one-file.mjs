@@ -30,6 +30,7 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
     }
     const raw=await readBoundedJson(response,100_000);
     const item = normalizeShokoFile(raw);
+    let metadataHint;
     // A targeted XRefs response can contradict a proof without changing
     // Shoko's Updated field. Retain a canonical fingerprint of the metadata
     // actually returned; missing optional fields never invent an observation.
@@ -62,6 +63,7 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
       const checksums = Array.isArray(raw.Hashes) ? raw.Hashes.filter(hash => hash?.Type === 'ED2K') : [];
       if (candidate.state === 'candidate' && coverage && candidate.pairs.length === item.pairs.length &&
           checksums.length === 1 && /^[a-f0-9]{32}$/i.test(checksums[0].Value)) {
+        if (includePaths) metadataHint = { size: candidate.size, sourcePaths: [...candidate.sourcePaths].sort() };
         const ranges = item.pairs.map(({ anidbId, episodeId }) => {
           const { start, end } = coverage.find(range => range.episodeId === episodeId);
           return [anidbId, episodeId, start, end];
@@ -74,6 +76,7 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
     const observedPaths=includePaths&&Array.isArray(raw?.Locations)&&raw.Locations.length<=20
       ? raw.Locations.filter(l=>l?.FileID===fileId&&l.IsAccessible===true&&Number.isSafeInteger(l.ManagedFolderID)&&l.ManagedFolderID>0&&typeof l.RelativePath==='string')
         .map(l=>({ManagedFolderID:l.ManagedFolderID,RelativePath:normalizeManagedRelativePath(l.RelativePath)})).filter(l=>l.RelativePath!==null) : [];
-    return item?.fileId === fileId ? { state: 'file', item, ...(includePaths?{observedPaths}:{}) } : { state: 'unavailable' };
+    return item?.fileId === fileId ? { state: 'file', item, ...(includePaths?{observedPaths}:{}) ,
+      ...(metadataHint ? { metadataHint } : {}) } : { state: 'unavailable' };
   } catch { return { state: 'unavailable' }; }
 }

@@ -6,7 +6,9 @@ import { createPlexCardPageWorker, indexPlexCardPage,
   retryOnePlexCard } from './plex-card-page-worker.mjs';
 import { observeIndexedTarget } from './observe-indexed-target.mjs';
 import { observeFileCandidateTarget, sourceGenerationChanged, verifiedMultipartProof,
-  verifyMultipartMetadata } from './observe-file-candidate-target.mjs';
+  verifyMultipartMetadata, verifyGapBeforeWithdrawal,
+  providerEvidenceSuperseded } from './observe-file-candidate-target.mjs';
+import { providerRevisionOlder } from './shoko-provider-revision.mjs';
 import { readShokoFileCandidate } from './shoko-file-candidate.mjs';
 import { observePublicTarget } from './observe-public-target.mjs';
 import { readPlexGuidCards } from './plex-guid-cards.mjs';
@@ -39,7 +41,7 @@ const validSections = (sections) => sections &&
 export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   shokoApiKey, plexBaseUrl, plexToken, publicSections, shokoMount,
   plexMount, plexMounts, guidProbe = false, sourcePolicy = null,
-  fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision,
+  fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision, readProviderRevision,
   readFileMutationRevision, readWitnessVersion, hasWitnessMutation,
   hasMultipartWithdrawal, onMetadataContradiction } = {}) {
   if (!validSections(publicSections) ||
@@ -196,7 +198,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     };
   };
   const indexProvenGuidCard = async (result, target, shoko, generation, sourceSnapshots,
-    mutationSnapshots, { sourceFence, authorizeCommit, fetchForOperation }) => {
+    mutationSnapshots, { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged }) => {
     const proof = result?.proof;
     if (result?.state !== 'available' || !validId(proof?.libraryId) ||
         !validId(proof.ratingKey) || !validId(proof.partId) ||
@@ -218,7 +220,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         shokoMount, plexMount, plexMounts,
         readShoko: shoko ? async () => shoko : input => readShoko(input, fetchForOperation),
         readPlex: async () => card,
-        onMetadataContradiction: sourceFence.onMetadataContradiction });
+        onMetadataContradiction: verifyGap });
       if (rechecked.reason === 'source_generation_changed') return sourceGenerationChanged();
       if (rechecked.state !== 'available' ||
           rechecked.proof?.fileId !== proof.fileId ||
@@ -229,17 +231,18 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if(result.multipart){
         const episode = shoko ?? await readShoko(target, fetchForOperation);
         metadata=await verifyMultipartMetadata({proof:rechecked.proof,episode,target,
-          readSourceRevision, sourceSnapshots, readFileMutationRevision, mutationSnapshots, ...sourceFence,
+          readSourceRevision, readProviderRevision, sourceSnapshots, readFileMutationRevision, mutationSnapshots, ...sourceFence,
           readFileCandidate: input => readShokoFileCandidate({ baseUrl: shokoBaseUrl,
             apiKey: shokoApiKey, ...input, fetchImpl: fetchForOperation }) });
         if(metadata.state!=='verified')return metadata;
-        if (sourceFence.hasWithdrawalChanged(rechecked.proof.parts[0]) ||
+        if (providerEvidenceSuperseded(metadata.providerRevisions, readProviderRevision) ||
+            sourceFence.hasWithdrawalChanged(rechecked.proof.parts[0]) ||
             rechecked.proof.parts.some(sourceFence.hasSourceChanged)) return sourceGenerationChanged();
       }
       const denied = authorizeCommit?.();
       if (denied) return denied;
       if(!sameScope(generation)) return changedCard();
-      if (!result.multipart && sourceFence.hasSourceChanged(rechecked.proof)) return sourceGenerationChanged();
+      if (!result.multipart && scalarSourceChanged(rechecked.proof)) return sourceGenerationChanged();
       const saved=index.recordCard({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey, kind, parts: card.parts,
         observedMs, expectedRevision });
@@ -258,9 +261,13 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     // Internal file-centric path: the caller must obtain this candidate from
     // a fresh Shoko file read. The exact Plex card and physical part are still
     // rechecked before returning proof.
-    async observeFileCandidate({ candidate, target, budget, readSourceRevision } = {}) {
+    async observeFileCandidate({ candidate, target, budget, readSourceRevision: readCandidateSource } = {}) {
       if ((await ensureScope()).state !== 'ready') return {state:'busy',reason:'public_scope_unverified'};
       const generation=scopeGeneration;
+      if (validId(candidate?.fileId) &&
+          (providerRevisionOlder(candidate.updated, readProviderRevision?.(candidate.fileId) ??
+              readSourceRevision?.(candidate.fileId)?.updated) ||
+            (readCandidateSource && !readCandidateSource(candidate.fileId)))) return sourceGenerationChanged();
       const shared = budget ?? { cardReads: 0, physicalProbes: 0 };
       if (!Number.isSafeInteger(shared.cardReads) || shared.cardReads < 0 ||
           shared.cardReads > 10 ||
@@ -269,7 +276,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           (shared.episodeReads !== undefined && (!Number.isSafeInteger(shared.episodeReads) ||
             shared.episodeReads < 0 || shared.episodeReads > 2)) ||
           (shared.sourceReads !== undefined && (!Number.isSafeInteger(shared.sourceReads) ||
-            shared.sourceReads < 0 || shared.sourceReads > 8))) {
+            shared.sourceReads < 0 || shared.sourceReads > 8)) ||
+          (shared.gapSourceReads !== undefined && (!Number.isSafeInteger(shared.gapSourceReads) ||
+            shared.gapSourceReads < 0 || shared.gapSourceReads > 8))) {
         throw new TypeError('Invalid file availability read budget');
       }
       if (shared.cardReads === 10 || shared.physicalProbes === 64) {
@@ -290,16 +299,20 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const publicLibraryIds = target?.kind === 'movie'
         ? [...publicSections.episode, ...publicSections.movie]
         : publicSections.episode;
+      const readBudgetedFile = counter => input => {
+        if ((shared[counter] ?? 0) >= 8) return { state: 'unknown', reason: 'read_budget_exhausted' };
+        shared[counter] = (shared[counter] ?? 0) + 1;
+        return readShokoFileCandidate({ baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...input, fetchImpl });
+      };
       try {
         const result=await observeFileCandidateTarget({ candidate, target,
           publicLibraryIds, cardIndex: scopedIndex(generation), readPlex: readBudgetedCard,
-          probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now, readSourceRevision, readFileMutationRevision,
+          probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now,
+          readSourceRevision: readCandidateSource ?? readSourceRevision, readProviderRevision, readFileMutationRevision,
           ...startSourceFence(target, generation),
-          readFileCandidate: input => {
-            if((shared.sourceReads??0)>=8)return {state:'unknown',reason:'read_budget_exhausted'};
-            shared.sourceReads=(shared.sourceReads??0)+1;
-            return readShokoFileCandidate({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...input,fetchImpl});
-          },
+          readFileCandidate: readBudgetedFile('sourceReads'),
+          // A competing gap must not spend the selected proof's read budget.
+          readGapCandidate: readBudgetedFile('gapSourceReads'),
           readShoko: input => {
             if ((shared.episodeReads ?? 0) >= 2) return { state: 'unknown', reason: 'read_budget_exhausted' };
             shared.episodeReads = (shared.episodeReads ?? 0) + 1;
@@ -391,14 +404,28 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       // A supplied episode snapshot was read by another operation, so it
       // cannot authorize a withdrawal under this operation's later fence.
       const sourceFence = startSourceFence(target, generation, !observedShoko, authorizeCommit);
-      const { onMetadataContradiction } = sourceFence;
       const fetchForOperation = authorizeCommit ? (url, options) => {
         if (authorizeCommit()) throw new Error('Account access changed');
         return fetchImpl(url, options);
       } : fetchImpl;
-      const observation = { sourceFence, authorizeCommit, fetchForOperation };
       const readTargetCard = input => readCard(input, fetchForOperation);
       let shoko = observedShoko, sourceSnapshots, mutationSnapshots;
+      const gapReads = new Map();
+      const verifyGap = sourceFence.onMetadataContradiction && (gap =>
+        verifyGapBeforeWithdrawal({ ...sourceFence, target, readSourceRevision, readProviderRevision,
+          sourceSnapshots, readFileMutationRevision, mutationSnapshots,
+          readFileCandidate: ({ fileId }) => {
+            if (!gapReads.has(fileId)) {
+              if (gapReads.size >= 8) return { state: 'unknown', reason: 'read_budget_exhausted' };
+              gapReads.set(fileId, readShokoFileCandidate({ baseUrl: shokoBaseUrl,
+                apiKey: shokoApiKey, fileId, fetchImpl: fetchForOperation }));
+            }
+            return gapReads.get(fileId);
+          } })(gap));
+      const scalarSourceChanged = proof => proof && (sourceFence.hasSourceChanged(proof) ||
+        providerRevisionOlder(shoko?.files?.find(file => file.fileId === proof.fileId)?.updated,
+          readProviderRevision?.(proof.fileId) ?? readSourceRevision?.(proof.fileId)?.updated));
+      const observation = { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged };
       const snapshotShoko = episode => {
         if(!sourceSnapshots && episode?.state==='ok' && Array.isArray(episode.files)) {
           if(readFileMutationRevision)mutationSnapshots=new Map(episode.files.map(file=>[file.fileId,readFileMutationRevision(file.fileId)]));
@@ -442,13 +469,13 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           if (cards.length > 0) {
             const result = await observePublicTarget({ target, publicLibraryIds,
               knownCards: cards, shokoMount, plexMount, plexMounts,
-              readShoko: async () => shoko, readPlex: readTargetCard, onMetadataContradiction });
+              readShoko: async () => shoko, readPlex: readTargetCard, onMetadataContradiction: verifyGap });
             denied = authorizeCommit?.();
             if (denied) return denied;
             if (result.reason === 'source_generation_changed') return sourceGenerationChanged();
             if (result.state === 'available') {
               if(!sameScope(generation))return changedCard();
-              if (!result.multipart && sourceFence.hasSourceChanged(result.proof)) return sourceGenerationChanged();
+              if (!result.multipart && scalarSourceChanged(result.proof)) return sourceGenerationChanged();
               return publicResult(includeProof || result.multipart === true
                 ? await indexProvenGuidCard(result, target, shoko, generation,
                   sourceSnapshots, mutationSnapshots, observation) : result,
@@ -463,12 +490,12 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         includeProof: true,
         cardIndex: scopedIndex(generation, authorizeCommit), shokoMount, plexMount, plexMounts,
         readShoko: readObservedShoko,
-        readPlex: readTargetCard, onMetadataContradiction });}catch{return changedCard();}
+        readPlex: readTargetCard, onMetadataContradiction: verifyGap });}catch{return changedCard();}
       denied = authorizeCommit?.();
       if (denied) return denied;
       if(!sameScope(generation))return changedCard();
       if (result.reason === 'source_generation_changed') return sourceGenerationChanged();
-      if (result.state === 'available' && !result.multipart && sourceFence.hasSourceChanged(result.proof)) {
+      if (result.state === 'available' && !result.multipart && scalarSourceChanged(result.proof)) {
         return sourceGenerationChanged();
       }
       if(result.state!=='available' && discoveryIncomplete)return {state:'unknown',reason:'observer_incomplete'};

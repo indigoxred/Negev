@@ -16,6 +16,26 @@ const provisional = { fileId: 10, updated: '2026-10-31T00:00:00Z',
 const linked = { ...provisional, updated: '2026-10-31T01:00:00Z', state: 'linked',
   pairs: [{ anidbId: 42, episodeId: 1001 }] };
 
+test('stale metadata on successive inventory pages still proves the file was present', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-shoko-stale-page-'));
+  const ledger = openShokoInventoryLedger(path.join(dir, 'inventory.sqlite'));
+  try {
+    const newer = { ...linked, updated: '2026-10-31T01:00:00.0000002Z' };
+    const older = { ...provisional, updated: '2026-10-31T12:00:00.0000001+11:00' };
+    ledger.recordFileObservation({ item: newer, observedMs: 1 });
+    ledger.recordFileObservation({ item: { ...linked, fileId: 11 }, observedMs: 1 });
+    const page = { state: 'page', page: 1, total: 1, items: [older] };
+    for (const observedMs of [100, 200]) {
+      assert.equal(ledger.recordPage({ expected: ledger.getCursor(), result: page, observedMs }).state,
+        'recorded');
+    }
+    assert.equal(ledger.getFile(10).updated, newer.updated);
+    assert.equal(ledger.getFile(10).state, 'linked');
+    assert.equal(ledger.getFile(10).observedMs, 1);
+    assert.equal(ledger.getFile(11).state, 'unverified');
+  } finally { ledger.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test('oldest provisional file is offered for a paced recognition recheck', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-shoko-provisional-'));
   const ledger = openShokoInventoryLedger(path.join(dir, 'inventory.sqlite'));

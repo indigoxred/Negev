@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { includesProvenFile } from './multipart-availability.mjs';
+import { compareProviderRevisions } from './shoko-provider-revision.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -102,7 +103,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
     }
     if (candidate?.state === 'unavailable') return sourceReadFailed();
     if (candidate?.state !== 'candidate' || candidate.fileId !== fileId ||
-        candidate.updated !== source.updated || !validId(candidate.size) ||
+        compareProviderRevisions(candidate.updated, source.updated) !== 0 || !validId(candidate.size) ||
         !Array.isArray(candidate.pairs) || candidate.pairs.length < 1 ||
         candidate.pairs.length > 100 || candidate.pairs.some((pair) =>
           !validId(pair?.anidbId) || !validId(pair.episodeId))) {

@@ -296,6 +296,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       plexObserver = createPlexAvailabilityService({ dbPath,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
         readSourceRevision:fileId=>inventory.getFile(fileId),
+        readProviderRevision: fileId => inventory.getProviderRevision(fileId),
         readFileMutationRevision:fileId=>inventory.getFileMutationRevision(fileId),
         readWitnessVersion: () => inventory.getWitnessVersion(),
         hasWitnessMutation: (part, version, target) => inventory.hasWitnessMutation(part, version, target),
@@ -341,6 +342,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     };
     const inventoryWorker = createShokoInventoryWorker({ ledger: inventory, now,
       onChangedFile: enqueueChangedFile,
+      readFile: fileId => metadata.run(() => readShokoOneFile({
+        baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fileId, fetchImpl, includePaths: true,
+      })),
       readPage: (input) => metadata.run(() => readShokoFilePage({
         baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...input,
         includeHints: shokoInventoryHints, fetchImpl,

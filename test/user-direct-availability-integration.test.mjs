@@ -22,6 +22,7 @@ test('a signed-in user sees a manual Shoko import only after exact public Plex d
     accounts.close();
     const digest = 'A'.repeat(32);
     let linked = true;
+    let revision = 0;
     let deleted = false;
     let queueCalls = 0;
     const fetchImpl = async (url) => {
@@ -39,8 +40,7 @@ test('a signed-in user sees a manual Shoko import only after exact public Plex d
       }
       if (url.hostname === 'shoko' && url.pathname === '/api/v3/File/51') {
         if (deleted) return new Response(null, { status: 404 });
-        return Response.json({ ID: 51, Updated: linked
-          ? '2026-10-31T00:00:00Z' : '2026-10-31T00:01:00Z',
+        return Response.json({ ID: 51, Updated: new Date(Date.UTC(2026, 9, 31, 0, revision)).toISOString(),
         SeriesIDs: linked ? [{ SeriesID: { AniDB: 42 },
           EpisodeIDs: [{ AniDB: 1001 }] }] : [] });
       }
@@ -167,6 +167,7 @@ test('a signed-in user sees a manual Shoko import only after exact public Plex d
       'verified_recently');
     assert.equal(history.json().items[0].progress.publicVerifiedTargets, 1);
     linked = false;
+    revision++;
     assert.equal((await service.refreshShokoFile(51)).state, 'recorded_file');
     assert.deepEqual(service.getDirectAvailabilityStatus({
       anidbId: 42, episodeId: 1001 }), { state: 'unknown' });
@@ -184,6 +185,7 @@ test('a signed-in user sees a manual Shoko import only after exact public Plex d
       headers: { cookie } })).json(), { state: 'unknown',
       reason: 'evidence_incomplete' });
     linked = true;
+    revision++;
     assert.equal((await service.refreshShokoFile(51)).state, 'recorded_file');
     assert.equal((await service.tickDirectAvailability()).result, 'available');
     deleted = true;
