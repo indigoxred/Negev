@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { activeRequestOwnerSql, requestAccessHold } from '../acquisition/request-owner.mjs';
+import { activeRequestOwnerSql, requestAccessHold, uncertainRequestOwnerSql } from '../acquisition/request-owner.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { initializeReleaseControl, readReleaseControl, updateReleaseControl, updateReleasePreference } from '../acquisition/release-control.mjs';
 import { checkPreferredRelease, getPreferredFallback, closePreferredWaits, getPreferredWait } from '../acquisition/preferred-release.mjs';
@@ -135,12 +135,15 @@ export function openRequestLedger(dbPath) {
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id`);
   const get = db.prepare(`SELECT id,requester_id,title,anidb_id,kind,monitor_future,watch_closed,cancelled_ms,created_ms,status,reason
     FROM requests WHERE id=?`);
-  const listOwn = db.prepare(`SELECT id FROM requests WHERE requester_id=? AND id<?
-    ORDER BY id DESC LIMIT ?`);
-  const listWatching = db.prepare(`SELECT id FROM requests WHERE requester_id=? AND id<?
-    AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL ORDER BY id DESC LIMIT ?`);
-  const listHistory = db.prepare(`SELECT id FROM requests WHERE requester_id=? AND id<?
-    AND (monitor_future=0 OR watch_closed=1 OR cancelled_ms IS NOT NULL) ORDER BY id DESC LIMIT ?`);
+  const listOwnRequests = (view, requesterId, beforeId, limit) => {
+    const viewFilter = view === 'watching' ? 'AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL'
+      : view === 'history' ? 'AND (monitor_future=0 OR watch_closed=1 OR cancelled_ms IS NOT NULL)' : '';
+    return db.prepare(`SELECT r.id FROM requests r WHERE requester_id=? AND r.id<?
+      AND NOT ${uncertainRequestOwnerSql(db, 'r')} ${viewFilter} ORDER BY r.id DESC LIMIT ?`)
+      .all(requesterId, beforeId, limit);
+  };
+  const ownershipUncertain = requestId => Boolean(db.prepare(`SELECT 1 FROM requests r
+    WHERE r.id=? AND ${uncertainRequestOwnerSql(db, 'r')}`).get(requestId));
   const listAllRequests = db.prepare(`SELECT id FROM requests WHERE id<? ORDER BY id DESC LIMIT ?`);
   const listAllWatching = db.prepare(`SELECT id FROM requests WHERE id<?
     AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL ORDER BY id DESC LIMIT ?`);
@@ -192,7 +195,7 @@ export function openRequestLedger(dbPath) {
       }
       return transact(() => {
         const row = cancelRow.get(requestId);
-        if (!row || row.requester_id !== requesterId) return held('request_not_found');
+        if (!row || row.requester_id !== requesterId || ownershipUncertain(requestId)) return held('request_not_found');
         if (row.cancelled_ms !== null) return { state: 'cancelled', requestId };
         if (attemptTable.get() && db.prepare(
           'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId)) {
@@ -211,13 +214,10 @@ export function openRequestLedger(dbPath) {
           !['mine', 'all'].includes(scope)) {
         throw new TypeError('Invalid request history page');
       }
-      const statement = scope === 'all'
-        ? view === 'watching' ? listAllWatching :
-          view === 'history' ? listAllHistory : listAllRequests
-        : view === 'watching' ? listWatching :
-          view === 'history' ? listHistory : listOwn;
-      const rows = scope === 'all' ? statement.all(beforeId, limit + 1)
-        : statement.all(requesterId, beforeId, limit + 1);
+      const all = view === 'watching' ? listAllWatching :
+        view === 'history' ? listAllHistory : listAllRequests;
+      const rows = scope === 'all' ? all.all(beforeId, limit + 1)
+        : listOwnRequests(view, requesterId, beforeId, limit + 1);
       const items = rows.slice(0, limit).map((row) => this.getRequest(row.id));
       return { items, nextBeforeId: rows.length > limit ? items.at(-1).id : null };
     },
@@ -310,6 +310,7 @@ export function openRequestLedger(dbPath) {
       }
       const existing = findRequest.get(requesterId, requestKey);
       if (!existing) return null;
+      if (ownershipUncertain(existing.id)) return held('idempotency_key_conflict');
       if (existing.cancelled_ms !== null) return held('request_cancelled');
       if (existing.command_key !== commandKey) return held('idempotency_key_conflict');
       return { state: 'held', reason: REASON, requestId: existing.id,
@@ -343,6 +344,7 @@ export function openRequestLedger(dbPath) {
       return transact(() => {
         const existing = findRequest.get(requesterId, requestKey);
         if (existing) {
+          if (ownershipUncertain(existing.id)) return held('idempotency_key_conflict');
           if (existing.cancelled_ms !== null) return held('request_cancelled');
           if (existing.command_key !== commandKey ||
               existing.anidb_id !== item.anidbId || existing.kind !== item.kind ||
@@ -387,10 +389,12 @@ export function openRequestLedger(dbPath) {
     getRequest(requestId) {
       if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new TypeError('Invalid request ID');
       const row = get.get(requestId);
-      const canCancel = row?.cancelled_ms === null &&
+      const uncertain = row?.watch_closed === 1 && ownershipUncertain(requestId);
+      const canCancel = row?.cancelled_ms === null && !uncertain &&
         !(attemptTable.get() && db.prepare(
           'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId));
-      return row ? { id: row.id, requesterId: row.requester_id, anidbId: row.anidb_id,
+      return row ? { id: row.id, requesterId: uncertain ? null : row.requester_id, anidbId: row.anidb_id,
+        ...(uncertain ? { ownershipUncertain: true } : {}),
         ...(row.title === null ? {} : { title: row.title }),
         kind: row.kind, monitorFuture: Boolean(row.monitor_future),
         watchClosed: Boolean(row.watch_closed), canCancel,

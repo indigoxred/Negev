@@ -10,6 +10,7 @@ import { observeFileCandidateTarget, sourceGenerationChanged, verifiedMultipartP
   providerEvidenceSuperseded } from './observe-file-candidate-target.mjs';
 import { providerRevisionOlder } from './shoko-provider-revision.mjs';
 import { readShokoFileCandidate } from './shoko-file-candidate.mjs';
+import { readShokoOneFile } from './shoko-one-file.mjs';
 import { observePublicTarget } from './observe-public-target.mjs';
 import { readPlexGuidCards } from './plex-guid-cards.mjs';
 import { probeFirstTimePublicSections } from
@@ -36,13 +37,45 @@ const validSections = (sections) => sections &&
   new Set([...sections.episode, ...sections.movie]).size ===
     sections.episode.length + sections.movie.length;
 
+async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
+  readSavedMultipart, readExactFile, readProviderRevision, onMetadataContradiction }) {
+  if (episode?.state !== 'ok' || episode.complete !== true ||
+      !validId(episode.shokoEpisodeId) || !validId(episode.shokoSeriesId)) return;
+  const linked = new Set(episode.files.map(file => file.fileId));
+  const exactReads = new Map();
+  const omissions = [];
+  for (const parts of readSavedMultipart(target)) {
+    if (!publicLibraryIds.includes(parts[0].libraryId) ||
+        (target.fileId !== undefined && !parts.some(part => part.fileId === target.fileId &&
+          (target.storageKey === undefined || part.storageKey === target.storageKey)))) continue;
+    for (const part of parts) {
+      if (linked.has(part.fileId)) continue;
+      if (!exactReads.has(part.fileId)) {
+        if (exactReads.size >= 8) continue;
+        exactReads.set(part.fileId, await readExactFile(part.fileId));
+      }
+      const exact = exactReads.get(part.fileId);
+      if (exact?.state !== 'file' || exact.explicitLinks !== true ||
+          exact.item.pairs.some(pair => pair.anidbId === target.anidbId && pair.episodeId === target.episodeId) ||
+          providerRevisionOlder(exact.item.updated, readProviderRevision?.(part.fileId)) ||
+          providerRevisionOlder(exact.item.updated, part.sourceUpdated)) continue;
+      omissions.push({ parts, contradicted: [part],
+        providerRevisions: [{ fileId: part.fileId, updated: exact.item.updated }] });
+      break;
+    }
+  }
+  // Check all saved Media against one fence before advancing the provider
+  // revision for an omitted file that may belong to several Media.
+  if (omissions.length) onMetadataContradiction({ omissions });
+}
+
 // Isolated read-only composition. It needs explicit public sections and private
 // service credentials. Nothing schedules its ticks or exposes it to users yet.
 export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   shokoApiKey, plexBaseUrl, plexToken, publicSections, shokoMount,
   plexMount, plexMounts, guidProbe = false, sourcePolicy = null,
   fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision, readProviderRevision,
-  readFileMutationRevision, readWitnessVersion, hasWitnessMutation,
+  readFileMutationRevision, readWitnessVersion, hasWitnessMutation, readSavedMultipart,
   hasMultipartWithdrawal, onMetadataContradiction } = {}) {
   if (!validSections(publicSections) ||
       typeof shokoBaseUrl !== 'string' || !shokoBaseUrl ||
@@ -438,8 +471,17 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       };
       if(shoko)snapshotShoko(shoko);
       const readObservedShoko=async input=>{
-        if(!shoko)shoko=await readShoko(input, fetchForOperation);
-        return snapshotShoko(shoko);
+        if (!shoko) {
+          shoko = snapshotShoko(await readShoko(input, fetchForOperation));
+          if (sourceFence.onMetadataContradiction && readSavedMultipart) {
+            await withdrawOmittedMultipart({ target, episode: shoko, publicLibraryIds,
+              readSavedMultipart, onMetadataContradiction: sourceFence.onMetadataContradiction,
+              readProviderRevision: fileId => readProviderRevision?.(fileId) ?? readSourceRevision?.(fileId)?.updated,
+              readExactFile: fileId => readShokoOneFile({ baseUrl: shokoBaseUrl,
+                apiKey: shokoApiKey, fileId, includeLinkEvidence: true, fetchImpl: fetchForOperation }) });
+          }
+        }
+        return shoko;
       };
       let discoveryIncomplete=false;
       if (guidProbe) {

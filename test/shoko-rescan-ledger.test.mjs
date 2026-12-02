@@ -164,6 +164,35 @@ test('retry scheduling cannot clear an existing review without exact playback su
  }finally{await saved.close();}
 });
 
+test('Shoko review lists only attempts with active claims and retains the historical journal', async () => {
+  const saved = await fixture();
+  const db = new DatabaseSync(saved.dbPath);
+  try {
+    const { rescan, attemptId, files } = saved;
+    const item = { attemptId, fileName: files[0].name, fileId: 81 };
+    rescan.observeFile({ ...item, nowMs: 300209 });
+    rescan.recordObservation({ attemptId, state: 'unresolved',
+      reason: 'shoko_unrecognized_file', nowMs: 300210 });
+    rescan.endAttempt({ attemptId, review: true, nowMs: 300210 });
+    assert.deepEqual(rescan.listReviewNeeded().map(row => row.attemptId), [attemptId]);
+    const events = rescan.listEvents({ attemptId });
+    assert.equal(events.length, 1);
+
+    const setActive = db.prepare('UPDATE acquisition_target_claims SET active=? WHERE attempt_id=?');
+    setActive.run(0, attemptId);
+    assert.deepEqual(rescan.listReviewNeeded(), []);
+    assert.equal(rescan.getAttemptStatus(attemptId), 'review');
+    assert.equal(rescan.getObservation(attemptId).reason, 'shoko_unrecognized_file');
+    assert.deepEqual(rescan.listEvents({ attemptId }), events);
+
+    setActive.run(1, attemptId);
+    assert.deepEqual(rescan.listReviewNeeded().map(row => row.attemptId), [attemptId]);
+  } finally {
+    db.close();
+    await saved.close();
+  }
+});
+
 
 test('urgent recovery can lead historical backfill while ordinary turns retain age ordering',async()=>{
  const saved=await fixture();let d;try{const requests=openRequestLedger(saved.dbPath);const urgent=requests.submit({requesterId:2,requestKey:'urgent',nowMs:400000000,intent:{state:'ready',anidbId:43,kind:'series',monitorFuture:false,episodeIds:saved.files.flatMap(f=>f.episodeIds)}});requests.close();d=new DatabaseSync(saved.dbPath);const id=Number(d.prepare(`INSERT INTO acquisition_attempts(request_id,anidb_id,indexer_id,candidate_digest,status,torrent_hash,created_ms,updated_ms) SELECT ?,anidb_id+1,indexer_id,?,status,torrent_hash,400000000,400000000 FROM acquisition_attempts WHERE id=?`).run(urgent.requestId,'b'.repeat(64),saved.attemptId).lastInsertRowid);

@@ -157,6 +157,7 @@ for (const catchUp of ['exact refresh', 'inventory page']) test(
     for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
     const before = snapshot(z);
     assert.equal(before.titleProofs.length, 1);
+    assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
     z.clock(700);
     await api.start();
     assert.equal((await z.s.tickTitleCheck()).state, 'page_loaded');
@@ -176,12 +177,17 @@ for (const catchUp of ['exact refresh', 'inventory page']) test(
       for (const id of [51, 52]) await z.s.refreshShokoFile(id);
     }
     assert.deepEqual(snapshot(z).titleProofs, before.titleProofs);
+    assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
+    await z.reopen();
+    assert.deepEqual(await (await client(z)).counts(), { detail: 1, library: 1 });
     z.clock(310_000);
     for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
     const completed = await api.progress();
     assert.equal(completed.generation, waiting.generation);
     assert.equal(completed.state, 'done');
     assert.equal(completed.recentAvailableCount, 1);
+    z.clock(1_800_601);
+    assert.equal((await api.counts()).library, 0, 'corroboration did not extend playback evidence');
   } finally { await z.finish(); }
 });
 
@@ -999,6 +1005,168 @@ async function addAlternateMedia(z) {
   for (const file of secondary) assert.equal((await z.s.refreshShokoFile(file.ID)).state, 'recorded_file');
   return secondary;
 }
+
+function omitMultipartComponent(z, evidence = 'confirmed') {
+  const fetchImpl = z.x.config.fetchImpl;
+  const omitted = structuredClone(z.x.files[1]);
+  omitted.Updated = evidence === 'older' ? '2026-11-22T00:00:00Z' : '2026-11-24T00:00:00Z';
+  omitted.SeriesIDs = [];
+  omitted.Release.CrossReferences = [];
+  z.x.config.fetchImpl = async (url, init) => {
+    if (isShokoRead(url, episodePath(1001))) {
+      const response = await fetchImpl(url, init);
+      const body = await response.json();
+      body.Files = body.Files.filter(file => file.ID !== omitted.ID);
+      if (evidence === 'partial episode') body.Files.push({ ID: omitted.ID, IsIgnored: false });
+      return Response.json(body);
+    }
+    if (isShokoRead(url, '/api/v3/File/' + omitted.ID)) {
+      if (evidence === 'file unavailable') return new Response(null, { status: 503 });
+      if (evidence === 'file still linked') return fetchImpl(url, init);
+      if (evidence === 'partial file') delete omitted.SeriesIDs;
+      if (evidence === 'partial file summary') return Response.json({
+        ID: omitted.ID, Updated: omitted.Updated, SeriesIDs: [],
+      });
+      return Response.json(omitted);
+    }
+    return fetchImpl(url, init);
+  };
+}
+
+for (const guidProbe of [true, false]) {
+  test('a confirmed omitted component withdraws saved proofs through lookup ' + (guidProbe ? 'GUID' : 'index'), async () => {
+    const z = await setup({ guidProbe });
+    try {
+      await seedBackfill(z);
+      const api = await client(z);
+      await api.start();
+      for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+      for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+      const before = snapshot(z);
+      assert.deepEqual(before.fileProofs, [1001]);
+      assert.deepEqual(before.directProofs, [1001]);
+      assert.equal(before.titleProofs.length, 1);
+      omitMultipartComponent(z);
+      z.clock(700);
+      assert.equal((await api.availability()).state, 'unknown');
+      assert.deepEqual(await api.counts(), { detail: 0, library: 0 });
+      const after = snapshot(z);
+      assert.deepEqual(after.fileProofs, []);
+      assert.deepEqual(after.directProofs, []);
+      assert.deepEqual(after.titleProofs, []);
+      await z.reopen();
+      assert.equal((await z.api()).state, 'unknown');
+    } finally { await z.finish(); }
+  });
+}
+
+for (const evidence of ['partial episode', 'partial file', 'partial file summary',
+  'file unavailable', 'file still linked', 'older']) {
+  test('an omitted component preserves saved proof with ' + evidence, async () => {
+    const z = await setup();
+    try {
+      await seedBackfill(z);
+      assert.deepEqual(await z.counts(), { detail: 1, library: 1 });
+      omitMultipartComponent(z, evidence);
+      z.clock(700);
+      assert.equal((await z.api()).state, 'available');
+      assert.deepEqual(await z.counts(), { detail: 1, library: 1 });
+    } finally { await z.finish(); }
+  });
+}
+
+test('omission can withdraw direct and title evidence when the file backfill is disabled', async () => {
+  const z = await setup({ inventory: false });
+  try {
+    await seedFiles(z);
+    const api = await client(z);
+    await api.start();
+    for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+    for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+    const before = snapshot(z);
+    assert.deepEqual(before.fileProofs, []);
+    assert.deepEqual(before.directProofs, [1001]);
+    assert.equal(before.titleProofs.length, 1);
+    omitMultipartComponent(z);
+    z.clock(700);
+    assert.equal((await api.availability()).state, 'unknown');
+    const after = snapshot(z);
+    assert.deepEqual(after.directProofs, []);
+    assert.deepEqual(after.titleProofs, []);
+  } finally { await z.finish(); }
+});
+
+test('an exact file observation during omission verification protects the saved witness', async () => {
+  const z = await setup();
+  let peer;
+  try {
+    await seedBackfill(z);
+    peer = await z.openPeer(z.x.config.fetchImpl);
+    omitMultipartComponent(z);
+    const fetchImpl = z.x.config.fetchImpl;
+    let refreshed = false;
+    z.x.config.fetchImpl = async (url, init) => {
+      const response = await fetchImpl(url, init);
+      if (!refreshed && isShokoRead(url, '/api/v3/File/52')) {
+        refreshed = true;
+        assert.equal((await peer.refreshShokoFile(52)).state, 'recorded_file');
+      }
+      return response;
+    };
+    z.clock(700);
+    assert.equal((await z.api()).state, 'available');
+    assert.equal(refreshed, true);
+    assert.deepEqual(await z.counts(), { detail: 1, library: 1 });
+  } finally {
+    try { await peer?.close(); } finally { await z.finish(); }
+  }
+});
+
+test('a confirmed omitted component withdraws only its Media when another copy plays', async () => {
+  const z = await setup({ guidProbe: false });
+  try {
+    const secondary = await addAlternateMedia(z);
+    await seedBackfill(z);
+    const db = new DatabaseSync(z.x.config.dbPath, { readOnly: true });
+    try {
+      const saved = () => db.prepare('SELECT DISTINCT file_id FROM file_availability_proofs ORDER BY file_id')
+        .all().map(row => row.file_id);
+      assert.deepEqual(saved(), [51]);
+      z.x.files.push(...secondary);
+      omitMultipartComponent(z);
+      z.clock(700);
+      assert.equal((await z.api()).state, 'available');
+      assert.deepEqual(saved(), []);
+      z.clock(800);
+      for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+      assert.deepEqual(saved(), [53]);
+      assert.deepEqual(await z.counts(), { detail: 1, library: 1 });
+    } finally { db.close(); }
+  } finally { await z.finish(); }
+});
+
+test('a single omitted component withdraws every saved Media that depends on it', async () => {
+  const z = await setup({ guidProbe: false });
+  try {
+    const [alternateFirst] = await addAlternateMedia(z);
+    Object.assign(z.x.card.Media[1].Part[1], {
+      file: z.x.card.Media[0].Part[1].file, size: z.x.card.Media[0].Part[1].size,
+    });
+    z.x.files.push(alternateFirst);
+    await seedBackfill(z);
+    for (let i = 0; i < 6; i++) await z.s.tickFileBackfill();
+    const db = new DatabaseSync(z.x.config.dbPath, { readOnly: true });
+    try {
+      const saved = () => db.prepare('SELECT DISTINCT file_id FROM file_availability_proofs ORDER BY file_id')
+        .all().map(row => row.file_id);
+      assert.deepEqual(saved(), [51, 53]);
+      omitMultipartComponent(z);
+      z.clock(700);
+      assert.equal((await z.api()).state, 'unknown');
+      assert.deepEqual(saved(), []);
+    } finally { db.close(); }
+  } finally { await z.finish(); }
+});
 
 test('a competing gap preserves the exact read budget for a complete file-centric Media', async () => {
   const z = await setup({ guidProbe: false });

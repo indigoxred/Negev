@@ -93,6 +93,8 @@ export function openShokoRescanLedger(dbPath) {
     JOIN requests r ON r.id=attempts.request_id
     LEFT JOIN shoko_recovery_observations o ON o.attempt_id=a.attempt_id
     WHERE a.status='review' AND a.attempt_id>?
+      AND EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.attempt_id AND c.active=1)
+      AND NOT EXISTS (SELECT 1 FROM acquisition_retirements x WHERE x.attempt_id=a.attempt_id)
     ORDER BY a.attempt_id LIMIT ?`);
   const insertFile = db.prepare(`INSERT INTO shoko_rescan_files
     (attempt_id,file_name,file_id,status,first_seen_ms,updated_ms)

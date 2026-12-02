@@ -49,7 +49,7 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
             anidbId: body.anidbId, selection }, data, body.requestKey);
         }
         if (response.status === 401 && !['/api/login', '/api/register', '/api/session'].includes(url) &&
-            sessionResponses.isCurrent(session)) clearWorkspace();
+            sessionResponses.isCurrent(session)) clearWorkspace({ applyPendingLink: true });
         const error = new Error(data.error || data.reason || 'Request failed ('+response.status+')');
         error.status = response.status; error.reason = data.reason; error.field = data.field;
         error.retryAfter = response.headers?.get('Retry-After'); throw error;

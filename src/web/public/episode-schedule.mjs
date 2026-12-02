@@ -29,10 +29,10 @@ export function episodeScheduleLabel(episode, asOf) {
   if (episode?.type !== 'Episode' || !fullDate(asOf)) return '';
   const untitled = !episode.title?.trim() ||
     episode.title.trim().toLowerCase() === `episode ${episode.number}`;
-  if (fullDate(episode.airDate) && episode.airDate > asOf) return `Upcoming · scheduled ${episode.airDate}${untitled ? ' · title not published yet' : ''}`;
+  if (fullDate(episode.airDate) && episode.airDate > asOf) return `Upcoming · scheduled ${episode.airDate}${untitled ? ' · episode name unavailable' : ''}`;
   if (!fullDate(episode.airDate)) return untitled
-    ? 'Air date and title not published yet' : 'Air date not published yet';
-  return untitled ? 'Aired · title not published yet' : 'Aired';
+    ? 'Air date and episode name unavailable' : 'Air date not published yet';
+  return untitled ? 'Aired · episode name unavailable' : 'Aired';
 }
 
 export function nextAirDateLabel({ kind, releaseState, releaseStatus, schedule } = {}) {

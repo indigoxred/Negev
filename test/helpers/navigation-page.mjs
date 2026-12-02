@@ -12,11 +12,26 @@ export async function navigationPageServer({checkScript,seasonalItems}={}){
   const titleFocus=document.activeElement.id;history.back();
   await until(()=>location.hash==='#/discover'&&document.activeElement===document.querySelector('#season-list a.poster-card'));
   const discoverReturn=true;location.hash='#/discover?q=fixture';
-  await until(()=>document.querySelector('#results a.result'));
-  const result=document.querySelector('#results a.result'),searchHref=result.getAttribute('href');result.focus();result.click();
+  await until(()=>document.querySelector('#results button'));
+  document.querySelector('#results button').click();
+  const searchResult=()=>document.querySelector('#results a[href="#/title/42"]');
+  await until(searchResult);
+  const result=searchResult(),searchHref=result.getAttribute('href');result.focus();result.click();
   await until(()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
-  await until(()=>location.hash==='#/discover?q=fixture'&&document.querySelector('#results a.result')!==result&&document.activeElement===document.querySelector('#results a.result'));
-  const searchReturn=true;location.hash='#/airing';
+  await until(()=>location.hash==='#/discover?q=fixture'&&searchResult()!==result&&document.activeElement===searchResult());
+  const searchReturn=document.querySelectorAll('#results a.result').length===2;
+  location.hash='#/library';
+  await until(()=>document.querySelector('#library-list .poster-card'));
+  const libraryResult=()=>document.querySelector('#library-list a[href="#/title/42"]');
+  if(!libraryResult())document.querySelector('#library-list .library-page-marker button')?.click();
+  await until(libraryResult);
+  const library=libraryResult();library.focus();library.click();
+  await until(()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');
+  document.querySelector('#back-to-discover').focus();
+  document.querySelector('#back-to-discover').click();
+  await until(()=>location.hash==='#/library'&&libraryResult()!==library&&document.activeElement===libraryResult());
+  const libraryReturn=document.querySelectorAll('#library-list a.poster-card').length===2;
+  location.hash='#/airing';
   await until(()=>document.querySelector('#airing-list button.result')&&document.querySelector('#airing-season-list a.poster-card'));
   document.querySelector('#jump-weekly').click();const weeklyJump=document.activeElement.id==='weekly-title';
   const weekly=document.querySelector('#airing-list button.result'),ongoing=document.querySelector('#airing-season-list a.poster-card');weekly.focus();weekly.click();
@@ -26,7 +41,7 @@ export async function navigationPageServer({checkScript,seasonalItems}={}){
   const group=document.querySelector('.request-tabs'),historyButton=group.querySelector('[data-request-tab=history]'),watching=group.querySelector('[data-request-tab=watching]');
   watching.click();const watchingPressed=watching.getAttribute('aria-pressed')==='true'&&historyButton.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-watching').hidden;
   historyButton.click();const historyPressed=historyButton.getAttribute('aria-pressed')==='true'&&watching.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-history').hidden;
-  const out=document.createElement('pre');out.id='navigation-result';out.hidden=true;out.textContent=JSON.stringify({discoverHref,searchHref,titleFocus,discoverReturn,searchReturn,weeklyReturn,weeklyJump,role:group.getAttribute('role'),watchingPressed,historyPressed});document.body.append(out);
+  const out=document.createElement('pre');out.id='navigation-result';out.hidden=true;out.textContent=JSON.stringify({discoverHref,searchHref,titleFocus,discoverReturn,searchReturn,libraryReturn,weeklyReturn,weeklyJump,role:group.getAttribute('role'),watchingPressed,historyPressed});document.body.append(out);
  })().catch(error=>{const out=document.createElement('pre');out.id='navigation-result';out.textContent='ERROR '+error.message;document.body.append(out);});`;
  const server=createServer(async(req,res)=>{
   try{
@@ -40,7 +55,10 @@ export async function navigationPageServer({checkScript,seasonalItems}={}){
  app=await buildUserApp({accounts:{authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false,
   getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[42]})},sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
   submitRequest:async()=>({state:'held'}),readRequest:()=>null,listRequests:()=>({items:[],nextBeforeId:null}),listPendingTitles:()=>({items:[],nextBeforeId:null}),
-  titleRegistry:{observe:()=>true},searchTitles:async()=>({state:'results',page:1,total:1,catalogueSource:'fixture',items:[item]}),
+  titleRegistry:{observe:()=>true},searchTitles:async({page})=>({state:'results',page,total:2,catalogueSource:'fixture',items:[page===1?{...item,anidbId:41,title:'Earlier fixture'}:item]}),
+  listLibraryTitles:async({afterAnidbId})=>({state:'current_proofs',
+    items:[{anidbId:afterAnidbId?42:41,title:afterAnidbId?item.title:'Earlier fixture',
+      verifiedEpisodeCount:1,lastVerifiedMs:1}],nextAfterAnidbId:afterAnidbId?null:41}),
   listSeasonalTitles:async({year,season,after=0})=>seasonalItems?({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],
     catalogueRevision:'a'.repeat(64),total:seasonalItems.length,items:seasonalItems.slice(after,after+18),nextAfter:after+18<seasonalItems.length?after+18:null}):
     ({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],total:1,items:[{...item,releaseStatus:'FINISHED'}],nextAfter:null}),

@@ -9,7 +9,8 @@ import { normalizeShokoFileCandidate } from './shoko-file-candidate.mjs';
 // pipeline and never by itself removes an availability claim. The optional
 // not_found result supports fenced recent-queue cleanup, not absence proof.
 export async function readShokoOneFile({ baseUrl, apiKey, fileId,
-  includePaths = false, includeMissing = false, fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
+  includePaths = false, includeMissing = false, includeLinkEvidence = false,
+  fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Shoko URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
@@ -17,7 +18,8 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
       typeof apiKey !== 'string' || !apiKey ||
       !Number.isSafeInteger(fileId) || fileId < 1 ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
-      typeof includeMissing !== 'boolean' || typeof includePaths !== 'boolean' || typeof fetchImpl !== 'function') throw new TypeError('Invalid Shoko file observation');
+      typeof includeMissing !== 'boolean' || typeof includePaths !== 'boolean' ||
+      typeof includeLinkEvidence !== 'boolean' || typeof fetchImpl !== 'function') throw new TypeError('Invalid Shoko file observation');
   const url = new URL(`/api/v3/File/${fileId}`, base);
   url.searchParams.append('include', includePaths ? 'XRefs,ReleaseInfo,AbsolutePaths' : 'XRefs,ReleaseInfo');
   try {
@@ -76,7 +78,11 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
     const observedPaths=includePaths&&Array.isArray(raw?.Locations)&&raw.Locations.length<=20
       ? raw.Locations.filter(l=>l?.FileID===fileId&&l.IsAccessible===true&&Number.isSafeInteger(l.ManagedFolderID)&&l.ManagedFolderID>0&&typeof l.RelativePath==='string')
         .map(l=>({ManagedFolderID:l.ManagedFolderID,RelativePath:normalizeManagedRelativePath(l.RelativePath)})).filter(l=>l.RelativePath!==null) : [];
+    const explicitLinks = includeLinkEvidence && item && item.state !== 'unverified' &&
+      Number.isSafeInteger(raw.Size) && raw.Size > 0 && typeof raw.IsIgnored === 'boolean' &&
+      Array.isArray(raw.SeriesIDs);
     return item?.fileId === fileId ? { state: 'file', item, ...(includePaths?{observedPaths}:{}) ,
+      ...(explicitLinks ? { explicitLinks: true } : {}),
       ...(metadataHint ? { metadataHint } : {}) } : { state: 'unavailable' };
   } catch { return { state: 'unavailable' }; }
 }

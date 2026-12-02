@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { rememberIdFloor } from '../runtime/durable-id.mjs';
+import { uncertainRequestOwnerSql } from '../acquisition/request-owner.mjs';
 import { hasExternalAttemptHistory, isUnsentAccountReservation,
   releaseDeletedAccountReservations } from '../acquisition/account-deletion-releases.mjs';
 
@@ -44,6 +45,11 @@ export function deleteAccount(dbPath, { adminUserId, userId }) {
       const user = findUser.get(userId);
       if (!user) { db.exec('ROLLBACK'); return held('user_unavailable'); }
       if (!user.disabled) { db.exec('ROLLBACK'); return held('disable_first'); }
+      if (has('requests') && db.prepare(`SELECT 1 FROM requests r WHERE r.requester_id=?
+        AND ${uncertainRequestOwnerSql(db, 'r')} LIMIT 1`).get(userId)) {
+        db.exec('ROLLBACK');
+        return held('request_ownership_uncertain');
+      }
 
       const requestIds = has('requests')
         ? db.prepare('SELECT id FROM requests WHERE requester_id=?').all(userId).map((row) => row.id)

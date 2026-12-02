@@ -965,14 +965,17 @@ test('signed-in consumer routes render real shell with search, library and reque
       }
       if (path === '/api/airing') {
         response.setHeader('Content-Type', 'application/json');
-        response.end(JSON.stringify({ state: 'ready', week: '2026-W45',
-          checkedMs: 1_000, items: [{ anidbId: 19847,
+        const schedule = [{ anidbId: 19847,
             title: 'FX Senshi Kurumi-chan', scheduledDate: '2026-11-05',
             episodeNumber: '4', adult: false,
             libraryPresence: { state: 'in_library', verifiedEpisodeCount: 2 } },
           { anidbId: 19765, title: 'Psyren',
             scheduledDate: '2026-11-05', episodeNumber: '5', adult: false,
-            libraryPresence: { state: 'unknown', verifiedEpisodeCount: 0 } }] }));
+            libraryPresence: { state: 'unknown', verifiedEpisodeCount: 0 } }];
+        const items = schedule.filter(item => airingPreference.mode === 'library'
+          ? item.libraryPresence.state === 'in_library'
+          : airingPreference.mode !== 'custom' || airingPreference.trackedAnidbIds.includes(item.anidbId));
+        response.end(JSON.stringify({ state: 'ready', week: '2026-W45', checkedMs: 1_000, items }));
         return;
       }
       if (path === '/api/airing/preferences') {
@@ -1796,7 +1799,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(upcomingDetail, /Next scheduled episode: 41 · 2026-11-20/);
       assert.match(upcomingDetail, /40 of 40 aired regular episodes verified playable in Plex/);
       assert.match(upcomingDetail, /4 upcoming episodes are scheduled; they are not missing downloads/);
-      assert.match(upcomingDetail, /Episode 44 · Upcoming · scheduled 2026-11-20 · title not published yet/);
+      assert.match(upcomingDetail, /Episode 44 · Upcoming · scheduled 2026-11-20 · episode name unavailable/);
       assert.match(upcomingDetail, /Future episodes already monitored/);
       assert.match(upcomingDetail, /Find other installments/);
       assert.doesNotMatch(upcomingDetail, /Request another installment/);

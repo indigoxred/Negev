@@ -9,6 +9,18 @@ const valid = { NEGEV_USER_SERVER: '1', NEGEV_DATA_DIR: dataDir,
   NEGEV_SHOKO_API_KEY_FILE: path.join(dataDir, 'secrets', 'shoko.token'),
   NEGEV_PUBLIC_ORIGIN: 'http://localhost:3000' };
 
+test('the optional Plex web destination is separate from the private provider endpoint', () => {
+  assert.equal(parseUserServerConfig(valid).plexWebUrl, undefined);
+  assert.equal(parseUserServerConfig({ ...valid,
+    NEGEV_PLEX_WEB_URL: 'https://plex.example.test/web/' }).plexWebUrl, 'https://plex.example.test/web/');
+  for (const url of ['http://plex.internal:32400', 'javascript:alert(1)',
+    'https://name:password@plex.example.test', 'https://plex.example.test?token=secret',
+    'https://plex.example.test/#settings']) {
+    assert.throws(() => parseUserServerConfig({ ...valid, NEGEV_PLEX_WEB_URL: url }),
+      /Invalid NEGEV_PLEX_WEB_URL/);
+  }
+});
+
 test('key file settings are optional and default to the secrets folder', () => {
   const { NEGEV_SHOKO_API_KEY_FILE: _unused, ...withoutKeyFile } = valid;
   assert.equal(parseUserServerConfig(withoutKeyFile).shokoApiKeyPath,

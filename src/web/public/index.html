@@ -37,8 +37,11 @@
 </section><p class="menu-label account-section-label">Account</p>
         <a id="admin-link" class="text-link" href="#/admin" hidden>Administration</a>
         <button id="invite" class="quiet" hidden>Create invite link</button>
-        <button id="signout" class="quiet">Sign out</button>
-        <button id="signout-everywhere" class="quiet" title="Also signs out your other browsers and devices">Sign out of all devices</button>
+        <button id="signout" type="button" class="quiet">Sign out</button>
+        <section class="account-sessions" aria-label="Sessions">
+          <p class="menu-label">Sessions</p>
+          <button id="signout-everywhere" type="button" class="quiet">Sign out of all devices</button>
+        </section>
       </div>
     </details>
   </header>
@@ -238,7 +241,9 @@
         <p id="service-notice" class="notice">Negev is in preview. Sign in to see acquisition status.</p>
         <section id="admin-review" class="panel" hidden><div class="section-head"><h2>Needs attention</h2><button id="refresh-review" class="quiet" type="button">Refresh</button></div>
           <p class="muted">Held imports and rejected files that need an owner review. This list does not change any files.</p>
-          <div id="review-list"></div><button id="more-review" type="button" hidden>Show more</button>
+          <div id="review-list"></div>
+          <p id="review-page-error" class="error" role="status" hidden></p>
+          <button id="more-review" type="button" hidden>Show more</button>
         </section>
         <section class="panel" aria-labelledby="users-title"><div class="section-head"><h2 id="users-title">User management</h2><button id="refresh-users" class="quiet" type="button">Refresh</button></div>
           <p class="muted">Allow or block 18+ requests, send a password reset link, or disable an account. Users can hide 18+ titles for themselves with the top-right switch.</p>

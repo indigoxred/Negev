@@ -1,4 +1,6 @@
 import { createWitnessRevisions } from './witness-revisions.mjs';
+import { includesProvenFile } from './multipart-availability.mjs';
+import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 // Called inside an accepted source-change transaction. A source read may
 // have started before a proof but committed after it, so accepted changes
 // withdraw all proofs for that file/card regardless of read-start time.
@@ -10,6 +12,8 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   let fileStatement;
   let cardStatement;
   let prioritizeCardFiles;
+  let rebaseMultipart;
+  const savedMultipartReads = new Map();
   const prepare = (sql) => {
     const columns = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
     if (!['file_id', 'library_id', 'rating_key', 'verified_ms'].every((name) =>
@@ -58,6 +62,53 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         json_extract(w.value,'$.ratingKey')=json_extract(c.value,'$.ratingKey') AND
         json_extract(w.value,'$.partId')=json_extract(c.value,'$.partId')))`;
   return {
+    readSavedMultipart({ anidbId, episodeId }) {
+      const witnesses = new Map();
+      for (const [table, column, checkedColumn, condition] of [
+        ['file_availability_proofs', 'components_json', 'verified_ms', '1=1'],
+        ['direct_availability_targets', 'proof_components_json', 'verified_ms', "state='available'"],
+        ['title_check_positive_proofs', 'proof_json', 'checked_ms', '1=1'],
+      ]) {
+        if (!savedMultipartReads.has(table)) {
+          if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) continue;
+          savedMultipartReads.set(table, db.prepare(`SELECT ${column} AS parts
+            FROM ${table} WHERE anidb_id=? AND episode_id=? AND ${column} IS NOT NULL AND ${condition}
+            ORDER BY ${checkedColumn} DESC LIMIT 8`));
+        }
+        for (const row of savedMultipartReads.get(table).all(anidbId, episodeId)) {
+          let parts;
+          try { parts = JSON.parse(row.parts); } catch { continue; }
+          if (!Array.isArray(parts) || !parts.every(part => part?.metadataVersion === MULTIPART_METADATA_VERSION) ||
+              !includesProvenFile({ state: 'available', multipart: true, proof: { parts } }, parts[0]?.fileId)) continue;
+          const first = parts[0];
+          const key = JSON.stringify([first.libraryId, first.ratingKey, first.mediaId,
+            parts.map(part => [part.fileId, part.partId])]);
+          if (!witnesses.has(key)) witnesses.set(key, parts);
+        }
+      }
+      return [...witnesses.values()];
+    },
+    rebaseMultipartFileRevision({ fileId, previous, updated }) {
+      // Called only after exact metadata matches. Preserve the original
+      // playback verification time and all other component evidence.
+      if (!rebaseMultipart) {
+        const columns = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
+        if (!columns.some(c => c.name === 'components_json')) return;
+        rebaseMultipart = db.prepare(`WITH matching AS (
+          SELECT p.rowid AS proof_id, member.fullkey || '.sourceUpdated' AS member_path
+          FROM file_availability_proofs p,
+            json_each(CASE WHEN json_valid(p.components_json) THEN p.components_json ELSE '[]' END) member
+          WHERE p.components_json IS NOT NULL AND member.type='object' AND typeof(member.key)='integer'
+            AND json_extract(p.components_json, member.fullkey || '.fileId')=?
+            AND json_extract(p.components_json, member.fullkey || '.sourceUpdated')=?
+            AND json_extract(p.components_json, member.fullkey || '.metadataVersion')=${MULTIPART_METADATA_VERSION}
+        )
+        UPDATE file_availability_proofs AS p
+        SET components_json=json_set(p.components_json, matching.member_path, ?)
+        FROM matching WHERE p.rowid=matching.proof_id`);
+      }
+      rebaseMultipart.run(fileId, previous, updated);
+    },
     invalidateEpisodeFile(target, fileId) {
       const { anidbId, episodeId } = target;
       witnessRevisions.changeCoverage(target, fileId);

@@ -3048,6 +3048,16 @@ main {
   width:auto
 }
 
+.account-menu .account-sessions {
+  border-top:1px solid var(--line);
+  margin-top:.25rem;
+  padding-top:.25rem
+}
+
+.account-sessions button {
+  width:100%
+}
+
 .account-menu #chinese-toggle {
   min-inline-size:0
 }

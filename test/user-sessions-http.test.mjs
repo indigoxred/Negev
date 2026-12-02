@@ -53,6 +53,14 @@ const signOut = (app, { cookie, csrf }, payload = {}) => app.inject({
   method: 'POST', url: '/api/logout',
   headers: { cookie, origin, 'x-negev-csrf': csrf }, payload });
 
+test('authenticated sessions expose only an explicitly configured Plex web destination', () =>
+  withApp(async ({ app }) => {
+    assert.equal((await app.inject('/api/session')).statusCode, 401);
+    const { cookie } = await signIn(app);
+    const session = await app.inject({ url: '/api/session', headers: { cookie } });
+    assert.equal(session.json().capabilities.plexWebUrl, 'https://plex.example.test/web/');
+  }, { plexWebUrl: 'https://plex.example.test/web/' }));
+
 test('signing out ends only this device', () => withApp(async ({ app }) => {
   const phone = await signIn(app);
   const laptop = await signIn(app);

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { validStagingSaveRoot } from '../acquisition/staging-save-path.mjs';
+import { parsePlexWebUrl } from './public/plex-web-url.mjs';
 
 function baseUrl(value, label) {
   let url;
@@ -211,6 +212,8 @@ export function dateInZone(timeZone, instant = new Date()) {
 // a separate guarded opt-in and does not replace the private diagnostic.
 export function parseUserServerConfig(env) {
   if (env?.NEGEV_USER_SERVER !== '1') throw new TypeError('User server mode required');
+  const plexWebUrl = parsePlexWebUrl(env.NEGEV_PLEX_WEB_URL);
+  if (env.NEGEV_PLEX_WEB_URL && !plexWebUrl) throw new TypeError('Invalid NEGEV_PLEX_WEB_URL');
   if (Object.hasOwn(env, 'NEGEV_QBITTORRENT_PASSWORD') ||
       Object.hasOwn(env, 'NEGEV_QBITTORRENT_SID')) {
     throw new TypeError('qBittorrent credentials cannot use environment variables');
@@ -517,6 +520,7 @@ export function parseUserServerConfig(env) {
     shokoHydration: env.NEGEV_SHOKO_HYDRATION === '1',
     anidbTitleDump: env.NEGEV_ANIDB_TITLE_DUMP === '1',
     airingWatch, parentWatch, timeZone, plex,
+    ...(plexWebUrl ? { plexWebUrl } : {}),
     prowlarr, qbitSidecar,
     plexIndex: env.NEGEV_PLEX_INDEX === '1',
     plexIndexIntervalMs: Number(rawPlexIndexInterval ?? 60_000), publicOrigin,

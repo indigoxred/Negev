@@ -4,6 +4,7 @@ import { createAdminController } from '../src/web/public/admin-controller.mjs';
 import { createApiClient } from '../src/web/public/api-client.mjs';
 import { createResponseEpoch } from '../src/web/public/response-epoch.mjs';
 import { createSessionController } from '../src/web/public/session-controller.mjs';
+import { createAuthController } from '../src/web/public/auth-controller.mjs';
 
 function node(tag, text = '', className='') {
   return { tag, className, textContent: text, dataset: {}, children: [], hidden: false,
@@ -18,15 +19,23 @@ function node(tag, text = '', className='') {
 const text = item => [item.textContent, ...item.children.map(text)].join(' ');
 const button = (item, label) => item.tag === 'button' && item.textContent === label ? item :
   item.children.map(child => button(child, label)).find(Boolean);
-function fixture() {
+function fixture({ pendingLink } = {}) {
   const nodes = new Map(), pending = [], messages = [], epoch = createResponseEpoch();
   const state = { user: { id: 1, username: 'First', role: 'admin', adultAllowed: true },
     csrf: 'first-csrf', searchItems: new Map(), detailHydrationQueued: new Set(), searchToken: 0 };
-  const byId = id => { if (!nodes.has(id)) nodes.set(id, node('div')); return nodes.get(id); };
+  const byId = id => {
+    if (!nodes.has(id)) {
+      const item = node('div');
+      item.classList.toggle = () => {};
+      item.elements = { code: {}, username: { focus() {} }, password: { focus() {} } };
+      nodes.set(id, item);
+    }
+    return nodes.get(id);
+  };
   const document={title:'Negev · Private title'};
   let session,capabilityRefreshes=0;
   const { api } = createApiClient({ state, sessionResponses: epoch,
-    clearWorkspace: () => session.clearWorkspace(),
+    clearWorkspace: options => session.clearWorkspace(options),
     fetch: (url, options) => new Promise(resolve => pending.push({ url, options,
       finish: (data, status = 200) => resolve(Response.json(data, { status })) })) });
   const controller = createAdminController({ api, byId, state, sessionResponses: epoch,
@@ -34,8 +43,13 @@ function fixture() {
     location: { origin: 'https://negev.test' }, window: { confirm: () => true },
     titleLabel: item => node('span', item.title) });
   const noop = () => {};
+  const auth = createAuthController({ api, byId, state, sessionResponses: epoch,
+    clearWorkspace: options => session.clearWorkspace(options),
+    message: value => messages.push(value), history: { replaceState: noop },
+    location: { hash: pendingLink ? `#${pendingLink}=${'a'.repeat(64)}` : '', pathname: '/', search: '' } });
   const sessionArgs = { document,api, state, byId, element: node, sessionResponses: epoch,
-    admin: controller, auth: {}, tracking: { resetTracking: noop }, browse: { setAiringFilters: noop },
+    admin: controller, auth, applyPendingLinkCode: auth.applyPendingLinkCode,
+    message: value => messages.push(value), tracking: { resetTracking: noop }, browse: { setAiringFilters: noop },
     detail: { invalidate: noop,refreshCapabilities:()=>capabilityRefreshes++ }, displayCache: new Map(),
     genreSelections: { airing: new Set(), season: new Set() },
     ensureTrackingPreferences: async () => {}, readAdultPreference: () => true,
@@ -51,10 +65,50 @@ function fixture() {
     session.showSession({ user: { id: 2, username: 'Second', role: 'admin', adultAllowed: true }, csrfToken: 'second-csrf' });
     messages.length = 0;
   };
-  return { controller, byId, state, pending, messages, switchSession, epoch,session,document,get capabilityRefreshes(){return capabilityRefreshes} };
+  return { auth, api, controller, byId, state, pending, messages, switchSession, epoch,session,document,get capabilityRefreshes(){return capabilityRefreshes} };
 }
 const users = name => ({ items: [{ id: 3, username: name, role: 'member', disabled: false, adultAllowed: true }] });
 const invites = name => ({ items: [{ id: 7, status: 'used', usedBy: name, usedMs: 1, createdMs: 1 }] });
+
+for (const [link, path] of [['invite', '/api/logout'], ['reset', '/api/requests'], ['reset', '/api/session']]) {
+  test(`expired ${path} session opens the pending ${link} once`, async () => {
+    const f = fixture({ pendingLink: link });
+    const pending = path === '/api/logout' ? f.auth.signOut(false)
+      : path === '/api/session' ? f.session.refreshSession()
+      : f.api(path).catch(error => assert.equal(error.status, 401));
+    assert.equal(f.auth.pendingLink.kind, link);
+    f.pending[0].finish({}, 401);
+    await pending;
+    assert.equal(f.state.user, null);
+    assert.equal(f.auth.pendingLink, null);
+    const form = f.byId(link === 'invite' ? 'register-form' : 'reset-form');
+    assert.equal(form.elements.code.value, 'a'.repeat(64));
+    assert.equal(form.hidden, false);
+    assert.match(f.messages.at(-1), /Invitation found|Choose a new password/);
+  });
+}
+
+test('Admin Show more retains loaded rows and retries the same cursor after failure', async () => {
+  const f = fixture();
+  let pending = f.controller.loadOperationalReview();
+  const row = (id, title) => ({ attemptId: id, requestId: id, anidbId: id, title,
+    stage: 'import_hold', reason: 'shoko_unavailable' });
+  f.pending[0].finish({ items: [row(30, 'First page')], nextAfterAttemptId: 30 });
+  await pending;
+  pending = f.controller.loadOperationalReview(true);
+  f.pending[1].finish({}, 503); await pending;
+  assert.match(text(f.byId('review-list')), /First page/);
+  assert.match(f.byId('review-page-error').textContent, /try again/);
+  assert.equal(f.byId('more-review').hidden, false);
+  pending = f.controller.loadOperationalReview(true);
+  assert.equal(f.pending[1].url, '/api/admin/review?afterAttemptId=30');
+  assert.equal(f.pending[2].url, f.pending[1].url);
+  f.pending[2].finish({ items: [row(20, 'Second page')], nextAfterAttemptId: null });
+  await pending;
+  assert.match(text(f.byId('review-list')), /First page.*Second page/);
+  assert.equal(f.byId('review-page-error').hidden, true);
+  assert.equal(f.byId('more-review').hidden, true);
+});
 
 for (const [method, id, page] of [['loadUsers', 'admin-users', users], ['loadInvites', 'admin-invites', invites]]) {
   test(`${method} ignores an earlier session response through the real API client`, async () => {

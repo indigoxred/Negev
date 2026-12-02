@@ -20,6 +20,7 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
     try {
       const request = readRequest(requestId ?? readAttempt(attemptId)?.requestId);
       if (!request || request.status !== 'held') return held('request_missing');
+      if (request.ownershipUncertain) return held('account_access_changed');
       const owner = () => readUser(request.requesterId);
       if (owner()?.id !== request.requesterId) return held('account_access_changed');
       const ids = new Set([request.anidbId]);
