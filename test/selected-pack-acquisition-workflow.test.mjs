@@ -1,12 +1,48 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+import { createStoryRelationReader } from '../src/catalogue/story-relations.mjs';
 
 const regular = ['Example S01E01.mkv', 'Example S01E02.mkv'];
 const wanted = ['Example S00E21.mkv', 'Example S00E22.mkv'];
 const surplus = ['Example S00E23.mkv', 'Example - NCOP1.mkv', 'Example - NCOP1.en.ass'];
 const season = (guid, names, seeders) => ({
   ...release(guid, '[G] Example Complete Batch 1080p', [1, 2], seeders), names,
+});
+
+test('archive-only Side Story film is rebound at submission and starts with its independently identified file', async t => {
+  const film = { anidbId: 8090, episodeId: 3001, title: 'The Sacred Star of Milos',
+    kind: 'movie', archiveOnly: true };
+  const name = film.title+'.mkv';
+  for (const changedRole of [false, true]) {
+    let archiveReads = 0;
+    const readStoryRelations = createStoryRelationReader({
+      readLocal: async () => ({ state: 'held', reason: 'relation_review_required' }),
+      readArchive: async ({ anidbId }) => ({ state: 'related_titles', anidbId,
+        items: [{ anidbId: film.anidbId, title: film.title,
+          relation: ++archiveReads > 1 && changedRole ? 'Alternative Setting' : 'Side Story' }] }),
+    });
+    const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+      groupRelatedExtra: film, readStoryRelations, items: [season('film-pack', [...regular, name], 20)] });
+    const result = await f.run();
+    assert.equal(archiveReads, 2);
+    assert.equal(f.previews[0]?.state, 'preflight');
+    if (changedRole) {
+      assert.equal(result.state, 'held');
+      assert.deepEqual(f.added, []);
+      assert.equal(f.acquisitions.inspectRequestAttempts(f.requestId).state, 'no_attempt');
+      continue;
+    }
+    assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+    assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId).map(file => [file.name, file.kind]), [[name, 'movie']]);
+    f.reopen();
+    const started = await f.runStart(result.attemptId);
+    assert.equal(started.state, 'start_unknown', JSON.stringify(started));
+    assert.deepEqual(f.startPriorities[0].filter(file => file.priority > 0)
+      .map(file => file.name).sort(), [...regular, name].sort());
+    assert.deepEqual(f.added, ['film-pack']);
+    assert.deepEqual(f.started, ['film-pack']);
+  }
 });
 
 test('a vanished listing safely reopens a provably unsent selected pack after restart', async t => {

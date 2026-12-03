@@ -22,6 +22,43 @@ const options = (more = {}) => ({ request, detail, related,
   videoExtensions: extensions, offlineLookup: async ({ filename }) => preview(filename),
   loadDetail: async () => detail, readOwnership: async () => ({ state: 'missing' }), ...more });
 
+test('a selected archive-only Side Story film requires its exact role and whole-file identity', async () => {
+  const anidbId = 6107, filmId = 8090, episodeId = 3001;
+  const parentTitle = 'Fullmetal Alchemist Brotherhood';
+  const filmTitle = 'Fullmetal Alchemist The Sacred Star of Milos';
+  const detail = detailFor(anidbId, [episode(1001, 'Episode')], { title: parentTitle });
+  const main = file(parentTitle+'.S01E01.mkv');
+  const film = file(filmTitle+'.mkv');
+  const archive = { state: 'related_titles', anidbId,
+    items: [{ anidbId: filmId, title: filmTitle, relation: 'Side Story' }] };
+  const empty = { state: 'related_titles', anidbId, items: [] };
+  const input = options({ request: { ...request, anidbId }, detail, files: [main, film],
+    related: empty, packExtras: [{ key: '8090:3001', anidbId: filmId, episodeId, kind: 'movie' }],
+    offlineLookup: async ({ filename }) => preview(filename, filmId, episodeId),
+    loadDetail: async () => detailFor(filmId, [episode(episodeId, 'Episode')],
+      { title: filmTitle, format: 'Movie', kind: 'movie' }) });
+  const exact = await planPackBonuses({ ...input, readStoryRelations: async args => {
+    assert.deepEqual(args, { anidbId }); return archive;
+  } });
+  assert.deepEqual(exact.mainFiles, [main]);
+  assert.deepEqual(exact.bonusFiles.map(file => [file.name, file.kind, file.anidbId, file.episodeIds]),
+    [[film.name, 'movie', filmId, [episodeId]]]);
+  assert.equal((await planPackBonuses({ ...input, related: archive })).bonusFiles.length, 1);
+
+  const conflicting = { ...archive, items: [{ ...archive.items[0], relation: 'Alternative Setting' }] };
+  for (const variant of [
+    { related: conflicting, readStoryRelations: async () => archive },
+    { related: archive, readStoryRelations: async () => conflicting },
+    { readStoryRelations: async () => ({ ...archive, anidbId: 42 }) },
+    { readStoryRelations: async () => archive,
+      offlineLookup: async ({ filename }) => preview(filename, filmId, episodeId + 1) },
+  ]) {
+    const held = await planPackBonuses({ ...input, ...variant });
+    assert.deepEqual(held.bonusFiles, []);
+    assert.deepEqual(held.mainFiles, [main, film]);
+  }
+});
+
 test('selected story extras recognize short Specials and independently named ONAs in the same pack', async () => {
   const parent = detailFor(42, [episode(1001, 'Episode'), { ...episode(1021), number: 21 }]);
   const ona = detailFor(43, [episode(3001, 'Episode')], { format: 'Web', title: 'Side Story' });

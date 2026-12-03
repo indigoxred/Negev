@@ -57,6 +57,7 @@ import { readAniDbRelatedTitles as readArchiveRelatedTitles,
   createCachedDisplayRelations, readDisplayRelations } from
   '../catalogue/anidb-related-titles.mjs';
 import { loadAniDbDetail } from '../catalogue/shoko-detail.mjs';
+import { createStoryRelationReader } from '../catalogue/story-relations.mjs';
 import { requestAniDbHydration } from '../catalogue/shoko-hydration.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { completeRegularRoster } from '../catalogue/complete-regular-roster.mjs';
@@ -579,6 +580,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl })),
       readArchive: () => readArchiveRelations({ anidbId }),
     });
+    const readStoryRelations = createStoryRelationReader({
+      readLocal: ({ anidbId }) => metadata.run(() => readAniDbRelatedTitles({
+        baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl, timeoutMs: 4_000,
+      })),
+      readArchive: readArchiveRelations,
+      aliasesForId: id => titleSource?.releaseQueries(id) ?? [],
+    });
     const recentlyAvailableExtra = target => plexObserver?.getScopeGeneration() != null &&
       heldRequestOptions.recentlyAvailable(target);
     const storyExtras = createStoryExtrasService({ requests, confirmKnownTitle, prepareRequest, now, today,
@@ -588,7 +596,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       ensurePublicScope: () => plexObserver?.ensureScope(),
       recentlyAvailable: recentlyAvailableExtra,
       readExtras: createStoryExtrasReader({ today, recentlyAvailable: recentlyAvailableExtra,
-        loadPage: loadFastDetail, readRelations: readRelatedTitles }),
+        loadPage: loadFastDetail, readRelations: readStoryRelations }),
       wakeRequest: id => {
         try { acquisitionRuntime?.wakeRequest(id); }
         catch { /* The queued request remains durable. */ }
@@ -630,7 +638,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl })),
         readRequest: readSelectionRequest,
         loadDetail: (input) => loadCurrentDetail(input),
-        readRelatedTitles,
+        readRelatedTitles, readStoryRelations,
         releaseQueries,
         prepare: (input) => metadata.run(() => prepareStoppedCandidate({
           baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
@@ -1449,7 +1457,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
           readSelectedBonusRelease: targets => readStoryExtraReleaseChecks({
             targets, loadPage: loadCurrentDetail, today: today() }),
-          readRelatedTitles,
+          readRelatedTitles, readStoryRelations,
           shoko: { baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
             providerId: shokoProviderId },
           publicSections: plex.publicSections, prowlarr,
