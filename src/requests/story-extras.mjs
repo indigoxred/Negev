@@ -1,4 +1,5 @@
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
+import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './submit-held-request.mjs';
 
@@ -6,8 +7,7 @@ const formats = new Map([
   ['OVA', 'ova'], ['Web', 'ona'], ['Movie', 'movie'], ['TV Special', 'special'],
   ['TV Short', 'special'],
 ]);
-const exactDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+const exactDate = value => parsePartialDate(value, true) !== null;
 const usableTitle = value => typeof value === 'string' && value.trim() && value.trim().length <= 300 &&
   !/[\x00-\x1f\x7f]/.test(value);
 const safeDetail = detail => detail?.state === 'details' && detail.complete === true &&
@@ -15,7 +15,10 @@ const safeDetail = detail => detail?.state === 'details' && detail.complete === 
 const unavailable = () => ({ availability: 'pending_verification', eligibleAfterMs: null, request: null });
 
 function releasePlan(detail, episode, today) {
-  const scheduled = [episode.airDate, detail.airDate].filter(exactDate).sort().at(-1);
+  const episodeDate = parsePartialDate(episode.airDate);
+  if (episode.airDate && !episodeDate) return unavailable();
+  const scheduled = [episodeDate?.last, parsePartialDate(detail.airDate, true)?.last]
+    .filter(Boolean).sort().at(-1);
   const due = scheduled > today ? scheduled : null;
   const effectiveDay = due ?? today;
   const releaseState = requestReleaseState(detail, effectiveDay);
@@ -48,23 +51,35 @@ export function prepareStoryExtra({ option, detail, today, nowMs, releaseMode })
       commandKey: JSON.stringify([detail.anidbId, 'episodes', [episode.id]]) } };
 }
 
-export async function checkStoryExtraRelease({ targets, loadPage, today }) {
+export async function readStoryExtraReleaseChecks({ targets, loadPage, today }) {
   const byTitle = Map.groupBy(targets, target => target.anidbId);
-  let restricted = false;
+  const checked = new Map();
   for (const [anidbId, rows] of byTitle) {
     const detail = await collectAniDbDetail({ anidbId, loadPage });
-    if (!safeDetail(detail)) return { state: 'held', reason: 'detail_unavailable' };
-    restricted ||= detail.restricted;
-    for (const target of rows) {
-      const episode = detail.episodes.find(row => row.id === target.episodeId);
-      if (!['Episode', 'Special'].includes(episode?.type)) {
-        return { state: 'held', reason: 'target_missing' };
-      }
-      const planned = releasePlan(detail, episode, today);
-      if (planned.availability !== 'missing') {
-        return { state: 'held', reason: 'selected_extra_not_released' };
-      }
+    const episodes = safeDetail(detail) ? new Map(detail.episodes.map(row => [row.id, row])) : null;
+    for (const { episodeId } of rows) {
+      checked.set(episodeId, checkEpisode(episodes, episodeId, detail, today));
     }
+  }
+  return checked;
+}
+
+function checkEpisode(episodes, episodeId, detail, today) {
+  if (!episodes) return { state: 'held', reason: 'detail_unavailable' };
+  const episode = episodes.get(episodeId);
+  if (!['Episode', 'Special'].includes(episode?.type)) return { state: 'held', reason: 'target_missing' };
+  const planned = releasePlan(detail, episode, today);
+  if (planned.availability === 'missing') return { state: 'authorized', restricted: detail.restricted };
+  return { state: 'held', reason: planned.availability === 'upcoming'
+    ? 'selected_extra_not_released' : 'selected_extra_release_unknown' };
+}
+
+export async function checkStoryExtraRelease(input) {
+  const checks = await readStoryExtraReleaseChecks(input);
+  let restricted = false;
+  for (const result of checks.values()) {
+    if (result.state === 'held') return result;
+    restricted ||= result.restricted;
   }
   return { state: 'authorized', restricted };
 }

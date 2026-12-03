@@ -6,9 +6,29 @@ const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_
 const held = (reason, unavailable = false) => ({ state: 'held', reason, unavailable });
 const exactKey = row => `${row.anidbId}:${row.episodeId}`;
 
+export async function checkSelectedExtraOwnership(ids, { allowedAnidbIds, ownershipGate }) {
+  if (ids.length === 0) return null;
+  if (allowedAnidbIds !== null && ids.some(id => !allowedAnidbIds.includes(id))) {
+    return held('title_not_in_cutover');
+  }
+  if (ownershipGate) {
+    const freshness = await ownershipGate.refresh().catch(() => null);
+    if (freshness?.state !== 'ready') return held('sonarr_ownership_unavailable', true);
+    for (const id of ids) {
+      const status = ownershipGate.status(id);
+      if (status !== 'eligible') {
+        return status === 'owned' ? held('title_sonarr_owned') :
+          status === 'unmapped' ? held('sonarr_identity_unmapped') :
+            held('sonarr_ownership_unavailable', true);
+      }
+    }
+  }
+  return null;
+}
+
 export function createStoryExtrasService({
   requests, readExtras, confirmKnownTitle, prepareRequest, ensurePublicScope, recentlyAvailable,
-  getAcquisitionReady, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
+  getAcquisitionReady, supportsPack, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
 }) {
   const receipt = group => {
     if (!group) return null;
@@ -38,23 +58,6 @@ export function createStoryExtrasService({
       }) };
   };
 
-  const checkOwnership = async ids => {
-    if (ids.length === 0) return null;
-    if (allowedAnidbIds !== null && ids.some(id => !allowedAnidbIds.includes(id))) {
-      return held('title_not_in_cutover');
-    }
-    if (ownershipGate) {
-      const freshness = await ownershipGate.refresh().catch(() => null);
-      if (freshness?.state !== 'ready') return held('sonarr_ownership_unavailable', true);
-      for (const id of ids) {
-        const status = ownershipGate.status(id);
-        if (status !== 'eligible') {
-          return held(status === 'owned' ? 'title_sonarr_owned' : 'sonarr_identity_unmapped');
-        }
-      }
-    }
-    return null;
-  };
   return {
     async readOptions({ anidbId, mayRead, allowRestricted }) {
       if (!await confirmKnownTitle({ anidbId })) return { state: 'unavailable' };
@@ -110,7 +113,7 @@ export function createStoryExtrasService({
       }
       const writes = [...new Set([...(parent ? [anidbId] : []),
         ...ready.filter(row => row.availability !== 'available').map(row => row.anidbId)])];
-      const ownership = await checkOwnership(writes);
+      const ownership = await checkSelectedExtraOwnership(writes, { allowedAnidbIds, ownershipGate });
       if (ownership) return ownership;
       const restricted = evaluated.details.get(anidbId)?.restricted !== false ||
         parent?.intent.restricted === true ||
@@ -118,7 +121,8 @@ export function createStoryExtrasService({
       const denied = authorizeCommit(restricted);
       if (denied) return { state: 'held', denied };
       const result = requests.submitGroup({ ownerUserId, anidbId, requestKey, commandKey,
-        parent, existingParentId, parentMode: releaseMode, extras: ready, residualMode, nowMs: now() });
+        parent, existingParentId, parentMode: releaseMode, extras: ready, residualMode,
+        allowPack: supportsPack(), nowMs: now() });
       if (result.state !== 'submitted') return result;
       if (result.created === true) {
         const parentId = result.group.parentRequestId;

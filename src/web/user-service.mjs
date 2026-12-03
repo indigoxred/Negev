@@ -30,8 +30,8 @@ import { reconcilePendingRemoval } from '../acquisition/reconcile-pending-remova
 import { listOperationalReview } from '../acquisition/operational-review.mjs';
 import { deleteAccount as deleteAccountData } from '../auth/delete-account.mjs';
 import { createHeldRequestSubmitter, requestReleaseState } from '../requests/submit-held-request.mjs';
-import { checkStoryExtraRelease, createStoryExtrasReader } from '../requests/story-extras.mjs';
-import { createStoryExtrasService } from './story-extras-service.mjs';
+import { checkStoryExtraRelease, createStoryExtrasReader, readStoryExtraReleaseChecks } from '../requests/story-extras.mjs';
+import { checkSelectedExtraOwnership, createStoryExtrasService } from './story-extras-service.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { openHydrationLedger } from '../catalogue/hydration-ledger.mjs';
 import { createObservedTitleRegistry } from '../catalogue/observed-title-registry.mjs';
@@ -378,10 +378,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readUser: userId => accounts.getActiveUser({ userId }),
       readBonuses: attemptId => acquisitions.getBonusPlan(attemptId),
       loadDetail: input => loadCurrentDetail(input),
-      checkSelectedExtras: ({ requestId, attemptId }) => {
+      checkSelectedExtras: async ({ requestId, attemptId }) => {
         const targets = acquisitions.getSelectedExtraTargets?.({ requestId, attemptId });
-        return targets?.length ? checkStoryExtraRelease({
-          targets, loadPage: loadCurrentDetail, today: today() }) : null;
+        if (!targets?.length) return null;
+        const release = await checkStoryExtraRelease({ targets, loadPage: loadCurrentDetail, today: today() });
+        if (release.state === 'held') return release;
+        const ownership = await checkSelectedExtraOwnership([...new Set(targets.map(target => target.anidbId))],
+          { allowedAnidbIds: acquisitionAllowedAnidbIds, ownershipGate: acquisitionOwnershipGate });
+        return ownership ?? release;
       },
     });
     const observeCurrentPublic = (target, observedShoko,
@@ -580,6 +584,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const storyExtras = createStoryExtrasService({ requests, confirmKnownTitle, prepareRequest, now, today,
       allowedAnidbIds: acquisitionAllowedAnidbIds, ownershipGate: acquisitionOwnershipGate,
       getAcquisitionReady: () => Boolean(acquisitionRuntime),
+      supportsPack: () => Boolean(pureMoves),
       ensurePublicScope: () => plexObserver?.ensureScope(),
       recentlyAvailable: recentlyAvailableExtra,
       readExtras: createStoryExtrasReader({ today, recentlyAvailable: recentlyAvailableExtra,
@@ -1442,6 +1447,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           inspectMounts, verifyStagingRoot, verifyShokoSource,
           realpathImpl, readPacer, fetchImpl, now,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
+          readSelectedBonusRelease: targets => readStoryExtraReleaseChecks({
+            targets, loadPage: loadCurrentDetail, today: today() }),
           readRelatedTitles,
           shoko: { baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
             providerId: shokoProviderId },

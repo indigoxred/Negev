@@ -220,6 +220,7 @@ export function openRequestLedger(dbPath) {
     }
     const groupRequestId = exactActiveGroupRequest(db, requesterId, item, includeUngroupedReuse);
     if (groupRequestId !== null) {
+      if (initialReleaseControl !== null) return held('request_exists_open_saved');
       saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId);
       return { state: 'held', reason: REASON, requestId: groupRequestId,
         targetIds: findLinks.all(groupRequestId).map(row => row.id), created: false };

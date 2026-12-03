@@ -140,6 +140,25 @@ test('a normal exact repeat shares a queued group child and retains its own retr
     } finally { other.close(); requests.close(); }
   }));
 
+test('a Manual draft cannot silently reuse an Auto group child and discard its chosen release', async () =>
+  withPath(async dbPath => {
+    const requests = openRequestLedger(dbPath);
+    try {
+      const childId = requests.submitGroup(group()).group.extras[0].requestId;
+      const draft = { requesterId: 7, requestKey: 'explicit-manual-pick', commandKey: 'one-extra',
+        intent: intent(43, 301), nowMs: 2_000, releaseMode: 'manual' };
+      const initialReleaseControl = { mode: 'manual', phase: 'chosen',
+        selection: { candidate: { guid: 'chosen', indexerId: 1 },
+          preview: { torrentHash: 'a'.repeat(40), episodeIds: [301],
+            files: [{ name: 'Exact OVA.mkv', size: 100, episodeIds: [301] }] } } };
+      assert.deepEqual(requests.submit({ ...draft, initialReleaseControl }),
+        { state: 'held', reason: 'request_exists_open_saved' });
+      assert.equal(requests.findSubmission(draft), null);
+      assert.equal(requests.getReleaseControl(childId, 2_000).mode, 'auto');
+      assert.equal(requests.countRequests(), 2);
+    } finally { requests.close(); }
+  }));
+
 test('a season already requested by the same user is linked without a competing anchor', async () =>
   withPath(async dbPath => {
     const requests = openRequestLedger(dbPath);
@@ -293,6 +312,47 @@ test('a bound selected bonus survives restart and retains physical ownership aft
       assert.equal(requests.getRequestGroup(7, saved.id).extras[0].availability, 'available');
     } finally { db.close(); acquisitions.close(); requests.close(); }
   }));
+
+for (const kind of ['ordinary request', 'request group']) {
+  test(`a fresh ${kind} can replace a previously playable extra whose copy is gone`, async () =>
+    withPath(async dbPath => {
+      const requests = openRequestLedger(dbPath);
+      const acquisitions = openAcquisitionLedger(dbPath);
+      const db = new DatabaseSync(dbPath);
+      try {
+        const saved = requests.submitGroup(group()).group;
+        const oldChildId = saved.extras[0].requestId;
+        const attemptId = reserveGroupPack(acquisitions, saved);
+        db.exec('BEGIN IMMEDIATE');
+        const bound = bindSelectedGroupPack(db, { requestId: saved.parentRequestId, groupId: saved.id,
+          attemptId, bonusFiles: [selectedFile], expectedKeys: ['43-301'], nowMs: 1_120 });
+        assert.deepEqual(bound, { state: 'pack_bound', coveredCount: 1 });
+        db.exec('COMMIT');
+        const aliased = { requesterId: 7, requestKey: 'existing-ordinary-alias', commandKey: 'one-extra',
+          intent: intent(43, 301), nowMs: 1_121 };
+        assert.equal(requests.submit(aliased).requestId, oldChildId);
+        for (const [status, nowMs, fileId] of [['published', 1_130], ['identified', 1_131, 77],
+          ['playable', 1_132, 77]]) {
+          assert.equal(acquisitions.recordBonusProgress({ attemptId, name: selectedFile.name,
+            status, nowMs, fileId }).state, status);
+        }
+
+        // A new command reaches the ledger only after a fresh missing observation.
+        const freshKey = 'replace-missing-copy';
+        const newChildId = kind === 'ordinary request'
+          ? requests.submit({ ...aliased, requestKey: freshKey, nowMs: 2_000 }).requestId
+          : requests.submitGroup(group({ parent: null, requestKey: freshKey, nowMs: 2_000 }))
+            .group.extras[0].requestId;
+        assert.notEqual(newChildId, oldChildId);
+        assert.equal(requests.submit(aliased).requestId, oldChildId);
+        assert.equal(requests.submitGroup(group()).group.extras[0].requestId, oldChildId);
+        assert.equal(acquisitions.reserve({ requestId: oldChildId, episodeIds: [301], nowMs: 2_010,
+          candidate: { ...candidate, guid: 'old-retry' } }).reason, 'selected_extra_waiting');
+        assert.equal(acquisitions.reserve({ requestId: newChildId, episodeIds: [301], nowMs: 2_010,
+          candidate: { ...candidate, guid: 'new-copy' } }).state, 'reserved');
+      } finally { db.close(); acquisitions.close(); requests.close(); }
+    }));
+}
 
 test('a deliberate pre-start bonus exclusion releases its child and preserves the other mode', async () =>
   withPath(async dbPath => {

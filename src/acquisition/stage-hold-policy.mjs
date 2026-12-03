@@ -40,7 +40,8 @@ export const START_SESSION_RETRY_HOLDS = Object.freeze([
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
 ]);
 export const START_METADATA_RETRY_HOLDS = Object.freeze([
-  'detail_unavailable', 'related_title_unavailable', 'shoko_settings_unavailable', 'selected_extra_not_released',
+  'detail_unavailable', 'related_title_unavailable', 'shoko_settings_unavailable',
+  'selected_extra_not_released', 'selected_extra_release_unknown',
 ]);
 
 // Completion: failed provider observations (one-minute retry in pure mode)
@@ -66,7 +67,7 @@ export const REQUEST_SESSION_RETRY_HOLDS = Object.freeze([
   'service_stopping', 'metadata_reader_busy', 'release_preflight_unavailable',
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
   'provider_unavailable', 'release_selection_pending',
-  'release_choice_changed', 'selected_extra_not_released',
+  'release_choice_changed', 'selected_extra_not_released', 'selected_extra_release_unknown',
 ]);
 export const REQUEST_RELATED_RETRY_HOLDS = Object.freeze([
   'related_title_unavailable', 'release_search_unavailable',

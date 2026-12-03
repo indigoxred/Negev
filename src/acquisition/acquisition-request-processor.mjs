@@ -30,6 +30,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
   readRequestGroupPack, readBoundRequestGroupPack, fallbackRequestGroupPack, isSelectedPackAnchor,
+  recoverUnlistedRequestGroupPack,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
   qualityInspectionRetry = openQualityInspectionRetry(),
@@ -44,7 +45,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       (readRelatedTitles !== undefined &&
         typeof readRelatedTitles !== 'function') ||
       [readReleaseControl,selectAutoRelease,consumeReleaseChoice,readChosenAttempt,checkPreferredRelease,getPreferredFallback,closePreferredWaits,
-        readRequestGroupPack,readBoundRequestGroupPack,fallbackRequestGroupPack,isSelectedPackAnchor].some(fn=>fn!==undefined&&typeof fn!=='function') ||
+        readRequestGroupPack,readBoundRequestGroupPack,fallbackRequestGroupPack,isSelectedPackAnchor,
+        recoverUnlistedRequestGroupPack].some(fn=>fn!==undefined&&typeof fn!=='function') ||
       typeof preferRegisteredCorrespondence!=='boolean' ||
       typeof preferShokoPreview !== 'boolean' ||
       typeof releaseQueries !== 'function' ||
@@ -91,7 +93,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (!packGroup && isSelectedPackAnchor?.(requestId)) anchorWithoutExtras = { packState: 'fallback', extras: [] };
     }
     catch (error) { return heldAfter(error, 'request_unavailable'); }
-    const packExtras = packGroup?.extras?.length ? packGroup.extras : null;
+    let packExtras = packGroup?.extras?.length ? packGroup.extras : null;
     function releaseExtras() {
       if (!packGroup || !fallbackRequestGroupPack) return null;
       try {
@@ -268,6 +270,17 @@ export function createAcquisitionRequestProcessor({ readRequest,
     if (safeTitles.length === 0) {
       if (packExtras && found.searchIncomplete === true) return held('release_search_incomplete');
       return releaseExtras() ?? { ...held('no_safe_release'), nextCandidateOffset: 0 };
+    }
+    if (!packGroup && anchorWithoutExtras && !pinned && found.searchIncomplete !== true) {
+      try {
+        const recovered = recoverUnlistedRequestGroupPack?.({ requestId, candidates: found.items, nowMs: now() });
+        if (recovered) {
+          packGroup = recovered;
+          packExtras = recovered.extras.length ? recovered.extras : null;
+          candidateOffset = 0;
+          candidateFingerprint = null;
+        }
+      } catch (error) { return heldAfter(error, 'request_unavailable'); }
     }
     const boundChoices = new Map();
     if (!packGroup && readBoundRequestGroupPack) {

@@ -73,11 +73,19 @@ function unfinishedRequestSql(db) {
         AND (r.monitor_future=0 OR r.watch_closed=1) AND ${currentRequestCompletionSql})` : '1';
 }
 
+// A verified pack copy fulfilled this exact child. A later submission can
+// request a missing copy again without reactivating the historical child.
+function fulfilledPackChildSql(db, requestAlias) {
+  return `EXISTS (SELECT 1 FROM request_group_extras fulfilled WHERE fulfilled.request_id=${requestAlias}.id
+    AND fulfilled.pack_attempt_id IS NOT NULL AND ${packBonusStatusSql(db, 'fulfilled', 'playable')})`;
+}
+
 export function exactActiveGroupRequest(db, requesterId, { anidbId, kind, episodeKey, monitorFuture },
   includeUngrouped = false) {
   return db.prepare(`SELECT r.id FROM requests r WHERE r.requester_id=? AND r.anidb_id=? AND r.kind=?
     AND r.episode_key=? AND r.monitor_future=? AND r.cancelled_ms IS NULL
     AND ${unfinishedRequestSql(db)} AND NOT ${uncertainRequestOwnerSql(db, 'r')}
+    AND NOT ${fulfilledPackChildSql(db, 'r')}
     AND (? OR EXISTS (SELECT 1 FROM request_groups g WHERE g.parent_request_id=r.id)
       OR EXISTS (SELECT 1 FROM request_group_extras ge WHERE ge.request_id=r.id AND ge.pack_eligible=1))
     ORDER BY r.id LIMIT 1`).get(requesterId, anidbId, kind, episodeKey, Number(monitorFuture),
@@ -129,6 +137,7 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
     const row = db.prepare(`SELECT r.id FROM requests r WHERE r.requester_id=? AND r.anidb_id=? AND r.kind=?
       AND r.cancelled_ms IS NULL AND (r.watch_closed=0 OR r.monitor_future=0)
       AND ${unfinishedRequestSql(db)} AND NOT ${uncertainRequestOwnerSql(db, 'r')}
+      AND NOT ${fulfilledPackChildSql(db, 'r')}
       AND EXISTS (SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
         WHERE rt.request_id=r.id AND t.anidb_id=r.anidb_id AND t.episode_id=?)
       ORDER BY r.id LIMIT 1`).get(ownerUserId, anidbId, kind, episodeId);
@@ -139,10 +148,12 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
 
   return {
     submitGroup({ ownerUserId, requestKey, commandKey, anidbId, parent = null, existingParentId = null,
-      extras, residualMode = 'auto', parentMode = parent?.releaseMode ?? 'auto', nowMs } = {}) {
+      extras, residualMode = 'auto', parentMode = parent?.releaseMode ?? 'auto',
+      allowPack = true, nowMs } = {}) {
       if (!validId(ownerUserId) || !validId(anidbId) || !validKey(requestKey) ||
           !validText(commandKey, 20_000) || !validTime(nowMs + PACK_WINDOW_MS) || !validTime(nowMs) ||
-          !validMode(residualMode) || !validMode(parentMode) || !Array.isArray(extras) ||
+          !validMode(residualMode) || !validMode(parentMode) || typeof allowPack !== 'boolean' ||
+          !Array.isArray(extras) ||
           extras.length === 0 || extras.length > 50 ||
           (existingParentId !== null && (!validId(existingParentId) || parent !== null)) ||
           (parent !== null && (parent.intent?.anidbId !== anidbId || parent.intent?.kind !== 'series'))) {
@@ -207,7 +218,7 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
             }
             return { ...extra, requestId: prior ?? child?.requestId ?? null, packEligible: child?.created === true };
           });
-          const needsPack = anchor?.created && members.some(extra => extra.packEligible &&
+          const needsPack = allowPack && anchor?.created && members.some(extra => extra.packEligible &&
             extra.availability !== 'pending_verification' &&
             (extra.eligibleAfterMs === null || extra.eligibleAfterMs <= nowMs));
           const id = allocateDurableId(db, 'request_groups');
@@ -249,10 +260,14 @@ export function releaseExpiredRequestGroupPacks(db, nowMs) {
       AND (deadline_ms>? OR json_extract(p.release_control,'$.mode')='manual'))`).run(nowMs);
 }
 
-function settledPackBonusSql(db, extraAlias) {
+function packBonusStatusSql(db, extraAlias, status) {
   if (!hasTable(db, 'acquisition_bonus_files')) return '0';
   return `EXISTS (SELECT 1 FROM acquisition_bonus_files gb WHERE gb.attempt_id=${extraAlias}.pack_attempt_id
-    AND gb.anidb_id=${extraAlias}.anidb_id AND gb.episode_id=${extraAlias}.episode_id AND gb.status='skipped')`;
+    AND gb.anidb_id=${extraAlias}.anidb_id AND gb.episode_id=${extraAlias}.episode_id AND gb.status='${status}')`;
+}
+
+function settledPackBonusSql(db, extraAlias) {
+  return packBonusStatusSql(db, extraAlias, 'skipped');
 }
 
 export function hasLinkedPackForChild(db, requestId) {
@@ -335,6 +350,18 @@ export function getBoundRequestGroupPack(db, requestId, attemptId) {
     WHERE e.group_id=? AND e.pack_attempt_id=? AND b.excluded_before_start=0 AND b.status<>'skipped'
     ORDER BY e.position`).all(group.id, attemptId);
   return extras.length ? packReceipt(group, extras, { attemptId, deadlineMs: null }) : null;
+}
+
+// The acquisition ledger calls this only while atomically releasing a
+// demonstrably unsent pack. Child requests cannot start during reopening.
+export function reopenBoundRequestGroupPack(db, { requestId, groupId, attemptId, nowMs }) {
+  const current = getBoundRequestGroupPack(db, requestId, attemptId);
+  if (!validTime(nowMs + PACK_WINDOW_MS) || current?.groupId !== groupId) return false;
+  db.prepare('UPDATE request_group_extras SET pack_attempt_id=NULL WHERE group_id=? AND pack_attempt_id=?')
+    .run(groupId, attemptId);
+  db.prepare("UPDATE request_groups SET pack_state='searching', deadline_ms=? WHERE id=?")
+    .run(nowMs + PACK_WINDOW_MS, groupId);
+  return true;
 }
 
 export function fallbackRequestGroupPack(db, { requestId, groupId, nowMs }) {

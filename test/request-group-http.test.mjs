@@ -31,7 +31,7 @@ const payload = {
   residualMode: 'auto', extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 200, episodeId: 2 }],
 };
 
-async function fixture(t, { pauseOnRelated, owned = null } = {}) {
+async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-request-group-'));
   const dbPath = path.join(dir, 'negev.sqlite');
   const accounts = openAccountLedger(dbPath);
@@ -61,7 +61,7 @@ async function fixture(t, { pauseOnRelated, owned = null } = {}) {
   const wakeups = [];
   const storyExtras = createStoryExtrasService({ requests, readExtras, confirmKnownTitle: known,
     prepareRequest, ensurePublicScope: () => {}, recentlyAvailable,
-    getAcquisitionReady: () => true, allowedAnidbIds: null,
+    getAcquisitionReady: () => true, supportsPack: () => supportsPack, allowedAnidbIds: null,
     ownershipGate: owned === null ? null : {
       refresh: async () => ({ state: 'ready' }), status: id => id === owned ? 'owned' : 'eligible',
     },
@@ -144,6 +144,16 @@ test('HTTP ownership gate can hold a related item before the group or its season
   assert.equal(result.statusCode, 409, result.body);
   assert.equal(result.json().reason, 'title_sonarr_owned');
   assert.equal(requests.countRequests(), 0);
+});
+
+test('copy-mode groups queue explicit Auto residuals without waiting for an unsupported pack decision', async t => {
+  const { requests, submit, now } = await fixture(t, { supportsPack: false });
+  const result = await submit({ ...payload, releaseMode: 'manual', residualMode: 'auto' });
+  assert.equal(result.statusCode, 202, result.body);
+  const { group } = result.json();
+  assert.equal(group.packState, 'fallback');
+  assert.equal(requests.getReleaseControl(group.parentRequestId, now()).mode, 'manual');
+  assert.deepEqual(group.extras.map(row => row.status), ['queued', 'queued']);
 });
 
 test('HTTP signing out during related evidence prevents the whole group from committing', async t => {

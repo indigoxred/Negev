@@ -9,6 +9,52 @@ const season = (guid, names, seeders) => ({
   ...release(guid, '[G] Example Complete Batch 1080p', [1, 2], seeders), names,
 });
 
+test('a vanished listing safely reopens a provably unsent selected pack after restart', async t => {
+  let firstVisible = true, available = false;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21, 23], groupSpecials: [21],
+    visibleCandidate: row => firstVisible || row.guid !== 'vanished',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('vanished', [...regular, wanted[0]], 50),
+      season('replacement', [...regular, wanted[0], ...surplus], 10)] });
+  const held = await f.run();
+  assert.equal(held.reason, 'provider_unavailable');
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
+  assert.deepEqual(f.added, []);
+  firstVisible = false;
+  available = true;
+  f.reopen();
+  const recovered = await f.run({ pass: 2 });
+  assert.equal(recovered.state, 'stopped_observed', JSON.stringify({ recovered, previews: f.previews }));
+  assert.equal(recovered.attemptId, 2);
+  assert.deepEqual(f.added, ['replacement']);
+  assert.deepEqual(f.acquisitions.getBonusPlan(2).map(file => file.name), wanted.slice(0, 1));
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
+  assert.deepEqual(f.started, []);
+});
+
+test('a vanished listing with a prior dispatch intent keeps the original group claims fenced', async t => {
+  let firstVisible = true, available = false;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21, 23], groupSpecials: [21],
+    visibleCandidate: row => firstVisible || row.guid !== 'vanished',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('vanished', [...regular, wanted[0]], 50),
+      season('replacement', [...regular, wanted[0], ...surplus], 10)] });
+  assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.equal(f.acquisitions.beginDispatch({ attemptId: 1, nowMs: NOW,
+    restricted: false }).sendNow, true);
+  firstVisible = false;
+  available = true;
+  f.reopen();
+  assert.equal((await f.run({ pass: 2 })).state, 'held');
+  assert.deepEqual(f.added, []);
+  assert.equal(f.acquisitions.getAttempt(1).status, 'dispatch_unknown');
+  assert.equal(f.acquisitions.getAttempt(2), null);
+  const [extra] = f.requests.getRequestGroup(1, f.group.id).extras;
+  assert.equal(extra.packAttemptId, 1);
+});
+
 test('the complete selected pack beats a more seeded partial pack and resumes its frozen selection after reopen', async t => {
   let available = false;
   const f = await fixture(t, { completed: true, registered: true,
@@ -64,9 +110,11 @@ for (const retained of [1, 0]) {
 }
 
 test('Manual runs the exact saved pack even when another covers more extras, and leaves a choice for its residual', async t => {
+  let available = false;
   const f = await fixture(t, { completed: true, registered: true,
     requested: [1, 2], specials: [21, 22], groupSpecials: [21, 22],
     groupParentMode: 'manual', groupResidualMode: 'manual',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
     items: [{ ...season('explicit-pick', [...regular, wanted[0]], 10),
       title: '[Manual] Example Complete Batch 1080p' },
       season('complete-unselected', [...regular, ...wanted], 50)] });
@@ -80,6 +128,11 @@ test('Manual runs the exact saved pack even when another covers more extras, and
   assert.ok(picked);
   const choice = await f.selection.choose(f.requestId, picked.token, initial.revision);
   assert.equal(choice.state, 'updated', JSON.stringify(choice));
+  assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.equal(f.acquisitions.recoverUnlistedRequestGroupPack({ requestId: f.requestId,
+    candidates: [{ indexerId: 3, guid: 'complete-unselected' }], nowMs: NOW+30*60_000 }), null);
+  assert.equal(f.acquisitions.getAttempt(1).status, 'reserved');
+  available = true;
   f.reopen();
   const stopped = await f.run();
   assert.equal(stopped.state, 'stopped_observed', JSON.stringify({ stopped, previews: f.previews }));

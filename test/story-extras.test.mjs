@@ -81,7 +81,7 @@ test('an uncertain film queues its exact target and waits for trustworthy releas
   assert.equal(uncertain.availability, 'pending_verification');
   const gate = { targets: [{ anidbId: 13, episodeId: 103 }], today: today() };
   assert.deepEqual(await checkStoryExtraRelease({ ...gate, loadPage: async () => undated }),
-    { state: 'held', reason: 'selected_extra_not_released' });
+    { state: 'held', reason: 'selected_extra_release_unknown' });
   assert.deepEqual(await checkStoryExtraRelease({ ...gate, today: '2027-02-01',
     loadPage: async () => future }), { state: 'authorized', restricted: false });
 });
@@ -95,4 +95,23 @@ test('new sends recheck a selected Special that was moved into the future', asyn
     { state: 'authorized', restricted: false });
   assert.deepEqual(await checkStoryExtraRelease({ ...input,
     targets: [{ anidbId: 11, episodeId: 31 }] }), { state: 'held', reason: 'target_missing' });
+});
+
+test('future partial Special dates are held through the latest possible publication day', async () => {
+  for (const [airDate, safeDate] of [['2027', '2027-12-31'], ['2027-01', '2027-01-31']]) {
+    for (const endDate of ['2020-01-03', null]) {
+      const title = { ...parent, endDate, episodes: parent.episodes.map(row =>
+        row.id === 21 ? { ...row, airDate } : row) };
+      const option = { anidbId: 11, episodeId: 21 };
+      const result = prepareStoryExtra({ option, detail: title,
+        today: today(), nowMs: Date.parse(today()), releaseMode: 'auto' });
+      assert.equal(result.availability, 'upcoming');
+      assert.equal(result.eligibleAfterMs, Date.parse(safeDate));
+      const input = { targets: [option], loadPage: async () => title, today: today() };
+      assert.deepEqual(await checkStoryExtraRelease(input),
+        { state: 'held', reason: 'selected_extra_not_released' });
+      assert.deepEqual(await checkStoryExtraRelease({ ...input, today: safeDate }),
+        { state: 'authorized', restricted: false });
+    }
+  }
 });
