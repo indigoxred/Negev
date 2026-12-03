@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { evaluatePreview } from '../identity/evaluate-preview.mjs';
@@ -30,18 +31,38 @@ export function matchingShokoReleaseReferences(release, pairs) {
   return keys.every(key => linked.has(key)) && new Set(keys).size === refs.length ? keys : null;
 }
 
+// Backfill may retire a stale retry for this exact linked file. The location
+// evidence is independent of whether this release can earn a Plex proof.
+function inaccessibleFile(file, fileId, item) {
+  if (item?.fileId !== fileId || item.state !== 'linked' ||
+      item.pairs.length > 100 || file.IsIgnored !== false || !validId(file.Size) ||
+      !matchingShokoReleaseReferences(file.Release, item.pairs) ||
+      !Array.isArray(file.Locations) || file.Locations.length < 1 ||
+      file.Locations.length > 20) return null;
+  const paths = new Set();
+  for (const location of file.Locations) {
+    if (location?.FileID !== fileId || location.IsAccessible !== false ||
+        !validPath(location.AbsolutePath) || paths.has(location.AbsolutePath)) return null;
+    paths.add(location.AbsolutePath);
+  }
+  const locationSignature = createHash('sha256')
+    .update(JSON.stringify([...paths].sort())).digest('hex');
+  return { state: 'inaccessible', fileId, updated: item.updated,
+    pairs: item.pairs, locationSignature };
+}
+
 // Positive candidate discovery for a file already named by Shoko. Its
 // episode links and source paths still need exact public Plex card and
 // same-file proof before any Available status can be published.
 export async function readShokoFileCandidate({ baseUrl, apiKey, fileId,
-  fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
+  fetchImpl = fetch, timeoutMs = 10_000, includeInaccessible = false } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Shoko URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
       base.search || base.hash || base.pathname !== '/' ||
       typeof apiKey !== 'string' || !apiKey || !validId(fileId) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
-      typeof fetchImpl !== 'function') {
+      typeof fetchImpl !== 'function' || typeof includeInaccessible !== 'boolean') {
     throw new TypeError('Invalid Shoko file candidate configuration');
   }
   const url = new URL(`/api/v3/File/${fileId}`, base);
@@ -57,7 +78,9 @@ export async function readShokoFileCandidate({ baseUrl, apiKey, fileId,
     }
     file = await readBoundedJson(response, 200_000);
   } catch { return unavailable(); }
-  return normalizeShokoFileCandidate(file, fileId);
+  const item = normalizeShokoFile(file);
+  const inaccessible = includeInaccessible && inaccessibleFile(file, fileId, item);
+  return inaccessible || normalizeShokoFileCandidate(file, fileId, item);
 }
 
 export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoFile(file)) {

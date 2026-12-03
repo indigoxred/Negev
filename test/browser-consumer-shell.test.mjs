@@ -1726,14 +1726,14 @@ test('signed-in consumer routes render real shell with search, library and reque
         join(dir, 'english-library'));
       assert.match(englishLibrary, /<strong[^>]*>Garden of Words<\/strong>/);
       assert.match(library, /<div id="library-list" class="poster-grid"><div class="tracked-title"[^>]*><a class="poster-card"/);
-      assert.match(library, /In library · coverage unconfirmed/);
+      assert.match(library, /1 item verified in Plex/);
       allowAdult = false;
       const librarySearch = await dump(`${base}/#/library?q=Garden`,
         join(dir, 'library-search'), 'library');
       allowAdult = true;
       assert.match(librarySearch, /Search Negev’s Library/);
       assert.match(librarySearch, /The Garden of Words/);
-      assert.match(librarySearch, /class="presence unknown">In library · coverage unconfirmed/);
+      assert.match(librarySearch, /class="presence available">1 item verified in Plex/);
       assert.match(librarySearch, /Pale Cocoon/);
       assert.match(librarySearch, /Not found in Negev’s verified library/);
       assert.match(librarySearch, /id="search-all-catalogue"[^>]*href="#\/discover\?q=Garden"/);
@@ -1749,14 +1749,14 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(airing, /id="airing-kind"/);
       assert.match(airing, /FX Senshi Kurumi-chan/);
       assert.match(airing, /★ 7\.8 · 3K members/);
-      assert.match(airing, /In library · coverage unconfirmed/);
+      assert.match(airing, /\d+ items? verified in Plex/);
       assert.doesNotMatch(airing, /Psyren/);
       const season = await dump(`${base}/#/discover?year=2026&season=FALL`,
         join(dir, 'season'), 'season');
       assert.match(season, /Pale Cocoon/);
       assert.match(season, /The Garden of Words/);
       assert.match(season, /18\+/);
-      assert.match(season, /class="presence unknown">In library · coverage unconfirmed/);
+      assert.match(season, /class="presence available">\d+ items? verified in Plex/);
       const pageOne = await dump(`${base}/#/discover?year=2025&season=ALL`,
         join(dir, 'page-one'));
       assert.equal((pageOne.match(/<a\b[^>]*class="poster-card"[^>]*href="#\/title\/[1-9]\d*"/g) ?? []).length,

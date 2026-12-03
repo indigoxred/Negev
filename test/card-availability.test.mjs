@@ -10,9 +10,13 @@ test('catalogue coverage is partial, complete or up-to-date without counting fut
  assert.equal(catalogueAvailability(presence({...full,total:12,aired:8,upcoming:4}),'ONGOING').text,'All 8 aired episodes available');
  assert.equal(catalogueAvailability(presence({...full,total:8,aired:8}),'ONGOING').text,'All 8 aired episodes available');
 });
-test('aggregate item counts and malformed coverage never become episode fractions',()=>{
- assert.equal(catalogueAvailability({state:'in_library',verifiedEpisodeCount:8}).text,'In library · coverage unconfirmed');
+test('verified item counts stay visible without a cached regular episode list',()=>{
+ assert.deepEqual(catalogueAvailability({state:'in_library',verifiedEpisodeCount:8}),
+  {text:'8 items verified in Plex',state:'available'});
+ assert.equal(catalogueAvailability({state:'in_library',verifiedEpisodeCount:1,
+  regularCoverage:{...full,verified:40}}).text,'1 item verified in Plex');
  assert.equal(validRegularCoverage({...full,verified:40}),false);
+ assert.equal(catalogueAvailability({state:'in_library',verifiedEpisodeCount:0}).text,'In library');
  assert.equal(catalogueAvailability({state:'unknown',verifiedEpisodeCount:0}),null);
 });
 test('cached projection intersects exact regular IDs and excludes Specials',()=>{

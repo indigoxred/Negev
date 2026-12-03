@@ -115,7 +115,8 @@ test('a filtered Library outage reports partial results and only reuses fresh sa
 });
 
 test('a partial Library page shows a manual retry instead of an empty result or auto-continuation', async () => {
-  const item = { anidbId: 5, title: 'Previously verified safe title', adult: false };
+  const item = { anidbId: 5, title: 'Previously verified safe title', adult: false,
+    verifiedEpisodeCount: 8 };
   const calls = [];
   let outage = false, cold = false;
   const f = createBrowseFixture({
@@ -132,6 +133,7 @@ test('a partial Library page shows a manual retry instead of an empty result or 
   const list = f.byId('library-list');
   const notice = f.byId('library-state');
   await f.controller.loadLibrary();
+  assert.equal(list.querySelector('.badge').textContent, '8 items verified in Plex');
   outage = true;
   await f.controller.loadLibrary();
   assert.equal(list.querySelectorAll('.poster-card').length, 1);

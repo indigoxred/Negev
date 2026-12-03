@@ -568,13 +568,13 @@ test('title and library controls recover from pending and failed reads without d
       assert.ok(requestReads > requestReadsBeforeReturn,
         'returning to Requests must read the changed request progress');
       await navigate("#/discover?q=Pending");
-      await until("document.querySelector('#results')?.textContent.includes('In library')");
+      await until("document.querySelector('#results .presence.available')?.textContent === '1 item verified in Plex'");
       const searchReadsBeforeReturn = searchReads;
       proofReady = false;
       await navigate("#/requests");
       await until("!document.querySelector('#view-requests').hidden");
       await navigate("#/discover?q=Pending");
-      await until("document.querySelector('#results')?.textContent.includes('Pending title') && !document.querySelector('#results')?.textContent.includes('In library')");
+      await until("document.querySelector('#results')?.textContent.includes('Pending title') && !document.querySelector('#results .presence.available')");
       assert.ok(searchReads > searchReadsBeforeReturn,
         'returning to the same search must revalidate the availability badge');
       holdWatchingRequests = true;

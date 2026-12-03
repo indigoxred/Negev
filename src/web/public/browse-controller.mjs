@@ -75,7 +75,9 @@ export function createBrowseController({
     const copy = element('span', undefined, 'poster-copy');
     copy.append(titleLabel(item));const period=catalogueNote(item,note);if(period)copy.append(element('small',period));
     if(upcoming(item))copy.append(element('span','Upcoming','badge unknown upcoming-label'));
-    const coverage=available?catalogueAvailability({state:'in_library',regularCoverage:item.regularCoverage??item.libraryPresence?.regularCoverage},item.releaseStatus):null;
+    const coverage=available?catalogueAvailability({state:'in_library',
+      verifiedEpisodeCount:item.verifiedEpisodeCount??item.libraryPresence?.verifiedEpisodeCount,
+      regularCoverage:item.regularCoverage??item.libraryPresence?.regularCoverage},item.releaseStatus):null;
     if(badge){const label=element('span',coverage?.text??badge,`badge ${coverage?.state==='partial'?'partial':coverage?.state==='unknown'?'unknown':available?'ready':'unknown'}`);
       if(coverage?.specialText)label.append(element('span',coverage.specialText,'special-coverage '+coverage.specialState));copy.append(label);}
     if (item.rating) {

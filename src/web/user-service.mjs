@@ -453,7 +453,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       maxFilesPerTick: fileBackfillFilesPerTick,
       readCandidate: ({ fileId }) => metadata.run(() =>
         readShokoFileCandidate({ baseUrl: shokoBaseUrl,
-          apiKey: shokoApiKey, fileId, fetchImpl })),
+          apiKey: shokoApiKey, fileId, fetchImpl, includeInaccessible: true })),
       resolveKind: async ({ anidbId }) => {
         const detail = await metadata.run(() => loadDetail({ anidbId, page: 1 }));
         if (['busy', 'unavailable'].includes(detail?.state)) return detail;

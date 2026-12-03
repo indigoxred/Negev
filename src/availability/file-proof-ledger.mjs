@@ -80,6 +80,13 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       AND (file_id=? OR EXISTS (SELECT 1 FROM json_each(components_json) c
         WHERE json_extract(c.value,'$.fileId')=?))
     ORDER BY (verified_ms>? AND presentation='exact') DESC,verified_ms DESC LIMIT 1`);
+  const independentExactProof = prepareCurrentFileProofRead(db, `SELECT 1 AS found
+    FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
+      AND verified_ms>? AND verified_ms<=? AND presentation='exact' AND file_id<>?
+      AND NOT EXISTS (SELECT 1
+        FROM json_each(CASE WHEN json_valid(components_json) THEN components_json ELSE '[]' END) c
+        WHERE json_extract(c.value,'$.fileId')=?)
+    LIMIT 1`);
   const positiveForAnime = prepareCurrentFileProofRead(db, `SELECT DISTINCT episode_id AS episodeId
     FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>?
       AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
@@ -200,6 +207,15 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       verifiedAtMs: row.verifiedMs,
       ...(row.presentation === 'alternate_card'
         ? { presentation: 'alternate_card' } : {}) };
+    },
+    hasCurrentExactReplacement({ anidbId, episodeId, fileId } = {}) {
+      if (!validId(anidbId) || !validId(episodeId) || !validId(fileId)) {
+        throw new TypeError('Invalid replacement proof target');
+      }
+      const nowMs = now();
+      if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
+      return evidenceTrusted() && independentExactProof.get(anidbId, episodeId,
+        nowMs - positiveLifetimeMs, nowMs, fileId, fileId)?.found === 1;
     },
     getRecentAvailableIds({ anidbId } = {}) {
       if (!validId(anidbId)) throw new TypeError('Invalid file proof anime');

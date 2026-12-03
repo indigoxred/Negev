@@ -14,6 +14,8 @@ import { openShokoInventoryLedger } from
   '../src/availability/shoko-inventory-worker.mjs';
 import { openPlexCardIndex } from
   '../src/availability/plex-card-index.mjs';
+import { readShokoFileCandidate } from
+  '../src/availability/shoko-file-candidate.mjs';
 
 const candidate = (count = 12, updated = '2026-11-02T00:00:00Z') => ({
   state: 'candidate', fileId: 7, updated, size: 5,
@@ -805,3 +807,129 @@ test('a partly proved multi-target arrival retains scheduled work across partial
  try{cursor.prioritizeFile({fileId:7,observedMs:100});let worker=make();assert.equal((await worker.runOnce()).state,'partial');const miss=await worker.runOnce();assert.equal(miss.available,1);const db=new DatabaseSync(dbPath);const pending=db.prepare('SELECT COUNT(*) n FROM file_backfill_arrivals').get().n;db.close();assert.equal(pending,1);cursor.close();cursor=openFileBackfillCursor(dbPath);clock=61000;ready=true;worker=make();assert.equal((await worker.runOnce()).state,'partial');assert.equal((await worker.runOnce()).state,'checked');const checked=new DatabaseSync(dbPath);const remaining=checked.prepare('SELECT COUNT(*) n FROM file_backfill_arrivals').get().n;checked.close();assert.equal(remaining,0);assert.equal(current.size,12);
  }finally{cursor.close();await rm(dir,{recursive:true,force:true});}
 });
+
+for (const scenario of ['stale duplicate', 'recent arrival', 'own proof only',
+  'another linked episode', 'alternate card proof', 'second read accessible',
+  'HTTP outage', 'newer arrival event', 'newer source revision']) {
+  test(`an inaccessible copy retires only a superseded arrival retry (${scenario})`, async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-inaccessible-arrival-'));
+    const dbPath = path.join(dir, 'state.sqlite');
+    let cursor = openFileBackfillCursor(dbPath);
+    const inventory = openShokoInventoryLedger(dbPath);
+    const plex = openPlexCardIndex(dbPath);
+    const sql = new DatabaseSync(dbPath);
+    let clock = 300;
+    const proofs = openFileProofLedger(dbPath, {
+      positiveLifetimeMs: 24 * 60 * 60_000, now: () => clock });
+    t.after(async () => {
+      sql.close(); proofs.close(); plex.close(); inventory.close(); cursor.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const fileId = 20476, replacementId = 30001;
+    const target = { anidbId: 19142, episodeId: 317715 };
+    const targets = scenario === 'another linked episode'
+      ? [target, { ...target, episodeId: 317716 }] : [target];
+    const updated = '2026-11-01T00:00:00Z';
+    const incomingPath = '/pure/retired-copy.mkv';
+    const recordFile = (id, pairs, revision = updated, observedMs = 100) =>
+      inventory.recordFileObservation({ item: {
+        fileId: id, state: 'linked', updated: revision, pairs,
+      }, observedMs });
+    recordFile(fileId, targets);
+    recordFile(replacementId, [target]);
+    const provenFileId = scenario === 'own proof only' ? fileId : replacementId;
+    const card = { libraryId: 102, ratingKey: 563098 };
+    const recoveredCard = { libraryId: 102, ratingKey: 500 };
+    plex.recordCard({ ...card, kind: 'episode', observedMs: 200,
+      parts: [{ libraryId: 102, partId: 600, size: 5,
+        plexPath: '/media/current-copy.mkv', candidateKey: '1:2:5' }] });
+    assert.equal(proofs.observeGuarded({ ...target, checkedMs: 250,
+      proof: { ...card, fileId: provenFileId, partId: 600, storageKey: '1:2:5',
+        ...(scenario === 'alternate card proof' ? { presentation: 'alternate_card' } : {}) },
+      revision: { source: { updated, observedMs: 100 }, card: plex.getCardRevision(card) },
+    }).state, 'recorded');
+    cursor.prioritizeFile({ fileId, observedMs: 100 });
+    const initial = cursor.claim({ inventory, nowMs: 200, limit: 1 });
+    assert.deepEqual(initial.fileIds, [fileId]);
+    cursor.record({ claim: initial, outcomes: [{ fileId, state: 'unknown' }], nowMs: 300 });
+    cursor.close();
+    cursor = openFileBackfillCursor(dbPath);
+    clock = scenario === 'recent arrival' ? 70_000 : 7_200_000;
+    const raw = { ID: fileId, Updated: updated, Size: 5, IsIgnored: false,
+      Locations: [{ FileID: fileId, ManagedFolderID: 1,
+        RelativePath: 'retired-copy.mkv', AbsolutePath: incomingPath,
+        IsAccessible: false }],
+      SeriesIDs: [{ SeriesID: { ID: 99, AniDB: target.anidbId },
+        EpisodeIDs: targets.map(({ episodeId }, index) => ({ ID: 2500 + index,
+          AniDB: episodeId })) }],
+      Release: { ID: null, ProviderName: 'AniDB+User', IsCorrupted: false,
+        CrossReferences: targets.map(({ anidbId, episodeId }) => ({
+          AnidbAnimeID: anidbId, AnidbEpisodeID: episodeId,
+          PercentageStart: 0, PercentageEnd: 100 })) },
+    };
+    let exactReads = 0, positiveChecks = 0;
+    let restored = false;
+    const readable = { ...raw, Locations: [{ ...raw.Locations[0], IsAccessible: true }],
+      Release: { ...raw.Release, ProviderName: 'User' } };
+    const worker = createFileBackfillWorker({ cursor, inventory, proofs,
+      now: () => clock, resolveKind: async () => 'series',
+      observeCandidate: async ({ candidate }) => {
+        positiveChecks++;
+        return { state: 'available', fileId: candidate.fileId,
+          proof: { ...recoveredCard, fileId: candidate.fileId,
+            partId: 700, storageKey: '1:3:5' },
+          cardRevision: plex.getCardRevision(recoveredCard) };
+      },
+      readCandidate: ({ fileId }) => readShokoFileCandidate({ fileId,
+        baseUrl: 'http://shoko.internal:8111', apiKey: 'synthetic-key',
+        includeInaccessible: true,
+        fetchImpl: async () => {
+          if (scenario === 'HTTP outage') return new Response(null, { status: 503 });
+          if (restored) return Response.json(readable);
+          if (++exactReads === 2) {
+            if (scenario === 'newer arrival event') {
+              cursor.prioritizeFile({ fileId, observedMs: clock });
+            } else if (scenario === 'newer source revision') {
+              recordFile(fileId, targets, '2026-11-02T00:00:00Z', clock);
+            } else if (scenario === 'second read accessible') {
+              return Response.json(readable);
+            }
+          }
+          return Response.json(raw);
+        },
+      }),
+    });
+    await worker.runOnce();
+    const retryRow = () => sql.prepare(`SELECT observed_ms, attempts FROM
+      file_backfill_arrivals WHERE file_id=?`).get(fileId);
+    if (scenario === 'stale duplicate') {
+      assert.equal(retryRow(), undefined);
+      assert.equal(exactReads, 2, 'one inaccessible read is insufficient');
+    } else {
+      assert.ok(retryRow(), 'keep the unconfirmed or newer retry scheduled');
+      if (scenario === 'newer arrival event') {
+        assert.equal(retryRow().observed_ms, clock);
+        assert.equal(retryRow().attempts, 0);
+      } else if (scenario === 'newer source revision') {
+        assert.equal(inventory.getFile(fileId).updated, '2026-11-02T00:00:00Z');
+      }
+    }
+    assert.equal(positiveChecks, 0);
+    assert.equal(proofs.getCurrent({ ...target, fileId: provenFileId }).state, 'available');
+    assert.equal(inventory.getFile(fileId).state, 'linked');
+    if (scenario === 'stale duplicate' || scenario === 'second read accessible') {
+      restored = true;
+      clock += 300_001;
+      if (scenario === 'stale duplicate') {
+        assert.equal(cursor.prioritizeFile({ fileId, observedMs: clock }).state, 'queued');
+      }
+      plex.recordCard({ ...recoveredCard, kind: 'episode', observedMs: clock,
+        parts: [{ libraryId: 102, partId: 700, size: 5,
+          plexPath: '/media/restored-copy.mkv', candidateKey: '1:3:5' }] });
+      assert.equal((await worker.runOnce()).available, 1);
+      assert.equal(positiveChecks, 1);
+      assert.equal(proofs.getCurrent({ ...target, fileId }).state, 'available');
+      assert.equal(retryRow(), undefined);
+    }
+  });
+}
