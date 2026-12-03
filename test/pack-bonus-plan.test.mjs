@@ -22,6 +22,67 @@ const options = (more = {}) => ({ request, detail, related,
   videoExtensions: extensions, offlineLookup: async ({ filename }) => preview(filename),
   loadDetail: async () => detail, readOwnership: async () => ({ state: 'missing' }), ...more });
 
+test('selected story extras recognize short Specials and independently named ONAs in the same pack', async () => {
+  const parent = detailFor(42, [episode(1001, 'Episode'), { ...episode(1021), number: 21 }]);
+  const ona = detailFor(43, [episode(3001, 'Episode')], { format: 'Web', title: 'Side Story' });
+  const storyRelations = { ...related,
+    items: [{ anidbId: 43, title: 'Side Story', relation: 'SideStory' },
+      { anidbId: 44, title: 'Other Film', relation: 'SideStory' }] };
+  const catalog = async ({ anidbId }) => anidbId === 43 ? ona :
+    detailFor(44, [episode(4001, 'Episode')], { kind: 'movie', title: 'Other Film' });
+  const packExtras = [
+    { key: '42:1021', anidbId: 42, episodeId: 1021, kind: 'special' },
+    { key: '43:3001', anidbId: 43, episodeId: 3001, kind: 'ona' },
+  ];
+  const main = file('Example.S01E01.mkv');
+  const short = file('Example - S21 [1080p].mkv');
+  const web = file('Side Story - 01 [1080p].mkv');
+  const movie = file('Other Film [1080p].mkv');
+  const credit = file('Extras/Example NCOP.mkv');
+  const lookup = async ({ filename }) => filename === short.name ? preview(filename, 42, 1021)
+    : filename === web.name ? preview(filename, 43, 3001)
+      : filename === movie.name ? preview(filename, 44, 4001) : preview(filename, 42, 1022);
+  const plan = await planPackBonuses(options({ detail: parent, related: storyRelations,
+    files: [main, short, web, credit, movie], packExtras, offlineLookup: lookup, loadDetail: catalog }));
+  assert.deepEqual(plan.mainFiles, [main]);
+  assert.deepEqual(plan.bonusFiles.map(x => [x.name, x.anidbId, x.episodeIds[0]]),
+    [[short.name, 42, 1021], [web.name, 43, 3001]]);
+  assert.deepEqual(plan.skippedBonuses.map(x => x.name), [credit.name, movie.name]);
+
+  const misleading = await planPackBonuses(options({ detail: parent, related: storyRelations, files: [main, web],
+    packExtras, offlineLookup: async ({ filename }) => preview(filename, 42, 1001),
+    loadDetail: async () => ona }));
+  assert.deepEqual(misleading.mainFiles, [main, web]);
+  assert.deepEqual(misleading.bonusFiles, []);
+
+  for (const name of ['Example S01E02 - Side Story.mkv', 'Side Story - 02.mkv',
+    'Side Story S01E01 [S02E01].mkv']) {
+    const wrong = file(name);
+    const rejected = await planPackBonuses(options({ detail: parent, related: storyRelations, files: [main, wrong],
+      packExtras, offlineLookup: async ({ filename }) => preview(filename, 43, 3001),
+      loadDetail: async () => ona }));
+    assert.deepEqual(rejected.mainFiles, [main, wrong]);
+    assert.deepEqual(rejected.bonusFiles, []);
+  }
+});
+
+test('a selected pack can safely omit a known independently identified short Special surplus', async () => {
+  const parent = detailFor(42, [episode(1001, 'Episode'),
+    { ...episode(1021), number: 21 }, { ...episode(1022), number: 22 }]);
+  const packExtras = [{ key: '42:1021', anidbId: 42, episodeId: 1021, kind: 'special' }];
+  const main = file('Example.S01E01.mkv'), chosen = file('Example - S21.mkv'),
+    surplus = file('Example - S22.mkv');
+  const input = options({ detail: parent, files: [main, chosen, surplus], packExtras });
+  const exact = await planPackBonuses({ ...input, offlineLookup: async ({ filename }) =>
+    preview(filename, 42, filename === chosen.name ? 1021 : 1022) });
+  assert.deepEqual(exact.mainFiles, [main]);
+  assert.deepEqual(exact.bonusFiles.map(file => file.name), [chosen.name]);
+  assert.deepEqual(exact.skippedBonuses.map(file => file.name), [surplus.name]);
+  const conflicting = await planPackBonuses({ ...input, offlineLookup: async ({ filename }) =>
+    preview(filename, 42, 1021) });
+  assert.equal(conflicting.reason, 'shoko_preview_wrong_identity');
+});
+
 // Broadening the marker regexp would silently remove normal episodes from the main pack.
 test('recognizes explicit bonus directories at any depth and filename markers', () => {
   for (const name of ['OVA/clip.mkv', 'Pack/OAD/clip.mkv', 'Specials/clip.mkv',

@@ -21,6 +21,68 @@ const preflight = { state: 'preflight', requestId: 4, anidbId: 42,
   torrentHash: 'a'.repeat(40), episodeIds: [1001],
   files: [{ name: 'Example - 01.mkv', size: 1000, episodeIds: [1001] }] };
 
+test('selected extras prioritize complete coverage across bounded turns, with ordinary fallback', async () => {
+  const extras = [{ key: '43:3001', anidbId: 43, episodeId: 3001, requestId: 5 }];
+  const group = { groupId: 9, requestId: 4, packState: 'waiting', extras };
+  const candidates = [1, 2, 3, 4].map(n => ({ ...candidate(n),
+    title: 'Example Complete 1080p', seeders: 50 - n }));
+  const files = [preflight.files[0],
+    { name: 'Example - 02.mkv', size: 1000, episodeIds: [1002] }];
+  for (const hasPack of [true, false]) {
+    const submitted = [], inspected = [];
+    const process = createAcquisitionRequestProcessor({
+      readRequest: () => request, loadDetail: async () => detail,
+      readRequestGroupPack: () => group, maxPreflights: 3,
+      discoverCandidates: async () => ({ state: 'candidates', requestId: 4,
+        anidbId: 42, releaseState: 'completed', items: candidates }),
+      previewCandidate: async ({ candidate: item, packExtras }) => {
+        assert.deepEqual(packExtras, extras);
+        inspected.push(item.guid);
+        const covers = hasPack && item === candidates[3];
+        return { ...preflight, episodeIds: request.episodeIds, files,
+          extraCoverage: { coveredKeys: covers ? [extras[0].key] : [],
+            missingKeys: covers ? [] : [extras[0].key] } };
+      },
+      submitCandidate: async input => {
+        submitted.push(input); return { state: 'stopped_observed', attemptId: 12 };
+      },
+    });
+    let run = { requestId: 4 };
+    for (let i = 0; i < (hasPack ? 2 : 3); i++) {
+      const result = await process(run);
+      if (i === 0) assert.equal(submitted.length, 0);
+      run = { requestId: 4, candidateOffset: result.nextCandidateOffset,
+        candidateFingerprint: result.nextCandidateFingerprint };
+    }
+    assert.deepEqual(inspected.slice(0, 4), candidates.map(item => item.guid));
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].candidate.guid, candidates[hasPack ? 3 : 0].guid);
+    assert.deepEqual(submitted[0].packGroup, group);
+    assert.equal(submitted[0].requireCompletePack, hasPack);
+  }
+});
+
+test('a complete empty group search releases extras but an incomplete empty search retries', async () => {
+  const group = { groupId: 9, requestId: 4, packState: 'waiting',
+    extras: [{ key: '43:3001', anidbId: 43, episodeId: 3001, requestId: 5 }] };
+  let searchIncomplete = true;
+  const fallback = [];
+  const process = createAcquisitionRequestProcessor({ readRequest: () => request,
+    readRequestGroupPack: () => group, fallbackRequestGroupPack: input => {
+      fallback.push(input); return { state: 'fallback' };
+    }, now: () => 10,
+    discoverCandidates: async () => ({ state: 'candidates', requestId: 4,
+      anidbId: 42, items: [], searchIncomplete }),
+    previewCandidate: async () => {}, loadDetail: async () => detail,
+    submitCandidate: async () => {},
+  });
+  assert.equal((await process({ requestId: 4 })).reason, 'release_search_incomplete');
+  assert.deepEqual(fallback, []);
+  searchIncomplete = false;
+  assert.equal((await process({ requestId: 4 })).reason, 'no_release_candidates');
+  assert.deepEqual(fallback, [{ requestId: 4, groupId: 9, nowMs: 10 }]);
+});
+
 test('Auto inspects a requested Special title but still filters wrong seasons before metainfo', async () => {
   const selected = { ...candidate(21), title: 'Example - S21v2 [1080p]' };
   const episodeIds = [2021];

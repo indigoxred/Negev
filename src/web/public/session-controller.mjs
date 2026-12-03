@@ -21,6 +21,7 @@ export function createSessionController({
   ensureTrackingPreferences,
   genreSelections,
   invalidateRequestResponses,
+  clearExtrasReceipts,
   libraryResponses,
   loadOperationalReview,
   loadRequests,
@@ -64,6 +65,7 @@ export function createSessionController({
       dismissRequestDialogs();
       sessionResponses.invalidate();
       invalidateRequestResponses();
+      clearExtrasReceipts?.();
       reviewResponses.invalidate();
       detail.invalidate();
       stopLibraryPageObserver();
@@ -154,6 +156,7 @@ export function createSessionController({
     stopBrowsePageObserver('airing');
     sessionResponses.invalidate();
     invalidateRequestResponses();
+    clearExtrasReceipts?.();
     reviewResponses.invalidate();
     detail.invalidate();
     libraryResponses.invalidate();

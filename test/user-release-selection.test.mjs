@@ -83,3 +83,24 @@ test('read-only evidence checks preserve ownership and the explicit selection ra
  assert.equal((await app.inject({method:'POST',url:'/api/requests/1/release-choice',headers,payload:{action:'choose',revision:1,token:'receipt'}})).statusCode,200);
  selection.inspect=async()=>{throw Error('private-provider-secret');};const failed=await app.inject({url,headers});assert.equal(failed.statusCode,503);assert.equal(failed.body.includes('private-provider'),false);
 }));
+
+test('Manual coverage exposes only selected-extra counts, including for a filtered account', () =>
+  fixture(async ({ app, headers, selection, allowAdult }) => {
+    const preview = { state: 'preflight', torrentHash: 'a'.repeat(40), episodeIds: [1],
+      files: [{ name: 'episode.mkv', size: 100, episodeIds: [1] }],
+      extraCoverage: { coveredKeys: ['internal-target-one'], missingKeys: ['internal-target-two'] } };
+    selection.inspect = async () => preview;
+    selection.snapshot = () => ({ mode: 'manual', phase: 'chosen', revision: 2,
+      selection: { candidate: { guid: 'opaque', indexerId: 1, title: 'Sample' }, preview } });
+    for (const enabled of [false, true]) {
+      if (enabled) allowAdult();
+      const inspected = await app.inject({ url: '/api/requests/1/release-inspection?token=receipt', headers });
+      const saved = await app.inject({ url: '/api/requests/1/release-choice', headers });
+      assert.equal(inspected.statusCode, 200, inspected.body);
+      assert.equal(saved.statusCode, 200, saved.body);
+      assert.deepEqual(inspected.json().selectedExtraCoverage, { covered: 1, total: 2 });
+      assert.deepEqual(saved.json().control.selection.preview.selectedExtraCoverage, { covered: 1, total: 2 });
+      assert.equal(inspected.body.includes('internal-target-'), false);
+      assert.equal(saved.body.includes('internal-target-'), false);
+    }
+  }));

@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkStoryExtraRelease, createStoryExtrasReader, prepareStoryExtra } from '../src/requests/story-extras.mjs';
+
+const episode = (id, type, title, airDate = '2020-01-01', number = 1) =>
+  ({ id, type, title, airDate, number });
+const detail = (anidbId, format, episodes, extra = {}) => ({
+  state: 'details', anidbId, title: `Title ${anidbId}`, kind: format === 'Movie' ? 'movie' : 'series',
+  format, complete: true, page: 1, total: episodes.length, nextPage: null,
+  airDate: '2020-01-01', endDate: '2020-01-03', restricted: false, episodeCount: 1,
+  episodes, ...extra,
+});
+const today = () => '2026-12-03';
+const parent = detail(11, 'TV', [
+  episode(1, 'Episode', 'First'),
+  episode(21, 'Special', 'Episode S21', null, 21),
+  episode(22, 'Special', 'Bonus story', '2026-12-07', 22),
+  episode(31, 'Credit', 'Ending 1a'), episode(41, 'Trailer', 'Preview'),
+]);
+const edge = (anidbId, relation = 'SideStory') => ({ anidbId, relation });
+
+test('story options keep exact Specials and direct OVA, ONA, TV special and movie targets', async () => {
+  const pages = new Map([[11, parent],
+    [12, detail(12, 'OVA', [episode(101, 'Episode', 'OVA'), episode(102, 'Credit', 'Opening')])],
+    [13, detail(13, 'Web', [episode(103, 'Episode', 'ONA')])],
+    [14, detail(14, 'Movie', [episode(104, 'Episode', 'Film'), episode(105, 'Episode', 'Extended edition', null, 2)])],
+    [15, detail(15, 'TV Special', [episode(106, 'Episode', 'Special')])],
+    [16, detail(16, 'TV', [episode(107, 'Episode', 'Unrelated television')])]]);
+  const loaded = [];
+  const read = createStoryExtrasReader({ today,
+    loadPage: async ({ anidbId }) => { loaded.push(anidbId); return pages.get(anidbId); },
+    readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: [
+      edge(12), edge(13), edge(14), edge(15), edge(16), edge(17, 'AlternativeSetting'),
+      edge(18, 'Sequel'), edge(19, 'AlternativeVersion'), edge(99),
+    ] }),
+    recentlyAvailable: ({ episodeId }) => episodeId === 104,
+  });
+  const result = await read({ anidbId: 11, mayRead: async id => id !== 99 });
+  assert.equal(result.state, 'extras');
+  assert.deepEqual(result.options.map(({ anidbId, episodeId, kind, availability }) =>
+    [anidbId, episodeId, kind, availability]), [
+    [11, 21, 'special', 'unconfirmed'], [11, 22, 'special', 'upcoming'],
+    [12, 101, 'ova', 'unconfirmed'], [13, 103, 'ona', 'unconfirmed'],
+    [14, 104, 'movie', 'available'], [14, 105, 'movie', 'unconfirmed'],
+    [15, 106, 'special', 'unconfirmed'],
+  ]);
+  assert.equal(result.options[0].label, 'Special S21');
+  assert.equal(result.options[1].label, 'Bonus story');
+  assert.deepEqual(loaded, [11, 12, 13, 14, 15, 16]);
+});
+
+test('a selected extra never uses metadata for a different episode or an uncertain release', () => {
+  const input = { option: { anidbId: 11, episodeId: 22 }, detail: parent,
+    today: today(), nowMs: 5000, releaseMode: 'manual' };
+  const planned = prepareStoryExtra(input);
+  assert.equal(planned.eligibleAfterMs, Date.parse('2026-12-07T00:00:00Z'));
+  assert.equal(planned.availability, 'upcoming');
+  assert.deepEqual(planned.request.intent.episodeIds, [22]);
+  assert.equal(planned.request.releaseMode, 'manual');
+  assert.equal(prepareStoryExtra({ ...input,
+    option: { anidbId: 12, episodeId: 22 } }).request, null);
+  assert.equal(prepareStoryExtra({ ...input,
+    option: { anidbId: 11, episodeId: 31 } }).request, null);
+  assert.equal(prepareStoryExtra({ ...input, detail: { ...parent, restricted: null } }).request, null);
+});
+
+test('an uncertain film queues its exact target and waits for trustworthy release evidence', async () => {
+  const future = detail(13, 'Movie', [episode(103, 'Episode', 'Film', '2027-02-01')],
+    { airDate: '2027-01-17', endDate: '2027-01-17' });
+  const input = { detail: future, option: { anidbId: 13, episodeId: 103 },
+    today: today(), nowMs: 5000, releaseMode: 'auto' };
+  const planned = prepareStoryExtra(input);
+  assert.equal(planned.availability, 'upcoming');
+  assert.equal(planned.eligibleAfterMs, Date.parse('2027-02-01T00:00:00Z'));
+  assert.deepEqual(planned.request.intent.episodeIds, [103]);
+  const undated = { ...future, airDate: '2027', endDate: null, episodes: [
+    episode(103, 'Episode', 'Film', null),
+  ] };
+  const uncertain = prepareStoryExtra({ ...input, detail: undated });
+  assert.deepEqual(uncertain.request.intent.episodeIds, [103]);
+  assert.equal(uncertain.availability, 'pending_verification');
+  const gate = { targets: [{ anidbId: 13, episodeId: 103 }], today: today() };
+  assert.deepEqual(await checkStoryExtraRelease({ ...gate, loadPage: async () => undated }),
+    { state: 'held', reason: 'selected_extra_not_released' });
+  assert.deepEqual(await checkStoryExtraRelease({ ...gate, today: '2027-02-01',
+    loadPage: async () => future }), { state: 'authorized', restricted: false });
+});
+
+test('new sends recheck a selected Special that was moved into the future', async () => {
+  const input = { targets: [{ anidbId: 11, episodeId: 22 }],
+    loadPage: async () => parent, today: today() };
+  assert.deepEqual(await checkStoryExtraRelease(input),
+    { state: 'held', reason: 'selected_extra_not_released' });
+  assert.deepEqual(await checkStoryExtraRelease({ ...input, today: '2026-12-07' }),
+    { state: 'authorized', restricted: false });
+  assert.deepEqual(await checkStoryExtraRelease({ ...input,
+    targets: [{ anidbId: 11, episodeId: 31 }] }), { state: 'held', reason: 'target_missing' });
+});

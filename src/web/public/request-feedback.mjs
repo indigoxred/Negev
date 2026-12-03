@@ -9,6 +9,9 @@ const messages = {
   detail_unavailable: 'Episode details are unavailable right now. Please try again.',
   request_cancelled: 'This request was cancelled. You can try requesting it again.',
   title_not_in_cutover: 'Anime requests for this title are temporarily unavailable in Negev. Please try again later.',
+  extra_selection_changed: 'Some extras have changed. Reopen the request and choose from the updated list.',
+  extras_unavailable: 'Negev could not verify the selected extras. Try again shortly.',
+  ambiguous_movie_scope: 'Choose one entry per film before saving.',
 };
 
 export function requestFailureMessage(error) {

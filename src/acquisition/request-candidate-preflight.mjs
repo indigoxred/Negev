@@ -12,7 +12,7 @@ import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
-import { planPackBonuses } from './pack-bonus-plan.mjs';
+import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -26,7 +26,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   readRequest, loadDetail, releaseQueries = async () => [], includeFileListing = false,
   readRelatedTitles,
   readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence,
-  readBonusOwnership, allowRestrictedBonuses = false,
+  readBonusOwnership, allowRestrictedBonuses = false, packExtras,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
   let inspectedFiles;
@@ -140,7 +140,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   const bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
     offlineLookup, loadDetail, readOwnership: readBonusOwnership,
-    allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases });
+    allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
   if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
   const mainPrepared = { ...prepared, files: bonus.mainFiles };
   const plan = planTorrentTargets({ request, detail, prepared: mainPrepared,
@@ -268,6 +268,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     } : {}),
     ...(bonus.bonusFiles.length || bonus.skippedBonuses.length ?
       { bonusFiles: bonus.bonusFiles, skippedBonuses: bonus.skippedBonuses } : {}),
+    ...(packExtras ? { extraCoverage: selectedPackCoverage(packExtras, bonus.bonusFiles) } : {}),
     subtitles: prepared.files.filter((file) =>
       torrentFileKind(file.name) === 'subtitle' && !plan.excludedSubtitleNames?.includes(file.name)).map((file) => ({
       name: file.name, size: file.size })),

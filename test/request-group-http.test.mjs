@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { openAccountLedger } from '../src/auth/account-ledger.mjs';
+import { openRequestLedger } from '../src/requests/request-ledger.mjs';
+import { createStoryExtrasReader } from '../src/requests/story-extras.mjs';
+import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
+import { createStoryExtrasService } from '../src/web/story-extras-service.mjs';
+import { buildUserApp } from '../src/web/user-app.mjs';
+
+const origin = 'http://localhost:3000';
+const password = 'synthetic-request-group-passphrase';
+const episode = (id, type = 'Episode', airDate = '2020-01-01') =>
+  ({ id, type, number: id, title: `Entry ${id}`, airDate });
+const record = (anidbId, format, episodes, restricted = false) => ({
+  state: 'details', anidbId, title: `Title ${anidbId}`,
+  kind: format === 'Movie' ? 'movie' : 'series', format, episodes, restricted,
+  page: 1, complete: true, total: episodes.length, nextPage: null, episodeCount: 1,
+  airDate: '2020-01-01', endDate: '2020-01-01',
+});
+const catalogue = new Map([
+  [100, record(100, 'TV', [episode(1), episode(21, 'Special'), episode(22, 'Special', '2026-12-22'), episode(31, 'Credit')])],
+  [200, record(200, 'OVA', [episode(2)])],
+  [300, record(300, 'Movie', [episode(3), episode(4)], true)],
+]);
+const payload = {
+  anidbId: 100, includeSeason: true, requestKey: 'selected-extras', releaseMode: 'auto',
+  residualMode: 'auto', extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 200, episodeId: 2 }],
+};
+
+async function fixture(t, { pauseOnRelated, owned = null } = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'negev-request-group-'));
+  const dbPath = path.join(dir, 'negev.sqlite');
+  const accounts = openAccountLedger(dbPath);
+  const requests = openRequestLedger(dbPath);
+  await accounts.bootstrapAdmin({ username: 'Owner', password });
+  const today = () => '2026-12-03';
+  const now = () => Date.parse(today());
+  const known = ({ anidbId }) => catalogue.has(anidbId);
+  const available = new Set();
+  const loadDetail = async ({ anidbId }) => catalogue.get(anidbId);
+  const recentlyAvailable = ({ episodeId }) => available.has(episodeId);
+  const prepareRequest = createHeldRequestSubmitter({ now, today, loadDetail, recentlyAvailable,
+    confirmKnownTitle: known, ledger: { ...requests, submit: submission => ({ state: 'prepared', submission }) },
+    authorizeRequester: ({ requesterId }) => ({
+      active: Boolean(accounts.getActiveUser({ userId: requesterId })),
+      adultAllowed: accounts.getActiveUser({ userId: requesterId })?.adultAllowed === true,
+    }),
+  });
+  const readExtras = createStoryExtrasReader({ loadPage: loadDetail, today, recentlyAvailable,
+    readRelations: async ({ anidbId }) => {
+      await pauseOnRelated?.();
+      return { state: 'related_titles', anidbId, items: [
+        { anidbId: 200, relation: 'SideStory' }, { anidbId: 300, relation: 'SideStory' },
+      ] };
+    },
+  });
+  const wakeups = [];
+  const storyExtras = createStoryExtrasService({ requests, readExtras, confirmKnownTitle: known,
+    prepareRequest, ensurePublicScope: () => {}, recentlyAvailable,
+    getAcquisitionReady: () => true, allowedAnidbIds: null,
+    ownershipGate: owned === null ? null : {
+      refresh: async () => ({ state: 'ready' }), status: id => id === owned ? 'owned' : 'eligible',
+    },
+    wakeRequest: id => wakeups.push(id), onNewParent: () => {}, now, today,
+  });
+  const app = await buildUserApp({ accounts, sessionKey: randomBytes(32), publicOrigin: origin,
+    secureCookies: false, loadDetail, readTitleClassification: loadDetail, confirmKnownTitle: known,
+    storyExtras, submitRequest: async () => ({ state: 'held' }), readRequest: id => requests.getRequest(id) });
+  t.after(async () => {
+    await app.close();
+    requests.close();
+    accounts.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const login = await app.inject({ method: 'POST', url: '/api/login',
+    headers: { origin }, payload: { username: 'Owner', password } });
+  assert.equal(login.statusCode, 200, login.body);
+  const cookie = login.headers['set-cookie'].split(';')[0];
+  const session = await app.inject({ url: '/api/session', headers: { cookie } });
+  const headers = { cookie, origin, 'x-negev-csrf': session.json().csrfToken };
+  const submit = (input = payload) =>
+    app.inject({ method: 'POST', url: '/api/request-groups', headers, payload: input });
+  return { app, headers, submit, accounts, requests, available, wakeups, now };
+}
+
+test('HTTP saves exact season and extra requests in one group, then replays without a duplicate', async t => {
+  const { app, headers, requests, submit, available, wakeups, now } = await fixture(t);
+  const options = await app.inject({ url: '/api/catalogue/100/extras', headers });
+  assert.equal(options.statusCode, 200, options.body);
+  assert.deepEqual(options.json().options.map(row => row.episodeId), [21, 22, 2, 3, 4]);
+  assert(!Object.hasOwn(options.json(), 'details'));
+  const first = await submit();
+  assert.equal(first.statusCode, 202, first.body);
+  const { group } = first.json();
+  assert.equal(group.packState, 'searching');
+  assert.equal(group.extras[0].status, 'waiting_for_pack');
+  assert.equal(group.extras.length, 2);
+  assert.equal(requests.countRequests(), 3);
+  assert.deepEqual(requests.getRequest(group.parentRequestId).episodeIds, [1]);
+  assert.deepEqual(requests.getRequest(group.extras[0].requestId).episodeIds, [21]);
+  assert.deepEqual(requests.getRequest(group.extras[1].requestId).episodeIds, [2]);
+  assert.equal(requests.getReleaseControl(group.parentRequestId, now()).mode, 'auto');
+  assert.equal(Object.hasOwn(group, 'ownerUserId'), false);
+  assert.equal(Object.hasOwn(group, 'commandHash'), false);
+  assert.equal(wakeups.length, 3);
+  available.add(2);
+  const replay = await submit({ ...payload, extras: [...payload.extras].reverse() });
+  assert.equal(replay.statusCode, 202, replay.body);
+  assert.equal(replay.json().group.id, group.id);
+  assert.equal(replay.json().group.extras[1].status, 'available');
+  assert.equal(requests.countRequests(), 3);
+  assert.equal(wakeups.length, 3);
+  assert.equal((await submit({ ...payload, includeSeason: false })).json().reason, 'idempotency_key_conflict');
+});
+
+test('HTTP validates related extras, keeps dated exact children, and requires Manual for the remainder', async t => {
+  const { app, headers, requests, submit, now } = await fixture(t);
+  const command = { ...payload, includeSeason: false, releaseMode: 'manual', residualMode: 'manual',
+    extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 100, episodeId: 22 }] };
+  const saved = await submit(command);
+  assert.equal(saved.statusCode, 202, saved.body);
+  const { group } = saved.json();
+  assert.equal(group.parentRequestId, null);
+  assert.deepEqual(group.extras.map(row => row.status), ['manual_required', 'upcoming']);
+  assert.equal(requests.getReleaseControl(group.extras[0].requestId, now()).mode, 'manual');
+  assert.equal(group.extras[1].eligibleAfterMs, Date.parse('2026-12-22'));
+  assert.equal((await submit({ ...command, requestKey: 'credit',
+    extras: [{ anidbId: 100, episodeId: 31 }] })).json().reason, 'extra_selection_changed');
+  assert.equal((await submit({ ...command, requestKey: 'editions', extras: [
+    { anidbId: 300, episodeId: 3 }, { anidbId: 300, episodeId: 4 },
+  ] })).json().reason, 'ambiguous_movie_scope');
+  assert.equal(requests.countRequests(), 2);
+  const page = await app.inject({ url: '/api/request-groups?limit=1', headers });
+  assert.deepEqual(page.json(), { items: [group], nextBeforeId: null });
+});
+
+test('HTTP ownership gate can hold a related item before the group or its season is saved', async t => {
+  const { requests, submit } = await fixture(t, { owned: 200 });
+  const result = await submit();
+  assert.equal(result.statusCode, 409, result.body);
+  assert.equal(result.json().reason, 'title_sonarr_owned');
+  assert.equal(requests.countRequests(), 0);
+});
+
+test('HTTP signing out during related evidence prevents the whole group from committing', async t => {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { app, headers, requests, submit } = await fixture(t, {
+    pauseOnRelated: () => { entered.resolve(); return resume.promise; },
+  });
+  const pending = submit().then(result => result);
+  await entered.promise;
+  const logout = await app.inject({ method: 'POST', url: '/api/logout', headers, payload: {} });
+  assert.equal(logout.statusCode, 204);
+  resume.resolve();
+  assert.equal((await pending).statusCode, 401);
+  assert.equal(requests.countRequests(), 0);
+  assert.deepEqual(requests.listRequestGroups({ ownerUserId: 1 }).items, []);
+});
+
+test('HTTP applies access on options and durable receipt reads', async t => {
+  const { app, headers, submit } = await fixture(t);
+  const accepted = await submit({ ...payload, extras: [{ anidbId: 300, episodeId: 3 }] });
+  assert.equal(accepted.statusCode, 202, accepted.body);
+  const groupId = accepted.json().group.id;
+  const filtered = await app.inject({ url: `/api/request-groups/${groupId}?hideAdult=true`, headers });
+  assert.equal(filtered.statusCode, 200, filtered.body);
+  assert.deepEqual(filtered.json().group.extras, []);
+  assert.equal((await app.inject({ url: `/api/request-groups/${groupId}` })).statusCode, 401);
+});

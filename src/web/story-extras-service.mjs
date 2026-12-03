@@ -1,0 +1,141 @@
+import { createHash } from 'node:crypto';
+import { prepareStoryExtra } from '../requests/story-extras.mjs';
+
+const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_elsewhere',
+  'already_available', 'release_selection_requires_targets']);
+const held = (reason, unavailable = false) => ({ state: 'held', reason, unavailable });
+const exactKey = row => `${row.anidbId}:${row.episodeId}`;
+
+export function createStoryExtrasService({
+  requests, readExtras, confirmKnownTitle, prepareRequest, ensurePublicScope, recentlyAvailable,
+  getAcquisitionReady, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
+}) {
+  const receipt = group => {
+    if (!group) return null;
+    const { id, anidbId, parentRequestId, packState, createdMs, residualMode } = group;
+    return { id, anidbId, parentRequestId, packState, createdMs, residualMode,
+      extras: group.extras.map(row => {
+        const { anidbId, episodeId, title, label, kind, requestId, mode, eligibleAfterMs } = row;
+        const request = requestId ? requests.getRequest(requestId) : null;
+        const available = recentlyAvailable(row);
+        let status;
+        if (available) status = 'available';
+        else if (request?.status === 'cancelled') status = 'cancelled';
+        else if (eligibleAfterMs > now()) status = 'upcoming';
+        else if (['published', 'identified', 'playable', 'attention'].includes(row.packStatus)) {
+          status = 'pending_verification';
+        } else if (row.childAcquisitionStarted ||
+            row.packAttemptId && row.packStatus !== 'skipped') status = 'in_progress';
+        else if (['available', 'pending_verification'].includes(row.availability) || !requestId) {
+          status = 'pending_verification';
+        }
+        else if (row.packEligible && parentRequestId && packState === 'searching') status = 'waiting_for_pack';
+        else if (mode === 'manual' && requests.getReleaseControl(requestId, now()).phase === 'selecting') {
+          status = 'manual_required';
+        } else status = row.availability === 'in_progress' ? 'in_progress' : 'queued';
+        return { anidbId, episodeId, title, label, kind, requestId, mode, eligibleAfterMs,
+          availability: available ? 'available' : eligibleAfterMs > now() ? 'upcoming' : 'unconfirmed', status };
+      }) };
+  };
+
+  const checkOwnership = async ids => {
+    if (ids.length === 0) return null;
+    if (allowedAnidbIds !== null && ids.some(id => !allowedAnidbIds.includes(id))) {
+      return held('title_not_in_cutover');
+    }
+    if (ownershipGate) {
+      const freshness = await ownershipGate.refresh().catch(() => null);
+      if (freshness?.state !== 'ready') return held('sonarr_ownership_unavailable', true);
+      for (const id of ids) {
+        const status = ownershipGate.status(id);
+        if (status !== 'eligible') {
+          return held(status === 'owned' ? 'title_sonarr_owned' : 'sonarr_identity_unmapped');
+        }
+      }
+    }
+    return null;
+  };
+  return {
+    async readOptions({ anidbId, mayRead, allowRestricted }) {
+      if (!await confirmKnownTitle({ anidbId })) return { state: 'unavailable' };
+      await ensurePublicScope();
+      const { state, options, relatedIncomplete } = await readExtras({ anidbId, mayRead, allowRestricted });
+      return { state, options, relatedIncomplete: relatedIncomplete === true };
+    },
+    async submit({ ownerUserId, anidbId, includeSeason, extras, requestKey,
+      releaseMode, residualMode, commandKey, mayRead, authorizeCommit }) {
+      await ensurePublicScope();
+      const stored = requests.findRequestGroup(ownerUserId, requestKey);
+      if (stored) {
+        if (stored.commandHash !== createHash('sha256').update(commandKey).digest('hex')) {
+          return held('idempotency_key_conflict');
+        }
+        const denied = authorizeCommit(false);
+        if (denied) return { state: 'held', denied };
+        return { state: 'submitted', group: receipt(stored) };
+      }
+      if (!getAcquisitionReady()) return held('acquisition_unavailable', true);
+      if (!await confirmKnownTitle({ anidbId })) return held('unknown_title');
+      const selectedIds = [...new Set(extras.map(row => row.anidbId))];
+      const evaluated = await readExtras({ anidbId, mayRead, selectedIds });
+      if (evaluated.state !== 'extras') return held('extras_unavailable', true);
+      const options = new Map(evaluated.options.map(row => [exactKey(row), row]));
+      const selections = extras.map(row => options.get(exactKey(row)));
+      if (selections.some(item => !item)) return held(
+        evaluated.relatedIncomplete ? 'extras_unavailable' : 'extra_selection_changed',
+        evaluated.relatedIncomplete);
+      const films = selections.filter(row => row.kind === 'movie').map(row => row.anidbId);
+      if (new Set(films).size !== films.length) return held('ambiguous_movie_scope');
+      const ready = selections.map(option => {
+        const detail = evaluated.details.get(option.anidbId);
+        const intent = option.availability === 'available'
+          ? { availability: 'available', eligibleAfterMs: null, request: null }
+          : prepareStoryExtra({ option, detail, today: today(), nowMs: now(),
+            releaseMode: residualMode });
+        return { ...option, ...intent, key: `x${option.anidbId}_${option.episodeId}` };
+      });
+      let parent = null;
+      let existingParentId = null;
+      if (includeSeason) {
+        if (evaluated.details.get(anidbId)?.kind !== 'series') return held('invalid_season_selection');
+        const parentKey = createHash('sha256').update(`extra-season:${requestKey}`).digest('base64url');
+        const result = await prepareRequest({ requesterId: ownerUserId, anidbId, scope: 'installment',
+          requestKey: parentKey, releaseMode });
+        if (result.state === 'prepared') parent = result.submission;
+        else if (seasonAlreadySatisfied.has(result.reason)) {
+          existingParentId = result.reason === 'already_monitored' ? result.requestId : null;
+        } else if (result.requestId && !result.created) {
+          existingParentId = result.requestId;
+        } else return held(result.reason ?? 'season_request_unavailable');
+      }
+      const writes = [...new Set([...(parent ? [anidbId] : []),
+        ...ready.filter(row => row.availability !== 'available').map(row => row.anidbId)])];
+      const ownership = await checkOwnership(writes);
+      if (ownership) return ownership;
+      const restricted = evaluated.details.get(anidbId)?.restricted !== false ||
+        parent?.intent.restricted === true ||
+        selections.some(row => evaluated.details.get(row.anidbId)?.restricted !== false);
+      const denied = authorizeCommit(restricted);
+      if (denied) return { state: 'held', denied };
+      const result = requests.submitGroup({ ownerUserId, anidbId, requestKey, commandKey,
+        parent, existingParentId, parentMode: releaseMode, extras: ready, residualMode, nowMs: now() });
+      if (result.state !== 'submitted') return result;
+      if (result.created === true) {
+        const parentId = result.group.parentRequestId;
+        if (result.group.packAnchor && parentId) {
+          wakeRequest(parentId);
+          onNewParent({ requestId: parentId, ownerUserId, anidbId });
+        }
+        for (const row of result.group.extras) {
+          if (row.requestId && row.mode === 'auto' && !(row.eligibleAfterMs > now())) wakeRequest(row.requestId);
+        }
+      }
+      return { state: 'submitted', group: receipt(result.group) };
+    },
+    get(ownerUserId, groupId) { return receipt(requests.getRequestGroup(ownerUserId, groupId)); },
+    list(input) {
+      const page = requests.listRequestGroups(input);
+      return { items: page.items.map(receipt), nextBeforeId: page.nextBeforeId };
+    },
+  };
+}

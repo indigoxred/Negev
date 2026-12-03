@@ -12,8 +12,16 @@ export function createDetailEpisodeControls(view) {
         'Playable labels use recent, verified public Plex evidence. Unlabelled episodes are not confirmed yet.',
         'muted'));
     }
-    const label = element('label', data.kind === 'movie' ? 'Check a film target in Plex' : 'Check an episode in Plex');
+    const label = element('label', data.kind === 'movie' ? 'Film entry' : 'Episode or Special');
     const select = element('select');
+    const episodeGroup = element('optgroup');
+    episodeGroup.label = data.kind === 'movie' ? 'Film entries' : 'Episodes';
+    const specialGroup = element('optgroup');
+    specialGroup.label = 'Season extras';
+    const supplemental = element('details', undefined, 'episode-supplemental');
+    supplemental.append(element('summary', 'Credits and previews'));
+    const supplementalSelect = element('select');
+    const supplementalGroups = new Map();
     const chooseFilmEntry = data.kind === 'movie' && data.total > 1;
     if (chooseFilmEntry) {
       const placeholder = element('option', 'Choose one film entry');
@@ -24,8 +32,14 @@ export function createDetailEpisodeControls(view) {
       const schedule = data.kind === 'series' && episode.type === 'Episode'
         ? episodeScheduleLabel(episode, data.scheduleAsOf ??
           data.regularSchedule?.asOf) : '';
-      return `${episode.type === 'Episode' ? 'Episode' : episode.type} ${episode.number}` +
-      `${episode.title && episode.title.toLowerCase() !== `episode ${episode.number}` ? ` · ${episode.title}` : ''}` +
+      const special = episode.type === 'Special';
+      const primary = episode.type === 'Episode' || special;
+      const title = episode.title?.trim();
+      const fallback = special ? `Special S${episode.number}` :
+        data.kind === 'movie' && episode.type === 'Episode' ? `Film entry ${episode.number}` : `${episode.type} ${episode.number}`;
+      const generic = !title || title.toLowerCase() === `episode ${episode.number}` ||
+        special && /^(?:episode\s+)?s\s*0*\d+$/i.test(title);
+      return (primary ? `${fallback}${generic ? '' : ` · ${title}`}` : generic ? fallback : title) +
       `${schedule ? ` · ${schedule}` : ''}` +
       `${episode.availability === 'available' ?
         episode.availabilityNote === 'alternate_card'
@@ -38,15 +52,31 @@ export function createDetailEpisodeControls(view) {
       for (const episode of episodes) {
         const option = element('option', optionText(episode));
         option.value = String(episode.id);
-        select.append(option);
+        if (episode.type === 'Episode') {
+          if (!episodeGroup.parentNode) select.insertBefore(episodeGroup, specialGroup.parentNode ? specialGroup : null);
+          episodeGroup.append(option);
+        } else if (episode.type === 'Special') {
+          if (!specialGroup.parentNode) select.append(specialGroup);
+          specialGroup.append(option);
+        } else {
+          const type = ({ Credit: 'Credits', Trailer: 'Trailers and previews',
+            Parody: 'Parodies', Other: 'Other entries' })[episode.type] ?? 'Other entries';
+          if (!supplementalGroups.has(type)) {
+            const group = element('optgroup');
+            group.label = type;
+            supplementalGroups.set(type, group);
+            supplementalSelect.append(group);
+          }
+          supplementalGroups.get(type).append(option);
+        }
         if (view.filmChoiceSelect && episode.type === 'Episode') {
           view.filmChoiceSelect.append(option.cloneNode(true));
         }
       }
     };
-    const updateOption = (episodeId, availability, presentation) => {
+    const updateOption = (picker, episodeId, availability, presentation) => {
       const episode = pager.episodes.find((entry) => entry.id === episodeId);
-      const option = [...select.options].find((entry) => entry.value === String(episodeId));
+      const option = [...picker.options].find((entry) => entry.value === String(episodeId));
       if (episode && option) {
         episode.availability = availability;
         episode.availabilityNote = presentation === 'alternate_card'
@@ -59,34 +89,46 @@ export function createDetailEpisodeControls(view) {
     };
     appendOptions(pager.episodes);
     label.append(select);
-    const button = element('button', data.kind === 'series'
-      ? 'Check selected episode' : 'Check selected film entry');
-    const result = element('p', '', 'muted');
-    button.disabled = !select.value;
-    select.addEventListener('change', () => {
-      result.textContent = '';
-      button.disabled = !select.value;
-    });
-    button.addEventListener('click', async () => {
-      if (!select.value) return;
-      button.disabled = true;
-      select.disabled = true;
-      result.textContent = 'Checking the public library…';
-      try {
-        const status = await api(`/api/catalogue/${item.anidbId}/episodes/${select.value}/availability?kind=${data.kind}`);
-        if (status.state === 'available') {
-          updateOption(Number(select.value), status.state, status.presentation);
+    function buildAvailabilityCheck(picker, buttonLabel) {
+      const button = element('button', buttonLabel, 'quiet');
+      const result = element('p', '', 'muted episode-check-result');
+      result.setAttribute('role', 'status');
+      button.disabled = !picker.value;
+      picker.addEventListener('change', () => {
+        result.textContent = '';
+        button.disabled = !picker.value;
+      });
+      button.addEventListener('click', async () => {
+        if (!picker.value || !isCurrentDetail()) return;
+        button.disabled = true;
+        picker.disabled = true;
+        result.textContent = 'Checking the public library…';
+        try {
+          const status = await api(`/api/catalogue/${item.anidbId}/episodes/${picker.value}/availability?kind=${data.kind}`);
+          if (!isCurrentDetail()) return;
+          if (status.state === 'available') {
+            updateOption(picker, Number(picker.value), status.state, status.presentation);
+          }
+          picker.dispatchEvent(new Event('change'));
+          result.textContent = status.state === 'available' ?
+            status.presentation === 'alternate_card'
+              ? 'Playable in Plex; episode card not linked to this entry'
+              : 'Playable in Plex' :
+            'This entry could not be verified now. The season result above is unchanged.';
+        } catch {
+          if (isCurrentDetail()) result.textContent = 'Availability check is temporarily unavailable';
+        } finally {
+          button.disabled = !picker.value;
+          picker.disabled = false;
         }
-        select.dispatchEvent(new Event('change'));
-        result.textContent = status.state === 'available' ?
-          status.presentation === 'alternate_card'
-            ? 'Playable in Plex; episode card not linked to this episode'
-            : 'Playable in Plex' :
-          'This entry could not be verified now. The season result above is unchanged.';
-      } catch (error) { result.textContent = 'Availability check is temporarily unavailable'; }
-      finally { button.disabled = !select.value; select.disabled = false; }
-    });
-    check.append(label, button, result);
+      });
+      return { button, result };
+    }
+    const primaryCheck = buildAvailabilityCheck(select, data.kind === 'series'
+      ? 'Check selected episode' : 'Check selected film entry');
+    const actions = element('div', undefined, 'episode-check-actions');
+    actions.append(primaryCheck.button);
+    check.append(label, actions, primaryCheck.result);
     if (data.kind === 'series' && typeof data.restricted === 'boolean') {
       const requestSelected = element('button', 'Request selected episode');
       let requesting = false;
@@ -125,7 +167,7 @@ export function createDetailEpisodeControls(view) {
         } catch (error) { message(error.message, true); }
         finally { requesting = false; updateSelection(); }
       });
-      check.append(requestSelected);
+      actions.append(requestSelected);
     }
     if (chooseFilmEntry && typeof data.restricted === 'boolean') {
       const requestSelected = element('button', 'Request selected film entry');
@@ -159,10 +201,22 @@ export function createDetailEpisodeControls(view) {
         } catch (error) { message(error.message, true); }
         finally { requesting = false; updateSelection(); }
       });
-      check.append(requestSelected);
+      actions.append(requestSelected);
     }
     const advanced = element('details', undefined, 'episode-tools');
-    advanced.append(element('summary', 'Episode and Special options'), check);
+    const supplementalCheck = element('div', undefined, 'availability-check');
+    const supplementalLabel = element('label', 'Credit or preview');
+    supplementalLabel.append(supplementalSelect);
+    const extraCheck = buildAvailabilityCheck(supplementalSelect, 'Check selected entry');
+    supplementalCheck.append(supplementalLabel, extraCheck.button, extraCheck.result);
+    supplemental.append(supplementalCheck);
+    const syncGroups = () => {
+      check.hidden = !episodeGroup.parentNode && !specialGroup.parentNode;
+      supplemental.hidden = supplementalGroups.size === 0;
+    };
+    syncGroups();
+    advanced.append(element('summary', data.kind === 'movie' ? 'Film entries and extras' : 'Episodes and extras'),
+      check, supplemental);
     panel.append(advanced);
     if (pager.nextPage !== null) {
       const more = element('button', 'Show more episodes');
@@ -174,7 +228,12 @@ export function createDetailEpisodeControls(view) {
           if (!isCurrentDetail()) return false;
           const added = pager.append(page);
           if (added.state !== 'appended') throw new Error('Episode list changed; select the title again');
+          const hadSelection = !!select.value;
+          const hadSupplementalSelection = !!supplementalSelect.value;
           appendOptions(added.episodes);
+          syncGroups();
+          if (!hadSelection && select.value) select.dispatchEvent(new Event('change'));
+          if (!hadSupplementalSelection && supplementalSelect.value) supplementalSelect.dispatchEvent(new Event('change'));
           refreshAvailabilitySummary();
           view.refreshRequestAction();
           if (pager.nextPage === null) more.remove();

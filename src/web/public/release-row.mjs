@@ -4,6 +4,15 @@ const evidenceLabel = state => state === 'previously_verified' ? 'Previously ver
   state === 'likely' ? 'Likely AniDB-listed file · CRC32 and size' :
     state === 'filename_prediction' ? 'Filename prediction only · registration unknown' : 'File registration unknown';
 
+export function selectedExtraCoverageText(preview) {
+  const { covered, total } = preview?.selectedExtraCoverage ?? {};
+  if (!Number.isSafeInteger(covered) || !Number.isSafeInteger(total) ||
+      covered < 0 || total < 1 || covered > total) return '';
+  const remaining = total - covered;
+  return `${covered} of ${total} selected extras covered by this release.` +
+    (remaining ? ` ${remaining} will need a separate release.` : '');
+}
+
 // Share pacing across picker replacements; leave explicit selection traffic alone.
 let nextInspectionMs = 0;
 const waitForInspectionTurn = async valid => {
@@ -88,7 +97,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
   const metadata = () => element('p', `${c.indexer} · ${c.coverage} · ${c.languageHints}${listedGroup ? ' · Group listed globally on AniDB: ' + c.groupRegistration.name : ''}`, 'muted');
   body.append(metadata(), element('p', 'Expand to inspect file coverage and registration.', 'muted'));
   details.append(summary, body); entry.append(main, details);
-  let preview = null, task = null, choosing = false;
+  let preview = null, task = null, choosing = false, awaitingConfirmation = false;
   const canPick = () => c.eligible && preview?.state !== 'inspection' && !['already_available', 'owned_unverified'].includes(preview?.selectionStatus);
   const load = async (background = false) => {
     if (task) return task;
@@ -101,6 +110,8 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
         let confirmed = preview.files.length > 0, likely = preview.files.length > 0;
         body.replaceChildren(metadata());
         if(preview.metadataHidden)body.append(element('p','Unverified file names are hidden by your account permissions.','muted'));
+        const extraCoverage = selectedExtraCoverageText(preview);
+        if (extraCoverage) body.append(element('p', extraCoverage, 'release-extra-coverage'));
         for (const file of preview.files) {
           const proof = preview.correspondence?.files?.find(p => p.name === file.name && p.size === file.size);
           confirmed &&= proof?.state === 'previously_verified';
@@ -115,7 +126,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
         }
         for(const file of preview.subtitles??[])body.append(sizedFile(file,'subtitle'));
         if(preview.bonusFiles?.length){
-          body.append(element('p','Optional bonuses · separate from season coverage','muted'));
+          body.append(element('p', extraCoverage ? 'Identified extra files' : 'Optional bonuses · separate from season coverage', 'muted'));
           for(const file of preview.bonusFiles) body.append(element('p',file.name+' · '+file.kind+' · AniDB '+file.anidbId+' · filename prediction'));
         }
         for (const file of preview.filesToExclude ?? []) body.append(element('p', `${file.name} · excluded`, 'muted'));
@@ -153,11 +164,21 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
     if (isBusy()) return;
     choosing = true; setBusy(true); pick.disabled = true; pick.textContent = 'Checking…';
     try {
-      if (!await load()) return;
+      if (!await load() || !isCurrent()) return;
+      if (selectedExtraCoverageText(preview) && (!awaitingConfirmation || !details.open)) {
+        awaitingConfirmation = true;
+        details.open = true;
+        return;
+      }
       const selected = await choose();
       if (isCurrent()) onSelected(selected);
     } catch (error) { onError(error); }
-    finally { choosing = false; setBusy(false); pick.disabled = !canPick(); if (canPick()) pick.textContent = 'Pick'; }
+    finally {
+      choosing = false;
+      setBusy(false);
+      pick.disabled = !canPick();
+      if (canPick()) pick.textContent = awaitingConfirmation ? 'Confirm release' : 'Pick';
+    }
   });
   observeEvidence(entry, () => isCurrent() ? load(true) : Promise.resolve(false));
   return entry;

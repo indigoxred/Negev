@@ -6,6 +6,8 @@ import { REQUEST_RELATED_RETRY_HOLDS, REQUEST_SESSION_RETRY_HOLDS }
 import { createHash } from 'node:crypto';
 import { preferredWaitDuration } from './preferred-release.mjs';
 import { changedRequestScopeSql, currentRequestCompletionSql, currentRequestScopeSql, untouchedAutoSql } from '../requests/request-check-scope.mjs';
+import { installRequestGroupSchema, releaseExpiredRequestGroupPacks,
+  selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -81,6 +83,7 @@ export function openAcquisitionRequestQueue(dbPath,
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'").get()) {
       throw new TypeError('Request ledger must be initialized first');
     }
+    installRequestGroupSchema(db);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_request_cursor (
       id INTEGER PRIMARY KEY CHECK(id=1),
       after_id INTEGER NOT NULL CHECK(after_id>=0),
@@ -381,6 +384,7 @@ export function openAcquisitionRequestQueue(dbPath,
     LEFT JOIN acquisition_request_suspensions s ON s.request_id=r.id
     WHERE r.id>? AND r.status='held' AND r.cancelled_ms IS NULL AND
       s.request_id IS NULL AND COALESCE(c.recovery_hold,0)=0 AND
+      ${selectedExtraReadySql(db, 'r')} AND
       ${cohortFilter}
       EXISTS (SELECT 1 FROM request_targets rt WHERE rt.request_id=r.id) AND
       (c.request_id IS NULL OR NOT ((r.monitor_future=0 OR r.watch_closed=1) AND
@@ -703,10 +707,10 @@ export function openAcquisitionRequestQueue(dbPath,
         throw new TypeError('Invalid acquisition queue claim');
       }
       return transact(() => {
+        releaseExpiredRequestGroupPacks(db, nowMs);
         const position = cursor.get();
         if (priorityRequestId !== null) {
-          const row = fresh.get(priorityRequestId,
-            ...(allowedAnidbIds ?? []), nowMs);
+          const row = fresh.get(priorityRequestId, nowMs, ...(allowedAnidbIds ?? []), nowMs);
           if (row) {
             const ownership = ownershipGate?.status(row.anidbId) ?? 'eligible';
             if (ownership === 'eligible') {
@@ -723,7 +727,7 @@ export function openAcquisitionRequestQueue(dbPath,
         }
         let afterId = position.afterId;
         for (let scanned = 0; scanned < 1_000; scanned++) {
-          const row = next.get(afterId, ...(allowedAnidbIds ?? []), nowMs);
+          const row = next.get(afterId, nowMs, ...(allowedAnidbIds ?? []), nowMs);
           if (!row) {
             if (wrap.run(afterId, position.pass).changes !== 1) {
               throw new Error('Acquisition cursor changed');

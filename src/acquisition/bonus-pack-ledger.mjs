@@ -92,7 +92,7 @@ export function createBonusPackLedger(db) {
     return {...initial,files:all.filter(f=>!f.excluded_before_start).map(canonicalRow),
       skipped:[...initial.skipped,...all.filter(f=>f.excluded_before_start).map(f=>({name:f.file_name,reason:f.reason}))]};
   };
-  return {
+  const ledger = {
     excludeUnstartedBonuses({attemptId,names,nowMs}) {
       if(!validId(attemptId)||!validTime(nowMs)||!Array.isArray(names)||names.length>20||new Set(names).size!==names.length||names.some(n=>typeof n!=='string'||!n))throw new TypeError('Invalid bonus exclusion');
       return transaction(()=>{
@@ -117,52 +117,53 @@ export function createBonusPackLedger(db) {
         return {state:'excluded'};
       });
     },
-    recordBonusPlan({ attemptId, hash, files, nowMs }) {
+    recordBonusPlan(input) {
+      return transaction(() => ledger.recordBonusPlanInTransaction(input));
+    },
+    recordBonusPlanInTransaction({ attemptId, hash, files, nowMs }) {
       if (!validId(attemptId) || !validTime(nowMs) || typeof hash !== 'string' ||
           !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(hash)) throw new TypeError('Invalid bonus plan');
       const canonical = canonicalFiles(files);
       const normalizedHash = hash.toLowerCase();
-      return transaction(() => {
-        const parent = attempt.get(attemptId);
-        if (!parent) return held('attempt_missing');
-        if (parent.expected_hash !== normalizedHash) return held('torrent_conflict');
-        const existing = db.prepare('SELECT * FROM acquisition_bonus_plans WHERE attempt_id=?').get(attemptId);
-        if (existing) return existing.torrent_hash === normalizedHash &&
-          existing.input_json === JSON.stringify(canonical)
-          ? currentPlan(attemptId) : held('bonus_plan_conflict');
-        if (parent.status !== 'reserved' || terminated(attemptId) ||
-            (hasTable('acquisition_releases') &&
-              db.prepare('SELECT 1 FROM acquisition_releases WHERE attempt_id=?').get(attemptId)) ||
-            db.prepare('SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attemptId)) return held('dispatch_already_begun');
-        const main = db.prepare('SELECT * FROM acquisition_file_plans WHERE attempt_id=?').all(attemptId);
-        if (!main.length) return held('main_plan_missing');
-        const mainNames = new Set(main.map((file) => file.file_name.toLowerCase()));
-        const mainIds = new Set(main.flatMap((file) => JSON.parse(file.episode_key)));
-        if (canonical.some((file) => mainNames.has(file.name.toLowerCase()) ||
-            (file.anidbId === parent.anidb_id && mainIds.has(file.episodeIds[0])))) return held('main_plan_conflict');
-        const selected = [], skipped = [];
-        for (const file of canonical) {
-          // Expired optional work no longer blocks an explicit request, but a
-          // second pack must not silently download the same unresolved bonus.
-          const review=db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE anidb_id=? AND episode_id=?
-            AND claim_released_ms IS NOT NULL AND status NOT IN ('playable','skipped') LIMIT 1`).get(file.anidbId,file.episodeIds[0]);
-          if(review){skipped.push({name:file.name,reason:'bonus_review_pending'});continue;}
-          const busy = db.prepare(`SELECT 1 FROM acquisition_target_claims
-            WHERE anidb_id=? AND episode_id=? AND active=1`).get(file.anidbId, file.episodeIds[0]) ||
-            db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE anidb_id=? AND episode_id=? AND active=1`)
-              .get(file.anidbId, file.episodeIds[0]);
-          if (busy) { skipped.push({ name: file.name, reason: 'target_busy' }); continue; }
-          db.prepare(`INSERT INTO acquisition_bonus_files
-            (attempt_id,file_name,size,anidb_id,episode_id,kind,evidence,status,active,next_check_ms,checked_ms,created_ms)
-            VALUES (?,?,?,?,?,?,?,'selected',1,?,?,?)`).run(attemptId, file.name, file.size,
-              file.anidbId, file.episodeIds[0], file.kind, file.evidence, nowMs, nowMs, nowMs);
-          selected.push(file);
-        }
-        const result = { state: 'planned', files: selected, skipped };
-        db.prepare('INSERT INTO acquisition_bonus_plans VALUES(?,?,?,?,?)').run(attemptId,
-          normalizedHash, JSON.stringify(canonical), JSON.stringify(result), nowMs);
-        return result;
-      });
+      const parent = attempt.get(attemptId);
+      if (!parent) return held('attempt_missing');
+      if (parent.expected_hash !== normalizedHash) return held('torrent_conflict');
+      const existing = db.prepare('SELECT * FROM acquisition_bonus_plans WHERE attempt_id=?').get(attemptId);
+      if (existing) return existing.torrent_hash === normalizedHash &&
+        existing.input_json === JSON.stringify(canonical)
+        ? currentPlan(attemptId) : held('bonus_plan_conflict');
+      if (parent.status !== 'reserved' || terminated(attemptId) ||
+          (hasTable('acquisition_releases') &&
+            db.prepare('SELECT 1 FROM acquisition_releases WHERE attempt_id=?').get(attemptId)) ||
+          db.prepare('SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attemptId)) return held('dispatch_already_begun');
+      const main = db.prepare('SELECT * FROM acquisition_file_plans WHERE attempt_id=?').all(attemptId);
+      if (!main.length) return held('main_plan_missing');
+      const mainNames = new Set(main.map((file) => file.file_name.toLowerCase()));
+      const mainIds = new Set(main.flatMap((file) => JSON.parse(file.episode_key)));
+      if (canonical.some((file) => mainNames.has(file.name.toLowerCase()) ||
+          (file.anidbId === parent.anidb_id && mainIds.has(file.episodeIds[0])))) return held('main_plan_conflict');
+      const selected = [], skipped = [];
+      for (const file of canonical) {
+        // Expired optional work no longer blocks an explicit request, but a
+        // second pack must not silently download the same unresolved bonus.
+        const review=db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE anidb_id=? AND episode_id=?
+          AND claim_released_ms IS NOT NULL AND status NOT IN ('playable','skipped') LIMIT 1`).get(file.anidbId,file.episodeIds[0]);
+        if(review){skipped.push({name:file.name,reason:'bonus_review_pending'});continue;}
+        const busy = db.prepare(`SELECT 1 FROM acquisition_target_claims
+          WHERE anidb_id=? AND episode_id=? AND active=1`).get(file.anidbId, file.episodeIds[0]) ||
+          db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE anidb_id=? AND episode_id=? AND active=1`)
+            .get(file.anidbId, file.episodeIds[0]);
+        if (busy) { skipped.push({ name: file.name, reason: 'target_busy' }); continue; }
+        db.prepare(`INSERT INTO acquisition_bonus_files
+          (attempt_id,file_name,size,anidb_id,episode_id,kind,evidence,status,active,next_check_ms,checked_ms,created_ms)
+          VALUES (?,?,?,?,?,?,?,'selected',1,?,?,?)`).run(attemptId, file.name, file.size,
+            file.anidbId, file.episodeIds[0], file.kind, file.evidence, nowMs, nowMs, nowMs);
+        selected.push(file);
+      }
+      const result = { state: 'planned', files: selected, skipped };
+      db.prepare('INSERT INTO acquisition_bonus_plans VALUES(?,?,?,?,?)').run(attemptId,
+        normalizedHash, JSON.stringify(canonical), JSON.stringify(result), nowMs);
+      return result;
     },
     getRecordedBonusPlan(attemptId) {
       if(!validId(attemptId))throw new TypeError('Invalid bonus attempt');
@@ -228,6 +229,15 @@ export function createBonusPackLedger(db) {
         if(!row||terminated(attemptId)||['playable','skipped'].includes(row.status)||publishedMs<row.created_ms||
             nowMs<publishedMs+15*60_000||nowMs<row.checked_ms)return held('bonus_review_not_due');
         if(row.claim_released_ms!==null)return {state:'attention',releasedMs:row.claim_released_ms};
+        // Selected work is already a user's exact request. A provider delay
+        // still calls for review, but the live physical plan keeps ownership.
+        if(row.active===1 && hasTable('request_group_extras') && db.prepare(`SELECT 1
+          FROM request_group_extras WHERE pack_attempt_id=? AND anidb_id=? AND episode_id=?`)
+          .get(attemptId,row.anidb_id,row.episode_id)) {
+          db.prepare("UPDATE acquisition_bonus_files SET status='attention',reason=?,checked_ms=?,next_check_ms=? WHERE attempt_id=? AND file_name=?")
+            .run(reason,nowMs,nowMs+60_000,attemptId,name);
+          return {state:'attention',releasedMs:null};
+        }
         db.prepare("UPDATE acquisition_bonus_files SET active=0,status='attention',claim_released_ms=?,reason=?,checked_ms=?,next_check_ms=? WHERE attempt_id=? AND file_name=?")
           .run(nowMs,reason,nowMs,nowMs+3600_000,attemptId,name);
         return {state:'attention',releasedMs:nowMs};
@@ -245,5 +255,6 @@ export function createBonusPackLedger(db) {
       return { state: 'deactivated', changes: changed.changes };
     },
   };
+  return ledger;
 }
 

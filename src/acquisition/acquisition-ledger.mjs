@@ -15,6 +15,9 @@ import { requestAccessHold } from './request-owner.mjs';
 import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
   ORPHANED_PRESTART_REVIEW } from './orphaned-prestart-attempts.mjs';
 import { initializeAccountDeletionReleases, repairDeletedAccountReservations } from './account-deletion-releases.mjs';
+import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, installRequestGroupSchema,
+  getSelectedExtraTargets, hasSelectedPackExtras, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
+  selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -63,6 +66,7 @@ export function openAcquisitionLedger(dbPath) {
     if (!db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='requests'").get()) {
       throw new TypeError('Request ledger must be initialized first');
     }
+    installRequestGroupSchema(db);
     // Created here as well as in the request queue so standalone downstream
     // queues can test a saved cutover hold before their first claim.
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_request_suspensions (
@@ -237,10 +241,14 @@ export function openAcquisitionLedger(dbPath) {
   let bonuses, selections;
   try {
     bonuses = createBonusPackLedger(db);
-    selections = createTorrentSelectionLedger(db, transact);
+    selections = createTorrentSelectionLedger(db, transact, {
+      recordBonusPlanInTransaction: bonuses.recordBonusPlanInTransaction,
+    });
     repairDeletedAccountReservations(db, transact);
   } catch(error) { db.close();throw error; }
   const requestRow = db.prepare('SELECT id,anidb_id,status FROM requests WHERE id=?');
+  const selectedExtraReady = db.prepare(`SELECT 1 FROM requests r WHERE r.id=?
+    AND ${selectedExtraReadySql(db, 'r')}`);
   const attemptForRequest = db.prepare(`SELECT 1 AS present
     FROM acquisition_attempts attempt
     LEFT JOIN acquisition_releases released ON released.attempt_id=attempt.id
@@ -447,7 +455,7 @@ export function openAcquisitionLedger(dbPath) {
     const mode=raw?JSON.parse(raw).mode:'auto';
     if(old?.request_id!==requestId||old.status!=='reserved'||old.torrent_hash!==null||
         findStart.get(attemptId)||findRelease.get(attemptId)||findRejection.get(attemptId)||
-        findRetirement.get(attemptId)||mode!=='auto')return false;
+        findRetirement.get(attemptId)||mode!=='auto'||hasSelectedPackExtras(db,attemptId))return false;
     const active=activeAttemptEpisodes.all(attemptId).map(row=>row.episode_id);
     return active.length>0&&active.some(id=>episodeIds.includes(id));
   };
@@ -481,6 +489,23 @@ export function openAcquisitionLedger(dbPath) {
   return {
     ...bonuses,
     ...selections,
+    getRequestGroupPack(requestId, nowMs) { return getRequestGroupPack(db, requestId, nowMs); },
+    getSelectedExtraTargets(input) { return getSelectedExtraTargets(db, input); },
+    isSelectedPackAnchor(requestId) { return isSelectedPackAnchor(db, requestId); },
+    getBoundRequestGroupPack(requestId, candidate) {
+      if (!validId(requestId) || !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
+          !candidate.guid || candidate.guid.length > MAX_RELEASE_GUID_LENGTH) {
+        throw new TypeError('Invalid selected pack candidate');
+      }
+      const request = requestRow.get(requestId);
+      if (!request) return null;
+      const attempt = candidateRow.get(candidate.indexerId, digestForCandidate(candidate, request.anidb_id));
+      if (attempt?.request_id !== requestId || attempt.status === 'torrent_observed' || findRetirement.get(attempt.id) ||
+          findRejection.get(attempt.id) || findRelease.get(attempt.id) ||
+          findRecovery.get(attempt.id)?.status === 'released') return null;
+      return getBoundRequestGroupPack(db, requestId, attempt.id);
+    },
+    fallbackRequestGroupPack(input) { return transact(() => fallbackRequestGroupPack(db, input)); },
     // A read-only preflight shortcut. An active claim blocks another release
     // for the same episode, but an unfinished claim for this exact candidate
     // must still reach the normal replay/reconciliation path.
@@ -689,6 +714,8 @@ export function openAcquisitionLedger(dbPath) {
         if (!request || request.status !== 'held') return held('request_missing');
         const accessHold = requestAccessHold(db, requestId, restricted);
         if (accessHold) return held(accessHold);
+        releaseExpiredRequestGroupPacks(db, nowMs);
+        if (!selectedExtraReady.get(requestId, nowMs)) return held('selected_extra_waiting');
         // Exclusions based on another attempt are temporary observations, not
         // ownership proof. Recheck them under the same lock as new claims.
         if (activeEpisodeIds.some(id=>!requestedEpisode.get(requestId,request.anidb_id,id)||

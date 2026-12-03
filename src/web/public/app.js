@@ -379,7 +379,7 @@ const requestsView = createRequestController({
   state,
   titleLabel
 });
-const { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests } = requestsView;
+const { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts } = requestsView;
 
 setInterval(refreshVisibleRequests, 60_000);
 document.addEventListener('visibilitychange', refreshVisibleRequests);
@@ -442,6 +442,8 @@ byId('refresh-library').addEventListener('click', browse.handleLibraryRefresh);
 byId('more-requests').addEventListener('click', () => { void loadRequestView('history', true); });
 byId('more-preparations').addEventListener('click', () => { void loadPreparations(false, true); });
 byId('more-watches').addEventListener('click', () => { void loadRequestView('watching', true); });
+byId('request-extras')?.addEventListener('toggle', () => { void loadExtrasReceipts(); });
+byId('more-request-extras')?.addEventListener('click', () => { void loadExtrasReceipts({ append: true }); });
 // Buttons offered for a parked review item. Retry re-runs every normal check;
 // release only applies to a download that never started.
 const admin = createAdminController({
@@ -477,6 +479,10 @@ byId('adult-toggle').addEventListener('click', () => {
   applyAdultVisibility();
   void classifySearchCards(state.searchToken);
   const route = parseConsumerRoute(location.hash);
+  if (route.page === 'requests') {
+    clearExtrasReceipts({ close: false });
+    void loadExtrasReceipts();
+  }
   if (route.page === 'library' && route.query.length < 2) void loadLibrary();
   if (route.page === 'title' && state.selected) {
     const item = state.searchItems.get(state.selected) ??
@@ -596,6 +602,7 @@ const session = createSessionController({
   ensureTrackingPreferences: (...args) => ensureTrackingPreferences(...args),
   genreSelections,
   invalidateRequestResponses: (...args) => invalidateRequestResponses(...args),
+  clearExtrasReceipts: (...args) => clearExtrasReceipts(...args),
   libraryResponses,
   loadOperationalReview: (...args) => loadOperationalReview(...args),
   loadRequests: (...args) => loadRequests(...args),

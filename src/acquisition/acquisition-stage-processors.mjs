@@ -265,6 +265,12 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           return {torrentHash:attempt?.torrentHash,files:plan};
         },
         preferRegisteredCorrespondence: true,
+        ...(pureMode && acquisitions.getRequestGroupPack ? {
+          readRequestGroupPack: acquisitions.getRequestGroupPack.bind(acquisitions),
+          readBoundRequestGroupPack: acquisitions.getBoundRequestGroupPack?.bind(acquisitions),
+          isSelectedPackAnchor: acquisitions.isSelectedPackAnchor?.bind(acquisitions),
+          fallbackRequestGroupPack: acquisitions.fallbackRequestGroupPack.bind(acquisitions),
+        } : {}),
         readPublicCoverage,
         inspectCandidateTargets: acquisitions.inspectCandidateTargets?.bind(acquisitions),
         ...(recognitionRecoveries ? {

@@ -152,6 +152,9 @@ export function deleteAccount(dbPath, { adminUserId, userId }) {
       if (has('pending_title_intents')) {
         db.prepare('DELETE FROM pending_title_intents WHERE requester_id=?').run(userId);
       }
+      if (has('request_groups')) {
+        db.prepare('DELETE FROM request_groups WHERE owner_user_id=?').run(userId);
+      }
       if (has('parent_watches')) {
         const watches = db.prepare('SELECT tvdb_id FROM parent_watches WHERE requester_id=?')
           .all(userId).map((row) => row.tvdb_id);

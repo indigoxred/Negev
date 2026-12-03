@@ -1,5 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 import { registerAdminRoutes } from './routes/admin-routes.mjs';
+import { registerRequestGroupRoutes } from './routes/request-group-routes.mjs';
 import { validRegularCoverage } from './public/card-availability.mjs';
 import { catalogueRetryAt } from '../catalogue/catalogue-retry.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -33,6 +34,15 @@ const constantEqual = (a, b) => {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 };
+const selectionExtraCoverage = value => Array.isArray(value?.coveredKeys) &&
+  Array.isArray(value?.missingKeys) ? { selectedExtraCoverage: {
+    covered: value.coveredKeys.length, total: value.coveredKeys.length + value.missingKeys.length,
+  } } : {};
+const publicInspection = result => {
+  if (!result?.extraCoverage) return result;
+  const { extraCoverage, ...inspection } = result;
+  return { ...inspection, ...selectionExtraCoverage(extraCoverage) };
+};
 const privateLanHost = (hostname) => {
   const octets = hostname.split('.');
   if (octets.length !== 4 || octets.some((part) =>
@@ -53,6 +63,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   findOtherPausedWatch = () => false,
   listPendingTitles, readPendingTitle, readPendingTitleByKey,
   readActivePendingTitle,
+  storyExtras,
   cancelPendingTitle, listLibraryTitles,
   listAiringSchedule, listSeasonalTitles, searchTitles,
   readPoster, readPosterTitle, readCataloguePoster, readDisplayMetadata, readTitleClassification, titleRegistry,
@@ -364,7 +375,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     };
     const initialScopeError = deniedScope();
     if (initialScopeError) return initialScopeError;
-    if (!/^\/api\/(?:catalogue|library|airing|seasons|requests|request-preparations|release-previews|admin\/review)/.test(route)) return payload;
+    if (!/^\/api\/(?:catalogue|library|airing|seasons|requests|request-groups|request-preparations|release-previews|admin\/review)/.test(route)) return payload;
     reply.header('Cache-Control', 'no-store');
     const releaseRoute = /\/(?:releases|release-choice|release-inspection)$/.test(route);
     let requiresAdultAccess = user.adultAllowed === true;
@@ -391,6 +402,9 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       requiresAdultAccess = request.negevUser.adultAllowed === true;
     }
     const finalAccessError = () => {
+      if (request.negevExtrasReadWithAdult === true && user.adultAllowed !== true) {
+        return deniedPayload(reply, 403);
+      }
       if (user.adultAllowed !== true && requiresAdultAccess) return deniedPayload(reply, 403);
       if (releaseRoute && ownerId !== null && ownerId !== user.id && typeof accounts.getActiveUser === 'function') {
         const currentOwner = accounts.getActiveUser({ userId: ownerId });
@@ -497,6 +511,9 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     }
   };
   const writeGuards = [requireOrigin, requireUser, requireCsrf];
+  registerRequestGroupRoutes(app, {
+    storyExtras, requireUser, writeGuards, currentUser, titleAccess, listingClassification,
+  });
   const authRate = { max: 5, timeWindow: '1 minute', keyGenerator: peerRateKey };
   app.get('/health/live', async () => ({ status: 'ok' }));
   app.get('/api/client-revision', async (_request, reply) =>
@@ -1537,7 +1554,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   };
   const publicSelection=s=>s?{candidate:publicRelease(s.candidate),preview:{
     torrentHash:s.preview.torrentHash,episodeIds:s.preview.episodeIds,files:s.preview.files,
-    correspondence:s.preview.correspondence,coverage:s.preview.coverage},registration:correspondenceLevel(s.preview)}:undefined;
+    correspondence:s.preview.correspondence,coverage:s.preview.coverage,
+    ...selectionExtraCoverage(s.preview.extraCoverage)},registration:correspondenceLevel(s.preview)}:undefined;
   const publicControl=c=>c?{mode:c.mode,phase:c.phase,revision:c.revision,
     ...(c.preference?{preference:{group:c.preference.group,audio:c.preference.audio}}:{}),
     ...(c.expiresMs?{expiresMs:c.expiresMs}:{}),
@@ -1574,8 +1592,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         ? await releasePreviews.command(request.params.previewId,request.negevUser.id,{action:'inspect',token})
         : await request.releaseSelector.inspect(id,token);
       if(result?.state==='held')return reply.code(409).send(result);
-      if(request.params.previewId&&result?.requestId){const {requestId:ignored,...previewResult}=result;return previewResult;}
-      return result;
+      if(request.params.previewId&&result?.requestId){const {requestId:ignored,...previewResult}=result;return publicInspection(previewResult);}
+      return publicInspection(result);
     } catch (error) { request.negevError = error; return reply.code(503).send({reason:'torrent_preflight_unavailable'});}
   });
   for(const route of ['/api/requests/:id/release-choice','/api/release-previews/:previewId/release-choice']) app.get(route,{preHandler:requireUser},async(request,reply)=>{
@@ -1615,8 +1633,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       if (deniedStatus) return reply.code(deniedStatus).send({ state: 'held', reason: 'account_access_changed', error: deniedStatus === 401 ? 'Sign in required' : deniedStatus === 404 ? 'Request not found' : '18+ access is disabled or unverified' });
       if(result?.state==='held') return reply.code(409).send(result);
       if(result?.queued===true&&result.state==='updated')return reply.code(202).send({...result,control:publicControl(result.control)});
-      if(request.params.previewId&&result?.state!=='updated'&&result?.requestId){const {requestId:ignored,...previewResult}=result;return previewResult;}
-      return result?.control?{...result,control:publicControl(result.control),context:b.action==='begin'&&b.mode==='auto'?request.releaseSelector.contextSnapshot?.(id):await request.releaseSelector.context?.(id)}:result;
+      if(request.params.previewId&&result?.state!=='updated'&&result?.requestId){const {requestId:ignored,...previewResult}=result;return publicInspection(previewResult);}
+      return result?.control?{...result,control:publicControl(result.control),context:b.action==='begin'&&b.mode==='auto'?request.releaseSelector.contextSnapshot?.(id):await request.releaseSelector.context?.(id)}:publicInspection(result);
     } catch (error) { request.negevError = error; return reply.code(503).send({reason:'release_search_unavailable'});}
   });
   // Diagnostic only: no Unknown observation may authorize acquisition.

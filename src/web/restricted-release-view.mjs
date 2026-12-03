@@ -24,7 +24,7 @@ const inspectionView=(value,targets)=>{
  const correspondence=Array.isArray(value?.correspondence?.files)?value.correspondence.files
   .filter(proof=>files.some(file=>file.name===proof.name&&file.size===proof.size))
   .map(proof=>pick(proof,['name','size','state'])):[];
- return {...pick(value,['state','requestId','selectionStatus','reason','coverage']),
+ return {...pick(value,['state','requestId','selectionStatus','reason','coverage','selectedExtraCoverage']),
   files,metadataHidden:true,registration:correspondenceLevel(value),
   ...(Array.isArray(value?.episodeIds)?{episodeIds:value.episodeIds.filter(id=>targets.has(id))}:{}),
   ...(value?.correspondence?{correspondence:{files:correspondence}}:{})};

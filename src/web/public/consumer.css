@@ -925,6 +925,89 @@ main {
   color:var(--muted)
 }
 
+.season-extras-chooser {
+  min-width:0;
+  margin-bottom:16px
+}
+
+.season-extras-chooser>summary {
+  color:var(--accent)
+}
+
+.season-extra-group {
+  margin-top:14px
+}
+
+.season-extra-group h3,.season-extras-receipt h3 {
+  margin:0 0 8px;
+  font-size:15px
+}
+
+.season-extra-option,.season-extra-fallback {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  align-items:start;
+  gap:10px;
+  padding:10px;
+  margin:0;
+  border-bottom:1px solid var(--line);
+  cursor:pointer
+}
+
+.season-extra-option input,.season-extra-fallback input {
+  margin:3px 0 0
+}
+
+.season-extra-option:has(input:disabled) {
+  cursor:default
+}
+
+.season-extra-description {
+  display:grid;
+  gap:3px;
+  overflow-wrap:anywhere
+}
+
+.season-extras-status:empty,.episode-check-result:empty {
+  display:none
+}
+
+.season-extra-manual-review {
+  margin:12px 0
+}
+
+.season-extra-fallback {
+  margin-bottom:10px;
+  overflow-wrap:anywhere
+}
+
+.season-extras-receipt {
+  margin:12px 0;
+  padding:12px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  overflow-wrap:anywhere
+}
+
+.season-extras-receipt-items {
+  margin:8px 0 0;
+  padding:0;
+  list-style:none
+}
+
+.season-extras-receipt-items li {
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  gap:4px 12px;
+  padding:6px 0;
+  border-top:1px solid var(--line)
+}
+
+#request-extras {
+  margin-bottom:14px
+}
+
 .title-detail .related-heading,.title-detail .related-list,.title-detail .related-trigger,.title-detail>.episode-tools {
   grid-column:1/-1
 }
@@ -1558,6 +1641,17 @@ details.request-group:not([open])>.request-group-rows {
   width:100%;
   min-width:0;
   max-width:100%
+}
+
+.episode-check-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-top:10px
+}
+
+.episode-supplemental {
+  margin-bottom:12px
 }
 
 /* Responsive composition: intermediate widths first, then touch layouts. */

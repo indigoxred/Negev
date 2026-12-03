@@ -5,6 +5,8 @@ import { initializeReleaseControl, readReleaseControl, updateReleaseControl, upd
 import { checkPreferredRelease, getPreferredFallback, closePreferredWaits, getPreferredWait } from '../acquisition/preferred-release.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { hasStatedRegularEpisodes } from '../catalogue/stated-episode-count.mjs';
+import { createRequestGroupLedger, exactActiveGroupRequest, hasLinkedPackForChild,
+  installRequestGroupSchema } from './request-group-ledger.mjs';
 
 const REASON = 'awaiting_availability_evidence';
 const held = (reason) => ({ state: 'held', reason });
@@ -102,10 +104,16 @@ export function openRequestLedger(dbPath) {
     ) STRICT`);
     db.exec('INSERT INTO airing_poll_cursor(id,after_id) VALUES (1,0) ON CONFLICT(id) DO NOTHING');
     db.exec('PRAGMA foreign_keys=ON');
+    installRequestGroupSchema(db);
   } catch (error) { db.close(); throw error; }
 
   const findRequest = db.prepare(`SELECT id,anidb_id,kind,episode_key,monitor_future,command_key,cancelled_ms
-    FROM requests WHERE requester_id=? AND request_key=?`);
+    FROM requests WHERE requester_id=?1 AND request_key=?2
+    UNION ALL SELECT r.id,r.anidb_id,r.kind,r.episode_key,r.monitor_future,a.command_key,r.cancelled_ms
+    FROM request_group_request_aliases a JOIN requests r ON r.id=a.request_id
+    WHERE a.requester_id=?1 AND a.request_key=?2 AND r.requester_id=?1`);
+  const saveGroupRequestAlias = db.prepare(`INSERT INTO request_group_request_aliases
+    (requester_id,request_key,command_key,request_id) VALUES (?,?,?,?)`);
   initializeReleaseControl(db);
   const activeWatch = db.prepare(`SELECT id FROM requests
     WHERE requester_id=? AND anidb_id=? AND kind='series' AND monitor_future=1
@@ -187,7 +195,68 @@ export function openRequestLedger(dbPath) {
     }
   }
 
+  function submitRequest({ requesterId, requestKey, commandKey = null, intent, nowMs,
+    releaseMode = 'auto', initialReleaseControl = null }, includeUngroupedReuse = false) {
+    if (!['auto','manual','auto_review'].includes(releaseMode)) throw new TypeError('Invalid release mode');
+    if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
+        typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(requestKey) ||
+        !Number.isSafeInteger(nowMs) || nowMs < 0 ||
+        (commandKey !== null && (typeof commandKey !== 'string' || commandKey.length > 20_000))) {
+      throw new TypeError('Invalid requester or time');
+    }
+    const item = canonicalIntent(intent);
+    const existing = findRequest.get(requesterId, requestKey);
+    if (existing) {
+      if (ownershipUncertain(existing.id)) return held('idempotency_key_conflict');
+      if (existing.cancelled_ms !== null) return held('request_cancelled');
+      if (existing.command_key !== commandKey ||
+          existing.anidb_id !== item.anidbId || existing.kind !== item.kind ||
+          existing.episode_key !== item.episodeKey ||
+          existing.monitor_future !== Number(item.monitorFuture)) {
+        return { state: 'held', reason: 'idempotency_key_conflict' };
+      }
+      return { state: 'held', reason: REASON, requestId: existing.id,
+        targetIds: findLinks.all(existing.id).map((row) => row.id), created: false };
+    }
+    const groupRequestId = exactActiveGroupRequest(db, requesterId, item, includeUngroupedReuse);
+    if (groupRequestId !== null) {
+      saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId);
+      return { state: 'held', reason: REASON, requestId: groupRequestId,
+        targetIds: findLinks.all(groupRequestId).map(row => row.id), created: false };
+    }
+    if (item.kind === 'series' && item.monitorFuture) {
+      const watch = activeWatch.get(requesterId, item.anidbId);
+      if (watch) return { state: 'held', reason: 'already_monitored',
+        requestId: watch.id,
+        targetIds: findLinks.all(watch.id).map((row) => row.id), created: false };
+      if (otherActiveWatch.get(item.anidbId, requesterId)) {
+        return held(otherWatchPaused(requesterId,item.anidbId,item.restricted)?'watch_paused_elsewhere':'already_monitored_elsewhere');
+      }
+    }
+    const requestId = Number(insertRequest.run(allocateDurableId(db, 'requests'), requesterId, requestKey, commandKey, item.title, item.anidbId,
+      item.kind, item.episodeKey, Number(item.monitorFuture), nowMs, REASON).lastInsertRowid);
+    const targetIds = [];
+    if (initialReleaseControl === null && releaseMode !== 'auto' && item.episodeIds.length) {
+      db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify({
+        mode:releaseMode==='manual'?'manual':'auto',phase:'selecting',revision:1,
+        ...(releaseMode==='auto_review'?{expiresMs:nowMs+300_000}:{}) }),requestId);
+    }
+    if (initialReleaseControl !== null) {
+      if (initialReleaseControl.selection?.preview?.episodeIds.some(id => !item.episodeIds.includes(id))) throw new TypeError('Selection target changed');
+      const savedControl = updateReleaseControl(db, requestId, 0, initialReleaseControl, nowMs);
+      if (savedControl.state !== 'updated') throw new TypeError('Invalid initial release selection');
+    }
+    for (const episodeId of item.episodeIds) {
+      insertTarget.run(item.anidbId, episodeId, REASON);
+      const targetId = findTarget.get(item.anidbId, episodeId).id;
+      insertLink.run(requestId, targetId);
+      targetIds.push(targetId);
+    }
+    return { state: 'held', reason: REASON, requestId, targetIds, created: true };
+  }
+
   return {
+    ...createRequestGroupLedger(db, transact, submitRequest),
     cancelRequest({ requesterId, requestId, nowMs }) {
       if (![requesterId, requestId].every((id) => Number.isSafeInteger(id) && id > 0) ||
           !Number.isSafeInteger(nowMs) || nowMs < 0) {
@@ -197,8 +266,8 @@ export function openRequestLedger(dbPath) {
         const row = cancelRow.get(requestId);
         if (!row || row.requester_id !== requesterId || ownershipUncertain(requestId)) return held('request_not_found');
         if (row.cancelled_ms !== null) return { state: 'cancelled', requestId };
-        if (attemptTable.get() && db.prepare(
-          'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId)) {
+        if (hasLinkedPackForChild(db, requestId) || (attemptTable.get() && db.prepare(
+          'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId))) {
           return held('acquisition_started');
         }
         cancel.run(nowMs, requestId, requesterId);
@@ -332,65 +401,12 @@ export function openRequestLedger(dbPath) {
       }
       return Boolean(otherActiveWatch.get(anidbId, requesterId));
     },
-    submit({ requesterId, requestKey, commandKey = null, intent, nowMs, releaseMode = 'auto', initialReleaseControl = null }) {
-      if (!['auto','manual','auto_review'].includes(releaseMode)) throw new TypeError('Invalid release mode');
-      if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
-          typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(requestKey) ||
-          !Number.isSafeInteger(nowMs) || nowMs < 0 ||
-          (commandKey !== null && (typeof commandKey !== 'string' || commandKey.length > 20_000))) {
-        throw new TypeError('Invalid requester or time');
-      }
-      const item = canonicalIntent(intent);
-      return transact(() => {
-        const existing = findRequest.get(requesterId, requestKey);
-        if (existing) {
-          if (ownershipUncertain(existing.id)) return held('idempotency_key_conflict');
-          if (existing.cancelled_ms !== null) return held('request_cancelled');
-          if (existing.command_key !== commandKey ||
-              existing.anidb_id !== item.anidbId || existing.kind !== item.kind ||
-              existing.episode_key !== item.episodeKey ||
-              existing.monitor_future !== Number(item.monitorFuture)) {
-            return { state: 'held', reason: 'idempotency_key_conflict' };
-          }
-          return { state: 'held', reason: REASON, requestId: existing.id,
-            targetIds: findLinks.all(existing.id).map((row) => row.id), created: false };
-        }
-        if (item.kind === 'series' && item.monitorFuture) {
-          const watch = activeWatch.get(requesterId, item.anidbId);
-          if (watch) return { state: 'held', reason: 'already_monitored',
-            requestId: watch.id,
-            targetIds: findLinks.all(watch.id).map((row) => row.id), created: false };
-          if (otherActiveWatch.get(item.anidbId, requesterId)) {
-            return held(otherWatchPaused(requesterId,item.anidbId,item.restricted)?'watch_paused_elsewhere':'already_monitored_elsewhere');
-          }
-        }
-        const requestId = Number(insertRequest.run(allocateDurableId(db, 'requests'), requesterId, requestKey, commandKey, item.title, item.anidbId,
-          item.kind, item.episodeKey, Number(item.monitorFuture), nowMs, REASON).lastInsertRowid);
-        const targetIds = [];
-        if (initialReleaseControl === null && releaseMode !== 'auto' && item.episodeIds.length) {
-          db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify({
-            mode:releaseMode==='manual'?'manual':'auto',phase:'selecting',revision:1,
-            ...(releaseMode==='auto_review'?{expiresMs:nowMs+300_000}:{}) }),requestId);
-        }
-        if (initialReleaseControl !== null) {
-          if (initialReleaseControl.selection?.preview?.episodeIds.some(id => !item.episodeIds.includes(id))) throw new TypeError('Selection target changed');
-          const savedControl = updateReleaseControl(db, requestId, 0, initialReleaseControl, nowMs);
-          if (savedControl.state !== 'updated') throw new TypeError('Invalid initial release selection');
-        }
-        for (const episodeId of item.episodeIds) {
-          insertTarget.run(item.anidbId, episodeId, REASON);
-          const targetId = findTarget.get(item.anidbId, episodeId).id;
-          insertLink.run(requestId, targetId);
-          targetIds.push(targetId);
-        }
-        return { state: 'held', reason: REASON, requestId, targetIds, created: true };
-      });
-    },
+    submit(input) { return transact(() => submitRequest(input)); },
     getRequest(requestId) {
       if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new TypeError('Invalid request ID');
       const row = get.get(requestId);
       const uncertain = row?.watch_closed === 1 && ownershipUncertain(requestId);
-      const canCancel = row?.cancelled_ms === null && !uncertain &&
+      const canCancel = row?.cancelled_ms === null && !uncertain && !hasLinkedPackForChild(db, requestId) &&
         !(attemptTable.get() && db.prepare(
           'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId));
       return row ? { id: row.id, requesterId: uncertain ? null : row.requester_id, anidbId: row.anidb_id,

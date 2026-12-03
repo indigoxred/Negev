@@ -1,4 +1,4 @@
-import { compactReleaseRow, createVisibleReleaseInspectionQueue } from './release-row.mjs';
+import { compactReleaseRow, createVisibleReleaseInspectionQueue, selectedExtraCoverageText } from './release-row.mjs';
 import { releaseFacts, DEFAULT_RELEASE_FILTERS } from './release-choice-fields.mjs';
 export function makeReleaseActions(element, { onAuto, onManual }) {
   const container = element(
@@ -296,6 +296,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
           'muted',
         ),
       );
+      const extraCoverage = selectedExtraCoverageText(selection.preview);
+      if (extraCoverage) box.append(element('p', extraCoverage, 'release-extra-coverage'));
       box.append(
         element(
           'p',
