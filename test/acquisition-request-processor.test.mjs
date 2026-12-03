@@ -21,6 +21,34 @@ const preflight = { state: 'preflight', requestId: 4, anidbId: 42,
   torrentHash: 'a'.repeat(40), episodeIds: [1001],
   files: [{ name: 'Example - 01.mkv', size: 1000, episodeIds: [1001] }] };
 
+test('Auto inspects a requested Special title but still filters wrong seasons before metainfo', async () => {
+  const selected = { ...candidate(21), title: 'Example - S21v2 [1080p]' };
+  const episodeIds = [2021];
+  const inspected = [];
+  const process = createAcquisitionRequestProcessor({
+    readRequest: () => ({ ...request, title: 'Example', episodeIds }),
+    loadDetail: async () => ({ ...detail, total: 3,
+      episodes: [...detail.episodes, { id: 2021, number: 21, type: 'Special' }] }),
+    readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+      items: [{ anidbId: 43, title: 'Example Second Season', relation: 'Sequel' }] }),
+    discoverCandidates: async () => ({ state: 'candidates', requestId: 4, anidbId: 42,
+      items: [{ ...candidate(22), title: 'Example - S22 [1080p]' },
+        { ...candidate(23), title: 'Example S21E01v2 [1080p]' },
+        { ...candidate(24), title: 'Example S21v2 [1080p]' }, selected] }),
+    previewCandidate: async ({ candidate: item }) => {
+      inspected.push(item.title);
+      return { ...preflight, episodeIds,
+        files: [{ name: 'Example - S21v2 [1080p].mkv', size: 1000, episodeIds }] };
+    },
+    submitCandidate: async (input) => {
+      assert.deepEqual(input.episodeIds, episodeIds);
+      return { state: 'stopped_observed', attemptId: 11 };
+    },
+  });
+  assertAttempt(await process({ requestId: 4 }), 11);
+  assert.deepEqual(inspected, [selected.title]);
+});
+
 test('a persisted manual choice bypasses search, pins metainfo and uses the normal guarded submit',async()=>{
   let searches=0,submits=0,consumed=0,changed=false;
   const selected={...candidate(2),title:'Example - 01 1080p',seeders:20};

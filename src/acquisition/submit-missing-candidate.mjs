@@ -10,7 +10,7 @@ import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs
 import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planTorrentTargets } from './plan-torrent-targets.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
-import { checkRelatedInstallment } from './related-installment-guard.mjs';
+import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
 import { planPackBonuses } from './pack-bonus-plan.mjs';
@@ -144,13 +144,22 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   const bonus = await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
-    loadDetail,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions});
+    loadDetail,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
+    requestedAliases:aliases});
+  if (bonus.state === 'held') return inspectionResult(bonus);
   const mainPrepared={...prepared,files:bonus.mainFiles};
+  // Re-derive the episode map from the fetched descriptor even when the
+  // caller supplies a reviewed plan. Never trust submitted exclusions.
+  const mapped = planTorrentTargets({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
+    releaseTitle: candidate.title, trustedTitle: identityQuery,
+    allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) });
   if(readRelatedTitles){
-    const checked = checkRelatedInstallment({ anidbId: request.anidbId,
+    const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
+      specialTargets: requestedSpecialTargets(detail, request.anidbId, request.episodeIds),
       fileNames: mainPrepared.files.filter((file) =>
-        torrentFileKind(file.name) === 'video').map((file) => file.name) });
+        torrentFileKind(file.name) === 'video').map((file) => file.name) },
+    { detail, requestedEpisodeIds: request.episodeIds, plan: mapped, offlineLookup });
     if (checked.state !== 'related_title_clear') return inspectionResult(checked);
   }
   if (expectedHash !== undefined &&
@@ -159,15 +168,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   const allowOptionalClips = !detail.episodes.some((episode) =>
     episode.type === 'Special' && request.episodeIds.includes(episode.id));
-  // Re-derive the episode map even when a caller supplies a reviewed plan.
-  // The final server boundary cannot trust stale or forged preflight fields.
   if (episodeIds !== undefined && (!Array.isArray(episodeIds) || !episodeIds.length ||
       new Set(episodeIds).size !== episodeIds.length || episodeIds.some(id => !request.episodeIds.includes(id)))) {
     return held('file_plan_mismatch');
   }
-  const mapped = planTorrentTargets({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
-    releaseTitle: candidate.title, trustedTitle: identityQuery,
-    allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) });
   if (mapped.state !== 'planned_targets') return episodeIds !== undefined && mapped.reason === 'no_requested_video' ? held('file_plan_mismatch') : mapped;
   if ((episodeIds !== undefined || plannedFiles !== undefined) &&
       !exactFilePlan(mainPrepared, plannedFiles, episodeIds, allowOptionalClips,

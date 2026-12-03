@@ -11,7 +11,7 @@ import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
-import { checkRelatedInstallment } from './related-installment-guard.mjs';
+import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
@@ -101,9 +101,8 @@ export async function startStoppedCandidate(options) {
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
     // Refresh the same-ID authority used at preflight; saved UI titles and
     // torrent filenames cannot manufacture trusted aliases at the start boundary.
-    let requestedTitle=request.title,requestedAliases=[];
+    let requestedTitle=request.title,requestedAliases=[],detail;
     if(loadDetail){
-      let detail;
       try{detail=await loadDetail({anidbId:request.anidbId});}
       catch (error) { return heldAfter(error, 'detail_unavailable'); }
       if(detail?.state!=='details'||detail.anidbId!==request.anidbId||
@@ -115,9 +114,19 @@ export async function startStoppedCandidate(options) {
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
     }
-    const checked = checkRelatedInstallment({ anidbId: request.anidbId,
-      requestedTitle, requestedAliases, related,
-      fileNames: plannedFiles.map((file) => file.name) });
+    const relationEvidence = { anidbId: request.anidbId,
+      requestedTitle, requestedAliases, related, plannedFiles,
+      fileNames: plannedFiles.map((file) => file.name) };
+    const check = catalogue => checkRelatedInstallment({ ...relationEvidence,
+      specialTargets: requestedSpecialTargets(catalogue, request.anidbId, attempt.episodeIds) });
+    let checked = check(detail);
+    if (checked.reason === 'related_installment_mismatch' && Number.isSafeInteger(detail?.nextPage) &&
+        relationEvidence.fileNames.some(name => shortSpecialCoordinate(name))) {
+      const complete = await collectAniDbDetail({ anidbId: request.anidbId,
+        loadPage: input => input.page === 1 ? detail : loadDetail(input) });
+      if (complete.state !== 'details') return held('detail_unavailable');
+      checked = check(complete);
+    }
     if (checked.state !== 'related_title_clear') return checked;
   }
   if(bonusFiles.length){

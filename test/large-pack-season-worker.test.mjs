@@ -136,6 +136,26 @@ for(const mixed of [false,true])test(`explicit Special ${mixed?'alongside regula
  assert.equal((await f.runStart(selected.attemptId)).state,'start_unknown');assert.deepEqual(f.started,[f.added[0]]);
  if(mixed){const next=await f.run();assert.equal(next.state,'stopped_observed',JSON.stringify(next));assert.notEqual(next.attemptId,selected.attemptId);assert.deepEqual(new Set(f.acquisitions.getFilePlan(next.attemptId).flatMap(x=>x.episodeIds).concat(expected)),new Set([1001,2001]));assert.equal((await f.runStart(next.attemptId)).state,'start_unknown');assert.equal(new Set(f.started).size,2);}
 });
+for (const withRegular of [false, true]) test('a mixed pack preserves the selected Special with' +
+  (withRegular ? '' : 'out') + ' a regular episode and excludes unrelated files before start', async t => {
+  const names = ['Example.S01E01.mkv', 'Example.S00E21.mkv', 'Example.S00E22.mkv',
+    'Example - NCOP1.mkv', 'Example.S00E21.en.ass', 'Example.S00E22.en.ass'];
+  const fixturePack = { ...release('mixed-special', '[G] Example Complete 1080p Batch'), names };
+  const f = await fixture(t, { completed: true, registered: true, episodes: 2,
+    specials: [21, 22], requested: withRegular ? [1] : [], requestedSpecials: [21], items: [fixturePack] });
+  const selected = await f.run();
+  assert.equal(selected.state, 'stopped_observed', JSON.stringify({ selected, previews: f.previews }));
+  assert.deepEqual(f.acquisitions.getFilePlan(selected.attemptId),
+    [{ name: names[1], size: 1000, episodeIds: [2021] },
+      ...(withRegular ? [{ name: names[0], size: 1000, episodeIds: [1001] }] : [])]);
+  f.reopen();
+  assert.equal((await f.runStart(selected.attemptId)).state, 'start_unknown');
+  await f.runStart(selected.attemptId);
+  assert.deepEqual(f.added, ['mixed-special']);
+  assert.deepEqual(f.started, ['mixed-special']);
+  assert.deepEqual(f.startPriorities[0].map(file => file.priority), [Number(withRegular), 1, 0, 0, 1, 0]);
+});
+
 for(const recovered of [true,false])test(`temporary alias Shoko failure ${recovered?'recovers high quality':'permits fallback only after budget'}`,async t=>{
  let ready=false;
  const f=await fixture(t,{title:'Himitsu no Mise (2025)',aliases:['Secret Shop (2025)'],completed:true,registered:true,episodes:2,requested:[1,2],prediction:filename=>ready||!filename.startsWith('Secret Shop')?true:{status:503},items:[

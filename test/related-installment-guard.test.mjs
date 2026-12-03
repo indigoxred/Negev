@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkRelatedInstallment } from '../src/acquisition/related-installment-guard.mjs';
+import { previewRequestCandidate } from '../src/acquisition/request-candidate-preflight.mjs';
 
 const related = { state: 'related_titles', anidbId: 424, items: [
   { anidbId: 468, title: 'Yokohama Kaidashi Kikou: Quiet Country Cafe',
@@ -13,6 +14,64 @@ test('holds a separately listed sequel before stopped submission', () => {
     releaseTitle: '[RedKite] Yokohama Kaidashi Kikou - Quiet Country Cafe',
     fileNames: ['Yokohama Kaidashi Kikou - Quiet Country Cafe - 01.mkv'] }),
   { state: 'held', reason: 'related_installment_mismatch' });
+});
+
+test('a selected catalogue Special uses only its exact S21 coordinate in both release and file names', () => {
+  const title = 'Yokohama Kaidashi Kikou';
+  const input = { anidbId: 424, requestedTitle: title, related,
+    specialTargets: new Map([[21, 2021]]) };
+  assert.deepEqual(checkRelatedInstallment({ ...input,
+    releaseTitle: `[Group] ${title} - S21 [1080p]`, fileNames: [`Extras/${title} - S21 [1080p].mkv`] }),
+  { state: 'related_title_clear' });
+  assert.deepEqual(checkRelatedInstallment({ ...input,
+    releaseTitle: `${title} - S21`, fileNames: ['S21.mkv'] }),
+  { state: 'related_title_clear' });
+  assert.deepEqual(checkRelatedInstallment({ ...input,
+    releaseTitle: `${title} - S21`, fileNames: [`${title} - s0021 (WEB).mkv`] }),
+  { state: 'related_title_clear' });
+  assert.deepEqual(checkRelatedInstallment({ ...input,
+    releaseTitle: `${title} - S21v2 [1080p]`, fileNames: [`${title} -   s0021v2 (WEB).mkv`] }),
+  { state: 'related_title_clear' });
+  assert.deepEqual(checkRelatedInstallment({ ...input,
+    releaseTitle: `${title} - S21`, fileNames: ['S00E21.mkv'] }),
+  { state: 'related_title_clear' });
+  for (const fileName of [`${title} - S22.mkv`, `${title} S21E01v2.mkv`,
+    `${title} Season 21 - S21.mkv`, `${title} - S21 - 01.mkv`,
+    `Season 21/${title} - S21.mkv`, `${title}: Quiet Country Cafe - S21.mkv`,
+    'Different Title - S21.mkv', 'Different Title - S21v2.mkv']) {
+    assert.equal(checkRelatedInstallment({ ...input, releaseTitle: `${title} - S21`,
+      fileNames: [fileName] }).reason, 'related_installment_mismatch', fileName);
+  }
+  for (const releaseTitle of [`${title} S21`, `${title} S21v2`,
+    `${title} - S21v2 [S21]`, `${title} - S21 [Season 21]`]) {
+    assert.equal(checkRelatedInstallment({ ...input, releaseTitle,
+      fileNames: [`${title} - S21.mkv`] }).reason, 'related_installment_mismatch', releaseTitle);
+  }
+  assert.equal(checkRelatedInstallment({ ...input, releaseTitle: `${title} - S21`,
+    fileNames: [`${title} - 01.mkv`] }).reason, 'related_installment_mismatch');
+  assert.equal(checkRelatedInstallment({ ...input, fileNames: [`${title} - S21.mkv`],
+    plannedFiles: [{ name: `${title} - S21.mkv`, episodeIds: [1001] }] })
+    .reason, 'related_installment_mismatch');
+});
+
+test('preflight clears a short S21 only with an exact selected catalogue Special', async () => {
+  const title = 'Yokohama Kaidashi Kikou';
+  const file = { name: `${title} - S21v2 [1080p].mkv`, size: 500 };
+  const candidate = { guid: 's21', indexerId: 7, title: `${title} - S21v2 [1080p]`, size: 500 };
+  const detail = { state: 'details', complete: true, total: 2, anidbId: 424,
+    page: 1, nextPage: null, kind: 'series', title, restricted: false,
+    episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'Episode 1' },
+      { id: 2021, number: 21, type: 'Special', title: 'Special 21' }] };
+  const preview = episodeIds => previewRequestCandidate({ requestId: 4, candidate,
+    readRequest: () => ({ id: 4, status: 'held', anidbId: 424, kind: 'series', episodeIds }),
+    loadDetail: async () => detail, readRelatedTitles: async () => related,
+    prepare: async () => ({ state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) },
+      version: 'v1', totalBytes: 500, files: [file] }) });
+  const accepted = await preview([2021]);
+  assert.equal(accepted.state, 'preflight');
+  assert.deepEqual(accepted.files, [{ ...file, episodeIds: [2021] }]);
+  assert.deepEqual(await preview([1001]),
+    { state: 'held', reason: 'related_installment_mismatch' });
 });
 
 test('holds a related installment named by an AniDB English alias before download', () => {

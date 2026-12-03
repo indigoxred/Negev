@@ -318,10 +318,43 @@ test('maps an explicitly requested AniDB Special only from an S-number filename'
     { ...regular, episodeIds: [1001] }, { ...special, episodeIds: [9002] },
   ]);
   for (const name of ['[Group] Show - 01 (1080p).mkv',
-    '[Group] Show - S01E01.mkv', '[Group] Show - S01-S02.mkv']) {
+    '[Group] Show - S01E01.mkv', '[Group] Show - S01-S02.mkv',
+    'Show - S01 [S00E02].mkv', 'Show - S01 [E02].mkv',
+    '[S02E01] Show - S01.mkv', 'E02: Show - S01.mkv']) {
     assert.equal(planTorrentTargets({ request: specialRequest, detail: specialDetail,
       prepared: { state: 'prepared_stopped', files: [{ ...special, name }] } }).state,
     'held');
+  }
+  const withNormalTags = { ...special, name: '[Group] Show - S01 [1080p] [ABCD1234].mkv' };
+  assert.equal(planTorrentTargets({ request: specialRequest, detail: specialDetail,
+    prepared: { state: 'prepared_stopped', files: [withNormalTags] } }).state, 'planned_targets');
+});
+
+test('only selects the requested Special from a pack with separable episodes, Specials and credits', () => {
+  const specialDetail = { ...detail, title: 'Show', total: 5, episodes: [
+    ...detail.episodes,
+    { id: 9021, number: 21, type: 'Special', title: 'Special 21' },
+    { id: 9022, number: 22, type: 'Special', title: 'Special 22' },
+  ] };
+  const names = ['Show.S01E01.mkv', 'Specials/Show.S00E21.mkv', 'Show.S00E22.mkv',
+    'Show - NCOP1.mkv', 'Show.S00E22.en.ass', 'Specials/Show.S00E21.en.ass'];
+  const makePlan = (namesToPlan) => planTorrentTargets({
+    request: { ...request, episodeIds: [9021] }, detail: specialDetail,
+    releaseTitle: '[Group] Show Complete 1080p',
+    prepared: { state: 'prepared_stopped', files: namesToPlan.map(name => ({ name, size: 500 })) },
+  });
+  assert.deepEqual(makePlan(names), {
+    state: 'planned_targets', episodeIds: [9021],
+    plannedFiles: [{ name: names[1], size: 500, episodeIds: [9021] }],
+    excludedVideoNames: [names[0], names[2], names[3]],
+    excludedSubtitleNames: [names[4]],
+  });
+  for (const extra of ['Show.S00E21-22.mkv', 'Show.S00E99.mkv',
+    'Show.S00E21.S00E22.mkv', 'Show.S00E22 [S00E21].mkv',
+    'Show.S00E22 [S21E01].mkv', 'Show - S21-S22 - NCOP1.mkv',
+    'Show - Review.mkv', '../Show - NCOP1.mkv', 'setup.exe',
+    'Show.S00E21 - NCOP1.mkv']) {
+    assert.equal(makePlan([...names, extra]).state, 'held', extra);
   }
 });
 

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
-import { checkRelatedInstallment } from './related-installment-guard.mjs';
+import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { correspondenceLevel, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles } from './release-control.mjs';
 import { matchesPreferredGroup } from './preferred-release.mjs';
@@ -211,16 +211,31 @@ export function createAcquisitionRequestProcessor({ readRequest,
       try { requestedAliases = await releaseQueries({ anidbId: request.anidbId }); }
       catch { /* Canonical checks remain conservative if aliases are unavailable. */ }
       safeTitles = [];
+      let specialTargets;
+      let specialDetailUnavailable = false;
       for (const item of found.items) {
         // Reject a known different installment before spending a metainfo
         // read or a place in the bounded three-candidate preview. File names
         // are checked again after metainfo is fetched for surviving titles.
-        const checked = checkRelatedInstallment({ anidbId: request.anidbId,
-          requestedTitle: request.title, requestedAliases, related, releaseTitle: item.title,
-          fileNames: [item.title] });
+        const titleEvidence = { anidbId: request.anidbId,
+          requestedTitle: request.title, requestedAliases, related, releaseTitle: item.title };
+        let checked = checkRelatedInstallment(titleEvidence);
+        if (checked.reason === 'related_installment_mismatch' && request.kind === 'series' &&
+            shortSpecialCoordinate(item.title, { releaseTitle: true })) {
+          if (specialTargets === undefined) {
+            let catalogue;
+            try { catalogue = await loadDetail({ anidbId: request.anidbId }); }
+            catch { /* Defer this ambiguous title and keep inspecting others. */ }
+            specialDetailUnavailable = !isCompleteAniDbDetail(catalogue, request.anidbId) ||
+              catalogue.kind !== request.kind;
+            specialTargets = requestedSpecialTargets(catalogue, request.anidbId, request.episodeIds);
+          }
+          checked = checkRelatedInstallment({ ...titleEvidence, specialTargets });
+        }
         if (checked.reason === 'related_title_unavailable') return checked;
         if (checked.state === 'related_title_clear') safeTitles.push(item);
       }
+      if (safeTitles.length === 0 && specialDetailUnavailable) return held('detail_unavailable');
     }
     if (requireReleasePolicy) {
       if(!pinned&&control?.preference){

@@ -1,5 +1,10 @@
+import path from 'node:path';
+import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
-import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
+import { episodeNumbers, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
+import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
+import { createReadDeadline } from './read-deadline.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const relatedTitleVariants = (title) => {
@@ -41,25 +46,69 @@ const releaseSeasons = (name, trustedTitles = []) => {
   const remainder = maskTrustedSeasonWords(name, trustedTitles).replace(ordinal, ' ');
   return [...ordinals, ...[
     ...remainder.matchAll(/(?<![\p{L}\p{N}])season[ ._-]+(?:0*([1-9]\d?)|(i|ii|iii|iv|v))(?=$|[^\p{L}\p{N}])/giu),
-    ...remainder.matchAll(/(?<![\p{L}\p{N}])s0*([1-9]\d?)(?=e\d{1,4}(?:v\d{1,2})?(?=$|[^\p{L}\p{N}])|$|[^\p{L}\p{N}])/giu),
+    ...remainder.matchAll(/(?<![\p{L}\p{N}])s0*([1-9]\d?)(?=(?:e\d{1,4}(?:v\d{1,2})?|v\d{1,2})?(?=$|[^\p{L}\p{N}]))/giu),
   ].map(match => match[2] ? roman[match[2].toLowerCase()] : Number(match[1]))];
-};const titleSeason = title => {
+};
+const titleSeason = title => {
   const seasons = new Set(releaseSeasons(title));
   return seasons.size === 1 ? [...seasons][0] : null;
 };
+
+// Only fresh, complete catalogue detail can disambiguate a short S-number.
+// An unselected or multiply labelled Special cannot clear a season guard.
+export function requestedSpecialTargets(detail, anidbId, episodeIds) {
+  if (detail?.kind !== 'series' || !isCompleteAniDbDetail(detail, anidbId)) return new Map();
+  const requested = new Set(episodeIds);
+  const specials = detail.episodes.filter(episode => episode.type === 'Special');
+  const counts = new Map();
+  for (const { number } of specials) counts.set(number, (counts.get(number) ?? 0) + 1);
+  return new Map(specials.filter(({ id, number }) =>
+    requested.has(id) && Number.isSafeInteger(number) && number > 0 && counts.get(number) === 1)
+    .map(({ id, number }) => [number, id]));
+}
+
+const parsedSpecialNumber = (name) => {
+  const parsed = episodeNumbers(name);
+  return parsed?.type === 'Special' && parsed.numbers.length === 1 ? parsed.numbers[0] : null;
+};
+
+export function shortSpecialCoordinate(name, { releaseTitle = false } = {}) {
+  const hasExtension = !releaseTitle || torrentFileKind(name) === 'video';
+  const file = path.posix.basename(name);
+  const stem = hasExtension ? path.posix.basename(file, path.posix.extname(file)) : file;
+  const number = parsedSpecialNumber(hasExtension ? file : file + '.mkv');
+  if (number === null) return null;
+  // Only remove the one clearly delimited episode token, leaving parent
+  // folders, group tags and all other season annotations visible.
+  const tokens = [...stem.matchAll(/(?:^|\s-\s+)(s(0*[1-9]\d*)(?:v\d{1,2})?)(?=\s|$)/gi)];
+  const token = tokens[0];
+  if (tokens.length !== 1 || Number(token[2]) !== number ||
+      (token[0] === token[1] && stem !== token[1]) ||
+      /(?:^|[ ._-])s0{1,3}e\d/i.test(stem)) return null;
+  const start = name.length - file.length + token.index + token[0].length - token[1].length;
+  return { number, masked: name.slice(0, start) + ' '.repeat(token[1].length) +
+    name.slice(start + token[1].length) };
+}
+
 // A title can be the prefix of a separately listed sequel or side story.
 // Direct AniDB relations provide conservative negative evidence before any
 // bytes are downloaded; completed bytes still require exact AniDB proof.
-export function checkRelatedInstallment({ anidbId, requestedTitle, requestedAliases = [], related,
-  releaseTitle, fileNames = [] } = {}) {
+export function checkRelatedInstallment(evidence = {}) {
+  return checkRelatedFileCoordinates(evidence, new Map());
+}
+
+function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases = [], related,
+  releaseTitle, fileNames, plannedFiles, specialTargets = new Map() }, excludedSpecials) {
+  const titleOnly = fileNames === undefined && typeof releaseTitle === 'string' && releaseTitle.trim();
   if (!Number.isSafeInteger(anidbId) || anidbId < 1 ||
       typeof requestedTitle !== 'string' || !requestedTitle.trim() ||
       !Array.isArray(requestedAliases) || requestedAliases.length > 50 ||
       requestedAliases.some(title => typeof title !== 'string' || title.length > 500) ||
       related?.state !== 'related_titles' || related.anidbId !== anidbId ||
       !Array.isArray(related.items) || related.items.length > 50 ||
-      !Array.isArray(fileNames) || fileNames.length < 1 || fileNames.length > MAX_ACQUISITION_VIDEOS ||
-      fileNames.some((name) => typeof name !== 'string' || !name.trim()) ||
+      (!titleOnly && (!Array.isArray(fileNames) || fileNames.length < 1 ||
+        fileNames.length > MAX_ACQUISITION_VIDEOS ||
+        fileNames.some((name) => typeof name !== 'string' || !name.trim()))) ||
       (releaseTitle !== undefined && typeof releaseTitle !== 'string') ||
       related.items.some((item) => !Number.isSafeInteger(item?.anidbId) ||
         item.anidbId < 1 || item.anidbId === anidbId ||
@@ -71,8 +120,34 @@ export function checkRelatedInstallment({ anidbId, requestedTitle, requestedAlia
               /[\x00-\x1f\x7f]/.test(alias)))))) {
     return held('related_title_unavailable');
   }
-  const names = releaseTitle === undefined ? fileNames : [releaseTitle, ...fileNames];
-  const aliasSeasons = new Set([requestedTitle, ...requestedAliases].map(titleSeason).filter(Boolean));
+  const titles = [requestedTitle, ...requestedAliases];
+  const names = [...(releaseTitle === undefined ? [] : [releaseTitle]), ...(fileNames ?? [])];
+  let coordinateNames = names;
+  if (specialTargets.size) {
+    const fileSpecials = new Set();
+    const checkedFiles = (fileNames ?? []).map((name) => {
+      if (torrentFileKind(name) !== 'video') return name;
+      const number = parsedSpecialNumber(name);
+      if (excludedSpecials.get(name) === number) return shortSpecialCoordinate(name)?.masked ?? name;
+      const id = specialTargets.get(number);
+      if (!id || (plannedFiles !== undefined && !plannedFiles.some(file =>
+        file.name === name && file.episodeIds?.length === 1 && file.episodeIds[0] === id))) return name;
+      const stem = path.posix.basename(name, path.posix.extname(name));
+      const bare = /^s(?:0{1,3}e\d{1,4}|0*[1-9]\d*)(?:v\d{1,2})?(?:\s+(?:\[[^\]]*\]|\([^\)]*\)))*$/i.test(stem);
+      if (!bare && !matchesTrustedReleaseTitle(stem, ...titles)) return name;
+      fileSpecials.add(number);
+      return shortSpecialCoordinate(name)?.masked ?? name;
+    });
+    const titleCoordinate = releaseTitle === undefined ? null :
+      shortSpecialCoordinate(releaseTitle, { releaseTitle: true });
+    const acceptsTitleSpecial = titleCoordinate && specialTargets.has(titleCoordinate.number) &&
+      matchesTrustedReleaseTitle(releaseTitle, ...titles) &&
+      (titleOnly || fileSpecials.has(titleCoordinate.number));
+    coordinateNames = [...(releaseTitle === undefined ? [] : [
+      acceptsTitleSpecial ? titleCoordinate.masked : releaseTitle,
+    ]), ...checkedFiles];
+  }
+  const aliasSeasons = new Set(titles.map(titleSeason).filter(Boolean));
   // Conflicting aliases must not erase explicit canonical negative evidence.
   const namedSeason = titleSeason(requestedTitle) ??
     (aliasSeasons.size === 1 ? [...aliasSeasons][0] : null);
@@ -82,7 +157,7 @@ export function checkRelatedInstallment({ anidbId, requestedTitle, requestedAlia
     item.relation?.toLowerCase() === 'sequel');
   // Some indexers label a separately catalogued sequel S02 under the first
   // installment's name. Episode numbers alone must not cross that boundary.
-  if (names.some((name) => releaseSeasons(name, [requestedTitle, ...requestedAliases]).some((season) =>
+  if (coordinateNames.some((name) => releaseSeasons(name, titles).some((season) =>
     (namedSeason !== null && season !== namedSeason) ||
     (namedSeason === null && season > 1 && !hasPrequel && hasSequel)))) {
     return held('related_installment_mismatch');
@@ -97,4 +172,56 @@ export function checkRelatedInstallment({ anidbId, requestedTitle, requestedAlia
     return held('related_installment_mismatch');
   }
   return { state: 'related_title_clear' };
+}
+
+// A short S-number may also describe a separate unwanted Special. Its
+// preflight and final metainfo plans must both exclude the entire file.
+// Require an independent full-episode filename prediction before removing
+// only that token from the season guard. Candidate-title and start checks
+// never use this path.
+export async function checkRelatedPackInstallment(evidence, { detail, requestedEpisodeIds,
+  plan, offlineLookup, offlineCache, maxElapsedMs } = {}) {
+  const original = checkRelatedInstallment(evidence);
+  if (original.reason !== 'related_installment_mismatch' ||
+      typeof offlineLookup !== 'function' || plan?.state !== 'planned_targets' ||
+      !plan.excludedVideoNames?.length || !evidence.specialTargets?.size) return original;
+  const selectedIds = new Set(evidence.specialTargets.values());
+  if (!plan.episodeIds.some(id => selectedIds.has(id))) return original;
+
+  const requested = new Set(requestedEpisodeIds);
+  const unselectedIds = detail.episodes.filter(episode => !requested.has(episode.id)).map(episode => episode.id);
+  const targets = requestedSpecialTargets(detail, evidence.anidbId, unselectedIds);
+  const titleNames = [evidence.requestedTitle, ...(evidence.requestedAliases ?? [])];
+  const excludedSpecials = new Map();
+  for (const name of plan.excludedVideoNames) {
+    if (!evidence.fileNames.includes(name) || torrentFileKind(name) !== 'video' ||
+        plan.plannedFiles.some(file => file.name === name)) continue;
+    const coordinate = shortSpecialCoordinate(name);
+    const filename = path.posix.basename(name);
+    const stem = path.posix.basename(filename, path.posix.extname(filename));
+    if (!coordinate || !targets.has(coordinate.number) || filename.length > 255 ||
+        !matchesTrustedReleaseTitle(stem, ...titleNames)) continue;
+    excludedSpecials.set(name, coordinate.number);
+  }
+  if (!excludedSpecials.size || excludedSpecials.size > 20) return original;
+  const checked = checkRelatedFileCoordinates(evidence, excludedSpecials);
+  if (checked.state !== 'related_title_clear') return original;
+
+  const budget = createReadDeadline(maxElapsedMs);
+  for (const [name, number] of excludedSpecials) {
+    const filename = path.posix.basename(name);
+    let prediction = offlineCache?.get(filename);
+    if (!prediction) {
+      try { prediction = await budget.read(() => offlineLookup({ filename })); }
+      catch { return held('provider_unavailable'); }
+      if (budget.expired) return held('metadata_reader_busy');
+      offlineCache?.set(filename, prediction);
+    }
+    const verified = evaluateOfflinePreview(prediction, {
+      animeId: evidence.anidbId, episodeIds: [targets.get(number)], filename,
+    });
+    if (verified.reason === 'provider_unavailable') return held('provider_unavailable');
+    if (verified.state !== 'accepted') return original;
+  }
+  return checked;
 }
