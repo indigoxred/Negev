@@ -24,7 +24,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // that the future downloaded bytes are registered with AniDB.
 export async function previewRequestCandidate({ requestId, candidate,
   readRequest, loadDetail, releaseQueries = async () => [], includeFileListing = false,
-  readRelatedTitles,
+  readRelatedTitles, readStoryRelations,
   readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence,
   readBonusOwnership, allowRestrictedBonuses = false, packExtras,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -37,6 +37,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       typeof loadDetail !== 'function' || typeof prepare !== 'function' ||
       typeof releaseQueries !== 'function' || typeof pause !== 'function' ||
       (readRelatedTitles !== undefined && typeof readRelatedTitles !== 'function') ||
+      (readStoryRelations !== undefined && typeof readStoryRelations !== 'function') ||
       (readVideoExtensions !== undefined && typeof readVideoExtensions !== 'function') ||
       (offlineLookup !== undefined && typeof offlineLookup !== 'function') ||
       (inspectCorrespondence !== undefined && typeof inspectCorrespondence !== 'function') ||
@@ -139,7 +140,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
   }
   const bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
-    offlineLookup, loadDetail, readOwnership: readBonusOwnership,
+    offlineLookup, loadDetail, readStoryRelations, readOwnership: readBonusOwnership,
     allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
   if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
   const mainPrepared = { ...prepared, files: bonus.mainFiles };

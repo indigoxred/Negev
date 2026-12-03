@@ -1,5 +1,6 @@
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
+import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './submit-held-request.mjs';
 
@@ -13,6 +14,7 @@ const usableTitle = value => typeof value === 'string' && value.trim() && value.
 const safeDetail = detail => detail?.state === 'details' && detail.complete === true &&
   typeof detail.restricted === 'boolean' && usableTitle(detail.title);
 const unavailable = () => ({ availability: 'pending_verification', eligibleAfterMs: null, request: null });
+const componentLabel = /^(?:part|disc|disk|segment)\s+[1-9]\d*(?:\s*(?:of|\/)\s*[1-9]\d*)?$/i;
 
 function releasePlan(detail, episode, today) {
   const episodeDate = parsePartialDate(episode.airDate);
@@ -104,8 +106,12 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
     const details = new Map([[anidbId, season]]);
     const collect = async (detail, kind, relation = null) => {
       const ownSeason = relation === null;
-      const episodes = detail.episodes.filter(episode =>
+      const entries = detail.episodes.filter(episode =>
         episode.type === (ownSeason ? 'Special' : 'Episode'));
+      // AniDB can list a full film alongside the numbered entries of its
+      // split edition. One component does not satisfy a selected film.
+      const episodes = detail.kind === 'movie' && !ownSeason && entries.length > 1
+        ? entries.filter(episode => !componentLabel.test(episode.title.trim())) : entries;
       return Promise.all(episodes.map(async episode => {
         const available = await recentlyAvailable({ anidbId: detail.anidbId, episodeId: episode.id });
         const plan = available ? null : releasePlan(detail, episode, currentDate);
@@ -127,9 +133,9 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
     const allEdges = Map.groupBy(related.items, row => row.anidbId);
     const sideStories = [...allEdges].filter(([id, edges]) =>
       Number.isSafeInteger(id) && id > 0 && id !== anidbId &&
-      edges.every(row => row.relation === 'SideStory') &&
+      edges.every(row => isSideStoryRelation(row.relation)) &&
       (selectedIds === null || selectedIds.includes(id))).map(([id]) => id);
-    let relatedIncomplete = false;
+    let relatedIncomplete = related.incomplete === true;
     for (let index = 0; index < sideStories.length; index += 4) {
       const rows = await Promise.all(sideStories.slice(index, index + 4).map(async id => {
         if (!await mayRead(id)) return [];
@@ -142,7 +148,9 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
         const kind = formats.get(detail.format);
         if (!kind) return [];
         details.set(id, detail);
-        return collect(detail, kind, 'SideStory');
+        const options = await collect(detail, kind, 'SideStory');
+        if (detail.kind === 'movie' && !options.length) relatedIncomplete = true;
+        return options;
       }));
       options.push(...rows.flat());
     }

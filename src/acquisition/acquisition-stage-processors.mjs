@@ -46,7 +46,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   stagingHostPath, qbitStagingRoot, holdingRoot, importRoot, inspectMounts,
   verifyStagingRoot, realpathImpl,
   verifyShokoSource,
-  readRelatedTitles,
+  readRelatedTitles, readStoryRelations,
   ownershipGate = null, canAcquireRestrictedBonuses = () => false, authorizeRequest,
   readSelectedBonusRelease = null,
   shoko, shokoMount = null, shokoSourcePath = null,
@@ -90,6 +90,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       (typeof verifyStagingRoot !== 'function' && typeof inspectMounts !== 'function') ||
       (readPacer !== undefined && typeof readPacer?.afterBytes !== 'function') ||
       (readRelatedTitles !== undefined && typeof readRelatedTitles !== 'function') ||
+      (readStoryRelations !== undefined && typeof readStoryRelations !== 'function') ||
       (readSelectedBonusRelease !== null && typeof readSelectedBonusRelease !== 'function') ||
       (ownershipGate !== null && (typeof ownershipGate?.refresh !== 'function' ||
         typeof ownershipGate?.status !== 'function'))) {
@@ -319,7 +320,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           if (ownership) return ownership;
           return submitMissingCandidate({ request, ...selected, authorizeRequest,
             releaseQueries, readEvidence, readPublicCoverage, offlineLookup,
-            readRelatedTitles: relatedTitleReader, loadDetail: input=>loadDetail(input),
+            readRelatedTitles: relatedTitleReader, readStoryRelations, loadDetail: input=>loadDetail(input),
             readVideoExtensions, readBonusOwnership: pureMode
               ? selectedBonusOwnership(selected.packGroup?.extras, request.anidbId) : undefined,
             allowRestrictedBonuses: canAcquireRestrictedBonuses(request)===true,

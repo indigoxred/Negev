@@ -6,6 +6,7 @@ export { isPackBonusVideo } from './pack-bonus-name.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
+import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
 import { episodeNumbers, inspectSeasonZeroSpecial, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 
@@ -41,19 +42,46 @@ function bonusKind(detail, episode, sameSeries, storyScope) {
 // Read-only enrichment. This is a filename prediction, never verification of
 // downloaded bytes. Callers retain all original manifest/path safety gates.
 export async function planPackBonuses({ request, detail, files, related,
-  offlineLookup, loadDetail, readOwnership, allowRestricted = false,
+  offlineLookup, loadDetail, readOwnership, readStoryRelations, allowRestricted = false,
   videoExtensions, requestedAliases = [], packExtras } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Invalid pack files');
   const mainFiles = [], optional = [], bonusFiles = [], skippedBonuses = [];
   if (detail?.episodes?.some(e=>e.type!=='Episode' && request?.episodeIds?.includes(e.id))) {
     return { mainFiles: [...files], bonusFiles, skippedBonuses };
   }
+  const deadline = Date.now() + 10_000;
+  const expired = Symbol('deadline');
+  let stopped = false;
+  // Supplemental relations share the optional file-evidence budget.
+  async function read(callback) {
+    const remaining = deadline - Date.now();
+    if (stopped || remaining <= 0) { stopped = true; return expired; }
+    let timer;
+    try {
+      const value = await Promise.race([
+        Promise.resolve().then(callback).catch(() => null),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(expired), remaining); }),
+      ]);
+      if (value === expired || Date.now() >= deadline) { stopped = true; return expired; }
+      return value;
+    } finally { clearTimeout(timer); }
+  }
   const selectedByTarget = packExtras && new Map(packExtras.map(extra => [`${extra.anidbId}:${extra.episodeId}`, extra]));
-  const storyGroups = packExtras && related?.state === 'related_titles' &&
-    related.anidbId === request.anidbId && Array.isArray(related.items)
-    ? Map.groupBy(related.items, item => item?.anidbId) : new Map();
-  const relatedStories = [...storyGroups.values()].filter(items =>
-    items.every(item => item?.relation === 'SideStory')).map(items => items[0]);
+  const selectedCrossTitle = packExtras?.some(extra => extra.anidbId !== request.anidbId);
+  const storyEvidence = selectedCrossTitle && typeof readStoryRelations === 'function'
+    ? await read(() => readStoryRelations({ anidbId: request.anidbId })) : related;
+  const exactRows = value => value?.state === 'related_titles' &&
+    value.anidbId === request.anidbId && Array.isArray(value.items) && value.items.length <= 50
+    ? value.items : [];
+  const generalRows = packExtras ? exactRows(related) : [];
+  const storyRows = packExtras ? exactRows(storyEvidence) : [];
+  const conflictingRoles = new Set(generalRows.filter(item => !isSideStoryRelation(item?.relation))
+    .map(item => item?.anidbId));
+  const storyGroups = Map.groupBy(storyRows, item => item?.anidbId);
+  const relatedStories = [...storyGroups].filter(([id, items]) =>
+    validId(id) && id !== request.anidbId && !conflictingRoles.has(id) &&
+    items.every(item => isSideStoryRelation(item?.relation)))
+    .map(([, items]) => items[0]);
   const storyIds = new Set(relatedStories.map(item => item.anidbId));
   const selectedSpecials = packExtras && requestedSpecialTargets(detail, request.anidbId,
     packExtras.filter(extra => extra.anidbId === request.anidbId).map(extra => extra.episodeId));
@@ -119,24 +147,6 @@ export async function planPackBonuses({ request, detail, files, related,
   const selectedTargets = new Set();
   let selectedBytes=mainFiles.filter(f=>torrentFileKind(f.name)==='video').reduce((sum,f)=>sum+f.size,0);
   const skip = (file, reason) => skippedBonuses.push({ name: file.name, size: file.size, reason });
-  const deadline = Date.now() + 10_000;
-  const expired = Symbol('deadline');
-  let stopped = false;
-  // Race each read against the remaining aggregate budget. Late reads cannot
-  // mutate output, schedule further reads, or contribute identity evidence.
-  async function read(callback) {
-    const remaining = deadline - Date.now();
-    if (stopped || remaining <= 0) { stopped = true; return expired; }
-    let timer;
-    try {
-      const value = await Promise.race([
-        Promise.resolve().then(callback).catch(() => null),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(expired), remaining); }),
-      ]);
-      if (value === expired || Date.now() >= deadline) { stopped = true; return expired; }
-      return value;
-    } finally { clearTimeout(timer); }
-  }
   const details = new Map();
   if (validId(request?.anidbId)) details.set(request.anidbId, detail);
   async function ownDetail(anidbId) {
@@ -189,9 +199,9 @@ export async function planPackBonuses({ request, detail, files, related,
     if (tentative.has(file) && tentative.get(file) !== anidbId) { skip(file, 'bonus_identity_unproven'); continue; }
     if (selectedByTarget && !selected && !tentative.has(file)) { skip(file, 'bonus_unselected'); continue; }
     if (!tentative.has(file) && selectedTargets.has(targetKey)) { skip(file, 'bonus_duplicate_target'); continue; }
-    if (!sameSeries && (related?.state !== 'related_titles' ||
-        related.anidbId !== request.anidbId || !Array.isArray(related.items) ||
-        !(selectedByTarget ? storyIds.has(anidbId) : related.items.some(item => item?.anidbId === anidbId)))) {
+    if (!sameSeries && !(selectedByTarget ? storyIds.has(anidbId) :
+      related?.state === 'related_titles' && related.anidbId === request.anidbId &&
+      Array.isArray(related.items) && related.items.some(item => item?.anidbId === anidbId))) {
       skip(file, 'bonus_unrelated_identity'); continue;
     }
     const metadata = await ownDetail(anidbId);

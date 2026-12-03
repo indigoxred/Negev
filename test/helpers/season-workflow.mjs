@@ -35,7 +35,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,onGroupBonusRead,onQbitFetch,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,onGroupBonusRead,onQbitFetch,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -55,10 +55,11 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     airDate,endDate:completed?'2026-02-01':null,episodeCount:completed?episodes:episodes+10,
     episodes:Array.from({length:episodes},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Episode '+(i+1),airDate})).concat(specials.map(number=>({id:2000+number,number,type:'Special',title:'Special '+number,airDate})))};
   const intent={state:'ready',anidbId:42,title,kind:'series',monitorFuture:!completed,episodeIds:[...requested.map(n=>1000+n),...requestedSpecials.map(n=>2000+n)]};
+  const relatedKind = groupRelatedExtra?.kind === 'movie' ? 'movie' : 'series';
   const relatedExtras = groupRelatedExtra ? [{ ...groupRelatedExtra,
-    key: 'related-extra', label: groupRelatedExtra.title, kind: 'ova', availability: 'missing',
+    key: 'related-extra', label: groupRelatedExtra.title, kind: groupRelatedExtra.kind ?? 'ova', availability: 'missing',
     request: { intent: { ...intent, title: groupRelatedExtra.title, anidbId: groupRelatedExtra.anidbId,
-      episodeIds: [groupRelatedExtra.episodeId], monitorFuture: false } } }] : [];
+      kind: relatedKind, episodeIds: [groupRelatedExtra.episodeId], monitorFuture: false } } }] : [];
   const group = (groupSpecials || groupRelatedExtra) && requests.submitGroup({ ownerUserId: 1, requestKey: 'desired-extras',
     commandKey: 'selected-fixture-extras', anidbId: 42, nowMs: clock,
     parent: { intent, releaseMode: groupParentMode }, residualMode: groupResidualMode, extras: [...(groupSpecials ?? []).map(number => ({
@@ -91,12 +92,13 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
  if(url.pathname==='/api/v1/search')return Response.json(searchRows.filter(visibleCandidate));
     const record=records.find(c=>c.guid===url.searchParams.get('link'));assert.ok(record,'only known synthetic descriptor');return new Response(record.bytes,{headers:{"content-type":"application/x-bittorrent"}});};
   const related={state:'related_titles',anidbId:42,items:prequelEpisodes!==null?[{anidbId:41,title:'Example Season 1',relation:'Prequel'}]:aliases.length?[{anidbId:41,title:'Example',relation:'Prequel'}]:sequel?[{anidbId:43,title:'Example: New Arc',relation:'Sequel'}]:[]};
-  if(groupRelatedExtra)related.items.push({anidbId:groupRelatedExtra.anidbId,title:groupRelatedExtra.title,relation:'SideStory'});
+  if(groupRelatedExtra && !groupRelatedExtra.archiveOnly)related.items.push({anidbId:groupRelatedExtra.anidbId,title:groupRelatedExtra.title,relation:'SideStory'});
   const readRelatedTitles=async({anidbId})=>anidbId===41?(prequelRelationRead?prequelRelationRead({state:'related_titles',anidbId:41,items:[]}):{state:'related_titles',anidbId:41,items:[]}):related,releaseQueries=async()=>aliases;
   const loadPage=async({page=1}={})=>{metadataPages.push(page);const next=page*100<detail.total?page+1:null;return {...detail,page,complete:detail.total<=100,episodes:detail.episodes.slice((page-1)*100,page*100),nextPage:next}};
   const loadDetail=async({anidbId})=>{
     if(anidbId===groupRelatedExtra?.anidbId)return {...detail,anidbId,title:groupRelatedExtra.title,
-      format:'OVA',episodeCount:1,total:1,complete:true,episodes:[{id:groupRelatedExtra.episodeId,number:1,type:'Episode',title:'Side story',airDate}]};
+      kind:relatedKind,format:relatedKind==='movie'?'Movie':'OVA',episodeCount:1,total:1,complete:true,
+      episodes:[{id:groupRelatedExtra.episodeId,number:1,type:'Episode',title:'Side story',airDate}]};
     if(anidbId===41&&prequelEpisodes!==null){const value={...detail,anidbId:41,title:'Example Season 1',complete:true,total:prequelEpisodes,nextPage:null,episodes:Array.from({length:prequelEpisodes},(_,i)=>({id:3001+i,number:i+1,type:'Episode',title:'Previous '+(i+1)}))};return prequelRead?prequelRead(value):value;}
     return collectAniDbDetail({anidbId,loadPage});
   };
@@ -105,7 +107,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     searchReleases:async()=>({state:'candidates',items:searchRows.filter(visibleCandidate).map(c=>({...c,evidence:'unverified'}))})});
   let discovery = createDiscovery();
   const discoverCandidates = input => discovery(input);
-  const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,releaseQueries,readRelatedTitles,
+  const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,releaseQueries,readRelatedTitles,readStoryRelations,
     ...(group && !input.packExtras ? { packExtras: acquisitions.getRequestGroupPack(input.requestId,clock)?.extras } : {}),
     offlineLookup, ...(group ? { readVideoExtensions: async () => ({state:'extensions',values:['.mkv']}),
       readBonusOwnership: async () => ({state:'missing'}) } : {}),
@@ -132,7 +134,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     throw Error('Unexpected qBittorrent endpoint '+url.pathname);
   };
   let qualityInspectionRetry=openQualityInspectionRetry(dbPath);cleanups.push(()=>qualityInspectionRetry.close());
-  const createStages=()=>createAcquisitionStageProcessors({qualityInspectionRetry,providerFetchImpl:prowlarrFetch,readVideoExtensions:async()=>({state:"extensions",values:[".mkv"]}),requests,acquisitions,handoffs:{getHandoff:()=>null},discoverCandidates,previewCandidate,loadDetail,releaseQueries,readRelatedTitles,ownershipGate,readSelectedBonusRelease,authorizeRequest,
+  const createStages=()=>createAcquisitionStageProcessors({qualityInspectionRetry,providerFetchImpl:prowlarrFetch,readVideoExtensions:async()=>({state:"extensions",values:[".mkv"]}),requests,acquisitions,handoffs:{getHandoff:()=>null},discoverCandidates,previewCandidate,loadDetail,releaseQueries,readRelatedTitles,readStoryRelations,ownershipGate,readSelectedBonusRelease,authorizeRequest,
     ...(group ? {pureMode:true,pureMoves:{getIntent:()=>null,recordIntent:()=>{},markPrepared:()=>{}}} : {}),
     readPublicCoverage:coverageReader??(async request=>({verifiedTargets:request.episodeIds.filter(id=>available.has(id)).length,targetCount:request.episodeIds.length,availableEpisodeIds:request.episodeIds.filter(id=>available.has(id)),uncertainEpisodeIds:[]})),
     readEvidence:async({anidbId,episodeIds})=>({anidbId,episodeIds,observedAtMs:clock-1,importFence:{state:'settled',anidbId,episodeIds,beforeObservedAtMs:clock-2,afterObservedAtMs:clock-1},shoko:{state:'ok',complete:true,files:[]},plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]}}),

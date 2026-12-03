@@ -54,7 +54,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
-  readRelatedTitles, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
+  readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
   allowRestrictedBonuses = false, packGroup, requireCompletePack = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
   renewQbittorrent, authorizeRequest,
@@ -74,6 +74,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if (!prowlarr || !qbittorrent || typeof now !== 'function' ||
       typeof releaseQueries !== 'function' ||
       (readRelatedTitles !== undefined && typeof readRelatedTitles !== 'function') ||
+      (readStoryRelations !== undefined && typeof readStoryRelations !== 'function') ||
       (offlineLookup !== undefined && typeof offlineLookup !== 'function') ||
       (renewQbittorrent !== undefined && typeof renewQbittorrent !== 'function') ||
       !['strict', 'single_uncertain_attempt'].includes(firstTimePolicy) ||
@@ -144,7 +145,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   const bonus = await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
-    loadDetail,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
+    loadDetail,readStoryRelations,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
     requestedAliases:aliases,packExtras:packGroup?.extras});
   if (bonus.state === 'held') return inspectionResult(bonus);
   if (requireCompletePack && selectedPackCoverage(packGroup.extras, bonus.bonusFiles).missingKeys.length) {

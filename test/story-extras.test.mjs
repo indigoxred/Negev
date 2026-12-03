@@ -23,14 +23,16 @@ test('story options keep exact Specials and direct OVA, ONA, TV special and movi
   const pages = new Map([[11, parent],
     [12, detail(12, 'OVA', [episode(101, 'Episode', 'OVA'), episode(102, 'Credit', 'Opening')])],
     [13, detail(13, 'Web', [episode(103, 'Episode', 'ONA')])],
-    [14, detail(14, 'Movie', [episode(104, 'Episode', 'Film'), episode(105, 'Episode', 'Extended edition', null, 2)])],
+    [14, detail(14, 'Movie', [episode(104, 'Episode', 'Complete Movie'),
+      episode(105, 'Episode', 'Extended edition', null, 2),
+      episode(108, 'Episode', 'Part 1 of 2', null, 3), episode(109, 'Episode', 'Part 2 of 2', null, 4)])],
     [15, detail(15, 'TV Special', [episode(106, 'Episode', 'Special')])],
     [16, detail(16, 'TV', [episode(107, 'Episode', 'Unrelated television')])]]);
   const loaded = [];
   const read = createStoryExtrasReader({ today,
     loadPage: async ({ anidbId }) => { loaded.push(anidbId); return pages.get(anidbId); },
     readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: [
-      edge(12), edge(13), edge(14), edge(15), edge(16), edge(17, 'AlternativeSetting'),
+      edge(12), edge(13), edge(14, 'Side Story'), edge(15), edge(16), edge(17, 'AlternativeSetting'),
       edge(18, 'Sequel'), edge(19, 'AlternativeVersion'), edge(99),
     ] }),
     recentlyAvailable: ({ episodeId }) => episodeId === 104,
