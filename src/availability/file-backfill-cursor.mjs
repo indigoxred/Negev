@@ -1,10 +1,9 @@
-import { createFileArrivalRetries } from './file-arrival-retries.mjs';
+import { createFileArrivalRetries, recentArrivalWindowMs } from './file-arrival-retries.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
 const held = (reason) => ({ state: 'held', reason });
-const recentWindowMs = 30 * 60_000;
 
 // Explicit recovery operation, never a normal startup step. Rewind the scan
 // and queue formerly proven files without increasing the per-tick read budget.
@@ -132,7 +131,7 @@ export function openFileBackfillCursor(dbPath) {
   return {
     prioritizeFile({ fileId, observedMs } = {}) {
       if (!validId(fileId) || !validTime(observedMs) ||
-          !validTime(observedMs + recentWindowMs)) {
+          !validTime(observedMs + recentArrivalWindowMs)) {
         throw new TypeError('Invalid recent file event');
       }
       db.exec('BEGIN IMMEDIATE');
@@ -141,7 +140,7 @@ export function openFileBackfillCursor(dbPath) {
           db.exec('COMMIT');return {state:'unchanged'};
         }
         pruneRecent.run(observedMs);
-        rememberRecent.run(fileId, observedMs + recentWindowMs);
+        rememberRecent.run(fileId, observedMs + recentArrivalWindowMs);
         const queued = addPriority.run(fileId).changes === 1;
         db.exec('COMMIT');
         return { state: queued ? 'queued' : 'unchanged' };
@@ -212,7 +211,11 @@ export function openFileBackfillCursor(dbPath) {
         db.exec('COMMIT');return {state:'idle'};
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
-    record({ claim, outcomes, nowMs } = {}) {
+    canRetireSupersededArrival({ claim, fileId, nowMs } = {}) {
+      return validId(claim?.receipt) && validId(fileId) && validTime(nowMs) &&
+        arrivals.canRetireSuperseded(claim.receipt, fileId, nowMs);
+    },
+    record({ claim, outcomes, nowMs, confirmSuperseded } = {}) {
       if (!validTime(nowMs) || claim?.state !== 'claimed' ||
           !validId(claim.pass) || !validId(claim.receipt) ||
           !validTime(claim.claimedMs) || nowMs < claim.claimedMs ||
@@ -225,6 +228,7 @@ export function openFileBackfillCursor(dbPath) {
           !(claim.priority === true ? validPriorityPage(claim.fileIds, 10) :
             validPage(claim.fileIds, 0, 10)) ||
           !Array.isArray(outcomes) || outcomes.length !== claim.fileIds.length ||
+          (confirmSuperseded !== undefined && typeof confirmSuperseded !== 'function') ||
           outcomes.some((item, index) => item?.fileId !== claim.fileIds[index] ||
             !['available', 'unknown', 'held', 'partial'].includes(item.state))) {
         return held('invalid_file_backfill_result');
@@ -277,7 +281,14 @@ export function openFileBackfillCursor(dbPath) {
           }
         }
         for(const outcome of outcomes) {
-          if(arrivals.settle(claim.receipt,outcome,nowMs) && claim.priority!==true)
+          // Lock the captured arrival and its persisted source/proof evidence
+          // against concurrent writes while deciding whether to retire it.
+          const superseded = confirmSuperseded &&
+            arrivals.canRetireSuperseded(claim.receipt, outcome.fileId, nowMs) &&
+            confirmSuperseded(outcome.fileId);
+          const settled = arrivals.settle(claim.receipt,
+            superseded ? { ...outcome, terminal: true } : outcome, nowMs);
+          if(settled && claim.priority!==true)
             removePriority.run(outcome.fileId);
         }
         if ((claim.priority !== true && last <= saved.afterFileId) ||

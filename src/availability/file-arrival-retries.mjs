@@ -1,3 +1,5 @@
+export const recentArrivalWindowMs = 30 * 60_000;
+
 // Scheduling state only. Exact source/card/physical proof remains the worker's job.
 export function createFileArrivalRetries(db) {
   db.exec('BEGIN IMMEDIATE');
@@ -64,6 +66,11 @@ export function createFileArrivalRetries(db) {
     },
     transfer(oldReceipt,newReceipt) { db.prepare('UPDATE file_backfill_arrival_claims SET receipt=? WHERE receipt=?').run(newReceipt,oldReceipt); },
     current(receipt,fileId) { const row=get.get(fileId);return !row || row.version===claim.get(receipt,fileId)?.version; },
+    canRetireSuperseded(receipt, fileId, nowMs) {
+      const row = get.get(fileId);
+      return row?.attempts > 0 && nowMs - row.observed_ms >= recentArrivalWindowMs &&
+        row.version === claim.get(receipt, fileId)?.version;
+    },
     settle(receipt,outcome,nowMs) {
       const row=get.get(outcome.fileId);
       if(!row || row.version!==claim.get(receipt,outcome.fileId)?.version)return false;

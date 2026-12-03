@@ -8,7 +8,14 @@ export function validRegularCoverage(value) {
 export function catalogueAvailability(presence, releaseStatus='', kind=null) {
   if(!presence||presence.state!=='in_library')return null;
   const coverage=presence.regularCoverage;
-  if(!validRegularCoverage(coverage))return {text:'In library · coverage unconfirmed',state:'unknown'};
+  if(!validRegularCoverage(coverage)){
+    const count=presence.verifiedEpisodeCount;
+    if(Number.isSafeInteger(count)&&count>0){
+      // The saved count can include films or Specials as well as episodes.
+      return {text:`${count} item${count===1?'':'s'} verified in Plex`,state:'available'};
+    }
+    return {text:'In library',state:'unknown'};
+  }
   const {total,verified,aired,verifiedAired,upcoming}=coverage;
   const specialText=coverage.specialTotal>0?(coverage.specialVerified>0?`${coverage.specialVerified}/${coverage.specialTotal} Special${coverage.specialTotal===1?'':'s'} available`:'Specials unconfirmed'):null;
   const enrich=result=>({...result,...(specialText?{specialText,specialState:coverage.specialVerified===coverage.specialTotal?'available':coverage.specialVerified>0?'partial':'unknown'}:{})});

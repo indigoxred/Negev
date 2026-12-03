@@ -6,12 +6,17 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
 const load = () => ({ cardReads: 0, physicalProbes: 0 });
 const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+const comparePairs = (left, right) => left.anidbId - right.anidbId ||
+  left.episodeId - right.episodeId;
+const pairSignature = (pairs) => Array.isArray(pairs)
+  ? JSON.stringify([...pairs].sort(comparePairs)
+    .map(({ anidbId, episodeId }) => [anidbId, episodeId])) : null;
 // Shoko link and location arrays are sets. Keep both the saved pair offset
 // and the before/after identity check stable if their response order changes.
 const canonicalCandidate = (candidate) => candidate?.state !== 'candidate'
   ? candidate : { ...candidate,
-    pairs: Array.isArray(candidate.pairs) ? [...candidate.pairs].sort((a, b) =>
-      a.anidbId - b.anidbId || a.episodeId - b.episodeId) : candidate.pairs,
+    pairs: Array.isArray(candidate.pairs) ? [...candidate.pairs].sort(comparePairs)
+      : candidate.pairs,
     identities: Array.isArray(candidate.identities)
       ? candidate.identities.map((identity) => ({ ...identity,
         tmdbMovieIds: Array.isArray(identity.tmdbMovieIds)
@@ -57,9 +62,9 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
     const fileId = claim.fileIds[0];
     if (seen.has(fileId)) return { state: 'pass_repeated' };
     seen.add(fileId);
-    const finish = (outcome, checkedPairs, available, reason) => {
+    const finish = (outcome, checkedPairs, available, { reason, confirmSuperseded } = {}) => {
       const saved = cursor.record({ claim, outcomes: [{ fileId,
-        ...outcome }], nowMs: now() });
+        ...outcome }], nowMs: now(), ...(confirmSuperseded ? { confirmSuperseded } : {}) });
       if (!['recorded', 'partial'].includes(saved.state)) return saved;
       failedReceipt = null;
       readFailures = 0;
@@ -72,7 +77,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       return Number.isSafeInteger(ageMs) && ageMs >= 15 * 60_000;
     };
     const metadataBusy = () => claimExpired()
-      ? finish({ state: 'held' }, 0, 0, 'metadata_busy_deferred')
+      ? finish({ state: 'held' }, 0, 0, { reason: 'metadata_busy_deferred' })
       : { state: 'held', reason: 'metadata_busy' };
     const sourceReadFailed = () => {
       const receipt = `${claim.pass}:${claim.receipt}`;
@@ -102,6 +107,35 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       return metadataBusy();
     }
     if (candidate?.state === 'unavailable') return sourceReadFailed();
+    if (candidate?.state === 'inaccessible') {
+      const unknown = { state: 'unknown' };
+      if (candidate.fileId !== fileId ||
+          compareProviderRevisions(candidate.updated, source.updated) !== 0 ||
+          !/^[a-f0-9]{64}$/.test(candidate.locationSignature) ||
+          !cursor.canRetireSupersededArrival?.({ claim, fileId, nowMs: now() }) ||
+          typeof proofs.hasCurrentExactReplacement !== 'function') {
+        return finish(unknown, 0, 0);
+      }
+      const pairs = pairSignature(candidate.pairs);
+      const stillSuperseded = () => {
+        try {
+          const latest = inventory.getFile(fileId);
+          return latest?.state === 'linked' && latest.updated === source.updated &&
+            latest.observedMs === source.observedMs && pairs === pairSignature(latest.pairs) &&
+            candidate.pairs.every(pair => proofs.hasCurrentExactReplacement({ ...pair, fileId }));
+        } catch { return false; }
+      };
+      if (!stillSuperseded()) return finish(unknown, 0, 0);
+      let confirmed;
+      try { confirmed = await readCandidate({ fileId }); }
+      catch { return finish(unknown, 0, 0); }
+      if (confirmed?.state !== 'inaccessible' || confirmed.fileId !== fileId ||
+          confirmed.updated !== candidate.updated || pairSignature(confirmed.pairs) !== pairs ||
+          confirmed.locationSignature !== candidate.locationSignature) {
+        return finish(unknown, 0, 0);
+      }
+      return finish(unknown, 0, 0, { confirmSuperseded: stillSuperseded });
+    }
     if (candidate?.state !== 'candidate' || candidate.fileId !== fileId ||
         compareProviderRevisions(candidate.updated, source.updated) !== 0 || !validId(candidate.size) ||
         !Array.isArray(candidate.pairs) || candidate.pairs.length < 1 ||
@@ -156,7 +190,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
         if (index === start) {
           // Defer this pathological file to the next pass so it cannot
           // hold every later file, but report that no pair was checked.
-          return finish({ state: 'held' }, 0, 0, 'read_budget_exhausted');
+          return finish({ state: 'held' }, 0, 0, { reason: 'read_budget_exhausted' });
         }
         end = index;
         break;
