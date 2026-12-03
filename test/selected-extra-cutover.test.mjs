@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { fixture, release } from './helpers/season-workflow.mjs';
+import { fixture, NOW, release } from './helpers/season-workflow.mjs';
 import { checkSelectedExtraOwnership } from '../src/web/story-extras-service.mjs';
 
 test('a related OVA newly owned by Sonarr is excluded from a stopped pack before the season starts', async t => {
@@ -95,3 +96,24 @@ for (const stage of ['add', 'start']) {
     assert.equal(fixtureRun.startPriorities[0].find(row => row.name === file).priority, 0);
   });
 }
+
+test('an advancing clock records a grouped stopped add after the final authorization', async t => {
+  let fixtureRun;
+  fixtureRun = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21], groupSpecials: [21],
+    authorizeRequest: async () => ({ state: 'authorized', restricted: false }),
+    onQbitFetch: url => {
+      if (url.pathname.endsWith('/version')) fixtureRun.setClock(NOW + 5);
+      if (url.pathname.endsWith('/add')) fixtureRun.setClock(NOW + 10);
+    },
+    items: [{ ...release('season-and-extra', '[G] Example Complete Batch 1080p', [1, 2]),
+      names: ['Example S01E01.mkv', 'Example S01E02.mkv', 'Example S00E21.mkv'] }] });
+  const stopped = await fixtureRun.run();
+  assert.equal(stopped.state, 'stopped_observed', JSON.stringify(stopped));
+  assert.deepEqual(fixtureRun.added, ['season-and-extra']);
+  const db = new DatabaseSync(fixtureRun.dbPath, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT updated_ms FROM acquisition_attempts WHERE id=?')
+      .get(stopped.attemptId).updated_ms, NOW + 10);
+  } finally { db.close(); }
+});

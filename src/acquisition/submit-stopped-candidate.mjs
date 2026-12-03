@@ -93,6 +93,7 @@ async function submitOwnedCandidate({
 
   const expected = prepared.expected;
   let addAttempted = false;
+  let observedAt = () => nowMs;
   const bound = ledger.bindPreparedTorrent({ attemptId, candidate,
     hash: expected.hash, nowMs });
   if (bound.state === 'held') return bound;
@@ -139,7 +140,8 @@ async function submitOwnedCandidate({
     if (isolation.state !== 'isolated_mount') return isolation;
     const refreshedAccess = await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { attemptId });
     if (refreshedAccess?.state === 'held') return refreshedAccess;
-    const intent = ledger.beginDispatch({ attemptId, nowMs: refreshedAccess ? now() : nowMs,
+    if (refreshedAccess) observedAt = now;
+    const intent = ledger.beginDispatch({ attemptId, nowMs: observedAt(),
       restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
     if (intent.state === 'held') return intent;
     if (intent.sendNow) {
@@ -202,7 +204,7 @@ async function submitOwnedCandidate({
       fetchImpl, timeoutMs, plannedFileNames, excludedFileNames, expectedFiles: metainfo.files, saveRoot });
   }
   if (observed.state !== 'manifest_safe') return observed;
-  const recorded = ledger.recordTorrent({ attemptId, hash: expected.hash, nowMs });
+  const recorded = ledger.recordTorrent({ attemptId, hash: expected.hash, nowMs: observedAt() });
   if (recorded.state !== 'torrent_observed') return recorded;
   return { state: 'stopped_observed', attemptId, hash: expected.hash,
     videos: observed.videos, subtitles: observed.subtitles };
