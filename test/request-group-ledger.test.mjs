@@ -230,6 +230,36 @@ function reserveGroupPack(acquisitions, saved) {
   return reserved.attemptId;
 }
 
+test('account deletion removes a released unlisted pack receipt for a demonstrably unsent attempt', async () =>
+  withPath(async dbPath => {
+    const accounts = openAccountLedger(dbPath, { now: () => 1_000 });
+    const requests = openRequestLedger(dbPath);
+    const acquisitions = openAcquisitionLedger(dbPath);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const admin = await accounts.bootstrapAdmin({ username: 'Owner', password: 'long-owner-passphrase' });
+      const { code } = accounts.createInvite({ adminUserId: admin.id, expiresMs: 900_000 });
+      const member = await accounts.registerInvite({ code, username: 'Member',
+        password: 'long-member-passphrase' });
+      const saved = requests.submitGroup(group({ ownerUserId: member.id })).group;
+      const attemptId = reserveGroupPack(acquisitions, saved);
+      const bound = acquisitions.recordTorrentSelection({ attemptId, hash, nowMs: 1_120,
+        files: [{ name: 'Main.mkv', size: 100 }, selectedFile],
+        groupPack: { groupId: saved.id, requestId: saved.parentRequestId,
+          bonusFiles: [selectedFile], requiredExtras: [], excludableVideoNames: [selectedFile.name],
+          expectedKeys: ['43-301'] } });
+      assert.equal(bound.state, 'selection_recorded');
+      assert.ok(acquisitions.recoverUnlistedRequestGroupPack({ requestId: saved.parentRequestId,
+        candidates: [{ ...candidate, guid: 'alternate' }], nowMs: 1_130 }));
+      assert.ok(db.prepare('SELECT 1 FROM acquisition_unlisted_pack_releases WHERE attempt_id=?').get(attemptId));
+      accounts.setDisabled({ adminUserId: admin.id, userId: member.id, disabled: true });
+      assert.equal(deleteAccount(dbPath, { adminUserId: admin.id, userId: member.id }).state, 'deleted');
+      assert.equal(acquisitions.getAttempt(attemptId), null);
+      assert.equal(db.prepare('SELECT 1 FROM acquisition_unlisted_pack_releases WHERE attempt_id=?').get(attemptId), undefined);
+      assert.equal(requests.getRequestGroup(member.id, saved.id), null);
+    } finally { db.close(); acquisitions.close(); requests.close(); accounts.close(); }
+  }));
+
 test('pack binding rejects a canceled child even when its bonus prediction is already recorded', async () =>
   withPath(async dbPath => {
     const requests = openRequestLedger(dbPath);

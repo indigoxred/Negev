@@ -93,11 +93,13 @@ export function createBonusPackLedger(db) {
       skipped:[...initial.skipped,...all.filter(f=>f.excluded_before_start).map(f=>({name:f.file_name,reason:f.reason}))]};
   };
   const ledger = {
-    excludeUnstartedBonuses({attemptId,names,nowMs}) {
+    excludeUnstartedBonuses({attemptId,names,nowMs,requireReserved=false}) {
       if(!validId(attemptId)||!validTime(nowMs)||!Array.isArray(names)||names.length>20||new Set(names).size!==names.length||names.some(n=>typeof n!=='string'||!n))throw new TypeError('Invalid bonus exclusion');
       return transaction(()=>{
         const parent=attempt.get(attemptId);
-        if(!parent||!['reserved','dispatch_unknown','torrent_observed'].includes(parent.status)||terminated(attemptId)||db.prepare('SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attemptId))return held('bonus_exclusion_closed');
+        if(!parent||!['reserved','dispatch_unknown','torrent_observed'].includes(parent.status)||
+            requireReserved&&parent.status!=='reserved'||terminated(attemptId)||
+            db.prepare('SELECT 1 FROM acquisition_starts WHERE attempt_id=?').get(attemptId))return held('bonus_exclusion_closed');
         const all=rows.all(attemptId);
         if(names.some(name=>!all.some(row=>row.file_name===name))||all.some(row=>names.includes(row.file_name)&&row.checked_ms>nowMs))return held('bonus_exclusion_conflict');
         const selection=hasTable('acquisition_torrent_selections')

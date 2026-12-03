@@ -313,10 +313,24 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     selectedBonuses=ledger.recordBonusPlan({attemptId:reserved.attemptId,hash:prepared.expected.hash,files:fresh.files,nowMs:now()});
   }
   if(selectedBonuses?.state==='held')return selectedBonuses;
-  const bonusFiles=selectedBonuses?.files??[];
+  let bonusFiles=selectedBonuses?.files??[];
+  const selectedAnchor = ledger.isSelectedPackAnchor?.(request.id) === true;
+  if (selectedAnchor && selectedBonuses) {
+    bonusFiles = ledger.getBonusPlan(reserved.attemptId);
+    if (packGroup?.packState === 'bound' && ledger.getAttempt(reserved.attemptId)?.status === 'reserved') {
+      const fresh = await refreshBonusOwnership({ files: bonusFiles, readOwnership: readBonusOwnership });
+      if (fresh.skipped.length) {
+        const excluded = ledger.excludeUnstartedBonuses({ attemptId: reserved.attemptId,
+          names: fresh.skipped.map(file => file.name), nowMs: now(), requireReserved: true });
+        if (excluded.state !== 'excluded') return excluded;
+        bonusFiles = fresh.files;
+      }
+    }
+  }
   const retainedVideos=[...selectedFiles,...bonusFiles].map(file=>file.name);
   const retainedNames=new Set(retainedVideos);
   const excludedVideos=[...new Set([...(mapped.excludedVideoNames??[]),
+    ...(selectedAnchor ? ledger.getExcludedBonusPlan(reserved.attemptId).map(file => file.name) : []),
     ...bonus.skippedBonuses.map(file=>file.name),
     ...bonus.bonusFiles.filter(file=>!retainedNames.has(file.name)).map(file=>file.name)])];
   const excludedSubtitles=exclusiveSubtitleNames(prepared.files,excludedVideos,retainedVideos);

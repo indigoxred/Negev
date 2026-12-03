@@ -6,7 +6,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { acquireAttemptOperation } from './attempt-operation-ownership.mjs';
-import { checkAcquisitionAccess } from './acquisition-access.mjs';
+import { checkAcquisitionAccess, recheckSelectedAcquisitionAccess } from './acquisition-access.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
 
@@ -137,7 +137,10 @@ async function submitOwnedCandidate({
     if (existing.length !== 0) return held('torrent_hash_in_use');
     const isolation = await checkMounts();
     if (isolation.state !== 'isolated_mount') return isolation;
-    const intent = ledger.beginDispatch({ attemptId, nowMs, restricted: access.restricted });
+    const refreshedAccess = await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { attemptId });
+    if (refreshedAccess?.state === 'held') return refreshedAccess;
+    const intent = ledger.beginDispatch({ attemptId, nowMs: refreshedAccess ? now() : nowMs,
+      restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
     if (intent.state === 'held') return intent;
     if (intent.sendNow) {
       addAttempted = true;

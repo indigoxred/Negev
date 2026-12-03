@@ -36,12 +36,13 @@ test('a vanished listing safely reopens a provably unsent selected pack after re
 test('a vanished listing with a prior dispatch intent keeps the original group claims fenced', async t => {
   let firstVisible = true, available = false;
   const f = await fixture(t, { completed: true, registered: true,
-    requested: [1, 2], specials: [21, 23], groupSpecials: [21],
+    requested: [1, 2], specials: [21], groupSpecials: [21],
     visibleCandidate: row => firstVisible || row.guid !== 'vanished',
     readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
     items: [season('vanished', [...regular, wanted[0]], 50),
-      season('replacement', [...regular, wanted[0], ...surplus], 10)] });
+      season('replacement', [...regular, wanted[0]], 10)] });
   assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.equal(f.records[1].metadata.hash, f.acquisitions.getTorrentSelection(1).torrentHash);
   assert.equal(f.acquisitions.beginDispatch({ attemptId: 1, nowMs: NOW,
     restricted: false }).sendNow, true);
   firstVisible = false;
@@ -53,6 +54,29 @@ test('a vanished listing with a prior dispatch intent keeps the original group c
   assert.equal(f.acquisitions.getAttempt(2), null);
   const [extra] = f.requests.getRequestGroup(1, f.group.id).extras;
   assert.equal(extra.packAttemptId, 1);
+});
+
+test('an unsent selected pack relisted under another GUID can reuse its exact hash', async t => {
+  let firstVisible = true, available = false;
+  const names = [...regular, wanted[0]];
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21], groupSpecials: [21],
+    visibleCandidate: row => firstVisible || row.guid !== 'old-guid',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('old-guid', names, 50), season('new-guid', names, 10)] });
+  assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.deepEqual(f.added, []);
+  const originalHash = f.acquisitions.getTorrentSelection(1).torrentHash;
+  assert.equal(f.records[1].metadata.hash, originalHash);
+  firstVisible = false;
+  available = true;
+  f.reopen();
+  const recovered = await f.run({ pass: 2 });
+  assert.equal(recovered.state, 'stopped_observed', JSON.stringify(recovered));
+  assert.equal(recovered.attemptId, 2);
+  assert.equal(f.acquisitions.getAttempt(2).torrentHash, originalHash);
+  assert.equal(f.added.length, 1);
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).extras[0].packAttemptId, 2);
 });
 
 test('the complete selected pack beats a more seeded partial pack and resumes its frozen selection after reopen', async t => {

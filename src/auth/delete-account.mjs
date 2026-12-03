@@ -14,7 +14,7 @@ const REQUEST_CHILD_TABLES = ['request_targets', 'rss_watch_timing',
   'preferred_release_waits', 'acquisition_quality_retry', 'rss_release_wakes'];
 const RESERVATION_CHILD_TABLES = ['acquisition_target_claims', 'acquisition_file_plans',
   'acquisition_bonus_files', 'acquisition_bonus_plans', 'acquisition_releases',
-  'acquisition_release_choices'];
+  'acquisition_release_choices', 'acquisition_unlisted_pack_releases'];
 
 // Permanently removes a disabled account and its requests, in one
 // transaction. A request with a start or completed retirement keeps its

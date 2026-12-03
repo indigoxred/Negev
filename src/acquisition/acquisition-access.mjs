@@ -10,6 +10,18 @@ export async function checkAcquisitionAccess(authorizeRequest, input) {
   } catch { return held('restricted_or_unverified'); }
 }
 
+// Grouped work adds independent titles to an otherwise single-title send.
+// Refresh their authorization after provider I/O at the journal boundary.
+export async function recheckSelectedAcquisitionAccess(authorizeRequest, ledger, input) {
+  if (!authorizeRequest || !ledger.getSelectedExtraTargets) return null;
+  try {
+    const requestId = input.requestId ?? ledger.getAttempt(input.attemptId)?.requestId;
+    if (!requestId) return held('request_missing');
+    if (!ledger.getSelectedExtraTargets({ ...input, requestId }).length) return null;
+    return checkAcquisitionAccess(authorizeRequest, { ...input, requestId });
+  } catch { return held('restricted_or_unverified'); }
+}
+
 // No classification memo: every new reservation/add/start checks the current
 // catalogue and then the current owner. Existing send intents reconcile through
 // their normal journal paths without invoking this new-send authorization.

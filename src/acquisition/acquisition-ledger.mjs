@@ -292,7 +292,9 @@ export function openAcquisitionLedger(dbPath) {
       a.status='reserved' AND a.torrent_hash IS NULL AND EXISTS (
         SELECT 1 FROM acquisition_releases released WHERE released.attempt_id=a.id AND (
           EXISTS (SELECT 1 FROM acquisition_unsent_replacements u WHERE u.attempt_id=a.id) OR
-          EXISTS (SELECT 1 FROM acquisition_account_deletion_releases d WHERE d.attempt_id=a.id)))) AND NOT EXISTS
+          EXISTS (SELECT 1 FROM acquisition_account_deletion_releases d WHERE d.attempt_id=a.id) OR
+          EXISTS (SELECT 1 FROM acquisition_unlisted_pack_releases p
+            WHERE p.attempt_id=a.id AND p.recorded_ms=released.released_ms)))) AND NOT EXISTS
       (SELECT 1 FROM acquisition_dispatch_refusals d JOIN acquisition_releases released
         ON released.attempt_id=d.attempt_id WHERE d.attempt_id=a.id) AND
       (r.reason IS NULL OR r.reason NOT IN ('file_wrong_identity','policy_reset')
