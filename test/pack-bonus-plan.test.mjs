@@ -47,6 +47,17 @@ test('adds one exact same-series Special with missing ownership and preserves ma
   assert.deepEqual(result.skippedBonuses, []);
 });
 
+test('a related OVA in its own folder can use the same numbered Special coordinate as the season', async () => {
+  const name = 'OVA/Side Story.S00E01.mkv';
+  const result = await planPackBonuses(options({
+    files: [file('Example.S01E01.mkv'), file(name)],
+    offlineLookup: async ({ filename }) => preview(filename, 43, 3001),
+    loadDetail: async () => detailFor(43, [episode(3001)], { title: 'Side Story', format: 'OVA' }),
+  }));
+  assert.deepEqual(result.bonusFiles?.map(({ name, anidbId, episodeIds }) => [name, anidbId, episodeIds]),
+    [[name, 43, [3001]]]);
+});
+
 test('episode zero uses normal bonus identity and ownership checks rather than guessing a regular offset',async()=>{
  const files=[file('Example - 01.mkv'),file('Example - 00v3.mkv')];
  const found=await planPackBonuses(options({files}));

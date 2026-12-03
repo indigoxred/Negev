@@ -4,6 +4,7 @@ import path from 'node:path';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { isStandalonePackClip } from './pack-bonus-name.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
@@ -68,15 +69,17 @@ export function matchesSeasonLabelledTitle(releaseTitle, ...titles) {
   });
 }
 
-function episodeNumbers(name) {
+export function episodeNumbers(name) {
   const stem = path.posix.basename(name, path.posix.extname(name));
   if (/(?<!\d)\d{1,4}\s*(?:\+|&|\band\b)\s*\d{1,4}(?!\d)/iu.test(stem)) return null;
   const matches = [];
   const plainRegular = /^(0*[1-9]\d*)$/.exec(stem);
   const plainPair = /^(0*[1-9]\d*)-(0*[1-9]\d*)$/.exec(stem);
-  const plainSpecial = /^[Ss](0*[1-9]\d*)$/.exec(stem);
+  const plainSpecial = /^s(0*[1-9]\d*)(?:v\d{1,2})?$/i.exec(stem);
   const seasonEpisodes = [...stem.matchAll(
     /(?:^|[ ._-])[Ss](\d{1,3})[Ee](\d{1,4})(?:v\d{1,2})?(?=$|[ ._-])/gi)];
+  const singleEpisodes = [...stem.matchAll(
+    /(?:^|[ ._-])[Ee](0*[1-9]\d{0,3})(?:v\d{1,2})?(?=$|[ ._-])/gi)];
   // A second coordinate or a range must never be treated as one episode.
   if (seasonEpisodes.length > 1 ||
       (seasonEpisodes.length > 0 &&
@@ -89,7 +92,7 @@ function episodeNumbers(name) {
     matches.push({ type: season === 0 ? 'Special' : 'Episode',
       digits: match[2] });
   }
-  for (const match of stem.matchAll(/(?:^|[ ._-])[Ee](0*[1-9]\d{0,3})(?:v\d{1,2})?(?=$|[ ._-])/gi)) {
+  for (const match of singleEpisodes) {
     matches.push({ type: 'Episode', digits: match[1] });
   }
   if (plainRegular) matches.push({ type: 'Episode', digits: plainRegular[1] });
@@ -101,7 +104,7 @@ function episodeNumbers(name) {
   for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)-(0*[1-9]\d*)(?=\s|$)/g)) {
     matches.push({ type: 'Episode', digits: match[1], endDigits: match[2] });
   }
-  for (const match of stem.matchAll(/(?:^|\s)-\s+[Ss](0*[1-9]\d*)(?=\s|$)/g)) {
+  for (const match of stem.matchAll(/(?:^|\s)-\s+s(0*[1-9]\d*)(?:v\d{1,2})?(?=\s|$)/gi)) {
     matches.push({ type: 'Special', digits: match[1] });
   }
   // Older DVD releases often put the episode immediately before a bracketed
@@ -122,6 +125,11 @@ function episodeNumbers(name) {
     return /[Ss]\d{1,3}[Ee]\d{1,4}|(?:^|[ ._-])[Ee]\d{1,4}(?=$|[ ._-])/i.test(stem)
       ? null : { type: 'Unnumbered', numbers: [] };
   }
+  // An explicit coordinate outside the ordinary delimiters is still
+  // conflicting evidence when the filename already names a target.
+  const allCoordinates = [...stem.matchAll(
+    /(?<![\p{L}\p{N}])(?:s\d{1,3})?e\d{1,4}(?:v\d{1,2})?(?=$|[^\p{L}\p{N}])/giu)];
+  if (allCoordinates.length !== seasonEpisodes.length + singleEpisodes.length) return null;
   const distinct = [...new Map(matches.map((match) => [
     `${match.type}:${match.digits}:${match.endDigits ?? ''}`, match,
   ])).values()];
@@ -132,6 +140,23 @@ function episodeNumbers(name) {
   const end = Number(match.endDigits);
   if (!Number.isSafeInteger(end) || end !== start + 1) return null;
   return { type: match.type, numbers: [start, end] };
+}
+
+export function inspectSeasonZeroSpecial(name) {
+  if (torrentFileKind(name) !== 'video' || name.includes(':')) return null;
+  const stem = name.slice(0, -path.posix.extname(name).length);
+  // Inspect the whole path, including bracketed annotations and folders.
+  // The ordinary episode parser alone cannot see a second bracketed token.
+  const coordinates = [...stem.matchAll(
+    /(?<![\p{L}\p{N}])s(\d{1,3})e(\d{1,4})(?:v\d{1,2})?(?=$|[^\p{L}\p{N}])/giu)];
+  const special = coordinates.find(match => Number(match[1]) === 0 && Number(match[2]) > 0);
+  if (!special) return null;
+  const parsed = episodeNumbers(name);
+  if (coordinates.length !== 1 || special.index <= stem.lastIndexOf('/') ||
+      parsed?.type !== 'Special' || parsed.numbers[0] !== Number(special[2])) {
+    return { state: 'ambiguous' };
+  }
+  return { state: 'numbered', number: parsed.numbers[0] };
 }
 
 // A complete pack can establish an episode coordinate from its file set.
@@ -219,6 +244,9 @@ export function planTorrentTargets({ request, detail, prepared,
         names.has(file.name.toLowerCase())) return held('unsafe_or_unselected_file');
     names.add(file.name.toLowerCase());
     if (kind === 'video') {
+      if (inspectSeasonZeroSpecial(file.name)?.state === 'ambiguous') {
+        return held('ambiguous_or_unrequested_video');
+      }
       totalBytes += file.size;
       videos.push(file);
     }
@@ -289,6 +317,11 @@ export function planTorrentTargets({ request, detail, prepared,
     ? regular[0].id : null;
   for (const [index, file] of targetVideos.entries()) {
     const episode = episodeNumbers(file.name);
+    if (hasRequestedSpecial && titleMatched && episode?.type === 'Unnumbered' &&
+        isStandalonePackClip(file.name)) {
+      excludedVideoNames.push(file.name);
+      continue;
+    }
     const inferred = packSequence?.state === 'mapped' ? packSequence.numbers[index] : null;
     if (inferred !== null && episode === null) return held('ambiguous_pack_numbering');
     if (inferred !== null && episode?.type !== 'Unnumbered' &&
@@ -309,8 +342,9 @@ export function planTorrentTargets({ request, detail, prepared,
     if (ids.some(id => !requested.has(id))) {
       // A physical file can be excluded as a whole. A file containing both a
       // wanted and an excluded episode cannot be split and remains held.
-      if (!titleMatched || ids.some(id=>requested.has(id)||
-          !regular.some(episode=>episode.id===id))) {
+      if (!titleMatched || ids.some(id => requested.has(id)) ||
+          (inferred === null && episode?.type !== 'Episode' &&
+            !(hasRequestedSpecial && episode?.type === 'Special'))) {
         return held('ambiguous_or_unrequested_video');
       }
       excludedVideoNames.push(file.name);

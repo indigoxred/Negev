@@ -35,7 +35,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01'}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01'}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -67,7 +67,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
  if(url.hostname==='shoko'){if(url.pathname==='/api/v3/ReleaseInfo/Provider')return Response.json([{Name:'Offline Importer',IsEnabled:true,ID:'11111111-2222-4333-8444-555555555555'}]);const predicted=await offlineLookup({filename:url.searchParams.get('id')?.slice(9)});return predicted.status===200?Response.json(predicted.release):new Response(null,{status:predicted.status||503});}
  if(url.pathname==='/api/v1/search')return Response.json(searchRows);
     const record=records.find(c=>c.guid===url.searchParams.get('link'));assert.ok(record,'only known synthetic descriptor');return new Response(record.bytes,{headers:{"content-type":"application/x-bittorrent"}});};
-  const related={state:'related_titles',anidbId:42,items:prequelEpisodes!==null?[{anidbId:41,title:'Example Season 1',relation:'Prequel'}]:aliases.length?[{anidbId:41,title:'Example',relation:'Prequel'}]:[]};
+  const related={state:'related_titles',anidbId:42,items:prequelEpisodes!==null?[{anidbId:41,title:'Example Season 1',relation:'Prequel'}]:aliases.length?[{anidbId:41,title:'Example',relation:'Prequel'}]:sequel?[{anidbId:43,title:'Example: New Arc',relation:'Sequel'}]:[]};
   const readRelatedTitles=async({anidbId})=>anidbId===41?(prequelRelationRead?prequelRelationRead({state:'related_titles',anidbId:41,items:[]}):{state:'related_titles',anidbId:41,items:[]}):related,releaseQueries=async()=>aliases;
   const loadPage=async({page=1}={})=>{metadataPages.push(page);const next=page*100<detail.total?page+1:null;return {...detail,page,complete:detail.total<=100,episodes:detail.episodes.slice((page-1)*100,page*100),nextPage:next}};
   const loadDetail=async({anidbId})=>{if(anidbId===41&&prequelEpisodes!==null){const value={...detail,anidbId:41,title:'Example Season 1',complete:true,total:prequelEpisodes,nextPage:null,episodes:Array.from({length:prequelEpisodes},(_,i)=>({id:3001+i,number:i+1,type:'Episode',title:'Previous '+(i+1)}))};return prequelRead?prequelRead(value):value;}return collectAniDbDetail({anidbId,loadPage});};

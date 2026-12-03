@@ -8,7 +8,7 @@ import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planTorrentTarg
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
-import { checkRelatedInstallment } from './related-installment-guard.mjs';
+import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
@@ -140,18 +140,22 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   const bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
     offlineLookup, loadDetail, readOwnership: readBonusOwnership,
-    allowRestricted: allowRestrictedBonuses, videoExtensions: extensions });
+    allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases });
+  if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
   const mainPrepared = { ...prepared, files: bonus.mainFiles };
-  if (readRelatedTitles) {
-    const checked = checkRelatedInstallment({ anidbId: request.anidbId,
-      requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
-      fileNames: mainPrepared.files.filter((file) =>
-        torrentFileKind(file.name) === 'video').map((file) => file.name) });
-    if (checked.state !== 'related_title_clear') return {...checked,...(inspectedFiles?{inspectedFiles}:{})};
-  }
   const plan = planTorrentTargets({ request, detail, prepared: mainPrepared,
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity });
+  if (readRelatedTitles) {
+    const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
+      requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
+      specialTargets: requestedSpecialTargets(detail, request.anidbId, request.episodeIds),
+      fileNames: mainPrepared.files.filter((file) =>
+        torrentFileKind(file.name) === 'video').map((file) => file.name) },
+    { detail, requestedEpisodeIds: request.episodeIds, plan, offlineLookup,
+      offlineCache, maxElapsedMs: maxFilenamePreviewMs });
+    if (checked.state !== 'related_title_clear') return {...checked,...(inspectedFiles?{inspectedFiles}:{})};
+  }
   if (plan.state !== 'planned_targets') return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],

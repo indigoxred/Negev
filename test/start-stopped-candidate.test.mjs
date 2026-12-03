@@ -23,18 +23,18 @@ const torrent = { hash, category: 'negev', save_path: expected.savePath,
 const files = [{ index: 0, name: 'Example.mkv', size: 1000, priority: 1, progress: 0 }];
 
 async function withObservedTorrent(run, { withPlan = true,
-  evidencePolicy = 'strict', bonusFiles = [] } = {}) {
+  evidencePolicy = 'strict', bonusFiles = [], episodeIds = [1001], plannedName = files[0].name } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-start-'));
   const dbPath = path.join(dir, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
   const request = requests.submit({ requesterId: 1, requestKey: 'one', nowMs: 100,
-    intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] } });
+    intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds } });
   let ledger = openAcquisitionLedger(dbPath);
   const attempt = ledger.reserve({ requestId: request.requestId, candidate,
-    episodeIds: [1001], evidencePolicy, nowMs: 200 });
+    episodeIds, evidencePolicy, nowMs: 200 });
   ledger.bindPreparedTorrent({ attemptId: attempt.attemptId, candidate, hash, nowMs: 201 });
   if (withPlan) ledger.recordFilePlan({ attemptId: attempt.attemptId, hash,
-    plannedFiles: [{ name: 'Example.mkv', size: 1000, episodeIds: [1001] }], nowMs: 201 });
+    plannedFiles: [{ name: plannedName, size: 1000, episodeIds }], nowMs: 201 });
   if(bonusFiles.length)ledger.recordBonusPlan({attemptId:attempt.attemptId,hash,files:bonusFiles,nowMs:201});
   if(bonusFiles.length&&withPlan)ledger.recordTorrentSelection({attemptId:attempt.attemptId,hash,
     files:[...files,...bonusFiles].map(({name,size})=>({name,size})),excludedFileNames:[],nowMs:201});
@@ -106,6 +106,41 @@ test('a stopped torrent for a separately listed sequel cannot start for the orig
     assert.deepEqual(result, { state: 'held', reason: 'related_installment_mismatch' });
     assert.equal(providerCalls, 0);
   }));
+
+test('a stopped requested S21 starts once when the exact Special is on a later catalogue page', async () => {
+  const episodeIds = [2021];
+  const plannedName = 'Example - S21v2 [1080p].mkv';
+  await withObservedTorrent(async ({ ledger, attemptId, readRequest, reopenAcquisitions }) => {
+    let starts = 0;
+    const pages = [];
+    const evidence = await options.readEvidence();
+    const result = await startStoppedCandidate({ ...options, ledger: reopenAcquisitions(),
+      attemptId, readRequest,
+      readEvidence: async () => ({ ...evidence, episodeIds,
+        importFence: { ...evidence.importFence, episodeIds } }),
+      loadDetail: async ({ page = 1 }) => {
+        pages.push(page);
+        return { state: 'details', kind: 'series', anidbId: 42, title: 'Example',
+          page, total: 2, complete: false, nextPage: page === 1 ? 2 : null,
+          episodes: [page === 1
+            ? { id: 1001, number: 1, type: 'Episode', title: 'Episode 1' }
+            : { id: 2021, number: 21, type: 'Special', title: 'Special 21' }] };
+      },
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+        items: [{ anidbId: 43, title: 'Example Second Season', relation: 'Sequel' }] }),
+      fetchImpl: async (url) => {
+        const endpoint = new URL(url).pathname;
+        if (endpoint.endsWith('/start')) { starts++; return new Response('Ok.'); }
+        if (endpoint.endsWith('/files')) return Response.json([{ ...files[0], name: plannedName }]);
+        if (endpoint.endsWith('/properties')) return Response.json({ save_path: expected.savePath, download_path: '' });
+        return Response.json([torrent]);
+      },
+    });
+    assert.equal(result.state, 'start_unknown');
+    assert.deepEqual(pages, [1, 2]);
+    assert.equal(starts, 1);
+  }, { episodeIds, plannedName });
+});
 
 test('related-title lookup failure holds the torrent before any provider call', async () =>
   withObservedTorrent(async ({ ledger, attemptId, readRequest }) => {

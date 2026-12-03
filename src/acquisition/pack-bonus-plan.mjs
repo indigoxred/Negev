@@ -6,6 +6,8 @@ export { isPackBonusVideo } from './pack-bonus-name.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
+import { inspectSeasonZeroSpecial, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
+import { checkRelatedInstallment } from './related-installment-guard.mjs';
 
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
 
@@ -37,14 +39,39 @@ function bonusKind(detail, episode, sameSeries) {
 // downloaded bytes. Callers retain all original manifest/path safety gates.
 export async function planPackBonuses({ request, detail, files, related,
   offlineLookup, loadDetail, readOwnership, allowRestricted = false,
-  videoExtensions } = {}) {
+  videoExtensions, requestedAliases = [] } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Invalid pack files');
   const mainFiles = [], optional = [], bonusFiles = [], skippedBonuses = [];
   if (detail?.episodes?.some(e=>e.type!=='Episode' && request?.episodeIds?.includes(e.id))) {
     return { mainFiles: [...files], bonusFiles, skippedBonuses };
   }
+  const numberedSpecialTargets = new Map();
   for (const file of files) {
-    if (isPackBonusVideo(file?.name)) optional.push(file);
+    const markedBonus = isPackBonusVideo(file?.name);
+    const coordinate = inspectSeasonZeroSpecial(file?.name);
+    if (coordinate?.state === 'ambiguous') {
+      return { state: 'held', reason: 'ambiguous_or_unrequested_video' };
+    }
+    const specials = coordinate && Array.isArray(detail?.episodes)
+      ? detail.episodes.filter(episode => episode?.type === 'Special' && episode.number === coordinate.number)
+      : [];
+    if (coordinate && (markedBonus || specials.length === 1)) {
+      const conflict = related === undefined ? null : checkRelatedInstallment({
+        anidbId: request.anidbId, requestedTitle: detail.title, requestedAliases,
+        related, fileNames: [file.name],
+      });
+      // A filename that contradicts the parent may belong to a separately
+      // named and independently linked bonus, but cannot prove parent scope.
+      const relatedTitleIds = conflict?.reason === 'related_installment_mismatch' && markedBonus
+        ? related.items.filter(item => matchesTrustedReleaseTitle(path.posix.basename(file.name),
+          item.title, ...(item.aliases ?? []))).map(item => item.anidbId)
+        : [];
+      if (conflict?.state === 'held' && !relatedTitleIds.length) return conflict;
+      numberedSpecialTargets.set(file, { episodeId: specials.length === 1 ? specials[0].id : null,
+        requireParent: !markedBonus,
+        relatedTitleIds });
+    }
+    if (markedBonus || numberedSpecialTargets.has(file)) optional.push(file);
     else mainFiles.push(file);
   }
   const selectedTargets = new Set();
@@ -103,11 +130,18 @@ export async function planPackBonuses({ request, detail, files, related,
     }).state !== 'accepted') {
       skip(file, 'bonus_identity_unproven'); continue;
     }
+    const sameSeries = anidbId === request.anidbId;
+    const expectedSpecial = numberedSpecialTargets.get(file);
+    if (expectedSpecial && (sameSeries
+      ? expectedSpecial.episodeId !== episodeId || expectedSpecial.relatedTitleIds.length > 0
+      : expectedSpecial.requireParent || (expectedSpecial.relatedTitleIds.length > 0 &&
+        !expectedSpecial.relatedTitleIds.includes(anidbId)))) {
+      return { state: 'held', reason: 'shoko_preview_wrong_identity' };
+    }
     if(anidbId===request.anidbId&&request.episodeIds?.includes(episodeId)&&detail?.episodes?.some(e=>e.id===episodeId&&e.type==='Episode')){mainFiles.push(file);continue;}
     if(typeof loadDetail!=='function'||typeof readOwnership!=='function'){skip(file,'bonus_provider_unavailable');continue;}
     const targetKey=anidbId+':'+episodeId;
     if(selectedTargets.has(targetKey)){skip(file,'bonus_duplicate_target');continue;}
-    const sameSeries = anidbId === request.anidbId;
     if (!sameSeries && (related?.state !== 'related_titles' ||
         related.anidbId !== request.anidbId || !Array.isArray(related.items) ||
         !related.items.some((item) => item?.anidbId === anidbId))) {

@@ -576,6 +576,75 @@ test('optional pack bonuses have their own identity while ambiguous extras do no
  assert.equal(result.state,'preflight',JSON.stringify(result));assert.deepEqual(result.episodeIds,[1001]);assert.equal(result.files.length,1);assert.equal(result.bonusFiles.length,1);assert.equal(result.bonusFiles[0].anidbId,42);assert.deepEqual(result.bonusFiles[0].episodeIds,[2001]);assert.equal(result.skippedBonuses[0].name,'Extras/Unknown OVA 2.mkv');
 });
 
+test('a separately numbered Special has the same optional proof at the pack root and under Extras', async () => {
+  const metadata = { ...detail, total: 3, episodes: [...detail.episodes,
+    { id: 2021, number: 21, type: 'Special', title: 'Special 21' }] };
+  for (const folder of ['', 'Extras/']) {
+    const bonusName = folder + 'Example.S00E21v2.mkv';
+    const files = [...prepared.files, { name: bonusName, size: 100 }];
+    const result = await previewRequestCandidate({ requestId: 4, candidate,
+      readRequest: () => request, loadDetail: async () => metadata,
+      prepare: async () => ({ ...prepared, files, totalBytes: 1_100 }),
+      readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }),
+      readBonusOwnership: async () => ({ state: 'missing' }),
+      offlineLookup: async ({ filename }) => {
+        const episode = filename.includes('S00E21') ? 2021 : 1001;
+        return { status: 200, release: { ProviderName: 'Offline Importer',
+          IsCorrupted: false, OriginalFilename: filename, ID: `offline://42-${episode}`,
+          CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: episode,
+            PercentageStart: 0, PercentageEnd: 100 }] } };
+      },
+    });
+    assert.equal(result.state, 'preflight', JSON.stringify(result));
+    assert.deepEqual(result.episodeIds, [1001]);
+    assert.deepEqual(result.bonusFiles?.map(({ name, episodeIds }) => [name, episodeIds]),
+      [[bonusName, [2021]]]);
+  }
+});
+
+test('only independently separable, noncontradictory numbered Specials can be excluded', async () => {
+  const metadata = { ...detail, total: 4, episodes: [...detail.episodes,
+    { id: 2021, number: 21, type: 'Special', title: 'Special 21' },
+    { id: 2022, number: 22, type: 'Special', title: 'Special 22' }] };
+  for (const [name, prediction, expected] of [
+    ['Example.S00E21.mkv', null, 'preflight'],
+    ['Example.S00E21.mkv', 2022, 'shoko_preview_wrong_identity'],
+    ['Extras/Example.S00E21.mkv', 2022, 'shoko_preview_wrong_identity'],
+    ['Specials/Example.S00E21.mkv', 2022, 'shoko_preview_wrong_identity'],
+    ['Example.S00E21-22.mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Example.S00E21.E02.mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Example.S00E99.mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Example.S00E21 [S21E01].mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Example.S00E21 [S00E22].mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Extras/Example.S00E21 [S00E22].mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Specials/Example.S00E21-22.mkv', 2021, 'ambiguous_or_unrequested_video'],
+    ['Season 21/Example.S00E21.mkv', 2021, 'related_installment_mismatch'],
+    ['Extras/Season 21/Example.S00E21.mkv', null, 'related_installment_mismatch'],
+  ]) {
+    const files = [...prepared.files, { name, size: 100 }, { name: name.replace('.mkv', '.en.ass'), size: 10 }];
+    const result = await previewRequestCandidate({ requestId: 4, candidate,
+      readRequest: () => request, loadDetail: async () => metadata,
+      prepare: async () => ({ ...prepared, files, totalBytes: 1_110 }),
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+        items: [{ anidbId: 43, title: 'Example Second Season', relation: 'Sequel' }] }),
+      readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }),
+      readBonusOwnership: async () => ({ state: 'missing' }),
+      offlineLookup: async ({ filename }) => {
+        const episode = filename === name.split('/').at(-1) ? prediction : 1001;
+        return episode === null ? { status: 204 } : { status: 200, release: { ProviderName: 'Offline Importer',
+          IsCorrupted: false, OriginalFilename: filename, ID: `offline://42-${episode}`,
+          CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: episode,
+            PercentageStart: 0, PercentageEnd: 100 }] } };
+      },
+    });
+    assert.equal(result.state === 'preflight' ? result.state : result.reason, expected, name);
+    if (expected === 'preflight') {
+      assert.deepEqual(result.episodeIds, [1001]);
+      assert.deepEqual(result.filesToExclude.map(file => file.name), files.slice(1).map(file => file.name));
+    }
+  }
+});
+
 test('a complete requested OVA pack survives bonus-looking regular filenames',async()=>{const meta={...detail,format:'OVA'};const result=await previewRequestCandidate({requestId:4,candidate:{...candidate,title:'Example OVA Complete Batch'},readRequest:()=>request,loadDetail:async()=>meta,readVideoExtensions:async()=>({state:'extensions',values:['.mkv']}),readBonusOwnership:async()=>{throw Error('main episodes are not bonuses')},prepare:async()=>({...prepared,totalBytes:2000,files:[{name:'Example OVA 01.mkv',size:1000},{name:'Example OVA 02.mkv',size:1000}]}),offlineLookup:async({filename})=>({status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,OriginalFilename:filename,ID:'offline://42-'+(filename.includes('01')?1001:1002),CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:filename.includes('01')?1001:1002,PercentageStart:0,PercentageEnd:100}]}})});assert.equal(result.state,'preflight',JSON.stringify(result));assert.deepEqual(result.episodeIds,[1001,1002]);assert.equal(result.files.length,2);assert.equal(result.bonusFiles,undefined);});
 
 

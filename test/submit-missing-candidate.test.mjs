@@ -170,6 +170,49 @@ test('server submission rejects a related installment before reserving or adding
     assert.equal(qbitCalls.length, 0);
   }));
 
+test('stopped submission accepts the exact selected S21 when the title has a separate sequel', async () => {
+  const episodeIds = [2021];
+  const name = 'Example - S21v2 [1080p].mkv';
+  const info = Buffer.from(`d6:lengthi1000e4:name${name.length}:${name}12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae`);
+  const hash = createHash('sha1').update(info).digest('hex');
+  const savePath = `/Downloads/negev/${hash}`;
+  const selected = { ...candidate, title: 'Example - S21v2 [1080p]' };
+  const detail = { ...baseDetail, episodes: [
+    baseDetail.episodes[0], { id: 2021, number: 21, type: 'Special' }] };
+  await withLedgers(async ({ request, ledger }) => {
+    let adds = 0;
+    const evidence = absent();
+    const input = options({
+      request, ledger,
+      readEvidence: async () => ({ ...evidence, episodeIds,
+        importFence: { ...evidence.importFence, episodeIds } }),
+      prowlarrFetch: async (url) => new URL(url).pathname.endsWith('/search')
+        ? Response.json([{ ...selected, protocol: 'torrent', downloadUrl: proxy }])
+        : new Response(Buffer.concat([Buffer.from('d4:info'), info, Buffer.from('e')]), {
+          headers: { 'content-type': 'application/x-bittorrent' },
+        }),
+      qbittorrentFetch: async (url) => {
+        const endpoint = new URL(url).pathname;
+        if (endpoint === '/api/v2/app/version') return new Response('v5.3.0');
+        if (endpoint.endsWith('/add')) { adds++; return new Response('Ok.'); }
+        if (endpoint.endsWith('/info') && adds === 0) return Response.json([]);
+        if (endpoint.endsWith('/files')) return Response.json([{ ...files[0], name }]);
+        if (endpoint.endsWith('/properties')) return Response.json({ save_path: savePath, download_path: '' });
+        return Response.json([{ ...torrent, hash, save_path: savePath }]);
+      },
+    });
+    const result = await submitMissingCandidate({ ...input, candidate: selected, detail,
+      searchQuery: 'Example', expectedHash: hash, episodeIds,
+      plannedFiles: [{ name, size: 1000, episodeIds }],
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+        items: [{ anidbId: 43, title: 'Example Second Season', relation: 'Sequel' }] }),
+    });
+    assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+    assert.equal(adds, 1);
+    assert.deepEqual(ledger.getFilePlan(result.attemptId), [{ name, size: 1000, episodeIds }]);
+  }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds });
+});
+
 test('an alias-only stopped submission revalidates its server-approved title', async () =>
   withLedgers(async ({ request, ledger }) => {
     const queries = [];

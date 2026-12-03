@@ -14,6 +14,19 @@ function safeVideoName(name) {
     VIDEO.has(path.posix.extname(name).toLowerCase());
 }
 
+// In a selected-Special pack the directory is not enough to identify an
+// unrequested clip. A separate opening, ending or trailer marker must be
+// attached to this file, without an episode or season coordinate.
+export function isStandalonePackClip(name) {
+  if (!safeVideoName(name)) return false;
+  const stem = path.posix.basename(name, path.posix.extname(name));
+  if (/(?<![a-z0-9])(?:S\d+|E\d+|\d+x\d+)(?![a-z0-9])/i.test(stem) ||
+      /[Ss]\d{1,3}[Ee]\d{1,4}/.test(stem)) return false;
+  const ungrouped = stem.replace(/\[[^\]]*\]/g, ' ').trim();
+  return /(?:^|[ ._-])(?:NCOP|NCED|OP|ED|PV|Trailer)(?:[ ._-]*\d+(?:v\d{1,2})?)?$/i.test(ungrouped) ||
+    /^(?:clean|creditless)[ ._-]+(?:opening|ending)(?:[ ._-]*\d+)?$/i.test(ungrouped);
+}
+
 // Only explicit structural markers make a file optional. Ordinary title/group
 // words and regular SxxExx episodes must survive in the main manifest.
 export function isPackBonusVideo(name) {
