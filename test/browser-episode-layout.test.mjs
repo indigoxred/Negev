@@ -19,6 +19,20 @@ for(const width of [360,375,709,1200])test('expanded native episode selector fit
   assert.ok(result.collapsed<=result.width);assert.ok(result.expanded<=result.width,JSON.stringify(result));
   assert.ok(result.select.left>=0&&result.select.right<=result.width&&result.select.width>0);assert.equal(result.select.disabled,false);assert.equal(result.select.focused,true);
   assert.match(result.labels[0],/Upcoming · scheduled 2027-01-15 · episode name unavailable/);assert.match(result.labels[1],/remain complete inside the native episode selector/);
+  assert.deepEqual(result.groups,['Episodes','Season extras']);
+  assert.deepEqual(result.supplemental,{closed:true,labels:['Ending 1a','The Next Chapter Preview']});
   assert.equal(result.requestDisabled,true,'upcoming episode request guard remains');
+  assert.equal(result.extrasModal.visible,true);
+  assert.ok(result.extrasModal.scrollWidth<=result.extrasModal.width+1,JSON.stringify(result.extrasModal));
+  const option=result.extrasModal.option;
+  assert.ok(option.left>=0&&option.right<=result.width&&option.scrollWidth<=option.width+1,JSON.stringify(option));
+  assert.deepEqual(result.extraCommand,{url:'/api/request-groups',anidbId:1,includeSeason:false,
+   extras:[{anidbId:2,episodeId:311}],requestKey:'ui-fixture',releaseMode:'auto',residualMode:'auto'});
+  assert.match(result.extrasReceipt,/A film with a very long title.*Queued for a separate release/);
+  assert.deepEqual(result.seasonCommands,[{url:'/api/requests/seasons',
+   seasons:[{anidbId:1,releaseMode:'auto_review',requestKey:'ui-fixture'}]},
+  {url:'/api/request-groups',anidbId:1,includeSeason:true,
+   extras:[{anidbId:2,episodeId:311}],requestKey:'ui-fixture',releaseMode:'auto',residualMode:'auto'}]);
+  assert.match(result.combinedReceipt,/Season request #80.*Looking for a pack with the season/);
  }finally{await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}
 });

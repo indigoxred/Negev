@@ -187,7 +187,7 @@ export function createInstallmentRequestControls(view) {
     label.append(view.filmChoiceSelect);
     filmChoice.append(label);
     if (pager.nextPage !== null) filmChoice.append(element('p',
-      'More film entries may be listed under Episode and Special options below.', 'muted'));
+      'More film entries may be listed under Film entries and extras below.', 'muted'));
     if(filmPopup)filmPopup.insertBefore(filmChoice,filmActions.element);else requestAction.append(filmChoice);
   }
   button.addEventListener('click', async () => {

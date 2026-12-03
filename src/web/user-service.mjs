@@ -30,6 +30,8 @@ import { reconcilePendingRemoval } from '../acquisition/reconcile-pending-remova
 import { listOperationalReview } from '../acquisition/operational-review.mjs';
 import { deleteAccount as deleteAccountData } from '../auth/delete-account.mjs';
 import { createHeldRequestSubmitter, requestReleaseState } from '../requests/submit-held-request.mjs';
+import { checkStoryExtraRelease, createStoryExtrasReader, readStoryExtraReleaseChecks } from '../requests/story-extras.mjs';
+import { checkSelectedExtraOwnership, createStoryExtrasService } from './story-extras-service.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { openHydrationLedger } from '../catalogue/hydration-ledger.mjs';
 import { createObservedTitleRegistry } from '../catalogue/observed-title-registry.mjs';
@@ -376,6 +378,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readUser: userId => accounts.getActiveUser({ userId }),
       readBonuses: attemptId => acquisitions.getBonusPlan(attemptId),
       loadDetail: input => loadCurrentDetail(input),
+      checkSelectedExtras: async ({ requestId, attemptId }) => {
+        const targets = acquisitions.getSelectedExtraTargets?.({ requestId, attemptId });
+        if (!targets?.length) return null;
+        const release = await checkStoryExtraRelease({ targets, loadPage: loadCurrentDetail, today: today() });
+        if (release.state === 'held') return release;
+        const ownership = await checkSelectedExtraOwnership([...new Set(targets.map(target => target.anidbId))],
+          { allowedAnidbIds: acquisitionAllowedAnidbIds, ownershipGate: acquisitionOwnershipGate });
+        return ownership ?? release;
+      },
     });
     const observeCurrentPublic = (target, observedShoko,
       includeProof = false, authorizeCommit) => {
@@ -568,6 +579,24 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl })),
       readArchive: () => readArchiveRelations({ anidbId }),
     });
+    const recentlyAvailableExtra = target => plexObserver?.getScopeGeneration() != null &&
+      heldRequestOptions.recentlyAvailable(target);
+    const storyExtras = createStoryExtrasService({ requests, confirmKnownTitle, prepareRequest, now, today,
+      allowedAnidbIds: acquisitionAllowedAnidbIds, ownershipGate: acquisitionOwnershipGate,
+      getAcquisitionReady: () => Boolean(acquisitionRuntime),
+      supportsPack: () => Boolean(pureMoves),
+      ensurePublicScope: () => plexObserver?.ensureScope(),
+      recentlyAvailable: recentlyAvailableExtra,
+      readExtras: createStoryExtrasReader({ today, recentlyAvailable: recentlyAvailableExtra,
+        loadPage: loadFastDetail, readRelations: readRelatedTitles }),
+      wakeRequest: id => {
+        try { acquisitionRuntime?.wakeRequest(id); }
+        catch { /* The queued request remains durable. */ }
+      },
+      onNewParent: ({ requestId, ownerUserId, anidbId }) => autoTrackSavedAiringRequest({
+        result: { created: true, requestId }, requesterId: ownerUserId, anidbId,
+        readRequest: id => requests.getRequest(id), accounts }),
+    });
     const inspectCorrespondence = createAniDbCorrespondence({ fetchImpl, now,
       readPreviouslyVerified: async ({ anidbId, torrentHash, file, signal }) => {
         const prior = acquisitions.findPreviouslyVerifiedFile({ anidbId, torrentHash, file });
@@ -579,13 +608,19 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
-      offlineCache, includeFileListing = false }) => {
+      offlineCache, includeFileListing = false, packExtras }) => {
       const request = readSelectionRequest(requestId);
-      const saved = request?.status === 'held' && !request.preview && offlineCache instanceof Map
+      const groupPack = request?.status === 'held' && !request.preview &&
+        acquisitions.getRequestGroupPack?.(requestId, now());
+      const selectedAnchor = request?.status === 'held' && !request.preview &&
+        acquisitions.isSelectedPackAnchor?.(requestId);
+      const scope = packExtras ?? groupPack?.extras ?? (selectedAnchor ? [] : undefined);
+      const saved = !scope && request?.status === 'held' && !request.preview && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
       if (saved && (!includeFileListing || saved.state === 'preflight')) return { ...saved, cacheHit: true };
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         offlineCache, inspectCorrespondence,
+        ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
         offlineLookup: ({ filename }) => metadata.run(() => previewOfflineRelease({
@@ -602,7 +637,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           indexerIds: prowlarr.indexerIds, ...input, fetchImpl,
         })),
       });
-      if (request && !request.preview && !includeFileListing) candidateChecks.put({ request, candidate, result });
+      if (!scope && request && !request.preview && !includeFileListing) candidateChecks.put({ request, candidate, result });
       return result;
     } : undefined;
     const readRequestCoverage = async (request) => {
@@ -733,7 +768,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       acquisitionAllowedAnidbIds,
       ownershipGate: acquisitionOwnershipGate,
       publicAvailabilityConfigured: Boolean(plexObserver),
-      now, submitRequest: (input) => submitRequest(input),
+      now, storyExtras, submitRequest: (input) => submitRequest(input),
       queuePendingTitle: async ({ requesterId, anidbId, requestKey,
         initialReason, releaseMode = 'auto', authorizeCommit }) => {
         if (!Number.isSafeInteger(requesterId) || requesterId < 1 ||
@@ -1412,6 +1447,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           inspectMounts, verifyStagingRoot, verifyShokoSource,
           realpathImpl, readPacer, fetchImpl, now,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
+          readSelectedBonusRelease: targets => readStoryExtraReleaseChecks({
+            targets, loadPage: loadCurrentDetail, today: today() }),
           readRelatedTitles,
           shoko: { baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
             providerId: shokoProviderId },

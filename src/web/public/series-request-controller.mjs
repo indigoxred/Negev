@@ -1,6 +1,7 @@
 import { canOpenSeasonRequest, seasonRequestStatus, seasonSelectionSummary, seasonSelectionScope, seasonTriggerPresentation } from './season-request-selection.mjs';
 import { requestFailureMessage } from './request-feedback.mjs';
 import { requestRoute } from './consumer-route.mjs';
+import { createSeasonExtrasControls } from './season-extras-controller.mjs';
 
 // The detail view supplies live adapters for paging and related-title progress.
 export function createSeriesRequestController(detailView) {
@@ -12,6 +13,9 @@ export function createSeriesRequestController(detailView) {
   availableButton.hidden = true;
   const trigger = element('button', 'Request series', 'primary season-request-trigger');
   trigger.type = 'button';
+  const extrasTrigger = element('button', 'Request extras', 'quiet season-extras-trigger');
+  extrasTrigger.type = 'button';
+  extrasTrigger.hidden = true;
   const monitoredButton = element('button', data.futureEpisodesPaused ? 'Future episode watch paused' : 'Future episodes already monitored',
     'primary season-already-monitored');
   monitoredButton.type = 'button';
@@ -37,10 +41,8 @@ export function createSeriesRequestController(detailView) {
   closePopup.addEventListener('click', () => action.close());
   popupHeading.append(headingTitle, closePopup);
   action.append(popupHeading);
-  action.append(element('p', notReleased
-    ? 'Choose one or more installments to watch for their release. Specials stay separate.'
-    : 'Choose the installments to request. Available episodes are skipped; Specials stay separate.',
-  'muted'));
+  const instructions = element('p', '', 'muted');
+  action.append(instructions);
   const chooser = element('details', undefined, 'season-request-chooser');
   chooser.open = true;
   chooser.append(element('summary', 'Choose seasons'));
@@ -80,9 +82,7 @@ export function createSeriesRequestController(detailView) {
   review.append(reviewSummary);
   let releaseMode='auto_review';
   const releasePicker={value:()=>state.releaseSearch?releaseMode:'auto'};
-  review.append(element('p',
-    'Each selected installment becomes its own request. You can cancel a saved request in My Requests until processing starts.',
-    'muted'));
+  review.append(element('p', 'You can cancel a saved request in My Requests until processing starts.', 'muted'));
   const cancel = element('button', 'Cancel', 'quiet');
   cancel.type = 'button';
   review.append(cancel);
@@ -99,13 +99,21 @@ export function createSeriesRequestController(detailView) {
     'text-link request-receipt-link');
   view.href = '#/requests';
   view.hidden = true;
-  action.append(chooser, scopeHint, review, ...(modeActions?[modeActions.element]:[]), submit, feedback, view);
+  const extras = createSeasonExtrasControls(detailView, () => {
+    reviewing = false;
+    review.hidden = true;
+    feedback.textContent = '';
+    refresh();
+  });
+  action.append(chooser, scopeHint, extras.chooser, review, ...(modeActions?[modeActions.element]:[]),
+    extras.manualReview, submit, feedback, extras.receiptSlot, view);
   const reviewSaved=element('button','Review saved requests','quiet');reviewSaved.type='button';reviewSaved.hidden=true;
   reviewSaved.addEventListener('click',()=>deliverReviews());
   const rows = new Map();
   const pendingReviewJobs = new Map();
   let saving = false;
   let reviewing = false;
+  let extrasOnly = false;
   function deliverReviews(){
     if(saving||!state.releaseSearch||!isCurrentDetail()||!pendingReviewJobs.size)return;
     const jobs=[...pendingReviewJobs.values()];pendingReviewJobs.clear();reviewSaved.hidden=true;action.close();void openSavedReleaseRequests(jobs,'auto');
@@ -114,10 +122,22 @@ export function createSeriesRequestController(detailView) {
     row.input.checked && row.status?.selectable && !row.requested);
   const refresh = () => {
     const selected = selectedRows();
+    const current = rows.get(item.anidbId);
+    const anchor = action.open ? extrasOnly ? current : selected.length === 1 ? selected[0] : null : null;
+    extras.setScope(anchor, !extrasOnly, saving);
+    const selectedExtras = extras.selected();
+    const useGroup = !!anchor && selectedExtras.length > 0;
     reviewSaved.hidden=!state.releaseSearch||!pendingReviewJobs.size;reviewSaved.disabled=saving;
     modeActions.element.hidden = modeActions.auto.hidden = modeActions.manual.hidden = !state.releaseSearch;
     submit.hidden = state.releaseSearch;
-    scopeHint.textContent=seasonSelectionScope(selected);
+    headingTitle.textContent = extrasOnly ? 'Request extras' : 'Request series';
+    instructions.textContent = extrasOnly ? 'Choose the extras you want for this season.' : notReleased
+      ? 'Choose installments to watch for their release.' : 'Choose the installments to request. Available episodes are skipped.';
+    chooser.hidden = extrasOnly;
+    scopeHint.hidden = extrasOnly;
+    scopeHint.textContent = useGroup
+      ? `${seasonSelectionScope(selected)} ${selectedExtras.length} selected extra${selectedExtras.length === 1 ? '' : 's'}.`
+      : selected.length > 1 ? `${seasonSelectionScope(selected)} Select one season to include extras.` : seasonSelectionScope(selected);
     closePopup.disabled=saving;
     const selectable = [...rows.values()].filter((row) =>
       row.status?.selectable && !row.requested);
@@ -128,6 +148,8 @@ export function createSeriesRequestController(detailView) {
       row.anidbId !== item.anidbId && row.status?.selectable &&
       !row.futureEpisodesMonitored && !row.requested);
     monitoredButton.hidden = !currentMonitored;
+    extrasTrigger.hidden = data.requestsOpen === false || (!currentMonitored && !presentation.showAvailable);
+    extrasTrigger.disabled = saving;
     const watchRequestId = rows.get(item.anidbId)?.activeWatchRequestId;
     monitoredLink.hidden = !watchRequestId;
     if (watchRequestId) monitoredLink.href = requestRoute(watchRequestId);
@@ -141,17 +163,22 @@ export function createSeriesRequestController(detailView) {
     trigger.classList.toggle('quiet', currentMonitored || presentation.showAvailable);
     trigger.disabled = saving || (rows.size > 0 &&
       !canOpenSeasonRequest([...rows.values()], family.next() !== null));
-    selectAll.disabled = saving || selectable.length === 0;
+    selectAll.disabled = saving || selectable.length === 0 || useGroup;
     selectAll.textContent = selectable.length > 0 && selectable.every((row) => row.input.checked)
       ? 'Clear selection' : 'Select all shown';
     for (const row of rows.values()) {
-      row.input.disabled = saving || row.requested || !row.status?.selectable;
+      row.input.disabled = saving || row.requested || !row.status?.selectable ||
+        (useGroup && row !== anchor);
       if (row.input.disabled && !saving) row.input.checked = false;
     }
-    submit.disabled = saving || selected.length === 0;
-    if(modeActions){modeActions.auto.disabled=submit.disabled;modeActions.manual.disabled=submit.disabled||selected.every(row=>row.status?.state==='upcoming');
-      modeActions.manual.title=selected.every(row=>row.status?.state==='upcoming')?'Manual picking starts when episodes are released.':'';}
-    submit.textContent = saving ? 'Saving requests…' : reviewing ? 'Confirm request' :
+    submit.disabled = saving || (extrasOnly ? !useGroup : selected.length === 0);
+    const waitingForRelease = selected.every(row => row.status?.state === 'upcoming') &&
+      selectedExtras.every(extra => extra.availability === 'upcoming');
+    if(modeActions){modeActions.auto.disabled=submit.disabled;modeActions.manual.disabled=submit.disabled||waitingForRelease;
+      modeActions.manual.title=waitingForRelease?'Manual picking starts when episodes are released.':'';}
+    if (!state.releaseSearch) extras.setManualReview(false);
+    submit.textContent = saving ? 'Saving requests…' : extrasOnly ? 'Request selected extras' :
+      useGroup ? 'Request season and extras' : reviewing ? 'Confirm request' :
       selected.length === 0 ? 'Select seasons' : selected.length > 1
         ? `Request ${selected.length} seasons` : selected[0].status.state === 'partial'
           ? 'Request episodes' : selected[0].status.state === 'watching'
@@ -236,6 +263,7 @@ export function createSeriesRequestController(detailView) {
     input.addEventListener('change', () => {
       reviewing = false;
       review.hidden = true;
+      extras.setManualReview(false);
       feedback.textContent = '';
       refresh();
     });
@@ -292,7 +320,10 @@ export function createSeriesRequestController(detailView) {
     refresh();
   });
   trigger.addEventListener('click', () => {
+    extrasOnly = false;
+    extras.clearReceipt();
     action.showModal();
+    refresh();
     for (const row of rows.values()) {
       if (row.detailFailed || !row.status) loadRow(row);
     }
@@ -301,14 +332,103 @@ export function createSeriesRequestController(detailView) {
       else void loadRelated({ batch: true });
     }
   });
+  extrasTrigger.addEventListener('click', () => {
+    if (!isCurrentDetail() || !state.user || saving) return;
+    extrasOnly = true;
+    extras.clearReceipt();
+    feedback.textContent = '';
+    view.hidden = true;
+    action.showModal();
+    refresh();
+  });
   action.addEventListener('close', () => {
     reviewing = false;
     review.hidden = true;
+    extras.setManualReview(false);
     refresh();
   });
   action.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
+
+  async function saveExtras(anchor, selectedExtras, mode) {
+    if (!anchor || !state.user || !isCurrentDetail() || saving || selectedExtras.length === 0) return;
+    const requesterId = state.user.id;
+    const requestSession = sessionResponses.current();
+    const showAdult = state.showAdult;
+    const responseIsCurrent = () => sessionResponses.isCurrent(requestSession) &&
+      state.user?.id === requesterId && state.showAdult === showAdult && isCurrentDetail();
+    const includeSeason = !extrasOnly;
+    const residualMode = mode === 'manual' && !extras.wantsFallback() ? 'manual' : 'auto';
+    const targets = selectedExtras.map(({ anidbId, episodeId }) => ({ anidbId, episodeId }));
+    const identities = targets.map(({ anidbId, episodeId }) => `${anidbId}_${episodeId}`).sort();
+    const keyScope = { userId: requesterId, anidbId: anchor.anidbId,
+      selection: `group-${Number(includeSeason)}-${mode}-${residualMode}-${identities.join('.')}` };
+    saving = true;
+    feedback.textContent = 'Saving your selections…';
+    refresh();
+    let requestKey;
+    let manualJobs = [];
+    try {
+      requestKey = requestKeys.pending(keyScope);
+      const response = await api('/api/request-groups', { method: 'POST', body: JSON.stringify({
+        anidbId: anchor.anidbId, includeSeason, extras: targets, requestKey,
+        releaseMode: mode, residualMode,
+      }) });
+      if (!responseIsCurrent()) return;
+      const group = response.group;
+      if (response.state !== 'saved' || !Number.isSafeInteger(group?.id) || group.id < 1) {
+        throw new Error('Invalid request receipt');
+      }
+      requestKeys.saved(keyScope, requestKey);
+      if (includeSeason && group.parentRequestId) {
+        anchor.requested = true;
+        anchor.statusText.textContent = 'Requested';
+      }
+      feedback.textContent = '';
+      extras.savedReceipt(group);
+      view.href = '#/requests';
+      view.hidden = false;
+      refreshTrackingAfterRequest();
+      loadRequests();
+      if (mode === 'manual') {
+        manualJobs = group.parentRequestId ? [{ requestId: group.parentRequestId,
+          title: anchor.title, englishTitle: anchor.englishTitle }] :
+          [...new Map((group.extras ?? []).filter(extra => extra.mode === 'manual' &&
+            Number.isSafeInteger(extra.requestId) && !['available', 'upcoming'].includes(extra.status))
+            .map(extra => [extra.requestId, { requestId: extra.requestId, title: extra.title }])).values()];
+      }
+    } catch (error) {
+      if (!responseIsCurrent()) return;
+      if (requestKey) requestKeys.rejected(keyScope, error, requestKey);
+      feedback.textContent = requestFailureMessage(error);
+    } finally {
+      if (responseIsCurrent()) {
+        saving = false;
+        reviewing = false;
+        review.hidden = true;
+        refresh();
+      }
+    }
+    if (manualJobs.length && state.releaseSearch && responseIsCurrent()) {
+      action.close();
+      void openSavedReleaseRequests(manualJobs, 'manual', { searchImmediately: true });
+    }
+  }
+
+  extras.confirm.addEventListener('click', () => {
+    if (!state.releaseSearch) return;
+    void saveExtras(extrasOnly ? rows.get(item.anidbId) : selectedRows()[0], extras.selected(), 'manual');
+  });
   submit.addEventListener('click', async () => {
     const selected = selectedRows();
+    const selectedExtras = extras.selected();
+    if ((extrasOnly || selected.length === 1) && selectedExtras.length) {
+      if (saving) return;
+      if (state.releaseSearch && releaseMode === 'manual') {
+        extras.setManualReview(true);
+        extras.confirm.focus();
+      } else await saveExtras(extrasOnly ? rows.get(item.anidbId) : selected[0], selectedExtras, 'auto');
+      return;
+    }
     if (saving || selected.length === 0) return;
     if (selected.length > 20) {
       feedback.textContent = 'Choose up to 20 seasons at a time.';
@@ -460,7 +580,7 @@ export function createSeriesRequestController(detailView) {
     void checkPages();
   }
   panel.insertBefore(detailActionRow(availableButton, trigger,
-    monitoredButton, monitoredLink, reviewSaved), relatedHeading);
+    monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
   return {refreshCapabilities:refresh};
 }

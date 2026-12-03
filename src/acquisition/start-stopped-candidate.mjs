@@ -2,7 +2,7 @@ import { checkedPublicCoverage } from './checked-public-coverage.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { recoverTorrentSelection } from './recover-torrent-selection.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
-import { checkAcquisitionAccess } from './acquisition-access.mjs';
+import { checkAcquisitionAccess, recheckSelectedAcquisitionAccess } from './acquisition-access.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -350,6 +350,9 @@ export async function startStoppedCandidate(options) {
     if (finalIsolation.state !== 'isolated_mount') return finalIsolation;
     if (realPath !== hostPath) return held('staging_path_not_canonical');
   }
+  const refreshedAccess = ledger.getStart?.(attemptId) ? null :
+    await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { requestId: request.id, attemptId });
+  if (refreshedAccess?.state === 'held') return refreshedAccess;
   let startMs;
   try { startMs = now(); }
   catch (error) { return heldAfter(error, 'availability_evidence_stale'); }
@@ -363,7 +366,8 @@ export async function startStoppedCandidate(options) {
     savePath: paths.save_path, downloadPath: paths.download_path,
   })).digest('hex');
   const sendToken = randomUUID();
-  const intent = ledger.beginStart({ attemptId, hash: expected.hash, restricted: access.restricted,
+  const intent = ledger.beginStart({ attemptId, hash: expected.hash,
+    restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted,
     manifestDigest, nowMs: startMs, sendToken });
   if (intent.state === 'held' || !intent.sendNow) return intent;
 

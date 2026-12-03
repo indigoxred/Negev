@@ -1,4 +1,4 @@
-import { compactReleaseRow, createVisibleReleaseInspectionQueue } from './release-row.mjs';
+import { compactReleaseRow, createVisibleReleaseInspectionQueue, selectedExtraCoverageText } from './release-row.mjs';
 import { releaseFacts, DEFAULT_RELEASE_FILTERS } from './release-choice-fields.mjs';
 export function makeReleaseActions(element, { onAuto, onManual }) {
   const container = element(
@@ -30,6 +30,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       release_search_incomplete: 'Some indexers could not be reached. Retry search.',
       release_already_processing:
         'This request already has files being processed. Its existing download is preserved.',
+      request_exists_open_saved:
+        'This item already has a request. Open it in My Requests to review its release.',
       stale_release_selection:
         'This request changed. Reopen release selection to see the current choice.',
       release_search_expired: 'These results expired. Search again before selecting.',
@@ -296,6 +298,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
           'muted',
         ),
       );
+      const extraCoverage = selectedExtraCoverageText(selection.preview);
+      if (extraCoverage) box.append(element('p', extraCoverage, 'release-extra-coverage'));
       box.append(
         element(
           'p',

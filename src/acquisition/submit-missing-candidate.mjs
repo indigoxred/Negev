@@ -13,7 +13,7 @@ import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, t
 import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
-import { planPackBonuses } from './pack-bonus-plan.mjs';
+import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
@@ -55,7 +55,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
-  allowRestrictedBonuses = false,
+  allowRestrictedBonuses = false, packGroup, requireCompletePack = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
   renewQbittorrent, authorizeRequest,
   firstTimePolicy = 'strict', now = Date.now, prowlarr, qbittorrent }) {
@@ -145,8 +145,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   const bonus = await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
     loadDetail,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
-    requestedAliases:aliases});
+    requestedAliases:aliases,packExtras:packGroup?.extras});
   if (bonus.state === 'held') return inspectionResult(bonus);
+  if (requireCompletePack && selectedPackCoverage(packGroup.extras, bonus.bonusFiles).missingKeys.length) {
+    return held('release_preflight_unavailable');
+  }
   const mainPrepared={...prepared,files:bonus.mainFiles};
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
@@ -289,15 +292,45 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
   let selectedBonuses = ledger.getRecordedBonusPlan?.(reserved.attemptId);
+  if (packGroup?.packState === 'searching') {
+    if (typeof ledger.recordTorrentSelection !== 'function') return held('selection_journal_unavailable');
+    const fresh = await refreshBonusOwnership({ files: bonus.bonusFiles, readOwnership: readBonusOwnership });
+    const selected = ledger.recordTorrentSelection({ attemptId: reserved.attemptId,
+      hash: prepared.expected.hash, files: prepared.files, nowMs: now(),
+      groupPack: { requestId: request.id, groupId: packGroup.groupId, bonusFiles: fresh.files,
+        requiredExtras: requireCompletePack ? packGroup.extras : [],
+        expectedKeys: packGroup.extras.map(extra => extra.key),
+        excludableVideoNames: [...(mapped.excludedVideoNames ?? []),
+          ...bonus.skippedBonuses.map(file => file.name), ...bonus.bonusFiles.map(file => file.name)] } });
+    if (selected.state !== 'selection_recorded') return selected;
+    return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest,
+      attemptId: reserved.attemptId, candidate, prepared, nowMs: now(), now,
+      plannedFileNames: [...selectedFiles, ...selected.bonusFiles].map(file => file.name),
+      excludedFileNames: selected.excludedFileNames });
+  }
   if (!selectedBonuses && typeof ledger.recordBonusPlan === 'function') {
     const fresh=await refreshBonusOwnership({files:bonus.bonusFiles,readOwnership:readBonusOwnership});
     selectedBonuses=ledger.recordBonusPlan({attemptId:reserved.attemptId,hash:prepared.expected.hash,files:fresh.files,nowMs:now()});
   }
   if(selectedBonuses?.state==='held')return selectedBonuses;
-  const bonusFiles=selectedBonuses?.files??[];
+  let bonusFiles=selectedBonuses?.files??[];
+  const selectedAnchor = ledger.isSelectedPackAnchor?.(request.id) === true;
+  if (selectedAnchor && selectedBonuses) {
+    bonusFiles = ledger.getBonusPlan(reserved.attemptId);
+    if (packGroup?.packState === 'bound' && ledger.getAttempt(reserved.attemptId)?.status === 'reserved') {
+      const fresh = await refreshBonusOwnership({ files: bonusFiles, readOwnership: readBonusOwnership });
+      if (fresh.skipped.length) {
+        const excluded = ledger.excludeUnstartedBonuses({ attemptId: reserved.attemptId,
+          names: fresh.skipped.map(file => file.name), nowMs: now(), requireReserved: true });
+        if (excluded.state !== 'excluded') return excluded;
+        bonusFiles = fresh.files;
+      }
+    }
+  }
   const retainedVideos=[...selectedFiles,...bonusFiles].map(file=>file.name);
   const retainedNames=new Set(retainedVideos);
   const excludedVideos=[...new Set([...(mapped.excludedVideoNames??[]),
+    ...(selectedAnchor ? ledger.getExcludedBonusPlan(reserved.attemptId).map(file => file.name) : []),
     ...bonus.skippedBonuses.map(file=>file.name),
     ...bonus.bonusFiles.filter(file=>!retainedNames.has(file.name)).map(file=>file.name)])];
   const excludedSubtitles=exclusiveSubtitleNames(prepared.files,excludedVideos,retainedVideos);

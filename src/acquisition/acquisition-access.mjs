@@ -10,11 +10,25 @@ export async function checkAcquisitionAccess(authorizeRequest, input) {
   } catch { return held('restricted_or_unverified'); }
 }
 
+// Grouped work adds independent titles to an otherwise single-title send.
+// Refresh their authorization after provider I/O at the journal boundary.
+export async function recheckSelectedAcquisitionAccess(authorizeRequest, ledger, input) {
+  if (!authorizeRequest || !ledger.getSelectedExtraTargets) return null;
+  try {
+    const requestId = input.requestId ?? ledger.getAttempt(input.attemptId)?.requestId;
+    if (!requestId) return held('request_missing');
+    if (!ledger.getSelectedExtraTargets({ ...input, requestId }).length) return null;
+    return checkAcquisitionAccess(authorizeRequest, { ...input, requestId });
+  } catch { return held('restricted_or_unverified'); }
+}
+
 // No classification memo: every new reservation/add/start checks the current
 // catalogue and then the current owner. Existing send intents reconcile through
 // their normal journal paths without invoking this new-send authorization.
-export function createAcquisitionAccess({ readRequest, readAttempt, readUser, loadDetail, readBonuses }) {
-  if ([readRequest, readAttempt, readUser, loadDetail, readBonuses].some(value => typeof value !== 'function'))
+export function createAcquisitionAccess({ readRequest, readAttempt, readUser, loadDetail,
+  readBonuses, checkSelectedExtras = () => null }) {
+  if ([readRequest, readAttempt, readUser, loadDetail, readBonuses, checkSelectedExtras]
+    .some(value => typeof value !== 'function'))
     throw new TypeError('Acquisition access readers required');
   return async ({ requestId, attemptId } = {}) => {
     try {
@@ -33,6 +47,9 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
           return held('restricted_or_unverified');
         restricted ||= detail.restricted;
       }
+      const selectedExtras = await checkSelectedExtras({ requestId: request.id, attemptId });
+      if (selectedExtras?.state === 'held') return selectedExtras;
+      restricted ||= selectedExtras?.restricted === true;
       const current = owner(), latestRequest = readRequest(request.id);
       if (current?.id !== request.requesterId || latestRequest?.requesterId !== request.requesterId)
         return held('account_access_changed');

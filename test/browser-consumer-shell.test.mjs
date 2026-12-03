@@ -1775,7 +1775,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         'title synopsis and aliases share a compact column beside the facts');
       assert.match(detail, /Back to Discover/);
       assert.doesNotMatch(detail, /Recheck unknown entries in background/);
-      assert.match(detail, /Episode and Special options/);
+      assert.match(detail, /Film entries and extras/);
       assert.doesNotMatch(detail, /Choose a season or installment/);
       const originalTitleDetail = await dump(`${base}/#/title/99999`,
         join(dir, 'original-title-detail'));

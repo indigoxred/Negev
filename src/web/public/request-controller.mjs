@@ -2,6 +2,7 @@ import { requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquis
 import { preparationPresentation } from './request-feedback.mjs';
 import { watchingNextAirLabel } from './episode-schedule.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
+import { renderSeasonExtrasReceipt } from './season-extras-receipt.mjs';
 
 const requestDateFormat = new Intl.DateTimeFormat(undefined, {
   year: 'numeric', month: 'short', day: 'numeric',
@@ -14,6 +15,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   const watchPages = { key: null, loaded: false, oldestId: null, read: null };
   const historyPages = { key: null, loaded: false, oldestId: null, read: null };
   const preparationPages = { key: null, loaded: false, oldestId: null, read: null };
+  const extrasPages = { key: null, loaded: false, oldestId: null, read: null, nextBeforeId: null };
   const preferenceKey=(owner,group)=>`negev.history.${owner}.${group}`;
   function historyOpen(owner,group){
     const key=preferenceKey(owner,group);
@@ -452,6 +454,8 @@ export function createRequestController({ api, byId, element, message, posterIma
 
   function loadRequests({ silent = false } = {}) {
     if (!state.user) return;
+    const extras = byId('request-extras');
+    if (extras) extras.hidden = !!state.focusedRequestId;
     if (state.focusedRequestId) {
       requestResponses.preparing.invalidate();requestResponses.watching.invalidate();
       preparationPages.key = null;watchPages.key = null;
@@ -461,6 +465,64 @@ export function createRequestController({ api, byId, element, message, posterIma
     void loadPreparations(silent);
     void loadRequestView('watching', false, silent);
     void loadRequestView('history', false, silent);
+    void loadExtrasReceipts({ silent });
+  }
+
+  function clearExtrasReceipts({ close = true } = {}) {
+    const section = byId('request-extras');
+    if (!section) return;
+    byId('request-extras-list').replaceChildren();
+    byId('more-request-extras').hidden = true;
+    if (close) section.open = false;
+    Object.assign(extrasPages, { key: null, loaded: false, oldestId: null,
+      read: null, nextBeforeId: null });
+  }
+
+  async function loadExtrasReceipts({ append = false, silent = false } = {}) {
+    const section = byId('request-extras');
+    const userId = state.user?.id;
+    if (!section?.open || !userId || state.routePage !== 'requests' || state.focusedRequestId) return;
+    const session = sessionResponses.current();
+    const hideAdult = state.showAdult === false;
+    const key = `${session}:${userId}:${hideAdult}`;
+    const list = byId('request-extras-list');
+    const more = byId('more-request-extras');
+    if (extrasPages.key !== key) clearExtrasReceipts({ close: false });
+    if (extrasPages.read || append && extrasPages.nextBeforeId === null ||
+      silent && section.contains?.(document?.activeElement)) return;
+    extrasPages.key = key;
+    const read = {};
+    extrasPages.read = read;
+    const isCurrent = () => extrasPages.read === read && sessionResponses.isCurrent(session) &&
+      state.user?.id === userId && (state.showAdult === false) === hideAdult &&
+      state.routePage === 'requests' && !state.focusedRequestId && section.open;
+    if (!extrasPages.loaded) list.replaceChildren(element('p', 'Loading season extras…', 'muted'));
+    const beforeId = append ? extrasPages.nextBeforeId : null;
+    const url = `/api/request-groups${hideAdult ? '?hideAdult=true' : ''}`;
+    const suffix = beforeId === null ? '' : `${hideAdult ? '&' : '?'}beforeId=${beforeId}`;
+    more.disabled = true;
+    try {
+      const page = await readPages(url, suffix, append ? null : extrasPages.oldestId,
+        isCurrent, { beforeId });
+      if (!page || !isCurrent()) return;
+      if (!append) list.replaceChildren();
+      if (!append && page.items.length === 0) list.append(element('p',
+        'No season extras requests yet.', 'muted'));
+      for (const group of page.items) list.append(renderSeasonExtrasReceipt(element, group));
+      rememberPage(extrasPages, page.items, append);
+      extrasPages.nextBeforeId = page.nextBeforeId;
+      more.hidden = page.nextBeforeId == null;
+      if (append && more.hidden) list.lastElementChild?.focus();
+    } catch {
+      if (!isCurrent() || silent) return;
+      if (extrasPages.loaded) message('Season extras could not be refreshed. Try again.', true);
+      else list.replaceChildren(element('p', 'Could not load season extras. Select Refresh to try again.', 'muted'));
+    } finally {
+      if (extrasPages.read === read) {
+        extrasPages.read = null;
+        more.disabled = false;
+      }
+    }
   }
 
   async function loadPreparations(silent = false, append = false) {
@@ -550,5 +612,5 @@ export function createRequestController({ api, byId, element, message, posterIma
     if (document.hidden) return;
     loadRequests({ silent: true });
   }
-  return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests };
+  return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };
 }

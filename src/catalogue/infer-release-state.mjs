@@ -1,7 +1,7 @@
 const unknown = { state: 'unknown', confidence: 'none' };
 const inferred = (state) => ({ state, confidence: 'inferred' });
 
-function parsePartialDate(value, full = false) {
+export function parsePartialDate(value, full = false) {
   if (typeof value !== 'string' || !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value) ||
       (full && value.length !== 10)) return null;
   const [year, rawMonth, rawDay] = value.split('-').map(Number);

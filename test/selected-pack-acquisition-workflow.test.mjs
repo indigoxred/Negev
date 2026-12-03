@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+
+const regular = ['Example S01E01.mkv', 'Example S01E02.mkv'];
+const wanted = ['Example S00E21.mkv', 'Example S00E22.mkv'];
+const surplus = ['Example S00E23.mkv', 'Example - NCOP1.mkv', 'Example - NCOP1.en.ass'];
+const season = (guid, names, seeders) => ({
+  ...release(guid, '[G] Example Complete Batch 1080p', [1, 2], seeders), names,
+});
+
+test('a vanished listing safely reopens a provably unsent selected pack after restart', async t => {
+  let firstVisible = true, available = false;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21, 23], groupSpecials: [21],
+    visibleCandidate: row => firstVisible || row.guid !== 'vanished',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('vanished', [...regular, wanted[0]], 50),
+      season('replacement', [...regular, wanted[0], ...surplus], 10)] });
+  const held = await f.run();
+  assert.equal(held.reason, 'provider_unavailable');
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
+  assert.deepEqual(f.added, []);
+  firstVisible = false;
+  available = true;
+  f.reopen();
+  const recovered = await f.run({ pass: 2 });
+  assert.equal(recovered.state, 'stopped_observed', JSON.stringify({ recovered, previews: f.previews }));
+  assert.equal(recovered.attemptId, 2);
+  assert.deepEqual(f.added, ['replacement']);
+  assert.deepEqual(f.acquisitions.getBonusPlan(2).map(file => file.name), wanted.slice(0, 1));
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
+  assert.deepEqual(f.started, []);
+});
+
+test('a vanished listing with a prior dispatch intent keeps the original group claims fenced', async t => {
+  let firstVisible = true, available = false;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21], groupSpecials: [21],
+    visibleCandidate: row => firstVisible || row.guid !== 'vanished',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('vanished', [...regular, wanted[0]], 50),
+      season('replacement', [...regular, wanted[0]], 10)] });
+  assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.equal(f.records[1].metadata.hash, f.acquisitions.getTorrentSelection(1).torrentHash);
+  assert.equal(f.acquisitions.beginDispatch({ attemptId: 1, nowMs: NOW,
+    restricted: false }).sendNow, true);
+  firstVisible = false;
+  available = true;
+  f.reopen();
+  assert.equal((await f.run({ pass: 2 })).state, 'held');
+  assert.deepEqual(f.added, []);
+  assert.equal(f.acquisitions.getAttempt(1).status, 'dispatch_unknown');
+  assert.equal(f.acquisitions.getAttempt(2), null);
+  const [extra] = f.requests.getRequestGroup(1, f.group.id).extras;
+  assert.equal(extra.packAttemptId, 1);
+});
+
+test('an unsent selected pack relisted under another GUID can reuse its exact hash', async t => {
+  let firstVisible = true, available = false;
+  const names = [...regular, wanted[0]];
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21], groupSpecials: [21],
+    visibleCandidate: row => firstVisible || row.guid !== 'old-guid',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('old-guid', names, 50), season('new-guid', names, 10)] });
+  assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.deepEqual(f.added, []);
+  const originalHash = f.acquisitions.getTorrentSelection(1).torrentHash;
+  assert.equal(f.records[1].metadata.hash, originalHash);
+  firstVisible = false;
+  available = true;
+  f.reopen();
+  const recovered = await f.run({ pass: 2 });
+  assert.equal(recovered.state, 'stopped_observed', JSON.stringify(recovered));
+  assert.equal(recovered.attemptId, 2);
+  assert.equal(f.acquisitions.getAttempt(2).torrentHash, originalHash);
+  assert.equal(f.added.length, 1);
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).extras[0].packAttemptId, 2);
+});
+
+test('the complete selected pack beats a more seeded partial pack and resumes its frozen selection after reopen', async t => {
+  let available = false;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21, 22, 23], groupSpecials: [21, 22],
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [season('partial', [...regular, wanted[0]], 30),
+      season('complete', [...regular, ...wanted, ...surplus], 10)] });
+  const failed = await f.run();
+  assert.deepEqual(failed, { state: 'held', reason: 'provider_unavailable' });
+  assert.deepEqual(f.added, []);
+  const receipt = f.requests.getRequestGroup(1, f.group.id);
+  assert.equal(receipt.packState, 'bound');
+  assert.deepEqual(f.acquisitions.getBonusPlan(1).map(file => file.name), wanted);
+  assert.deepEqual(f.acquisitions.getTorrentSelection(1).excludedFileNames, [...surplus].sort());
+  for (const extra of receipt.extras) {
+    const rival = f.acquisitions.reserve({ requestId: extra.requestId, episodeIds: [extra.episodeId],
+      candidate: { indexerId: 3, guid: 'must-not-double-acquire' }, nowMs: NOW });
+    assert.equal(rival.reason, 'selected_extra_waiting');
+  }
+  f.reopen();
+  available = true;
+  const stopped = await f.run({ pass: 2 });
+  assert.equal(stopped.state, 'stopped_observed', JSON.stringify({ stopped, previews: f.previews }));
+  assert.equal(stopped.attemptId, 1);
+  assert.deepEqual(f.added, ['complete']);
+  const started = await f.runStart(stopped.attemptId);
+  assert.equal(started.state, 'start_unknown', JSON.stringify(started));
+  assert.deepEqual(f.startPriorities[0].filter(file => file.priority > 0).map(file => file.name).sort(),
+    [...regular, ...wanted].sort());
+  assert.deepEqual(f.started, ['complete']);
+});
+
+for (const retained of [1, 0]) {
+  test(`a selected pack covering ${retained} extras falls back only for uncovered children`, async t => {
+    const f = await fixture(t, { completed: true, registered: true,
+      requested: [1, 2], specials: [21, 22, 23], groupSpecials: [21, 22],
+      items: [season('ordinary', [...regular, ...wanted.slice(0, retained), ...surplus], 20)] });
+    const scanned = await f.run();
+    assert.equal(scanned.reason, 'season_pack_scan_complete');
+    const stopped = await f.run({ pass: 2, candidateOffset: scanned.nextCandidateOffset,
+      candidateFingerprint: scanned.nextCandidateFingerprint });
+    assert.equal(stopped.state, 'stopped_observed', JSON.stringify({ stopped, previews: f.previews }));
+    assert.deepEqual(f.added, ['ordinary']);
+    const receipt = f.requests.getRequestGroup(1, f.group.id);
+    assert.equal(receipt.packState, retained ? 'bound' : 'fallback');
+    for (const [index, extra] of receipt.extras.entries()) {
+      const result = f.acquisitions.reserve({ requestId: extra.requestId, episodeIds: [extra.episodeId],
+        candidate: { indexerId: 3, guid: 'independent-'+extra.episodeId }, nowMs: NOW });
+      if (index < retained) assert.equal(result.reason, 'selected_extra_waiting');
+      else assert.equal(result.state, 'reserved');
+    }
+  });
+}
+
+test('Manual runs the exact saved pack even when another covers more extras, and leaves a choice for its residual', async t => {
+  let available = false;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21, 22], groupSpecials: [21, 22],
+    groupParentMode: 'manual', groupResidualMode: 'manual',
+    readVersion: () => available ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    items: [{ ...season('explicit-pick', [...regular, wanted[0]], 10),
+      title: '[Manual] Example Complete Batch 1080p' },
+      season('complete-unselected', [...regular, ...wanted], 50)] });
+  f.setClock(NOW + 30 * 60_000);
+  const before = await f.run();
+  assert.equal(before.reason, 'release_selection_pending');
+  assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'searching');
+  const initial = f.selection.snapshot(f.requestId);
+  const listed = await f.selection.search(f.requestId);
+  const picked = listed.items.find(item => item.title.startsWith('[Manual]'));
+  assert.ok(picked);
+  const choice = await f.selection.choose(f.requestId, picked.token, initial.revision);
+  assert.equal(choice.state, 'updated', JSON.stringify(choice));
+  assert.equal((await f.run()).reason, 'provider_unavailable');
+  assert.equal(f.acquisitions.recoverUnlistedRequestGroupPack({ requestId: f.requestId,
+    candidates: [{ indexerId: 3, guid: 'complete-unselected' }], nowMs: NOW+30*60_000 }), null);
+  assert.equal(f.acquisitions.getAttempt(1).status, 'reserved');
+  available = true;
+  f.reopen();
+  const stopped = await f.run();
+  assert.equal(stopped.state, 'stopped_observed', JSON.stringify({ stopped, previews: f.previews }));
+  assert.deepEqual(f.added, ['explicit-pick']);
+  assert.deepEqual(f.acquisitions.getBonusPlan(stopped.attemptId).map(file => file.name), [wanted[0]]);
+  const receipt = f.requests.getRequestGroup(1, f.group.id);
+  const residual = receipt.extras[1];
+  assert.equal(f.requests.getReleaseControl(residual.requestId, NOW+30*60_000).phase, 'selecting');
+});
+
+test('a selected extra canceled while submit refreshes ownership rolls back bonus claims and manifest before add', async t => {
+  let reads = 0, cancelled;
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21], groupSpecials: [21],
+    items: [season('candidate', [...regular, wanted[0]], 10)],
+    onGroupBonusRead: ({ episodeId, requests, group }) => {
+      assert.equal(episodeId, 2021);
+      if (++reads === 2) cancelled = requests.cancelRequest({ requesterId: 1,
+        requestId: group.extras[0].requestId, nowMs: NOW });
+    },
+  });
+  const result = await f.run();
+  assert.equal(cancelled.state, 'cancelled');
+  assert.equal(result.reason, 'selected_extra_group_changed');
+  assert.deepEqual(f.added, []);
+  assert.deepEqual(f.acquisitions.getBonusPlan(1), []);
+  assert.equal(f.acquisitions.getTorrentSelection(1), null);
+  const retried = await f.run({ pass: 2 });
+  assert.equal(retried.state, 'stopped_observed');
+  assert.deepEqual(f.added, ['candidate']);
+  assert.deepEqual(f.acquisitions.getBonusPlan(1), []);
+  assert.deepEqual(f.acquisitions.getTorrentSelection(1).excludedFileNames, wanted.slice(0, 1));
+});
+
+test('an unsafe surplus file blocks a selected comprehensive pack before claiming or adding it', async t => {
+  const f = await fixture(t, { completed: true, registered: true,
+    requested: [1, 2], specials: [21], groupSpecials: [21],
+    items: [season('unsafe-supplier', [...regular, wanted[0], 'unexpected.exe'], 10)] });
+  const result = await f.run();
+  assert.equal(result.reason, 'season_pack_scan_complete');
+  assert.equal(f.previews[0]?.reason, 'unsafe_or_unselected_file');
+  assert.equal(f.acquisitions.inspectRequestAttempts(f.requestId).state, 'no_attempt');
+  assert.deepEqual(f.added, []);
+});

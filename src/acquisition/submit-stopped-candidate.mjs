@@ -6,7 +6,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { acquireAttemptOperation } from './attempt-operation-ownership.mjs';
-import { checkAcquisitionAccess } from './acquisition-access.mjs';
+import { checkAcquisitionAccess, recheckSelectedAcquisitionAccess } from './acquisition-access.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
 
@@ -93,6 +93,7 @@ async function submitOwnedCandidate({
 
   const expected = prepared.expected;
   let addAttempted = false;
+  let observedAt = () => nowMs;
   const bound = ledger.bindPreparedTorrent({ attemptId, candidate,
     hash: expected.hash, nowMs });
   if (bound.state === 'held') return bound;
@@ -137,7 +138,11 @@ async function submitOwnedCandidate({
     if (existing.length !== 0) return held('torrent_hash_in_use');
     const isolation = await checkMounts();
     if (isolation.state !== 'isolated_mount') return isolation;
-    const intent = ledger.beginDispatch({ attemptId, nowMs, restricted: access.restricted });
+    const refreshedAccess = await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { attemptId });
+    if (refreshedAccess?.state === 'held') return refreshedAccess;
+    if (refreshedAccess) observedAt = now;
+    const intent = ledger.beginDispatch({ attemptId, nowMs: observedAt(),
+      restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
     if (intent.state === 'held') return intent;
     if (intent.sendNow) {
       addAttempted = true;
@@ -199,7 +204,7 @@ async function submitOwnedCandidate({
       fetchImpl, timeoutMs, plannedFileNames, excludedFileNames, expectedFiles: metainfo.files, saveRoot });
   }
   if (observed.state !== 'manifest_safe') return observed;
-  const recorded = ledger.recordTorrent({ attemptId, hash: expected.hash, nowMs });
+  const recorded = ledger.recordTorrent({ attemptId, hash: expected.hash, nowMs: observedAt() });
   if (recorded.state !== 'torrent_observed') return recorded;
   return { state: 'stopped_observed', attemptId, hash: expected.hash,
     videos: observed.videos, subtitles: observed.subtitles };

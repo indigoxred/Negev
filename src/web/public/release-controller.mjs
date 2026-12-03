@@ -74,7 +74,7 @@ export function createReleaseController({
     await show(0);
   }
 
-  async function openSavedReleaseRequests(saved,mode) {
+  async function openSavedReleaseRequests(saved,mode,{searchImmediately=false}={}) {
     if(!state.releaseSearch)return;
     const session = sessionResponses.current();
     const route = location.hash;
@@ -83,7 +83,7 @@ export function createReleaseController({
       if(!state.user || !sessionResponses.isCurrent(session) || location.hash!==route)return;
       const item=jobs[index];if(!item)return;
       void releaseDialog.open({requestId:item.requestId,title:preferredDisplayTitle(item),
-        mode:mode==='manual'?'manual':'auto',reviewOnly:true,
+        mode:mode==='manual'?'manual':'auto',reviewOnly:!searchImmediately,
         next:index+1<jobs.length?()=>show(index+1):null});
     };
     show(0);

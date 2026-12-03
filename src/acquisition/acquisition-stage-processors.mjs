@@ -48,6 +48,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   verifyShokoSource,
   readRelatedTitles,
   ownershipGate = null, canAcquireRestrictedBonuses = () => false, authorizeRequest,
+  readSelectedBonusRelease = null,
   shoko, shokoMount = null, shokoSourcePath = null,
   providerFetchImpl = fetch, readPacer, now = Date.now,
   verifyHandoffMounts = verifyHandoffMountRoots,
@@ -89,6 +90,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       (typeof verifyStagingRoot !== 'function' && typeof inspectMounts !== 'function') ||
       (readPacer !== undefined && typeof readPacer?.afterBytes !== 'function') ||
       (readRelatedTitles !== undefined && typeof readRelatedTitles !== 'function') ||
+      (readSelectedBonusRelease !== null && typeof readSelectedBonusRelease !== 'function') ||
       (ownershipGate !== null && (typeof ownershipGate?.refresh !== 'function' ||
         typeof ownershipGate?.status !== 'function'))) {
     throw new TypeError('Invalid acquisition stage providers');
@@ -121,6 +123,37 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     readShokoEpisodeFiles({ baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
       anidbId, episodeId, purpose: 'handoff', fetchImpl });
   const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>readShokoEpisodeFiles({baseUrl:shoko.baseUrl,apiKey:shoko.apiKey,...target,purpose:'first_time',fetchImpl:providerFetchImpl})});
+  const selectedBonusOwnership = (extras, parentId) => {
+    if (!extras?.length || !ownershipGate && !readSelectedBonusRelease) return readBonusOwnership;
+    const selected = new Set(extras.map(extra => `${extra.anidbId}:${extra.episodeId}`));
+    const byTitle = Map.groupBy(extras, extra => extra.anidbId);
+    const ownershipChecks = new Map();
+    const releaseChecks = new Map();
+    return async target => {
+      if (selected.has(`${target.anidbId}:${target.episodeId}`)) {
+        if (target.anidbId !== parentId && ownershipGate) {
+          if (!ownershipChecks.has(target.anidbId)) {
+            ownershipChecks.set(target.anidbId, checkOwnership(target.anidbId));
+          }
+          const denied = await ownershipChecks.get(target.anidbId);
+          if (['sonarr_title_owned', 'sonarr_identity_unmapped'].includes(denied?.reason)) {
+            return { state: 'owned' };
+          }
+        }
+        if (readSelectedBonusRelease) {
+          if (!releaseChecks.has(target.anidbId)) {
+            releaseChecks.set(target.anidbId, readSelectedBonusRelease(byTitle.get(target.anidbId)));
+          }
+          const release = (await releaseChecks.get(target.anidbId)).get(target.episodeId);
+          if (['selected_extra_not_released', 'selected_extra_release_unknown'].includes(release?.reason)) {
+            return { state: 'uncertain' };
+          }
+        }
+        // Temporary read failures still go through the fresh new-send guard.
+      }
+      return readBonusOwnership(target);
+    };
+  };
   const checkExisting = (verified, fetchImpl = providerFetchImpl) =>
     checkExistingShokoBatch({ verified,
       readEpisode: (target) => readHandoffEpisode(target, fetchImpl),
@@ -265,6 +298,13 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           return {torrentHash:attempt?.torrentHash,files:plan};
         },
         preferRegisteredCorrespondence: true,
+        ...(pureMode && acquisitions.getRequestGroupPack ? {
+          readRequestGroupPack: acquisitions.getRequestGroupPack.bind(acquisitions),
+          readBoundRequestGroupPack: acquisitions.getBoundRequestGroupPack?.bind(acquisitions),
+          isSelectedPackAnchor: acquisitions.isSelectedPackAnchor?.bind(acquisitions),
+          recoverUnlistedRequestGroupPack: acquisitions.recoverUnlistedRequestGroupPack?.bind(acquisitions),
+          fallbackRequestGroupPack: acquisitions.fallbackRequestGroupPack.bind(acquisitions),
+        } : {}),
         readPublicCoverage,
         inspectCandidateTargets: acquisitions.inspectCandidateTargets?.bind(acquisitions),
         ...(recognitionRecoveries ? {
@@ -280,7 +320,8 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           return submitMissingCandidate({ request, ...selected, authorizeRequest,
             releaseQueries, readEvidence, readPublicCoverage, offlineLookup,
             readRelatedTitles: relatedTitleReader, loadDetail: input=>loadDetail(input),
-            readVideoExtensions, readBonusOwnership: pureMode?readBonusOwnership:undefined,
+            readVideoExtensions, readBonusOwnership: pureMode
+              ? selectedBonusOwnership(selected.packGroup?.extras, request.anidbId) : undefined,
             allowRestrictedBonuses: canAcquireRestrictedBonuses(request)===true,
             ledger: acquisitions, firstTimePolicy,
             renewQbittorrent,
@@ -307,12 +348,13 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       }
       const ownership = await checkOwnership(request.anidbId);
       if (ownership) return ownership;
+      const relatedExtras = acquisitions.getSelectedExtraTargets?.({ requestId: request.id, attemptId });
       return processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest,
         stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
         verifyStagingRoot, realpathImpl,
         readEvidence, readPublicCoverage, publicLibraryIds: publicLibraryIds(request.kind),
         readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries,
-        readVideoExtensions, readBonusOwnership,
+        readVideoExtensions, readBonusOwnership: selectedBonusOwnership(relatedExtras, request.anidbId),
         fetchImpl, renewQbittorrent, now });
     },
     async processCompletion({ attemptId, qbittorrent, fetchImpl,

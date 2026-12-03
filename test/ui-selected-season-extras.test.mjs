@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createDetailEpisodeControls } from '../src/web/public/detail-episodes.mjs';
+import { createRequestKeyStore } from '../src/web/public/request-key.mjs';
+import { createRequestController } from '../src/web/public/request-controller.mjs';
+import { createResponseEpoch } from '../src/web/public/response-epoch.mjs';
+import { compactReleaseRow } from '../src/web/public/release-row.mjs';
+import { descendants, element } from './helpers/controller-dom.mjs';
+import { details, seriesFixture, settle } from './helpers/series-controller-fixture.mjs';
+
+const options = [
+  { anidbId: 42, episodeId: 201, kind: 'special', title: 'After the Journey',
+    label: 'Special S21', relation: 'same_title', availability: 'unconfirmed' },
+  { anidbId: 43, episodeId: 301, kind: 'ova', title: 'Side-story OVA',
+    label: 'Episode 1', relation: 'side_story', availability: 'available' },
+  { anidbId: 44, episodeId: 401, kind: 'movie', title: 'The New Film',
+    label: 'Main film', relation: 'side_story', availability: 'upcoming', airDate: '2027-12-05' },
+  { anidbId: 45, episodeId: 501, kind: 'ona', title: 'Web Story',
+    label: 'Episode 1', relation: 'side_story', availability: 'unconfirmed' },
+];
+
+function fixture({ entries, data, releaseSearch = true, save, read } = {}) {
+  const reads = [], posts = [];
+  const x = seriesFixture({ entries, data, releaseSearch, api: async (url, init) => {
+    if (init?.method !== 'POST') {
+      reads.push(url);
+      return read ? read(url) : { state: 'extras', options };
+    }
+    const body = JSON.parse(init.body);
+    posts.push({ url, body });
+    if (url === '/api/requests/seasons') return { items: [] };
+    if (save) return save(body);
+    return { state: 'saved', group: { id: 7, parentRequestId: body.includeSeason ? 90 : null,
+      packState: 'pending', extras: body.extras.map(entry => ({
+        ...options.find(choice => choice.episodeId === entry.episodeId), requestId: 91,
+        status: entry.episodeId === 401 ? 'waiting_release' : 'pending',
+      })) } };
+  } });
+  return { ...x, reads, posts, option: id => x.find(`.season-extra-option[data-episode-id="${id}"]`)?.children[0],
+  async chooseSeason(id = 42) {
+    await x.find('.season-request-trigger').click();
+    const row = x.find(`.season-request-row[data-anidb-id="${id}"]`);
+    row.children[0].checked = true;
+    await row.children[0].emit('change');
+  },
+  async showOptions() {
+    const chooser = x.find('.season-extras-chooser');
+    assert.ok(chooser, 'the season offers an extras disclosure');
+    chooser.open = true;
+    await chooser.emit('toggle');
+    await settle();
+  } };
+}
+
+async function choose(input) {
+  assert.ok(input, 'the exact episode is visible');
+  assert.equal(input.disabled, false);
+  input.checked = true;
+  await input.emit('change');
+}
+
+test('a single-season Auto request saves only the explicitly selected exact extras', async () => {
+  const x = fixture({ entries: [42, 44] });
+  await x.chooseSeason();
+  await x.showOptions();
+  assert.deepEqual(x.reads, ['/api/catalogue/42/extras']);
+  assert.equal(x.option(301).disabled, true, 'already playable OVA stays visible and cannot be selected');
+  await choose(x.option(201));
+  await choose(x.option(401));
+  assert.equal(x.find('.season-request-row[data-anidb-id="44"]').children[0].disabled, true);
+  await x.button('Auto-Pick').click();
+  await settle();
+  assert.deepEqual(x.posts, [{ url: '/api/request-groups', body: {
+    anidbId: 42, includeSeason: true, requestKey: 'key', releaseMode: 'auto', residualMode: 'auto',
+    extras: [{ anidbId: 42, episodeId: 201 }, { anidbId: 44, episodeId: 401 }],
+  } }]);
+  const receipt = x.find('.season-extras-receipt');
+  assert.match(receipt.textContent, /After the Journey/);
+  assert.match(receipt.textContent, /The New Film.*Waiting for release/);
+  assert.ok(descendants(receipt).some(node => node.tag === 'a' && node.href.includes('91')));
+});
+
+test('opening and reading optional extras leaves the regular Auto request command unchanged', async () => {
+  const x = fixture();
+  await x.chooseSeason();
+  assert.deepEqual(x.reads, []);
+  await x.showOptions();
+  await x.button('Auto-Pick').click();
+  assert.deepEqual(x.posts, [{ url: '/api/requests/seasons', body: {
+    seasons: [{ anidbId: 42, releaseMode: 'auto_review', requestKey: 'key' }],
+  } }]);
+});
+
+test('the extras picker follows the current account’s 18+ display preference', async () => {
+  const x = fixture({ read: () => ({ state: 'extras', options: options.map(option => ({
+    ...option, restricted: option.episodeId === 401,
+  })) }) });
+  x.view.state.showAdult = false;
+  await x.chooseSeason();
+  await x.showOptions();
+  assert.ok(x.option(201));
+  assert.equal(x.option(401), undefined);
+});
+
+test('choosing a second edition of a related film keeps only its exact entry', async () => {
+  const x = fixture({ read: () => ({ state: 'extras', options: [options[2], {
+    ...options[2], episodeId: 402, label: 'Alternate edition',
+  }] }) });
+  await x.chooseSeason();
+  await x.showOptions();
+  await choose(x.option(401));
+  await choose(x.option(402));
+  assert.equal(x.option(401).checked, false);
+  await x.button('Auto-Pick').click();
+  assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 44, episodeId: 402 }]);
+});
+
+for (const watched of [false, true]) test(`an ${watched ? 'already watched' : 'already playable'} season can request an extra on its own`, async () => {
+  const x = fixture({ data: details(42, { regularSeason: { total: 1, verified: 1 },
+    futureEpisodesMonitored: watched }), releaseSearch: false });
+  const trigger = x.button('Request extras');
+  assert.ok(trigger && !trigger.hidden);
+  await trigger.click();
+  await settle();
+  await choose(x.option(501));
+  await x.button('Request selected extras').click();
+  assert.equal(x.posts[0].url, '/api/request-groups');
+  assert.equal(x.posts[0].body.includeSeason, false);
+  assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 45, episodeId: 501 }]);
+});
+
+for (const fallback of [false, true]) test(`Manual extras ${fallback ? 'offers Auto only for explicitly selected remainder' : 'preserves manual selection of the remainder by default'}`, async () => {
+  const x = fixture();
+  await x.chooseSeason();
+  await x.showOptions();
+  await choose(x.option(201));
+  await x.button('Manual Pick').click();
+  assert.deepEqual(x.posts, [], 'manual fallback is reviewed before saving');
+  const allowAuto = x.find('.season-extra-fallback').children[0];
+  assert.equal(allowAuto.checked, false);
+  if (fallback) await choose(allowAuto);
+  await x.button('Save and choose release').click();
+  await settle();
+  assert.equal(x.posts[0].body.releaseMode, 'manual');
+  assert.equal(x.posts[0].body.residualMode, fallback ? 'auto' : 'manual');
+  assert.deepEqual(x.opened.map(job => [job.mode, job.jobs.map(request => request.requestId)]),
+    [['manual', [90]]]);
+});
+
+test('a pending group key can survive reload without colliding with a season or changed extras', () => {
+  const storage = new Map();
+  let n = 0;
+  const config = { storage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key) }, createKey: () => `key-${++n}` };
+  const store = createRequestKeyStore(config), season = { userId: 7, anidbId: 42 };
+  const choice = { ...season, selection: 'group-1-manual-auto-42_201.44_401' };
+  const first = store.pending(choice);
+  assert.equal(createRequestKeyStore(config).pending(choice), first);
+  assert.notEqual(store.pending(season), first);
+  assert.notEqual(store.pending({ ...choice, selection: 'group-1-manual-manual-42_201.44_401' }), first);
+  store.saved(choice, first);
+  assert.notEqual(store.pending(choice), first);
+});
+
+test('episode controls separate narrative Specials from hidden credits and previews', () => {
+  const panel = element(), episodes = [
+    { id: 1, number: 1, type: 'Episode', title: 'The Beginning' },
+    { id: 2, number: 3, type: 'Credit', title: 'Ending 1a' },
+    { id: 3, number: 21, type: 'Special', title: 'Episode S21' },
+    { id: 4, number: 5, type: 'Trailer', title: 'First Preview' },
+  ];
+  createDetailEpisodeControls({ api: async () => ({ state: 'unknown' }), data: { kind: 'series', restricted: false },
+    element, isCurrentDetail: () => true, item: { anidbId: 42 }, panel,
+    pager: { episodes, nextPage: null }, notReleased: false });
+  const group = (name) => panel.querySelectorAll('optgroup').find(node => node.label === name);
+  assert.match(group('Episodes')?.textContent, /The Beginning/);
+  assert.match(group('Season extras')?.textContent, /Special S21/);
+  const supplemental = panel.querySelector('.episode-supplemental');
+  assert.equal(supplemental.open, false);
+  assert.match(supplemental.textContent, /Ending 1a/);
+  assert.match(supplemental.textContent, /First Preview/);
+  assert.equal(supplemental.querySelectorAll('button').length, 1, 'supplemental entries can only be checked');
+});
+
+test('My Requests reads durable extras receipts on demand and pages older receipts', async () => {
+  const state = { user: { id: 7 }, routePage: 'requests', showAdult: true };
+  const sessionResponses = createResponseEpoch();
+  const nodes = new Map(['request-extras', 'request-extras-list', 'more-request-extras'].map(id => [id, element()]));
+  const reads = [];
+  const requests = createRequestController({ state, sessionResponses, element, byId: id => nodes.get(id),
+    api: async (url) => {
+      reads.push(url);
+      const id = reads.length === 1 ? 8 : 7;
+      return { items: [{ id, anidbId: 42, parentRequestId: id === 8 ? 90 : null,
+        extras: [{ title: id === 8 ? 'ONA side story' : 'Film side story', requestId: 92,
+          status: id === 8 ? 'pending_verification' : 'available' }] }], nextBeforeId: id === 8 ? 8 : null };
+    } });
+  assert.equal(typeof requests.loadExtrasReceipts, 'function');
+  await requests.loadExtrasReceipts();
+  assert.deepEqual(reads, [], 'closed receipt section does not fetch');
+  nodes.get('request-extras').open = true;
+  await requests.loadExtrasReceipts();
+  assert.match(nodes.get('request-extras-list').textContent, /ONA side story.*Verifying in the Library/);
+  await requests.loadExtrasReceipts({ append: true });
+  assert.deepEqual(reads, ['/api/request-groups', '/api/request-groups?beforeId=8']);
+  assert.match(nodes.get('request-extras-list').textContent, /ONA side story.*Film side story.*Playable in Plex/);
+  assert.equal(nodes.get('more-request-extras').hidden, true);
+  requests.clearExtrasReceipts();
+  assert.doesNotMatch(nodes.get('request-extras-list').textContent, /side story/);
+});
+
+test('My Requests clears late receipts and filters the new read after 18+ display changes', async () => {
+  const state = { user: { id: 7 }, routePage: 'requests', showAdult: true };
+  const sessionResponses = createResponseEpoch();
+  const nodes = new Map(['request-extras', 'request-extras-list', 'more-request-extras'].map(id => [id, element()]));
+  nodes.get('request-extras').open = true;
+  const reads = [];
+  let finish;
+  const requests = createRequestController({ state, sessionResponses, element, byId: id => nodes.get(id),
+    api: async url => {
+      reads.push(url);
+      return url.includes('hideAdult') ? { items: [], nextBeforeId: null }
+        : new Promise(resolve => { finish = resolve; });
+    } });
+  const late = requests.loadExtrasReceipts();
+  state.showAdult = false;
+  await requests.loadExtrasReceipts();
+  finish({ items: [{ id: 7, extras: [{ title: 'Restricted extra', status: 'available' }] }], nextBeforeId: null });
+  await late;
+  assert.deepEqual(reads, ['/api/request-groups', '/api/request-groups?hideAdult=true']);
+  assert.doesNotMatch(nodes.get('request-extras-list').textContent, /Restricted extra/);
+});
+
+test('Manual Pick shows grouped file coverage before confirming the release', async () => {
+  let choices = 0;
+  const row = compactReleaseRow({ element, candidate: { title: 'Example season pack', eligible: true, size: 8000 },
+    inspect: async () => ({ state: 'preflight', files: [{ name: 'Example 01.mkv', episodeIds: [1] }],
+      episodeIds: [1], selectedExtraCoverage: { covered: 1, total: 2 } }),
+    choose: async () => { choices++; }, isCurrent: () => true, isBusy: () => false,
+    setBusy() {}, onError: error => error.message, onSelected() {} });
+  const pick = row.querySelector('.release-pick');
+  await pick.click();
+  assert.equal(choices, 0);
+  assert.equal(pick.textContent, 'Confirm release');
+  assert.equal(row.querySelector('details').open, true);
+  assert.match(row.textContent, /1 of 2 selected extras covered.*1 will need a separate release/);
+  await pick.click();
+  assert.equal(choices, 1);
+});
