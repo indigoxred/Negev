@@ -298,6 +298,24 @@ export async function processShokoRescan({ item, ledger, importRoot,
         deferFile('held', 'shoko_provider_unavailable'); continue;
       }
       if (moved.state === 'ambiguous') {
+        // Reconfirm a previously positive pathname before parking the file
+        // for review. It may have disappeared between two bounded slices.
+        const vanished = [];
+        let interrupted = false;
+        for (const fileId of new Set(moved.fileIds)) {
+          if (!matchesHere.has(fileId)) continue;
+          const confirmed = await confirmMatch(fileId);
+          if (confirmed === null) { interrupted = true; break; }
+          if (!confirmed) vanished.push(matchesHere.get(fileId).key);
+        }
+        if (interrupted || vanished.length) {
+          for (const key of vanished) probeProgress.delete(key);
+          const previous = movedResume?.progress;
+          const progress = (previous?.step === 'ids' || previous?.step === 'confirm') && previous.ids
+            ? { step: 'ids', ids: previous.ids } : { step: matches.length ? 'path' : 'basename' };
+          resume = remember({ phase: 'moved', progress });
+          break files;
+        }
         reviewHold('shoko_identity_ambiguous'); review = true; continue;
       }
       if (moved.state === 'linked' && (!prior || prior.fileId === moved.fileId)) {
