@@ -222,9 +222,8 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         findFileIds: async ({anidbId,episodeId}) => {
           const result=await readShokoEpisodeFiles({baseUrl:shoko.baseUrl,apiKey:shoko.apiKey,
             anidbId,episodeId,purpose:'rescan',fetchImpl:providerFetchImpl});
-          if(result.state==='not_imported')return [];
           if(result.state!=='file_ids')throw Error('Shoko episode unavailable');
-          return result.fileIds;
+          return { fileIds: result.fileIds, fingerprint: result.fingerprint };
         },
         rescan: ({ fileId }) => requestShokoFileRescan({
           baseUrl: shoko.baseUrl, apiKey: shoko.apiKey, fileId,

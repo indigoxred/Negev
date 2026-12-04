@@ -43,6 +43,9 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   };
 
   let step = previous?.step ?? (initialMatches.length ? 'path' : 'basename');
+  let pathIds = previous?.pathIds ?? [];
+  const canNominate = typeof findFileIds === 'function';
+  const canReadExact = typeof readFileById === 'function';
   if (step === 'path' || step === 'basename') {
     let rows = initialMatches;
     if (step === 'basename') {
@@ -55,28 +58,36 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
         new Set(rows.map(row => row?.ID)).size !== rows.length) return unavailable;
     const candidates = rows.map(file => candidate(file));
     if (candidates.includes(undefined)) return unavailable;
-    const result = await decide(candidates, { step });
-    if (result.state !== 'none') return result;
+    // A basename lookup cannot see another record that points to a renamed
+    // hardlink. Resolve all nominated IDs through the same exact-file reads.
+    if (!canNominate && !canReadExact) return decide(candidates, { step });
+    pathIds = candidates.filter(Boolean).map(file => file.ID);
     step = 'episode';
   }
-  if (typeof readFileById !== 'function' || typeof findFileIds !== 'function') return none;
+  if (!canNominate || !canReadExact || !validIds(pathIds)) return unavailable;
   const nominate = async () => {
     let result;
     try { result = await findFileIds(); } catch { return null; }
-    if (!validIds(result)) return null;
-    const ids = priorFileId !== null && !result.includes(priorFileId)
-      ? [...result, priorFileId] : result;
-    return validIds(ids) ? ids : null;
+    const legacy = Array.isArray(result);
+    const fileIds = legacy ? result : result?.fileIds;
+    const fingerprint = legacy ? null : result?.fingerprint;
+    if (!validIds(fileIds) || !legacy && !/^[a-f0-9]{64}$/.test(fingerprint ?? '')) return null;
+    const ids = [...new Set([...fileIds, ...pathIds, ...(priorFileId === null ? [] : [priorFileId])])];
+    return validIds(ids) ? { ids, fingerprint } : null;
   };
   let ids = previous?.ids;
+  let fingerprint = previous?.fingerprint ?? null;
   if (step === 'episode') {
-    if (!canRead()) return continuation({ step });
-    ids = await nominate();
+    if (!canRead()) return continuation({ step, pathIds });
+    const current = await nominate();
+    if (!current) return unavailable;
+    ({ ids, fingerprint } = current);
     step = 'ids';
   }
   // Older confirm-only checkpoints discarded the other nominated IDs.
   if (step === 'confirm') return continuation({ step: 'episode' });
   if (step !== 'ids' || !validIds(ids)) return unavailable;
+  const checkpoint = { step, ids, pathIds, fingerprint };
   const saved = previous?.step === 'ids' ? previous : null;
   const candidates = [...(saved?.candidates ?? [])];
   const refreshThrough = saved?.refreshThrough ?? candidates.length;
@@ -90,7 +101,7 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   // required for the result. A physical cutoff refreshes the provider rows
   // on the next turn while keeping only provisional path probe progress.
   for (let index = candidates.length; index < ids.length; index++) {
-    if (!canRead()) return continuation({ step, ids, candidates });
+    if (!canRead()) return continuation({ ...checkpoint, candidates });
     const prepared = await readCandidate(ids[index]);
     if (prepared === undefined) return unavailable;
     candidates.push(prepared);
@@ -98,18 +109,19 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   // Records buffered while waiting for another ID may have gained or lost a
   // Shoko location. Refresh them after the full competing set has been read.
   for (let refreshed = saved?.refreshed ?? 0; refreshed < refreshThrough; refreshed++) {
-    if (!canRead()) return continuation({ step, ids, candidates, refreshThrough, refreshed });
+    if (!canRead()) return continuation({ ...checkpoint, candidates, refreshThrough, refreshed });
     const prepared = await readCandidate(ids[refreshed]);
     if (prepared === undefined) return unavailable;
     candidates[refreshed] = prepared;
   }
   if (saved) {
-    if (!canRead()) return continuation({ step, ids, candidates, refreshThrough, refreshed: refreshThrough });
+    if (!canRead()) return continuation({ ...checkpoint, candidates, refreshThrough, refreshed: refreshThrough });
     const current = await nominate();
     if (!current) return unavailable;
-    if (current.length !== ids.length || !ids.every(id => current.includes(id))) {
-      return continuation({ step, ids: current });
+    if (current.fingerprint !== fingerprint || current.ids.length !== ids.length ||
+        !ids.every(id => current.ids.includes(id))) {
+      return continuation({ ...checkpoint, ...current });
     }
   }
-  return decide(candidates, { step, ids });
+  return decide(candidates, checkpoint);
 }

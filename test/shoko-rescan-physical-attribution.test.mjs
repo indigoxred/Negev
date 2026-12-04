@@ -16,6 +16,68 @@ import { probePureMovedFile } from '../src/acquisition/observe-pure-move-import.
 
 const processShokoRescan = options => runShokoRescan(withRescanPublicProof(options));
 
+for (const nomination of ['ambiguous', 'original only', 'empty', 'unavailable', 'over limit']) {
+  test(`a basename match requires complete episode nominations: ${nomination}`, async () => {
+    const x = await fixture({ count: 1 });
+    let ledger = x.rescan;
+    try {
+      const [video] = x.files;
+      const basename = path.posix.basename(video.name);
+      const anime = path.join(x.root, 'Anime');
+      const published = path.join(anime, basename);
+      await mkdir(anime);
+      await rename(path.join(x.root, 'original.mkv'), published);
+      if (nomination === 'ambiguous') await link(published, path.join(anime, 'renamed.mkv'));
+      const rows = new Map([[81, basename], [82, 'renamed.mkv']].map(([id, name]) => [id, {
+        ID: id, Size: video.size, Locations: [{ AbsolutePath: `/pure/Anime/${name}`, IsAccessible: true }],
+        SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }],
+      }]));
+      let clock = 1_000_000;
+      let episodeReads = 0;
+      let result;
+      for (let turn = 0; turn < 9; turn++) {
+        const [item] = ledger.listDue({ nowMs: clock });
+        if (!item) break;
+        result = await processShokoRescan({ item, ledger, nowMs: clock, now: () => clock,
+          importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
+          readQueue: async () => ({ state: 'queue_idle_unverified' }),
+          readFile: async ({ sourcePath }) => sourcePath === `/${basename}` ? [rows.get(81)] : [],
+          findFileIds: async () => {
+            episodeReads++;
+            if (nomination === 'unavailable') throw new Error('provider unavailable');
+            if (nomination === 'over limit') return Array.from({ length: 11 }, (_, index) => 81 + index);
+            if (nomination === 'empty') return [];
+            return nomination === 'original only' ? [81] : [81, 82];
+          },
+          readFileById: async ({ fileId }) => {
+            clock += 8100;
+            return rows.get(fileId);
+          },
+          rescan: async () => assert.fail('unexpected rescan'),
+          verifyPlex: async ({ fileId }) => ({ state: 'available', fileId }),
+        });
+        ledger.close();
+        ledger = openShokoRescanLedger(x.dbPath);
+        clock += 60_000;
+      }
+      assert.ok(episodeReads > 0);
+      if (['original only', 'empty'].includes(nomination)) {
+        assert.equal(result.state, 'linked');
+        assert.equal(ledger.getFile(x.attemptId, video.name)?.fileId, 81);
+      } else if (nomination === 'ambiguous') {
+        assert.equal(result.state, 'rescan_unresolved');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      } else {
+        assert.equal(result.reason, 'shoko_provider_unavailable');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      }
+    } finally {
+      ledger.close(); x.moves.close(); x.acquisition.close();
+      await rm(x.root, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const scenario of [
   { name: 'a previously missed ID gains the published hardlink', initiallyLinked: false,
     mutate: true, firstProbeMs: 8100, expected: 'rescan_unresolved' },
@@ -231,7 +293,8 @@ for (const mode of ['linked', 'ambiguous', 'wrong_inode', 'competing_hardlink'])
   });
 }
 
-test('a changing moved candidate yields to the next pack member across restarts', async () => {
+for (const reviewFirst of [false, true]) {
+test(`a ${reviewFirst ? 'reviewed' : 'changing moved'} candidate yields to the next pack member across restarts`, async () => {
   const x = await fixture({ count: 2, physicalFileCount: 2 });
   let ledger = x.rescan;
   try {
@@ -253,10 +316,19 @@ test('a changing moved candidate yields to the next pack member across restarts'
       await processShokoRescan({ item, ledger, nowMs: clock, now: () => clock,
         importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
         readQueue: async () => ({ state: 'queue_idle_unverified' }),
-        readFile: async ({ sourcePath }) => sourcePath === '/' + path.basename(second.name)
-          ? [row(second, 83, [path.basename(second.name)])] : [],
+        readFile: async ({ sourcePath }) => {
+          if (reviewFirst && sourcePath.endsWith(`/${first.name}`)) {
+            return [81, 82].map(fileId => ({ ...row(first, fileId, []),
+              Locations: [{ AbsolutePath: sourcePath, IsAccessible: true }] }));
+          }
+          if (sourcePath !== '/' + path.basename(second.name)) return [];
+          if (reviewFirst) clock += 8100;
+          return [row(second, 83, [path.basename(second.name)])];
+        },
         findFileIds: async ({ episodeId }) => episodeId === 1001 ? [81, 82] : [],
-        readFileById: async ({ fileId }) => row(first, fileId, [`changing-${fileId}-${turn}.mkv`]),
+        readFileById: async ({ fileId }) => fileId === 83
+          ? row(second, 83, [path.basename(second.name)])
+          : row(first, fileId, [`changing-${fileId}-${turn}.mkv`]),
         probeImpl: async input => {
           const observed = await probePureMovedFile(input);
           if (input.filePath !== sibling) clock += 8100;
@@ -267,26 +339,29 @@ test('a changing moved candidate yields to the next pack member across restarts'
       });
       ledger.close();
       ledger = openShokoRescanLedger(x.dbPath);
-      clock += 60_000;
+      clock += reviewFirst ? 300_000 : 60_000;
     }
     assert.equal(ledger.getFile(x.attemptId, first.name), null);
     assert.equal(ledger.getFile(x.attemptId, second.name)?.fileId, 83);
-    assert.equal(ledger.getAttemptStatus(x.attemptId), 'pending');
+    assert.equal(ledger.getAttemptStatus(x.attemptId), reviewFirst ? 'review' : 'pending');
     assert.equal(scans, 0);
   } finally {
     ledger.close(); x.moves.close(); x.acquisition.close();
     await rm(x.root, { recursive: true, force: true });
   }
 });
+}
 
 for (const scenario of ['old_first','incoming_first','only_old_public','offline_sibling',
-  'unreadable_sibling','truncated_path','provider_failure','wrong_link']) {
+  'unreadable_sibling','truncated_path','provider_failure','wrong_link','location_revision']) {
   test(`production rescan adapter retains exact physical recovery evidence: ${scenario}`,async()=>{
     const x=await fixture({count:1});
     try {
       const video=x.files[0],dir=path.join(x.root,'Anime');await mkdir(dir);
       await rename(path.join(x.root,'original.mkv'),path.join(dir,'renamed.mkv'));
       await writeFile(path.join(dir,'old.mkv'),Buffer.alloc(video.size,2));
+      const changesLocation = scenario === 'location_revision';
+      if (changesLocation) await link(path.join(dir, 'renamed.mkv'), path.join(dir, 'alias.mkv'));
       const paths=scenario==='incoming_first'?['/pure/Anime/renamed.mkv','/pure/Anime/old.mkv']:
         ['/pure/Anime/old.mkv','/pure/Anime/renamed.mkv'];
       const raw={ID:81,Size:video.size,IsIgnored:false,
@@ -298,6 +373,13 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
         Locations:paths.map(AbsolutePath=>({FileID:81,AbsolutePath,IsAccessible:true})),
         SeriesIDs:[{SeriesID:{ID:99,AniDB:scenario==='wrong_link'?43:42},EpisodeIDs:[{AniDB:1001}]}]};
       const sibling={...raw,ID:82,Locations:[{FileID:82,AbsolutePath:'/pure/offline.mkv',IsAccessible:false}]};
+      let episodeReads = 0, clock = 1000000;
+      const currentFile = fileId => {
+        if (!changesLocation) return fileId === 81 ? raw : sibling;
+        const name = fileId === 82 ? 'renamed.mkv' : episodeReads > 1 ? 'alias.mkv' : 'old.mkv';
+        return { ...raw, ID: fileId, Locations: [{ FileID: fileId,
+          AbsolutePath: `/pure/Anime/${name}`, IsAccessible: true }] };
+      };
       const shoko={state:'ok',complete:true,shokoEpisodeId:555,shokoSeriesId:99,
         files:[{fileId:81,anidbId:42,anidbFileId:800,episodeIds:[1001],coverage:[{episodeId:1001,start:0,end:100}],
           size:video.size,sourcePaths:paths}]};
@@ -309,8 +391,8 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
       let scans=0,exactReads=0;const proofs=[];const noop=async()=>null;
       const requests=openRequestLedger(x.dbPath);
       try {
-        const stages=createAcquisitionStageProcessors({requests,acquisitions:x.acquisition,
-          handoffs:{getHandoff:()=>null},pureMode:true,pureMoves:x.moves,shokoRescans:x.rescan,
+        const stages=ledger=>createAcquisitionStageProcessors({requests,acquisitions:x.acquisition,
+          handoffs:{getHandoff:()=>null},pureMode:true,pureMoves:x.moves,shokoRescans:ledger,
           discoverCandidates:noop,previewCandidate:noop,loadDetail:noop,releaseQueries:noop,
           readEvidence:noop,readPublicCoverage:noop,realpathImpl:noop,verifyShokoSource:async()=>({state:'verified_shoko_source'}),
           stagingHostPath:'/staging',qbitStagingRoot:'/Downloads/negev',holdingRoot:'/holding',
@@ -318,22 +400,47 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
           verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'}),ensureImportRoot:async()=>({state:'import_child_ready'}),
           publicSections:{episode:[102],movie:[]},prowlarr:{baseUrl:'http://prowlarr/',apiKey:'synthetic',indexerIds:[7]},
           shoko:{baseUrl:'http://shoko/',apiKey:'synthetic',providerId:'AniDB'},
-          shokoMount:{appRoot:'/pure',localRoot:x.root},now:()=>1000000,
+          shokoMount:{appRoot:'/pure',localRoot:x.root},now:()=>clock,
           providerFetchImpl:async(url,options)=>{
             if(options.method==='POST'){scans++;throw Error('already linked files must not be rescanned');}
             if(url.pathname==='/api/v3/File/PathEndsWith')return Response.json(
               scenario==='truncated_path' && url.searchParams.get('path')==='/' + path.basename(video.name)
                 ? Array.from({length:100},(_,index)=>({...raw,ID:81+index})) : []);
-            if(url.pathname==='/api/v3/File/81'){exactReads++;return Response.json(raw);}
-            if(url.pathname==='/api/v3/File/82'){exactReads++;return scenario==='offline_sibling'
-              ? Response.json(sibling) : new Response(null,{status:503});}
-            if(url.pathname==='/api/v3/Episode/AniDB/1001/Episode')return scenario==='provider_failure'
-              ?new Response(null,{status:503}):Response.json({IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:[raw,
-                ...(['offline_sibling','unreadable_sibling'].includes(scenario)?[sibling]:[])]});
+            if (url.pathname === '/api/v3/File/81' || url.pathname === '/api/v3/File/82') {
+              exactReads++;
+              const fileId = Number(url.pathname.split('/').at(-1));
+              if (changesLocation) clock += 8100;
+              return fileId === 81 || scenario === 'offline_sibling' || changesLocation
+                ? Response.json(currentFile(fileId)) : new Response(null, { status: 503 });
+            }
+            if (url.pathname === '/api/v3/Episode/AniDB/1001/Episode') {
+              episodeReads++;
+              return scenario === 'provider_failure' ? new Response(null, { status: 503 }) :
+                Response.json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 1001 }, Files: [currentFile(81),
+                  ...(['offline_sibling', 'unreadable_sibling', 'location_revision'].includes(scenario) ? [currentFile(82)] : [])] });
+            }
             throw Error('Unexpected read '+url.pathname);
           },observePublicTarget:async target=>{proofs.push(target);return observeKnownCardAvailability({target,shoko,plex,
             publicLibraryIds:[102],shokoMount:{appRoot:'/pure',localRoot:x.root},plexMount:{appRoot:'/plex',localRoot:x.root}});}});
-        const result=await stages.processRescan({item:x.rescan.listDue({nowMs:1000000})[0]});
+        if (changesLocation) {
+          let result;
+          for (let turn = 0; turn < 14; turn++) {
+            const ledger = openShokoRescanLedger(x.dbPath);
+            try {
+              const [item] = ledger.listDue({ nowMs: clock });
+              if (!item) break;
+              result = await stages(ledger).processRescan({ item });
+              if (result.state === 'rescan_unresolved') break;
+            } finally { ledger.close(); }
+            clock += 60_000;
+          }
+          assert.equal(result.state, 'rescan_unresolved');
+          assert.ok(episodeReads > 2);
+          assert.equal(x.rescan.getFile(x.attemptId, video.name), null);
+          assert.equal(scans, 0);
+          return;
+        }
+        const result=await stages(x.rescan).processRescan({item:x.rescan.listDue({nowMs:clock})[0]});
         const succeeds=['old_first','incoming_first','offline_sibling'].includes(scenario);
         assert.equal(result.state,succeeds?'linked':scenario==='only_old_public'?'awaiting_plex':scenario==='wrong_link'?'awaiting_shoko':'held',JSON.stringify(result));
         assert.equal(scans,0);

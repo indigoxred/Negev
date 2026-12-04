@@ -212,9 +212,10 @@ for (const route of ['basename', 'renamed unique', 'renamed ambiguous']) {
           readFile: async ({ sourcePath }) => sourcePath.includes('/negev-') ? slow('source', []) :
             slow('basename', route === 'basename' ? [matching(81, path.posix.basename(video.name))] : []),
           findFileIds: async () => slow('episode', [81, 82]),
-          readFileById: async ({ fileId }) => slow(fileId, matching(fileId, 'renamed.mkv')),
+          readFileById: async ({ fileId }) => slow(fileId, matching(fileId,
+            route === 'basename' && fileId === 81 ? path.posix.basename(video.name) : 'renamed.mkv')),
           readQueue: async () => ({ state: 'queue_idle_unverified' }),
-          probeImpl: async ({ filePath }) => route === 'renamed unique' && filePath.includes(`${path.sep}82${path.sep}`)
+          probeImpl: async ({ filePath }) => route !== 'renamed ambiguous' && filePath.includes(`${path.sep}82${path.sep}`)
             ? { state: 'held' } : { state: 'candidate',
               candidateKey: `${video.dev}:${video.ino}:${video.size}:${video.mtimeNs}` },
           rescan: async () => { throw Error('no rescan expected'); },
@@ -226,7 +227,7 @@ for (const route of ['basename', 'renamed unique', 'renamed ambiguous']) {
         clock += 60_000;
       }
       const expected = {
-        basename: ['source', 'basename', 'public'],
+        basename: ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'public'],
         'renamed unique': ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'public'],
         'renamed ambiguous': ['source', 'basename', 'episode', 81, 82, 81, 'episode'],
       };

@@ -472,12 +472,12 @@ export async function processShokoRescan({ item, ledger, importRoot,
     dispatched++;
     notePending(result?.state === 'accepted' ? 'rescan_requested' : 'rescan_unconfirmed');
   }
-  if (index < videos.length || (!review && recovery.size > 0)) {
+  if (index < videos.length || recovery.size > 0) {
     const finishedMs = Math.max(nowMs, now());
     const nextSweep = index >= videos.length;
     ledger.saveSweep?.({ attemptId,
       progress: { fileIndex: nextSweep ? 0 : index,
-        resume, recovery: [...recovery], review,
+        resume, recovery: [...recovery], review: !nextSweep && review,
         pending: nextSweep ? null : pending, deferred: nextSweep ? null : deferred },
       nextDueMs: finishedMs + 60_000, nowMs: finishedMs });
     if (review) return { state: 'rescan_unresolved', requestId, attemptId };

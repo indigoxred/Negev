@@ -27,11 +27,11 @@ async function history(t, tag) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-legacy-manual-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const modules = ['src/requests/request-ledger.mjs', 'src/acquisition/acquisition-ledger.mjs',
-    'src/acquisition/release-selection.mjs'];
+    'src/acquisition/release-selection.mjs', 'src/acquisition/acquisition-request-processor.mjs'];
   await materializeHistoricalCode({ repo: process.cwd(), output: root, tag, roots: modules });
-  const [requests, acquisitions, selection] = await Promise.all(modules.map(module =>
+  const [requests, acquisitions, selection, processor] = await Promise.all(modules.map(module =>
     import(pathToFileURL(path.join(root, module)))));
-  return { root, requests, acquisitions, selection };
+  return { root, requests, acquisitions, selection, processor };
 }
 
 function picker(create, requests, episode, clock) {
@@ -53,7 +53,7 @@ function reserve(acquisitions, requestId, chosen, nowMs) {
   return attemptId;
 }
 
-async function oldRequest(source, scenario, { mode = 'manual', leftover } = {}) {
+async function oldRequest(source, scenario, { mode = 'manual', leftover, alreadyPlayable = false } = {}) {
   const dbPath = path.join(source.root, `${scenario}.sqlite`);
   const requests = source.requests.openRequestLedger(dbPath);
   const acquisitions = source.acquisitions.openAcquisitionLedger(dbPath);
@@ -69,11 +69,24 @@ async function oldRequest(source, scenario, { mode = 'manual', leftover } = {}) 
       ? await release.choose(requestId, (await release.search(requestId)).items[0].token, revision)
       : await release.auto(requestId, revision);
     assert.equal(choice.control.phase, 'chosen', JSON.stringify(choice));
-    const originalId = reserve(acquisitions, requestId, choice.control.selection, 1002);
-    assert.equal(acquisitions.beginDispatch({ attemptId: originalId, nowMs: 1003 }).sendNow, true);
-    assert.equal(acquisitions.recordTorrent({ attemptId: originalId, hash: preview(1).torrentHash, nowMs: 1004 }).state,
-      'torrent_observed');
-    assert.equal(requests.consumeReleaseChoice(requestId, choice.control.revision), true);
+    let originalId;
+    if (alreadyPlayable) {
+      const process = source.processor.createAcquisitionRequestProcessor({
+        readRequest: id => requests.getRequest(id), readReleaseControl: (id, at) => requests.getReleaseControl(id, at),
+        consumeReleaseChoice: (id, revision) => requests.consumeReleaseChoice(id, revision),
+        loadDetail: async () => detail,
+        readPublicCoverage: async () => ({ targetCount: 2, verifiedTargets: 1, availableEpisodeIds: [1001] }),
+        discoverCandidates: async () => ({ state: 'candidates', requestId, anidbId: 42, items: [] }),
+        previewCandidate: async () => { throw new Error('No candidate to inspect'); },
+        submitCandidate: async () => { throw new Error('No candidate to submit'); }, now: () => 1002 });
+      assert.equal((await process({ requestId })).reason, 'no_release_candidates');
+    } else {
+      originalId = reserve(acquisitions, requestId, choice.control.selection, 1002);
+      assert.equal(acquisitions.beginDispatch({ attemptId: originalId, nowMs: 1003 }).sendNow, true);
+      assert.equal(acquisitions.recordTorrent({ attemptId: originalId, hash: preview(1).torrentHash, nowMs: 1004 }).state,
+        'torrent_observed');
+      assert.equal(requests.consumeReleaseChoice(requestId, choice.control.revision), true);
+    }
     const consumed = requests.getReleaseControl(requestId, 1005);
     assert.equal(consumed.mode, 'auto');
     assert.equal(consumed.phase, 'consumed');
@@ -201,6 +214,41 @@ test('v358 crash between reservation and binding releases the proven-unsent Manu
     assert.equal(acquisitions.getAttempt(leftoverId).status,'released_pre_dispatch');
     const release=picker(createReleaseSelection,requests,2,now);
     assert.equal(release.begin(requestId,'manual',requests.getReleaseControl(requestId,now).revision).state,'updated');
+  });
+});
+
+test('v358 public playback can consume Manual before any original acquisition attempt', async t => {
+  const source = await history(t, 'v0.0.358');
+  for (const mode of ['manual', 'auto']) await t.test(mode, async t => {
+    const { dbPath, requestId, leftoverId } = await oldRequest(source, `playable-${mode}`,
+      { alreadyPlayable: true, leftover: 'reserved' });
+    const { requests, acquisitions, db } = upgrade(t, dbPath);
+    const current = requests.getReleaseControl(requestId, now);
+    assert.equal(current.mode, 'manual');
+    assert.equal(acquisitions.getAttempt(leftoverId).status, 'released_pre_dispatch');
+    assert.equal(db.prepare(`SELECT choice_attempt_id FROM acquisition_manual_continuation_releases
+      WHERE attempt_id=?`).get(leftoverId).choice_attempt_id, null);
+    assert.deepEqual(acquisitions.beginDispatch({ attemptId: leftoverId, nowMs: now }),
+      { state: 'held', reason: 'candidate_released' });
+    const release = picker(createReleaseSelection, requests, 2, now);
+    const selecting = release.begin(requestId, mode, current.revision);
+    assert.equal(selecting.state, 'updated', JSON.stringify(selecting));
+    const saved = mode === 'manual'
+      ? await release.choose(requestId, (await release.search(requestId)).items[0].token, selecting.control.revision)
+      : await release.auto(requestId, selecting.control.revision);
+    assert.equal(saved.state, 'updated', JSON.stringify(saved));
+    const attemptId = reserve(acquisitions, requestId, saved.control.selection, now);
+    assert.notEqual(attemptId, leftoverId);
+    assert.equal(acquisitions.beginDispatch({ attemptId, nowMs: now }).sendNow, true);
+  });
+  await t.test('uncertain remainder', async t => {
+    const { dbPath, requestId, leftoverId } = await oldRequest(source, 'playable-uncertain',
+      { alreadyPlayable: true, leftover: 'dispatch_unknown' });
+    const { requests, acquisitions } = upgrade(t, dbPath);
+    assert.equal(requests.getReleaseControl(requestId, now).mode, 'manual');
+    assert.equal(acquisitions.getAttempt(leftoverId).status, 'dispatch_unknown');
+    assert.deepEqual(acquisitions.beginDispatch({ attemptId: leftoverId, nowMs: now }),
+      { state: 'dispatch_unknown', sendNow: false });
   });
 });
 
