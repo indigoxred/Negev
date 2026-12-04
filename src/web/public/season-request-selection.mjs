@@ -1,4 +1,4 @@
-import { summarizeSeasonAvailability } from './season-availability-presentation.mjs';
+import { summarizeFilmAvailability, summarizeSeasonAvailability } from './season-availability-presentation.mjs';
 
 function requestGate(status, detail) {
   return detail?.requestsOpen === false && status.selectable
@@ -90,15 +90,14 @@ export function relatedAvailabilityText(detail) {
   }
   if (detail.kind !== 'movie' || !Array.isArray(detail.episodes))
     return 'Availability unconfirmed';
-  const films = detail.episodes.filter((episode) => episode.type === 'Episode');
-  const verified = films.filter((episode) => episode.availability === 'available').length;
-  if (verified > 0 && detail.nextPage === null && verified === films.length)
-    return `Available · ${verified}/${films.length}`;
+  const { available, completeList, verified, total } = summarizeFilmAvailability(detail);
+  if (available && completeList && verified === total) return `Available · ${verified}/${total}`;
   // One playable main film closes the title's request gate; the remaining
   // entries can be alternate editions, so do not label this title partial.
-  if (verified) return `Available · ${verified} main film${verified === 1 ? '' : 's'} verified`;
-  if (detail.nextPage !== null || !films.length) return 'Availability unconfirmed';
-  return `Availability unconfirmed · 0/${films.length} verified`;
+  if (available) return `Available · ${verified} main film${verified === 1 ? '' : 's'} verified`;
+  if (verified) return 'Partial · No complete film edition verified';
+  if (!completeList || !total) return 'Availability unconfirmed';
+  return `Availability unconfirmed · 0/${total} verified`;
 }
 
 export function seasonSelectionSummary(rows) {

@@ -1064,18 +1064,22 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         }
         await plexObserver.ensureScope();
         const checkedMs = now();
-        const index = detail.kind === 'series'
-          ? rawDetailReader.cachedEpisodeIndex(detail.anidbId) : null;
-        const cachedRegularIds = index?.totalEntries === detail.total &&
-          detail.episodes.every((episode) => episode.type !== 'Episode' ||
-            index.regularIds.includes(episode.id)) ? index.regularIds : null;
-        const cachedRegularEpisodes = cachedRegularIds ? index.regularEpisodes : null;
+        const memoryRoster = detail.kind === 'series'
+          ? rawDetailReader.cachedEpisodeIndex(detail.anidbId, { includeSpecials: true }) : null;
+        const index = memoryRoster ?? (detail.kind === 'series' ? libraryEpisodeIndex?.get(detail.anidbId) : null);
+        const cachedRoster = index && index.totalEntries === detail.total &&
+          detail.episodes.every(episode => episode.type === 'Episode' ? index.regularIds.includes(episode.id)
+            : episode.type !== 'Special' || index.specialEpisodes.some(item => item.id === episode.id));
+        // A durable roster can describe coverage, but a correction on an unseen
+        // page must never hide the season's request action.
+        const cachedRegularEpisodes = cachedRoster ? index.regularEpisodes : null;
+        const recentRegularEpisodes = cachedRoster && memoryRoster ? cachedRegularEpisodes : null;
         const proofBeforeRoster = publicAvailableIdsForTitle(detail.anidbId,
           checkedMs);
         // Only titles with current exact file proof need an immediate full
         // season count. Page reads use Shoko's metadata limiter and a short
         // deadline; uncertainty leaves the season count absent.
-        const regularEpisodes = cachedRegularEpisodes ??
+        const regularEpisodes = recentRegularEpisodes ??
           (detail.kind === 'series' && input.page === 1 &&
             proofBeforeRoster.size > 0 ? await completeRegularRoster({ first: detail,
               includeEpisodes: true,
@@ -1094,10 +1098,22 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const regularSchedule = regularEpisodes === null ? null :
           regularEpisodeSchedule({ episodes: regularEpisodes, asOf: scheduleAsOf,
             verifiedIds });
+        const savedRegularSeason = regularSeason === null && cachedRegularEpisodes
+          ? countVerifiedRegularEpisodes({ regularIds: index.regularIds, verifiedIds }) : null;
+        const savedRegularSchedule = savedRegularSeason
+          ? regularEpisodeSchedule({ episodes: cachedRegularEpisodes, asOf: scheduleAsOf, verifiedIds }) : null;
+        const specials = cachedRoster ? index.specialEpisodes :
+          detail.nextPage === null && detail.complete === true
+            ? detail.episodes.filter(episode => episode.type === 'Special') : null;
+        const specialCoverage = specials?.length ? {
+          total: specials.length, verified: specials.filter(episode => verifiedIds.has(episode.id)).length,
+        } : null;
         return { ...detail, originalTitle, releaseState, ...requestMode,
           scheduleAsOf,
           ...(regularSeason === null ? {} : { regularSeason }),
           ...(regularSchedule === null ? {} : { regularSchedule }),
+          ...(savedRegularSeason === null ? {} : { savedRegularSeason, savedRegularSchedule }),
+          ...(specialCoverage === null ? {} : { specialCoverage }),
           libraryPresence: { state: verifiedIds.size > 0 ? 'in_library' : 'unknown',
             verifiedEpisodeCount: verifiedIds.size },
           episodes: scheduledEpisodes.map((episode) => {

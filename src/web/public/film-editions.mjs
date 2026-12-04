@@ -1,5 +1,7 @@
 const component = /^(?:part|disc|disk|segment)\s+([1-9]\d*)(?:\s*(?:of|\/)\s*([1-9]\d*))?$/i;
 
+export const isFilmComponent = episode => component.test(episode?.title?.trim() ?? '');
+
 export function filmEditionAvailable(episodes, verifiedIds) {
   const groups = new Map();
   for (const episode of episodes) {

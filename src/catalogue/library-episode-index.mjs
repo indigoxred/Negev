@@ -41,7 +41,7 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
         if (type === 'Episode') regularEpisodes.push(compact);
         if (type === 'Special') specialEpisodes.push(compact);
       }
-      const index = {kind:record.kind, regularEpisodes, specialEpisodes,
+      const index = {kind:record.kind, totalEntries:record.episodes.length, regularEpisodes, specialEpisodes,
         regularIds:regularEpisodes.map(episode => episode.id)};
       save.run(id, observedMs, JSON.stringify(index));
       return true;
