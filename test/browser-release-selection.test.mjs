@@ -148,7 +148,20 @@ const click=text=>[...document.querySelectorAll('dialog button')].find(b=>b.text
   await tick();holdInspection=false;
   lateInspectionGuard&&=document.querySelector('dialog').textContent.includes('Grab better release')&&document.querySelector('[role=status]').textContent.includes('better release')&&!document.querySelector('[role=status]').textContent.includes('Late inspection failure');dialog.close();
  }
- document.querySelector('#result').textContent=JSON.stringify({requestModes,manualHasNoPrompt,recoveredPage,paged,survived,unknownGrey,noInspectionLoop,sameResultRetry,expiredInspectionNoRetry,lateInspectionGuard,coverage,compact,defaults,saved,savedLink,autoFeedback,futurePreferences,prompt,confirmedPrompt,unknownPrompt,existingSuccess:Boolean(existingSuccess),existingLoadingSafe,existingReadRecovery,decision,autoCalls,closed,abandonedPreview,abandonedPreviewActions,draftPreferenceUnsubmitted,committedPreview,preferredFlag,airingPackHidden,packDefault,filterReset,packPage,packReadOnly,groupFeedback,preferenceLoadingSafe,preferenceOnly,preferenceAudioPreserved,preferenceNoAcquisition});
+ const beforeContinuation=autoCalls;
+ control={mode:'manual',phase:'consumed',revision:80,selection};
+ await dialog.open({requestId:1,title:'Manual continuation',reviewOnly:true});
+ const continuationVisible=[...document.querySelectorAll('dialog button')].some(b=>b.textContent==='Choose another release'&&!b.disabled)&&autoCalls===beforeContinuation;
+ control={mode:'manual',phase:'chosen',revision:81,selection};
+ click('Auto-Pick remaining episodes');await tick();
+ const staleContinuationProtected=control.revision===81&&autoCalls===beforeContinuation&&document.querySelector('dialog').textContent.includes('Episodes outside this release stay in Manual Pick');
+ dialog.close();
+ control={mode:'manual',phase:'consumed',revision:82,selection};
+ await dialog.open({requestId:1,title:'Manual continuation',reviewOnly:true});
+ click('Auto-Pick remaining episodes');await tick();
+ const explicitContinuation=control.mode==='auto'&&control.phase==='proposal'&&autoCalls===beforeContinuation+1;
+ dialog.close();
+ document.querySelector('#result').textContent=JSON.stringify({requestModes,manualHasNoPrompt,recoveredPage,paged,survived,unknownGrey,noInspectionLoop,sameResultRetry,expiredInspectionNoRetry,lateInspectionGuard,coverage,compact,defaults,saved,savedLink,autoFeedback,futurePreferences,prompt,confirmedPrompt,unknownPrompt,existingSuccess:Boolean(existingSuccess),existingLoadingSafe,existingReadRecovery,decision,autoCalls,closed,abandonedPreview,abandonedPreviewActions,draftPreferenceUnsubmitted,committedPreview,preferredFlag,airingPackHidden,packDefault,filterReset,packPage,packReadOnly,groupFeedback,preferenceLoadingSafe,preferenceOnly,preferenceAudioPreserved,preferenceNoAcquisition,continuationVisible,staleContinuationProtected,explicitContinuation});
 })().catch(e=>{document.querySelector('#result').textContent='ERROR '+e.stack;});
 </script>`;
       const file=join(dir,'test.html');writeFileSync(file,html);
@@ -158,7 +171,7 @@ const click=text=>[...document.querySelectorAll('dialog button')].find(b=>b.text
       const match=dom.match(/<pre id="result">([^<]+)<\/pre>/);assert.ok(match,dom.slice(-600));
       assert.ok(!match[1].startsWith('ERROR'),match[1]);
       const result=JSON.parse(match[1].replaceAll('&quot;','"'));
-      assert.deepEqual(result,{requestModes:true,manualHasNoPrompt:true,recoveredPage:true,paged:true,survived:true,unknownGrey:true,noInspectionLoop:true,sameResultRetry:true,expiredInspectionNoRetry:true,lateInspectionGuard:true,coverage:true,compact:true,defaults:true,saved:true,savedLink:true,autoFeedback:true,futurePreferences:true,prompt:true,confirmedPrompt:true,unknownPrompt:true,existingSuccess:true,existingLoadingSafe:true,existingReadRecovery:true,decision:'registered',autoCalls:5,closed:true,abandonedPreview:true,abandonedPreviewActions:[{url:'/api/release-previews/preview-token/release-choice',action:'preference'},{url:'/api/release-previews/preview-token/close',action:'close'}],draftPreferenceUnsubmitted:true,committedPreview:true,preferredFlag:true,airingPackHidden:true,packDefault:true,filterReset:true,packPage:true,packReadOnly:true,groupFeedback:true,preferenceLoadingSafe:true,preferenceOnly:true,preferenceAudioPreserved:true,preferenceNoAcquisition:true});
+      assert.deepEqual(result,{requestModes:true,manualHasNoPrompt:true,recoveredPage:true,paged:true,survived:true,unknownGrey:true,noInspectionLoop:true,sameResultRetry:true,expiredInspectionNoRetry:true,lateInspectionGuard:true,coverage:true,compact:true,defaults:true,saved:true,savedLink:true,autoFeedback:true,futurePreferences:true,prompt:true,confirmedPrompt:true,unknownPrompt:true,existingSuccess:true,existingLoadingSafe:true,existingReadRecovery:true,decision:'registered',autoCalls:6,closed:true,abandonedPreview:true,abandonedPreviewActions:[{url:'/api/release-previews/preview-token/release-choice',action:'preference'},{url:'/api/release-previews/preview-token/close',action:'close'}],draftPreferenceUnsubmitted:true,committedPreview:true,preferredFlag:true,airingPackHidden:true,packDefault:true,filterReset:true,packPage:true,packReadOnly:true,groupFeedback:true,preferenceLoadingSafe:true,preferenceOnly:true,preferenceAudioPreserved:true,preferenceNoAcquisition:true,continuationVisible:true,staleContinuationProtected:true,explicitContinuation:true});
     }finally{rmSync(dir,{recursive:true,force:true});}
 });
 

@@ -434,7 +434,7 @@ export function openRequestLedger(dbPath) {
         const current=readReleaseControl(db,id,0);
         if(current.revision!==revision||current.phase!=='chosen') return false;
         return db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(
-          JSON.stringify({...current,mode:'auto',phase:'consumed',revision:revision+1}),id).changes===1;
+          JSON.stringify({...current,phase:'consumed',revision:revision+1}),id).changes===1;
       });
     },
     updateReleaseControl(id,revision,next,nowMs=Date.now()) {

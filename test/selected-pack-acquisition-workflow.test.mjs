@@ -399,6 +399,30 @@ test('Manual runs the exact saved pack even when another covers more extras, and
   assert.equal(f.requests.getReleaseControl(residual.requestId, NOW+30*60_000).phase, 'selecting');
 });
 
+test('a Manual subset already satisfied before dispatch releases the separately opted-in Auto extra', async t => {
+  const choice = release('regular', '[G] Example - 01 1080p', [1]);
+  const bonus = { ...release('extra', '[G] Example Special 21 1080p', [21]),
+    names: [wanted[0]] };
+  const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+    specials: [21], groupSpecials: [21], groupParentMode: 'manual', groupResidualMode: 'auto',
+    items: [choice, bonus] });
+  const control = f.selection.snapshot(f.requestId);
+  const releases = await f.selection.search(f.requestId, undefined, 0, null);
+  const matching = releases.items.find(item => item.title === choice.title);
+  assert.ok(matching);
+  assert.equal((await f.selection.choose(f.requestId, matching.token, control.revision)).state, 'updated');
+  f.available.add(1001);
+  assert.equal((await f.run()).reason, 'release_selection_pending');
+  assert.deepEqual(f.added, []);
+  f.reopen();
+  const extraId = f.requests.getRequestGroup(1, f.group.id).extras[0].requestId;
+  const result = await f.run({ requestId: extraId });
+  assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+  assert.deepEqual(f.acquisitions.getAttempt(result.attemptId).episodeIds, [2021]);
+  assert.deepEqual(f.added, ['extra']);
+  assert.equal(f.requests.getReleaseControl(f.requestId, NOW).mode, 'manual');
+});
+
 test('a selected extra canceled while submit refreshes ownership rolls back bonus claims and manifest before add', async t => {
   let reads = 0, cancelled;
   const f = await fixture(t, { completed: true, registered: true,

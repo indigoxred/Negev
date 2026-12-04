@@ -256,7 +256,10 @@ export function createRequestController({ api, byId, element, message, posterIma
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');
           const choices = item.releaseSelection?.reselectionRequired
-            ? [['manual','Choose remaining episodes']] : [['auto','Auto-Pick'],['manual','Manual Pick']];
+            ? [['manual','Choose remaining episodes']]
+            : item.releaseSelection?.mode === 'manual' && item.releaseSelection?.phase === 'consumed'
+              ? [['manual','Choose another release'],['auto','Auto-Pick remaining episodes']]
+              : [['auto','Auto-Pick'],['manual','Manual Pick']];
           for(const [mode,label] of choices) {
             const search=element('button',label,'quiet');
             search.addEventListener('click',()=>{void releaseDialog.open({requestId:item.id,title:preferredDisplayTitle(item)??'Anime request',mode});});
@@ -427,6 +430,11 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
     if(requestNeedsReleaseChoice(item)&&item.releaseSelection?.phase==='selecting'&&item.releaseSelection.mode==='manual') {
       return {stage:'Choose a release',detail:'Open Manual Pick to finish this request.',note:'Automatic grabbing is paused for this selection.',group:'active'};
+    }
+    if (requestNeedsReleaseChoice(item) && item.releaseSelection?.mode === 'manual' &&
+        item.releaseSelection.phase === 'consumed') {
+      return { stage: 'Choose remaining episodes',
+        detail: 'Choose another release or enable Auto-Pick for the remaining episodes.', group: 'active' };
     }
     if(requestNeedsReleaseChoice(item)&&item.releaseSelection?.phase==='proposal') {
       return {stage:'Release choice ready',detail:'Open Auto-Pick to review the better release.',note:'The evidence-backed option is used automatically after five minutes.',group:'active'};

@@ -178,8 +178,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
     }
     if (selectionPending) return held('release_selection_pending');
-    // Completion belongs to the whole saved request, not one chosen release.
-    // Once that release is already satisfied, continue its remaining targets.
+    // A chosen release can be satisfied independently of the full request.
+    // Resume discovery for uncovered targets only if the request is Auto.
     if(pinned) {
       if(pinned.preview.episodeIds.every(id=>exactAvailable.has(id))) {
         if(consumeReleaseChoice?.(requestId,control.revision)===false)return held('release_choice_changed');
@@ -189,6 +189,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         request={...request,episodeIds:[...pinned.preview.episodeIds]};
       }
     }
+    if (control?.mode === 'manual' && !pinned) return held('release_selection_pending');
     let found, expiredFallback;
     const missingIds = request.episodeIds.filter((id) =>
       !exactAvailable.has(id) && !uncertainOwned.has(id));

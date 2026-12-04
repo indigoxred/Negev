@@ -18,6 +18,17 @@ test('release tools are offered only while a request needs a choice',()=>{
 
 import { createRequestController } from '../src/web/public/request-controller.mjs';
 const { requestItemPresentation: present } = createRequestController({});
+test('a consumed Manual choice offers continuation after the earlier release settles', () => {
+  const item = { ...waiting, kind: 'series', releaseSelection: { mode: 'manual', phase: 'consumed' } };
+  assert.equal(requestNeedsReleaseChoice(item), true);
+  assert.match(present(item).detail, /enable Auto-Pick/);
+  for (const state of ['torrent_stopped', 'download_unverified', 'import_unverified', 'review_needed']) {
+    const processing = { ...item, progress: { ...item.progress, state } };
+    assert.equal(requestNeedsReleaseChoice(processing), false);
+    assert.notEqual(present(processing).stage, 'Choose remaining episodes');
+  }
+  assert.equal(requestNeedsReleaseChoice({ ...item, progress: { ...item.progress, targetCount: 0 } }), false);
+});
 test('a fulfilled stale manual or auto proposal presents completion rather than an inaccessible picker',()=>{
  for(const releaseSelection of [{mode:'manual',phase:'selecting'},{mode:'auto',phase:'proposal'}]){
   const item={...waiting,kind:'series',releaseSelection,monitorFuture:true,watchClosed:false,progress:{...waiting.progress,publicAvailability:'verified_recently',publicVerifiedTargets:24}};
