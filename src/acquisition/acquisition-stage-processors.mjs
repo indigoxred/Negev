@@ -313,7 +313,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           readRecoveredTargets: (requestId) =>
             recognitionRecoveries.getReleasedTargets(requestId),
         } : {}),
-        discoverCandidates, previewCandidate, loadDetail, releaseQueries,
+        discoverCandidates, previewCandidate, loadDetail, releaseQueries, offlineLookup,
         preferShokoPreview: true, requireReleasePolicy: true,
         ...(readRelatedTitles ? { readRelatedTitles: relatedTitleReader } : {}),
         submitCandidate: async ({ request, ...selected }) => {

@@ -88,6 +88,31 @@ test('an uncertain film queues its exact target and waits for trustworthy releas
     loadPage: async () => future }), { state: 'authorized', restricted: false });
 });
 
+test('a future movie edition does not block a released full film or authorize a component', async () => {
+  const title = detail(14, 'Movie', [
+    episode(104, 'Episode', 'Complete Movie', '2020-01-01'),
+    episode(105, 'Episode', 'Extended edition', '2027-02-01', 2),
+    episode(106, 'Episode', 'Part 1 of 2', '2020-01-01', 3),
+    episode(107, 'Episode', 'Restored edition', null, 4),
+  ]);
+  const prepare = episodeId => prepareStoryExtra({ option: { anidbId: 14, episodeId },
+    detail: title, today: today(), nowMs: Date.parse(today()), releaseMode: 'auto' });
+  const send = episodeId => checkStoryExtraRelease({ targets: [{ anidbId: 14, episodeId }],
+    loadPage: async () => title, today: today() });
+  assert.equal(prepare(104).availability, 'missing');
+  assert.deepEqual(prepare(104).request.intent.episodeIds, [104]);
+  assert.deepEqual(await send(104), { state: 'authorized', restricted: false });
+  assert.equal(prepare(105).eligibleAfterMs, Date.parse('2027-02-01'));
+  assert.deepEqual(await send(105), { state: 'held', reason: 'selected_extra_not_released' });
+  assert.equal(prepare(106).request, null);
+  assert.equal((await send(106)).state, 'held');
+  assert.equal(prepare(107).availability, 'pending_verification');
+  assert.equal((await send(107)).state, 'held');
+  assert.deepEqual(await checkStoryExtraRelease({ targets: [{ anidbId: 14, episodeId: 104 }],
+    loadPage: async () => ({ ...title, endDate: '2019-01-01' }), today: today() }),
+  { state: 'held', reason: 'selected_extra_release_unknown' });
+});
+
 test('new sends recheck a selected Special that was moved into the future', async () => {
   const input = { targets: [{ anidbId: 11, episodeId: 22 }],
     loadPage: async () => parent, today: today() };

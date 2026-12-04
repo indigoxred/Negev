@@ -1,7 +1,7 @@
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planTorrentTargets } from './plan-torrent-targets.mjs';
+import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { createHash } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
@@ -24,7 +24,7 @@ const validReason = (value) => typeof value === 'string' &&
 // stopped submission. The submit callback must be the guarded coordinator;
 // this processor cannot authorize absence or start the resulting torrent.
 export function createAcquisitionRequestProcessor({ readRequest,
-  discoverCandidates, previewCandidate, loadDetail, submitCandidate,
+  discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup,
   readPublicCoverage, inspectCandidateTargets, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt,
@@ -37,6 +37,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   maxPreflights = 3, now = Date.now } = {}) {
   if ([readRequest, discoverCandidates, previewCandidate, loadDetail,
     submitCandidate].some((fn) => typeof fn !== 'function') ||
+      (offlineLookup !== undefined && typeof offlineLookup !== 'function') ||
       (readPublicCoverage !== undefined && typeof readPublicCoverage !== 'function') ||
       (inspectCandidateTargets !== undefined &&
         typeof inspectCandidateTargets !== 'function') ||
@@ -708,7 +709,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     if (request.episodeIds.some((id) => !currentIds.has(id))) {
       return held('target_missing');
     }
-    const freshPlan = planTorrentTargets({ request: { ...request, episodeIds: selected.preview.episodeIds }, detail,
+    const freshPlan = await planWithStandaloneSpecialPrediction({ request: { ...request, episodeIds: selected.preview.episodeIds }, detail,
       // Excluded files still establish a complete absolute-numbered pack.
       // Revalidating only the selected suffix loses its independently checked
       // numbering context. Final submission re-reads the actual metainfo.
@@ -716,7 +717,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
         files: selected.preview.mappingFiles ?? selected.preview.files },
       releaseTitle: selected.candidate.title,
       trustedTitle: selected.preview.identityTitle ?? detail.title,
-      allowTitleMetadataVariation: selected.preview.shokoPreview === 'exact' });
+      allowTitleMetadataVariation: selected.preview.shokoPreview === 'exact' }, offlineLookup);
+    if (freshPlan.reason === 'provider_unavailable') return freshPlan;
     if (freshPlan.state !== 'planned_targets' ||
         JSON.stringify(freshPlan.episodeIds) !==
           JSON.stringify(selected.preview.episodeIds) ||

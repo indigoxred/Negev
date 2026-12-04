@@ -5,9 +5,11 @@ import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { isStandalonePackClip } from './pack-bonus-name.mjs';
+import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
+const confirmedStandaloneSpecial = Symbol('confirmedStandaloneSpecial');
 const literalTitleTokens = (value) => typeof value === 'string'
   ? value.normalize('NFKC').toLocaleLowerCase('en')
     .replace(/&/g, ' and ').replace(/×/g, ' x ')
@@ -204,10 +206,51 @@ function completePackNumbers(files, wantedNumbers, { allowAbsolute = false } = {
     numbers: sourceNumbers.map((number) => number - ordered[0] + 1) };
 }
 
+export async function planWithStandaloneSpecialPrediction(input, offlineLookup, offlineCache) {
+  const plan = planTorrentTargets(input);
+  if (plan.reason !== 'ambiguous_or_unrequested_video' || typeof offlineLookup !== 'function' ||
+      input.request.kind !== 'series' || input.request.episodeIds.length !== 1) return plan;
+  const [episodeId] = input.request.episodeIds;
+  const episode = input.detail.episodes.find(entry => entry.id === episodeId && entry.type === 'Special');
+  if (!episode) return plan;
+  const videos = input.prepared.files.filter(file => torrentFileKind(file.name) === 'video' &&
+    !isStandalonePackClip(file.name));
+  if (videos.length !== 1) return plan;
+  const [file] = videos;
+  const filename = path.posix.basename(file.name);
+  if (filename.length > 255) return plan;
+  const stem = path.posix.basename(filename, path.posix.extname(filename));
+  const marker = /(?:^|[ ._-])(?:ova|oad|special)[ ._-]+0*([1-9]\d{0,3})(?:v\d{1,2})?((?:[ ._-]*(?:\[[^\[\]]{1,120}\]|\([^()]{1,120}\)))*)$/i.exec(stem);
+  if (!marker || Number(marker[1]) !== episode.number || inspectSeasonZeroSpecial(file.name)) return plan;
+  const label = stem.slice(0, marker.index);
+  const remainingName = `${path.posix.dirname(file.name)}/${label}${marker[2]}`;
+  const otherCoordinates = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]+\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
+  // Keep bracketed coordinates visible even when these decorations are part
+  // of the syntactically accepted suffix on the OVA label.
+  const suffixSpecial = /(?<![\p{L}\p{N}])s\d+(?:v\d+)?(?![\p{L}\p{N}])/iu;
+  const labelNumber = episodeNumbers(`${label}.mkv`);
+  const labelWords = literalTitleTokens(label.replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u, '')).join(' ');
+  const exactTitle = [input.detail.title, input.trustedTitle].some(title => literalTitleTokens(title).join(' ') === labelWords);
+  if (!matchesTrustedReleaseTitle(label, input.detail.title, input.trustedTitle) ||
+      (!exactTitle && labelNumber?.type !== 'Unnumbered') ||
+      otherCoordinates.test(remainingName) || suffixSpecial.test(marker[2])) return plan;
+  let evidence = offlineCache?.get(filename);
+  if (!evidence) {
+    try { evidence = await offlineLookup({ filename }); }
+    catch { return held('provider_unavailable'); }
+    offlineCache?.set(filename, evidence);
+  }
+  const check = evaluateOfflinePreview(evidence, { animeId: input.request.anidbId, episodeIds: [episodeId], filename });
+  if (check.reason === 'provider_unavailable') return held('provider_unavailable');
+  if (check.state !== 'accepted') return check.state === 'rejected' ? held('shoko_preview_wrong_identity') : plan;
+  return planTorrentTargets({ ...input, [confirmedStandaloneSpecial]: { name: file.name, episodeId } });
+}
+
 // Provisional filename-to-AniDB episode mapping. A successful plan permits
 // only a stopped candidate reservation; it never proves registered video bytes.
 export function planTorrentTargets({ request, detail, prepared,
   releaseTitle, trustedTitle, allowTitleMetadataVariation = false,
+  [confirmedStandaloneSpecial]: specialMatch,
   today = new Date().toISOString().slice(0, 10) } = {}) {
   if (!Number.isSafeInteger(request?.id) || request.id < 1 ||
       request.status !== 'held' ||
@@ -329,7 +372,8 @@ export function planTorrentTargets({ request, detail, prepared,
           episode.numbers[0] !== (packSequence.sourceNumbers?.[index] ?? inferred))) {
       return held('ambiguous_pack_numbering');
     }
-    const ids = inferred !== null ? [byNumber.get(`Episode:${inferred}`)] :
+    const ids = specialMatch?.name === file.name ? [specialMatch.episodeId] :
+      inferred !== null ? [byNumber.get(`Episode:${inferred}`)] :
       episode?.type === 'Unnumbered' && soleUnnumberedTarget
       ? [soleUnnumberedTarget]
       : episode?.type === 'Unnumbered' ? null

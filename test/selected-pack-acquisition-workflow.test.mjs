@@ -11,6 +11,54 @@ const season = (guid, names, seeders) => ({
   ...release(guid, '[G] Example Complete Batch 1080p', [1, 2], seeders), names,
 });
 
+for (const mode of ['auto', 'manual', 'changed prediction', 'changed at submit']) {
+  test(`an exact standalone OVA can satisfy a Special in ${mode} mode`, async t => {
+    let exact = true, savedChoice = false, postChoiceReads = 0;
+    const name = 'Example OVA 21.mkv';
+    const f = await fixture(t, { completed: true, registered: true, requested: [], requestedSpecials: [21],
+      specials: [21, 22], prediction: filename => {
+        if (savedChoice && mode === 'changed at submit' && ++postChoiceReads === 2) exact = false;
+        return { status: 200, release: {
+          ProviderName: 'Offline Importer', IsCorrupted: false, ID: `offline://42-${exact ? 2021 : 2022}`, OriginalFilename: filename,
+          CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: exact ? 2021 : 2022,
+            PercentageStart: 0, PercentageEnd: 100 }],
+        } };
+      }, items: [{ ...release('standalone', '[G] Example OVA 21 1080p', [21], 20), names: [name] }] });
+    if (mode !== 'auto') {
+      const control = f.selection.snapshot(f.requestId);
+      assert.equal(f.selection.begin(f.requestId, 'manual', control.revision).state, 'updated');
+      const found = await f.selection.search(f.requestId);
+      const choice = await f.selection.choose(f.requestId, found.items[0].token, f.selection.snapshot(f.requestId).revision);
+      assert.equal(choice.state, 'updated', JSON.stringify(choice));
+      savedChoice = true;
+      if (mode === 'changed prediction') exact = false;
+    }
+    const result = await f.run();
+    if (mode.startsWith('changed')) {
+      assert.equal(exact, false);
+      assert.equal(result.state, 'held');
+      assert.deepEqual(f.added, []);
+      return;
+    }
+    assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+    assert.deepEqual(f.acquisitions.getFilePlan(result.attemptId).map(file => [file.name, ...file.episodeIds]), [[name, 2021]]);
+    assert.deepEqual(f.added, ['standalone']);
+  });
+}
+
+test('standalone OVA prediction cannot override another explicit episode coordinate', async t => {
+  for (const name of ['Example OVA 21 [S02E01].mkv', 'Example [E02] OVA 21.mkv',
+    'Example OVA 21 [E02].mkv', 'Example OVA 21 [02x03].mkv', 'Example OVA 21 [S22].mkv']) {
+    const f = await fixture(t, { completed: true, registered: true, requested: [], requestedSpecials: [21],
+      specials: [21], prediction: filename => ({ status: 200, release: {
+        ProviderName: 'Offline Importer', IsCorrupted: false, ID: 'offline://42-2021', OriginalFilename: filename,
+        CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: 2021, PercentageStart: 0, PercentageEnd: 100 }],
+      } }), items: [{ ...release('conflict', '[G] Example OVA 21 1080p', [21], 20), names: [name] }] });
+    assert.equal((await f.run()).state, 'held', name);
+    assert.deepEqual(f.added, [], name);
+  }
+});
+
 for (const [title, name, rows] of [
   ['Side Story', 'Side Story New Arc - 01.mkv', [{ anidbId: 44, title: 'Side Story New Arc', relation: 'Sequel' }]],
   ['Bonus Tales Season 2', 'Bonus Tales Season 2 S03E01.mkv', []],
