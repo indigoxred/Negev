@@ -10,7 +10,8 @@ function extraDetails(option) {
   const availability = {
     available: 'Playable in Plex',
     upcoming: option.airDate ? `Upcoming · ${option.airDate}` : 'Upcoming',
-    unconfirmed: 'Not verified in Plex',
+    unconfirmed: option.kind === 'movie'
+      ? 'No verified Plex match for this film entry' : 'No verified Plex match for this extra',
   }[option.availability];
   return [format, role, availability].filter(Boolean).join(' · ');
 }

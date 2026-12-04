@@ -65,7 +65,7 @@ export function seasonRequestStatus(detail) {
       : { state: 'available', text: `Available so far · ${suffix}`,
         selectable: false };
     return requestGate({ state: schedule.verifiedAired ? 'partial' : 'unverified',
-      text: `${schedule.verifiedAired ? 'Partial' : 'Availability unconfirmed'} · ${suffix}`,
+      text: `${schedule.verifiedAired ? 'Partial' : 'No verified match for aired episodes'} · ${suffix}`,
       selectable: true }, detail);
   }
   if (season.verified === season.total) return detail.monitorFuture === true
@@ -75,29 +75,27 @@ export function seasonRequestStatus(detail) {
   if (season.verified > 0) return requestGate({ state: 'partial',
     text: `Partial · ${season.verified}/${season.total}`, selectable: true }, detail);
   return requestGate({ state: 'unverified',
-    text: `Availability unconfirmed · 0/${season.total} verified`,
+    text: `No verified episode match · 0/${season.total} playable`,
     selectable: true }, detail);
 }
 
 export function relatedAvailabilityText(detail) {
   if (detail?.releaseState === 'upcoming') return 'Not yet released';
-  if (detail?.state !== 'details') return 'Availability unconfirmed';
+  if (detail?.state !== 'details') return 'Plex availability not loaded';
   if (detail.kind === 'series') {
     const status = seasonRequestStatus({ ...detail, requestsOpen: true });
-    return status?.state === 'unverified' &&
-      !status.text.startsWith('Availability unconfirmed')
-      ? 'Availability unconfirmed' : status?.text ?? 'Availability unconfirmed';
+    return status?.text ?? 'Plex availability not loaded';
   }
   if (detail.kind !== 'movie' || !Array.isArray(detail.episodes))
-    return 'Availability unconfirmed';
+    return 'Plex availability not loaded';
   const { available, completeList, verified, total } = summarizeFilmAvailability(detail);
   if (available && completeList && verified === total) return `Available · ${verified}/${total}`;
   // One playable main film closes the title's request gate; the remaining
   // entries can be alternate editions, so do not label this title partial.
   if (available) return `Available · ${verified} main film${verified === 1 ? '' : 's'} verified`;
   if (verified) return 'Partial · No complete film edition verified';
-  if (!completeList || !total) return 'Availability unconfirmed';
-  return `Availability unconfirmed · 0/${total} verified`;
+  if (!completeList || !total) return 'No verified film match on this page';
+  return 'No verified film match';
 }
 
 export function seasonSelectionSummary(rows) {

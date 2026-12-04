@@ -8,11 +8,11 @@ test('a verified Special does not become a regular episode or main film claim', 
   const episodes = [{ type: 'Special', availability: 'available' }];
   assert.deepEqual(titleAvailabilitySummary({ kind: 'series', episodes,
     nextPage: 2, verifiedTitleItems: 1 }), {
-    text: 'Availability unconfirmed · Some items for this title are verified playable in Plex, but regular-season availability is not confirmed yet; Specials are separate.',
+    text: 'No verified regular episode match · Other items for this title are playable in Plex.',
     available: false, state: 'unverified' });
   assert.deepEqual(titleAvailabilitySummary({ kind: 'movie', episodes,
     nextPage: 2, verifiedTitleItems: 1 }), {
-    text: 'Availability unconfirmed · Some items for this title are verified playable in Plex, but a main film entry is not confirmed on this page.',
+    text: 'No verified film match on this page · Other items for this title are playable in Plex.',
     available: false, state: 'unverified' });
 });
 
@@ -21,7 +21,7 @@ test('title headline keeps exact regular-season and main-film proof', () => {
     episodes: [{ type: 'Episode', availability: 'available' }],
     nextPage: 2, regularSeason: { verified: 9, total: 12 },
     verifiedTitleItems: 10 }), {
-    text: 'Partially available · 9 of 12 regular episodes verified playable in Plex. 3 episodes remain unverified. Specials are separate.',
+    text: 'Partially available · 9 of 12 regular episodes verified playable in Plex. 3 episodes have no verified Plex match. Specials are separate.',
     available: true, state: 'partial' });
   assert.deepEqual(titleAvailabilitySummary({ kind: 'movie',
     episodes: [{ type: 'Episode', availability: 'available' },
@@ -47,11 +47,11 @@ test('series and films use the same clear available and unverified vocabulary', 
   assert.equal(full.state, 'available');
   const unverifiedSeries = titleAvailabilitySummary({ kind: 'series', episodes: [],
     nextPage: 2, regularSeason: { verified: 0, total: 12 } });
-  assert.match(unverifiedSeries.text, /^Availability unconfirmed ·/);
+  assert.match(unverifiedSeries.text, /^No verified episode match ·/);
   assert.equal(unverifiedSeries.state, 'unverified');
   const unverifiedFilm = titleAvailabilitySummary({ kind: 'movie', episodes: [
     { type: 'Episode', availability: 'unknown' }], nextPage: null });
-  assert.match(unverifiedFilm.text, /^Availability unconfirmed ·/);
+  assert.match(unverifiedFilm.text, /^No verified film match ·/);
   assert.equal(unverifiedFilm.state, 'unverified');
   const airing = titleAvailabilitySummary({ kind: 'series', episodes: [],
     nextPage: null, monitorFuture: true, regularSeason: { verified: 6, total: 6 } });
@@ -144,4 +144,18 @@ test('a newly verified film entry closes the alternate-entry request action', ()
   episodes[0].availability = 'unknown';
   episodes[1].availability = 'available';
   assert.equal(filmEntryRequestState(input), 'already_available');
+});
+
+test('unsaved matches are labelled by scope without claiming a missing file or a missing edition', () => {
+  const film = titleAvailabilitySummary({ kind: 'movie', nextPage: null, episodes: [
+    { type: 'Episode', title: 'Complete Movie', availability: 'unknown' },
+    { type: 'Episode', title: 'Part 1 of 2', availability: 'available' },
+    { type: 'Episode', title: 'Part 2 of 2', availability: 'available' },
+  ] });
+  assert.equal(film.state, 'available');
+  assert.match(film.text, /Some other film entries have no verified Plex match/);
+  const onlyUpcoming = titleAvailabilitySummary({ kind: 'series',
+    episodes: [], nextPage: null, regularSeason: { total: 2, verified: 0 },
+    regularSchedule: { total: 2, aired: 0, verifiedAired: 0, upcoming: 2, undated: 0 } });
+  assert.match(onlyUpcoming.text, /^No episodes aired yet/);
 });

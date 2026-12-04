@@ -23,7 +23,7 @@ test('related installment labels use the full season or film proof', () => {
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: 2,
     episodes: [{ type: 'Episode', availability: 'available' }] }),
   'Available · 1 main film verified');
-  assert.equal(label({ state: 'detail_pending' }), 'Availability unconfirmed');
+  assert.equal(label({ state: 'detail_pending' }), 'Plex availability not loaded');
 });
 
 test('related detail reads coalesce and never exceed three simultaneous reads', async () => {
@@ -64,7 +64,7 @@ test('a failed related read stays unconfirmed and can be retried', async () => {
   assert.deepEqual(await cache.get(42),
     { state: 'detail_unavailable', anidbId: 42 });
   assert.equal(selection.relatedAvailabilityText(cache.peek(42)),
-    'Availability unconfirmed');
+    'Plex availability not loaded');
   assert.equal((await cache.get(42)).state, 'details');
   assert.equal(reads, 2);
 });

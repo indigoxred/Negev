@@ -1609,7 +1609,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         summary: 'Example Season Two · request episodes not verified in Plex; Partly available season · complete episodes not verified in Plex' });
       assert.deepEqual(mobile.requestOwnedSelection, [
         { id: 42, status: 'Available so far · watch future episodes', disabled: false },
-        { id: 43, status: 'Availability unconfirmed · 0/2 verified', disabled: false },
+        { id: 43, status: 'No verified episode match · 0/2 playable', disabled: false },
         { id: 44, status: 'Available · 2/2', disabled: true },
         { id: 45, status: 'Partial · 1/2', disabled: false },
       ]);
@@ -1636,7 +1636,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         { status: 'Episode details unavailable · retry later', disabled: true,
           triggerEnabled: true });
       assert.deepEqual(mobile.recoveredSeasonDetail,
-        { open: true, status: 'Availability unconfirmed · 0/1 verified',
+        { open: true, status: 'No verified episode match · 0/1 playable',
           disabled: false });
       assert.equal(mobile.closedPilotTitle.notice,
         'Anime requests for this title are temporarily unavailable in Negev. Please try again later.',

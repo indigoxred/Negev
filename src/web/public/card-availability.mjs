@@ -23,7 +23,7 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
       return {text:'Film available',state:'available'};
     }
     if (verified>0) return {text:`${verified} film entr${verified===1?'y':'ies'} available`,state:'partial'};
-    return {text:'Film availability unknown',state:'unknown'};
+    return {text:'No verified film match',state:'unknown'};
   }
   const specialText=coverage.specialTotal>0
     ? `${coverage.specialVerified}/${coverage.specialTotal} season extras playable` : null;
@@ -32,9 +32,9 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
   if((ongoing||upcoming>0)&&aired>0){
     return enrich(verifiedAired===aired?{text:`All ${aired} aired episodes available`,state:'available'}:
       verifiedAired>0?{text:`Partial · ${verifiedAired}/${aired} aired available`,state:'partial'}:
-        {text:'Aired availability unconfirmed',state:'unknown'});
+        {text:'No verified match for aired episodes',state:'unknown'});
   }
   return enrich(verified===total?{text:`${verified}/${total} episodes available`,state:'available'}:
     verified>0?{text:`Partial · ${verified}/${total} episodes`,state:'partial'}:
-      {text:'Regular episodes unconfirmed',state:'unknown'});
+      {text:'No verified match for regular episodes',state:'unknown'});
 }

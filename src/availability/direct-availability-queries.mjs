@@ -3,6 +3,10 @@ export const directAvailabilityQueries = Object.freeze({
   due: `SELECT anidb_id AS anidbId,episode_id AS episodeId,
     observed_ms AS observedMs,version,priority FROM direct_availability_targets
     WHERE due_ms<=? ORDER BY due_ms,priority DESC,anidb_id,episode_id LIMIT 1`,
+  unprovedDue: `SELECT anidb_id AS anidbId,episode_id AS episodeId,
+    observed_ms AS observedMs,version,priority FROM direct_availability_targets
+    WHERE state<>'available' AND due_ms<=?
+    ORDER BY due_ms,priority DESC,anidb_id,episode_id LIMIT 1`,
   newestPending: `SELECT anidb_id AS anidbId,episode_id AS episodeId,
     observed_ms AS observedMs,version,priority FROM direct_availability_targets
     WHERE state='pending' AND priority=1 AND interactive_until_ms=0 AND due_ms<=?

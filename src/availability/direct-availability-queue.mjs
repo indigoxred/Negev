@@ -32,9 +32,14 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     db.exec('PRAGMA journal_mode=WAL');
     db.exec(`CREATE TABLE IF NOT EXISTS direct_availability_fairness (
       id INTEGER PRIMARY KEY CHECK(id=1),
-      prefer_new INTEGER NOT NULL CHECK(prefer_new IN (0,1))
+      prefer_new INTEGER NOT NULL CHECK(prefer_new IN (0,1)),
+      prefer_retry INTEGER NOT NULL DEFAULT 1 CHECK(prefer_retry IN (0,1))
     ) STRICT`);
-    db.exec('INSERT INTO direct_availability_fairness VALUES(1,1) ON CONFLICT(id) DO NOTHING');
+    const fairnessColumns = db.prepare('PRAGMA table_info(direct_availability_fairness)').all();
+    if (!fairnessColumns.some(column => column.name === 'prefer_retry')) {
+      db.exec('ALTER TABLE direct_availability_fairness ADD COLUMN prefer_retry INTEGER NOT NULL DEFAULT 1 CHECK(prefer_retry IN (0,1))');
+    }
+    db.exec('INSERT INTO direct_availability_fairness(id,prefer_new) VALUES(1,1) ON CONFLICT(id) DO NOTHING');
     db.exec(`CREATE TABLE IF NOT EXISTS direct_availability_targets (
       anidb_id INTEGER NOT NULL CHECK(anidb_id>0),
       episode_id INTEGER NOT NULL CHECK(episode_id>0),
@@ -97,6 +102,9 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       ON shoko_file_change_events(file_id,id)`);
     db.exec(`CREATE INDEX IF NOT EXISTS direct_availability_due
       ON direct_availability_targets(due_ms,priority DESC,anidb_id,episode_id,observed_ms,version);
+      CREATE INDEX IF NOT EXISTS direct_availability_unproved_due
+      ON direct_availability_targets(due_ms,priority DESC,anidb_id,episode_id,observed_ms,version)
+      WHERE state<>'available';
       CREATE INDEX IF NOT EXISTS direct_availability_interactive_due
       ON direct_availability_targets(due_ms,anidb_id,episode_id,interactive_until_ms,observed_ms,version,priority)
       WHERE interactive_until_ms>0;
@@ -121,10 +129,14 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     proof_library_id=NULL,proof_rating_key=NULL,proof_part_id=NULL
     WHERE anidb_id=? AND episode_id=? AND observed_ms<=?`);
   const due = db.prepare(directAvailabilityQueries.due);
+  const unprovedDue = db.prepare(directAvailabilityQueries.unprovedDue);
   const newestPending = db.prepare(directAvailabilityQueries.newestPending);
   const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
-  const fairness = db.prepare('SELECT prefer_new AS preferNew FROM direct_availability_fairness WHERE id=1');
-  const advanceFairness = db.prepare('UPDATE direct_availability_fairness SET prefer_new=1-prefer_new WHERE id=1');
+  const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry
+    FROM direct_availability_fairness WHERE id=1`);
+  const advanceFairness = db.prepare(`UPDATE direct_availability_fairness SET
+    prefer_new=1-prefer_new,prefer_retry=CASE WHEN ? THEN 1-prefer_retry ELSE prefer_retry END
+    WHERE id=1`);
   const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,version,priority
     FROM direct_availability_targets WHERE anidb_id=? AND episode_id=?
     AND due_ms<=?`);
@@ -243,21 +255,19 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       let begun = false;
       try {
         db.exec('BEGIN IMMEDIATE'); begun = true;
-        // Alternate oldest due work with a newer pending arrival. Old rows
-        // retain half the turns even under intake; untouched legacy event rows
-        // cannot occupy every turn before an overnight arrival gets inspected.
-        // Explicit short interactive reservations keep their existing lease.
-        // All live interactive work is selected first. If none exists, the
-        // old CASE-based interactive sort on the ordinary due lane is zero
-        // for every eligible row; its remaining order is exactly unchanged.
-        const row = interactiveDue.get(nowMs, nowMs) ??
-          (fairness.get().preferNew ? newestPending.get(nowMs) : null) ?? due.get(nowMs);
+        // Live interactive work keeps precedence and alternation with arrivals
+        // is unchanged. Give unproved work every other ordinary turn, in
+        // original due order, so renewals cannot dominate pending work or retries.
+        const { preferNew, preferRetry } = fairness.get();
+        const fast = interactiveDue.get(nowMs, nowMs) ??
+          (preferNew ? newestPending.get(nowMs) : null);
+        const row = fast ?? (preferRetry ? unprovedDue.get(nowMs) : null) ?? due.get(nowMs);
         if (!row) { db.exec('COMMIT'); begun = false; return { state: 'idle' }; }
         const changeId = latestChange.get().id;
         const shokoChangeId = latestShokoChange.get().id;
         const updated = claim.run(nowMs + leaseMs, row.anidbId,
           row.episodeId, row.version);
-        if (updated.changes === 1) advanceFairness.run();
+        if (updated.changes === 1) advanceFairness.run(fast ? 0 : 1);
         db.exec('COMMIT'); begun = false;
         if (updated.changes !== 1) return { state: 'idle' };
         return { state: 'claimed', target: { anidbId: row.anidbId,
