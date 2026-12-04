@@ -1,4 +1,5 @@
 import { regularEpisodeSchedule } from './public/episode-schedule.mjs';
+import { filmEditionAvailable } from './public/film-editions.mjs';
 // A cache-only presentation projection. No provider calls, scans, hydration,
 // acquisition policy or new persistent state.
 export function cachedRegularCoverage({index,verifiedIds,asOf}) {
@@ -11,5 +12,6 @@ export function cachedRegularCoverage({index,verifiedIds,asOf}) {
   const specials=index.specialEpisodes;
   const separate=Array.isArray(specials)&&specials.length<=10000&&specials.every(e=>e.type==='Special'&&Number.isSafeInteger(e.id))&&new Set(specials.map(e=>e.id)).size===specials.length
     ?{specialTotal:specials.length,specialVerified:specials.filter(e=>verifiedIds.has(e.id)).length}:{};
+  if (index.kind === 'movie') separate.filmAvailable = filmEditionAvailable(episodes, verifiedIds);
   return {...separate,...(['series','movie'].includes(index.kind)?{kind:index.kind}:{}),total:episodes.length,verified:episodes.filter(e=>verifiedIds.has(e.id)).length,aired:schedule.aired,verifiedAired:schedule.verifiedAired,upcoming:schedule.upcoming,undated:schedule.undated};
 }

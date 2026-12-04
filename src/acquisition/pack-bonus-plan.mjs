@@ -7,7 +7,7 @@ import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
-import { episodeNumbers, inspectSeasonZeroSpecial, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
+import { episodeNumbers, inspectStorySpecialName, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
@@ -96,10 +96,15 @@ export async function planPackBonuses({ request, detail, files, related,
     const video = packExtras && torrentFileKind(file?.name) === 'video';
     const stem = video ? path.posix.basename(file.name, path.posix.extname(file.name)) : '';
     const ownShort = video && catalogueSpecials?.size && shortSpecialCoordinate(file.name);
-    const coordinate = inspectSeasonZeroSpecial(file?.name) ??
-      (ownShort && catalogueSpecials.has(ownShort.number) &&
-        matchesTrustedReleaseTitle(stem, detail.title, ...requestedAliases) ? ownShort : null);
-    const catalogueShort = !!coordinate && coordinate === ownShort;
+    const special = inspectStorySpecialName(file?.name);
+    const catalogueShort = special?.marker === 'short' && ownShort && catalogueSpecials.has(ownShort.number) &&
+      matchesTrustedReleaseTitle(stem, detail.title, ...requestedAliases);
+    const namedSpecial = special?.marker === 'labelled' && catalogueSpecials?.size &&
+      matchesTrustedReleaseTitle(special.title, detail.title, ...requestedAliases);
+    const conflictingShort = special?.state === 'ambiguous' && special.marker === 'short' &&
+      catalogueSpecials?.size && matchesTrustedReleaseTitle(special.title, detail.title, ...requestedAliases);
+    const coordinate = conflictingShort || special?.marker === 'season-zero' ||
+      catalogueShort || namedSpecial ? special : null;
     if (coordinate?.state === 'ambiguous') {
       return { state: 'held', reason: 'ambiguous_or_unrequested_video' };
     }

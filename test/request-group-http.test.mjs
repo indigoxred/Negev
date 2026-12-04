@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openAccountLedger } from '../src/auth/account-ledger.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
+import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
 import { createStoryExtrasReader } from '../src/requests/story-extras.mjs';
 import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
 import { createStoryExtrasService } from '../src/web/story-extras-service.mjs';
@@ -73,7 +74,9 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
     },
     wakeRequest: id => wakeups.push(id), onNewParent: () => {}, now, today,
   });
-  const app = await buildUserApp({ accounts, sessionKey: randomBytes(32), publicOrigin: origin,
+  const releaseSelection = createReleaseSelection({ requests, now,
+    discoverCandidates: () => assert.fail('a watch without current episodes does not search for a release') });
+  const app = await buildUserApp({ accounts, sessionKey: randomBytes(32), publicOrigin: origin, releaseSelection,
     secureCookies: false, loadDetail, readTitleClassification: loadDetail, confirmKnownTitle: known,
     storyExtras, submitRequest: async () => ({ state: 'held' }), readRequest: id => requests.getRequest(id) });
   t.after(async () => {
@@ -93,21 +96,29 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
   return { app, headers, submit, accounts, requests, available, wakeups, now };
 }
 
-for (const seasonState of ['upcoming', 'airing']) {
-  test(`HTTP keeps the ${seasonState} watch when the user picks a separate Manual extra`, async t => {
-    const { requests, submit, now } = await fixture(t, { seasonState });
-    const saved = await submit({ ...payload, releaseMode: 'manual', residualMode: 'manual',
+for (const [seasonState, residualMode] of [['upcoming', 'manual'], ['airing', 'auto']]) {
+  test(`HTTP keeps the ${seasonState} watch Manual with a separate ${residualMode} extra`, async t => {
+    const { app, headers, requests, submit, now } = await fixture(t, { seasonState });
+    const saved = await submit({ ...payload, releaseMode: 'manual', residualMode,
       extras: [{ anidbId: 200, episodeId: 2 }] });
     assert.equal(saved.statusCode, 202, saved.body);
     const { group } = saved.json();
     assert.ok(group.parentRequestId);
     assert.equal(requests.findActiveWatch({ requesterId: 1, anidbId: 100 }), group.parentRequestId);
     assert.deepEqual(requests.getRequest(group.parentRequestId).episodeIds, []);
-    assert.equal(requests.getReleaseControl(group.parentRequestId, now()).mode, 'auto');
+    assert.equal(requests.getReleaseControl(group.parentRequestId, now()).mode, 'manual');
     assert.equal(group.parentNeedsReleaseChoice, false);
+    assert.equal(group.parentFutureMode, 'manual');
     assert.equal(group.packState, 'fallback');
-    assert.equal(group.extras[0].status, 'manual_required');
-    assert.equal(requests.getReleaseControl(group.extras[0].requestId, now()).mode, 'manual');
+    assert.equal(group.extras[0].status, residualMode === 'manual' ? 'manual_required' : 'queued');
+    assert.equal(requests.getReleaseControl(group.extras[0].requestId, now()).mode, residualMode);
+    const updated = await app.inject({ method: 'POST', url: `/api/requests/${group.parentRequestId}/release-choice`,
+      headers, payload: { action: 'future-auto', revision: 1 } });
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.equal(updated.json().control.mode, 'auto');
+    const replay = await app.inject({ url: `/api/request-groups/${group.id}`, headers });
+    assert.equal(replay.json().group.parentFutureMode, 'auto');
+    assert.equal(replay.json().group.extras[0].mode, residualMode);
   });
 }
 

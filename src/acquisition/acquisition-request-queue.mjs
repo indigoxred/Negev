@@ -382,6 +382,7 @@ export function openAcquisitionRequestQueue(dbPath,
       json_type(r.release_control,'$.choiceRevision')='integer' AND
       json_extract(r.release_control,'$.choiceRevision')<=json_extract(r.release_control,'$.revision') AND
       json_extract(r.release_control,'$.choiceRevision')>c.checked_release_revision)`;
+  const hasRequestDate = db.prepare('PRAGMA table_info(requests)').all().some(col => col.name === 'eligible_after_ms');
   const nextSql = `SELECT r.id,r.anidb_id AS anidbId,
       CASE WHEN ${newChoice} THEN 0 ELSE COALESCE(c.candidate_offset,0) END AS candidateOffset,
       CASE WHEN ${newChoice} THEN NULL ELSE c.candidate_fingerprint END AS candidateFingerprint FROM requests r
@@ -390,6 +391,7 @@ export function openAcquisitionRequestQueue(dbPath,
     WHERE r.id>? AND r.status='held' AND r.cancelled_ms IS NULL AND
       s.request_id IS NULL AND COALESCE(c.recovery_hold,0)=0 AND
       ${selectedExtraReadySql(db, 'r')} AND
+      ${hasRequestDate ? '(r.eligible_after_ms IS NULL OR r.eligible_after_ms<=?) AND' : ''}
       ${cohortFilter}
       EXISTS (SELECT 1 FROM request_targets rt WHERE rt.request_id=r.id) AND
       (c.request_id IS NULL OR NOT ((r.monitor_future=0 OR r.watch_closed=1) AND
@@ -714,8 +716,9 @@ export function openAcquisitionRequestQueue(dbPath,
       return transact(() => {
         releaseExpiredRequestGroupPacks(db, nowMs);
         const position = cursor.get();
+        const dueArgs = [nowMs, ...(hasRequestDate ? [nowMs] : []), ...(allowedAnidbIds ?? []), nowMs];
         if (priorityRequestId !== null) {
-          const row = fresh.get(priorityRequestId, nowMs, ...(allowedAnidbIds ?? []), nowMs);
+          const row = fresh.get(priorityRequestId, ...dueArgs);
           if (row) {
             const ownership = ownershipGate?.status(row.anidbId) ?? 'eligible';
             if (ownership === 'eligible') {
@@ -732,7 +735,7 @@ export function openAcquisitionRequestQueue(dbPath,
         }
         let afterId = position.afterId;
         for (let scanned = 0; scanned < 1_000; scanned++) {
-          const row = next.get(afterId, nowMs, ...(allowedAnidbIds ?? []), nowMs);
+          const row = next.get(afterId, ...dueArgs);
           if (!row) {
             if (wrap.run(afterId, position.pass).changes !== 1) {
               throw new Error('Acquisition cursor changed');

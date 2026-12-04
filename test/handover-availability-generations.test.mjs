@@ -32,7 +32,7 @@ async function client(z) {
       method: 'POST',
       headers: { origin: 'http://localhost:3000', 'x-negev-csrf': session.csrfToken,
         'content-type': 'application/json' },
-      payload: '{}',
+      payload: '{"force":true}',
     }),
     async counts() {
       const detail = await request('/api/catalogue/42');

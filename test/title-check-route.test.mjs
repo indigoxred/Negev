@@ -13,7 +13,10 @@ test('one authenticated title action is CSRF guarded and returns shared progress
     { now: () => 100 });
   await accounts.bootstrapAdmin({ username: 'Owner',
     password: 'long-owner-passphrase' });
+  const invite = accounts.createInvite({ adminUserId:1, expiresMs:90_000 });
+  await accounts.registerInvite({ code:invite.code, username:'Member', password:'long-member-passphrase' });
   let starts = 0;
+  let liveReads = 0;
   let progressResult = { state: 'checking', generation: 1,
     totalCount: 12, checkedCount: 3, recentAvailableCount: 2 };
   const app = await buildUserApp({ accounts, sessionKey: randomBytes(32),
@@ -21,18 +24,38 @@ test('one authenticated title action is CSRF guarded and returns shared progress
     submitRequest: async () => ({ state: 'held' }),
     readRequest: () => null,
     titleRegistry: { isKnownTitle: ({ anidbId }) => anidbId === 42 },
+    readTitleClassification: async () => ({ restricted:false }),
+    observePublicTarget: async () => { liveReads++; return { state:'available' }; },
+    readCachedPublicTarget: target => ({ state:target.episodeId === 51 ? 'available' : 'unknown' }),
     startTitleCheck: () => ({ state: starts++ ? 'shared' : 'queued',
       generation: 1 }),
     getTitleCheck: () => progressResult,
   });
   try {
     const url = '/api/catalogue/42/title-check';
+    const memberLogin = await app.inject({method:'POST',url:'/api/login',
+      headers:{origin:'http://localhost:3000'},
+      payload:{username:'Member',password:'long-member-passphrase'}});
+    const memberCookie = memberLogin.headers['set-cookie'].split(';')[0];
+    const memberSession = await app.inject({url:'/api/session',headers:{cookie:memberCookie}});
+    assert.equal((await app.inject({method:'POST',url,headers:{cookie:memberCookie,
+      origin:'http://localhost:3000','x-negev-csrf':memberSession.json().csrfToken},payload:{}})).statusCode,403);
+    assert.equal((await app.inject({url:'/api/admin/availability',
+      headers:{cookie:memberCookie}})).statusCode,403);
+    const episodePath = episodeId => '/api/catalogue/42/episodes/' + episodeId + '/availability?kind=series';
+    assert.equal((await app.inject({url:episodePath(51),
+      headers:{cookie:memberCookie}})).json().state,'available');
+    assert.equal((await app.inject({url:episodePath(52),
+      headers:{cookie:memberCookie}})).json().state,'unknown');
+    assert.equal(liveReads,0);
     assert.equal((await app.inject({ method: 'POST', url,
       payload: {} })).statusCode, 403);
     const login = await app.inject({ method: 'POST', url: '/api/login',
       headers: { origin: 'http://localhost:3000' },
       payload: { username: 'Owner', password: 'long-owner-passphrase' } });
     const cookie = login.headers['set-cookie'].split(';')[0];
+    assert.equal((await app.inject({url:episodePath(51),headers:{cookie}})).json().state,'available');
+    assert.equal(liveReads,1);
     const session = await app.inject({ method: 'GET', url: '/api/session',
       headers: { cookie } });
     const headers = { cookie, origin: 'http://localhost:3000',

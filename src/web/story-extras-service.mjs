@@ -32,8 +32,11 @@ export function createStoryExtrasService({
   const receipt = group => {
     if (!group) return null;
     const { id, anidbId, parentRequestId, packState, createdMs, residualMode } = group;
-    const parentControl = parentRequestId ? requests.getReleaseControl(parentRequestId, now()) : null;
+    const parent = parentRequestId ? requests.getRequest(parentRequestId) : null;
+    const parentControl = parent ? requests.getReleaseControl(parentRequestId, now()) : null;
     return { id, anidbId, parentRequestId, packState, createdMs, residualMode,
+      ...(parent?.status === 'held' && parent.monitorFuture && !parent.watchClosed
+        ? { parentFutureMode: parentControl.mode } : {}),
       parentNeedsReleaseChoice: parentControl?.mode === 'manual' && parentControl.phase === 'selecting',
       extras: group.extras.map(row => {
         const { anidbId, episodeId, title, label, kind, requestId, mode, eligibleAfterMs } = row;
@@ -103,7 +106,7 @@ export function createStoryExtrasService({
         if (evaluated.details.get(anidbId)?.kind !== 'series') return held('invalid_season_selection');
         const parentKey = createHash('sha256').update(`extra-season:${requestKey}`).digest('base64url');
         const result = await prepareRequest({ requesterId: ownerUserId, anidbId, scope: 'installment',
-          requestKey: parentKey, releaseMode, allowAutomaticWatch: true });
+          requestKey: parentKey, releaseMode, allowManualWatchOnly: true });
         if (result.state === 'prepared') parent = result.submission;
         else if (seasonAlreadySatisfied.has(result.reason)) {
           existingParentId = result.reason === 'already_monitored' ? result.requestId : null;

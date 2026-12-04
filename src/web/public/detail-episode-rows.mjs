@@ -1,5 +1,5 @@
 export function createEpisodeRows({ element, entryLabel, scheduleLabel,
-  availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave }) {
+  availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave, canCheck }) {
   const regular = element('section', undefined, 'episode-regular');
   const extras = element('section', undefined, 'episode-story-extras');
   const regularList = element('ul', undefined, 'episode-entries');
@@ -11,7 +11,7 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   let checking = false;
   let requesting = false;
   const canRequest = episode => episode.availability !== 'available' &&
-    !scheduleLabel(episode).startsWith('Upcoming');
+    (episode.type === 'Special' || !scheduleLabel(episode).startsWith('Upcoming'));
 
   function refresh() {
     regular.hidden = regularList.children.length === 0;
@@ -20,7 +20,11 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
       const availability = availabilityLabel(episode) || 'Not verified in Plex';
       note.textContent = [scheduleLabel(episode), availability].filter(Boolean).join(' · ');
       verify.disabled = checking;
-      if (request) request.disabled = requesting || !canRequest(episode);
+      if (request) {
+        request.disabled = requesting || !canRequest(episode);
+        if (episode.type === 'Special') request.textContent = scheduleLabel(episode).startsWith('Upcoming')
+          ? 'Save Special request' : 'Request Special';
+      }
     }
   }
 
@@ -37,7 +41,7 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     const result = element('p', '', 'muted episode-check-result');
     result.setAttribute('role', 'status');
     const actions = element('div', undefined, 'episode-check-actions');
-    actions.append(verify);
+    if (canCheck) actions.append(verify);
     verify.addEventListener('click', async () => {
       if (checking || !isCurrentDetail()) return;
       checking = true;
@@ -63,8 +67,14 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
       actions.append(request);
     }
     row.append(description, actions, result);
-    (special ? extrasList : regularList).append(row);
-    rows.push({ episode, note, verify, request });
+    const list=special ? extrasList : regularList;
+    const after=rows.find(entry=>entry.row.parentNode===list &&
+      (entry.episode.number > episode.number ||
+        entry.episode.number === episode.number && entry.episode.id > episode.id));
+    list.insertBefore(row,after?.row ?? null);
+    const entry={ episode, note, verify, request, row };
+    if (after) rows.splice(rows.indexOf(after),0,entry);
+    else rows.push(entry);
   }
 
   return { sections: [regular, extras], append, refresh };

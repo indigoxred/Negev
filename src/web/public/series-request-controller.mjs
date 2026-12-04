@@ -187,7 +187,7 @@ export function createSeriesRequestController(detailView) {
       if (row.input.disabled && !saving) row.input.checked = false;
     }
     submit.disabled = saving || (extrasOnly ? !useGroup : selected.length === 0);
-    const waitingForRelease = selected.every(row => row.status?.state === 'upcoming') &&
+    const waitingForRelease = (!useGroup || extrasOnly) && selected.every(row => row.status?.state === 'upcoming') &&
       selectedExtras.every(extra => extra.availability === 'upcoming');
     if(modeActions){modeActions.auto.disabled=submit.disabled;modeActions.manual.disabled=submit.disabled||waitingForRelease;
       modeActions.manual.title=waitingForRelease?'Manual picking starts when episodes are released.':'';}

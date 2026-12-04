@@ -16,7 +16,7 @@ for(const version of [319,320,321])test('reconstructed historical closed watch v
  try{
   db.exec(await readFile(new URL('./fixtures/closed-watch-v0.0.'+version+'.sql',import.meta.url),'utf8'));
   db.exec('UPDATE requests SET watch_closed=1');
-  const before=db.prepare('SELECT * FROM requests').all();
+  const before=db.prepare('SELECT * FROM requests').all().map(row=>Object.assign(row,{eligible_after_ms:null}));
   requests=openRequestLedger(file);queue=openAcquisitionRequestQueue(file);
   const process=createAcquisitionRequestProcessor({readRequest:id=>requests.getRequest(id),
    loadDetail:async()=>({state:'details',complete:true,total:1,anidbId:100,title:'Example',kind:'series',restricted:false,episodes:[{id:1001,number:1,type:'Episode'}]}),

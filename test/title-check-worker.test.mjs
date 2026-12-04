@@ -6,6 +6,41 @@ import path from 'node:path';
 import { openTitleCheckLedger } from '../src/availability/title-check-ledger.mjs';
 import { createTitleCheckWorker } from '../src/availability/title-check-worker.mjs';
 
+test('routine title checks reuse current durable proof and leave credits out of the work queue', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-title-cache-first-'));
+  let now = 1000;
+  const ledger = openTitleCheckLedger(path.join(dir, 'ledger.sqlite'), {
+    cachedAvailable: target => target.episodeId === 1001,
+  });
+  t.after(async () => { ledger.close(); await rm(dir, { recursive: true, force: true }); });
+  const detail = { state:'details',anidbId:42,page:1,kind:'series',total:4,nextPage:null,episodes:[
+    { id:1001,type:'Episode' },{ id:1002,type:'Episode' },
+    { id:1003,type:'Credits' },{ id:1004,type:'Special' }] };
+  const observed = [], promoted = [];
+  const worker = createTitleCheckWorker({ ledger, now:() => now,
+    loadDetail:async () => detail, observeTarget:async target => {
+      observed.push(target.episodeId);
+      return { state:'available',proof:{fileId:1,libraryId:1,ratingKey:1,partId:1} };
+    }, onRecordedAvailable:(_proof,target) => promoted.push(target.episodeId) });
+  ledger.start({ anidbId:42,nowMs:now });
+  await worker.runOnce();
+  assert.equal(ledger.getProgress({anidbId:42,nowMs:now}).checkedCount,1);
+  await worker.runOnce();
+  await worker.runOnce();
+  assert.deepEqual(observed,[1004,1002]);
+  assert.deepEqual(promoted,observed);
+  now += 31 * 60_000;
+  const progress = ledger.getProgress({anidbId:42,nowMs:now});
+  assert.equal(progress.totalCount,3);
+  assert.equal(progress.checkedCount,3);
+  assert.equal(progress.runAvailableCount,3);
+  assert.equal(progress.recentAvailableCount,0);
+  assert.equal(progress.reusedCount,1);
+  ledger.start({ anidbId:42,nowMs:now,force:true });
+  await worker.runOnce(); await worker.runOnce(); await worker.runOnce(); await worker.runOnce();
+  assert.deepEqual(observed,[1004,1002,1004,1001,1002]);
+});
+
 const cleanup = [];
 afterEach(async () => Promise.all(cleanup.splice(0).map((dir) => rm(dir,
   { recursive: true, force: true }))));

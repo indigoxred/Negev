@@ -70,6 +70,12 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
       !Number.isSafeInteger(nowMs) || nowMs<0 || !['auto','manual'].includes(next?.mode) ||
       !['selecting','chosen','proposal','consumed'].includes(next?.phase) ||
       (next.preference!==undefined&&!validReleasePreference(next.preference)) ||
+      (next.futureOnlyExcludedEpisodeIds !== undefined &&
+        (next.mode !== 'auto' || next.phase !== 'consumed' ||
+          !Array.isArray(next.futureOnlyExcludedEpisodeIds) ||
+          next.futureOnlyExcludedEpisodeIds.length > 2_000 ||
+          new Set(next.futureOnlyExcludedEpisodeIds).size !== next.futureOnlyExcludedEpisodeIds.length ||
+          next.futureOnlyExcludedEpisodeIds.some(id => !Number.isSafeInteger(id) || id < 1))) ||
       (next.phase==='chosen' && !validSelection(next.selection)) ||
       (next.phase==='proposal' && (!validSelection(next.proposal?.registered) ||
         !validSelection(next.proposal?.better))) ||
@@ -132,6 +138,9 @@ export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,prepared
   const control=readReleaseControl(db,id,nowMs);
   if (['selecting','proposal'].includes(control.phase) ||
       control.mode === 'manual' && control.phase === 'consumed') return 'release_selection_pending';
+  if (control.futureOnlyExcludedEpisodeIds?.some(id => episodeIds.includes(id))) {
+    return 'release_selection_pending';
+  }
   if (control.phase!=='chosen') return null;
   const s=control.selection;
   // reserve has checked active exclusions against title-scoped live claims

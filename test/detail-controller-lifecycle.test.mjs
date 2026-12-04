@@ -110,7 +110,7 @@ test('title preference cannot copy an unvalidated loading title into the tab',as
  createViewHelpers({document,state:{routePage:'title',showAdult:false,preferEnglish:true},byId:()=>({setAttribute(){}})}).applyTitlePreference();assert.equal(document.title,'Negev · Title');
 });
 for(const older of [0,1])test('whole-title progress names its own evidence and expiry: '+older,async()=>{
- const x=fixture();x.state.titleChecks=true;
+ const x=fixture();x.state.titleChecks=true;x.state.user={id:1,role:'admin'};
  const reading=x.controller.showDetail({anidbId:1,title:'Title'});x.reads.get('/api/catalogue/1/display').resolve(null);x.reads.get('/api/catalogue/1').resolve({state:'detail_pending',anidbId:1,title:'Title',restricted:false});await reading;
  x.reads.get('/api/catalogue/1/title-check').resolve({state:'done',totalCount:7,checkedCount:7,recentAvailableCount:older?0:1,lastVerifiedAvailableCount:1});await new Promise(r=>setImmediate(r));
  const summary=x.nodes.find(n=>n.cls==='title-check-summary'),text=summary.children[1].textContent;assert.match(text,/Last whole-title check/);assert.match(text,/verified by this check/);assert.equal(text.includes('expired'),older===1);if(older)assert.match(text,/Other episode checks may be newer/);x.controller.invalidate();

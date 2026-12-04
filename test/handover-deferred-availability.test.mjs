@@ -321,7 +321,7 @@ for (const fence of ['same-tick newer proof', 'logout']) {
         await peer.app.inject({ url: '/api/catalogue/search?q=Example', headers: z.headers });
         const session = (await getSession(peer)).json();
         const start = await peer.app.inject({ method: 'POST', url: '/api/catalogue/42/title-check',
-          headers: { ...z.headers, origin: 'http://localhost:3000', 'x-negev-csrf': session.csrfToken }, payload: {} });
+          headers: { ...z.headers, origin: 'http://localhost:3000', 'x-negev-csrf': session.csrfToken }, payload: {force:true} });
         assert.equal(start.statusCode, 202);
         assert.equal((await peer.tickTitleCheck()).state, 'page_loaded');
       }

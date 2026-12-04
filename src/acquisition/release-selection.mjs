@@ -257,6 +257,36 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(request?.status!=='held'||control.mode!=='auto'||control.phase!=='selecting'||control.revision!==revision) return held('stale_release_selection');
     wake(id);return {state:'updated',requestId:id,queued:true,control};
   };
+  const autoPickFuture = async (id, revision, authorize) => {
+    const request = requests.getRequest(id);
+    const control = snapshot(id);
+    if (control.revision !== revision) return held('stale_release_selection');
+    const activeWatch = row => row?.status === 'held' && row.kind === 'series' &&
+      row.monitorFuture && !row.watchClosed && !row.preview;
+    if (!activeWatch(request) || control.mode !== 'manual' || !['selecting', 'consumed'].includes(control.phase)) {
+      return held('future_airing_mode_unavailable');
+    }
+    if (request.episodeIds.length) {
+      const coverage = await readPublicCoverage(request);
+      const available = new Set(coverage?.availableEpisodeIds);
+      if (coverage?.targetCount !== request.episodeIds.length ||
+          coverage.verifiedTargets !== request.episodeIds.length ||
+          request.episodeIds.some(episodeId => !available.has(episodeId))) {
+        return held('current_episodes_pending');
+      }
+    }
+    const denied = authorize ? await authorize() : null;
+    if (denied) return denied;
+    const latest = requests.getRequest(id);
+    if (!activeWatch(latest) || latest.episodeIds.length !== request.episodeIds.length ||
+        request.episodeIds.some((episodeId, index) => latest.episodeIds[index] !== episodeId)) {
+      return held('current_episodes_pending');
+    }
+    const updated = save(id, revision, { mode: 'auto', phase: 'consumed',
+      futureOnlyExcludedEpisodeIds: [...request.episodeIds] });
+    if (updated.state === 'updated') wake(id);
+    return updated;
+  };
   const decide=(id,action,revision)=>{
     const current=snapshot(id);
     if(current.revision!==revision||current.phase!=='proposal'||!['better','registered'].includes(action)) return held('stale_release_selection');
@@ -273,5 +303,5 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     const updated=requests.updateReleasePreference(id,revision,preference,now());
     if(updated.state==='updated')wake(id);return updated;
   };
-  return {search,inspect,begin,choose,auto,queueAuto,decide,snapshot,context,contextSnapshot,setPreference};
+  return {search,inspect,begin,choose,auto,queueAuto,autoPickFuture,decide,snapshot,context,contextSnapshot,setPreference};
 }

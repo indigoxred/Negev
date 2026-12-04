@@ -102,7 +102,7 @@ test('finished positive results expire without turning Unknown into Missing', as
   job.recordTarget({ claim: target, status: 'available', checkedMs: 5 });
   assert.deepEqual(job.getProgress({ anidbId: 42, nowMs: 6 }),
     { state: 'done', generation: 1, totalCount: 1, checkedCount: 1,
-      recentAvailableCount: 1, lastVerifiedAvailableCount: 1 });
+      recentAvailableCount: 1, lastVerifiedAvailableCount: 1, runAvailableCount:1, reusedCount:0 });
   assert.deepEqual(job.getTargetStatus({ anidbId: 42,
     episodeId: 1001, nowMs: 6 }), { state: 'available' });
   assert.deepEqual(job.getRecentAvailableIds({ anidbId: 42,
@@ -240,7 +240,7 @@ test('a Shoko file change withdraws its recent positive and rechecks it', async 
   assert.deepEqual(job.getProgress({ anidbId: 42, nowMs: 7 }),
     { state: 'checking', generation: 1, totalCount: 1,
       checkedCount: 0, recentAvailableCount: 0,
-      lastVerifiedAvailableCount: 0 });
+      lastVerifiedAvailableCount: 0, runAvailableCount:0, reusedCount:0 });
   assert.equal(job.claimNext({ nowMs: 7 }).episodeId, 1001);
   job.close();
 });

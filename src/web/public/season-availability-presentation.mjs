@@ -1,3 +1,5 @@
+import { filmEditionAvailable, isFilmComponent } from './film-editions.mjs';
+
 export function summarizeSeasonAvailability({ kind, episodes, nextPage }) {
   if (kind !== 'series' || !Array.isArray(episodes)) return null;
   const regular = episodes.filter((episode) => episode.type === 'Episode');
@@ -41,6 +43,9 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
     if (film.available) return {
       text: `Already available · ${film.verified} verified main film entr${film.verified === 1 ? 'y' : 'ies'} playable in Plex. Other editions and extras are separate.`,
       available: true, state: 'available' };
+    if (film.verified > 0) return {
+      text: 'Partial film availability · Some film parts are playable in Plex. No complete edition is verified.',
+      available: false, state: 'partial' };
     if (titleHasProof) return {
       text: 'Availability unconfirmed · Some items for this title are verified playable in Plex, but a main film entry is not confirmed on this page.',
       available: false, state: 'unverified' };
@@ -95,8 +100,12 @@ export function summarizeFilmAvailability({ kind, episodes, nextPage }) {
   const main = episodes.filter((episode) => episode.type === 'Episode');
   const verified = main.filter((episode) =>
     episode.availability === 'available').length;
+  const available = main.some(isFilmComponent)
+    ? filmEditionAvailable(main.map((episode, id) => ({ ...episode, id })),
+      new Set(main.flatMap((episode, id) => episode.availability === 'available' ? [id] : [])))
+    : verified > 0;
   return { verified, total: main.length,
-    completeList: nextPage === null, available: verified > 0 };
+    completeList: nextPage === null, available };
 }
 
 export function installmentRequestState({ kind, episodes, nextPage,

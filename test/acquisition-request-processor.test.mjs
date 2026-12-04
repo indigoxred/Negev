@@ -21,6 +21,37 @@ const preflight = { state: 'preflight', requestId: 4, anidbId: 42,
   torrentHash: 'a'.repeat(40), episodeIds: [1001],
   files: [{ name: 'Example - 01.mkv', size: 1000, episodeIds: [1001] }] };
 
+test('future-only Auto cannot re-acquire a previously playable Manual episode', async () => {
+  let episodeIds = [1001];
+  const selected = candidate(2);
+  const searches = [];
+  const attempts = [];
+  const process = createAcquisitionRequestProcessor({
+    readRequest: () => ({ ...request, episodeIds, monitorFuture: true }),
+    readReleaseControl: () => ({ mode: 'auto', phase: 'consumed',
+      futureOnlyExcludedEpisodeIds: [1001] }),
+    readPublicCoverage: async row => ({ targetCount: row.episodeIds.length,
+      verifiedTargets: 0, availableEpisodeIds: [] }),
+    discoverCandidates: async input => {
+      searches.push(input.searchTargetEpisodeId);
+      return { state: 'candidates', requestId: 4, anidbId: 42, items: [selected] };
+    },
+    previewCandidate: async () => ({ ...preflight, episodeIds: [1002],
+      files: [{ name: 'Example - 02.mkv', size: 1000, episodeIds: [1002] }] }),
+    loadDetail: async () => detail,
+    submitCandidate: async input => {
+      attempts.push(input.episodeIds);
+      return { state: 'stopped_observed', attemptId: 5 };
+    },
+  });
+  assert.equal((await process({ requestId: 4 })).reason, 'release_selection_pending');
+  assert.deepEqual(searches, []);
+  episodeIds = [1001, 1002];
+  assertAttempt(await process({ requestId: 4 }), 5);
+  assert.deepEqual(searches, [1002]);
+  assert.deepEqual(attempts, [[1002]]);
+});
+
 test('selected extras prioritize complete coverage across bounded turns, with ordinary fallback', async () => {
   const extras = [{ key: '43:3001', anidbId: 43, episodeId: 3001, requestId: 5 }];
   const group = { groupId: 9, requestId: 4, packState: 'waiting', extras };

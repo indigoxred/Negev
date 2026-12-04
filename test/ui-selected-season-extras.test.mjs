@@ -59,6 +59,36 @@ async function choose(input) {
   await input.emit('change');
 }
 
+test('page two inserts earlier episode numbers and members see request controls without scan controls', async () => {
+  const panel=element();
+  const episode=(id,number)=>({id,number,type:'Episode',title:'Example'});
+  const episodes=[episode(8,8),episode(4,4)];
+  const readLater=episode(2,2);
+  const view={panel,element,data:{kind:'series',restricted:false},
+    state:{user:{id:7,role:'member'}},isCurrentDetail:()=>true,notReleased:false,item:{anidbId:42},
+    pager:{episodes,nextPage:2,append(){
+      this.nextPage=null;episodes.push(readLater);return {state:'appended',episodes:[readLater]};
+    }},
+    api:async()=>({episodes:[readLater]}),refreshAvailabilitySummary(){},refreshRequestAction(){}};
+  createDetailEpisodeControls(view);
+  assert.deepEqual(panel.querySelectorAll('.episode-entry').map(row=>row.dataset.episodeId),['4','8']);
+  await view.loadNextEpisodePage();
+  assert.deepEqual(panel.querySelectorAll('.episode-entry').map(row=>row.dataset.episodeId),['2','4','8']);
+  assert.equal(panel.querySelector('.episode-entry').querySelectorAll('button').length,1);
+  assert.match(panel.querySelector('.episode-entry').textContent,/Request episode/);
+});
+
+test('related TV specials called Episode 1 use their own title and relationship', async () => {
+  const x=fixture({read:()=>({state:'extras',options:[
+    {anidbId:50,episodeId:501,kind:'special',format:'TV Special',title:'First side story',label:'Episode 1',relation:'side_story',availability:'unconfirmed'},
+    {anidbId:60,episodeId:601,kind:'special',format:'TV Short',title:'Second short',label:'Episode 1',relation:'side_story',availability:'unconfirmed'},
+  ]})});
+  await x.chooseSeason();
+  await x.showOptions();
+  assert.match(x.find('.season-extra-option[data-episode-id="501"]').textContent,/First side story.*Episode 1.*TV Special.*Side story/);
+  assert.match(x.find('.season-extra-option[data-episode-id="601"]').textContent,/Second short.*Episode 1.*TV Short.*Side story/);
+});
+
 test('a single-season Auto request saves only the explicitly selected exact extras', async () => {
   const x = fixture({ entries: [42, 44] });
   await x.chooseSeason();
@@ -172,7 +202,7 @@ test('episode controls show regular episodes and story Specials above hidden cre
     { id: 4, number: 5, type: 'Trailer', title: 'First Preview' },
   ];
   createDetailEpisodeControls({ api: async () => ({ state: 'unknown' }), data: { kind: 'series', restricted: false },
-    element, isCurrentDetail: () => true, item: { anidbId: 42 }, panel,
+    element, isCurrentDetail: () => true, item: { anidbId: 42 }, panel, state:{user:{role:'admin'}},
     pager: { episodes, nextPage: null }, notReleased: false });
   assert.match(panel.querySelector('.episode-regular')?.textContent, /Episodes.*The Beginning/);
   assert.match(panel.querySelector('.episode-story-extras')?.textContent, /Season extras.*Special S21/);
@@ -201,7 +231,7 @@ test('visible episode actions check and request exact entries while preserving P
     data: { kind: 'series', restricted: false, scheduleAsOf: '2026-11-30' },
     isCurrentDetail: () => current, element, item: { anidbId: 42 }, panel,
     pager: { episodes, nextPage: null }, notReleased: false,
-    state: { user: { id: 7 } }, message: text => messages.push(text),
+    state: { user: { id: 7, role:'admin' } }, message: text => messages.push(text),
     currentAcquisitionNotice: () => '', refreshAvailabilitySummary() {}, refreshRequestAction() {},
     refreshSelectedRequestAction() {}, loadRequests() {},
     requestKeys: { pending(value) { assert.deepEqual(value, scope); return 'stable-key'; },
@@ -241,7 +271,7 @@ test('a success from an obsolete detail page cannot clear the newer pending exac
   createDetailEpisodeControls({
     api: () => new Promise(resolve => { finish = resolve; }),
     isCurrentDetail: () => current, data: { kind: 'series', restricted: false },
-    item: { anidbId: 42 }, state: { user: { id: 7 } }, panel, element, requestKeys,
+    item: { anidbId: 42 }, state: { user: { id: 7, role:'admin' } }, panel, element, requestKeys,
     pager: { episodes: [{ id: 221, type: 'Special', number: 21 }], nextPage: null },
     message: text => messages.push(text), notReleased: false,
   });

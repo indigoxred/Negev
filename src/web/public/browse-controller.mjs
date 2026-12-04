@@ -212,7 +212,7 @@ export function createBrowseController({
   }
 
   async function loadLibrary(append = false, continuation = null,
-    { fromTitle = false, originId, retryPages = 1 } = {}) {
+    { fromTitle = false, originId, retryPages = 1, freshNavigation = false } = {}) {
     if (!append) { stopLibraryPageObserver(); prefetchBudgets.library.reset(); }
     const route = location.hash;
     const session = sessionResponses.current();
@@ -222,7 +222,7 @@ export function createBrowseController({
     const list = byId('library-list');
     const notice=byId('library-state');
     const prior = libraryWindow;
-    const previous = state.libraryLoaded && prior?.session === session && prior.userId === userId &&
+    const previous = !freshNavigation && state.libraryLoaded && prior?.session === session && prior.userId === userId &&
       prior.route === route && prior.hideAdult === hideAdult && prior.adultAllowed === adultAllowed
       ? prior : null;
     if (append && (!previous || previous.partial || state.libraryAfter == null)) return;

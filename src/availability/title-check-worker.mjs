@@ -5,7 +5,7 @@ const incompleteObservation = new Set(['observer_incomplete', 'card_discovery_in
   'physical_evidence_incomplete', 'comparison_budget_exceeded',
   'card_changed_during_observation', 'source_generation_changed', 'public_scope_unverified']);
 export function createTitleCheckWorker({ ledger, loadDetail, observeTarget,
-  now = Date.now } = {}) {
+  onRecordedAvailable, now = Date.now } = {}) {
   if (typeof ledger?.claimNext !== 'function' ||
       typeof ledger?.recordPage !== 'function' ||
       typeof ledger?.recordTarget !== 'function' ||
@@ -54,6 +54,11 @@ export function createTitleCheckWorker({ ledger, loadDetail, observeTarget,
           const status = result?.state === 'available' ? 'available' : 'unknown';
           const saved = ledger.recordTarget({ claim: receipt, status,
             checkedMs: now(), proof: result?.proof ?? null });
+          if (saved.state==='recorded_target' && status==='available' &&
+              Number.isSafeInteger(result?.proof?.fileId) && result.proof.fileId>0) {
+            try { onRecordedAvailable?.(result.proof, receipt, result); }
+            catch { /* The ordinary proof backfill can retry. */ }
+          }
           return saved.state === 'recorded_target'
             ? { state: 'target_checked', anidbId: receipt.anidbId,
               episodeId: receipt.episodeId, result: status } : saved;

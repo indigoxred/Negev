@@ -21,10 +21,12 @@ export function createEpisodePager(first) {
   }
   const episodes = [...first.episodes];
   const ids = new Set(episodes.map((episode) => episode.id));
+  const pages = new Map(episodes.map(episode => [episode.id, 1]));
   let nextPage = first.nextPage;
   return {
     get episodes() { return [...episodes]; },
     get nextPage() { return nextPage; },
+    pageFor(id) { return pages.get(id); },
     append(page) {
       if (nextPage === null || page?.state !== 'details' ||
           page.anidbId !== first.anidbId || page.title !== first.title ||
@@ -43,6 +45,7 @@ export function createEpisodePager(first) {
       for (const episode of page.episodes) {
         episodes.push(episode);
         ids.add(episode.id);
+        pages.set(episode.id,page.page);
       }
       nextPage = page.nextPage;
       return { state: 'appended', episodes: [...page.episodes] };

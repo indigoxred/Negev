@@ -328,6 +328,13 @@ test('maps an explicitly requested AniDB Special only from an S-number filename'
   const withNormalTags = { ...special, name: '[Group] Show - S01 [1080p] [ABCD1234].mkv' };
   assert.equal(planTorrentTargets({ request: specialRequest, detail: specialDetail,
     prepared: { state: 'prepared_stopped', files: [withNormalTags] } }).state, 'planned_targets');
+  const underSeasonFolder = { ...special, name: 'Show S02/Show S00E01.mkv' };
+  assert.deepEqual(planTorrentTargets({ request: specialRequest, detail: specialDetail,
+    prepared: { state: 'prepared_stopped', files: [underSeasonFolder] } }).plannedFiles,
+  [{ ...underSeasonFolder, episodeIds: [9002] }]);
+  const conflictingFolder = { ...special, name: 'Show S02E02/Show S00E01.mkv' };
+  assert.equal(planTorrentTargets({ request: specialRequest, detail: specialDetail,
+    prepared: { state: 'prepared_stopped', files: [conflictingFolder] } }).state, 'held');
 });
 
 test('only selects the requested Special from a pack with separable episodes, Specials and credits', () => {
@@ -396,6 +403,17 @@ test('a one-episode series can provisionally plan an unnumbered single video', (
   }
   assert.equal(planTorrentTargets({ request: oneRequest, detail: oneDetail,
     prepared: { state: 'prepared_stopped', files: [video] } }).state, 'held');
+});
+
+test('an OVA coordinate in a regular OVA title preserves its explicit Episode 01', () => {
+  const oneRequest = { ...request, episodeIds: [1001] };
+  const oneDetail = { ...detail, title: 'Show OVA 21', total: 1,
+    episodes: [{ id: 1001, number: 1, type: 'Episode' }] };
+  const video = { name: '[Group] Show OVA 21 - 01.mkv', size: 1200 };
+  assert.deepEqual(planTorrentTargets({ request: oneRequest, detail: oneDetail,
+    releaseTitle: '[Group] Show OVA 21', trustedTitle: oneDetail.title,
+    prepared: { state: 'prepared_stopped', files: [video] } }).plannedFiles,
+  [{ ...video, episodeIds: [1001] }]);
 });
 
 test('passive artwork and notes cannot claim an AniDB episode', () => {

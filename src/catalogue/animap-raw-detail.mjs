@@ -54,6 +54,9 @@ function parseRecord(data, anidbId) {
   // An empty unreleased AniDB record can carry AniMap's Unix-epoch sentinel.
   const undatedEpoch = anime.startdate === '1970-01-01' &&
     anime.enddate == null && episodeCount === 0 && episodes.length === 0;
+  const typeOrder = [...episodeType.values()];
+  episodes.sort((a,b) => typeOrder.indexOf(a.type)-typeOrder.indexOf(b.type) ||
+    a.number-b.number || a.id-b.id);
   return { title, kind, restricted, format: anime.type,
     airDate: undatedEpoch ? null : anime.startdate ?? null,
     endDate: anime.enddate ?? null, episodeCount, episodes };
@@ -107,7 +110,19 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
       }).finally(() => { active--; pump(); });
     }
   };
+  const readRecord = async anidbId => {
+    const hit = cache.get(anidbId);
+    if (hit && hit.expiresMs > now()) return hit.value;
+    let read = pending.get(anidbId);
+    if (!read) {
+      if (queue.length >= 20) return null;
+      read = new Promise(resolve => { queue.push({ anidbId, resolve }); pump(); });
+      pending.set(anidbId, read);
+    }
+    return read;
+  };
   return {
+    readRecord,
     cachedEpisodeIndex(anidbId, {includeSpecials=false} = {}) {
       const hit = cache.get(anidbId);
       if (!hit?.value || hit.expiresMs <= now()) return null;
@@ -123,21 +138,9 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
           !Number.isSafeInteger(page) || page < 1 || page > 1_000) {
         throw new TypeError('Invalid AniDB archive page');
       }
-      let hit = cache.get(anidbId);
-      if (!hit || hit.expiresMs <= now()) {
-        let read = pending.get(anidbId);
-        if (!read) {
-          if (queue.length >= 20) return unavailable();
-          read = new Promise((resolve) => {
-            queue.push({ anidbId, resolve });
-            pump();
-          });
-          pending.set(anidbId, read);
-        }
-        hit = { value: await read };
-      }
-      if (!hit.value) return unavailable();
-      const { episodes, ...metadata } = hit.value;
+      const value = await readRecord(anidbId);
+      if (!value) return unavailable();
+      const { episodes, ...metadata } = value;
       const start = (page - 1) * pageSize;
       if (start > episodes.length || page > 1 && start === episodes.length) return unavailable();
       const selected = episodes.slice(start, start + pageSize);

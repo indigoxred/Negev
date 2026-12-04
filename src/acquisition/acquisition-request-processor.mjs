@@ -190,6 +190,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
     }
     if (control?.mode === 'manual' && !pinned) return held('release_selection_pending');
+    if (control?.futureOnlyExcludedEpisodeIds?.length) {
+      const excluded = new Set(control.futureOnlyExcludedEpisodeIds);
+      request = { ...request, episodeIds: request.episodeIds.filter(id => !excluded.has(id)) };
+      if (!request.episodeIds.length) return held('release_selection_pending');
+    }
     let found, expiredFallback;
     const missingIds = request.episodeIds.filter((id) =>
       !exactAvailable.has(id) && !uncertainOwned.has(id));

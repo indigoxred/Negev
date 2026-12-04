@@ -58,6 +58,7 @@ export function openRequestLedger(dbPath) {
       monitor_future INTEGER NOT NULL CHECK(monitor_future IN (0,1)),
       watch_closed INTEGER NOT NULL DEFAULT 0 CHECK(watch_closed IN (0,1)),
       cancelled_ms INTEGER CHECK(cancelled_ms >= 0),
+      eligible_after_ms INTEGER CHECK(eligible_after_ms >= 0),
       created_ms INTEGER NOT NULL CHECK(created_ms >= 0),
       status TEXT NOT NULL CHECK(status = 'held'),
       reason TEXT NOT NULL,
@@ -78,6 +79,10 @@ export function openRequestLedger(dbPath) {
     if (!db.prepare('PRAGMA table_info(requests)').all()
       .some((column) => column.name === 'cancelled_ms')) {
       db.exec('ALTER TABLE requests ADD COLUMN cancelled_ms INTEGER CHECK(cancelled_ms >= 0)');
+    }
+    if (!db.prepare('PRAGMA table_info(requests)').all()
+      .some((column) => column.name === 'eligible_after_ms')) {
+      db.exec('ALTER TABLE requests ADD COLUMN eligible_after_ms INTEGER CHECK(eligible_after_ms >= 0)');
     }
     db.exec(`CREATE TABLE IF NOT EXISTS targets (
       id INTEGER PRIMARY KEY,
@@ -107,9 +112,9 @@ export function openRequestLedger(dbPath) {
     installRequestGroupSchema(db);
   } catch (error) { db.close(); throw error; }
 
-  const findRequest = db.prepare(`SELECT id,anidb_id,kind,episode_key,monitor_future,command_key,cancelled_ms
+  const findRequest = db.prepare(`SELECT id,anidb_id,kind,episode_key,monitor_future,command_key,cancelled_ms,eligible_after_ms
     FROM requests WHERE requester_id=?1 AND request_key=?2
-    UNION ALL SELECT r.id,r.anidb_id,r.kind,r.episode_key,r.monitor_future,a.command_key,r.cancelled_ms
+    UNION ALL SELECT r.id,r.anidb_id,r.kind,r.episode_key,r.monitor_future,a.command_key,r.cancelled_ms,r.eligible_after_ms
     FROM request_group_request_aliases a JOIN requests r ON r.id=a.request_id
     WHERE a.requester_id=?1 AND a.request_key=?2 AND r.requester_id=?1`);
   const saveGroupRequestAlias = db.prepare(`INSERT INTO request_group_request_aliases
@@ -133,15 +138,15 @@ export function openRequestLedger(dbPath) {
       AND ${activeRequestOwnerSql(db,'r.id')} LIMIT 1`).get(anidbId,requesterId);
   };
   const insertRequest = db.prepare(`INSERT INTO requests
-    (id,requester_id,request_key,command_key,title,anidb_id,kind,episode_key,monitor_future,created_ms,status,reason)
-    VALUES (?,?,?,?,?,?,?,?,?,?,'held',?)`);
+    (id,requester_id,request_key,command_key,title,anidb_id,kind,episode_key,monitor_future,eligible_after_ms,created_ms,status,reason)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,'held',?)`);
   const insertTarget = db.prepare(`INSERT INTO targets(anidb_id,episode_id,status,reason)
     VALUES (?,?,'held',?) ON CONFLICT(anidb_id,episode_id) DO NOTHING`);
   const findTarget = db.prepare('SELECT id FROM targets WHERE anidb_id=? AND episode_id=?');
   const insertLink = db.prepare('INSERT INTO request_targets(request_id,target_id) VALUES (?,?)');
   const findLinks = db.prepare(`SELECT t.id,t.episode_id FROM targets t
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id`);
-  const get = db.prepare(`SELECT id,requester_id,title,anidb_id,kind,monitor_future,watch_closed,cancelled_ms,created_ms,status,reason
+  const get = db.prepare(`SELECT id,requester_id,title,anidb_id,kind,monitor_future,watch_closed,cancelled_ms,eligible_after_ms,created_ms,status,reason
     FROM requests WHERE id=?`);
   const listOwnRequests = (view, requesterId, beforeId, limit) => {
     const viewFilter = view === 'watching' ? 'AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL'
@@ -196,11 +201,12 @@ export function openRequestLedger(dbPath) {
   }
 
   function submitRequest({ requesterId, requestKey, commandKey = null, intent, nowMs,
-    releaseMode = 'auto', initialReleaseControl = null }, includeUngroupedReuse = false) {
+    releaseMode = 'auto', initialReleaseControl = null, eligibleAfterMs = null }, includeUngroupedReuse = false) {
     if (!['auto','manual','auto_review'].includes(releaseMode)) throw new TypeError('Invalid release mode');
     if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
         typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(requestKey) ||
         !Number.isSafeInteger(nowMs) || nowMs < 0 ||
+        (eligibleAfterMs !== null && (!Number.isSafeInteger(eligibleAfterMs) || eligibleAfterMs < 0)) ||
         (commandKey !== null && (typeof commandKey !== 'string' || commandKey.length > 20_000))) {
       throw new TypeError('Invalid requester or time');
     }
@@ -216,6 +222,7 @@ export function openRequestLedger(dbPath) {
         return { state: 'held', reason: 'idempotency_key_conflict' };
       }
       return { state: 'held', reason: REASON, requestId: existing.id,
+        ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
         targetIds: findLinks.all(existing.id).map((row) => row.id), created: false };
     }
     const groupRequestId = exactActiveGroupRequest(db, requesterId, item, includeUngroupedReuse);
@@ -223,6 +230,7 @@ export function openRequestLedger(dbPath) {
       if (initialReleaseControl !== null) return held('request_exists_open_saved');
       saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId);
       return { state: 'held', reason: REASON, requestId: groupRequestId,
+        ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
         targetIds: findLinks.all(groupRequestId).map(row => row.id), created: false };
     }
     if (item.kind === 'series' && item.monitorFuture) {
@@ -235,11 +243,12 @@ export function openRequestLedger(dbPath) {
       }
     }
     const requestId = Number(insertRequest.run(allocateDurableId(db, 'requests'), requesterId, requestKey, commandKey, item.title, item.anidbId,
-      item.kind, item.episodeKey, Number(item.monitorFuture), nowMs, REASON).lastInsertRowid);
+      item.kind, item.episodeKey, Number(item.monitorFuture), eligibleAfterMs, nowMs, REASON).lastInsertRowid);
     const targetIds = [];
-    if (initialReleaseControl === null && releaseMode !== 'auto' && item.episodeIds.length) {
+    const manualWatchOnly = releaseMode === 'manual' && item.monitorFuture && item.episodeIds.length === 0;
+    if (initialReleaseControl === null && releaseMode !== 'auto' && (item.episodeIds.length || manualWatchOnly)) {
       db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify({
-        mode:releaseMode==='manual'?'manual':'auto',phase:'selecting',revision:1,
+        mode:releaseMode==='manual'?'manual':'auto',phase:manualWatchOnly?'consumed':'selecting',revision:1,
         ...(releaseMode==='auto_review'?{expiresMs:nowMs+300_000}:{}) }),requestId);
     }
     if (initialReleaseControl !== null) {
@@ -253,7 +262,8 @@ export function openRequestLedger(dbPath) {
       insertLink.run(requestId, targetId);
       targetIds.push(targetId);
     }
-    return { state: 'held', reason: REASON, requestId, targetIds, created: true };
+    return { state: 'held', reason: REASON, requestId, targetIds, created: true,
+      ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }) };
   }
 
   return {
@@ -384,6 +394,7 @@ export function openRequestLedger(dbPath) {
       if (existing.cancelled_ms !== null) return held('request_cancelled');
       if (existing.command_key !== commandKey) return held('idempotency_key_conflict');
       return { state: 'held', reason: REASON, requestId: existing.id,
+        ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
         targetIds: findLinks.all(existing.id).map((row) => row.id), created: false };
     },
     findActiveWatch({ requesterId, anidbId }) {
@@ -417,6 +428,7 @@ export function openRequestLedger(dbPath) {
         watchClosed: Boolean(row.watch_closed), canCancel,
         episodeIds: findLinks.all(row.id).map((link) => link.episode_id),
         status: row.cancelled_ms === null ? row.status : 'cancelled',
+        ...(row.eligible_after_ms === null ? {} : { eligibleAfterMs: row.eligible_after_ms }),
         reason: row.reason, createdMs: row.created_ms } : null;
     },
     getReleaseControl(id,nowMs=Date.now()) { return readReleaseControl(db,id,nowMs); },

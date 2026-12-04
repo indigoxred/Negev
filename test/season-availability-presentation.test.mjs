@@ -94,6 +94,18 @@ test('a film is available from a verified main entry without counting extras', (
     ] }), { verified: 1, total: 2, completeList: true, available: true });
 });
 
+test('a verified film component does not hide unverified editions', () => {
+  const episodes = [
+    { id: 71, type: 'Episode', title: 'Part 1 of 2', availability: 'available' },
+    { id: 72, type: 'Episode', title: 'Part 2 of 2', availability: 'unknown' },
+  ];
+  const input = { kind: 'movie', episodes, nextPage: null };
+  assert.equal(titleAvailabilitySummary(input).state, 'partial');
+  assert.equal(filmEntryRequestState({ ...input, selectedId: 72 }), 'requestable');
+  episodes[1].availability = 'available';
+  assert.equal(titleAvailabilitySummary(input).state, 'available');
+});
+
 test('verified complete installments are not offered as new requests', () => {
   assert.equal(installmentRequestState({ kind: 'series', nextPage: null,
     episodes: [{ type: 'Episode', availability: 'available' },

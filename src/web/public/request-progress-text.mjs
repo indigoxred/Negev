@@ -176,3 +176,11 @@ export function requestNeedsReleaseChoice(item) {
 export function requestCanEditReleasePreference(item) {
   return item?.status==='held'&&item.kind==='series'&&item.monitorFuture===true&&!item.watchClosed;
 }
+
+export function requestCanAutoPickFutureEpisodes(item) {
+  const choice = item?.releaseSelection;
+  return requestCanEditReleasePreference(item) && choice?.mode === 'manual' &&
+    ['selecting', 'consumed'].includes(choice.phase) &&
+    (item.progress?.targetCount === 0 || (item.progress?.publicAvailability === 'verified_recently' &&
+      item.progress.targetCount > 0 && item.progress.publicVerifiedTargets === item.progress.targetCount));
+}

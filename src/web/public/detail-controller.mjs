@@ -175,7 +175,9 @@ export function createDetailController({
             ? `Loading the episode list…${olderText}`
             : `${status.state === 'done' ? 'Last whole-title check: ' : 'Whole-title check: '}` +
               `${status.checkedCount} of ${status.totalCount} checked · ` +
-              `${status.recentAvailableCount} verified by this check${olderText}`;
+              (status.runAvailableCount === undefined
+                ? `${status.recentAvailableCount} verified by this check${olderText}`
+                : `${status.runAvailableCount} playable during this check · ${status.reusedCount ?? 0} reused from the library`);
         }
         if (['loading', 'checking'].includes(status.state)) {
           pollTimer = setTimeout(() => { void showProgress(); }, 15_000);
@@ -312,7 +314,7 @@ export function createDetailController({
       updateTrackControls();
       setPendingTitleKind(earlyRequest, { title: data.title || item.title }, data.kind);
       panel.append(displaySummary);
-      if (state.titleChecks) panel.append(titleCheckSummary(item.anidbId, isCurrentDetail));
+      if (state.titleChecks && state.user?.role === 'admin') panel.append(titleCheckSummary(item.anidbId, isCurrentDetail));
       void displayRead.then((display) => renderDisplay(display, originalTitle));
       if (data.state === 'detail_pending') {
         if (data.futureEpisodesMonitored) {
@@ -399,19 +401,18 @@ export function createDetailController({
         'Not yet released. You can request this title now; Negev will watch for its release.',
         'detail-release-note'));
       if (pager && !notReleased) {
-        const savedCount = data.libraryPresence?.state === 'in_library' &&
-          Number.isSafeInteger(data.libraryPresence.verifiedEpisodeCount) &&
-          data.libraryPresence.verifiedEpisodeCount > 0
-          ? data.libraryPresence.verifiedEpisodeCount : 0;
         const summary = element('p');
         const evidence = element('details', undefined, 'availability-evidence');
         const evidenceText = element('p');
         evidence.append(element('summary', 'Availability details'), evidenceText);
         refreshAvailabilitySummary = () => {
+          const savedCount = data.libraryPresence?.state === 'in_library' &&
+            Number.isSafeInteger(data.libraryPresence.verifiedEpisodeCount)
+            ? data.libraryPresence.verifiedEpisodeCount : 0;
           const headline = titleAvailabilitySummary({ kind: data.kind,
             episodes: pager.episodes, nextPage: pager.nextPage,
-            regularSeason: data.regularSeason,
-            regularSchedule: data.regularSchedule,
+            regularSeason: data.regularSeason ?? data.savedRegularSeason,
+            regularSchedule: data.regularSchedule ?? data.savedRegularSchedule,
             monitorFuture: data.monitorFuture,
             verifiedTitleItems: savedCount });
           evidenceText.textContent = headline.text;
@@ -421,14 +422,17 @@ export function createDetailController({
             : headline.text.startsWith('Already available') ? 'Already available'
             : headline.text.split(' · ')[0];
           if (countMatch && Number(countMatch[1]) < Number(countMatch[2])) {
-            summary.append(element('span', 'Remaining availability unconfirmed', 'availability-note'));
+            summary.append(element('span', 'Some episodes have no current Plex match', 'availability-note'));
           }
           summary.className = `presence ${headline.state}`;
-          const specials=pager.nextPage===null?pager.episodes.filter(episode=>episode.type==='Special'):null;
-          if(specials?.length){
-            const verified=specials.filter(episode=>episode.availability==='available').length;
-            summary.append(element('span',verified?`${verified}/${specials.length} Special${specials.length===1?'':'s'} available`:'Specials unconfirmed',
-              'special-coverage '+(verified===specials.length?'available':verified?'partial':'unknown')));
+          const specials = pager.nextPage === null ? pager.episodes.filter(episode => episode.type === 'Special') : null;
+          const coverage = specials ? {
+            total: specials.length, verified: specials.filter(episode => episode.availability === 'available').length,
+          } : data.specialCoverage;
+          if (coverage?.total) {
+            const { verified, total } = coverage;
+            summary.append(element('span',`${verified} of ${total} season extras playable`,
+              'special-coverage '+(verified===total?'available':verified?'partial':'unknown')));
           }
         };
         refreshAvailabilitySummary();
@@ -487,8 +491,36 @@ export function createDetailController({
         pager.nextPage !== null;
       let checkingCompleteSeries = Boolean(likelyCompleteSeries);
       let loadNextEpisodePage = null;
+      const refreshEpisodeEvidence = async episode => {
+        const page = pager.pageFor(episode.id);
+        try {
+          const path=`/api/catalogue/${item.anidbId}`;
+          const first=api(path);
+          const [current,aggregate] = await Promise.all([page===1?first:api(`${path}?page=${page}`),first]);
+          if (!isCurrentDetail() || current.state!=='details' || current.anidbId!==item.anidbId ||
+              current.page!==page || current.total!==data.total || current.restricted!==data.restricted ||
+              !current.episodes?.some(entry=>entry.id===episode.id)) return false;
+          const updates = new Map(current.episodes.map(entry=>[entry.id,entry]));
+          for (const target of pager.episodes) {
+            const entry=updates.get(target.id);
+            if (entry?.type!==target.type || entry.number!==target.number) continue;
+            target.availability=entry.availability;
+            target.availabilityNote=entry.availabilityNote;
+          }
+          if (aggregate.state==='details' && aggregate.anidbId===item.anidbId &&
+              aggregate.page===1 && aggregate.total===data.total && aggregate.restricted===data.restricted) {
+            data.regularSeason=aggregate.regularSeason;
+            data.regularSchedule=aggregate.regularSchedule;
+            data.savedRegularSeason=aggregate.savedRegularSeason;
+            data.savedRegularSchedule=aggregate.savedRegularSchedule;
+            data.specialCoverage=aggregate.specialCoverage;
+            data.libraryPresence=aggregate.libraryPresence;
+          }
+          return true;
+        } catch { return false; }
+      };
       createDetailEpisodeControls({
-        api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, refreshAvailabilitySummary, requestKeys, state,
+        api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
         get filmChoiceSelect() { return filmChoiceSelect; }, set filmChoiceSelect(value) { filmChoiceSelect = value; },
         get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; },
         get refreshSelectedRequestAction() { return refreshSelectedRequestAction; }, set refreshSelectedRequestAction(value) { refreshSelectedRequestAction = value; },

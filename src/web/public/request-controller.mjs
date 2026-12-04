@@ -1,5 +1,6 @@
-import { requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition, requestCanEditReleasePreference } from './request-progress-text.mjs';
-import { preparationPresentation } from './request-feedback.mjs';
+import { requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition,
+  requestCanEditReleasePreference, requestCanAutoPickFutureEpisodes } from './request-progress-text.mjs';
+import { preparationPresentation, requestFailureMessage } from './request-feedback.mjs';
 import { watchingNextAirLabel } from './episode-schedule.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 import { renderSeasonExtrasReceipt } from './season-extras-receipt.mjs';
@@ -269,6 +270,28 @@ export function createRequestController({ api, byId, element, message, posterIma
           releaseOptions.append(element('summary', 'Release options'), tools);
           details.append(releaseOptions);
         }
+        if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch &&
+            requestCanAutoPickFutureEpisodes(item) && (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
+          const future = element('div', undefined, 'request-release-actions');
+          const auto = element('button', 'Auto-Pick future episodes', 'quiet');
+          auto.addEventListener('click', async () => {
+            const epoch = sessionResponses.current();
+            const path = `/api/requests/${item.id}/release-choice`;
+            auto.disabled = true;
+            try {
+              const { control } = await api(`${path}?context=cached`);
+              if (!sessionResponses.isCurrent(epoch)) return;
+              await api(path, { method: 'POST', body: JSON.stringify({ action: 'future-auto', revision: control.revision }) });
+              if (!sessionResponses.isCurrent(epoch)) return;
+              message('Auto-Pick enabled for future episodes.');
+              loadRequests();
+            } catch (error) {
+              if (sessionResponses.isCurrent(epoch)) message(requestFailureMessage(error), true);
+            } finally { auto.disabled = false; }
+          });
+          future.append(element('small', 'Future episodes use Manual Pick.', 'muted'), auto);
+          details.append(future);
+        }
         if(!item.ownershipUncertain&&!item.metadataHidden&&state.releaseSearch&&requestCanEditReleasePreference(item)&&
             (state.user?.role==='admin'||item.requesterId===state.user?.id)) {
           const preference=element('div',undefined,'request-group-preference');
@@ -341,11 +364,11 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
   }
 
-  const historyGroupOrder = ['attention', 'active', 'completed', 'cancelled'];
+  const historyGroupOrder = ['attention', 'active', 'completed', 'archived', 'cancelled'];
 
   const historyGroupTitles = {
     attention: 'Needs attention', active: 'Active', completed: 'Completed',
-    cancelled: 'Cancelled',
+    archived: 'Archived', cancelled: 'Cancelled',
   };
 
   function updateHistoryGroupCounts(list) {
@@ -362,7 +385,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     let section = [...list.children].find((child) =>
       child.dataset.requestGroup === category);
     if (!section) {
-      const collapsible = category === 'completed' || category === 'cancelled';
+      const collapsible = ['completed','archived','cancelled'].includes(category);
       section = element(collapsible ? 'details' : 'section', undefined, 'request-group');
       section.dataset.requestGroup = category;
       if(collapsible){
@@ -420,6 +443,8 @@ export function createRequestController({ api, byId, element, message, posterIma
   }
 
   function requestItemPresentation(item) {
+    if (item.archived) return {stage:'Archived request',
+      detail:'The account was removed. Existing download records are kept.', group:'archived'};
     if(requestNeedsReleaseChoice(item)&&item.releaseSelection?.reselectionRequired) {
       return {stage:'Choose remaining episodes',
         detail:'An older Manual Pick needs a new choice. Open Manual Pick and select only the remaining episodes.',

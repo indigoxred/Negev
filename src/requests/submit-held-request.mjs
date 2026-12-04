@@ -1,21 +1,12 @@
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
-import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
-import { hasStatedRegularEpisodes } from '../catalogue/stated-episode-count.mjs';
 import { planRequest } from './plan-request.mjs';
+import { requestReleaseState } from './request-release-state.mjs';
+import { checkDatedFilmRelease, planStoryExtraRelease } from './story-extras.mjs';
+export { requestReleaseState } from './request-release-state.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('requests/submit-held-request');
-
-// The title page and request submission must agree on whether a complete
-// current installment can still be watched for future episodes.
-export function requestReleaseState(detail, currentDate) {
-  const release = inferReleaseState({ ...detail, today: currentDate });
-  if (!['airing', 'upcoming', 'completed'].includes(release.state)) return release.state;
-  return detail.kind === 'series' && release.state === 'completed' &&
-    !hasStatedRegularEpisodes(detail)
-    ? 'airing' : release.state;
-}
 
 // Held-request orchestration. It never searches an indexer or dispatches
 // qBittorrent. The authenticated caller supplies requesterId.
@@ -32,7 +23,7 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     throw new TypeError('Invalid held-request configuration');
   }
   return async ({ requesterId, anidbId, scope, episodeIds, requestKey, releaseMode = 'auto', authorizeCommit,
-    allowAutomaticWatch = false }) => {
+    allowManualWatchOnly = false }) => {
     if (authorizeCommit !== undefined && typeof authorizeCommit !== 'function') return held('invalid_request');
     if (!['auto','manual','auto_review'].includes(releaseMode)) return held('invalid_request');
     if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
@@ -92,12 +83,25 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     if (!intent.monitorFuture && missingIds.length === 0) {
       return held('already_available');
     }
-    // Auto review selects a release only when there are current targets.
-    // A watch without targets is already automatic; explicit Manual stays held.
-    if (releaseMode === 'manual' && missingIds.length === 0) {
-      if (!allowAutomaticWatch || !intent.monitorFuture) return held('release_selection_requires_targets');
-      releaseMode = 'auto';
+    if (detail.kind === 'movie') {
+      const edition = detail.episodes.find(episode => episode.id === missingIds[0]);
+      const release = checkDatedFilmRelease(detail, edition, currentDate);
+      if (release?.state === 'held') return release;
     }
+    let eligibleAfterMs = null;
+    if (scope === 'episodes' && detail.kind === 'series') {
+      const missing = new Set(missingIds);
+      for (const episode of detail.episodes) {
+        if (episode.type !== 'Special' || !missing.has(episode.id)) continue;
+        const release = planStoryExtraRelease(detail, episode, currentDate);
+        if (release.availability === 'pending_verification') return held('selected_extra_release_unknown');
+        if (release.eligibleAfterMs !== null) {
+          eligibleAfterMs = Math.max(eligibleAfterMs ?? 0, release.eligibleAfterMs);
+        }
+      }
+    }
+    if (releaseMode === 'manual' && missingIds.length === 0 &&
+        (!allowManualWatchOnly || !intent.monitorFuture)) return held('release_selection_requires_targets');
     // Interactive authorization is synchronous here: no provider await may
     // separate the initiating-session check from the durable write.
     if (authorizeCommit) {
@@ -105,6 +109,7 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       if (denied) return denied;
     }
     return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
+      ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
       intent: { ...intent, episodeIds: missingIds, title, restricted: detail.restricted }, nowMs: now() });
   };
 }

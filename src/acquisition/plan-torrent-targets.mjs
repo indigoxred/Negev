@@ -14,6 +14,7 @@ const literalTitleTokens = (value) => typeof value === 'string'
   ? value.normalize('NFKC').toLocaleLowerCase('en')
     .replace(/&/g, ' and ').replace(/×/g, ' x ')
     .match(/[\p{L}\p{N}]+/gu) ?? [] : [];
+const specialClipMarker = /(?<![\p{L}\p{N}])(?:ncop|nced|op|ed|pv|trailer|teaser|(?:clean|creditless)[ ._-]+(?:opening|ending))(?:[ ._-]*\d+(?:v\d+)?)?(?![\p{L}\p{N}])/iu;
 const titleTokens = (value) => literalTitleTokens(value).flatMap((token, index, all) => {
       if (token === 'season' && /^0*[1-9]\d*$/.test(all[index + 1] ?? '')) return [];
       const season = /^s0*([1-9]\d*)$/.exec(token);
@@ -144,21 +145,34 @@ export function episodeNumbers(name) {
   return { type: match.type, numbers: [start, end] };
 }
 
-export function inspectSeasonZeroSpecial(name) {
+export function inspectStorySpecialName(name) {
   if (torrentFileKind(name) !== 'video' || name.includes(':')) return null;
   const stem = name.slice(0, -path.posix.extname(name).length);
-  // Inspect the whole path, including bracketed annotations and folders.
-  // The ordinary episode parser alone cannot see a second bracketed token.
-  const coordinates = [...stem.matchAll(
-    /(?<![\p{L}\p{N}])s(\d{1,3})e(\d{1,4})(?:v\d{1,2})?(?=$|[^\p{L}\p{N}])/giu)];
-  const special = coordinates.find(match => Number(match[1]) === 0 && Number(match[2]) > 0);
-  if (!special) return null;
-  const parsed = episodeNumbers(name);
-  if (coordinates.length !== 1 || special.index <= stem.lastIndexOf('/') ||
-      parsed?.type !== 'Special' || parsed.numbers[0] !== Number(special[2])) {
-    return { state: 'ambiguous' };
+  const basename = path.posix.basename(stem);
+  const seasonZero = /(?<![\p{L}\p{N}])s0{1,3}e(0*[1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(stem);
+  const short = /(?:^|(?<=\s-\s))s(0*[1-9]\d{0,3})(?:v\d{1,2})?(?=\s|$)/i.exec(basename);
+  const labelled = /(?<![\p{L}\p{N}])(?:ova|oad|special)[ ._-]*0*([1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(basename);
+  const special = seasonZero ?? short ?? labelled;
+  if (!special) return specialClipMarker.test(stem) ? { state: 'clip' } : null;
+  const marker = seasonZero ? 'season-zero' : short ? 'short' : 'labelled';
+  const offset = seasonZero ? special.index : stem.length - basename.length + special.index;
+  const title = stem.slice(stem.length - basename.length, offset).trim();
+  const number = Number(special[1]);
+  const remnant = stem.slice(0, offset) + ' ' + stem.slice(offset + special[0].length);
+  const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
+  // A season folder can describe the enclosing installment. An extra short
+  // S-number in the filename itself still contradicts the exact coordinate.
+  const conflictingShort = /(?<![\p{L}\p{N}])s\d+(?:v\d+)?(?![\p{L}\p{N}])/iu
+    .test(path.posix.basename(remnant));
+  const otherNumber = /(?:\s-\s+|[[\(]\s*)\d{1,3}(?:v\d{1,2})?(?=$|[\s\]\)_.-])/iu;
+  const range = /^[ ._]*(?:[-–+&]|and\b)[ ._]*\d/iu.test(stem.slice(offset + special[0].length));
+  const parsed = marker === 'labelled' ? null : episodeNumbers(name);
+  if ((marker !== 'labelled' && (parsed?.type !== 'Special' || parsed.numbers[0] !== number)) ||
+      offset <= stem.lastIndexOf('/') || conflictingCoordinate.test(remnant) || conflictingShort ||
+      specialClipMarker.test(remnant) || otherNumber.test(remnant) || range) {
+    return { state: 'ambiguous', marker, title };
   }
-  return { state: 'numbered', number: parsed.numbers[0] };
+  return { state: 'numbered', number, marker, title };
 }
 
 // A complete pack can establish an episode coordinate from its file set.
@@ -219,21 +233,14 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
   const [file] = videos;
   const filename = path.posix.basename(file.name);
   if (filename.length > 255) return plan;
-  const stem = path.posix.basename(filename, path.posix.extname(filename));
-  const marker = /(?:^|[ ._-])(?:ova|oad|special)[ ._-]+0*([1-9]\d{0,3})(?:v\d{1,2})?((?:[ ._-]*(?:\[[^\[\]]{1,120}\]|\([^()]{1,120}\)))*)$/i.exec(stem);
-  if (!marker || Number(marker[1]) !== episode.number || inspectSeasonZeroSpecial(file.name)) return plan;
-  const label = stem.slice(0, marker.index);
-  const remainingName = `${path.posix.dirname(file.name)}/${label}${marker[2]}`;
-  const otherCoordinates = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]+\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
-  // Keep bracketed coordinates visible even when these decorations are part
-  // of the syntactically accepted suffix on the OVA label.
-  const suffixSpecial = /(?<![\p{L}\p{N}])s\d+(?:v\d+)?(?![\p{L}\p{N}])/iu;
+  const marker = inspectStorySpecialName(file.name);
+  if (marker?.state !== 'numbered' || marker.marker !== 'labelled' || marker.number !== episode.number) return plan;
+  const label = marker.title;
   const labelNumber = episodeNumbers(`${label}.mkv`);
   const labelWords = literalTitleTokens(label.replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u, '')).join(' ');
   const exactTitle = [input.detail.title, input.trustedTitle].some(title => literalTitleTokens(title).join(' ') === labelWords);
   if (!matchesTrustedReleaseTitle(label, input.detail.title, input.trustedTitle) ||
-      (!exactTitle && labelNumber?.type !== 'Unnumbered') ||
-      otherCoordinates.test(remainingName) || suffixSpecial.test(marker[2])) return plan;
+      (!exactTitle && labelNumber?.type !== 'Unnumbered')) return plan;
   let evidence = offlineCache?.get(filename);
   if (!evidence) {
     try { evidence = await offlineLookup({ filename }); }
@@ -276,6 +283,8 @@ export function planTorrentTargets({ request, detail, prepared,
   const regular = detail.episodes.filter((episode) => episode.type === 'Episode');
   const detailIds = new Set(detail.episodes.map((episode) => episode.id));
   if (request.episodeIds.some((id) => !detailIds.has(id))) return held('target_missing');
+  const hasRequestedSpecial = detail.episodes.some((episode) =>
+    episode.type === 'Special' && requested.has(episode.id));
 
   const videos = [];
   const names = new Set();
@@ -287,7 +296,9 @@ export function planTorrentTargets({ request, detail, prepared,
         names.has(file.name.toLowerCase())) return held('unsafe_or_unselected_file');
     names.add(file.name.toLowerCase());
     if (kind === 'video') {
-      if (inspectSeasonZeroSpecial(file.name)?.state === 'ambiguous') {
+      const special = inspectStorySpecialName(file.name);
+      if (special?.state === 'ambiguous' && (special.marker === 'season-zero' ||
+          hasRequestedSpecial && episodeNumbers(file.name)?.type !== 'Episode')) {
         return held('ambiguous_or_unrequested_video');
       }
       totalBytes += file.size;
@@ -314,8 +325,6 @@ export function planTorrentTargets({ request, detail, prepared,
         episodeIds: [...request.episodeIds] }] };
   }
 
-  const hasRequestedSpecial = detail.episodes.some((episode) =>
-    episode.type === 'Special' && requested.has(episode.id));
   const excludedVideoNames = hasRequestedSpecial ? [] : videos.filter((file) =>
     isOptionalClip(file.name)).map((file) => file.name);
   const targetVideos = videos.filter((file) => !excludedVideoNames.includes(file.name));

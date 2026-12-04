@@ -1425,7 +1425,7 @@ test('opt-in title check survives the HTTP action and defers incomplete provider
       headers: { cookie } })).json(),
     { state: 'checking', generation: 1, totalCount: 1,
       checkedCount: 0, recentAvailableCount: 0,
-      lastVerifiedAvailableCount: 0 });
+      lastVerifiedAvailableCount: 0,runAvailableCount:0,reusedCount:0 });
     assert.equal((await service.tickTitleCheck()).state, 'idle', 'HTTP-started check honours the retry delay');
   } finally { await service.close(); await rm(dir, { recursive: true, force: true }); }
 });
