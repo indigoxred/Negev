@@ -257,6 +257,8 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
 export function releaseExpiredRequestGroupPacks(db, nowMs) {
   db.prepare(`UPDATE request_groups SET pack_state='fallback' WHERE pack_state='searching'
     AND NOT EXISTS (SELECT 1 FROM requests p WHERE p.id=parent_request_id AND p.cancelled_ms IS NULL
+      AND NOT (json_extract(p.release_control,'$.mode') IS 'manual'
+        AND json_extract(p.release_control,'$.phase') IS 'consumed')
       AND (deadline_ms>? OR json_extract(p.release_control,'$.mode')='manual'))`).run(nowMs);
 }
 
@@ -325,6 +327,8 @@ export function getRequestGroupPack(db, requestId, nowMs) {
   const group = db.prepare(`SELECT g.*, json_extract(p.release_control,'$.mode') AS actual_mode
     FROM request_groups g JOIN requests p ON p.id=g.parent_request_id
     WHERE g.parent_request_id=? AND p.cancelled_ms IS NULL AND g.pack_state='searching'
+      AND NOT (json_extract(p.release_control,'$.mode') IS 'manual'
+        AND json_extract(p.release_control,'$.phase') IS 'consumed')
       AND (g.deadline_ms>? OR json_extract(p.release_control,'$.mode')='manual')
       AND ${activeRequestOwnerSql(db, 'p.id')}`).get(requestId, nowMs);
   if (!group) return null;

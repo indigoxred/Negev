@@ -168,7 +168,9 @@ export function requestNeedsReleaseChoice(item) {
   const choice = item?.releaseSelection;
   return requestHasPendingAcquisition(item)&&(choice?.phase==='chosen'&&
     choice.mode==='manual'&&choice.reselectionRequired===true ||
-    ['selecting','proposal'].includes(choice?.phase)&&
+    (['selecting','proposal'].includes(choice?.phase) ||
+      choice?.mode==='manual'&&choice.phase==='consumed'&&
+        item.progress?.state==='saved'&&item.progress.targetCount>0)&&
     !['active','queued'].includes(item?.progress?.transfer?.transferState));
 }
 export function requestCanEditReleasePreference(item) {

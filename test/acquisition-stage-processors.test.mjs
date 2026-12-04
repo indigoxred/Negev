@@ -566,9 +566,10 @@ for(const mode of ['subset','full','new_revision','wrong_file','wrong_hash','uno
   const stages=createAcquisitionStageProcessors({...options([]),requests,acquisitions,handoffs,
     readPublicCoverage:async()=>({verifiedTargets:0,targetCount:2,availableEpisodeIds:[]}),
     discoverCandidates:async input=>{searches.push(input);return{state:'candidates',requestId,anidbId:42,items:[]};}});
-  await stages.processRequest({requestId,qbittorrent:{baseUrl:'http://qb/',sessionId:'synthetic'},fetchImpl:async()=>{throw Error('no downloader write expected');},providerFetchImpl:async()=>{throw Error('no provider read expected');}});
+  const result = await stages.processRequest({requestId,qbittorrent:{baseUrl:'http://qb/',sessionId:'synthetic'},fetchImpl:async()=>{throw Error('no downloader write expected');},providerFetchImpl:async()=>{throw Error('no provider read expected');}});
   const expected=['subset','full'].includes(mode)?'consumed':'chosen';
   assert.equal(requests.getReleaseControl(requestId,200).phase,expected);
-  assert.equal(searches.length,expected==='consumed'?1:0);
-  if(mode==='subset')assert.equal(searches[0].searchTargetEpisodeId,1001);
+  assert.equal(requests.getReleaseControl(requestId,200).mode,'manual');
+  assert.deepEqual(searches,[]);
+  if(expected==='consumed')assert.equal(result.reason,'release_selection_pending');
 });

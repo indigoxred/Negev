@@ -879,7 +879,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             releasePreference:item.status==='held'&&item.kind==='series'&&item.monitorFuture&&!item.watchClosed&&releaseControl.preference
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,
             releaseSelection: item.ownershipUncertain ? null : (()=>{const c=releaseControl;
-              return ['selecting','proposal','chosen'].includes(c.phase)
+              return ['selecting','proposal','chosen'].includes(c.phase) || c.mode==='manual' && c.phase==='consumed'
                 ? {mode:c.mode,phase:c.phase,expiresMs:c.expiresMs??null,
                   ...(acquisitions.needsLegacyReleaseReselection(item.id)?{reselectionRequired:true}:{})}:null;})(),
             englishTitle: englishTitles[index],

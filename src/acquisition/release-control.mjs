@@ -14,7 +14,13 @@ export function initializeReleaseControl(db) {
   for(const row of db.prepare(`SELECT id,release_control FROM requests WHERE release_control IS NOT NULL`).all()) {
     let parsed;try{parsed=JSON.parse(row.release_control);}catch{continue;}
     rememberLegacyControl(db,parsed);
-    const clean=JSON.stringify(durableControl(parsed));
+    // Earlier versions converted a consumed Manual choice into Auto but kept
+    // its Manual choice revision. An explicit Auto command clears that marker.
+    const legacyManual = parsed?.mode === 'auto' && parsed.phase === 'consumed' &&
+      parsed.selection && Number.isSafeInteger(parsed.choiceRevision) &&
+      parsed.choiceRevision > 0 && parsed.choiceRevision < parsed.revision;
+    const clean=JSON.stringify(durableControl(legacyManual
+      ? {...parsed,mode:'manual',revision:parsed.revision+1} : parsed));
     if(clean!==row.release_control)db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control=?').run(clean,row.id,row.release_control);
   }
 }
@@ -117,7 +123,8 @@ export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,prepared
   // Old diagnostic databases need no migration just to read their attempts.
   if (!db.prepare('PRAGMA table_info(requests)').all().some(c=>c.name==='release_control')) return null;
   const control=readReleaseControl(db,id,nowMs);
-  if (['selecting','proposal'].includes(control.phase)) return 'release_selection_pending';
+  if (['selecting','proposal'].includes(control.phase) ||
+      control.mode === 'manual' && control.phase === 'consumed') return 'release_selection_pending';
   if (control.phase!=='chosen') return null;
   const s=control.selection;
   // reserve has checked active exclusions against title-scoped live claims
