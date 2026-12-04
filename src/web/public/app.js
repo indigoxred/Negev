@@ -97,6 +97,7 @@ document.addEventListener('click', (event) => {
   if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey &&
       !event.shiftKey && !event.altKey && (event.button === undefined || event.button === 0) &&
       link?.id !== 'back-to-discover' &&
+      link?.getAttribute('href') !== location.hash &&
       /^#\/(?:discover|library)(?:\?|$)/.test(link?.getAttribute('href') ?? '')) {
     freshBrowseNavigation = true;
   }
@@ -197,7 +198,7 @@ function renderRoute() {
     if (route.page === 'title' && previousRoute?.page !== 'title') {
       titleOrigin = { hash: renderedHash, anidbId: route.anidbId };
     }
-    if (route.page === 'discover' && freshBrowseNavigation) {
+    if (['discover','library'].includes(route.page) && freshBrowseNavigation) {
       // Clear the saved position even when already at the top and no scroll fires.
       routePositions.delete(location.hash);
     }
@@ -280,7 +281,8 @@ function renderRoute() {
     }
   } else if (page === 'library' && route.query.length < 2 &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
-    void loadLibrary(false, null, { fromTitle: titleBack, originId: titleOrigin?.anidbId });
+    void loadLibrary(false, null, { fromTitle: titleBack, originId: titleOrigin?.anidbId,
+      freshNavigation: discoverNavigation.freshNavigation });
   } else if (page === 'requests' && (firstVisit || returning || focusChanged)) {
     const focus = byId('request-focus');
     focus.hidden = !state.focusedRequestId;

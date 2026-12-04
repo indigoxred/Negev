@@ -69,7 +69,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   readPoster, readPosterTitle, readCataloguePoster, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget,
-  startTitleCheck, getTitleCheck,
+  startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget,
   probeRequestTargets, releaseSelection, releasePreviews,
   readImportActivity,
   listOperationalReview, reviewOperationalItem, deleteAccount,
@@ -1053,7 +1053,11 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     }
     let result;
     let reason = 'evidence_incomplete';
-    try { result = await observePublicTarget(target, { authorizeCommit }); }
+    try {
+      result = request.negevUser.role === 'admin'
+        ? await observePublicTarget(target, { authorizeCommit })
+        : readCachedPublicTarget?.(target);
+    }
     catch { reason = 'observer_unavailable'; }
     if (authorizeCommit()) return deniedPayload(reply, authorization.status());
     return result?.state === 'available' ? { state: 'available',
@@ -1064,10 +1068,12 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     config: { rateLimit: { max: 6, timeWindow: '1 minute' } },
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
+    if (request.negevUser.role !== 'admin') return reply.code(403).send({error:'Admin required'});
     const id = Number(request.params.id);
     if (!Number.isSafeInteger(id) || id < 1 ||
         Object.keys(request.query).length !== 0 ||
-        !allowedBody(request.body, []) || Object.keys(request.body).length !== 0) {
+        !allowedBody(request.body, ['force']) ||
+        (request.body.force !== undefined && typeof request.body.force !== 'boolean')) {
       return reply.code(400).send({ error: 'Invalid title check' });
     }
     if (!(await confirmKnownTitle({ anidbId: id }))) {
@@ -1079,7 +1085,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     const authorization = await optionalWorkAuthorization(request, id);
     if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
     let result;
-    try { result = await startTitleCheck({ anidbId: id,
+    try { result = await startTitleCheck({ anidbId: id, force:request.body.force === true,
       authorizeCommit: authorization.authorizeCommit }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Title checks unavailable' }); }
     if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
@@ -1094,6 +1100,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
+    if (request.negevUser.role !== 'admin') return reply.code(403).send({error:'Admin required'});
     const id = Number(request.params.id);
     if (!Number.isSafeInteger(id) || id < 1 ||
         Object.keys(request.query).length !== 0) {
@@ -1129,8 +1136,23 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     return { state: result.state, generation: result.generation,
       totalCount: result.totalCount, checkedCount: result.checkedCount,
       recentAvailableCount: result.recentAvailableCount,
+      ...(Number.isSafeInteger(result.runAvailableCount) ? {runAvailableCount:result.runAvailableCount} : {}),
+      ...(Number.isSafeInteger(result.reusedCount) ? {reusedCount:result.reusedCount} : {}),
       ...(result.lastVerifiedAvailableCount === undefined ? {} :
         { lastVerifiedAvailableCount: result.lastVerifiedAvailableCount }) };
+  });
+  app.get('/api/admin/availability', { preHandler: requireUser }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (request.negevUser.role !== 'admin') return reply.code(403).send({error:'Admin required'});
+    const isAdmin = () => currentUser(request)?.role === 'admin';
+    if (typeof listTitleChecks !== 'function') return {items:[]};
+    const items = [];
+    for (const item of listTitleChecks()) {
+      if (!isAdmin()) return deniedPayload(reply, 401);
+      const authorization = await optionalWorkAuthorization(request,item.anidbId);
+      if (!authorization.authorizeCommit()) items.push(item);
+    }
+    return isAdmin() ? {items} : deniedPayload(reply, 401);
   });
   app.get('/api/catalogue/:id/episodes/:episodeId/availability', {
     preHandler: requireUser,
@@ -1606,7 +1628,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     config:{rateLimit:{max:30,timeWindow:'1 minute'}}},async(request,reply)=>{
     reply.header('Cache-Control','no-store');const id=await releaseAccess(request,reply);if(!id)return;
     const b=request.body;
-    if(!allowedBody(b,['action','mode','revision','token','preferFutureGroup','group','audio'])||!['begin','inspect','choose','auto','better','registered','preference'].includes(b.action)||
+    if(!allowedBody(b,['action','mode','revision','token','preferFutureGroup','group','audio'])||!['begin','inspect','choose','auto','better','registered','preference','future-auto'].includes(b.action)||
+      (b.action==='future-auto'&&request.params.previewId)||
       !Number.isSafeInteger(b.revision)||b.revision<0||
       (b.preferFutureGroup!==undefined&&typeof b.preferFutureGroup!=='boolean')||
       (b.audio!==undefined&&!['japanese','dual','english'].includes(b.audio))||
@@ -1629,12 +1652,13 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         b.action==='choose'?await releaseSelection.choose(id,b.token,b.revision,b.preferFutureGroup??false,authorize,choiceOptions):
         b.action==='preference'?await releaseSelection.setPreference(id,b.group,b.revision,b.audio,authorize):
         b.action==='auto'?releaseSelection.queueAuto(id,b.revision):
+        b.action==='future-auto'?await releaseSelection.autoPickFuture(id,b.revision,authorize):
         releaseSelection.decide(id,b.action,b.revision);
       if (deniedStatus) return reply.code(deniedStatus).send({ state: 'held', reason: 'account_access_changed', error: deniedStatus === 401 ? 'Sign in required' : deniedStatus === 404 ? 'Request not found' : '18+ access is disabled or unverified' });
       if(result?.state==='held') return reply.code(409).send(result);
       if(result?.queued===true&&result.state==='updated')return reply.code(202).send({...result,control:publicControl(result.control)});
       if(request.params.previewId&&result?.state!=='updated'&&result?.requestId){const {requestId:ignored,...previewResult}=result;return publicInspection(previewResult);}
-      return result?.control?{...result,control:publicControl(result.control),context:b.action==='begin'&&b.mode==='auto'?request.releaseSelector.contextSnapshot?.(id):await request.releaseSelector.context?.(id)}:publicInspection(result);
+      return result?.control?{...result,control:publicControl(result.control),context:b.action==='future-auto'||b.action==='begin'&&b.mode==='auto'?request.releaseSelector.contextSnapshot?.(id):await request.releaseSelector.context?.(id)}:publicInspection(result);
     } catch (error) { request.negevError = error; return reply.code(503).send({reason:'release_search_unavailable'});}
   });
   // Diagnostic only: no Unknown observation may authorize acquisition.

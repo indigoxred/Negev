@@ -23,7 +23,12 @@ export function openAvailabilityScope(dbPath) {
         for(const name of ['file_availability_proofs','title_check_positive_proofs']) if(exists(name)) db.exec(`DELETE FROM ${name}`);
         if(exists('direct_availability_targets')) db.prepare(`UPDATE direct_availability_targets SET state='pending',due_ms=?,priority=1,
           version=version+1,verified_ms=NULL,proof_file_id=NULL,proof_library_id=NULL,proof_rating_key=NULL,proof_part_id=NULL`).run(observedMs);
-        if(exists('title_check_targets')) db.exec("UPDATE title_check_targets SET state='pending',checked_ms=NULL");
+        if(exists('title_check_targets')) {
+          const columns = db.prepare('PRAGMA table_info(title_check_targets)').all();
+          const clearReuse = columns.some(column => column.name === 'reused') ? ',reused=0' : '';
+          const inScope = columns.some(column => column.name === 'in_scope') ? ' WHERE in_scope=1' : '';
+          db.exec("UPDATE title_check_targets SET state='pending',checked_ms=NULL" + clearReuse + inScope);
+        }
         if(exists('title_check_jobs')) db.exec("UPDATE title_check_jobs SET state=CASE WHEN state='done' THEN 'checking' ELSE state END,version=version+1,lease_until_ms=0");
         // In-flight guarded observations must not reuse card generations from a
         // different server, library visibility policy, or mount mapping.

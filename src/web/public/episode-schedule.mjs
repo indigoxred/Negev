@@ -26,7 +26,12 @@ export function regularEpisodeSchedule({ episodes, asOf, verifiedIds = new Set()
 }
 
 export function episodeScheduleLabel(episode, asOf) {
-  if (episode?.type !== 'Episode' || !fullDate(asOf)) return '';
+  if (!fullDate(asOf)) return '';
+  if (episode?.type === 'Special') {
+    const date = episode.requestReleaseDate ?? episode.airDate;
+    return fullDate(date) && date > asOf ? `Upcoming · scheduled ${date}` : '';
+  }
+  if (episode?.type !== 'Episode') return '';
   const untitled = !episode.title?.trim() ||
     episode.title.trim().toLowerCase() === `episode ${episode.number}`;
   if (fullDate(episode.airDate) && episode.airDate > asOf) return `Upcoming · scheduled ${episode.airDate}${untitled ? ' · episode name unavailable' : ''}`;

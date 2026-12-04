@@ -48,7 +48,7 @@ for(const gap of [false,true]){
 test('handover multipart title', async()=>{
 for(const rows of [0,1,2]){
  const z=await setup({inventory:false,guidProbe:true});try{
- if(rows>0)await z.s.refreshShokoFile(51);if(rows>1)await z.s.refreshShokoFile(52);let reads=0;const original=z.x.config.fetchImpl;z.x.config.fetchImpl=async(url,init)=>{if(url.hostname==='shoko'&&/^\/api\/v3\/File\/\d+$/.test(url.pathname))reads++;return original(url,init);};const session=(await z.s.app.inject({url:'/api/session',headers:z.headers})).json();const started=await z.s.app.inject({method:'POST',url:'/api/catalogue/42/title-check',headers:{...z.headers,origin:'http://localhost:3000','x-negev-csrf':session.csrfToken},payload:{}});assert.equal(started.statusCode,202,started.body);const turns=[];for(let i=0;i<4;i++)turns.push(await z.s.tickTitleCheck());const progress=(await z.s.app.inject({url:'/api/catalogue/42/title-check',headers:z.headers})).json();assert.equal(progress.recentAvailableCount,1);
+ if(rows>0)await z.s.refreshShokoFile(51);if(rows>1)await z.s.refreshShokoFile(52);let reads=0;const original=z.x.config.fetchImpl;z.x.config.fetchImpl=async(url,init)=>{if(url.hostname==='shoko'&&/^\/api\/v3\/File\/\d+$/.test(url.pathname))reads++;return original(url,init);};const session=(await z.s.app.inject({url:'/api/session',headers:z.headers})).json();const started=await z.s.app.inject({method:'POST',url:'/api/catalogue/42/title-check',headers:{...z.headers,origin:'http://localhost:3000','x-negev-csrf':session.csrfToken},payload:{force:true}});assert.equal(started.statusCode,202,started.body);const turns=[];for(let i=0;i<4;i++)turns.push(await z.s.tickTitleCheck());const progress=(await z.s.app.inject({url:'/api/catalogue/42/title-check',headers:z.headers})).json();assert.equal(progress.recentAvailableCount,1);
  }finally{await z.finish();}
 }
 
@@ -96,7 +96,7 @@ test('v345 warm multipart caches remain historical across all routes and restart
   assert.equal((await z.api()).state,'available');
   for(let i=0;i<3;i++)await z.s.tickDirectAvailability();
   const session=(await z.s.app.inject({url:'/api/session',headers:z.headers})).json();
-  const start=()=>z.s.app.inject({method:'POST',url:'/api/catalogue/42/title-check',headers:{...z.headers,origin:'http://localhost:3000','x-negev-csrf':session.csrfToken},payload:{}});
+  const start=()=>z.s.app.inject({method:'POST',url:'/api/catalogue/42/title-check',headers:{...z.headers,origin:'http://localhost:3000','x-negev-csrf':session.csrfToken},payload:{force:true}});
   assert.equal((await start()).statusCode,202);
   for(let i=0;i<4;i++)await z.s.tickTitleCheck();
   assert.deepEqual(await z.counts(),{detail:1,library:1});
@@ -152,7 +152,7 @@ for(const outage of [false,true])test('whole-title transient remains retryable a
   const original=z.x.config.fetchImpl;let failing=outage;
   z.x.config.fetchImpl=async(url,init)=>failing&&url.hostname==='plex'&&(url.pathname.endsWith('/all')||url.pathname==='/library/metadata/500')?new Response(null,{status:503}):original(url,init);
   const session=(await z.s.app.inject({url:'/api/session',headers:z.headers})).json();
-  assert.equal((await z.s.app.inject({method:'POST',url:'/api/catalogue/42/title-check',headers:{...z.headers,origin:'http://localhost:3000','x-negev-csrf':session.csrfToken},payload:{}})).statusCode,202);
+  assert.equal((await z.s.app.inject({method:'POST',url:'/api/catalogue/42/title-check',headers:{...z.headers,origin:'http://localhost:3000','x-negev-csrf':session.csrfToken},payload:{force:true}})).statusCode,202);
   for(let i=0;i<4;i++)await z.s.tickTitleCheck();
   const progress=() => z.s.app.inject({url:'/api/catalogue/42/title-check',headers:z.headers});
   const before=(await progress()).json();assert.equal(before.state,outage?'checking':'done');assert.equal(before.checkedCount,outage?0:1);

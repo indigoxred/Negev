@@ -3,10 +3,10 @@ import { renderSeasonExtrasReceipt, seasonExtraKinds } from './season-extras-rec
 const MAX_SELECTED_EXTRAS = 20;
 
 function extraDetails(option) {
-  const format = seasonExtraKinds[option.kind];
-  const role = option.kind !== 'special'
-    ? ({ side_story: 'Side story', SideStory: 'Side story',
-      parent_story: 'Parent story', ParentStory: 'Parent story' }[option.relation] ?? '') : '';
+  const format = option.kind === 'special' && ['TV Special', 'TV Short'].includes(option.format)
+    ? option.format : seasonExtraKinds[option.kind];
+  const role = ({ side_story: 'Side story', SideStory: 'Side story',
+    parent_story: 'Parent story', ParentStory: 'Parent story' }[option.relation] ?? '');
   const availability = {
     available: 'Playable in Plex',
     upcoming: option.airDate ? `Upcoming · ${option.airDate}` : 'Upcoming',
@@ -35,7 +35,9 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   confirm.type = 'button';
   const manualReview = element('div', undefined, 'season-extra-manual-review');
   manualReview.hidden = true;
-  manualReview.append(fallback, confirm);
+  const futureMode = element('p', 'Future season episodes use Manual Pick.', 'muted season-extra-future-mode');
+  futureMode.hidden = true;
+  manualReview.append(futureMode, fallback, confirm);
   const receiptSlot = element('div');
   chooser.append(status, retry, optionsList);
 
@@ -79,7 +81,8 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
     const input = element('input');
     input.type = 'checkbox';
     const description = element('span', undefined, 'season-extra-description');
-    const labels = option.kind === 'special' ? [option.label || option.title] : [option.title, option.label];
+    const ownSeason = option.kind==='special' && (!option.relation || option.relation==='same_title');
+    const labels = ownSeason ? [option.label || option.title] : [option.title, option.label];
     const title = labels.filter((value, index, all) =>
       value && (index === 0 || value !== all[0])).join(' · ');
     description.append(element('strong', title), element('span', extraDetails(option), 'muted'));
@@ -120,7 +123,8 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       relatedIncomplete = response.relatedIncomplete === true;
       const groups = new Map();
       for (const option of response.options) {
-        const label = option.kind === 'special' ? 'Season extras' : 'Related OVAs, ONAs and films';
+        const label = option.kind==='special' && (!option.relation || option.relation==='same_title')
+          ? 'Season extras' : 'Related OVAs, ONAs, films and specials';
         if (!Object.hasOwn(seasonExtraKinds, option.kind) || hideAdult && option.restricted !== false) continue;
         let group = groups.get(label);
         if (!group) {
@@ -167,6 +171,8 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       chooser.open = !!id && !includesSeason;
       setManualReview(false);
     }
+    futureMode.hidden = !includesSeason || !(anchor?.detail?.monitorFuture === true ||
+      ['airing', 'upcoming'].includes(anchor?.detail?.releaseState));
     blocked = saving;
     chooser.hidden = !id || (saved !== null && !includesSeason);
     summary.textContent = includesSeason ? 'Include extras (optional)' : 'Choose extras';

@@ -1,3 +1,5 @@
+import { checkDirectStoryRelease } from '../requests/story-extras.mjs';
+
 const held = reason => ({ state: 'held', reason });
 
 export async function checkAcquisitionAccess(authorizeRequest, input) {
@@ -10,14 +12,15 @@ export async function checkAcquisitionAccess(authorizeRequest, input) {
   } catch { return held('restricted_or_unverified'); }
 }
 
-// Grouped work adds independent titles to an otherwise single-title send.
-// Refresh their authorization after provider I/O at the journal boundary.
+// Selected extras, standalone Specials and dated film editions require a fresh release-date check
+// after provider I/O at the journal boundary.
 export async function recheckSelectedAcquisitionAccess(authorizeRequest, ledger, input) {
-  if (!authorizeRequest || !ledger.getSelectedExtraTargets) return null;
+  if (!authorizeRequest || (!ledger.getSelectedExtraTargets && !authorizeRequest.needsDirectStoryCheck)) return null;
   try {
     const requestId = input.requestId ?? ledger.getAttempt(input.attemptId)?.requestId;
     if (!requestId) return held('request_missing');
-    if (!ledger.getSelectedExtraTargets({ ...input, requestId }).length) return null;
+    if (!ledger.getSelectedExtraTargets?.({ ...input, requestId })?.length &&
+        !authorizeRequest.needsDirectStoryCheck?.(requestId)) return null;
     return checkAcquisitionAccess(authorizeRequest, { ...input, requestId });
   } catch { return held('restricted_or_unverified'); }
 }
@@ -26,11 +29,13 @@ export async function recheckSelectedAcquisitionAccess(authorizeRequest, ledger,
 // catalogue and then the current owner. Existing send intents reconcile through
 // their normal journal paths without invoking this new-send authorization.
 export function createAcquisitionAccess({ readRequest, readAttempt, readUser, loadDetail,
-  readBonuses, checkSelectedExtras = () => null }) {
+  readBonuses, checkSelectedExtras = () => null, today }) {
   if ([readRequest, readAttempt, readUser, loadDetail, readBonuses, checkSelectedExtras]
     .some(value => typeof value !== 'function'))
     throw new TypeError('Acquisition access readers required');
-  return async ({ requestId, attemptId } = {}) => {
+  const needsDirectStoryCheck = request => typeof today === 'function' && request?.episodeIds?.length > 0 &&
+    (request.kind === 'movie' || request.kind === 'series' && request.monitorFuture === false);
+  const authorize = async ({ requestId, attemptId } = {}) => {
     try {
       const request = readRequest(requestId ?? readAttempt(attemptId)?.requestId);
       if (!request || request.status !== 'held') return held('request_missing');
@@ -46,6 +51,10 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
         if (detail?.state !== 'details' || detail.anidbId !== anidbId || typeof detail.restricted !== 'boolean')
           return held('restricted_or_unverified');
         restricted ||= detail.restricted;
+        if (anidbId === request.anidbId && needsDirectStoryCheck(request)) {
+          const release = await checkDirectStoryRelease({ detail, episodeIds: request.episodeIds, loadPage: loadDetail, today: today() });
+          if (release?.state === 'held') return release;
+        }
       }
       const selectedExtras = await checkSelectedExtras({ requestId: request.id, attemptId });
       if (selectedExtras?.state === 'held') return selectedExtras;
@@ -58,4 +67,6 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
       return { state: 'authorized', restricted };
     } catch { return held('restricted_or_unverified'); }
   };
+  authorize.needsDirectStoryCheck = id => needsDirectStoryCheck(readRequest(id));
+  return authorize;
 }

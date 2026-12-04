@@ -9,9 +9,11 @@ const positiveLifetimeMs = 30 * 60_000;
 
 // A title check is a durable, bounded read job. Its stored positive is never
 // media proof by itself; callers must use only recent exact observer results.
-export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTrusted = () => true } = {}) {
+export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTrusted = () => true,
+  cachedAvailable = () => false } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:' ||
-    typeof requireProof !== 'boolean' || typeof evidenceTrusted !== 'function') {
+      typeof requireProof !== 'boolean' || typeof evidenceTrusted !== 'function' ||
+      typeof cachedAvailable !== 'function') {
     throw new TypeError('Durable title-check database required');
   }
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
@@ -28,6 +30,9 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       requested_ms INTEGER NOT NULL CHECK(requested_ms>=0),
       lease_until_ms INTEGER NOT NULL CHECK(lease_until_ms>=0)
     ) STRICT`);
+    if (!db.prepare('PRAGMA table_info(title_check_jobs)').all().some(c => c.name === 'force')) {
+      db.exec('ALTER TABLE title_check_jobs ADD COLUMN force INTEGER NOT NULL DEFAULT 0 CHECK(force IN (0,1))');
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS title_check_targets (
       anidb_id INTEGER NOT NULL,
       generation INTEGER NOT NULL CHECK(generation>0),
@@ -39,6 +44,11 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       UNIQUE(anidb_id,generation,ordinal),
       FOREIGN KEY(anidb_id) REFERENCES title_check_jobs(anidb_id)
     ) STRICT`);
+    const targetColumns = new Set(db.prepare('PRAGMA table_info(title_check_targets)').all().map(c => c.name));
+    for (const [field, fallback] of [['in_scope',1],['priority',1],['reused',0]]) {
+      if (!targetColumns.has(field)) db.exec(`ALTER TABLE title_check_targets
+        ADD COLUMN ${field} INTEGER NOT NULL DEFAULT ${fallback} CHECK(${field} IN (0,1))`);
+    }
     db.exec(`CREATE INDEX IF NOT EXISTS title_check_next_target ON
       title_check_targets(anidb_id,generation,state,ordinal)`);
     db.exec(`CREATE TABLE IF NOT EXISTS title_check_positive_proofs (
@@ -63,14 +73,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       return result;
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   };
-  const find = db.prepare(`SELECT anidb_id AS anidbId,generation,state,kind,
+  const find = db.prepare(`SELECT anidb_id AS anidbId,generation,state,kind,force,
     total_count AS totalCount,next_page AS nextPage,version,
     lease_until_ms AS leaseUntilMs FROM title_check_jobs WHERE anidb_id=?`);
   const add = db.prepare(`INSERT INTO title_check_jobs
-    (anidb_id,generation,state,next_page,version,requested_ms,lease_until_ms)
-    VALUES (?,1,'loading',1,1,?,0)`);
+    (anidb_id,generation,state,next_page,version,requested_ms,lease_until_ms,force)
+    VALUES (?,1,'loading',1,1,?,0,?)`);
   const restart = db.prepare(`UPDATE title_check_jobs SET generation=generation+1,
-    state='loading',kind=NULL,total_count=NULL,next_page=1,version=version+1,
+    force=?,state='loading',kind=NULL,total_count=NULL,next_page=1,version=version+1,
     requested_ms=?,lease_until_ms=0 WHERE anidb_id=?`);
   const clearTargets = db.prepare(`DELETE FROM title_check_targets WHERE anidb_id=?`);
   const due = db.prepare(`SELECT anidb_id AS anidbId FROM title_check_jobs
@@ -85,14 +95,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
   // durable per-target pacing without turning incomplete reads into results.
   const nextTarget = db.prepare(`SELECT episode_id AS episodeId,
     COALESCE(checked_ms,0) AS retryAtMs FROM title_check_targets
-    WHERE anidb_id=? AND generation=? AND state='pending'
-    ORDER BY COALESCE(checked_ms,0),ordinal LIMIT 1`);
+    WHERE anidb_id=? AND generation=? AND in_scope=1 AND state='pending'
+    ORDER BY COALESCE(checked_ms,0),priority,ordinal LIMIT 1`);
   const deferTarget = db.prepare(`UPDATE title_check_targets SET checked_ms=?
     WHERE anidb_id=? AND generation=? AND episode_id=? AND state='pending'`);
   const hasTarget = db.prepare(`SELECT 1 FROM title_check_targets
     WHERE anidb_id=? AND generation=? AND episode_id=?`);
-  const targetStatus = db.prepare(`SELECT state,checked_ms AS checkedMs
-    FROM title_check_targets WHERE anidb_id=? AND generation=? AND episode_id=?`);
+  const targetStatus = db.prepare(`SELECT state,checked_ms AS checkedMs,reused
+    FROM title_check_targets WHERE anidb_id=? AND generation=? AND episode_id=? AND in_scope=1`);
   const proofStatus = db.prepare(`SELECT checked_ms AS checkedMs
     FROM title_check_positive_proofs WHERE anidb_id=? AND episode_id=?
     AND ${currentMultipartMetadata('proof_json',true)}`);
@@ -107,14 +117,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       (SELECT episode_id FROM title_check_targets
         WHERE anidb_id=? AND generation=?)`);
   const resetTarget = db.prepare(`UPDATE title_check_targets
-    SET state='pending',checked_ms=NULL WHERE anidb_id=? AND generation=?
+    SET state='pending',checked_ms=NULL,reused=0 WHERE anidb_id=? AND generation=?
     AND episode_id=?`);
   const requeueJob = db.prepare(`UPDATE title_check_jobs SET
     state=CASE WHEN state='done' THEN 'checking' ELSE state END,
     version=version+1,lease_until_ms=0 WHERE anidb_id=? AND generation=?`);
   const addTarget = db.prepare(`INSERT INTO title_check_targets
-    (anidb_id,generation,ordinal,episode_id,state)
-    VALUES (?,?,?,?,'pending')`);
+    (anidb_id,generation,ordinal,episode_id,state,checked_ms,in_scope,priority,reused)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
   const recordPage = db.prepare(`UPDATE title_check_jobs SET kind=?,
     total_count=?,next_page=?,state=?,lease_until_ms=0
     WHERE anidb_id=? AND generation=? AND version=?`);
@@ -126,9 +136,12 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     state=? WHERE anidb_id=? AND generation=? AND version=?`);
   const defer = db.prepare(`UPDATE title_check_jobs SET lease_until_ms=?
     WHERE anidb_id=? AND generation=? AND version=?`);
-  const counts = db.prepare(`SELECT COUNT(*) AS checkedCount
+  const counts = db.prepare(`SELECT COUNT(*) AS totalCount,
+    COUNT(*) FILTER (WHERE state<>'pending') AS checkedCount,
+    COUNT(*) FILTER (WHERE state='available') AS runAvailableCount,
+    COUNT(*) FILTER (WHERE reused=1) AS reusedCount
     FROM title_check_targets WHERE anidb_id=? AND generation=?
-      AND state<>'pending'`);
+      AND in_scope=1`);
   const positiveCount = db.prepare(`SELECT COUNT(*) AS count
     FROM title_check_positive_proofs WHERE anidb_id=?
       AND ${currentMultipartMetadata('proof_json',true)}
@@ -163,14 +176,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     receipt?.state === state && validId(receipt.anidbId) &&
     validId(receipt.generation) && validId(receipt.version);
   return {
-    start({ anidbId, nowMs }) {
-      if (!validId(anidbId) || !validTime(nowMs)) {
+    start({ anidbId, nowMs, force = false }) {
+      if (!validId(anidbId) || !validTime(nowMs) || typeof force !== 'boolean') {
         throw new TypeError('Invalid title-check start');
       }
       return transaction(() => {
         const old = find.get(anidbId);
         if (!old) {
-          add.run(anidbId, nowMs);
+          add.run(anidbId, nowMs, Number(force));
           return { state: 'queued', generation: 1 };
         }
         if (['loading', 'checking'].includes(old.state)) {
@@ -180,7 +193,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
           return { state: 'held', reason: 'generation_exhausted' };
         }
         clearTargets.run(anidbId);
-        restart.run(nowMs, anidbId);
+        restart.run(Number(force), nowMs, anidbId);
         return { state: 'queued', generation: old.generation + 1 };
       });
     },
@@ -251,8 +264,13 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
           return { state: 'held', reason: 'catalogue_changed' };
         }
         for (let i = 0; i < episodes.length; i++) {
+          const episode = episodes[i];
+          const included = episode.type == null || ['Episode', 'Special'].includes(episode.type);
+          const cached = included && !job.force && evidenceTrusted() &&
+            cachedAvailable({ anidbId:receipt.anidbId, episodeId:episode.id, nowMs:checkedMs });
           addTarget.run(receipt.anidbId, receipt.generation,
-            priorCount + i, episodes[i].id);
+            priorCount + i, episode.id, included ? cached ? 'available' : 'pending' : 'unknown',
+            cached ? checkedMs : null, Number(included), episode.type==='Special'?0:1, Number(Boolean(cached)));
         }
         if (detail.nextPage === null) {
           pruneProofs.run(receipt.anidbId, receipt.anidbId,
@@ -260,7 +278,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         }
         recordPage.run(detail.kind, detail.total, detail.nextPage ?? receipt.page,
           detail.nextPage === null
-            ? (detail.total === 0 ? 'done' : 'checking') : 'loading',
+            ? (nextTarget.get(receipt.anidbId, receipt.generation) ? 'checking' : 'done') : 'loading',
           receipt.anidbId, receipt.generation, receipt.version);
         return { state: 'recorded_page' };
       });
@@ -319,6 +337,12 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
             (!validTime(target.checkedMs) || target.checkedMs > observedMs))) {
           return { state: proofWithdrawn ? 'queued' : 'unchanged' };
         }
+        // A source change can remove one file without contradicting the
+        // independent canonical proof reused by this run.
+        if (target.reused && evidenceTrusted() &&
+            cachedAvailable({ anidbId, episodeId, nowMs: observedMs })) {
+          return { state: 'unchanged' };
+        }
         if (target.state !== 'pending') {
           resetTarget.run(anidbId, job.generation, episodeId);
         }
@@ -363,9 +387,19 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         nowMs - positiveLifetimeMs, nowMs);
       const retained = lastVerifiedCount.get(anidbId, nowMs);
       return { state: job.state, generation: job.generation,
-        totalCount: job.totalCount, checkedCount: row.checkedCount,
+        totalCount: job.state==='loading' || job.totalCount===null ? null : row.totalCount,
+        checkedCount: row.checkedCount, runAvailableCount:row.runAvailableCount, reusedCount:row.reusedCount,
         recentAvailableCount: evidenceTrusted() ? recent.count : 0,
         lastVerifiedAvailableCount: evidenceTrusted() ? retained.count : 0 };
+    },
+    listWork(nowMs) {
+      return db.prepare(`SELECT j.anidb_id AS anidbId, j.state, COUNT(t.episode_id) AS totalCount,
+        COUNT(*) FILTER (WHERE t.state<>'pending') AS checkedCount,
+        COUNT(*) FILTER (WHERE t.state='pending' AND t.checked_ms>?) AS retrying,
+        COUNT(*) FILTER (WHERE t.state='unknown') AS withoutProof
+        FROM title_check_jobs j LEFT JOIN title_check_targets t
+          ON t.anidb_id=j.anidb_id AND t.generation=j.generation AND t.in_scope=1
+        GROUP BY j.anidb_id ORDER BY j.state IN ('loading','checking') DESC,j.requested_ms DESC LIMIT 20`).all(nowMs);
     },
     getTargetStatus({ anidbId, episodeId, nowMs }) {
       if (!evidenceTrusted()) return {state:'unknown'};

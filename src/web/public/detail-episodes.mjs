@@ -1,13 +1,16 @@
 import { filmEntryRequestState } from './season-availability-presentation.mjs';
 import { episodeScheduleLabel } from './episode-schedule.mjs';
 import { createEpisodeRows } from './detail-episode-rows.mjs';
+import { requestFailureMessage } from './request-feedback.mjs';
 
 export function createDetailEpisodeControls(view) {
   const { api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, refreshAvailabilitySummary, requestKeys, state, Event = globalThis.Event } = view;
   // One explicit check at a time: a pending or incomplete public observation
   // is Unknown, never a claim that an episode is missing.
-  if (pager.episodes.length > 0 && !notReleased) {
+  if (pager.episodes.length > 0 && (!notReleased || data.kind === 'series' &&
+      pager.episodes.some(episode => episode.type === 'Special'))) {
     const series = data.kind === 'series';
+    const canCheck = state?.user?.role === 'admin';
     const check = element('div', undefined, 'availability-check');
     if (!series && pager.episodes.some((episode) => episode.availability)) {
       check.append(element('p',
@@ -30,7 +33,7 @@ export function createDetailEpisodeControls(view) {
       placeholder.value = '';
       select.append(placeholder);
     }
-    const scheduleLabel = episode => series && episode.type === 'Episode'
+    const scheduleLabel = episode => series
       ? episodeScheduleLabel(episode, data.scheduleAsOf ?? data.regularSchedule?.asOf) : '';
     const entryLabel = (episode) => {
       const special = episode.type === 'Special';
@@ -55,9 +58,13 @@ export function createDetailEpisodeControls(view) {
       try {
         const status = await api(`/api/catalogue/${item.anidbId}/episodes/${episode.id}/availability?kind=${data.kind}`);
         if (!isCurrentDetail()) return;
-        if (status.state === 'available') {
+        const refreshed = await view.refreshEpisodeEvidence?.(episode);
+        if (!isCurrentDetail()) return;
+        if (!refreshed && status.state === 'available') {
           episode.availability = status.state;
           episode.availabilityNote = status.presentation === 'alternate_card' ? 'alternate_card' : undefined;
+        }
+        if (refreshed || status.state === 'available') {
           render();
           refreshAvailabilitySummary();
           view.refreshRequestAction();
@@ -67,7 +74,8 @@ export function createDetailEpisodeControls(view) {
           status.presentation === 'alternate_card'
             ? 'Playable in Plex; episode card not linked to this entry'
             : 'Playable in Plex' :
-          'This entry could not be verified now. The season result above is unchanged.';
+          episode.availability === 'available' ? 'The saved Plex availability is still current.' :
+            'No current Plex match for this entry.';
       } catch {
         if (isCurrentDetail()) result.textContent = 'Availability check is temporarily unavailable';
       }
@@ -82,15 +90,20 @@ export function createDetailEpisodeControls(view) {
             episodeIds: [episode.id], requestKey }) });
         requestKeys.saved(scope, requestKey);
         if (!isCurrentDetail()) return;
-        message(`Request #${saved.requestId} saved for ${description}. ${currentAcquisitionNotice()}`);
+        const releaseDate = Number.isSafeInteger(saved.eligibleAfterMs) &&
+          saved.eligibleAfterMs > (Date.parse(data.scheduleAsOf) || Date.now())
+          ? new Date(saved.eligibleAfterMs).toISOString().slice(0, 10) : null;
+        message(`Request #${saved.requestId} saved for ${description}. ${releaseDate
+          ? `Waiting for release on ${releaseDate}.` : currentAcquisitionNotice()}`);
         loadRequests();
-      } catch (error) { if (isCurrentDetail()) message(error.message, true); }
+      } catch (error) { if (isCurrentDetail()) message(requestFailureMessage(error), true); }
     };
     const seriesRows = series ? createEpisodeRows({ element, entryLabel, scheduleLabel,
-      availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail,
+      availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canCheck,
       canSave: typeof data.restricted === 'boolean' && data.requestsOpen !== false }) : null;
     const appendOptions = (episodes) => {
       for (const episode of episodes) {
+        if (notReleased && episode.type !== 'Special') continue;
         if (seriesRows && (episode.type === 'Episode' || episode.type === 'Special')) {
           seriesRows.append(episode);
           continue;
@@ -148,7 +161,7 @@ export function createDetailEpisodeControls(view) {
     }
     const primaryCheck = buildAvailabilityCheck(select, 'Check selected film entry');
     const actions = element('div', undefined, 'episode-check-actions');
-    actions.append(primaryCheck.button);
+    if (canCheck) actions.append(primaryCheck.button);
     check.append(label, actions, primaryCheck.result);
     if (chooseFilmEntry && typeof data.restricted === 'boolean') {
       const requestSelected = element('button', 'Request selected film entry');
@@ -181,7 +194,8 @@ export function createDetailEpisodeControls(view) {
     const supplementalLabel = element('label', 'Credit or preview');
     supplementalLabel.append(supplementalSelect);
     const extraCheck = buildAvailabilityCheck(supplementalSelect, 'Check selected entry');
-    supplementalCheck.append(supplementalLabel, extraCheck.button, extraCheck.result);
+    supplementalCheck.append(supplementalLabel);
+    if (canCheck) supplementalCheck.append(extraCheck.button, extraCheck.result);
     supplemental.append(supplementalCheck);
     const syncGroups = () => {
       check.hidden = !episodeGroup.parentNode && !specialGroup.parentNode;

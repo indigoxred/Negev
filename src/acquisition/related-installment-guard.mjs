@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
-import { episodeNumbers, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
+import { episodeNumbers, inspectStorySpecialName, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
@@ -101,6 +101,14 @@ export function checkSelectedBonusInstallment({ detail, file, related, parentRel
   parentAliases = [], requestedAliases = [] }) {
   const anidbId = detail?.anidbId;
   const name = path.posix.basename(file.name);
+  const special = detail?.episodes?.find(episode => episode.type === 'Special' &&
+    file.episodeIds?.length === 1 && file.episodeIds[0] === episode.id);
+  if (special) {
+    const marker = inspectStorySpecialName(file.name);
+    if (marker && (marker.state !== 'numbered' || marker.number !== special.number)) {
+      return held('ambiguous_or_unrequested_video');
+    }
+  }
   // The enclosing pack directory can legitimately name the parent season.
   // Retain explicit installment labels in directories belonging to the extra.
   const directories = file.name.split('/').slice(0, -1);

@@ -44,6 +44,7 @@ let airingScheduler;
 let parentWatchRuntime;
 let plexScheduler;
 let fileBackfillScheduler;
+let libraryCardScheduler;
 let directAvailabilityScheduler;
 let pendingTitleScheduler;
 let releaseFeedLedger;
@@ -70,6 +71,7 @@ async function closeAll() {
     ['parent watches',()=>parentWatchRuntime?.close()],
     ['Plex scheduler',()=>plexScheduler?.close()],
     ['file backfill scheduler',()=>fileBackfillScheduler?.close()],
+    ['library catalogue scheduler',()=>libraryCardScheduler?.close()],
     ['direct availability scheduler',()=>directAvailabilityScheduler?.close()],
     ['pending title scheduler',()=>pendingTitleScheduler?.close()],
     ['Shoko inventory scheduler',()=>shokoInventory?.close()],
@@ -221,6 +223,13 @@ try {
       intervalMs: config.fileBackfillIntervalMs,
     });
     fileBackfillScheduler.start();
+  }
+  if (config.fileProofLifetimeMs !== null) {
+    libraryCardScheduler = createDirectAvailabilityScheduler({
+      runOnce: service.tickLibraryCardIndex, name: 'library catalogue',
+      initialDelayMs: 5_000, activeDelayMs: 60_000, idleDelayMs: 60_000,
+    });
+    libraryCardScheduler.start();
   }
   if (config.directAvailability || config.titleCheck) {
     const cycle = createAvailabilityCycle({

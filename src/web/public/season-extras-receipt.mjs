@@ -36,6 +36,14 @@ export function renderSeasonExtrasReceipt(element, group, title) {
     link.href = titleRoute(group.anidbId);
     receipt.append(link);
   }
+  if (['auto', 'manual'].includes(group.parentFutureMode)) {
+    receipt.append(element('p', 'Future season episodes use ' +
+      (group.parentFutureMode === 'auto' ? 'Auto-Pick.' : 'Manual Pick.')));
+  }
+  if (Number.isSafeInteger(group.parentRequestId) && ['auto', 'manual'].includes(group.residualMode)) {
+    receipt.append(element('p', 'Extras needing separate releases use ' +
+      (group.residualMode === 'auto' ? 'Auto-Pick.' : 'Manual Pick.')));
+  }
   const list = element('ul', undefined, 'season-extras-receipt-items');
   for (const extra of group.extras ?? []) {
     const entry = element('li');

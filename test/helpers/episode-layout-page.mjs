@@ -12,7 +12,7 @@ export async function episodeLayoutServer(){
    import {makeReleaseActions} from '/release-dialog.mjs';
    import {createResponseEpoch} from '/response-epoch.mjs';
    import {createViewHelpers} from '/view-helpers.mjs';
-   const byId=id=>document.getElementById(id),state={user:{id:1}};
+   const byId=id=>document.getElementById(id),state={user:{id:1,role:'admin'}};
    const {element}=createViewHelpers({byId,state});
    byId('workspace').hidden=false;byId('view-title').hidden=false;byId('session-loading').hidden=true;
    for(const name of ['discover','airing','library','requests','admin'])byId('view-'+name).hidden=true;

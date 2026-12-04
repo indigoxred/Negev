@@ -2,6 +2,7 @@ import { createWitnessRevisions } from './witness-revisions.mjs';
 import { includesProvenFile } from './multipart-availability.mjs';
 import { MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { providerRevisionOlder } from './shoko-provider-revision.mjs';
+import { prepareCurrentFileProofRead } from './current-file-proof-read.mjs';
 const validId = value => Number.isSafeInteger(value) && value > 0;
 
 export function historicalTitleMultipart(parts) {
@@ -24,13 +25,47 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   let cardStatement;
   let prioritizeCardFiles;
   let rebaseMultipart;
+  let reusedTarget;
+  let replacementProof;
+  let resetReusedTarget;
+  let wakeCompletedJob;
   const savedMultipartReads = new Map();
   const prepare = (sql) => {
     const columns = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
     if (!['file_id', 'library_id', 'rating_key', 'verified_ms'].every((name) =>
       columns.some((column) => column.name === name))) return null;
     if (columns.some(c=>c.name==='components_json') && sql.includes('WHERE file_id=?')) sql=sql.replace('WHERE file_id=?',"WHERE file_id=?1 OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) p WHERE json_extract(p.value,'$.fileId')=?1))");
-    return db.prepare(sql);
+    return db.prepare(sql + ' RETURNING anidb_id,episode_id,verified_ms');
+  };
+  const hasReusedTargets = () =>
+    db.prepare('PRAGMA table_info(title_check_targets)').all().some(c => c.name === 'reused');
+  const requeueReusedTargets = removed => {
+    if (!removed.length || (!reusedTarget && !hasReusedTargets())) return;
+    reusedTarget ??= db.prepare(`SELECT 1 FROM title_check_targets
+      WHERE anidb_id=? AND episode_id=? AND reused=1`);
+    replacementProof ??= prepareCurrentFileProofRead(db, `SELECT 1
+      FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
+      AND verified_ms>=? LIMIT 1`);
+    resetReusedTarget ??= db.prepare(`UPDATE title_check_targets
+      SET state='pending',checked_ms=NULL,reused=0
+      WHERE anidb_id=? AND episode_id=? AND reused=1`);
+    wakeCompletedJob ??= db.prepare(`UPDATE title_check_jobs
+      SET state='checking',version=version+1,lease_until_ms=0
+      WHERE anidb_id=? AND state='done'`);
+    // Preserve independent evidence at least as recent as the withdrawn proof.
+    // Reopening an entry leaves any older, still usable proof in the Library.
+    for (const { anidb_id, episode_id, verified_ms } of removed) {
+      if (reusedTarget.get(anidb_id, episode_id) &&
+          !replacementProof.get(anidb_id, episode_id, verified_ms)) {
+        resetReusedTarget.run(anidb_id, episode_id);
+        wakeCompletedJob.run(anidb_id);
+      }
+    }
+  };
+  const removeProofs = (statement, ...params) => {
+    const removed = statement?.all(...params) ?? [];
+    requeueReusedTargets(removed);
+    return removed.length;
   };
   const invalidateTitle = (where, params, { scoped = false } = {}) => {
     const columns = db.prepare('PRAGMA table_info(title_check_positive_proofs)').all();
@@ -38,7 +73,8 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
     const predicate = `EXISTS(SELECT 1 FROM title_check_positive_proofs p
       WHERE p.anidb_id=title_check_targets.anidb_id AND p.episode_id=title_check_targets.episode_id AND ${where})`;
     const affected = db.prepare(`SELECT DISTINCT anidb_id AS id FROM title_check_targets WHERE ${predicate}`).all(...params);
-    db.prepare(`UPDATE title_check_targets SET state='pending',checked_ms=NULL WHERE ${predicate}`).run(...params);
+    const resetReuse = hasReusedTargets() ? ',reused=0' : '';
+    db.prepare(`UPDATE title_check_targets SET state='pending',checked_ms=NULL${resetReuse} WHERE ${predicate}`).run(...params);
     // The matching multipart generation protects this target's in-flight
     // receipt. Keep an unrelated target's claim in the same title job.
     const requeue = scoped
@@ -156,9 +192,9 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       const columns = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
       if (columns.some(c => c.name === 'file_id')) {
         const component = columns.some(c => c.name === 'components_json');
-        db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
-          AND (file_id=?${component ? ' OR ' + referencesFile('components_json') : ''})`)
-          .run(...params, ...(component ? [fileId] : []));
+        removeProofs(db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
+          AND (file_id=?${component ? ' OR ' + referencesFile('components_json') : ''})
+          RETURNING anidb_id,episode_id,verified_ms`), ...params, ...(component ? [fileId] : []));
       }
     },
     invalidateEpisodeParts({ anidbId, episodeId, parts }) {
@@ -166,15 +202,16 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       invalidateTitle(`p.anidb_id=? AND p.episode_id=? AND ${multipartMatches('p.proof_json')}`, params, { scoped: true });
       invalidateDirectComponents(`anidb_id=? AND episode_id=? AND ${multipartMatches('proof_components_json')}`, params);
       if (!db.prepare('PRAGMA table_info(file_availability_proofs)').all().some(c=>c.name==='components_json')) return;
-      db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
-        AND components_json IS NOT NULL AND ${multipartMatches('components_json')}`).run(...params);
+      removeProofs(db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
+        AND components_json IS NOT NULL AND ${multipartMatches('components_json')}
+        RETURNING anidb_id,episode_id,verified_ms`), ...params);
     },
     invalidateFile(fileId) {
       witnessRevisions.changeFile(fileId);
       invalidateReferencedParts("json_extract(w.value,'$.fileId')=?",[fileId]);
       fileStatement ??= prepare(`DELETE FROM file_availability_proofs
         WHERE file_id=?`);
-      return fileStatement?.run(fileId).changes ?? 0;
+      return removeProofs(fileStatement, fileId);
     },
     invalidateCard(libraryId, ratingKey) {
       witnessRevisions.changeCard(libraryId,ratingKey);
@@ -193,9 +230,10 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         }
       }
       prioritizeCardFiles?.run(libraryId, ratingKey);
-      return cardStatement?.run(libraryId, ratingKey).changes ?? 0;
+      return removeProofs(cardStatement, libraryId, ratingKey);
     },
     reconcileCardParts(libraryId, ratingKey, partIds, previousSignature, signature) {
+      let removed = [];
       if (partIds.length) {
         witnessRevisions.changeParts(libraryId, ratingKey, partIds);
         const ids = JSON.stringify(partIds);
@@ -215,10 +253,10 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         if (file.some(c => c.name === 'part_id')) {
           const multipart = file.some(c => c.name === 'components_json');
           const idsQuery = 'SELECT value FROM json_each(?)';
-          db.prepare(`DELETE FROM file_availability_proofs WHERE library_id=? AND rating_key=?
+          removed = db.prepare(`DELETE FROM file_availability_proofs WHERE library_id=? AND rating_key=?
             AND (part_id IN (${idsQuery}) ${multipart
               ? `OR EXISTS(SELECT 1 FROM json_each(components_json) w WHERE json_extract(w.value,'$.partId') IN (${idsQuery}))`
-              : ''})`).run(libraryId, ratingKey, ids, ...(multipart ? [ids] : []));
+              : ''}) RETURNING anidb_id,episode_id,verified_ms`).all(libraryId, ratingKey, ids, ...(multipart ? [ids] : []));
         }
       }
       if (signature !== previousSignature &&
@@ -232,6 +270,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
           WHERE library_id=? AND rating_key=? AND json_valid(components_json)`)
           .run(previousSignature, signature, libraryId, ratingKey);
       }
+      requeueReusedTargets(removed);
     },
   };
 }

@@ -3,6 +3,56 @@ import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';impor
 import {findTestBrowser,browserSkipReason} from './helpers/browser-executable.mjs';import {navigationPageServer} from './helpers/navigation-page.mjs';
 import {checkDiscoverWindow,runNavigationBrowser} from './helpers/discover-window.mjs';
 const browser=findTestBrowser();
+
+test('fresh Library opens at zero while Back restores the deeper Library window',
+ {skip:browser?false:browserSkipReason},async()=>{
+ const libraryItems=Array.from({length:60},(_,i)=>({anidbId:i+1,title:'Library entry '+(i+1),
+   adult:false,verifiedEpisodeCount:1,lastVerifiedMs:1}));
+ const checkScript=`(async()=>{
+  const until=async (stage,ok)=>{
+   document.documentElement.dataset.navigationFixtureStage=stage;
+   for(let i=0;i<600;i++){if(ok())return;await new Promise(r=>setTimeout(r,20));}
+   throw Error('Library navigation timed out at '+stage);
+  };
+  const cards=()=>[...document.querySelectorAll('#library-list a.poster-card')];
+  const nav=()=>document.querySelector('#main-nav a[href="#/library"]');
+  const next=()=>document.querySelector('#library-list .library-page-marker button');
+  nav().click();
+  await until('first Library page',()=>cards().length>=40||(cards().length>=20&&next()));
+  if(cards().length<40)next().click();
+  await until('second Library page',()=>cards().length>=40);
+  await until('third Library button',()=>cards().length>=60||next());
+  if(cards().length<60)next().click();
+  await until('third Library page',()=>cards().length>=60);
+  const card=()=>cards().find(entry=>entry.getAttribute('href')==='#/title/42');
+  card().scrollIntoView();
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const savedY=scrollY;
+  card().focus({preventScroll:true});
+  card().click();
+  await until('title 42',()=>location.hash==='#/title/42'&&document.querySelector('#detail h1'));
+  history.back();
+  await until('restored Library focus',()=>location.hash==='#/library'&&document.activeElement===card());
+  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const back={count:cards().length,y:scrollY};
+  card().click();
+  await until('title again',()=>location.hash==='#/title/42'&&document.querySelector('#detail h1'));
+  nav().click();
+  await until('fresh Library',()=>location.hash==='#/library'&&cards().length>=20);
+  await new Promise(r=>setTimeout(r,450));
+  const out=document.createElement('pre');out.id='discover-check';
+  out.textContent=JSON.stringify({savedY,back,fresh:{count:cards().length,y:scrollY}});
+  document.body.append(out);
+ })().catch(e=>{const result=document.createElement('pre');result.id='discover-check';result.textContent='ERROR '+e.message;document.body.append(result);});`;
+ const fixture=await navigationPageServer({libraryItems,checkScript});
+ const profile=await mkdtemp(path.join(tmpdir(),'negev-library-navigation-'));
+ try {
+  const result=await runNavigationBrowser(browser,profile,new URL(fixture.url));
+  assert.ok(result.savedY>0);
+  assert.deepEqual(result.back,{count:60,y:result.savedY});
+  assert.deepEqual(result.fresh,{count:20,y:0});
+ }finally{await fixture.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+});
 for(const origin of ['library','discover-title','library-title'])for(const destination of ['main-nav','brand'])
 test('fresh Discover visit refreshes its catalogue from '+origin+' via '+destination,
  {skip:browser?false:browserSkipReason},async()=>{

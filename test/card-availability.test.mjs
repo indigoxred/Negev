@@ -30,5 +30,5 @@ test('Specials are counted separately and never inflate regular coverage',()=>{
  const index={kind:'series',regularIds:[1,2],regularEpisodes:[{id:1,type:'Episode',airDate:'2026-01-01'},{id:2,type:'Episode',airDate:'2026-01-02'}],specialEpisodes:[{id:900,type:'Special'}]};
  const regularCoverage=cachedRegularCoverage({index,verifiedIds:new Set([1,900]),asOf:'2026-11-21'});
  const badge=catalogueAvailability({state:'in_library',regularCoverage});
- assert.equal(badge.text,'Partial · 1/2 episodes');assert.equal(badge.specialText,'1/1 Special available');assert.equal(badge.specialState,'available');
+ assert.equal(badge.text,'Partial · 1/2 episodes');assert.equal(badge.specialText,'1/1 season extras playable');assert.equal(badge.specialState,'available');
 });

@@ -27,13 +27,14 @@ test('story options keep exact Specials and direct OVA, ONA, TV special and movi
       episode(105, 'Episode', 'Extended edition', null, 2),
       episode(108, 'Episode', 'Part 1 of 2', null, 3), episode(109, 'Episode', 'Part 2 of 2', null, 4)])],
     [15, detail(15, 'TV Special', [episode(106, 'Episode', 'Special')])],
-    [16, detail(16, 'TV', [episode(107, 'Episode', 'Unrelated television')])]]);
+    [16, detail(16, 'TV', [episode(107, 'Episode', 'Unrelated television')])],
+    [20, detail(20, 'TV Short', [episode(110, 'Episode', 'Episode 1')])]]);
   const loaded = [];
   const read = createStoryExtrasReader({ today,
     loadPage: async ({ anidbId }) => { loaded.push(anidbId); return pages.get(anidbId); },
     readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: [
       edge(12), edge(13), edge(14, 'Side Story'), edge(15), edge(16), edge(17, 'AlternativeSetting'),
-      edge(18, 'Sequel'), edge(19, 'AlternativeVersion'), edge(99),
+      edge(18, 'Sequel'), edge(19, 'AlternativeVersion'), edge(99), edge(20),
     ] }),
     recentlyAvailable: ({ episodeId }) => episodeId === 104,
   });
@@ -45,10 +46,13 @@ test('story options keep exact Specials and direct OVA, ONA, TV special and movi
     [12, 101, 'ova', 'unconfirmed'], [13, 103, 'ona', 'unconfirmed'],
     [14, 104, 'movie', 'available'], [14, 105, 'movie', 'unconfirmed'],
     [15, 106, 'special', 'unconfirmed'],
+    [20, 110, 'special', 'unconfirmed'],
   ]);
   assert.equal(result.options[0].label, 'Special S21');
   assert.equal(result.options[1].label, 'Bonus story');
-  assert.deepEqual(loaded, [11, 12, 13, 14, 15, 16]);
+  assert.equal(result.options.find(row => row.anidbId === 15).format, 'TV Special');
+  assert.equal(result.options.find(row => row.anidbId === 20).format, 'TV Short');
+  assert.deepEqual(loaded, [11, 12, 13, 14, 15, 16, 20]);
 });
 
 test('a selected extra never uses metadata for a different episode or an uncertain release', () => {
@@ -142,3 +146,30 @@ test('future partial Special dates are held through the latest possible publicat
     }
   }
 });
+
+for (const titleAirDate of ['2026', '2026-12']) {
+  test(`an exact complete film edition resolves its enclosing ${titleAirDate} date`, async () => {
+    const title = detail(14, 'Movie', [
+      episode(104, 'Episode', 'Complete Movie', '2026-12-07'),
+      episode(105, 'Episode', 'Extended edition', '2026-12-25', 2),
+      episode(106, 'Episode', 'Part 1 of 2', '2026-12-07', 3),
+      episode(107, 'Episode', 'Part 2 of 2', '2026-12-07', 4),
+      episode(108, 'Episode', 'Restored edition', '2027-02-01', 5),
+    ], { airDate: titleAirDate, endDate: null });
+    const option = { anidbId: 14, episodeId: 104 };
+    const prepare = (day, entry = option) => prepareStoryExtra({ option: entry, detail: title,
+      today: day, nowMs: Date.parse(day), releaseMode: 'auto' });
+    assert.equal(prepare('2026-12-03').eligibleAfterMs, Date.parse('2026-12-07'));
+    assert.equal(prepare('2026-12-07').availability, 'missing');
+    assert.equal(prepare('2026-12-07', { ...option, episodeId: 105 }).eligibleAfterMs, Date.parse('2026-12-25'));
+    assert.equal(prepare('2026-12-07', { ...option, episodeId: 106 }).request, null);
+    const input = { targets: [option], loadPage: async () => title };
+    assert.equal((await checkStoryExtraRelease({ ...input, today: '2026-12-06' })).reason,
+      'selected_extra_not_released');
+    assert.equal((await checkStoryExtraRelease({ ...input, today: '2026-12-07' })).state, 'authorized');
+    assert.equal((await checkStoryExtraRelease({ ...input, today: '2027-02-02',
+      targets: [{ ...option, episodeId: 108 }] })).reason, 'selected_extra_release_unknown');
+    assert.equal((await checkStoryExtraRelease({ ...input, today: '2026-12-07',
+      loadPage: async () => ({ ...title, endDate: '2025-12-31' }) })).reason, 'selected_extra_release_unknown');
+  });
+}

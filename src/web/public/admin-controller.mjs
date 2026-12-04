@@ -7,6 +7,8 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
   let reviewLoaded = false;
   let invitesRead = 0;
   let usersRead = 0;
+  const availabilityPanel = byId('admin-availability');
+  let availabilityReady = false;
 
   function currentAdminSession() {
     const session = sessionResponses.current();
@@ -30,8 +32,73 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     return [];
   }
 
+  function mountAvailability() {
+    if (!availabilityPanel || !state.titleChecks) return;
+    availabilityPanel.hidden = false;
+    if (availabilityReady) return;
+    availabilityReady = true;
+    const tools = byId('admin-availability-tools');
+    const form = element('form',undefined,'availability-check');
+    const idField = (label, required) => {
+      const field=element('label',label), input=element('input');
+      input.type='number';input.min='1';input.step='1';input.required=required;
+      field.append(input);form.append(field);return input;
+    };
+    const title=idField('AniDB title ID',true), episode=idField('AniDB episode ID (optional)',false);
+    const type=element('select'), kindLabel=element('label','Title type');
+    for (const [value,label] of [['series','Series'],['movie','Film']]) {
+      const option=element('option',label);option.value=value;type.append(option);
+    }
+    kindLabel.append(type);form.append(kindLabel);
+    const force=element('input'), forceLabel=element('label');
+    force.type='checkbox';forceLabel.append(force,element('span','Recheck entries already verified'));
+    const run=element('button','Check available files');run.type='submit';
+    const refresh=element('button','Refresh check status','quiet');refresh.type='button';
+    const status=element('p','','muted'), list=element('div');
+    status.setAttribute('role','status');
+    const load = async () => {
+      const current = currentAdminSession();
+      try {
+        const {items} = await api('/api/admin/availability');
+        if (!current()) return;
+        list.replaceChildren();
+        if (!items.length) list.append(element('p','No title checks recorded.','muted'));
+        for (const item of items) {
+          const row=element('p'), link=element('a',`AniDB ${item.anidbId}`,'text-link');
+          link.href=titleRoute(item.anidbId);
+          const detail=item.state==='loading'?'Loading entry list':item.state==='held'?'Catalogue needs another try':
+            `${item.checkedCount}/${item.totalCount} checked · ${item.withoutProof} without a Plex match`;
+          row.append(link,element('span',` · ${detail}${item.retrying?` · ${item.retrying} waiting on another provider check`:''}`));
+          list.append(row);
+        }
+      } catch { if (current()) list.replaceChildren(element('p','Check status is unavailable.','muted')); }
+    };
+    refresh.addEventListener('click',()=>{ void load(); });
+    availabilityPanel.ontoggle=()=>{ if (availabilityPanel.open && state.user?.role==='admin') void load(); };
+    form.addEventListener('submit',async event => {
+      event.preventDefault();
+      const current=currentAdminSession(), anidbId=Number(title.value), episodeId=Number(episode.value);
+      if (!current() || !Number.isSafeInteger(anidbId) || anidbId<1 ||
+          episode.value && (!Number.isSafeInteger(episodeId) || episodeId<1)) return;
+      run.disabled=true;
+      try {
+        const base=`/api/catalogue/${anidbId}`;
+        const result=episodeId ? await api(`${base}/episodes/${episodeId}/availability?kind=${type.value}`) :
+          await api(`${base}/title-check`,{method:'POST',body:JSON.stringify({force:force.checked})});
+        if (!current()) return;
+        status.textContent=episodeId ? result.state==='available' ? 'Playable in Plex.' : 'No current Plex match.' :
+          'Title check queued. Refresh status to see progress.';
+        void load();
+      } catch (error) { if (current()) status.textContent=error.message; }
+      finally { run.disabled=false; }
+    });
+    form.append(forceLabel,run);
+    tools.append(form,status,refresh,list);
+  }
+
   async function loadOperationalReview(append = false) {
     if (state.user?.role !== 'admin') return;
+    mountAvailability();
     const session = sessionResponses.current();
     const read = reviewResponses.invalidate();
     const userId = state.user.id;
@@ -342,5 +409,12 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     reviewLoaded = false;
     byId('review-page-error').hidden = true;
     byId('more-review').hidden = true;
+    if (availabilityPanel) {
+      availabilityPanel.ontoggle=null;
+      availabilityPanel.open=false;
+      availabilityPanel.hidden=true;
+      byId('admin-availability-tools').replaceChildren();
+      availabilityReady=false;
+    }
   } };
 }
