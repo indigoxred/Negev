@@ -260,6 +260,68 @@ for (const mode of ['unsent', 'observed', 'narrowed', 'dispatch_unknown']) {
   });
 }
 
+for (const mode of ['auto', 'manual']) {
+  test(`a stopped partial ${mode} pack releases its special when all of its own regular episodes are playable`, async t => {
+    let retired = false;
+    const extraRelease = season('standalone', [wanted[0]], 10);
+    const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+      specials: [21], groupSpecials: [21], groupParentMode: mode, groupResidualMode: mode,
+      items: [season('partial', [regular[0], wanted[0]], 20), extraRelease],
+      visibleCandidate: item => retired ? item.guid === 'standalone' : item.guid === 'partial' });
+    const choose = async requestId => {
+      const found = await f.selection.search(requestId);
+      assert.equal((await f.selection.choose(requestId, found.items[0].token,
+        f.selection.snapshot(requestId).revision)).state, 'updated');
+    };
+    if (mode === 'manual') await choose(f.requestId);
+    let result = await f.run();
+    for (let pass = 2; pass <= 6 && ['season_pack_scan_complete', 'season_pack_search_pending',
+      'season_pack_uncertain_complete'].includes(result.reason); pass++) {
+      result = await f.run({ pass, candidateOffset: result.nextCandidateOffset,
+        candidateFingerprint: result.nextCandidateFingerprint });
+    }
+    assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+    const { attemptId } = result;
+    const extra = () => f.requests.getRequestGroup(1, f.group.id).extras[0];
+    assert.equal(extra().packAttemptId, attemptId);
+    assert.deepEqual(f.acquisitions.getAttempt(attemptId).episodeIds, [1001]);
+    f.available.add(1001);
+    let nowMs = NOW + 20 * 60_000;
+    let deletes = 0;
+    const fetch = async (url, options) => {
+      if (url.pathname.endsWith('/delete')) {
+        assert.equal(options.body.get('hashes'), f.records[0].metadata.hash);
+        assert.equal(options.body.get('deleteFiles'), 'false');
+        deletes++;
+        return new Response('Ok.');
+      }
+      if (retired && url.pathname.endsWith('/info')) return Response.json([]);
+      return f.qbitFetch(url, options);
+    };
+    f.setClock(nowMs);
+    assert.equal((await f.runStart(attemptId, fetch)).reason, 'torrent_still_present');
+    assert.equal(extra().packAttemptId, attemptId);
+    assert.equal(deletes, 1);
+    retired = true;
+    nowMs += 60_001;
+    f.setClock(nowMs);
+    f.reopen();
+    assert.equal((await f.runStart(attemptId, fetch)).state, 'retired_prestart_mismatch');
+    assert.equal(deletes, 1);
+    assert.deepEqual(f.requests.getRequest(f.requestId).episodeIds, [1001, 1002]);
+    assert.equal(f.requests.getReleaseControl(extra().requestId, nowMs).mode, mode);
+    if (mode === 'manual') {
+      assert.equal((await f.run({ requestId: extra().requestId })).reason, 'release_selection_pending');
+      await choose(extra().requestId);
+    }
+    const child = await f.run({ requestId: extra().requestId });
+    assert.equal(child.state, 'stopped_observed', JSON.stringify(child));
+    assert.deepEqual(f.acquisitions.getAttempt(child.attemptId).episodeIds, [2021]);
+    assert.deepEqual(f.added, ['partial', 'standalone']);
+    assert.deepEqual(f.started, []);
+  });
+}
+
 for (const residualMode of ['manual', 'auto']) {
   test(`a Manual season already playable releases a saved ${residualMode} fallback`, async t => {
     const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],

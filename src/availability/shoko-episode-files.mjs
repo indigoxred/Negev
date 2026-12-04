@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { readLocalFileRanges } from './shoko-file-ranges.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { evaluatePreview } from '../identity/evaluate-preview.mjs';
@@ -13,6 +14,31 @@ const validPath = (value) => typeof value === 'string' &&
   !value.includes('\0') && !value.includes('\r') && !value.includes('\n') &&
   !value.includes('\\');
 
+const sortedRecords = (records) => records.map(record => JSON.stringify(record)).sort();
+
+function rescanNominations(files) {
+  const fileIds = files.map(file => file?.ID);
+  if (!fileIds.every(validId) || new Set(fileIds).size !== fileIds.length || files.some(file =>
+    !validId(file.Size) || !Array.isArray(file.Locations) || file.Locations.length > 20 ||
+    file.Locations.some(location => typeof location?.IsAccessible !== 'boolean' ||
+      location.IsAccessible && !validPath(location.AbsolutePath)))) return unavailable();
+
+  // On a resumed read, an unchanged ID list is insufficient. Track reported
+  // locations and link evidence so exact file reads from a superseded cohort
+  // cannot supply either a match or a negative.
+  const records = files.map(file => [file.ID, file.Size, file.Updated ?? null,
+    sortedRecords(file.Locations.map(location => [location.IsAccessible,
+      location.IsAccessible ? location.AbsolutePath : null])),
+    Array.isArray(file.Release?.CrossReferences) ? sortedRecords(file.Release.CrossReferences.map(ref =>
+      [ref?.AnidbAnimeID, ref?.AnidbEpisodeID, ref?.PercentageStart, ref?.PercentageEnd])) : null,
+    Array.isArray(file.SeriesIDs) ? sortedRecords(file.SeriesIDs.map(series =>
+      [series?.SeriesID?.ID, series?.SeriesID?.AniDB,
+        Array.isArray(series?.EpisodeIDs) ? sortedRecords(series.EpisodeIDs.map(episode =>
+          [episode?.ID, episode?.AniDB])) : null])) : null]);
+  const fingerprint = createHash('sha256').update(JSON.stringify(sortedRecords(records))).digest('hex');
+  return { state: 'file_ids', fileIds, fingerprint };
+}
+
 // A single-episode, read-only Shoko observation. The availability-only mode
 // accepts a Shoko User link as local episode evidence so the separate Plex
 // card/physical-file check can prove playback. New acquisition and handoff
@@ -26,7 +52,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       base.search || base.hash || base.pathname !== '/' ||
       typeof apiKey !== 'string' || !apiKey ||
       !validId(anidbId) || !validId(episodeId) ||
-      !['registered', 'availability', 'first_time', 'handoff'].includes(purpose) ||
+      !['registered', 'availability', 'first_time', 'handoff', 'rescan'].includes(purpose) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof fetchImpl !== 'function' ||
       (metadataCache !== undefined && !(metadataCache instanceof Map))) throw new TypeError('Invalid Shoko episode observation');
@@ -65,7 +91,8 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       // Shoko uses this 404 both for absent AniDB metadata and for an AniDB
       // episode with no local Shoko episode. Confirm which case occurred.
       const metadata = await exactMetadataExists();
-      if (metadata === 'exists') return { state: 'not_imported', anidbId, episodeId };
+      if (metadata === 'exists') return purpose === 'rescan' ? rescanNominations([]) :
+        { state: 'not_imported', anidbId, episodeId };
       if (purpose === 'first_time' && metadata === 'missing') {
         return { state: 'metadata_missing', anidbId, episodeId };
       }
@@ -79,6 +106,11 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
   } catch { return unavailable(); }
   if (episode?.IDs?.AniDB !== episodeId || !Array.isArray(episode.Files) ||
       episode.Files.length > 50) return unavailable();
+  if (purpose === 'rescan') {
+    // Keep every nominated record. Rescan recovery uses the exact file reads
+    // to verify links and locations, including records unavailable to Plex.
+    return rescanNominations(episode.Files);
+  }
   // Shoko can create an episode row before importing any file. For a first
   // acquisition, confirm its AniDB anime identity before treating it as empty.
   if (purpose === 'first_time' && episode.Files.length === 0) {

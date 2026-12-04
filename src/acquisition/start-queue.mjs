@@ -82,12 +82,12 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     db.exec('UPDATE start_checks SET selection_policy_revision=1 WHERE selection_policy_revision=0');
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_group_extras'").get()) {
       reviveTransientHolds(db, { stage: 'start', table: 'start_checks', reasons: ['target_already_available'],
-        extraWhere: `${REVIEWABLE_START} AND selection_policy_revision<2 AND EXISTS (
+        extraWhere: `${REVIEWABLE_START} AND selection_policy_revision<3 AND EXISTS (
           SELECT 1 FROM request_group_extras e JOIN acquisition_bonus_files b
             ON b.attempt_id=e.pack_attempt_id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
           WHERE e.pack_attempt_id=start_checks.attempt_id AND b.status='selected' AND b.active=1)` });
     }
-    db.exec('UPDATE start_checks SET selection_policy_revision=2 WHERE selection_policy_revision<2');
+    db.exec('UPDATE start_checks SET selection_policy_revision=3 WHERE selection_policy_revision<3');
     // Old properties-read failures were indistinguishable from actual storage
     // mismatches. Authorise one fresh observation, never a start or guard bypass.
     db.exec(`UPDATE start_checks SET next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),checked_ms+60000)
@@ -126,8 +126,8 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     ORDER BY a.id LIMIT 1`);
   const claim = db.prepare(`INSERT INTO start_checks
     (attempt_id,version,state,reason,checked_ms,next_due_ms,title_policy_revision,storage_policy_revision,first_time_policy_revision,selection_policy_revision)
-    VALUES (?,1,NULL,NULL,NULL,NULL,2,1,2,2) ON CONFLICT(attempt_id) DO UPDATE SET
-    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,title_policy_revision=2,storage_policy_revision=1,first_time_policy_revision=2,selection_policy_revision=2`);
+    VALUES (?,1,NULL,NULL,NULL,NULL,2,1,2,3) ON CONFLICT(attempt_id) DO UPDATE SET
+    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,title_policy_revision=2,storage_policy_revision=1,first_time_policy_revision=2,selection_policy_revision=3`);
   const check = db.prepare(`SELECT attempt_id AS attemptId,version,state,reason,
     checked_ms AS checkedMs,next_due_ms AS nextDueMs
     FROM start_checks WHERE attempt_id=?`);
