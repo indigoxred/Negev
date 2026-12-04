@@ -48,7 +48,7 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     let fileId = null;
     for (const candidate of candidates) {
       const physical = await match(candidate);
-      if (physical === null) return { state: 'probe_cutoff' };
+      if (physical === null) return continuation({ step });
       if (!physical) continue;
       if (fileId !== null) return ambiguous;
       fileId = candidate.ID;
@@ -72,7 +72,8 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   }
   if (step === 'confirm') {
     if (!canRead()) return continuation(previous);
-    return readId(previous.fileId);
+    const result = await readId(previous.fileId);
+    return result.state === 'probe_cutoff' ? continuation(previous) : result;
   }
   if (step !== 'ids') return unavailable;
 
@@ -82,6 +83,7 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     if (!canRead()) return continuation({ step, ids, offset, fileId });
     const candidate = await readId(ids[offset]);
     if (candidate.state === 'none') continue;
+    if (candidate.state === 'probe_cutoff') return continuation({ step, ids, offset, fileId });
     if (candidate.state !== 'linked') return candidate;
     if (fileId !== null) return ambiguous;
     fileId = candidate.fileId;
@@ -90,5 +92,6 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   if (fileId === null) return none;
   if (confirmedThisTurn) return { state: 'linked', fileId };
   if (!canRead()) return continuation({ step: 'confirm', fileId });
-  return readId(fileId);
+  const result = await readId(fileId);
+  return result.state === 'probe_cutoff' ? continuation({ step: 'confirm', fileId }) : result;
 }

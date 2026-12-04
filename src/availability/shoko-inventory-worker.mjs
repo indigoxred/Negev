@@ -10,6 +10,7 @@ const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('availability/shoko-inventory-worker');
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const PAGE_METADATA_BUDGET = 4;
+const METADATA_RETRY_MS = 5 * 60_000;
 const sortInventoryPairs = pairs => [...pairs].sort((a, b) => a.anidbId - b.anidbId || a.episodeId - b.episodeId);
 const validHintPath = (value) => typeof value === 'string' &&
   value.length <= 4096 && path.posix.isAbsolute(value) &&
@@ -101,10 +102,17 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     db.exec(`CREATE TABLE IF NOT EXISTS shoko_inventory_metadata_rechecks (
       file_id INTEGER PRIMARY KEY REFERENCES shoko_inventory_files(file_id),
       updated TEXT NOT NULL,
-      last_attempt INTEGER NOT NULL DEFAULT 0
+      last_attempt INTEGER NOT NULL DEFAULT 0,
+      next_attempt_ms INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE INDEX IF NOT EXISTS shoko_metadata_recheck_order
       ON shoko_inventory_metadata_rechecks(last_attempt,file_id)`);
+    if (!db.prepare('PRAGMA table_info(shoko_inventory_metadata_rechecks)').all()
+      .some(column => column.name === 'next_attempt_ms')) {
+      db.exec('ALTER TABLE shoko_inventory_metadata_rechecks ADD COLUMN next_attempt_ms INTEGER NOT NULL DEFAULT 0');
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS shoko_metadata_recheck_due
+      ON shoko_inventory_metadata_rechecks(next_attempt_ms)`);
     if (!db.prepare('PRAGMA table_info(shoko_file_metadata_signatures)').all()
       .some(column => column.name === 'classification_json')) {
       db.exec('ALTER TABLE shoko_file_metadata_signatures ADD COLUMN classification_json TEXT');
@@ -199,12 +207,16 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   const clearProviderFloor = db.prepare('DELETE FROM shoko_provider_revision_floors WHERE file_id=?');
   const findMetadataRecheck = db.prepare('SELECT updated FROM shoko_inventory_metadata_rechecks WHERE file_id=?');
   const saveMetadataRecheck = db.prepare(`INSERT INTO shoko_inventory_metadata_rechecks(file_id,updated)
-    VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET updated=excluded.updated`);
+    VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET updated=excluded.updated,
+    next_attempt_ms=CASE WHEN updated<>excluded.updated THEN 0 ELSE next_attempt_ms END`);
   const oldestMetadataRechecks = db.prepare(`SELECT file_id AS fileId FROM shoko_inventory_metadata_rechecks
     ORDER BY last_attempt,file_id LIMIT ?`);
   const markMetadataAttempt = db.prepare(`UPDATE shoko_inventory_metadata_rechecks
-    SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM shoko_inventory_metadata_rechecks)
+    SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM shoko_inventory_metadata_rechecks),next_attempt_ms=?
     WHERE file_id=?`);
+  const nextMetadataDue = db.prepare('SELECT MIN(next_attempt_ms) AS due FROM shoko_inventory_metadata_rechecks');
+  const dueMetadataRechecks = db.prepare(`SELECT file_id AS fileId FROM shoko_inventory_metadata_rechecks
+    WHERE next_attempt_ms<=? ORDER BY last_attempt,file_id LIMIT ?`);
   const clearMetadataRecheck = db.prepare('DELETE FROM shoko_inventory_metadata_rechecks WHERE file_id=?');
   const getProviderRevision = fileId => {
     let updated = find.get(fileId)?.updated;
@@ -430,8 +442,32 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     removePairs.run(item.fileId);
     for (const pair of pairs) addPair.run(item.fileId, pair.anidbId, pair.episodeId);
   }
+  function applyExactMetadata({ version, attempts, floors }, observedMs, pageItems = []) {
+    for (const [fileId, exact] of attempts) {
+      if (!findMetadataRecheck.get(fileId) || (floors && floors.get(fileId) !== getProviderRevision(fileId))) continue;
+      markMetadataAttempt.run(observedMs + METADATA_RETRY_MS, fileId);
+      const fresh = exact?.item;
+      if (exact?.state !== 'file' || fresh?.fileId !== fileId || !validItem(fresh) ||
+          witnessRevisions.fileObservedAfter(fileId, version)) continue;
+      const seenPass = find.get(fileId).seenPass;
+      const pageItem = pageItems.find(item => item.fileId === fileId);
+      const includeHint = findHint.get(fileId) || (pageItem && Object.hasOwn(pageItem, 'hint'));
+      const item = includeHint && validHint(exact.metadataHint)
+        ? { ...fresh, hint: exact.metadataHint } : fresh;
+      saveObservation(item, seenPass, observedMs, { explicitLinks: exact.explicitLinks });
+    }
+  }
   return {
     getProviderRevision,
+    getMetadataDueMs: () => nextMetadataDue.get().due,
+    getDueMetadataRechecks: nowMs => dueMetadataRechecks.all(nowMs, PAGE_METADATA_BUDGET).map(row => row.fileId),
+    recordExactMetadata(metadata, observedMs) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        applyExactMetadata(metadata, observedMs);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
     readSavedMultipart: target => invalidateFileProof.readSavedMultipart(target),
     getPageMetadataRechecks(items) {
       const ids = new Set(oldestMetadataRechecks.all(PAGE_METADATA_BUDGET).map(row => row.fileId));
@@ -733,21 +769,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
             markSeen.run(current.pass, item.fileId);
           }
         }
-        if (metadata) {
-          for (const [fileId, exact] of metadata.attempts) {
-            if (!findMetadataRecheck.get(fileId)) continue;
-            markMetadataAttempt.run(fileId);
-            const fresh = exact?.item;
-            if (exact?.state !== 'file' || fresh?.fileId !== fileId || !validItem(fresh) ||
-                witnessRevisions.fileObservedAfter(fileId, metadata.version)) continue;
-            const seenPass = find.get(fileId).seenPass;
-            const pageItem = result.items.find(item => item.fileId === fileId);
-            const includeHint = findHint.get(fileId) || (pageItem && Object.hasOwn(pageItem, 'hint'));
-            const item = includeHint && validHint(exact.metadataHint)
-              ? { ...fresh, hint: exact.metadataHint } : fresh;
-            saveObservation(item, seenPass, observedMs, { explicitLinks: exact.explicitLinks });
-          }
-        }
+        if (metadata) applyExactMetadata(metadata, observedMs, result.items);
         const retired = [];
         let retirementHeld;
         if (status === 'complete') {
@@ -808,7 +830,31 @@ export function createShokoInventoryWorker({ ledger, readPage, readFile, now = D
       (onChangedFile !== undefined && typeof onChangedFile !== 'function')) {
     throw new TypeError('Invalid Shoko inventory worker');
   }
+  const readMetadata = async (ids, metadata) => {
+    for (const fileId of ids) {
+      let exact;
+      try { exact = await readFile(fileId); }
+      catch { /* Durable retries rotate behind the other queued files. */ }
+      metadata.attempts.set(fileId, exact);
+    }
+  };
   return {
+    getMetadataDueMs: () => readFile ? ledger.getMetadataDueMs() : null,
+    async tickMetadata() {
+      if (!readFile) return { state: 'idle' };
+      if (onChangedFile) {
+        const pending = ledger.deliverPendingChanges({ handle: onChangedFile });
+        if (pending.state === 'held') return pending;
+      }
+      const observedMs = now();
+      const ids = ledger.getDueMetadataRechecks(observedMs);
+      if (!ids.length) return { state: 'idle' };
+      const metadata = { version: ledger.getWitnessVersion(), attempts: new Map(),
+        floors: new Map(ids.map(fileId => [fileId, ledger.getProviderRevision(fileId)])) };
+      await readMetadata(ids, metadata);
+      ledger.recordExactMetadata(metadata, observedMs);
+      return onChangedFile ? ledger.deliverPendingChanges({ handle: onChangedFile }) : { state: 'recorded' };
+    },
     async tick() {
       if (onChangedFile) {
         const pending = ledger.deliverPendingChanges({ handle: onChangedFile });
@@ -824,13 +870,7 @@ export function createShokoInventoryWorker({ ledger, readPage, readFile, now = D
       catch (error) { return heldAfter(error, 'file_page_unavailable'); }
       if (result?.state !== 'page') return held('file_page_unavailable');
       if (metadata && Array.isArray(result.items)) {
-        for (const fileId of ledger.getPageMetadataRechecks(result.items)) {
-          let exact;
-          try {
-            exact = await readFile(fileId);
-          } catch { /* The failed request rotates behind other queued files. */ }
-          metadata.attempts.set(fileId, exact);
-        }
+        await readMetadata(ledger.getPageMetadataRechecks(result.items), metadata);
       }
       const saved = ledger.recordPage({ expected, result, observedMs, metadata });
       if (saved.state === 'recorded' && onChangedFile) {
