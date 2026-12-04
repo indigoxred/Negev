@@ -18,23 +18,40 @@ export async function episodeLayoutServer(){
    for(const name of ['discover','airing','library','requests','admin'])byId('view-'+name).hidden=true;
    const panel=byId('detail');panel.replaceChildren();
    const episodes=[{id:1,type:'Episode',number:1,title:'Episode 1',airDate:'2027-01-15'},
-    {id:2,type:'Special',number:1,title:'An unusually long special title that must remain complete inside the native episode selector'},
+    {id:2,type:'Special',number:1,title:'An unusually long special title that must remain readable without horizontal scrolling'},
     {id:3,type:'Credit',number:3,title:'Ending 1a'},{id:4,type:'Trailer',number:7,title:'The Next Chapter Preview'}];
-   const view={api:async()=>({state:'unknown'}),currentAcquisitionNotice:()=>'',data:{kind:'series',restricted:false,total:4,scheduleAsOf:'2026-11-30'},
+   const commands=[];
+   const view={api:async(url,init)=>{
+     commands.push({url,body:init?.body?JSON.parse(init.body):null});
+     if(init?.method==='POST')return {requestId:72};
+     if(url.endsWith('?page=2'))return {episodes:[{id:5,type:'Episode',number:2,title:'A paged episode'}]};
+     return {state:'available'};
+    },currentAcquisitionNotice:()=>'',data:{kind:'series',restricted:false,total:4,scheduleAsOf:'2026-11-30'},
     element,isCurrentDetail:()=>true,item:{anidbId:1},loadRequests(){},message(){},notReleased:false,
-    pager:{episodes,nextPage:null},panel,refreshAvailabilitySummary(){},refreshRequestAction(){},refreshSelectedRequestAction(){},requestKeys:{},state};
+    pager:{episodes,nextPage:2,append(page){episodes.push(...page.episodes);this.nextPage=null;return {state:'appended',episodes:page.episodes};}},
+    panel,refreshAvailabilitySummary(){},refreshRequestAction(){},refreshSelectedRequestAction(){},
+    requestKeys:{pending:()=> 'ui-entry',saved(){}},state};
    createDetailEpisodeControls(view);
    const tools=panel.querySelector('.episode-tools');await document.fonts.ready;
-   const collapsed=document.documentElement.scrollWidth;tools.open=true;
-   const select=tools.querySelector('select');select.focus();
-   const box=select.getBoundingClientRect(),width=document.documentElement.clientWidth;
+   const entries=[...tools.querySelectorAll('.episode-entry')];
+   const check=entries[0].querySelector('button');
+   check.focus();
+   const box=check.getBoundingClientRect(),width=document.documentElement.clientWidth;
    const supplemental=tools.querySelector('.episode-supplemental');
-   const result={width,collapsed,expanded:document.documentElement.scrollWidth,
-    select:{left:box.left,right:box.right,width:box.width,disabled:select.disabled,focused:document.activeElement===select},
-    labels:[...select.options].map(option=>option.textContent),
-    groups:[...select.querySelectorAll('optgroup')].map(group=>group.label),
+   const result={width,scrollWidth:document.documentElement.scrollWidth,
+    check:{left:box.left,right:box.right,width:box.width,disabled:check.disabled,focused:document.activeElement===check},
+    labels:entries.map(row=>row.textContent),
+    groups:[...tools.querySelectorAll('h3')].map(group=>group.textContent),
     supplemental:{closed:!supplemental.open, labels:[...supplemental.querySelectorAll('option')].map(option=>option.textContent)},
-    requestDisabled:[...tools.querySelectorAll('button')].find(button=>button.textContent==='Request this episode').disabled};
+    requestDisabled:entries[0].querySelectorAll('button')[1].disabled};
+   await view.loadNextEpisodePage();
+   result.paged=tools.querySelector('[data-episode-id="5"]')?.textContent;
+   entries[1].querySelectorAll('button')[1].click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   check.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   result.episodeCommands=commands.slice();
+   result.episodeProof=entries[0].textContent;
    const heading=element('h2','Related titles');panel.append(heading);
    const extra={anidbId:2,episodeId:311,kind:'movie',title:'A film with a very long title including a very long subtitle that must also wrap on a narrow phone',label:'Film entry',relation:'side_story',availability:'unconfirmed',restricted:false};
    const seasonView={...view,relatedHeading:heading,document,makeReleaseActions,
@@ -86,6 +103,21 @@ export async function episodeLayoutServer(){
     await new Promise(resolve=>setTimeout(resolve,0));
     result.combinedReceipt=panel.querySelector('.season-extras-receipt')?.textContent;
    }
+   panel.replaceChildren();
+   const movie={...view,data:{kind:'movie',total:2,restricted:false},pager:{nextPage:null,episodes:[
+    {id:81,type:'Episode',number:1,title:'Feature'},{id:82,type:'Episode',number:2,title:'Alternate edition'}
+   ]}};
+   createDetailEpisodeControls(movie);
+   const movieTools=panel.querySelector('.episode-tools');
+   movieTools.open=true;
+   const filmPicker=movieTools.querySelector('select');
+   const filmRequest=[...movieTools.querySelectorAll('button')].find(button=>button.textContent==='Request selected film entry');
+   result.noUnchosenFilm=filmRequest.disabled;
+   filmPicker.value='82';
+   filmPicker.dispatchEvent(new Event('change'));
+   filmRequest.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   result.filmCommand=commands.at(-1);
    byId('episode-layout-result').textContent=JSON.stringify(result);if(parent!==window)parent.postMessage(result,location.origin);
   </script></body>`);
  const server=createServer(async(req,res)=>{

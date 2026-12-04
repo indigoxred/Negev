@@ -1789,7 +1789,8 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(seriesDetail, /Choose seasons/);
 
       assert.doesNotMatch(seriesDetail, /Check season availability/);
-      assert.match(seriesDetail, /Check selected episode/);
+      assert.match(seriesDetail, /class="episode-regular"/);
+      assert.match(seriesDetail, /Check in Plex/);
       assert.doesNotMatch(seriesDetail, /Detailed availability recheck/);
       assert.doesNotMatch(seriesDetail, /Recheck unknown entries in background/);
       assert.match(seriesDetail, /class="season-request-row"/);
@@ -1799,7 +1800,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(upcomingDetail, /Next scheduled episode: 41 · 2026-11-20/);
       assert.match(upcomingDetail, /40 of 40 aired regular episodes verified playable in Plex/);
       assert.match(upcomingDetail, /4 upcoming episodes are scheduled; they are not missing downloads/);
-      assert.match(upcomingDetail, /Episode 44 · Upcoming · scheduled 2026-11-20 · episode name unavailable/);
+      assert.match(upcomingDetail, /Episode 44<\/strong><span class="muted">Upcoming · scheduled 2026-11-20 · episode name unavailable/);
       assert.match(upcomingDetail, /Future episodes already monitored/);
       assert.match(upcomingDetail, /Find other installments/);
       assert.doesNotMatch(upcomingDetail, /Request another installment/);

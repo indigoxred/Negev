@@ -34,12 +34,15 @@ export function createSeriesRequestController(detailView) {
   detailView.openSeasonDialog = action;
   const popupHeading = element('div', undefined, 'season-request-popup-heading');
   const headingTitle = element('h2', 'Request series');
+  const headingCopy = element('div', undefined, 'season-request-heading-copy');
+  headingCopy.append(titleLabel({ title: data.originalTitle || data.title || item.title,
+    englishTitle: data.englishTitle ?? item.englishTitle }, { tag: 'p', className: 'muted' }), headingTitle);
   headingTitle.id = 'season-request-title';
   action.setAttribute('aria-labelledby', headingTitle.id);
   const closePopup = element('button', 'Close', 'quiet season-request-close');
   closePopup.type = 'button';
   closePopup.addEventListener('click', () => action.close());
-  popupHeading.append(headingTitle, closePopup);
+  popupHeading.append(headingCopy, closePopup);
   action.append(popupHeading);
   const instructions = element('p', '', 'muted');
   action.append(instructions);
@@ -105,7 +108,13 @@ export function createSeriesRequestController(detailView) {
     feedback.textContent = '';
     refresh();
   });
-  action.append(chooser, scopeHint, extras.chooser, review, ...(modeActions?[modeActions.element]:[]),
+  const extrasSelection = element('div', undefined, 'season-extra-selection');
+  const extrasCount = element('strong');
+  const extrasPlan = element('p', '', 'muted');
+  extrasSelection.hidden = true;
+  extrasSelection.setAttribute('role', 'status');
+  extrasSelection.append(extrasCount, extrasPlan);
+  action.append(chooser, scopeHint, extras.chooser, extrasSelection, review, ...(modeActions?[modeActions.element]:[]),
     extras.manualReview, submit, feedback, extras.receiptSlot, view);
   const reviewSaved=element('button','Review saved requests','quiet');reviewSaved.type='button';reviewSaved.hidden=true;
   reviewSaved.addEventListener('click',()=>deliverReviews());
@@ -135,9 +144,15 @@ export function createSeriesRequestController(detailView) {
       ? 'Choose installments to watch for their release.' : 'Choose the installments to request. Available episodes are skipped.';
     chooser.hidden = extrasOnly;
     scopeHint.hidden = extrasOnly;
-    scopeHint.textContent = useGroup
-      ? `${seasonSelectionScope(selected)} ${selectedExtras.length} selected extra${selectedExtras.length === 1 ? '' : 's'}.`
-      : selected.length > 1 ? `${seasonSelectionScope(selected)} Select one season to include extras.` : seasonSelectionScope(selected);
+    scopeHint.textContent = selected.length > 1
+      ? `${seasonSelectionScope(selected)} Select one season to include extras.` : seasonSelectionScope(selected);
+    extrasSelection.hidden = !useGroup;
+    if (useGroup) {
+      const count = `${selectedExtras.length} selected extra${selectedExtras.length === 1 ? '' : 's'}`;
+      extrasCount.textContent = extrasOnly ? count : `${preferredDisplayTitle(anchor)} + ${count}`;
+      extrasPlan.textContent = extrasOnly ? 'Request the selected extras on their own.' :
+        'Look for a pack covering the season and selected extras. Handle any uncovered extras separately.';
+    }
     closePopup.disabled=saving;
     const selectable = [...rows.values()].filter((row) =>
       row.status?.selectable && !row.requested);
