@@ -29,7 +29,7 @@ export function seasonTriggerPresentation(rows, currentAnidbId, hasMore) {
       ? 'Request other seasons' : 'Find other seasons' };
 }
 
-export function seasonRequestStatus(detail) {
+export function seasonRequestStatus(detail, { showRequestHints = true } = {}) {
   if (detail?.kind === 'movie') return null;
   if (detail?.releaseState === 'upcoming') return requestGate({ state: 'upcoming',
     text: 'Not yet released · request can be saved', selectable: true }, detail);
@@ -48,7 +48,8 @@ export function seasonRequestStatus(detail) {
   const season = valid ? full : page?.completeList ? page : null;
   if (!season?.total) {
     return requestGate({ state: 'unverified',
-      text: 'Episode list not published yet · request can be queued', selectable: true }, detail);
+      text: showRequestHints ? 'Episode list not published yet · request can be queued'
+        : 'Episode availability not loaded', selectable: true }, detail);
   }
   const schedule = detail?.regularSchedule;
   if (schedule?.total === season.total && schedule.upcoming > 0 &&
@@ -83,7 +84,7 @@ export function relatedAvailabilityText(detail) {
   if (detail?.releaseState === 'upcoming') return 'Not yet released';
   if (detail?.state !== 'details') return 'Plex availability not loaded';
   if (detail.kind === 'series') {
-    const status = seasonRequestStatus({ ...detail, requestsOpen: true });
+    const status = seasonRequestStatus({ ...detail, requestsOpen: true }, { showRequestHints: false });
     return status?.text ?? 'Plex availability not loaded';
   }
   if (detail.kind !== 'movie' || !Array.isArray(detail.episodes))

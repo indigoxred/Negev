@@ -24,6 +24,9 @@ test('related installment labels use the full season or film proof', () => {
     episodes: [{ type: 'Episode', availability: 'available' }] }),
   'Available · 1 main film verified');
   assert.equal(label({ state: 'detail_pending' }), 'Plex availability not loaded');
+  assert.equal(label({ state: 'details', kind: 'series', requestsOpen: false,
+    episodes: [{ type: 'Episode', availability: 'unknown' }], nextPage: 2 }),
+  'Episode availability not loaded');
 });
 
 test('related detail reads coalesce and never exceed three simultaneous reads', async () => {

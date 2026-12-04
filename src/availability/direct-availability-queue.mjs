@@ -32,14 +32,15 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     db.exec('PRAGMA journal_mode=WAL');
     db.exec(`CREATE TABLE IF NOT EXISTS direct_availability_fairness (
       id INTEGER PRIMARY KEY CHECK(id=1),
-      prefer_new INTEGER NOT NULL CHECK(prefer_new IN (0,1)),
-      prefer_retry INTEGER NOT NULL DEFAULT 1 CHECK(prefer_retry IN (0,1))
+      prefer_new INTEGER NOT NULL CHECK(prefer_new IN (0,1))
     ) STRICT`);
-    const fairnessColumns = db.prepare('PRAGMA table_info(direct_availability_fairness)').all();
-    if (!fairnessColumns.some(column => column.name === 'prefer_retry')) {
-      db.exec('ALTER TABLE direct_availability_fairness ADD COLUMN prefer_retry INTEGER NOT NULL DEFAULT 1 CHECK(prefer_retry IN (0,1))');
-    }
-    db.exec('INSERT INTO direct_availability_fairness(id,prefer_new) VALUES(1,1) ON CONFLICT(id) DO NOTHING');
+    // Keep the existing fairness table compatible with older releases.
+    db.exec(`CREATE TABLE IF NOT EXISTS direct_availability_retry_turn (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      prefer_retry INTEGER NOT NULL CHECK(prefer_retry IN (0,1))
+    ) STRICT;
+    INSERT INTO direct_availability_fairness VALUES(1,1) ON CONFLICT(id) DO NOTHING;
+    INSERT INTO direct_availability_retry_turn VALUES(1,1) ON CONFLICT(id) DO NOTHING`);
     db.exec(`CREATE TABLE IF NOT EXISTS direct_availability_targets (
       anidb_id INTEGER NOT NULL CHECK(anidb_id>0),
       episode_id INTEGER NOT NULL CHECK(episode_id>0),
@@ -133,10 +134,9 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   const newestPending = db.prepare(directAvailabilityQueries.newestPending);
   const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
   const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry
-    FROM direct_availability_fairness WHERE id=1`);
-  const advanceFairness = db.prepare(`UPDATE direct_availability_fairness SET
-    prefer_new=1-prefer_new,prefer_retry=CASE WHEN ? THEN 1-prefer_retry ELSE prefer_retry END
-    WHERE id=1`);
+    FROM direct_availability_fairness JOIN direct_availability_retry_turn USING(id) WHERE id=1`);
+  const advanceFairness = db.prepare('UPDATE direct_availability_fairness SET prefer_new=1-prefer_new WHERE id=1');
+  const advanceRetryTurn = db.prepare('UPDATE direct_availability_retry_turn SET prefer_retry=1-prefer_retry WHERE id=1');
   const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,version,priority
     FROM direct_availability_targets WHERE anidb_id=? AND episode_id=?
     AND due_ms<=?`);
@@ -267,7 +267,10 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         const shokoChangeId = latestShokoChange.get().id;
         const updated = claim.run(nowMs + leaseMs, row.anidbId,
           row.episodeId, row.version);
-        if (updated.changes === 1) advanceFairness.run(fast ? 0 : 1);
+        if (updated.changes === 1) {
+          advanceFairness.run();
+          if (!fast) advanceRetryTurn.run();
+        }
         db.exec('COMMIT'); begun = false;
         if (updated.changes !== 1) return { state: 'idle' };
         return { state: 'claimed', target: { anidbId: row.anidbId,

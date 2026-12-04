@@ -682,7 +682,7 @@ test('legacy pending queue initializes fairness once without rewriting observati
  try{
   for(let id=1;id<=3;id++)ctx.queue.enqueue({anidbId:1,episodeId:id,observedMs:100,priority:'event'});
   const inFlight=ctx.queue.claimNext({nowMs:100});
-  db.exec('DROP TABLE direct_availability_fairness'); // frozen pre-fairness schema
+  db.exec('DROP TABLE direct_availability_fairness; DROP TABLE direct_availability_retry_turn'); // frozen pre-fairness schema
   const before=db.prepare('SELECT * FROM direct_availability_targets WHERE episode_id=1').get();
   ctx.queue.enqueue({anidbId:2,episodeId:100,observedMs:200,priority:'event'});
   ctx.reopen();ctx.reopen();
@@ -756,6 +756,8 @@ test('overdue unknowns across titles share the existing worker with arrivals and
           } });
         assert.equal((await worker.runOnce()).state, 'checked');
       }
+      assert.equal(db.prepare('INSERT INTO direct_availability_fairness VALUES(1,1) ON CONFLICT(id) DO NOTHING').run().changes, 0,
+        'the previous release can still open this database');
       assert.equal(seen.length, 8, 'one observation per worker turn');
       assert.equal(seen.filter(id => id >= 30000).length, 4, 'new arrivals retain half the turns');
       assert.deepEqual(seen.filter(id => id <= 11500), [1, 2], 'old refreshes still advance');
