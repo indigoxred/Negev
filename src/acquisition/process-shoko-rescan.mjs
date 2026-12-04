@@ -265,8 +265,12 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const movedResume = physicalResume?.phase === 'moved' && await sourceAbsent(local) ? physicalResume : null;
     if (physicalResume?.phase === 'moved' && !movedResume) probeProgress.clear();
     let matches = [];
-    try { matches = await readFile({ sourcePath }); }
-    catch { matches = null; }
+    // A resumed lookup still checks source absence on disk. Re-read the
+    // provider source page only when that page owns the current candidates.
+    if (!movedResume || movedResume.progress.step === 'path') {
+      try { matches = await readFile({ sourcePath }); }
+      catch { matches = null; }
+    }
     if (!Array.isArray(matches) || matches.length > 100) {
       deferFile('held','shoko_provider_unavailable'); continue files;
     }
