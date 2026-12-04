@@ -11,7 +11,8 @@ import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
-import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
+import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
+import { createReadDeadline } from './read-deadline.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
@@ -28,6 +29,7 @@ export async function startStoppedCandidate(options) {
   verifyStagingRoot, saveRoot,
   baseUrl, sessionId, readRequest, readEvidence, readPublicCoverage, publicLibraryIds,
   readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership,
+  retireSatisfiedPack,
   now = Date.now, fetchImpl = fetch, renewQbittorrent, timeoutMs = 10_000,
 } = options;
   let base;
@@ -128,6 +130,31 @@ export async function startStoppedCandidate(options) {
       checked = check(complete);
     }
     if (checked.state !== 'related_title_clear') return checked;
+    const selected = new Set(ledger.getSelectedExtraTargets?.({ requestId: request.id, attemptId })
+      ?.map(target => `${target.anidbId}:${target.episodeId}`));
+    const selectedFiles = bonusFiles.filter(file => selected.has(`${file.anidbId}:${file.episodeIds[0]}`));
+    if (selectedFiles.length) {
+      if (!loadDetail) return held('detail_unavailable');
+      const budget = createReadDeadline(Math.min(timeoutMs, 30_000));
+      const own = new Map();
+      for (const file of selectedFiles) {
+        const { anidbId } = file;
+        if (!own.has(anidbId)) {
+          let catalogue, relations, aliases;
+          try {
+            catalogue = await collectAniDbDetail({ anidbId, loadPage: input => budget.read(() => loadDetail(input)) });
+            relations = anidbId === request.anidbId ? related : await budget.read(() => readRelatedTitles({ anidbId }));
+            aliases = anidbId === request.anidbId ? requestedAliases : releaseQueries
+              ? await budget.read(() => releaseQueries({ anidbId })) : [];
+          } catch (error) { return heldAfter(error, 'related_title_unavailable'); }
+          if (catalogue.state !== 'details') return held('detail_unavailable');
+          own.set(anidbId, { detail: catalogue, related: relations, requestedAliases: aliases });
+        }
+        const check = checkSelectedBonusInstallment({ ...own.get(anidbId), file, parentRelated: related,
+          parentTitle: requestedTitle, parentAliases: requestedAliases });
+        if (check.state !== 'related_title_clear') return check;
+      }
+    }
   }
   if(bonusFiles.length){
     const supported=extensions?bonusFiles.filter(file=>acceptsShokoVideo(file.name,extensions)):bonusFiles;
@@ -255,6 +282,18 @@ export async function startStoppedCandidate(options) {
     const coverage=await checkedPublicCoverage(readPublicCoverage,scopedRequest,now);
     if (coverage.state==='held') return coverage;
     if (coverage.availableEpisodeIds.length) {
+      if (retireSatisfiedPack && coverage.availableEpisodeIds.length === attempt.episodeIds.length &&
+          (ledger.getSelectedExtraTargets?.({ requestId: request.id, attemptId }) ?? []).some(target =>
+            bonusFiles.some(file => file.anidbId === target.anidbId && file.episodeIds.includes(target.episodeId)))) {
+        const full = attempt.episodeIds.length === request.episodeIds.length ? coverage :
+          await checkedPublicCoverage(readPublicCoverage, request, now);
+        if (full.state === 'held') return full;
+        if (full.availableEpisodeIds.length === request.episodeIds.length) {
+          const access = await checkAcquisitionAccess(authorizeRequest, { requestId: request.id, attemptId });
+          if (access.state === 'held') return access;
+          return retireSatisfiedPack({ availableEpisodeIds: full.availableEpisodeIds, checkedMs: full.checkedAtMs });
+        }
+      }
       const remaining=selectMissingFiles(plannedFiles,attempt.episodeIds,coverage.availableEpisodeIds);
       if (remaining.state!=='missing_files') return remaining;
       if (typeof ledger.reviseUnstartedSelection!=='function') return held('selection_not_revisable');

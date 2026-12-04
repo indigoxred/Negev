@@ -8,7 +8,7 @@ import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
 import { episodeNumbers, inspectSeasonZeroSpecial, matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
-import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
+import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
 
@@ -42,7 +42,7 @@ function bonusKind(detail, episode, sameSeries, storyScope) {
 // Read-only enrichment. This is a filename prediction, never verification of
 // downloaded bytes. Callers retain all original manifest/path safety gates.
 export async function planPackBonuses({ request, detail, files, related,
-  offlineLookup, loadDetail, readOwnership, readStoryRelations, allowRestricted = false,
+  offlineLookup, loadDetail, readOwnership, readStoryRelations, readRelatedTitles, releaseQueries, allowRestricted = false,
   videoExtensions, requestedAliases = [], packExtras } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Invalid pack files');
   const mainFiles = [], optional = [], bonusFiles = [], skippedBonuses = [];
@@ -148,6 +148,7 @@ export async function planPackBonuses({ request, detail, files, related,
   let selectedBytes=mainFiles.filter(f=>torrentFileKind(f.name)==='video').reduce((sum,f)=>sum+f.size,0);
   const skip = (file, reason) => skippedBonuses.push({ name: file.name, size: file.size, reason });
   const details = new Map();
+  const bonusRelations = new Map();
   if (validId(request?.anidbId)) details.set(request.anidbId, detail);
   async function ownDetail(anidbId) {
     if (details.has(anidbId)) return details.get(anidbId);
@@ -220,6 +221,19 @@ export async function planPackBonuses({ request, detail, files, related,
     proven.add(file);
     if (selectedByTarget && !selected) { skip(file, 'bonus_unselected'); continue; }
     if (selectedTargets.has(targetKey)) { skip(file, 'bonus_duplicate_target'); continue; }
+    if (selected) {
+      if (!bonusRelations.has(anidbId)) {
+        const ownRelated = sameSeries && related ? related : readRelatedTitles
+          ? await read(() => readRelatedTitles({ anidbId })) : { state: 'related_titles', anidbId, items: [] };
+        const ownAliases = sameSeries ? requestedAliases : releaseQueries
+          ? await read(() => releaseQueries({ anidbId })) : [];
+        bonusRelations.set(anidbId, { related: ownRelated, requestedAliases: ownAliases });
+      }
+      const check = checkSelectedBonusInstallment({ ...bonusRelations.get(anidbId), detail: metadata,
+        file: { ...file, episodeIds: [episodeId] }, parentRelated: related,
+        parentTitle: detail.title, parentAliases: requestedAliases });
+      if (check.state !== 'related_title_clear') return check;
+    }
     const ownership = await read(() => readOwnership({ anidbId, episodeId }));
     if (ownership === expired) { skip(file, 'bonus_deadline'); continue; }
     if (ownership?.state !== 'missing') { skip(file, 'bonus_ownership_unproven'); continue; }

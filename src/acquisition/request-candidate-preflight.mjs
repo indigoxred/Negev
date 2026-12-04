@@ -140,7 +140,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
   }
   const bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
-    offlineLookup, loadDetail, readStoryRelations, readOwnership: readBonusOwnership,
+    offlineLookup, loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: readBonusOwnership,
     allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
   if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
   const mainPrepared = { ...prepared, files: bonus.mainFiles };

@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { prepareStoryExtra } from '../requests/story-extras.mjs';
 
-const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_elsewhere',
-  'already_available', 'release_selection_requires_targets']);
+const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_elsewhere', 'already_available']);
 const held = (reason, unavailable = false) => ({ state: 'held', reason, unavailable });
 const exactKey = row => `${row.anidbId}:${row.episodeId}`;
 
@@ -33,7 +32,9 @@ export function createStoryExtrasService({
   const receipt = group => {
     if (!group) return null;
     const { id, anidbId, parentRequestId, packState, createdMs, residualMode } = group;
+    const parentControl = parentRequestId ? requests.getReleaseControl(parentRequestId, now()) : null;
     return { id, anidbId, parentRequestId, packState, createdMs, residualMode,
+      parentNeedsReleaseChoice: parentControl?.mode === 'manual' && parentControl.phase === 'selecting',
       extras: group.extras.map(row => {
         const { anidbId, episodeId, title, label, kind, requestId, mode, eligibleAfterMs } = row;
         const request = requestId ? requests.getRequest(requestId) : null;
@@ -102,7 +103,7 @@ export function createStoryExtrasService({
         if (evaluated.details.get(anidbId)?.kind !== 'series') return held('invalid_season_selection');
         const parentKey = createHash('sha256').update(`extra-season:${requestKey}`).digest('base64url');
         const result = await prepareRequest({ requesterId: ownerUserId, anidbId, scope: 'installment',
-          requestKey: parentKey, releaseMode });
+          requestKey: parentKey, releaseMode, allowAutomaticWatch: true });
         if (result.state === 'prepared') parent = result.submission;
         else if (seasonAlreadySatisfied.has(result.reason)) {
           existingParentId = result.reason === 'already_monitored' ? result.requestId : null;
@@ -120,7 +121,7 @@ export function createStoryExtrasService({
       const denied = authorizeCommit(restricted);
       if (denied) return { state: 'held', denied };
       const result = requests.submitGroup({ ownerUserId, anidbId, requestKey, commandKey,
-        parent, existingParentId, parentMode: releaseMode, extras: ready, residualMode,
+        parent, existingParentId, parentMode: parent?.releaseMode ?? releaseMode, extras: ready, residualMode,
         allowPack: supportsPack(), nowMs: now() });
       if (result.state !== 'submitted') return result;
       if (result.created === true) {

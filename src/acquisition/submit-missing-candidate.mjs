@@ -145,7 +145,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   const bonus = await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
-    loadDetail,readStoryRelations,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
+    loadDetail,readStoryRelations,readRelatedTitles,releaseQueries,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
     requestedAliases:aliases,packExtras:packGroup?.extras});
   if (bonus.state === 'held') return inspectionResult(bonus);
   if (requireCompletePack && selectedPackCoverage(packGroup.extras, bonus.bonusFiles).missingKeys.length) {

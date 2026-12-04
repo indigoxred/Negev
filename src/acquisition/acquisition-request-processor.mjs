@@ -29,7 +29,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
-  readRequestGroupPack, readBoundRequestGroupPack, fallbackRequestGroupPack, isSelectedPackAnchor,
+  readRequestGroupPack, readBoundRequestGroupPack, fallbackRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
   recoverUnlistedRequestGroupPack,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
@@ -45,7 +45,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       (readRelatedTitles !== undefined &&
         typeof readRelatedTitles !== 'function') ||
       [readReleaseControl,selectAutoRelease,consumeReleaseChoice,readChosenAttempt,checkPreferredRelease,getPreferredFallback,closePreferredWaits,
-        readRequestGroupPack,readBoundRequestGroupPack,fallbackRequestGroupPack,isSelectedPackAnchor,
+        readRequestGroupPack,readBoundRequestGroupPack,fallbackRequestGroupPack,isSelectedPackAnchor,settleAvailableRequestGroupPack,
         recoverUnlistedRequestGroupPack].some(fn=>fn!==undefined&&typeof fn!=='function') ||
       typeof preferRegisteredCorrespondence!=='boolean' ||
       typeof preferShokoPreview !== 'boolean' ||
@@ -86,13 +86,14 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (request?.status !== 'held') return held('request_unavailable');
       control = readReleaseControl(requestId, now());
     }
-    if(control && ['selecting','proposal'].includes(control.phase)) return held('release_selection_pending');
+    const selectionPending = ['selecting', 'proposal'].includes(control?.phase);
     let packGroup, anchorWithoutExtras;
     try {
       packGroup = readRequestGroupPack?.(requestId, now());
       if (!packGroup && isSelectedPackAnchor?.(requestId)) anchorWithoutExtras = { packState: 'fallback', extras: [] };
     }
     catch (error) { return heldAfter(error, 'request_unavailable'); }
+    if (selectionPending && !packGroup) return held('release_selection_pending');
     let packExtras = packGroup?.extras?.length ? packGroup.extras : null;
     function releaseExtras() {
       if (!packGroup || !fallbackRequestGroupPack) return null;
@@ -132,6 +133,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     let pendingCoverage = new Set();
     if (readPublicCoverage) {
       let coverage;
+      const checkedMs = now();
       try { coverage = await readPublicCoverage(request); }
       catch (error) { return heldAfter(error, 'availability_unverified'); }
       if (!Number.isSafeInteger(coverage?.verifiedTargets) ||
@@ -164,10 +166,17 @@ export function createAcquisitionRequestProcessor({ readRequest,
         pendingCoverage=new Set(ids);
       }
       if (coverage.verifiedTargets === request.episodeIds.length) {
+        let settled;
+        if ((packGroup || anchorWithoutExtras) && exactAvailable.size === request.episodeIds.length) {
+          try { settled = settleAvailableRequestGroupPack?.({ requestId, availableEpisodeIds: [...exactAvailable], checkedMs, nowMs: now() }); }
+          catch (error) { return heldAfter(error, 'request_unavailable'); }
+        }
+        if (selectionPending && !settled) return held('release_selection_pending');
         if(pinned) consumeReleaseChoice?.(requestId,control.revision);
-        return releaseExtras() ?? { ...held('request_fully_available'), nextCandidateOffset: 0 };
+        return (settled ? null : releaseExtras()) ?? { ...held('request_fully_available'), nextCandidateOffset: 0 };
       }
     }
+    if (selectionPending) return held('release_selection_pending');
     // Completion belongs to the whole saved request, not one chosen release.
     // Once that release is already satisfied, continue its remaining targets.
     if(pinned) {
@@ -216,9 +225,22 @@ export function createAcquisitionRequestProcessor({ readRequest,
             typeof candidate.targetedEpisode !== 'boolean'))) {
       return held('release_search_unavailable');
     }
+    function recoverUnlistedPack(fallback) {
+      if (packGroup || !anchorWithoutExtras || pinned || expiredFallback || found.searchIncomplete === true) return null;
+      try {
+        const recovered = recoverUnlistedRequestGroupPack?.({ requestId, candidates: found.items, nowMs: now(), fallback });
+        if (recovered) {
+          packGroup = recovered;
+          packExtras = recovered.extras.length ? recovered.extras : null;
+          candidateOffset = 0;
+          candidateFingerprint = null;
+        }
+        return null;
+      } catch (error) { return heldAfter(error, 'request_unavailable'); }
+    }
     if (found.items.length === 0) {
-      if (packExtras && found.searchIncomplete === true) return held('release_search_incomplete');
-      return releaseExtras() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
+      if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
+      return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
     }
     const preferSeasonPack = requireReleasePolicy && request.kind === 'series' &&
       missingIds.length > 1 && found.releaseState === 'completed';
@@ -268,20 +290,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
       safeTitles = safeTitles.filter((item) => assessRelease(item).eligible);
     }
     if (safeTitles.length === 0) {
-      if (packExtras && found.searchIncomplete === true) return held('release_search_incomplete');
-      return releaseExtras() ?? { ...held('no_safe_release'), nextCandidateOffset: 0 };
+      if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
+      return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_safe_release'), nextCandidateOffset: 0 };
     }
-    if (!packGroup && anchorWithoutExtras && !pinned && found.searchIncomplete !== true) {
-      try {
-        const recovered = recoverUnlistedRequestGroupPack?.({ requestId, candidates: found.items, nowMs: now() });
-        if (recovered) {
-          packGroup = recovered;
-          packExtras = recovered.extras.length ? recovered.extras : null;
-          candidateOffset = 0;
-          candidateFingerprint = null;
-        }
-      } catch (error) { return heldAfter(error, 'request_unavailable'); }
-    }
+    const recoveryHold = recoverUnlistedPack(false);
+    if (recoveryHold) return recoveryHold;
     const boundChoices = new Map();
     if (!packGroup && readBoundRequestGroupPack) {
       try {

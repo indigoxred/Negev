@@ -5,11 +5,11 @@ import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('acquisition/run-prestart-mismatch-retirement');
 
-// Explicit operator operation. A failed check before the one-send boundary
-// cancels the intent; an uncertain delete is reconciled, never repeated.
+// An operator release or freshly satisfied bound pack can authorize this
+// operation. An uncertain delete is reconciled without sending it again.
 export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
   baseUrl, stagingRoot, saveRoot, verifyStagingRoot, sessionGate,
-  authorizeAction, fetchImpl,
+  authorizeAction, fetchImpl, satisfiedPack,
   now = Date.now, deleteImpl = deletePrestartMismatchTorrent,
   reconcileImpl = retirePrestartMismatchAbsent } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -51,14 +51,16 @@ export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
   }
   let requested;
   try { requested = ledger.requestPrestartMismatchRetirement({
-    attemptId, hash: normalizedHash, nowMs }); }
+    attemptId, hash: normalizedHash, nowMs, satisfiedPack }); }
   catch (error) { return heldAfter(error, 'retirement_ledger_unavailable'); }
   if (!['retirement_requested', 'delete_unknown'].includes(requested?.state)) {
     return requested?.state === 'held' ? requested : held('retirement_ledger_unavailable');
   }
   const args = { ledger, attemptId, baseUrl,
     sessionId: session.sessionId, stagingRoot, saveRoot,
-    verifyStagingRoot, nowMs, fetchImpl, authorizeDelete: authorizeAction,
+    verifyStagingRoot, nowMs, fetchImpl, authorizeDelete: satisfiedPack
+      ? () => now() - satisfiedPack.checkedMs <= 30_000 && (!authorizeAction || authorizeAction())
+      : authorizeAction,
     authorizeRetirement: authorizeAction };
   let deletion;
   try { deletion = await deleteImpl(args); }

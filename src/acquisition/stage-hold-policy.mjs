@@ -39,6 +39,7 @@ export const START_SESSION_RETRY_HOLDS = Object.freeze([
   'authentication_unavailable', 'metadata_reader_busy',
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
   'title_sonarr_owned', 'sonarr_identity_unmapped',
+  'torrent_still_present',
 ]);
 export const START_METADATA_RETRY_HOLDS = Object.freeze([
   'detail_unavailable', 'related_title_unavailable', 'shoko_settings_unavailable',
