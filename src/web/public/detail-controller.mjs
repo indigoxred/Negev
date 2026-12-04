@@ -426,9 +426,9 @@ export function createDetailController({
           }
           summary.className = `presence ${headline.state}`;
           const specials = pager.nextPage === null ? pager.episodes.filter(episode => episode.type === 'Special') : null;
-          const coverage = data.specialCoverage ?? (specials?.length ? {
+          const coverage = specials ? {
             total: specials.length, verified: specials.filter(episode => episode.availability === 'available').length,
-          } : null);
+          } : data.specialCoverage;
           if (coverage?.total) {
             const { verified, total } = coverage;
             summary.append(element('span',`${verified} of ${total} season extras playable`,

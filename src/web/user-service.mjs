@@ -1102,9 +1102,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ? countVerifiedRegularEpisodes({ regularIds: index.regularIds, verifiedIds }) : null;
         const savedRegularSchedule = savedRegularSeason
           ? regularEpisodeSchedule({ episodes: cachedRegularEpisodes, asOf: scheduleAsOf, verifiedIds }) : null;
-        const specials = cachedRoster ? index.specialEpisodes :
-          detail.nextPage === null && detail.complete === true
-            ? detail.episodes.filter(episode => episode.type === 'Special') : null;
+        const specials = detail.nextPage === null && detail.complete === true
+          ? detail.episodes.filter(episode => episode.type === 'Special')
+          : cachedRoster ? index.specialEpisodes : null;
         const specialCoverage = specials?.length ? {
           total: specials.length, verified: specials.filter(episode => verifiedIds.has(episode.id)).length,
         } : null;
