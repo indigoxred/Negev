@@ -32,6 +32,7 @@ test('mixed populated availability queues use ordered claim indexes without tabl
   }
   t.diagnostic(JSON.stringify({ rows: 50_000, sqlite: db.prepare('SELECT sqlite_version() AS version').get().version, results }));
   for (const { name, plans } of results) {
+    if (name === 'unprovedDue') assert.ok(plans.some(plan => plan.includes('direct_availability_unproved_due')));
     assert.ok(plans.every(plan => !/SCAN direct_availability_targets$/.test(plan)), `${name}: ${plans.join('; ')}`);
     assert.ok(plans.every(plan => !/TEMP B-TREE/.test(plan)), `${name}: ${plans.join('; ')}`);
   }

@@ -417,12 +417,13 @@ export function createDetailController({
             verifiedTitleItems: savedCount });
           evidenceText.textContent = headline.text;
           const countMatch = headline.text.match(/(\d+) of (\d+) (aired )?regular episodes/);
-          summary.textContent = countMatch
+          summary.textContent = countMatch && Number(countMatch[1]) > 0
             ? countMatch[1] + ' of ' + countMatch[2] + (countMatch[3] ? ' aired episodes available' : ' episodes available')
             : headline.text.startsWith('Already available') ? 'Already available'
             : headline.text.split(' · ')[0];
-          if (countMatch && Number(countMatch[1]) < Number(countMatch[2])) {
-            summary.append(element('span', 'Some episodes have no current Plex match', 'availability-note'));
+          if (countMatch && Number(countMatch[1]) > 0 && Number(countMatch[1]) < Number(countMatch[2])) {
+            const count = Number(countMatch[2]) - Number(countMatch[1]);
+            summary.append(element('span', `${count} episode${count === 1 ? '' : 's'} with no verified Plex match`, 'availability-note'));
           }
           summary.className = `presence ${headline.state}`;
           const specials = pager.nextPage === null ? pager.episodes.filter(episode => episode.type === 'Special') : null;

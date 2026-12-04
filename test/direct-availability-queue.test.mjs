@@ -682,7 +682,7 @@ test('legacy pending queue initializes fairness once without rewriting observati
  try{
   for(let id=1;id<=3;id++)ctx.queue.enqueue({anidbId:1,episodeId:id,observedMs:100,priority:'event'});
   const inFlight=ctx.queue.claimNext({nowMs:100});
-  db.exec('DROP TABLE direct_availability_fairness'); // frozen pre-fairness schema
+  db.exec('DROP TABLE direct_availability_fairness; DROP TABLE direct_availability_retry_turn'); // frozen pre-fairness schema
   const before=db.prepare('SELECT * FROM direct_availability_targets WHERE episode_id=1').get();
   ctx.queue.enqueue({anidbId:2,episodeId:100,observedMs:200,priority:'event'});
   ctx.reopen();ctx.reopen();
@@ -721,3 +721,50 @@ test('ordinary priority-zero history receives bounded turns during continuous ev
  }
  assert.ok(visited.indexOf(1)>=0&&visited.indexOf(1)<=1,JSON.stringify(visited));
 }));
+
+test('overdue unknowns across titles share the existing worker with arrivals and renewal after reopen', async () => {
+  await fixture(async ctx => {
+    const clock = 50_000_000;
+    const db = new DatabaseSync(ctx.dbPath);
+    try {
+      db.exec(`BEGIN;
+        WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<11500)
+        INSERT INTO direct_availability_targets
+          (anidb_id,episode_id,observed_ms,due_ms,version,state,verified_ms,
+           proof_file_id,proof_library_id,proof_rating_key,proof_part_id)
+        SELECT 1,id,1,1800002,1,'available',2,id,102,id,id FROM ids;
+        INSERT INTO direct_availability_targets
+          (anidb_id,episode_id,observed_ms,due_ms,version,state) VALUES
+          (42,20001,3,1810000,2,'unknown'),
+          (83,20002,4,1820000,2,'unknown'),
+          (99,20003,5,50010000,2,'unknown');
+        COMMIT;`);
+      const seen = [];
+      for (let turn = 0; turn < 8; turn++) {
+        const nowMs = clock + turn;
+        ctx.queue.enqueue({ anidbId: 2, episodeId: 30000 + turn,
+          observedMs: nowMs, priority: 'event' });
+        ctx.reopen();
+        const worker = createDirectAvailabilityWorker({ queue: ctx.queue,
+          now: () => nowMs, requireProof: true,
+          observeTarget: async target => {
+            const id = target.episodeId;
+            seen.push(id);
+            return id === 20001 ? { state: 'unknown' } : {
+              state: 'available', proof: { fileId: id, libraryId: 102, ratingKey: id, partId: id },
+            };
+          } });
+        assert.equal((await worker.runOnce()).state, 'checked');
+      }
+      assert.equal(db.prepare('INSERT INTO direct_availability_fairness VALUES(1,1) ON CONFLICT(id) DO NOTHING').run().changes, 0,
+        'the previous release can still open this database');
+      assert.equal(seen.length, 8, 'one observation per worker turn');
+      assert.equal(seen.filter(id => id >= 30000).length, 4, 'new arrivals retain half the turns');
+      assert.deepEqual(seen.filter(id => id <= 11500), [1, 2], 'old refreshes still advance');
+      assert.deepEqual(seen.filter(id => id >= 20000 && id < 30000), [20001, 20002]);
+      assert.equal(ctx.queue.getStatus({ anidbId: 42, episodeId: 20001, nowMs: clock + 8 }).state, 'unknown');
+      assert.equal(ctx.queue.getStatus({ anidbId: 83, episodeId: 20002, nowMs: clock + 8 }).state, 'available');
+      assert.ok(db.prepare('SELECT due_ms FROM direct_availability_targets WHERE episode_id=20001').get().due_ms >= clock + 300_000);
+    } finally { db.close(); }
+  });
+});

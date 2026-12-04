@@ -46,7 +46,7 @@ test('season rows distinguish available, partial, unconfirmed and future without
   assert.deepEqual(seasonRequestStatus({ ...base, regularSeason: { verified: 5, total: 12 } }),
     { state: 'partial', text: 'Partial · 5/12', selectable: true });
   assert.deepEqual(seasonRequestStatus({ ...base, regularSeason: { verified: 0, total: 12 } }),
-    { state: 'unverified', text: 'Availability unconfirmed · 0/12 verified', selectable: true });
+    { state: 'unverified', text: 'No verified episode match · 0/12 playable', selectable: true });
   assert.deepEqual(seasonRequestStatus({ ...base, monitorFuture: true,
     regularSeason: { verified: 6, total: 6 } }),
   { state: 'watching', text: 'Available so far · watch future episodes', selectable: true });
@@ -58,7 +58,7 @@ test('season rows distinguish available, partial, unconfirmed and future without
     { state: 'unverified', text: 'Episode list not published yet · request can be queued', selectable: true });
   assert.deepEqual(seasonRequestStatus({ ...base, requestsOpen: false,
     regularSeason: { verified: 0, total: 11 } }),
-    { state: 'unverified', text: 'Availability unconfirmed · 0/11 verified · requests not open yet', selectable: false });
+    { state: 'unverified', text: 'No verified episode match · 0/11 playable · requests not open yet', selectable: false });
   assert.equal(seasonRequestStatus({ ...base, kind: 'movie' }), null);
 });
 
@@ -87,7 +87,7 @@ test('future scheduled entries do not make an aired-complete season partial', ()
   assert.deepEqual(seasonRequestStatus({ ...detail,
     regularSeason: { verified: 0, total: 44 },
     regularSchedule: { ...detail.regularSchedule, verifiedAired: 0 } }), {
-    state: 'unverified', text: 'Availability unconfirmed · 0/40 aired · 4 upcoming',
+    state: 'unverified', text: 'No verified match for aired episodes · 0/40 aired · 4 upcoming',
     selectable: true });
   assert.deepEqual(seasonRequestStatus({ ...detail,
     regularSeason: { verified: 0, total: 4 },

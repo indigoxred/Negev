@@ -1609,7 +1609,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         summary: 'Example Season Two · request episodes not verified in Plex; Partly available season · complete episodes not verified in Plex' });
       assert.deepEqual(mobile.requestOwnedSelection, [
         { id: 42, status: 'Available so far · watch future episodes', disabled: false },
-        { id: 43, status: 'Availability unconfirmed · 0/2 verified', disabled: false },
+        { id: 43, status: 'No verified episode match · 0/2 playable', disabled: false },
         { id: 44, status: 'Available · 2/2', disabled: true },
         { id: 45, status: 'Partial · 1/2', disabled: false },
       ]);
@@ -1636,7 +1636,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         { status: 'Episode details unavailable · retry later', disabled: true,
           triggerEnabled: true });
       assert.deepEqual(mobile.recoveredSeasonDetail,
-        { open: true, status: 'Availability unconfirmed · 0/1 verified',
+        { open: true, status: 'No verified episode match · 0/1 playable',
           disabled: false });
       assert.equal(mobile.closedPilotTitle.notice,
         'Anime requests for this title are temporarily unavailable in Negev. Please try again later.',
@@ -1853,6 +1853,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.doesNotMatch(busyDetail, /id="message"[^>]*>Too Many Requests/);
       const alternateFilm = await dump(`${base}/#/title/7`, join(dir, 'alternate-film'));
       assert.match(alternateFilm, /Already available · 1 verified main film entry playable in Plex/);
+      assert.match(alternateFilm, /Some other film entries have no verified Plex match/);
       assert.match(alternateFilm, /Choose one film entry/);
       assert.match(alternateFilm, /Playable in Plex; episode card not linked to this episode/);
       assert.match(alternateFilm, /Request selected film entry/);
@@ -1861,12 +1862,12 @@ test('signed-in consumer routes render real shell with search, library and reque
       const specialOnlySeries = await dump(`${base}/#/title/9`,
         join(dir, 'special-only-series'));
       assert.match(specialOnlySeries,
-        /regular-season availability is not confirmed yet; Specials are separate/i);
+        /No verified regular episode match · Other items for this title are playable in Plex/i);
       assert.doesNotMatch(specialOnlySeries, /1 episode verified playable/);
       const filmExtrasOnly = await dump(`${base}/#/title/8`,
         join(dir, 'film-extras-only'));
       assert.match(filmExtrasOnly,
-        /a main film entry is not confirmed on this page/i);
+        /No verified film match on this page · Other items for this title are playable in Plex/i);
       assert.doesNotMatch(filmExtrasOnly, /1 film entry verified playable/);
       const requests = await dump(`${base}/#/requests`, join(dir, 'requests'));
       assert.match(requests, /Pale Cocoon/);

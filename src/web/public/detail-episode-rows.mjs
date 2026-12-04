@@ -17,8 +17,10 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     regular.hidden = regularList.children.length === 0;
     extras.hidden = extrasList.children.length === 0;
     for (const { episode, note, verify, request } of rows) {
-      const availability = availabilityLabel(episode) || 'Not verified in Plex';
-      note.textContent = [scheduleLabel(episode), availability].filter(Boolean).join(' · ');
+      const schedule = scheduleLabel(episode);
+      const availability = availabilityLabel(episode) ||
+        (schedule.startsWith('Upcoming') ? '' : 'No verified Plex match');
+      note.textContent = [schedule, availability].filter(Boolean).join(' · ');
       verify.disabled = checking;
       if (request) {
         request.disabled = requesting || !canRequest(episode);

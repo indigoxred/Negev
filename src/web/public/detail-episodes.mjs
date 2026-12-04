@@ -12,11 +12,6 @@ export function createDetailEpisodeControls(view) {
     const series = data.kind === 'series';
     const canCheck = state?.user?.role === 'admin';
     const check = element('div', undefined, 'availability-check');
-    if (!series && pager.episodes.some((episode) => episode.availability)) {
-      check.append(element('p',
-        'Playable labels use recent, verified public Plex evidence. Unlabelled episodes are not confirmed yet.',
-        'muted'));
-    }
     const label = element('label', 'Film entry');
     const select = element('select');
     const episodeGroup = element('optgroup');
@@ -50,7 +45,9 @@ export function createDetailEpisodeControls(view) {
           ? 'Playable in Plex; episode card not linked to this episode'
           : 'Playable in Plex' :
         episode.availability === 'previously_available'
-          ? 'Previously playable; recheck needed' : '';
+          ? 'Previously playable'
+          : data.kind === 'movie' && episode.type === 'Episode'
+            ? 'No verified Plex match for this entry' : '';
     const optionText = episode =>
       [entryLabel(episode), scheduleLabel(episode), availabilityLabel(episode)].filter(Boolean).join(' · ');
     const checkAvailability = async (episode, result, render) => {

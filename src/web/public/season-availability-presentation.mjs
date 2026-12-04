@@ -40,19 +40,21 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
   const titleHasProof = verifiedTitleItems > 0 || pageCount > 0;
   if (kind === 'movie') {
     const film = summarizeFilmAvailability({ kind, episodes, nextPage });
+    const otherEntries = film.total > film.verified
+      ? 'Some other film entries have no verified Plex match.' : 'Other editions and extras are separate.';
     if (film.available) return {
-      text: `Already available · ${film.verified} verified main film entr${film.verified === 1 ? 'y' : 'ies'} playable in Plex. Other editions and extras are separate.`,
+      text: `Already available · ${film.verified} verified main film entr${film.verified === 1 ? 'y' : 'ies'} playable in Plex. ${otherEntries}`,
       available: true, state: 'available' };
     if (film.verified > 0) return {
-      text: 'Partial film availability · Some film parts are playable in Plex. No complete edition is verified.',
+      text: 'Some film parts playable · No complete edition has a verified Plex match.',
       available: false, state: 'partial' };
     if (titleHasProof) return {
-      text: 'Availability unconfirmed · Some items for this title are verified playable in Plex, but a main film entry is not confirmed on this page.',
+      text: 'No verified film match on this page · Other items for this title are playable in Plex.',
       available: false, state: 'unverified' };
     if (film.total > 0) return {
       text: film.completeList
-        ? 'Availability unconfirmed · No main film entry is currently verified playable in Plex. This does not establish that it is missing.'
-        : 'Availability unconfirmed · No main film entry on this page is verified playable in Plex. More entries remain to load.',
+        ? 'No verified film match · Negev has no playback match for a main film entry in Plex.'
+        : 'No verified film match on this page · More film entries remain to load.',
       available: false, state: 'unverified' };
   }
   if (kind === 'series') {
@@ -67,15 +69,18 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
       const airedComplete = regularSchedule?.total === season.total &&
         regularSchedule.upcoming > 0 && regularSchedule.aired > 0 &&
         regularSchedule.verifiedAired === regularSchedule.aired;
-      const label = !completeCount ? season.verified > 0
-        ? 'Partially verified' : 'Availability unconfirmed'
+      const notAired = completeCount && season.verified === 0 &&
+        regularSchedule?.total === season.total && regularSchedule.aired === 0 &&
+        regularSchedule.upcoming === season.total;
+      const label = notAired ? 'No episodes aired yet' : !completeCount ? season.verified > 0
+        ? 'Partially verified' : 'No verified episode match on this page'
         : airedComplete ? 'Available so far'
           : season.verified === season.total ? monitorFuture
             ? 'Available so far' : 'Already available'
-            : season.verified > 0 ? 'Partially available' : 'Availability unconfirmed';
+            : season.verified > 0 ? 'Partially available' : 'No verified episode match';
       const missingCount = completeCount && season.verified > 0 &&
         season.verified < season.total && !regularSchedule?.upcoming
-        ? ` ${season.total - season.verified} episode${season.total - season.verified === 1 ? ' remains' : 's remain'} unverified.` : '';
+        ? ` ${season.total - season.verified} episode${season.total - season.verified === 1 ? ' has' : 's have'} no verified Plex match.` : '';
       const description = completeCount
         ? seasonAvailabilityText(season, regularSchedule).replace(
           / Specials are separate\.$/, `${missingCount} Specials are separate.`)
@@ -88,10 +93,10 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
             ? 'available' : 'partial' };
     }
     if (titleHasProof) return {
-      text: 'Availability unconfirmed · Some items for this title are verified playable in Plex, but regular-season availability is not confirmed yet; Specials are separate.',
+      text: 'No verified regular episode match · Other items for this title are playable in Plex.',
       available: false, state: 'unverified' };
   }
-  return { text: 'Availability unconfirmed · Current Plex availability has not been verified for this title.',
+  return { text: 'No verified Plex match · Negev has no saved playback match for this title.',
     available: false, state: 'unverified' };
 }
 

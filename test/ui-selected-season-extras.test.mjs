@@ -85,7 +85,7 @@ test('related TV specials called Episode 1 use their own title and relationship'
   ]})});
   await x.chooseSeason();
   await x.showOptions();
-  assert.match(x.find('.season-extra-option[data-episode-id="501"]').textContent,/First side story.*Episode 1.*TV Special.*Side story/);
+  assert.match(x.find('.season-extra-option[data-episode-id="501"]').textContent,/First side story.*Episode 1.*TV Special.*Side story.*No verified Plex match for this extra/);
   assert.match(x.find('.season-extra-option[data-episode-id="601"]').textContent,/Second short.*Episode 1.*TV Short.*Side story/);
 });
 
