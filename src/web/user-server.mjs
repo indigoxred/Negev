@@ -183,7 +183,8 @@ try {
     shokoFeedSupervisor.start();
   }
   if (config.shokoInventory) {
-    shokoInventory = createShokoInventoryScheduler({ tick: service.tickShokoInventory });
+    shokoInventory = createShokoInventoryScheduler({ tick: service.tickShokoInventory,
+      tickMetadata: service.tickShokoInventoryMetadata, getMetadataDueMs: service.getShokoInventoryMetadataDueMs });
     shokoInventory.start();
     shokoProvisional = createDirectAvailabilityScheduler({
       runOnce: service.tickShokoProvisional, name: 'Shoko provisional',

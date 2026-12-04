@@ -1073,6 +1073,45 @@ for (const guidProbe of [true, false]) {
   });
 }
 
+for (const [guidProbe, evidence, identity, contradicted] of [
+  [true, 'confirmed', 42, true], [false, 'confirmed', 42, true],
+  [true, 'older', 42, false], [true, 'file unavailable', 42, false],
+  [true, 'confirmed', 43, false],
+]) {
+  test(`Shoko no-local-episode corroborates exact multipart evidence ${guidProbe}/${evidence}/${identity}`, async () => {
+    const z = await setup({ guidProbe });
+    try {
+      await seedBackfill(z);
+      const api = await client(z);
+      await api.start();
+      for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
+      for (let i = 0; i < 4; i++) await z.s.tickDirectAvailability();
+      const before = snapshot(z);
+      assert.deepEqual(before.fileProofs, [1001]);
+      assert.deepEqual(before.directProofs, [1001]);
+      assert.equal(before.titleProofs.length, 1);
+      omitMultipartComponent(z, evidence);
+      const wrapped = z.x.config.fetchImpl;
+      const fileReads = [];
+      z.x.config.fetchImpl = (url, init) => {
+        if (isShokoRead(url, episodePath(1001))) return new Response(null, { status: 404 });
+        if (isShokoRead(url, '/api/v3/Episode/AniDB/1001')) return Response.json({ ID: 1001, AnimeID: identity });
+        for (const { ID } of z.x.files) if (isShokoRead(url, `/api/v3/File/${ID}`)) fileReads.push(ID);
+        return wrapped(url, init);
+      };
+      z.clock(700);
+      assert.equal((await api.availability()).state, contradicted ? 'unknown' : 'available');
+      assert.deepEqual(fileReads.sort(), identity === 42 ? [51, 52] : []);
+      await z.reopen();
+      assert.deepEqual(await z.counts(), contradicted ? { detail: 0, library: 0 } : { detail: 1, library: 1 });
+      const after = snapshot(z);
+      for (const field of ['fileProofs', 'directProofs', 'titleProofs']) {
+        assert.deepEqual(after[field], contradicted ? [] : before[field]);
+      }
+    } finally { await z.finish(); }
+  });
+}
+
 for (const evidence of ['partial episode', 'partial file', 'partial file summary',
   'file unavailable', 'file still linked', 'older', 'discordant release references',
   'missing release references', 'malformed release references', 'discordant User reference']) {

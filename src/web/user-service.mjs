@@ -1323,6 +1323,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (stopping) return Promise.resolve({ state: 'held', reason: 'service_stopping' });
         return track((async()=>{await reconcileMissingDetectedPaths();return fullReconciliation.tick();})());
       },
+      getShokoInventoryMetadataDueMs: inventoryWorker.getMetadataDueMs,
+      tickShokoInventoryMetadata: () => stopping ? Promise.resolve({ state: 'held', reason: 'service_stopping' }) :
+        track(inventoryWorker.tickMetadata()),
       tickShokoProvisional: async () => {
         if (stopping) return { state: 'held', reason: 'service_stopping' };
         const observedMs = now();

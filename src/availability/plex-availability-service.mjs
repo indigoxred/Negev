@@ -45,9 +45,14 @@ const validSections = (sections) => sections &&
 
 async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
   readSavedMultipart, readExactFile, readProviderRevision, onMetadataContradiction }) {
-  if (episode?.state !== 'ok' || episode.complete !== true ||
-      !validId(episode.shokoEpisodeId) || !validId(episode.shokoSeriesId)) return;
-  const linked = new Set(episode.files.map(file => file.fileId));
+  const localEpisode = episode?.state === 'ok' && episode.complete === true &&
+    validId(episode.shokoEpisodeId) && validId(episode.shokoSeriesId);
+  // The reader confirms the AniDB pair independently before classifying a
+  // missing local episode. Only a fresh exact-file contradiction retracts proof.
+  const notImported = episode?.state === 'not_imported' && episode.anidbId === target.anidbId &&
+    episode.episodeId === target.episodeId;
+  if (!localEpisode && !notImported) return;
+  const linked = new Set(localEpisode ? episode.files.map(file => file.fileId) : []);
   const exactReads = new Map();
   const omissions = [];
   for (const witness of readSavedMultipart(target)) {

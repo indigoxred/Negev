@@ -4,7 +4,7 @@ const validId = value => Number.isSafeInteger(value) && value > 0;
 const continuation = progress => ({ state: 'continuing', progress });
 const none = { state: 'none' };
 const unavailable = { state: 'unavailable' };
-const ambiguous = { state: 'ambiguous' };
+const ambiguous = (first, second) => ({ state: 'ambiguous', fileIds: [first, second] });
 
 // A continuation carries only the lookup strategy and IDs. The final
 // candidate must still link to the exact episodes and mounted file.
@@ -48,9 +48,9 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     let fileId = null;
     for (const candidate of candidates) {
       const physical = await match(candidate);
-      if (physical === null) return { state: 'probe_cutoff' };
+      if (physical === null) return continuation({ step });
       if (!physical) continue;
-      if (fileId !== null) return ambiguous;
+      if (fileId !== null) return ambiguous(fileId, candidate.ID);
       fileId = candidate.ID;
     }
     if (fileId !== null) return { state: 'linked', fileId };
@@ -72,7 +72,8 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   }
   if (step === 'confirm') {
     if (!canRead()) return continuation(previous);
-    return readId(previous.fileId);
+    const result = await readId(previous.fileId);
+    return result.state === 'probe_cutoff' ? continuation(previous) : result;
   }
   if (step !== 'ids') return unavailable;
 
@@ -82,13 +83,17 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     if (!canRead()) return continuation({ step, ids, offset, fileId });
     const candidate = await readId(ids[offset]);
     if (candidate.state === 'none') continue;
+    // Revisit competing IDs on the new turn. Their location checkpoints
+    // advance the probes, but their old physical misses cannot prove uniqueness.
+    if (candidate.state === 'probe_cutoff') return continuation({ step, ids });
     if (candidate.state !== 'linked') return candidate;
-    if (fileId !== null) return ambiguous;
+    if (fileId !== null) return ambiguous(fileId, candidate.fileId);
     fileId = candidate.fileId;
     confirmedThisTurn = true;
   }
   if (fileId === null) return none;
   if (confirmedThisTurn) return { state: 'linked', fileId };
   if (!canRead()) return continuation({ step: 'confirm', fileId });
-  return readId(fileId);
+  const result = await readId(fileId);
+  return result.state === 'probe_cutoff' ? continuation({ step: 'confirm', fileId }) : result;
 }

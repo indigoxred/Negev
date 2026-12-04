@@ -35,7 +35,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,onGroupBonusRead,onQbitFetch,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,onGroupBonusRead,onQbitFetch,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -93,7 +93,8 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     const record=records.find(c=>c.guid===url.searchParams.get('link'));assert.ok(record,'only known synthetic descriptor');return new Response(record.bytes,{headers:{"content-type":"application/x-bittorrent"}});};
   const related={state:'related_titles',anidbId:42,items:prequelEpisodes!==null?[{anidbId:41,title:'Example Season 1',relation:'Prequel'}]:aliases.length?[{anidbId:41,title:'Example',relation:'Prequel'}]:sequel?[{anidbId:43,title:'Example: New Arc',relation:'Sequel'}]:[]};
   if(groupRelatedExtra && !groupRelatedExtra.archiveOnly)related.items.push({anidbId:groupRelatedExtra.anidbId,title:groupRelatedExtra.title,relation:'SideStory'});
-  const readRelatedTitles=async({anidbId})=>anidbId===41?(prequelRelationRead?prequelRelationRead({state:'related_titles',anidbId:41,items:[]}):{state:'related_titles',anidbId:41,items:[]}):related,releaseQueries=async()=>aliases;
+  const readRelatedTitles=async({anidbId})=>anidbId===41?(prequelRelationRead?prequelRelationRead({state:'related_titles',anidbId:41,items:[]}):{state:'related_titles',anidbId:41,items:[]}):
+    {state:'related_titles',anidbId,items:[...(anidbId===42?related.items:[]),...relatedRows(anidbId)]},releaseQueries=async()=>aliases;
   const loadPage=async({page=1}={})=>{metadataPages.push(page);const next=page*100<detail.total?page+1:null;return {...detail,page,complete:detail.total<=100,episodes:detail.episodes.slice((page-1)*100,page*100),nextPage:next}};
   const loadDetail=async({anidbId})=>{
     if(anidbId===groupRelatedExtra?.anidbId)return {...detail,anidbId,title:groupRelatedExtra.title,
@@ -128,7 +129,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
       assert.equal(options.body.get('stopped'),'true','normal stage must add stopped');return new Response('Ok.');
     }
     if(url.pathname.endsWith('/info')&&url.searchParams.get('hashes')&&active&&url.searchParams.get('hashes')!==active.metadata.hash)return Response.json([]);
-    if(url.pathname.endsWith('/info'))return Response.json(active?[{hash:active.metadata.hash,category:'negev',save_path:'/Downloads/negev/'+active.metadata.hash,state:phase,progress:phase==='stoppedDL'?0:1,downloaded:phase==='stoppedDL'?0:active.size,amount_left:phase==='stoppedDL'?active.size:0,auto_tmm:false,force_start:false}]:[]);
+    if(url.pathname.endsWith('/info'))return Response.json(active?[{hash:active.metadata.hash,category:'negev',save_path:'/Downloads/negev/'+active.metadata.hash,content_path:'/Downloads/negev/'+active.metadata.hash+'/Pack',state:phase,progress:phase==='stoppedDL'?0:1,downloaded:phase==='stoppedDL'?0:active.size,amount_left:phase==='stoppedDL'?active.size:0,auto_tmm:false,force_start:false}]:[]);
     if(url.pathname.endsWith('/properties'))return Response.json({save_path:'/Downloads/negev/'+active.metadata.hash,download_path:''});
     if(url.pathname.endsWith('/files'))return Response.json(active.metadata.files.map((f,index)=>({...f,index,priority:priorities.get(index)??1,progress:phase==='stoppedDL'||priorities.get(index)===0?0:1,...(phase!=='stoppedDL'&&index===0?{is_seed:true}:{})})));
     throw Error('Unexpected qBittorrent endpoint '+url.pathname);
@@ -146,9 +147,9 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   return {restart:()=>{qualityInspectionRetry.close();qualityInspectionRetry=openQualityInspectionRetry(dbPath);stages=createStages()},
     reopen:()=>{qualityInspectionRetry.close();acquisitions.close();requests.close();requests=openRequestLedger(dbPath);acquisitions=openAcquisitionLedger(dbPath);qualityInspectionRetry=openQualityInspectionRetry(dbPath);discovery=createDiscovery();stages=createStages()},
     get requests(){return requests},get acquisitions(){return acquisitions},available,added,started,startPriorities,inspected,previews,records,detail,root,dbPath,qbitFetch,metadataPages,setClock:value=>{clock=value},cleanup:fn=>cleanups.push(fn),finishDownload:()=>{phase='uploading'},requestId:saved.requestId,group,
-    runStart:attemptId=>stages.processStart({attemptId,qbittorrent:{baseUrl:"http://qb:8080/",sessionId:"syntheticSID"},fetchImpl:qbitFetch}),
-    selection:createReleaseSelection({requests,discoverCandidates,previewCandidate,loadDetail,now:()=>201,
-      readPublicCoverage:async()=>({availableEpisodeIds:[],uncertainEpisodeIds:[]})}),
+    runStart:(attemptId,fetchImpl=qbitFetch)=>stages.processStart({attemptId,qbittorrent:{baseUrl:"http://qb:8080/",sessionId:"syntheticSID"},fetchImpl}),
+    selection:createReleaseSelection({requests,discoverCandidates,previewCandidate,loadDetail,now:()=>clock,
+      readPublicCoverage:async request=>({availableEpisodeIds:request.episodeIds.filter(id=>available.has(id)),uncertainEpisodeIds:[]})}),
     run:input=>stages.processRequest({requestId:saved.requestId,qbittorrent:{baseUrl:'http://qb:8080/',sessionId:'syntheticSID'},fetchImpl:qbitFetch,providerFetchImpl:prowlarrFetch,...input})};
 }
 

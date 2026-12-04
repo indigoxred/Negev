@@ -390,7 +390,7 @@ export function createSeriesRequestController(detailView) {
       refreshTrackingAfterRequest();
       loadRequests();
       if (mode === 'manual') {
-        manualJobs = group.parentRequestId ? [{ requestId: group.parentRequestId,
+        manualJobs = group.parentRequestId && group.parentNeedsReleaseChoice !== false ? [{ requestId: group.parentRequestId,
           title: anchor.title, englishTitle: anchor.englishTitle }] :
           [...new Map((group.extras ?? []).filter(extra => extra.mode === 'manual' &&
             Number.isSafeInteger(extra.requestId) && !['available', 'upcoming'].includes(extra.status))

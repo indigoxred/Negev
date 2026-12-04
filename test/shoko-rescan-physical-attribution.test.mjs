@@ -1,7 +1,7 @@
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir, writeFile, stat, rename, utimes } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, stat, rename, utimes, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -14,6 +14,68 @@ import { createAcquisitionStageProcessors } from '../src/acquisition/acquisition
 import { observeKnownCardAvailability } from '../src/availability/known-card-availability.mjs';
 
 const processShokoRescan = options => runShokoRescan(withRescanPublicProof(options));
+
+for (const mode of ['linked', 'ambiguous', 'wrong_inode', 'competing_hardlink']) {
+  test('physical probe continuation across restart: ' + mode, async () => {
+    const x = await fixture({ count: 1 });
+    let ledger = x.rescan;
+    try {
+      const [video] = x.files;
+      const name = path.basename(video.name);
+      const real = path.join(x.root, 'Anime', name);
+      await mkdir(path.dirname(real));
+      await rename(path.join(x.root, 'original.mkv'), real);
+      const row = { ID: 81, Size: video.size,
+        Locations: [`/pure/Old/${name}`, `/pure/Anime/${name}`].map(AbsolutePath => ({ AbsolutePath, IsAccessible: true })),
+        SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }] };
+      const early = path.join(x.root, 'Old', name);
+      const rows = ['ambiguous', 'competing_hardlink'].includes(mode) ? [
+        mode === 'competing_hardlink' ? { ...row, Locations: row.Locations.slice(0, 1) } : row,
+        { ...row, ID: 82, Locations: row.Locations.slice(1) },
+      ] : [row];
+      const paths = [];
+      let result;
+      for (let retry = 0; retry < 3; retry++) {
+        const nowMs = 1_000_000 + 120_000 * retry;
+        let clock = nowMs;
+        const [item] = ledger.listDue({ nowMs });
+        if (!item) break;
+        result = await processShokoRescan({ item, ledger, nowMs, now: () => clock,
+          importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
+          readQueue: async () => ({ state: 'queue_idle_unverified' }),
+          readFile: async ({ sourcePath }) => sourcePath === '/' + name ? rows : [],
+          probeImpl: async ({ filePath }) => {
+            paths.push(filePath);
+            if (filePath !== real) {
+              if (retry > 0 && mode === 'competing_hardlink') {
+                const actual = await stat(filePath, { bigint: true });
+                return { state: 'candidate', candidateKey: `${actual.dev}:${actual.ino}:${actual.size}:${actual.mtimeNs}` };
+              }
+              clock += 2001; return { state: 'missing' };
+            }
+            return { state: 'candidate', candidateKey: `${video.dev}:${mode === 'wrong_inode' ? '0' : video.ino}:${video.size}:${video.mtimeNs}` };
+          },
+          rescan: async () => assert.fail('unexpected rescan'),
+          verifyPlex: async () => ({ state: 'available', fileId: 81 }),
+        });
+        ledger.close();
+        ledger = openShokoRescanLedger(x.dbPath);
+        if (retry === 0 && mode === 'competing_hardlink') {
+          await mkdir(path.dirname(early));
+          await link(real, early);
+        }
+      }
+      assert.equal(result.state, ['ambiguous', 'competing_hardlink'].includes(mode)
+        ? 'rescan_unresolved' : mode === 'linked' ? 'linked' : 'awaiting_shoko');
+      assert.equal(paths[0], early);
+      assert.equal(paths[1], real);
+      assert.equal(ledger.getFile(x.attemptId, video.name)?.fileId, mode === 'linked' ? 81 : undefined);
+    } finally {
+      ledger.close(); x.moves.close(); x.acquisition.close();
+      await rm(x.root, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const scenario of ['old_first','incoming_first','only_old_public','offline_sibling','provider_failure','wrong_link']) {
   test(`production rescan adapter retains exact physical recovery evidence: ${scenario}`,async()=>{

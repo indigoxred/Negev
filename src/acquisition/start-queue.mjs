@@ -1,7 +1,7 @@
 import { activeRequestOwnerSql } from './request-owner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireAttemptOperation } from './attempt-operation-ownership.mjs';
-import { LIVE_ATTEMPTS } from './live-attempts.mjs';
+import { LIVE_ATTEMPTS, START_ATTEMPTS } from './live-attempts.mjs';
 import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
   ORPHANED_PRESTART_REVIEW } from './orphaned-prestart-attempts.mjs';
 import { TRANSIENT_START_HOLDS, START_SESSION_RETRY_HOLDS,
@@ -80,6 +80,14 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
       reasons: ['file_plan_mismatch', 'unexpected_selected_file', 'target_already_available', 'target_not_proven_unimported'],
       extraWhere: `${REVIEWABLE_START} AND selection_policy_revision=0` });
     db.exec('UPDATE start_checks SET selection_policy_revision=1 WHERE selection_policy_revision=0');
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_group_extras'").get()) {
+      reviveTransientHolds(db, { stage: 'start', table: 'start_checks', reasons: ['target_already_available'],
+        extraWhere: `${REVIEWABLE_START} AND selection_policy_revision<2 AND EXISTS (
+          SELECT 1 FROM request_group_extras e JOIN acquisition_bonus_files b
+            ON b.attempt_id=e.pack_attempt_id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
+          WHERE e.pack_attempt_id=start_checks.attempt_id AND b.status='selected' AND b.active=1)` });
+    }
+    db.exec('UPDATE start_checks SET selection_policy_revision=2 WHERE selection_policy_revision<2');
     // Old properties-read failures were indistinguishable from actual storage
     // mismatches. Authorise one fresh observation, never a start or guard bypass.
     db.exec(`UPDATE start_checks SET next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),checked_ms+60000)
@@ -107,7 +115,7 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
       reasons: TRANSIENT_START_HOLDS, extraWhere: REVIEWABLE_START });
   } catch (error) { db.close(); throw error; }
 
-  const next = db.prepare(`SELECT a.id AS attemptId FROM ${LIVE_ATTEMPTS} a
+  const next = db.prepare(`SELECT a.id AS attemptId FROM ${START_ATTEMPTS} a
     LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
     LEFT JOIN acquisition_request_suspensions hold ON hold.request_id=a.request_id
     LEFT JOIN start_checks c ON c.attempt_id=a.id
@@ -118,8 +126,8 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     ORDER BY a.id LIMIT 1`);
   const claim = db.prepare(`INSERT INTO start_checks
     (attempt_id,version,state,reason,checked_ms,next_due_ms,title_policy_revision,storage_policy_revision,first_time_policy_revision,selection_policy_revision)
-    VALUES (?,1,NULL,NULL,NULL,NULL,2,1,2,1) ON CONFLICT(attempt_id) DO UPDATE SET
-    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,title_policy_revision=2,storage_policy_revision=1,first_time_policy_revision=2,selection_policy_revision=1`);
+    VALUES (?,1,NULL,NULL,NULL,NULL,2,1,2,2) ON CONFLICT(attempt_id) DO UPDATE SET
+    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,title_policy_revision=2,storage_policy_revision=1,first_time_policy_revision=2,selection_policy_revision=2`);
   const check = db.prepare(`SELECT attempt_id AS attemptId,version,state,reason,
     checked_ms AS checkedMs,next_due_ms AS nextDueMs
     FROM start_checks WHERE attempt_id=?`);
@@ -314,16 +322,17 @@ export function createStartWorker({ queue, processAttempt, now = Date.now } = {}
         let result;
         try { result = await processAttempt({ attemptId: claim.attemptId }); }
         catch (error) { result = heldAfter(error, 'worker_unavailable'); }
+        const retired = result?.state === 'retired_prestart_mismatch';
         const state = result?.state === 'start_unknown' ? 'start_unknown' : 'held';
         const reason = state === 'held' && validReason(result?.reason)
-          ? result.reason : state === 'held' ? 'worker_unavailable' : null;
+          ? result.reason : retired ? 'selected_pack_retired' : state === 'held' ? 'worker_unavailable' : null;
         try {
           const saved = queue.recordResult({ attemptId: claim.attemptId,
             version: claim.version, state, reason, checkedMs: now() });
           if (saved.state !== 'recorded') return held('queue_unavailable');
         } catch (error) { return heldAfter(error, 'queue_unavailable'); }
         return { state: 'processed', attemptId: claim.attemptId,
-          result: state === 'held' ? held(reason) : { state } };
+          result: retired ? result : state === 'held' ? held(reason) : { state } };
       } finally {
         if (claim?.state === 'claimed') queue.releaseOperation?.(claim.attemptId);
         busy = false;

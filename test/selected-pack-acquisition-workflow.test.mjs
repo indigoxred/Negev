@@ -2,12 +2,91 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixture, release, NOW } from './helpers/season-workflow.mjs';
 import { createStoryRelationReader } from '../src/catalogue/story-relations.mjs';
+import { createStartWorker, openStartQueue } from '../src/acquisition/start-queue.mjs';
 
 const regular = ['Example S01E01.mkv', 'Example S01E02.mkv'];
 const wanted = ['Example S00E21.mkv', 'Example S00E22.mkv'];
 const surplus = ['Example S00E23.mkv', 'Example - NCOP1.mkv', 'Example - NCOP1.en.ass'];
 const season = (guid, names, seeders) => ({
   ...release(guid, '[G] Example Complete Batch 1080p', [1, 2], seeders), names,
+});
+
+for (const mode of ['auto', 'manual', 'changed prediction', 'changed at submit']) {
+  test(`an exact standalone OVA can satisfy a Special in ${mode} mode`, async t => {
+    let exact = true, savedChoice = false, postChoiceReads = 0;
+    const name = 'Example OVA 21.mkv';
+    const f = await fixture(t, { completed: true, registered: true, requested: [], requestedSpecials: [21],
+      specials: [21, 22], prediction: filename => {
+        if (savedChoice && mode === 'changed at submit' && ++postChoiceReads === 2) exact = false;
+        return { status: 200, release: {
+          ProviderName: 'Offline Importer', IsCorrupted: false, ID: `offline://42-${exact ? 2021 : 2022}`, OriginalFilename: filename,
+          CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: exact ? 2021 : 2022,
+            PercentageStart: 0, PercentageEnd: 100 }],
+        } };
+      }, items: [{ ...release('standalone', '[G] Example OVA 21 1080p', [21], 20), names: [name] }] });
+    if (mode !== 'auto') {
+      const control = f.selection.snapshot(f.requestId);
+      assert.equal(f.selection.begin(f.requestId, 'manual', control.revision).state, 'updated');
+      const found = await f.selection.search(f.requestId);
+      const choice = await f.selection.choose(f.requestId, found.items[0].token, f.selection.snapshot(f.requestId).revision);
+      assert.equal(choice.state, 'updated', JSON.stringify(choice));
+      savedChoice = true;
+      if (mode === 'changed prediction') exact = false;
+    }
+    const result = await f.run();
+    if (mode.startsWith('changed')) {
+      assert.equal(exact, false);
+      assert.equal(result.state, 'held');
+      assert.deepEqual(f.added, []);
+      return;
+    }
+    assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+    assert.deepEqual(f.acquisitions.getFilePlan(result.attemptId).map(file => [file.name, ...file.episodeIds]), [[name, 2021]]);
+    assert.deepEqual(f.added, ['standalone']);
+  });
+}
+
+test('standalone OVA prediction cannot override another explicit episode coordinate', async t => {
+  for (const name of ['Example OVA 21 [S02E01].mkv', 'Example [E02] OVA 21.mkv',
+    'Example OVA 21 [E02].mkv', 'Example OVA 21 [02x03].mkv', 'Example OVA 21 [S22].mkv']) {
+    const f = await fixture(t, { completed: true, registered: true, requested: [], requestedSpecials: [21],
+      specials: [21], prediction: filename => ({ status: 200, release: {
+        ProviderName: 'Offline Importer', IsCorrupted: false, ID: 'offline://42-2021', OriginalFilename: filename,
+        CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: 2021, PercentageStart: 0, PercentageEnd: 100 }],
+      } }), items: [{ ...release('conflict', '[G] Example OVA 21 1080p', [21], 20), names: [name] }] });
+    assert.equal((await f.run()).state, 'held', name);
+    assert.deepEqual(f.added, [], name);
+  }
+});
+
+for (const [title, name, rows] of [
+  ['Side Story', 'Side Story New Arc - 01.mkv', [{ anidbId: 44, title: 'Side Story New Arc', relation: 'Sequel' }]],
+  ['Bonus Tales Season 2', 'Bonus Tales Season 2 S03E01.mkv', []],
+]) test(`selected pack does not add a conflicting extra: ${name}`, async t => {
+  const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+    groupRelatedExtra: { anidbId: 43, episodeId: 3001, title, kind: 'ova' },
+    relatedRows: id => id === 42 ? rows : [],
+    items: [season('conflicting', [...regular, name], 20)] });
+  // Inspect the actual production preflight, including the nominal exact prediction.
+  await f.run();
+  assert.equal(f.previews[0].state, 'held');
+  assert.equal(f.previews[0].reason, 'related_installment_mismatch');
+  assert.deepEqual(f.added, []);
+});
+
+test('a stopped selected pack rechecks the extra against newly known title conflicts', async t => {
+  let known = false;
+  const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+    groupRelatedExtra: { anidbId: 43, episodeId: 3001, title: 'Side Story', kind: 'ova' },
+    relatedRows: id => known && id === 43 ? [{ anidbId: 44, title: 'Side Story New Arc', relation: 'Sequel' }] : [],
+    items: [season('late-conflict', [...regular, 'Side Story New Arc - 01.mkv'], 20)] });
+  const bound = await f.run();
+  assert.equal(bound.state, 'stopped_observed');
+  known = true;
+  f.reopen();
+  const result = await f.runStart(bound.attemptId);
+  assert.equal(result.reason, 'related_installment_mismatch');
+  assert.deepEqual(f.started, []);
 });
 
 test('archive-only Side Story film is rebound at submission and starts with its independently identified file', async t => {
@@ -69,6 +148,31 @@ test('a vanished listing safely reopens a provably unsent selected pack after re
   assert.deepEqual(f.started, []);
 });
 
+for (const [outcome, remaining] of [['no_release_candidates', []],
+  ['no_safe_release', [{ ...season('policy-rejected', [...regular, wanted[0]], 10), title: 'Example Complete Batch 2160p' }]]]) {
+  test(`a complete ${outcome} search settles an unsent vanished pack and releases its extra`, async t => {
+    let visible = true;
+    const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+      specials: [21], groupSpecials: [21],
+      visibleCandidate: row => (row.guid === 'vanished') === visible,
+      readVersion: () => new Response(null, { status: 503 }),
+      items: [season('vanished', [...regular, wanted[0]], 50), ...remaining] });
+    assert.equal((await f.run()).reason, 'provider_unavailable');
+    assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
+    visible = false;
+    const nowMs = NOW + 20 * 60_000;
+    f.setClock(nowMs);
+    f.reopen();
+    assert.equal((await f.run({ pass: 2 })).reason, outcome);
+    const group = f.requests.getRequestGroup(1, f.group.id);
+    assert.equal(group.packState, 'fallback');
+    assert.equal(group.extras[0].packAttemptId, null);
+    assert.equal(f.acquisitions.reserve({ requestId: group.extras[0].requestId,
+      candidate: { indexerId: 3, guid: 'separate' }, episodeIds: [2021], nowMs }).state, 'reserved');
+    assert.deepEqual(f.added, []);
+  });
+}
+
 test('a vanished listing with a prior dispatch intent keeps the original group claims fenced', async t => {
   let firstVisible = true, available = false;
   const f = await fixture(t, { completed: true, registered: true,
@@ -91,6 +195,98 @@ test('a vanished listing with a prior dispatch intent keeps the original group c
   const [extra] = f.requests.getRequestGroup(1, f.group.id).extras;
   assert.equal(extra.packAttemptId, 1);
 });
+
+for (const mode of ['unsent', 'observed', 'narrowed', 'dispatch_unknown']) {
+  test(`season playback settles extras with an exact ${mode} pack`, async t => {
+    const observed = ['observed', 'narrowed'].includes(mode);
+    const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+      specials: [21], groupSpecials: [21],
+      readVersion: () => observed ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+      items: [season('pack', [...regular, wanted[0]], 20)] });
+    const first = await f.run();
+    assert.equal(observed ? first.state : first.reason, observed ? 'stopped_observed' : 'provider_unavailable');
+    if (mode === 'dispatch_unknown') {
+      assert.equal(f.acquisitions.beginDispatch({ attemptId: 1, nowMs: NOW, restricted: false }).sendNow, true);
+    }
+    f.available.add(1001);
+    if (mode === 'narrowed') {
+      assert.equal((await f.runStart(1)).reason, 'file_selection_changed');
+      assert.deepEqual(f.acquisitions.getAttempt(1).episodeIds, [1002]);
+    }
+    f.available.add(1002);
+    let nowMs = NOW + 20 * 60_000;
+    f.setClock(nowMs);
+    f.reopen();
+    assert.equal((await f.run({ pass: 2 })).reason, 'request_fully_available');
+    const extra = () => f.requests.getRequestGroup(1, f.group.id).extras[0];
+    const reserve = () => f.acquisitions.reserve({ requestId: extra().requestId,
+      candidate: { indexerId: 3, guid: 'separate' }, episodeIds: [2021], nowMs });
+    if (mode === 'unsent') {
+      assert.equal(extra().packAttemptId, null);
+      assert.equal(reserve().state, 'reserved');
+    } else {
+      assert.equal(reserve().reason, 'selected_extra_waiting');
+      if (mode === 'dispatch_unknown') return;
+      let deletes = 0, absent = false;
+      const hash = f.records[0].metadata.hash;
+      const fetch = async (url, options) => {
+        if (url.pathname.endsWith('/delete')) {
+          assert.equal(options.body.get('hashes'), hash);
+          assert.equal(options.body.get('deleteFiles'), 'false');
+          deletes++;
+          return new Response('Ok.');
+        }
+        if (absent && url.pathname.endsWith('/info')) return Response.json([]);
+        return f.qbitFetch(url, options);
+      };
+      const start = async () => {
+        const queue = openStartQueue(f.dbPath, { acquisitions: f.acquisitions });
+        try {
+          return await createStartWorker({ queue, now: () => nowMs,
+            processAttempt: ({ attemptId }) => f.runStart(attemptId, fetch) }).runOnce();
+        } finally { queue.close(); }
+      };
+      assert.equal((await start()).result?.reason, 'torrent_still_present');
+      assert.equal(reserve().reason, 'selected_extra_waiting');
+      absent = true;
+      nowMs += 60_001;
+      f.setClock(nowMs);
+      f.reopen();
+      assert.equal((await start()).result?.state, 'retired_prestart_mismatch');
+      assert.equal(reserve().state, 'reserved');
+      assert.equal(deletes, 1);
+      assert.deepEqual(f.started, []);
+    }
+  });
+}
+
+for (const residualMode of ['manual', 'auto']) {
+  test(`a Manual season already playable releases a saved ${residualMode} fallback`, async t => {
+    const f = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+      specials: [21], groupSpecials: [21], groupParentMode: 'manual', groupResidualMode: residualMode,
+      items: [season('pack', [...regular, wanted[0]], 20), season('separate', [wanted[0]], 10)] });
+    const extra = f.requests.getRequestGroup(1, f.group.id).extras[0];
+    if (residualMode === 'manual') {
+      const listing = await f.selection.search(extra.requestId);
+      const saved = await f.selection.choose(extra.requestId, listing.items[0].token,
+        f.selection.snapshot(extra.requestId).revision);
+      assert.equal(saved.state, 'updated');
+    }
+    assert.equal((await f.run()).reason, 'release_selection_pending');
+    f.available.add(1001);
+    f.available.add(1002);
+    f.reopen();
+    assert.equal((await f.run()).reason, 'request_fully_available');
+    assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'fallback');
+    assert.equal(f.requests.getReleaseControl(extra.requestId, NOW).mode, residualMode);
+    if (residualMode === 'manual') assert.equal(f.requests.getReleaseControl(extra.requestId, NOW).phase, 'chosen');
+    assert.deepEqual(f.added, []);
+    const child = await f.run({ requestId: extra.requestId });
+    assert.equal(child.state, 'stopped_observed', JSON.stringify(child));
+    assert.equal(f.added.length, 1);
+    assert.deepEqual(f.acquisitions.getFilePlan(child.attemptId).map(file => file.name), wanted.slice(0, 1));
+  });
+}
 
 test('an unsent selected pack relisted under another GUID can reuse its exact hash', async t => {
   let firstVisible = true, available = false;

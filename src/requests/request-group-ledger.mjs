@@ -218,7 +218,7 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
             }
             return { ...extra, requestId: prior ?? child?.requestId ?? null, packEligible: child?.created === true };
           });
-          const needsPack = allowPack && anchor?.created && members.some(extra => extra.packEligible &&
+          const needsPack = allowPack && anchor?.created && parent.intent.episodeIds.length > 0 && members.some(extra => extra.packEligible &&
             extra.availability !== 'pending_verification' &&
             (extra.eligibleAfterMs === null || extra.eligibleAfterMs <= nowMs));
           const id = allocateDurableId(db, 'request_groups');
@@ -354,13 +354,13 @@ export function getBoundRequestGroupPack(db, requestId, attemptId) {
 
 // The acquisition ledger calls this only while atomically releasing a
 // demonstrably unsent pack. Child requests cannot start during reopening.
-export function reopenBoundRequestGroupPack(db, { requestId, groupId, attemptId, nowMs }) {
+export function reopenBoundRequestGroupPack(db, { requestId, groupId, attemptId, nowMs, fallback = false }) {
   const current = getBoundRequestGroupPack(db, requestId, attemptId);
   if (!validTime(nowMs + PACK_WINDOW_MS) || current?.groupId !== groupId) return false;
   db.prepare('UPDATE request_group_extras SET pack_attempt_id=NULL WHERE group_id=? AND pack_attempt_id=?')
     .run(groupId, attemptId);
-  db.prepare("UPDATE request_groups SET pack_state='searching', deadline_ms=? WHERE id=?")
-    .run(nowMs + PACK_WINDOW_MS, groupId);
+  db.prepare('UPDATE request_groups SET pack_state=?, deadline_ms=? WHERE id=?')
+    .run(fallback ? 'fallback' : 'searching', fallback ? nowMs : nowMs + PACK_WINDOW_MS, groupId);
   return true;
 }
 

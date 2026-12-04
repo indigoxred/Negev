@@ -229,6 +229,11 @@ export function openAcquisitionLedger(dbPath) {
       db.exec(`ALTER TABLE acquisition_stall_retirement_intents ADD COLUMN
         owner_unavailable INTEGER NOT NULL DEFAULT 0 CHECK(owner_unavailable IN (0,1))`);
     }
+    if (!db.prepare('PRAGMA table_info(acquisition_stall_retirement_intents)').all()
+      .some(column => column.name === 'satisfied_checked_ms')) {
+      db.exec(`ALTER TABLE acquisition_stall_retirement_intents ADD COLUMN
+        satisfied_checked_ms INTEGER CHECK(satisfied_checked_ms>=0)`);
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_media_retirement_intents (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       torrent_hash TEXT NOT NULL,
@@ -401,7 +406,7 @@ export function openAcquisitionLedger(dbPath) {
     'SELECT retired_ms FROM acquisition_prestart_mismatch_retirements WHERE attempt_id=?');
   const insertPrestartMismatchRetirement = db.prepare(
     'INSERT INTO acquisition_prestart_mismatch_retirements(attempt_id,retired_ms) VALUES (?,?)');
-  const findStallIntent = db.prepare(`SELECT torrent_hash,status,created_ms,updated_ms,owner_unavailable
+  const findStallIntent = db.prepare(`SELECT torrent_hash,status,created_ms,updated_ms,owner_unavailable,satisfied_checked_ms
     FROM acquisition_stall_retirement_intents WHERE attempt_id=?`);
   const findMediaIntent = db.prepare(`SELECT torrent_hash,reason,status,created_ms,updated_ms
     FROM acquisition_media_retirement_intents WHERE attempt_id=?`);
@@ -493,6 +498,47 @@ export function openAcquisitionLedger(dbPath) {
     touchAttempt.run(nowMs,attemptId);
   }
 
+  // Caller holds the write transaction. A bound hash alone is never evidence of a send.
+  function releaseUnsentBoundPack({ requestId, candidates, nowMs, fallback }) {
+    const attemptIds = db.prepare(`SELECT DISTINCT e.pack_attempt_id AS id
+      FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
+      WHERE g.parent_request_id=? AND g.pack_state='bound' AND e.pack_attempt_id IS NOT NULL`)
+      .all(requestId);
+    if (attemptIds.length !== 1) return null;
+    const attemptId = attemptIds[0].id;
+    const row = findAttempt.get(attemptId);
+    const selection = selections.getTorrentSelection(attemptId);
+    if (row?.request_id !== requestId || row.status !== 'reserved' ||
+        row.torrent_hash !== null || !validHash(row.expected_hash) ||
+        selection?.torrentHash !== row.expected_hash || nowMs < row.updated_ms ||
+        findStart.get(attemptId) || findRelease.get(attemptId) || findRetirement.get(attemptId) ||
+        findRejection.get(attemptId) || findDispatchRefusal.get(attemptId) ||
+        findRecovery.get(attemptId) || findMediaIntent.get(attemptId) || findStallIntent.get(attemptId) ||
+        findPrestartMismatchRetirement.get(attemptId) ||
+        (handoffTable.get() && db.prepare('SELECT 1 FROM handoff_intents WHERE attempt_id=?').get(attemptId)) ||
+        !activeAttemptEpisodes.all(attemptId).length ||
+        db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?
+          AND (status NOT IN ('selected','skipped') OR checked_ms>?)`).get(attemptId, nowMs) ||
+        candidates?.some(candidate => candidate.indexerId === row.indexer_id &&
+          digestForCandidate(candidate, row.anidb_id) === row.candidate_digest)) return null;
+    const group = getBoundRequestGroupPack(db, requestId, attemptId);
+    if (!group || !reopenBoundRequestGroupPack(db, { requestId, groupId: group.groupId, attemptId, nowMs, fallback })) return null;
+    insertRelease.run(attemptId, nowMs);
+    deactivateClaims.run(attemptId);
+    bonuses.deactivateBonuses(attemptId, nowMs);
+    db.prepare('INSERT INTO acquisition_unlisted_pack_releases VALUES (?,?)').run(attemptId, nowMs);
+    return true;
+  }
+
+  function hasFreshPackCoverage(requestId, { availableEpisodeIds, checkedMs } = {}, nowMs) {
+    if (!validTime(checkedMs) || checkedMs > nowMs || nowMs - checkedMs > 30_000 ||
+        !Array.isArray(availableEpisodeIds) || requestAccessHold(db, requestId, false)) return false;
+    const targets = db.prepare(`SELECT t.episode_id FROM request_targets r
+      JOIN targets t ON t.id=r.target_id WHERE r.request_id=?`).all(requestId);
+    const available = new Set(availableEpisodeIds);
+    return targets.length > 0 && available.size === targets.length && targets.every(target => available.has(target.episode_id));
+  }
+
   return {
     ...bonuses,
     ...selections,
@@ -513,9 +559,18 @@ export function openAcquisitionLedger(dbPath) {
       return getBoundRequestGroupPack(db, requestId, attempt.id);
     },
     fallbackRequestGroupPack(input) { return transact(() => fallbackRequestGroupPack(db, input)); },
-    recoverUnlistedRequestGroupPack({ requestId, candidates, nowMs }) {
-      if (!validId(requestId) || !validTime(nowMs) || !Array.isArray(candidates) ||
-          candidates.length < 1 || candidates.length > 50 || candidates.some(candidate =>
+    settleAvailableRequestGroupPack({ requestId, availableEpisodeIds, checkedMs, nowMs }) {
+      if (!validId(requestId) || !validTime(nowMs)) return null;
+      return transact(() => {
+        if (!hasFreshPackCoverage(requestId, { availableEpisodeIds, checkedMs }, nowMs)) return false;
+        const settled = db.prepare(`UPDATE request_groups SET pack_state='fallback'
+          WHERE parent_request_id=? AND pack_state='searching' AND created_ms<=?`).run(requestId, checkedMs);
+        return settled.changes > 0 || releaseUnsentBoundPack({ requestId, nowMs, fallback: true });
+      });
+    },
+    recoverUnlistedRequestGroupPack({ requestId, candidates, nowMs, fallback = false }) {
+      if (!validId(requestId) || !validTime(nowMs) || !Array.isArray(candidates) || typeof fallback !== 'boolean' ||
+          candidates.length > 50 || candidates.some(candidate =>
             !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
             !candidate.guid || candidate.guid.length > MAX_RELEASE_GUID_LENGTH)) {
         throw new TypeError('Invalid unlisted pack recovery');
@@ -525,33 +580,7 @@ export function openAcquisitionLedger(dbPath) {
         if (!request || requestAccessHold(db, requestId, false)) return null;
         const control = readReleaseControl(db, requestId, nowMs);
         if (control.mode !== 'auto' || control.phase !== 'consumed') return null;
-        const attemptIds = db.prepare(`SELECT DISTINCT e.pack_attempt_id AS id
-          FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
-          WHERE g.parent_request_id=? AND g.pack_state='bound' AND e.pack_attempt_id IS NOT NULL`)
-          .all(requestId);
-        if (attemptIds.length !== 1) return null;
-        const attemptId = attemptIds[0].id;
-        const row = findAttempt.get(attemptId);
-        const selection = selections.getTorrentSelection(attemptId);
-        if (row?.request_id !== requestId || row.status !== 'reserved' ||
-            row.torrent_hash !== null || !validHash(row.expected_hash) ||
-            selection?.torrentHash !== row.expected_hash || nowMs < row.updated_ms ||
-            findStart.get(attemptId) || findRelease.get(attemptId) || findRetirement.get(attemptId) ||
-            findRejection.get(attemptId) || findDispatchRefusal.get(attemptId) ||
-            findRecovery.get(attemptId) || findMediaIntent.get(attemptId) || findStallIntent.get(attemptId) ||
-            findPrestartMismatchRetirement.get(attemptId) ||
-            (handoffTable.get() && db.prepare('SELECT 1 FROM handoff_intents WHERE attempt_id=?').get(attemptId)) ||
-            !activeAttemptEpisodes.all(attemptId).length ||
-            db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?
-              AND (status NOT IN ('selected','skipped') OR checked_ms>?)`).get(attemptId, nowMs) ||
-            candidates.some(candidate => candidate.indexerId === row.indexer_id &&
-              digestForCandidate(candidate, request.anidb_id) === row.candidate_digest)) return null;
-        const group = getBoundRequestGroupPack(db, requestId, attemptId);
-        if (!group || !reopenBoundRequestGroupPack(db, { requestId, groupId: group.groupId, attemptId, nowMs })) return null;
-        insertRelease.run(attemptId, nowMs);
-        deactivateClaims.run(attemptId);
-        bonuses.deactivateBonuses(attemptId, nowMs);
-        db.prepare('INSERT INTO acquisition_unlisted_pack_releases VALUES (?,?)').run(attemptId, nowMs);
+        if (!releaseUnsentBoundPack({ requestId, candidates, nowMs, fallback })) return null;
         return getRequestGroupPack(db, requestId, nowMs);
       });
     },
@@ -876,7 +905,7 @@ export function openAcquisitionLedger(dbPath) {
         return { state: 'released_pre_dispatch' };
       });
     },
-    requestPrestartMismatchRetirement({ attemptId, hash, nowMs }) {
+    requestPrestartMismatchRetirement({ attemptId, hash, nowMs, satisfiedPack }) {
       if (!validId(attemptId) || !validHash(hash) || !validTime(nowMs)) {
         throw new TypeError('Invalid prestart mismatch retirement request');
       }
@@ -896,6 +925,16 @@ export function openAcquisitionLedger(dbPath) {
           return held('prestart_state_changed');
         }
         const existing = findStallIntent.get(attemptId);
+        const satisfied = satisfiedPack && hasFreshPackCoverage(row.request_id, satisfiedPack, nowMs) &&
+          satisfiedPack.checkedMs >= row.updated_ms && getBoundRequestGroupPack(db, row.request_id, attemptId);
+        if (satisfiedPack && !satisfied) return held('availability_evidence_stale');
+        if (satisfied && (!existing || existing.status === 'requested' && existing.satisfied_checked_ms !== null)) {
+          if (!existing) insertStallIntent.run(attemptId, normalizedHash, nowMs, nowMs, 0);
+          db.prepare(`UPDATE acquisition_stall_retirement_intents SET satisfied_checked_ms=?,updated_ms=?
+            WHERE attempt_id=? AND torrent_hash=? AND status='requested'`)
+            .run(satisfiedPack.checkedMs, nowMs, attemptId, normalizedHash);
+          return { state: 'retirement_requested' };
+        }
         if (existing) return existing.torrent_hash === normalizedHash
           ? { state: existing.status === 'requested'
             ? 'retirement_requested' : 'delete_unknown' }
@@ -927,7 +966,9 @@ export function openAcquisitionLedger(dbPath) {
         if (intent.status === 'delete_unknown') {
           return { state: 'delete_unknown', sendNow: false };
         }
-        const basis = prestartRetirementBasis(attemptId);
+        const basis = intent.satisfied_checked_ms !== null && nowMs - intent.satisfied_checked_ms <= 30_000 &&
+          intent.satisfied_checked_ms >= row.updated_ms && !requestAccessHold(db, row.request_id, false) &&
+          getBoundRequestGroupPack(db, row.request_id, attemptId) ? 'satisfied_pack' : prestartRetirementBasis(attemptId);
         if (!basis || (intent.owner_unavailable && basis !== 'owner_unavailable')) {
           return held('prestart_state_changed');
         }
@@ -962,7 +1003,7 @@ export function openAcquisitionLedger(dbPath) {
           return held('prestart_state_changed');
         }
         const intent = findStallIntent.get(attemptId);
-        const basis = intent?.owner_unavailable && orphanRelease(attemptId)
+        const basis = intent?.satisfied_checked_ms != null ? 'satisfied_pack' : intent?.owner_unavailable && orphanRelease(attemptId)
           ? 'operator_release' : prestartRetirementBasis(attemptId);
         if (!basis) return held('mismatch_not_recorded');
         if (intent?.torrent_hash !== normalizedHash ||
@@ -1084,6 +1125,10 @@ export function openAcquisitionLedger(dbPath) {
       if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');
       const row = findStallIntent.get(attemptId);
       return row ? { hash: row.torrent_hash, status: row.status } : null;
+    },
+    getSatisfiedPackRetirement(attemptId) {
+      const intent = findStallIntent.get(attemptId);
+      return intent?.satisfied_checked_ms != null ? intent.status : null;
     },
     cancelStalledRetirement({ attemptId, hash }) {
       if (!validId(attemptId) || !validHash(hash)) {

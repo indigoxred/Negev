@@ -1,5 +1,6 @@
 import { includesProvenFile } from '../availability/multipart-availability.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
+import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { probePureMovedFile } from './observe-pure-move-import.mjs';
@@ -205,34 +206,68 @@ export async function processShokoRescan({ item, ledger, importRoot,
       typeof value === 'string' && /^\d+$/.test(value))) {
       deferFile('held', 'published_identity_missing'); continue files;
     }
+    const identity = `${video.dev}:${video.ino}:${video.size}:${video.mtimeNs}`;
+    const physicalResume = ['moved', 'physical'].includes(continuation?.phase) && continuation.identity === identity &&
+      continuation.sourcePath === sourcePath && continuation.priorFileId === (prior?.fileId ?? null) &&
+      nowMs >= continuation.checkedMs && nowMs - continuation.checkedMs < MOVED_LOOKUP_MS ? continuation : null;
+    const probeProgress = new Map(physicalResume?.probeProgress ?? []);
+    const checkedHere = new Set();
+    const matchesHere = new Map();
+    const staleCompetitors = new Map();
+    const remember = (checkpoint) => ({ ...checkpoint, identity, sourcePath,
+      priorFileId: prior?.fileId ?? null, checkedMs: physicalResume?.checkedMs ?? nowMs,
+      probeProgress: [...probeProgress].slice(-120) });
     let physicalProbes = 0;
-    const physicallyMatches = async (file) => {
+    const cutoff = () => physicalProbes > 0 && probeMs >= PROBE_MS;
+    const probeLocation = async (location) => {
+      if (location?.IsAccessible !== true) return false;
+      const source = location.AbsolutePath;
+      const filePath = source === sourcePath ? local : localPath(source, shokoMount);
+      if (!filePath) return false;
+      if (cutoff()) return null;
+      physicalProbes++;
+      const probeStarted = performance.now();
+      const probeClock = now();
+      try {
+        const probe = await probeImpl({ filePath, allowedRoot:
+          source === sourcePath ? importRoot : shokoMount.localRoot, expectedSize: video.size });
+        return probe?.state === 'candidate' && probe.candidateKey === identity;
+      } catch { return false; }
+      finally { probeMs += Math.max(performance.now() - probeStarted, now() - probeClock); }
+    };
+    const physicallyMatches = async (file, refresh = false) => {
       if (!Array.isArray(file?.Locations) || file.Locations.length > 20) return false;
-      for (const location of file.Locations) {
-        if (location?.IsAccessible !== true) continue;
-        const source = location.AbsolutePath;
-        const filePath = source === sourcePath ? local : localPath(source, shokoMount);
-        if (!filePath) continue;
-        if (physicalProbes > 0 && probeMs >= PROBE_MS) return null;
-        physicalProbes++;
-        const probeStarted = performance.now();
-        const probeClock = now();
-        let probe;
-        try { probe = await probeImpl({filePath, allowedRoot:
-          source === sourcePath ? importRoot : shokoMount.localRoot,
-          expectedSize: video.size}); } catch { continue; }
-        finally { probeMs += Math.max(performance.now() - probeStarted, now() - probeClock); }
-        if (probe?.state === 'candidate' && probe.candidateKey ===
-          `${video.dev}:${video.ino}:${video.size}:${video.mtimeNs}`) return true;
+      const key = createHash('sha256').update(JSON.stringify([file.ID, file.Size,
+        file.Locations.map(location => [location?.AbsolutePath, location?.IsAccessible === true])])).digest('hex');
+      const progress = refresh ? null : probeProgress.get(key);
+      if (progress?.matched !== undefined) {
+        matchesHere.set(file.ID, { key, location: file.Locations[progress.matched] });
+        return true;
       }
+      for (let offset = progress?.next ?? 0; offset < file.Locations.length; offset++) {
+        const location = file.Locations[offset];
+        const matched = await probeLocation(location);
+        if (matched === null) { probeProgress.set(key, { next: offset }); return null; }
+        if (!matched) continue;
+        probeProgress.set(key, { matched: offset });
+        checkedHere.add(key);
+        matchesHere.set(file.ID, { key, location });
+        return true;
+      }
+      probeProgress.set(key, { next: file.Locations.length });
+      if (progress?.next > 0) staleCompetitors.set(key, file);
       return false;
     };
-    const movedResume = continuation?.phase === 'moved' &&
-      continuation.sourcePath === sourcePath && continuation.priorFileId === (prior?.fileId ?? null) &&
-      nowMs >= continuation.checkedMs &&
-      nowMs - continuation.checkedMs < MOVED_LOOKUP_MS && await sourceAbsent(local) ? continuation : null;
+    const confirmMatch = async (fileId) => {
+      const matched = matchesHere.get(fileId);
+      return matched ? checkedHere.has(matched.key) || await probeLocation(matched.location) : false;
+    };
+    const movedResume = physicalResume?.phase === 'moved' && await sourceAbsent(local) ? physicalResume : null;
+    if (physicalResume?.phase === 'moved' && !movedResume) probeProgress.clear();
     let matches = [];
-    if (!movedResume) {
+    // A resumed lookup still checks source absence on disk. Re-read the
+    // provider source page only when that page owns the current candidates.
+    if (!movedResume || movedResume.progress.step === 'path') {
       try { matches = await readFile({ sourcePath }); }
       catch { matches = null; }
     }
@@ -260,20 +295,55 @@ export async function processShokoRescan({ item, ledger, importRoot,
         exactLink: file => exactLink(file, anidbId, video.episodeIds, true), physicallyMatches,
       });
       if (moved.state === 'continuing') {
-        resume = { phase: 'moved', progress: moved.progress, sourcePath,
-          priorFileId: prior?.fileId ?? null, checkedMs: movedResume?.checkedMs ?? nowMs };
+        resume = remember({ phase: 'moved', progress: moved.progress });
         break files;
       }
       if (moved.state === 'unavailable') {
         deferFile('held', 'shoko_provider_unavailable'); continue;
       }
-      if (moved.state === 'probe_cutoff') {
-        deferFile('awaiting_shoko', 'shoko_recovery_continuation'); continue;
-      }
       if (moved.state === 'ambiguous') {
+        // Reconfirm a previously positive pathname before parking the file
+        // for review. It may have disappeared between two bounded slices.
+        const vanished = [];
+        let interrupted = false;
+        for (const fileId of new Set(moved.fileIds)) {
+          if (!matchesHere.has(fileId)) continue;
+          const confirmed = await confirmMatch(fileId);
+          if (confirmed === null) { interrupted = true; break; }
+          if (!confirmed) vanished.push(matchesHere.get(fileId).key);
+        }
+        if (interrupted || vanished.length) {
+          for (const key of vanished) probeProgress.delete(key);
+          const previous = movedResume?.progress;
+          const progress = (previous?.step === 'ids' || previous?.step === 'confirm') && previous.ids
+            ? { step: 'ids', ids: previous.ids } : { step: matches.length ? 'path' : 'basename' };
+          resume = remember({ phase: 'moved', progress });
+          break files;
+        }
         reviewHold('shoko_identity_ambiguous'); review = true; continue;
       }
       if (moved.state === 'linked' && (!prior || prior.fileId === moved.fileId)) {
+        const confirmed = await confirmMatch(moved.fileId);
+        if (confirmed === null) {
+          resume = remember({ phase: 'moved', progress: movedResume?.progress ??
+            { step: matches.length ? 'path' : 'basename' } });
+          break files;
+        }
+        if (!confirmed) {
+          deferFile('awaiting_shoko', 'published_file_unverified'); continue;
+        }
+        // A different Shoko ID can gain a hardlink to this inode without
+        // changing its location metadata. Old misses only advance the search.
+        for (const competitor of staleCompetitors.values()) {
+          if (competitor.ID === moved.fileId) continue;
+          const competingMatch = await physicallyMatches(competitor, true);
+          if (competingMatch === null) {
+            resume = remember({ phase: 'moved', progress: movedResume?.progress ??
+              { step: matches.length ? 'path' : 'basename' } });
+            break files;
+          }
+          if (competingMatch) { reviewHold('shoko_identity_ambiguous'); review = true; continue files; }
+        }
         if (movedResume && !await sourceAbsent(local)) {
           deferFile('awaiting_shoko', 'shoko_processing'); continue;
         }
@@ -294,10 +364,10 @@ export async function processShokoRescan({ item, ledger, importRoot,
       deferFile('awaiting_shoko',matches.length ? 'shoko_file_mismatch' : 'shoko_processing'); continue files;
     }
     const file = exact[0];
-    const physical = await physicallyMatches(file);
+    const physical = await physicallyMatches(file) && await confirmMatch(file.ID);
     if (!physical) {
-      deferFile('awaiting_shoko', physical === null
-        ? 'shoko_recovery_continuation' : 'published_file_unverified');
+      if (physical === null) { resume = remember({ phase: 'physical' }); break files; }
+      deferFile('awaiting_shoko', 'published_file_unverified');
       continue files;
     }
     if (prior && prior.fileId !== file.ID) {
@@ -387,7 +457,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
       progress: { fileIndex: index, resume, review, pending, deferred },
       nextDueMs: finishedMs + 60_000, nowMs: finishedMs });
     if (review) return { state: 'rescan_unresolved', requestId, attemptId };
-    return { ...(deferred ?? { state: pending ?? 'awaiting_shoko' }), requestId, attemptId };
+    return { ...(deferred ?? (['moved', 'physical'].includes(resume?.phase)
+      ? { state: 'awaiting_shoko', reason: 'shoko_recovery_continuation' }
+      : { state: pending ?? 'awaiting_shoko' })), requestId, attemptId };
   }
   ledger.clearSweep?.(attemptId);
   if (review) {

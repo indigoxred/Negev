@@ -31,7 +31,8 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       typeof authorizeRequester !== 'function') {
     throw new TypeError('Invalid held-request configuration');
   }
-  return async ({ requesterId, anidbId, scope, episodeIds, requestKey, releaseMode = 'auto', authorizeCommit }) => {
+  return async ({ requesterId, anidbId, scope, episodeIds, requestKey, releaseMode = 'auto', authorizeCommit,
+    allowAutomaticWatch = false }) => {
     if (authorizeCommit !== undefined && typeof authorizeCommit !== 'function') return held('invalid_request');
     if (!['auto','manual','auto_review'].includes(releaseMode)) return held('invalid_request');
     if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
@@ -94,7 +95,8 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     // Auto review selects a release only when there are current targets.
     // A watch without targets is already automatic; explicit Manual stays held.
     if (releaseMode === 'manual' && missingIds.length === 0) {
-      return held('release_selection_requires_targets');
+      if (!allowAutomaticWatch || !intent.monitorFuture) return held('release_selection_requires_targets');
+      releaseMode = 'auto';
     }
     // Interactive authorization is synchronous here: no provider await may
     // separate the initiating-session check from the durable write.

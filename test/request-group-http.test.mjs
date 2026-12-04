@@ -31,7 +31,7 @@ const payload = {
   residualMode: 'auto', extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 200, episodeId: 2 }],
 };
 
-async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true } = {}) {
+async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, seasonState } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-request-group-'));
   const dbPath = path.join(dir, 'negev.sqlite');
   const accounts = openAccountLedger(dbPath);
@@ -40,8 +40,14 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true } 
   const today = () => '2026-12-03';
   const now = () => Date.parse(today());
   const known = ({ anidbId }) => catalogue.has(anidbId);
-  const available = new Set();
-  const loadDetail = async ({ anidbId }) => catalogue.get(anidbId);
+  const available = new Set(seasonState === 'airing' ? [1] : []);
+  const loadDetail = async ({ anidbId }) => {
+    const detail = catalogue.get(anidbId);
+    if (anidbId !== 100 || !seasonState) return detail;
+    if (seasonState === 'airing') return { ...detail, endDate: null, episodeCount: 2 };
+    const airDate = '2026-12-18';
+    return { ...detail, airDate, endDate: null, episodes: detail.episodes.map(entry => ({ ...entry, airDate })) };
+  };
   const recentlyAvailable = ({ episodeId }) => available.has(episodeId);
   const prepareRequest = createHeldRequestSubmitter({ now, today, loadDetail, recentlyAvailable,
     confirmKnownTitle: known, ledger: { ...requests, submit: submission => ({ state: 'prepared', submission }) },
@@ -85,6 +91,24 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true } 
   const submit = (input = payload) =>
     app.inject({ method: 'POST', url: '/api/request-groups', headers, payload: input });
   return { app, headers, submit, accounts, requests, available, wakeups, now };
+}
+
+for (const seasonState of ['upcoming', 'airing']) {
+  test(`HTTP keeps the ${seasonState} watch when the user picks a separate Manual extra`, async t => {
+    const { requests, submit, now } = await fixture(t, { seasonState });
+    const saved = await submit({ ...payload, releaseMode: 'manual', residualMode: 'manual',
+      extras: [{ anidbId: 200, episodeId: 2 }] });
+    assert.equal(saved.statusCode, 202, saved.body);
+    const { group } = saved.json();
+    assert.ok(group.parentRequestId);
+    assert.equal(requests.findActiveWatch({ requesterId: 1, anidbId: 100 }), group.parentRequestId);
+    assert.deepEqual(requests.getRequest(group.parentRequestId).episodeIds, []);
+    assert.equal(requests.getReleaseControl(group.parentRequestId, now()).mode, 'auto');
+    assert.equal(group.parentNeedsReleaseChoice, false);
+    assert.equal(group.packState, 'fallback');
+    assert.equal(group.extras[0].status, 'manual_required');
+    assert.equal(requests.getReleaseControl(group.extras[0].requestId, now()).mode, 'manual');
+  });
 }
 
 test('HTTP saves exact season and extra requests in one group, then replays without a duplicate', async t => {

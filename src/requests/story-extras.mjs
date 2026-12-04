@@ -15,15 +15,22 @@ const safeDetail = detail => detail?.state === 'details' && detail.complete === 
   typeof detail.restricted === 'boolean' && usableTitle(detail.title);
 const unavailable = () => ({ availability: 'pending_verification', eligibleAfterMs: null, request: null });
 const componentLabel = /^(?:part|disc|disk|segment)\s+[1-9]\d*(?:\s*(?:of|\/)\s*[1-9]\d*)?$/i;
+const movieComponent = (detail, episode) => detail.kind === 'movie' && episode.type === 'Episode' &&
+  typeof episode.title === 'string' && componentLabel.test(episode.title.trim()) && (/(?:of|\/)\s*\d/i.test(episode.title) ||
+    detail.episodes.filter(entry => entry.type === 'Episode').length > 1);
 
 function releasePlan(detail, episode, today) {
   const episodeDate = parsePartialDate(episode.airDate);
   if (episode.airDate && !episodeDate) return unavailable();
-  const scheduled = [episodeDate?.last, parsePartialDate(detail.airDate, true)?.last]
+  // A dated complete film edition has its own release. Another edition can
+  // still be upcoming, without making this exact entry's date uncertain.
+  const datedFilm = detail.kind === 'movie' && episode.type === 'Episode' && exactDate(episode.airDate);
+  const scheduled = [episodeDate?.last, parsePartialDate(detail.airDate, !datedFilm)?.last]
     .filter(Boolean).sort().at(-1);
   const due = scheduled > today ? scheduled : null;
   const effectiveDay = due ?? today;
-  const releaseState = requestReleaseState(detail, effectiveDay);
+  const inferred = requestReleaseState(datedFilm ? { ...detail, episodes: [episode] } : detail, effectiveDay);
+  const releaseState = datedFilm && inferred === 'airing' ? 'completed' : inferred;
   if (!['airing', 'completed'].includes(releaseState)) return unavailable();
   const intent = planRequest({ detail, releaseState,
     scope: 'episodes', episodeIds: [episode.id], today: effectiveDay });
@@ -36,7 +43,7 @@ function releasePlan(detail, episode, today) {
 export function prepareStoryExtra({ option, detail, today, nowMs, releaseMode }) {
   if (!safeDetail(detail) || option.anidbId !== detail.anidbId) return unavailable();
   const episode = detail.episodes.find(row => row.id === option.episodeId);
-  if (!['Episode', 'Special'].includes(episode?.type)) return unavailable();
+  if (!['Episode', 'Special'].includes(episode?.type) || movieComponent(detail, episode)) return unavailable();
   const planned = releasePlan(detail, episode, today);
   const { availability, eligibleAfterMs } = planned;
   // Store an exact address even if the publication date is still unknown.
@@ -69,7 +76,9 @@ export async function readStoryExtraReleaseChecks({ targets, loadPage, today }) 
 function checkEpisode(episodes, episodeId, detail, today) {
   if (!episodes) return { state: 'held', reason: 'detail_unavailable' };
   const episode = episodes.get(episodeId);
-  if (!['Episode', 'Special'].includes(episode?.type)) return { state: 'held', reason: 'target_missing' };
+  if (!['Episode', 'Special'].includes(episode?.type) || movieComponent(detail, episode)) {
+    return { state: 'held', reason: 'target_missing' };
+  }
   const planned = releasePlan(detail, episode, today);
   if (planned.availability === 'missing') return { state: 'authorized', restricted: detail.restricted };
   return { state: 'held', reason: planned.availability === 'upcoming'
@@ -110,8 +119,7 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
         episode.type === (ownSeason ? 'Special' : 'Episode'));
       // AniDB can list a full film alongside the numbered entries of its
       // split edition. One component does not satisfy a selected film.
-      const episodes = detail.kind === 'movie' && !ownSeason && entries.length > 1
-        ? entries.filter(episode => !componentLabel.test(episode.title.trim())) : entries;
+      const episodes = entries.filter(episode => !movieComponent(detail, episode));
       return Promise.all(episodes.map(async episode => {
         const available = await recentlyAvailable({ anidbId: detail.anidbId, episodeId: episode.id });
         const plan = available ? null : releasePlan(detail, episode, currentDate);

@@ -97,8 +97,37 @@ export function checkRelatedInstallment(evidence = {}) {
   return checkRelatedFileCoordinates(evidence, new Map());
 }
 
+export function checkSelectedBonusInstallment({ detail, file, related, parentRelated, parentTitle,
+  parentAliases = [], requestedAliases = [] }) {
+  const anidbId = detail?.anidbId;
+  const name = path.posix.basename(file.name);
+  // The enclosing pack directory can legitimately name the parent season.
+  // Retain explicit installment labels in directories belonging to the extra.
+  const directories = file.name.split('/').slice(0, -1);
+  if (directories.length && parentRelated?.anidbId !== anidbId && Array.isArray(parentRelated?.items) &&
+      Array.isArray(requestedAliases) &&
+      matchesTrustedReleaseTitle(directories[0], parentTitle, ...parentAliases)) {
+    const parentScope = { ...parentRelated, items: [...parentRelated.items.filter(item => item?.anidbId !== anidbId),
+      { anidbId, title: detail?.title, aliases: requestedAliases.slice(0, 20) }] };
+    const parentFolder = checkRelatedInstallment({ anidbId: parentRelated.anidbId, requestedTitle: parentTitle,
+      requestedAliases: parentAliases, related: parentScope, fileNames: [directories[0]] });
+    if (parentFolder.state === 'related_title_clear') directories.shift();
+  }
+  const evidence = { anidbId, requestedTitle: detail?.title, requestedAliases,
+    specialTargets: requestedSpecialTargets(detail, anidbId, file.episodeIds),
+    fileNames: [name, ...directories],
+    plannedFiles: [{ ...file, name }] };
+  const checked = checkRelatedInstallment({ ...evidence, related });
+  if (checked.state !== 'related_title_clear' || !parentRelated || parentRelated.anidbId === anidbId) return checked;
+  const siblings = Array.isArray(parentRelated.items) ? parentRelated.items.filter(item => item?.anidbId !== anidbId) : null;
+  // These are the parent's edges. Their labels can contradict the file, but
+  // their sequel/prequel direction says nothing about the extra's season.
+  return checkRelatedFileCoordinates({ ...evidence,
+    related: { ...parentRelated, anidbId, items: siblings } }, new Map(), false);
+}
+
 function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases = [], related,
-  releaseTitle, fileNames, plannedFiles, specialTargets = new Map() }, excludedSpecials) {
+  releaseTitle, fileNames, plannedFiles, specialTargets = new Map() }, excludedSpecials, compareSeasons = true) {
   const titleOnly = fileNames === undefined && typeof releaseTitle === 'string' && releaseTitle.trim();
   if (!Number.isSafeInteger(anidbId) || anidbId < 1 ||
       typeof requestedTitle !== 'string' || !requestedTitle.trim() ||
@@ -157,7 +186,7 @@ function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases
     item.relation?.toLowerCase() === 'sequel');
   // Some indexers label a separately catalogued sequel S02 under the first
   // installment's name. Episode numbers alone must not cross that boundary.
-  if (coordinateNames.some((name) => releaseSeasons(name, titles).some((season) =>
+  if (compareSeasons && coordinateNames.some((name) => releaseSeasons(name, titles).some((season) =>
     (namedSeason !== null && season !== namedSeason) ||
     (namedSeason === null && season > 1 && !hasPrequel && hasSequel)))) {
     return held('related_installment_mismatch');

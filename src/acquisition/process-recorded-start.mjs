@@ -6,6 +6,7 @@ import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
 import { checkAcquisitionAccess } from './acquisition-access.mjs';
 import { recoverTorrentSelection } from './recover-torrent-selection.mjs';
+import { runPrestartMismatchRetirement } from './run-prestart-mismatch-retirement.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -135,11 +136,25 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   const expected = { hash: attempt.torrentHash, category: 'negev',
     savePath: stagingSavePath(attempt.torrentHash,
       { saveRoot: qbitStagingRoot }) };
+  const retireSatisfiedPack = typeof verifyStagingRoot === 'function' &&
+    typeof acquisitions.getSatisfiedPackRetirement === 'function'
+    ? satisfiedPack => runPrestartMismatchRetirement({ ledger: acquisitions, attemptId,
+      hash: expected.hash, baseUrl: qbittorrent.baseUrl, stagingRoot: stagingHostPath,
+      saveRoot: qbitStagingRoot, verifyStagingRoot, fetchImpl, now, satisfiedPack,
+      sessionGate: { get: async () => ({ state: 'authenticated', sessionId: qbittorrent.sessionId }) } })
+    : undefined;
+  const pendingRemoval = acquisitions.getSatisfiedPackRetirement?.(attemptId);
+  if (pendingRemoval === 'delete_unknown') return retireSatisfiedPack?.() ?? held('staging_root_unverified');
+  if (pendingRemoval === 'requested') {
+    // An interrupted pre-send intent cannot authorize a delete from old proof.
+    const cancelled = acquisitions.cancelStalledRetirement({ attemptId, hash: expected.hash });
+    if (cancelled.state !== 'retirement_cancelled') return cancelled;
+  }
   return start({ ledger: acquisitions, attemptId, expected, authorizeRequest,
     hostPath: stagingHostPath, inspectMounts, verifyStagingRoot, realpathImpl,
     saveRoot: qbitStagingRoot,
     baseUrl: qbittorrent.baseUrl, sessionId: qbittorrent.sessionId,
     readRequest: (id) => requests.getRequest(id), readEvidence, readPublicCoverage,
     readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership,
-    publicLibraryIds, fetchImpl, renewQbittorrent, now });
+    publicLibraryIds, fetchImpl, renewQbittorrent, now, retireSatisfiedPack });
 }

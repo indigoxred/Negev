@@ -4,7 +4,7 @@ import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
-import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planTorrentTargets } from './plan-torrent-targets.mjs';
+import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -140,13 +140,14 @@ export async function previewRequestCandidate({ requestId, candidate,
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
   }
   const bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
-    offlineLookup, loadDetail, readStoryRelations, readOwnership: readBonusOwnership,
+    offlineLookup, loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: readBonusOwnership,
     allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
   if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
   const mainPrepared = { ...prepared, files: bonus.mainFiles };
-  const plan = planTorrentTargets({ request, detail, prepared: mainPrepared,
+  if (offlineLookup) offlineCache ??= new Map();
+  const plan = await planWithStandaloneSpecialPrediction({ request, detail, prepared: mainPrepared,
     releaseTitle: candidate.title, trustedTitle: firstQuery,
-    allowTitleMetadataVariation: !verifiedIdentity });
+    allowTitleMetadataVariation: !verifiedIdentity }, offlineLookup, offlineCache);
   if (readRelatedTitles) {
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,

@@ -1,12 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkRelatedInstallment } from '../src/acquisition/related-installment-guard.mjs';
+import { checkRelatedInstallment, checkSelectedBonusInstallment } from '../src/acquisition/related-installment-guard.mjs';
 import { previewRequestCandidate } from '../src/acquisition/request-candidate-preflight.mjs';
 
 const related = { state: 'related_titles', anidbId: 424, items: [
   { anidbId: 468, title: 'Yokohama Kaidashi Kikou: Quiet Country Cafe',
     relation: 'Sequel' },
 ] };
+
+test('selected extra evaluates its own aliases, nested labels and relation direction', () => {
+  const inputs = { detail: { anidbId: 43, title: 'Side Story (2025)' },
+    requestedAliases: ['Side Story Season 2'], parentTitle: 'Example Season 1',
+    related: { state: 'related_titles', anidbId: 43, items: [
+      { anidbId: 44, title: 'Independent New Arc', relation: 'Sequel' }] },
+    parentRelated: { state: 'related_titles', anidbId: 42, items: [
+      { anidbId: 43, title: 'Side Story (2025)', relation: 'Side Story' },
+      { anidbId: 45, title: 'Example New Arc', relation: 'Sequel' }] } };
+  for (const name of ['Side Story Season 3 - 01.mkv',
+    'Side Story Season 3/Side Story Season 2 - 01.mkv',
+    'Extras/Season 3/Side Story Season 2 - 01.mkv',
+    'Extras/Independent New Arc/Side Story Season 2 - 01.mkv']) {
+    assert.equal(checkSelectedBonusInstallment({ ...inputs, file: { name, episodeIds: [3001] } }).reason,
+      'related_installment_mismatch', name);
+  }
+  const name = 'Example Season 1 Complete Batch/Extras/Side Story S02E01.mkv';
+  assert.equal(checkSelectedBonusInstallment({ ...inputs, file: { name, episodeIds: [3001] } }).state,
+    'related_title_clear');
+});
 
 test('holds a separately listed sequel before stopped submission', () => {
   assert.deepEqual(checkRelatedInstallment({ anidbId: 424,
