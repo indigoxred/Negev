@@ -1,18 +1,20 @@
 import { filmEntryRequestState } from './season-availability-presentation.mjs';
 import { episodeScheduleLabel } from './episode-schedule.mjs';
+import { createEpisodeRows } from './detail-episode-rows.mjs';
 
 export function createDetailEpisodeControls(view) {
   const { api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, refreshAvailabilitySummary, requestKeys, state, Event = globalThis.Event } = view;
   // One explicit check at a time: a pending or incomplete public observation
   // is Unknown, never a claim that an episode is missing.
   if (pager.episodes.length > 0 && !notReleased) {
+    const series = data.kind === 'series';
     const check = element('div', undefined, 'availability-check');
-    if (pager.episodes.some((episode) => episode.availability)) {
+    if (!series && pager.episodes.some((episode) => episode.availability)) {
       check.append(element('p',
         'Playable labels use recent, verified public Plex evidence. Unlabelled episodes are not confirmed yet.',
         'muted'));
     }
-    const label = element('label', data.kind === 'movie' ? 'Film entry' : 'Episode or Special');
+    const label = element('label', 'Film entry');
     const select = element('select');
     const episodeGroup = element('optgroup');
     episodeGroup.label = data.kind === 'movie' ? 'Film entries' : 'Episodes';
@@ -28,10 +30,9 @@ export function createDetailEpisodeControls(view) {
       placeholder.value = '';
       select.append(placeholder);
     }
-    const optionText = (episode) => {
-      const schedule = data.kind === 'series' && episode.type === 'Episode'
-        ? episodeScheduleLabel(episode, data.scheduleAsOf ??
-          data.regularSchedule?.asOf) : '';
+    const scheduleLabel = episode => series && episode.type === 'Episode'
+      ? episodeScheduleLabel(episode, data.scheduleAsOf ?? data.regularSchedule?.asOf) : '';
+    const entryLabel = (episode) => {
       const special = episode.type === 'Special';
       const primary = episode.type === 'Episode' || special;
       const title = episode.title?.trim();
@@ -39,17 +40,61 @@ export function createDetailEpisodeControls(view) {
         data.kind === 'movie' && episode.type === 'Episode' ? `Film entry ${episode.number}` : `${episode.type} ${episode.number}`;
       const generic = !title || title.toLowerCase() === `episode ${episode.number}` ||
         special && /^(?:episode\s+)?s\s*0*\d+$/i.test(title);
-      return (primary ? `${fallback}${generic ? '' : ` · ${title}`}` : generic ? fallback : title) +
-      `${schedule ? ` · ${schedule}` : ''}` +
-      `${episode.availability === 'available' ?
-        episode.availabilityNote === 'alternate_card'
-          ? ' · Playable in Plex; episode card not linked to this episode'
-          : ' · Playable in Plex' :
-        episode.availability === 'previously_available'
-          ? ' · Previously playable; recheck needed' : ''}`;
+      return primary ? `${fallback}${generic ? '' : ` · ${title}`}` : generic ? fallback : title;
     };
+    const availabilityLabel = episode => episode.availability === 'available' ?
+        episode.availabilityNote === 'alternate_card'
+          ? 'Playable in Plex; episode card not linked to this episode'
+          : 'Playable in Plex' :
+        episode.availability === 'previously_available'
+          ? 'Previously playable; recheck needed' : '';
+    const optionText = episode =>
+      [entryLabel(episode), scheduleLabel(episode), availabilityLabel(episode)].filter(Boolean).join(' · ');
+    const checkAvailability = async (episode, result, render) => {
+      result.textContent = 'Checking the public library…';
+      try {
+        const status = await api(`/api/catalogue/${item.anidbId}/episodes/${episode.id}/availability?kind=${data.kind}`);
+        if (!isCurrentDetail()) return;
+        if (status.state === 'available') {
+          episode.availability = status.state;
+          episode.availabilityNote = status.presentation === 'alternate_card' ? 'alternate_card' : undefined;
+          render();
+          refreshAvailabilitySummary();
+          view.refreshRequestAction();
+          view.refreshSelectedRequestAction();
+        }
+        result.textContent = status.state === 'available' ?
+          status.presentation === 'alternate_card'
+            ? 'Playable in Plex; episode card not linked to this entry'
+            : 'Playable in Plex' :
+          'This entry could not be verified now. The season result above is unchanged.';
+      } catch {
+        if (isCurrentDetail()) result.textContent = 'Availability check is temporarily unavailable';
+      }
+    };
+    const saveEpisode = async (episode, selection, description) => {
+      if (!isCurrentDetail() || !state.user) return;
+      const scope = { userId: state.user.id, anidbId: item.anidbId, selection };
+      try {
+        const requestKey = requestKeys.pending(scope);
+        const saved = await api('/api/requests', { method: 'POST',
+          body: JSON.stringify({ anidbId: item.anidbId, scope: 'episodes',
+            episodeIds: [episode.id], requestKey }) });
+        requestKeys.saved(scope, requestKey);
+        if (!isCurrentDetail()) return;
+        message(`Request #${saved.requestId} saved for ${description}. ${currentAcquisitionNotice()}`);
+        loadRequests();
+      } catch (error) { if (isCurrentDetail()) message(error.message, true); }
+    };
+    const seriesRows = series ? createEpisodeRows({ element, entryLabel, scheduleLabel,
+      availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail,
+      canSave: typeof data.restricted === 'boolean' && data.requestsOpen !== false }) : null;
     const appendOptions = (episodes) => {
       for (const episode of episodes) {
+        if (seriesRows && (episode.type === 'Episode' || episode.type === 'Special')) {
+          seriesRows.append(episode);
+          continue;
+        }
         const option = element('option', optionText(episode));
         option.value = String(episode.id);
         if (episode.type === 'Episode') {
@@ -73,19 +118,7 @@ export function createDetailEpisodeControls(view) {
           view.filmChoiceSelect.append(option.cloneNode(true));
         }
       }
-    };
-    const updateOption = (picker, episodeId, availability, presentation) => {
-      const episode = pager.episodes.find((entry) => entry.id === episodeId);
-      const option = [...picker.options].find((entry) => entry.value === String(episodeId));
-      if (episode && option) {
-        episode.availability = availability;
-        episode.availabilityNote = presentation === 'alternate_card'
-          ? 'alternate_card' : undefined;
-        option.textContent = optionText(episode);
-        refreshAvailabilitySummary();
-        view.refreshRequestAction();
-        view.refreshSelectedRequestAction();
-      }
+      seriesRows?.refresh();
     };
     appendOptions(pager.episodes);
     label.append(select);
@@ -99,24 +132,13 @@ export function createDetailEpisodeControls(view) {
         button.disabled = !picker.value;
       });
       button.addEventListener('click', async () => {
-        if (!picker.value || !isCurrentDetail()) return;
+        const episode = pager.episodes.find(entry => String(entry.id) === picker.value);
+        if (!episode || picker.disabled || !isCurrentDetail()) return;
+        const option = [...picker.options].find(entry => entry.value === String(episode.id));
         button.disabled = true;
         picker.disabled = true;
-        result.textContent = 'Checking the public library…';
         try {
-          const status = await api(`/api/catalogue/${item.anidbId}/episodes/${picker.value}/availability?kind=${data.kind}`);
-          if (!isCurrentDetail()) return;
-          if (status.state === 'available') {
-            updateOption(picker, Number(picker.value), status.state, status.presentation);
-          }
-          picker.dispatchEvent(new Event('change'));
-          result.textContent = status.state === 'available' ?
-            status.presentation === 'alternate_card'
-              ? 'Playable in Plex; episode card not linked to this entry'
-              : 'Playable in Plex' :
-            'This entry could not be verified now. The season result above is unchanged.';
-        } catch {
-          if (isCurrentDetail()) result.textContent = 'Availability check is temporarily unavailable';
+          await checkAvailability(episode, result, () => { option.textContent = optionText(episode); });
         } finally {
           button.disabled = !picker.value;
           picker.disabled = false;
@@ -124,51 +146,10 @@ export function createDetailEpisodeControls(view) {
       });
       return { button, result };
     }
-    const primaryCheck = buildAvailabilityCheck(select, data.kind === 'series'
-      ? 'Check selected episode' : 'Check selected film entry');
+    const primaryCheck = buildAvailabilityCheck(select, 'Check selected film entry');
     const actions = element('div', undefined, 'episode-check-actions');
     actions.append(primaryCheck.button);
     check.append(label, actions, primaryCheck.result);
-    if (data.kind === 'series' && typeof data.restricted === 'boolean') {
-      const requestSelected = element('button', 'Request selected episode');
-      let requesting = false;
-      const updateSelection = () => {
-        const episode = pager.episodes.find((entry) => String(entry.id) === select.value);
-        requestSelected.disabled = requesting ||
-          !['Episode', 'Special'].includes(episode?.type) ||
-          episode?.availability === 'available' ||
-          episode?.type === 'Episode' &&
-            episodeScheduleLabel(episode, data.scheduleAsOf ??
-              data.regularSchedule?.asOf).startsWith('Upcoming');
-        requestSelected.textContent = episode?.type === 'Special'
-          ? 'Request this Special' : 'Request this episode';
-      };
-      select.addEventListener('change', updateSelection);
-      updateSelection();
-      requestSelected.addEventListener('click', async () => {
-        if (requesting) return;
-        const episode = pager.episodes.find((entry) => String(entry.id) === select.value);
-        if (!['Episode', 'Special'].includes(episode?.type) ||
-            episode.availability === 'available' ||
-            episode.type === 'Episode' &&
-              episodeScheduleLabel(episode, data.scheduleAsOf ??
-                data.regularSchedule?.asOf).startsWith('Upcoming')) return;
-        const scope = { userId: state.user.id, anidbId: item.anidbId,
-          selection: `episode-${episode.id}` };
-        requesting = true;
-        updateSelection();
-        try {
-          const saved = await api('/api/requests', { method: 'POST',
-            body: JSON.stringify({ anidbId: item.anidbId, scope: 'episodes',
-              episodeIds: [episode.id], requestKey: requestKeys.pending(scope) }) });
-          requestKeys.saved(scope);
-          message(`Request #${saved.requestId} saved for ${episode.type.toLowerCase()} ${episode.number}. ${currentAcquisitionNotice()}`);
-          loadRequests();
-        } catch (error) { message(error.message, true); }
-        finally { requesting = false; updateSelection(); }
-      });
-      actions.append(requestSelected);
-    }
     if (chooseFilmEntry && typeof data.restricted === 'boolean') {
       const requestSelected = element('button', 'Request selected film entry');
       let requesting = false;
@@ -187,23 +168,15 @@ export function createDetailEpisodeControls(view) {
         const episode = pager.episodes.find((entry) => String(entry.id) === select.value);
         if (requesting || selectedFilmState() !== 'requestable' ||
             episode?.type !== 'Episode') return;
-        const scope = { userId: state.user.id, anidbId: item.anidbId,
-          selection: `film-entry-${episode.id}` };
         requesting = true;
         updateSelection();
         try {
-          const saved = await api('/api/requests', { method: 'POST',
-            body: JSON.stringify({ anidbId: item.anidbId, scope: 'episodes',
-              episodeIds: [episode.id], requestKey: requestKeys.pending(scope) }) });
-          requestKeys.saved(scope);
-          message(`Request #${saved.requestId} saved for film entry ${episode.number}. ${currentAcquisitionNotice()}`);
-          loadRequests();
-        } catch (error) { message(error.message, true); }
-        finally { requesting = false; updateSelection(); }
+          await saveEpisode(episode, `film-entry-${episode.id}`, `film entry ${episode.number}`);
+        } finally { requesting = false; updateSelection(); }
       });
       actions.append(requestSelected);
     }
-    const advanced = element('details', undefined, 'episode-tools');
+    const advanced = element(series ? 'section' : 'details', undefined, 'episode-tools');
     const supplementalCheck = element('div', undefined, 'availability-check');
     const supplementalLabel = element('label', 'Credit or preview');
     supplementalLabel.append(supplementalSelect);
@@ -215,8 +188,8 @@ export function createDetailEpisodeControls(view) {
       supplemental.hidden = supplementalGroups.size === 0;
     };
     syncGroups();
-    advanced.append(element('summary', data.kind === 'movie' ? 'Film entries and extras' : 'Episodes and extras'),
-      check, supplemental);
+    if (seriesRows) advanced.append(...seriesRows.sections, supplemental);
+    else advanced.append(element('summary', 'Film entries and extras'), check, supplemental);
     panel.append(advanced);
     if (pager.nextPage !== null) {
       const more = element('button', 'Show more episodes');
@@ -240,7 +213,7 @@ export function createDetailEpisodeControls(view) {
           else more.disabled = false;
           return true;
         } catch (error) {
-          if (notifyError) message(error.message, true);
+          if (notifyError && isCurrentDetail()) message(error.message, true);
           more.disabled = false;
           return false;
         }

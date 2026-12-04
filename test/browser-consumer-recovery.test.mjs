@@ -764,7 +764,7 @@ test('title and library controls recover from pending and failed reads without d
         assert.equal(await evaluate("document.querySelector('.season-request-trigger').disabled"),true);
         recoveryPageFails=false;
         if(surface==='retry')await evaluate("[...document.querySelectorAll('#detail > button')].find(b=>b.textContent==='Continue availability check').click()");
-        else await evaluate("document.querySelector('#detail .episode-tools').open=true;[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='Show more episodes').click()");
+        else await evaluate("[...document.querySelectorAll('#detail button')].find(b=>b.textContent==='Show more episodes').click()");
         await until("document.querySelector('.season-request-trigger')?.disabled===false");
         assert.equal(await evaluate("[...document.querySelectorAll('#detail > button')].find(b=>b.textContent==='Continue availability check').hidden"),true);
       }

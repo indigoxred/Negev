@@ -67,6 +67,8 @@ test('a single-season Auto request saves only the explicitly selected exact extr
   assert.equal(x.option(301).disabled, true, 'already playable OVA stays visible and cannot be selected');
   await choose(x.option(201));
   await choose(x.option(401));
+  assert.match(x.find('.season-extra-selection').textContent, /2 selected extras/);
+  assert.match(x.find('.season-extra-selection').textContent, /pack.*separately/);
   assert.equal(x.find('.season-request-row[data-anidb-id="44"]').children[0].disabled, true);
   await x.button('Auto-Pick').click();
   await settle();
@@ -162,7 +164,7 @@ test('a pending group key can survive reload without colliding with a season or 
   assert.notEqual(store.pending(choice), first);
 });
 
-test('episode controls separate narrative Specials from hidden credits and previews', () => {
+test('episode controls show regular episodes and story Specials above hidden credits and previews', () => {
   const panel = element(), episodes = [
     { id: 1, number: 1, type: 'Episode', title: 'The Beginning' },
     { id: 2, number: 3, type: 'Credit', title: 'Ending 1a' },
@@ -172,14 +174,86 @@ test('episode controls separate narrative Specials from hidden credits and previ
   createDetailEpisodeControls({ api: async () => ({ state: 'unknown' }), data: { kind: 'series', restricted: false },
     element, isCurrentDetail: () => true, item: { anidbId: 42 }, panel,
     pager: { episodes, nextPage: null }, notReleased: false });
-  const group = (name) => panel.querySelectorAll('optgroup').find(node => node.label === name);
-  assert.match(group('Episodes')?.textContent, /The Beginning/);
-  assert.match(group('Season extras')?.textContent, /Special S21/);
+  assert.match(panel.querySelector('.episode-regular')?.textContent, /Episodes.*The Beginning/);
+  assert.match(panel.querySelector('.episode-story-extras')?.textContent, /Season extras.*Special S21/);
   const supplemental = panel.querySelector('.episode-supplemental');
   assert.equal(supplemental.open, false);
   assert.match(supplemental.textContent, /Ending 1a/);
   assert.match(supplemental.textContent, /First Preview/);
   assert.equal(supplemental.querySelectorAll('button').length, 1, 'supplemental entries can only be checked');
+});
+
+test('visible episode actions check and request exact entries while preserving Plex proof', async () => {
+  const panel = element(), calls = [], messages = [];
+  let result, current = true;
+  const episodes = [
+    { id: 101, number: 1, type: 'Episode', title: 'Playable', availability: 'available' },
+    { id: 102, number: 2, type: 'Episode', title: 'Missing', airDate: '2026-01-01' },
+    { id: 103, number: 3, type: 'Episode', title: 'Upcoming', airDate: '2027-01-01' },
+    { id: 221, number: 21, type: 'Special', title: 'After the Journey' },
+  ];
+  const scope = { userId: 7, anidbId: 42, selection: 'episode-221' };
+  createDetailEpisodeControls({
+    api: async (url, init) => {
+      calls.push([url, init?.body && JSON.parse(init.body)]);
+      return init ? { requestId: 18 } : result;
+    },
+    data: { kind: 'series', restricted: false, scheduleAsOf: '2026-11-30' },
+    isCurrentDetail: () => current, element, item: { anidbId: 42 }, panel,
+    pager: { episodes, nextPage: null }, notReleased: false,
+    state: { user: { id: 7 } }, message: text => messages.push(text),
+    currentAcquisitionNotice: () => '', refreshAvailabilitySummary() {}, refreshRequestAction() {},
+    refreshSelectedRequestAction() {}, loadRequests() {},
+    requestKeys: { pending(value) { assert.deepEqual(value, scope); return 'stable-key'; },
+      saved(value, key) { assert.deepEqual(value, scope); assert.equal(key, 'stable-key'); } },
+  });
+  const row = id => panel.querySelector(`.episode-entry[data-episode-id="${id}"]`);
+  const buttons = id => row(id).querySelectorAll('button');
+  assert.deepEqual(calls, [], 'displaying episode rows does not query Plex');
+  assert.deepEqual([101, 102, 103, 221].map(id => buttons(id)[1].disabled), [true, false, true, false]);
+  result = { state: 'unknown' };
+  await buttons(101)[0].click();
+  assert.match(row(101).textContent, /Playable in Plex/);
+  assert.equal(buttons(101)[1].disabled, true);
+  result = { state: 'available', presentation: 'alternate_card' };
+  await buttons(102)[0].click();
+  assert.match(row(102).textContent, /Playable in Plex; episode card not linked/);
+  assert.equal(buttons(102)[1].disabled, true);
+  await buttons(221)[1].click();
+  current = false;
+  await buttons(221)[1].click();
+  assert.deepEqual(calls, [
+    ['/api/catalogue/42/episodes/101/availability?kind=series', undefined],
+    ['/api/catalogue/42/episodes/102/availability?kind=series', undefined],
+    ['/api/requests', { anidbId: 42, scope: 'episodes', episodeIds: [221], requestKey: 'stable-key' }],
+  ]);
+  assert.match(messages[0], /Request #18 saved for special 21/);
+});
+
+test('a success from an obsolete detail page cannot clear the newer pending exact request', async () => {
+  const panel = element(), keys = new Map(), messages = [];
+  let sequence = 0, finish, current = true;
+  const scope = { userId: 7, anidbId: 42, selection: 'episode-221' };
+  const requestKeys = createRequestKeyStore({
+    storage: { getItem: key => keys.get(key), setItem: (key, value) => keys.set(key, value),
+      removeItem: key => keys.delete(key) }, createKey: () => `key-${++sequence}`,
+  });
+  createDetailEpisodeControls({
+    api: () => new Promise(resolve => { finish = resolve; }),
+    isCurrentDetail: () => current, data: { kind: 'series', restricted: false },
+    item: { anidbId: 42 }, state: { user: { id: 7 } }, panel, element, requestKeys,
+    pager: { episodes: [{ id: 221, type: 'Special', number: 21 }], nextPage: null },
+    message: text => messages.push(text), notReleased: false,
+  });
+  const saving = panel.querySelector('.episode-entry').querySelectorAll('button')[1].click();
+  current = false;
+  assert.equal(requestKeys.pending(scope), 'key-1');
+  requestKeys.saved(scope, 'key-1');
+  assert.equal(requestKeys.pending(scope), 'key-2');
+  finish({ requestId: 18 });
+  await saving;
+  assert.equal(requestKeys.pending(scope), 'key-2');
+  assert.deepEqual(messages, []);
 });
 
 test('My Requests reads durable extras receipts on demand and pages older receipts', async () => {

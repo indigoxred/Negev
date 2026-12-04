@@ -925,9 +925,67 @@ main {
   color:var(--muted)
 }
 
+.episode-entries {
+  list-style:none;
+  margin:0 0 16px;
+  padding:0
+}
+
+.episode-entry {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px 16px;
+  padding:12px 0;
+  border-top:1px solid var(--line)
+}
+
+.episode-entry-description {
+  display:grid;
+  flex:1 1 17rem;
+  min-width:0;
+  gap:4px;
+  overflow-wrap:anywhere
+}
+
+.episode-entry .episode-check-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px
+}
+
+.episode-entry .episode-check-result {
+  flex-basis:100%;
+  margin:0
+}
+
+.episode-supplemental {
+  margin-bottom:12px
+}
+
 .season-extras-chooser {
   min-width:0;
   margin-bottom:16px
+}
+
+.season-request-heading-copy,.season-extra-selection {
+  min-width:0;
+  overflow-wrap:anywhere
+}
+
+.season-request-heading-copy p,.season-extra-selection p {
+  margin:0
+}
+
+.season-extra-selection {
+  margin:0 0 16px;
+  padding:12px;
+  border:1px solid var(--line);
+  border-radius:8px
+}
+
+.season-extra-selection p {
+  margin-top:4px
 }
 
 .season-extras-chooser>summary {
