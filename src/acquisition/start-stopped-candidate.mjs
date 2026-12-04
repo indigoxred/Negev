@@ -285,14 +285,9 @@ export async function startStoppedCandidate(options) {
       if (retireSatisfiedPack && coverage.availableEpisodeIds.length === attempt.episodeIds.length &&
           (ledger.getSelectedExtraTargets?.({ requestId: request.id, attemptId }) ?? []).some(target =>
             bonusFiles.some(file => file.anidbId === target.anidbId && file.episodeIds.includes(target.episodeId)))) {
-        const full = attempt.episodeIds.length === request.episodeIds.length ? coverage :
-          await checkedPublicCoverage(readPublicCoverage, request, now);
-        if (full.state === 'held') return full;
-        if (full.availableEpisodeIds.length === request.episodeIds.length) {
-          const access = await checkAcquisitionAccess(authorizeRequest, { requestId: request.id, attemptId });
-          if (access.state === 'held') return access;
-          return retireSatisfiedPack({ availableEpisodeIds: full.availableEpisodeIds, checkedMs: full.checkedAtMs });
-        }
+        const access = await checkAcquisitionAccess(authorizeRequest, { requestId: request.id, attemptId });
+        if (access.state === 'held') return access;
+        return retireSatisfiedPack({ availableEpisodeIds: coverage.availableEpisodeIds, checkedMs: coverage.checkedAtMs });
       }
       const remaining=selectMissingFiles(plannedFiles,attempt.episodeIds,coverage.availableEpisodeIds);
       if (remaining.state!=='missing_files') return remaining;

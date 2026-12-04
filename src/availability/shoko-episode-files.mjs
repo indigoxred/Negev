@@ -26,7 +26,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       base.search || base.hash || base.pathname !== '/' ||
       typeof apiKey !== 'string' || !apiKey ||
       !validId(anidbId) || !validId(episodeId) ||
-      !['registered', 'availability', 'first_time', 'handoff'].includes(purpose) ||
+      !['registered', 'availability', 'first_time', 'handoff', 'rescan'].includes(purpose) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof fetchImpl !== 'function' ||
       (metadataCache !== undefined && !(metadataCache instanceof Map))) throw new TypeError('Invalid Shoko episode observation');
@@ -79,6 +79,13 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
   } catch { return unavailable(); }
   if (episode?.IDs?.AniDB !== episodeId || !Array.isArray(episode.Files) ||
       episode.Files.length > 50) return unavailable();
+  if (purpose === 'rescan') {
+    // Keep every nominated record. Rescan recovery uses the exact file reads
+    // to verify links and locations, including records unavailable to Plex.
+    const fileIds = episode.Files.map(file => file?.ID);
+    return fileIds.every(validId) && new Set(fileIds).size === fileIds.length
+      ? { state: 'file_ids', fileIds } : unavailable();
+  }
   // Shoko can create an episode row before importing any file. For a first
   // acquisition, confirm its AniDB anime identity before treating it as empty.
   if (purpose === 'first_time' && episode.Files.length === 0) {

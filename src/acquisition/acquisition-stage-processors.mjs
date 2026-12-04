@@ -221,11 +221,10 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         },
         findFileIds: async ({anidbId,episodeId}) => {
           const result=await readShokoEpisodeFiles({baseUrl:shoko.baseUrl,apiKey:shoko.apiKey,
-            anidbId,episodeId,purpose:'availability',fetchImpl:providerFetchImpl});
-          // Positive IDs remain useful when an unrelated sibling is offline.
-          // This nominates bounded exact reads; it never proves absence.
-          if(result.state!=='ok')throw Error('Shoko episode unavailable');
-          return [...new Set(result.files.map(file=>file.fileId))];
+            anidbId,episodeId,purpose:'rescan',fetchImpl:providerFetchImpl});
+          if(result.state==='not_imported')return [];
+          if(result.state!=='file_ids')throw Error('Shoko episode unavailable');
+          return result.fileIds;
         },
         rescan: ({ fileId }) => requestShokoFileRescan({
           baseUrl: shoko.baseUrl, apiKey: shoko.apiKey, fileId,
