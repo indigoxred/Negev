@@ -2,7 +2,7 @@ import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mj
 
 const SERIES_TYPES = new Set(['TV', 'TVSeries', 'TVShort', 'OVA', 'TVSpecial', 'Web', 'Other']);
 
-async function readJson(url, apiKey, fetchImpl, timeoutMs) {
+async function readJson(url, apiKey, fetchImpl, timeoutMs, maxBytes = 2_000_000) {
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
@@ -12,8 +12,32 @@ async function readJson(url, apiKey, fetchImpl, timeoutMs) {
     });
     if (response.status !== 200) await cancelResponseBody(response);
     if (response.status !== 200) return { status: response.status };
-    return { status: 200, value: await readBoundedJson(response, 2_000_000) };
+    return { status: 200, value: await readBoundedJson(response, maxBytes) };
   } catch { return { status: 0 }; }
+}
+
+function normalizeEpisode(item, anidbId) {
+  if (!Number.isSafeInteger(item?.ID) || item.ID <= 0 || item.AnimeID !== anidbId ||
+      !Number.isSafeInteger(item.EpisodeNumber) || item.EpisodeNumber <= 0 ||
+      typeof item.Type !== 'string' || typeof item.Title !== 'string' ||
+      (item.AirDate != null && typeof item.AirDate !== 'string')) return null;
+  return { id: item.ID, number: item.EpisodeNumber, type: item.Type,
+    title: item.Title, airDate: item.AirDate ?? null };
+}
+
+export async function readAniDbEpisode({ baseUrl, apiKey, anidbId, episodeId,
+  fetchImpl = fetch, timeoutMs = 10_000 }) {
+  const base = new URL(baseUrl);
+  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
+      base.search || base.hash || typeof apiKey !== 'string' || !apiKey ||
+      ![anidbId, episodeId].every(id => Number.isSafeInteger(id) && id > 0) ||
+      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000)
+    throw new TypeError('Invalid AniDB episode lookup');
+  const response = await readJson(new URL(`/api/v3/Episode/AniDB/${episodeId}`, base),
+    apiKey, fetchImpl, timeoutMs, 100_000);
+  if (response.status !== 200) return null;
+  const episode = normalizeEpisode(response.value, anidbId);
+  return episode?.id === episodeId ? episode : { state: 'invalid' };
 }
 
 // Reads only metadata Shoko already has. An unowned title normally has no
@@ -62,11 +86,11 @@ export async function loadAniDbDetail({
   if (response.status !== 200) return { state: 'unavailable' };
   const data = response.value;
   if (!Number.isSafeInteger(data?.Total) || data.Total < 0 ||
-      !Array.isArray(data.List) || data.List.length > pageSize ||
-      data.List.some((ep) => !Number.isSafeInteger(ep?.ID) || ep.ID <= 0 ||
-        ep.AnimeID !== anidbId || !Number.isSafeInteger(ep.EpisodeNumber) || ep.EpisodeNumber <= 0 ||
-        typeof ep.Type !== 'string' || typeof ep.Title !== 'string' ||
-        (ep.AirDate != null && typeof ep.AirDate !== 'string'))) {
+      !Array.isArray(data.List) || data.List.length > pageSize) {
+    return { state: 'unavailable' };
+  }
+  const episodes = data.List.map(item => normalizeEpisode(item, anidbId));
+  if (episodes.some(episode => episode === null)) {
     return { state: 'unavailable' };
   }
   return {
@@ -76,8 +100,7 @@ export async function loadAniDbDetail({
     total: data.Total, page,
     complete: page === 1 && data.List.length === data.Total,
     nextPage: page * pageSize < data.Total ? page + 1 : null,
-    episodes: data.List.map((ep) => ({ id: ep.ID, number: ep.EpisodeNumber,
-      type: ep.Type, title: ep.Title, airDate: ep.AirDate ?? null })),
+    episodes,
     requestable: false,
   };
 }

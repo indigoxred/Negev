@@ -19,6 +19,51 @@ const origin = 'http://localhost:3000';
 const auth = (cookie, csrfToken) => ({ cookie, origin, 'x-negev-csrf': csrfToken });
 const json = (value) => ({ status: 200, text: async () => JSON.stringify(value) });
 
+test('opening an authorized Shoko-only detail renews dependent route access after registry expiry', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'negev-observed-detail-'));
+  const dbPath = path.join(dir, 'negev.sqlite');
+  let time = Date.UTC(2026, 11, 5);
+  const now = () => time;
+  const accounts = openAccountLedger(dbPath, { now });
+  const owner = await accounts.bootstrapAdmin({ username: 'Owner', password: 'long-owner-passphrase' });
+  accounts.setAdultAllowed({ adminUserId: owner.id, userId: owner.id, allowed: false });
+  accounts.close();
+  const service = await createUserService({ dbPath, anidbTitleDump: false, now,
+    shokoBaseUrl: 'http://shoko.internal:8111', shokoApiKey: 'synthetic', sessionKey: randomBytes(32),
+    publicOrigin: origin, secureCookies: false, today: () => '2026-12-05',
+    fetchImpl: async input => {
+      const url = new URL(input);
+      const title = /\/Series\/AniDB\/(42|43)$/.exec(url.pathname);
+      if (title) return Response.json({ ID: Number(title[1]), Title: 'Observed title', Type: 'TV',
+        Restricted: title[1] === '43', AirDate: '2026-01-02', EndDate: '2026-12-04', EpisodeCount: 148 });
+      const entries = /\/Series\/AniDB\/(42|43)\/Episode$/.exec(url.pathname);
+      if (entries) return Response.json({ Total: 148, List: [{ ID: 421, AnimeID: Number(entries[1]),
+        EpisodeNumber: 1, Type: 'Episode', Title: 'First', AirDate: '2026-01-02' }] });
+      const display = /\/api\/anidb\/(42|43)$/.exec(url.pathname);
+      if (display) return Response.json({ anidb_id: Number(display[1]), title: 'Observed title',
+        restricted: display[1] === '43', type: 'TV Series', tags: [] });
+      return new Response(null, { status: 404 });
+    } });
+  t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }); });
+  const login = await service.app.inject({ method: 'POST', url: '/api/login', headers: { origin },
+    payload: { username: 'Owner', password: 'long-owner-passphrase' } });
+  assert.equal(login.statusCode, 200, login.body);
+  const headers = { cookie: login.headers['set-cookie'].split(';')[0] };
+  const get = path => service.app.inject({ url: `/api/catalogue/${path}`, headers });
+  assert.equal((await get('42/display')).statusCode, 404);
+  const detail = await get('42');
+  assert.equal(detail.statusCode, 200, detail.body);
+  assert.equal(detail.json().releaseState, 'completed');
+  assert.equal(detail.json().monitorFuture, false);
+  assert.equal((await get('42/display')).statusCode, 200);
+  time += 16 * 60_000;
+  assert.equal((await get('42/display')).statusCode, 404);
+  assert.equal((await get('42?page=1')).statusCode, 200);
+  assert.equal((await get('42/display')).statusCode, 200);
+  assert.equal((await get('43')).statusCode, 403);
+  assert.equal((await get('43/display')).statusCode, 404);
+});
+
 for (const anidbTitleDump of [false, true]) {
   test(`Discover titles can be requested when the AniDB dump is ${anidbTitleDump ? 'missing the title' : 'disabled'}`, async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'negev-discover-title-'));

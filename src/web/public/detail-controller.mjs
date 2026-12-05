@@ -253,20 +253,23 @@ export function createDetailController({
           !state.showAdult && state.searchItems.get(item.anidbId)?.adult !== false) return;
       panel.append(detailActionRow(earlyRequest));
     }, 4_000) : null;
-    let displayRead = displayCache.get(item.anidbId);
-    if (!displayRead) {
-      displayRead = api(`/api/catalogue/${item.anidbId}/display`)
-        .catch(() => null)
+    const readDisplay = () => {
+      const cached = displayCache.get(item.anidbId);
+      if (cached) return cached;
+      const pending = api(`/api/catalogue/${item.anidbId}/display`)
+        .catch(error => error.status === 404 ? { state: 'identity_unseen' } : null)
         .then((display) => {
           if (display?.state !== 'display' &&
-            displayCache.get(item.anidbId) === displayRead) {
+            displayCache.get(item.anidbId) === pending) {
             displayCache.delete(item.anidbId);
           }
           return display;
         });
-      displayCache.set(item.anidbId, displayRead);
+      displayCache.set(item.anidbId, pending);
       if (displayCache.size > 100) displayCache.delete(displayCache.keys().next().value);
-    }
+      return pending;
+    };
+    const displayRead = readDisplay();
     const recordTabTitle=(title,englishTitle,restricted)=>{
       if(!isCurrentDetail())return;
       validatedTabTitle={item:{title,englishTitle},restricted,isCurrent:isCurrentDetail};refreshTitlePreference();
@@ -315,7 +318,11 @@ export function createDetailController({
       setPendingTitleKind(earlyRequest, { title: data.title || item.title }, data.kind);
       panel.append(displaySummary);
       if (state.titleChecks && state.user?.role === 'admin') panel.append(titleCheckSummary(item.anidbId, isCurrentDetail));
-      void displayRead.then((display) => renderDisplay(display, originalTitle));
+      void displayRead.then(async display => {
+        const observed = display?.state === 'identity_unseen' && data.state === 'details' && isCurrentDetail()
+          ? await readDisplay() : display;
+        renderDisplay(observed, originalTitle);
+      });
       if (data.state === 'detail_pending') {
         if (data.futureEpisodesMonitored) {
           const monitored = element('button', data.futureEpisodesPaused ? 'Future episode watch paused' : 'Future episodes already monitored', 'primary');
@@ -417,6 +424,7 @@ export function createDetailController({
             ? data.libraryPresence.verifiedEpisodeCount : 0;
           const headline = titleAvailabilitySummary({ kind: data.kind,
             episodes: pager.episodes, nextPage: pager.nextPage,
+            episodeCount: data.episodeCount,
             regularSeason: data.regularSeason ?? data.savedRegularSeason,
             regularSchedule: data.regularSchedule ?? data.savedRegularSchedule,
             monitorFuture: data.monitorFuture,
@@ -490,7 +498,7 @@ export function createDetailController({
         data.monitorFuture !== true &&
         installmentRequestState({ kind: data.kind,
           episodes: pager.episodes, nextPage: pager.nextPage,
-          regularSeason: data.regularSeason }) !== 'already_available' &&
+          regularSeason: data.regularSeason, episodeCount: data.episodeCount }) !== 'already_available' &&
         data.endDate && data.endDate < new Date().toISOString().slice(0, 10) &&
         Number.isSafeInteger(data.episodeCount) && data.episodeCount > 0 &&
         data.libraryPresence?.state === 'in_library' &&

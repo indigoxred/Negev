@@ -1,0 +1,60 @@
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { filmEditionAvailable } from '../src/web/public/film-editions.mjs';
+import { cachedRegularCoverage } from '../src/web/card-coverage.mjs';
+import { filmEntryRequestState, installmentRequestState, summarizeFilmAvailability, titleAvailabilitySummary } from '../src/web/public/season-availability-presentation.mjs';
+import { seasonRequestStatus } from '../src/web/public/season-request-selection.mjs';
+import { requestReleaseState } from '../src/requests/request-release-state.mjs';
+
+const entries = (names, available = names.map((_, i) => i+1)) => names.map((title,i)=>({
+  type:'Episode', id:i+1, number:i+1, title,
+  availability:available.includes(i+1) ? 'available' : 'unknown',
+}));
+
+function film(episodes) {
+  const ids = new Set(episodes.filter(item => item.availability==='available').map(item => item.id));
+  return {
+    direct:filmEditionAvailable(episodes,ids),
+    detail:summarizeFilmAvailability({kind:'movie',episodes,nextPage:null}).available,
+    card:cachedRegularCoverage({asOf:'2026-12-05',verifiedIds:ids,index:{kind:'movie',regularEpisodes:episodes,regularIds:episodes.map(e=>e.id)}}).filmAvailable,
+  };
+}
+
+test('verified part and disc editions stay independent', () => {
+  assert.deepEqual(film(entries(['Part 1 of 2','Part 2 of 2','Disc 1 of 2','Disc 2 of 2'],[1,2])),
+    {direct:true,detail:true,card:true});
+  assert.deepEqual(film(entries(['Part 1 of 2','Disc 2 of 2'])),
+    {direct:false,detail:false,card:false});
+  assert.deepEqual(film(entries(['Part 1','Part 2'])),
+    {direct:false,detail:false,card:false});
+  assert.deepEqual(film(entries(['',''],[1])),
+    {direct:false,detail:false,card:false});
+  assert.deepEqual(film(entries([''])), {direct:true,detail:true,card:true});
+});
+
+test('film pickers refuse owned, absent and closed selections', () => {
+  const input={kind:'movie',episodes:entries(['Part 1 of 2','Part 2 of 2'],[1]),nextPage:null};
+  assert.equal(filmEntryRequestState({...input,selectedId:1}),'already_available');
+  assert.equal(filmEntryRequestState({...input,selectedId:2}),'requestable');
+  assert.equal(filmEntryRequestState({...input,selectedId:2,requestsOpen:false}),'requests_closed');
+});
+
+test('historical end determines finished state even before all pages arrive', () => {
+  assert.equal(requestReleaseState({kind:'series',airDate:'2023-01-01',endDate:'2024-01-01',
+    episodeCount:148,complete:false,total:148,page:1,nextPage:2,
+    episodes:entries(['One','Two'])}, '2026-12-05'),'completed');
+});
+
+test('an incomplete declared series roster cannot close the request controls', () => {
+  const episodes=entries(['Only listed episode']);
+  const input={kind:'series',episodeCount:2,episodes,nextPage:null};
+  assert.equal(seasonRequestStatus(input).selectable,true);
+  assert.equal(installmentRequestState(input),'requestable');
+  assert.notEqual(titleAvailabilitySummary(input).state,'available');
+  const projected=cachedRegularCoverage({asOf:'2026-12-05',verifiedIds:new Set([1]),index:{
+    kind:'series',episodeCount:2,regularEpisodes:episodes,regularIds:[1],
+  }});
+  assert.deepEqual({verified:projected.verified,listed:projected.total,declared:projected.declaredTotal},{verified:1,listed:1,declared:2});
+});
+

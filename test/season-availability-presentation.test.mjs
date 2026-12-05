@@ -87,8 +87,8 @@ test('a paged season does not claim the page is the whole season', () => {
 test('a film is available from a verified main entry without counting extras', () => {
   assert.deepEqual(summarizeFilmAvailability({ kind: 'movie', nextPage: null,
     episodes: [
-      { type: 'Episode', availability: 'available' },
-      { type: 'Episode', availability: 'unknown' },
+      { type: 'Episode', title: 'Complete Movie', availability: 'available' },
+      { type: 'Episode', title: 'Extended edition', availability: 'unknown' },
       { type: 'Trailer', availability: 'available' },
       { type: 'Special', availability: 'available' },
     ] }), { verified: 1, total: 2, completeList: true, available: true });
@@ -134,8 +134,8 @@ test('verified complete installments are not offered as new requests', () => {
 
 test('a newly verified film entry closes the alternate-entry request action', () => {
   const episodes = [
-    { id: 71, type: 'Episode', availability: 'unknown' },
-    { id: 72, type: 'Episode', availability: 'unknown' },
+    { id: 71, type: 'Episode', title: 'Complete Movie', availability: 'unknown' },
+    { id: 72, type: 'Episode', title: 'Extended edition', availability: 'unknown' },
   ];
   const input = { episodes, nextPage: null, selectedId: 72 };
   assert.equal(filmEntryRequestState(input), 'requestable');

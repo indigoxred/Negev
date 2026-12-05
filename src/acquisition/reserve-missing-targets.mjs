@@ -40,7 +40,7 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
       { state: 'existing', attemptId: owned.attemptId,
         status: 'torrent_observed' } : held('claim_unavailable');
   }
-  const access = await checkAcquisitionAccess(authorizeRequest, { requestId: request.id });
+  const access = await checkAcquisitionAccess(authorizeRequest, { requestId: request.id, episodeIds });
   if (access.state === 'held') return access;
   const checked = await confirmMissingTargets({ request, episodeIds,
     readEvidence, publicLibraryIds, firstTimePolicy, now });

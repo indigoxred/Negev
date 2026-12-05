@@ -1,4 +1,4 @@
-import { summarizeFilmAvailability, summarizeSeasonAvailability } from './season-availability-presentation.mjs';
+import { incompleteRegularRoster, summarizeFilmAvailability, summarizeSeasonAvailability } from './season-availability-presentation.mjs';
 
 function requestGate(status, detail) {
   return detail?.requestsOpen === false && status.selectable
@@ -41,30 +41,38 @@ export function seasonRequestStatus(detail, { showRequestHints = true } = {}) {
   }
   const full = detail?.regularSeason;
   const valid = Number.isSafeInteger(full?.total) && full.total > 0 &&
+    !incompleteRegularRoster(detail?.episodeCount, full.total) &&
     Number.isSafeInteger(full.verified) && full.verified >= 0 &&
     full.verified <= full.total;
   const page = summarizeSeasonAvailability({ kind: detail?.kind,
-    episodes: detail?.episodes, nextPage: detail?.nextPage });
+    episodes: detail?.episodes, nextPage: detail?.nextPage, episodeCount: detail?.episodeCount });
   const season = valid ? full : page?.completeList ? page : null;
+  if (!season && page?.total && detail.nextPage === null && incompleteRegularRoster(detail.episodeCount, page.total)) {
+    return requestGate({ state: 'unverified', text: 'Episode list incomplete', selectable: true }, detail);
+  }
   if (!season?.total) {
     return requestGate({ state: 'unverified',
       text: showRequestHints ? 'Episode list not published yet · request can be queued'
         : 'Episode availability not loaded', selectable: true }, detail);
   }
   const schedule = detail?.regularSchedule;
-  if (schedule?.total === season.total && schedule.upcoming > 0 &&
+  if (schedule?.total === season.total && (schedule.upcoming > 0 || schedule.undated > 0 && schedule.aired > 0) &&
       Number.isSafeInteger(schedule.aired) &&
       Number.isSafeInteger(schedule.verifiedAired) &&
       schedule.verifiedAired >= 0 && schedule.verifiedAired <= schedule.aired) {
-    const suffix = `${schedule.verifiedAired}/${schedule.aired} aired · ${schedule.upcoming} upcoming`;
+    const suffix = `${schedule.verifiedAired}/${schedule.aired} aired` +
+      (schedule.upcoming > 0 ? ` · ${schedule.upcoming} upcoming` : '') +
+      (schedule.undated > 0 ? ` · ${schedule.undated} without confirmed air dates` : '');
     if (schedule.aired === 0) return requestGate({ state: 'unverified',
       text: `No aired episodes yet · ${schedule.upcoming} upcoming`,
       selectable: true }, detail);
-    if (schedule.verifiedAired === schedule.aired) return detail.monitorFuture === true
-      ? requestGate({ state: 'watching', text: `Available so far · ${suffix}`,
-        selectable: true }, detail)
-      : { state: 'available', text: `Available so far · ${suffix}`,
-        selectable: false };
+    if (schedule.verifiedAired === schedule.aired) {
+      if (detail.monitorFuture === true) return requestGate({ state: 'watching',
+        text: `Available so far · ${suffix}`, selectable: true }, detail);
+      return requestGate({ state: schedule.undated > 0 && season.verified < season.total ? 'partial' : 'available',
+        text: `Available so far · ${suffix}`,
+        selectable: schedule.undated > 0 && season.verified < season.total }, detail);
+    }
     return requestGate({ state: schedule.verifiedAired ? 'partial' : 'unverified',
       text: `${schedule.verifiedAired ? 'Partial' : 'No verified match for aired episodes'} · ${suffix}`,
       selectable: true }, detail);
@@ -114,8 +122,9 @@ export function seasonSelectionScope(rows) {
     const detail=row.detail;
     if(row.status?.state==='upcoming')return `${rows.length>1?row.title+': ':''}Watch for release and future episodes; no released episodes to download yet.`;
     const season=detail?.regularSeason,schedule=detail?.regularSchedule;
-    if(!Number.isSafeInteger(season?.total)||!Number.isSafeInteger(season?.verified)||season.verified>season.total)return `${row.title}: request episodes not confirmed available.`;
-    const datedScope=['airing','upcoming'].includes(detail.releaseState);
+    if(!Number.isSafeInteger(season?.total)||!Number.isSafeInteger(season?.verified)||season.verified>season.total||
+       incompleteRegularRoster(detail?.episodeCount,season.total))return `${row.title}: request episodes not confirmed available.`;
+    const datedScope=detail.monitorFuture ?? ['airing','upcoming'].includes(detail.releaseState);
     const aired=datedScope&&schedule?.total===season.total&&Number.isSafeInteger(schedule.aired)&&Number.isSafeInteger(schedule.verifiedAired)&&schedule.verifiedAired<=schedule.aired;
     const total=aired?schedule.aired:season.total,skip=aired?schedule.verifiedAired:season.verified;
     const numbers=(detail.episodes??[]).filter(e=>e.type==='Episode'&&e.availability==='available'&&(!aired||e.airDate&&e.airDate<=schedule.asOf)).map(e=>e.number).filter(n=>Number.isSafeInteger(n)&&n>0);

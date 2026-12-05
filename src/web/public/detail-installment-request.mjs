@@ -1,6 +1,6 @@
 import { makeReleaseActions } from './release-dialog.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
-import { installmentRequestState } from './season-availability-presentation.mjs';
+import { filmEntryRequestState, installmentRequestState } from './season-availability-presentation.mjs';
 import { requestRoute } from './consumer-route.mjs';
 
 export function createInstallmentRequestControls(view) {
@@ -53,7 +53,7 @@ export function createInstallmentRequestControls(view) {
     ? installmentRequestState({ kind: data.kind,
       episodes: pager.episodes, nextPage: pager.nextPage,
       monitorFuture: data.monitorFuture,
-      regularSeason: data.regularSeason }) === 'already_available'
+      regularSeason: data.regularSeason, episodeCount: data.episodeCount }) === 'already_available'
     : related.selectedAvailability === 'already_available';
   const requestLabel = () => data.kind === 'movie'
     ? view.filmChoiceSelect?.value ? 'Request selected film' : 'Request film' :
@@ -62,6 +62,14 @@ export function createInstallmentRequestControls(view) {
       episode.type === 'Episode' && episode.availability === 'available')
       ? 'Watch future episodes' : 'Request series';
   const button = element('button', requestLabel(), 'primary');
+  const filmEntries = data.kind === 'movie'
+    ? pager.episodes.filter((episode) => episode.type === 'Episode') : [];
+  const needsFilmChoice = data.kind === 'movie' &&
+    (filmEntries.length !== 1 || pager.nextPage !== null);
+  const filmEntryState = () => data.kind === 'movie' ? filmEntryRequestState({
+    episodes: pager.episodes, nextPage: pager.nextPage, requestsOpen: data.requestsOpen,
+    selectedId: needsFilmChoice ? Number(view.filmChoiceSelect?.value) : filmEntries[0]?.id,
+  }) : null;
   let requestSaving = false;
   let requestSaved = false;
   let pendingReview=null;
@@ -122,11 +130,14 @@ export function createInstallmentRequestControls(view) {
   view.refreshRequestAction = () => {
     if (requestSaving || requestSaved) return;
     const blocked = alreadyAvailable();
+    const filmState = filmEntryState();
+    const filmBlocked = filmState === 'requests_closed' || filmState === 'no_entries';
     const checkingSelected = related.selectedInstallmentId === item.anidbId
       ? view.checkingCompleteSeries : related.selectedAvailability === 'checking';
-    button.disabled = blocked || checkingSelected;
+    button.disabled = blocked || filmBlocked || checkingSelected;
     if(filmActions){filmActions.auto.disabled=button.disabled;filmActions.manual.disabled=button.disabled;}
-    button.textContent = blocked ? 'Already available' :
+    button.textContent = blocked ? 'Already available' : filmState === 'requests_closed'
+      ? 'Requests not open' : filmState === 'no_entries' ? 'Film entry unavailable' :
       checkingSelected ? related.selectedInstallmentId === item.anidbId
         ? 'Checking availability…' : 'Checking selected installment…' :
         reviewingRequest ? 'Confirm request' : requestLabel();
@@ -149,7 +160,7 @@ export function createInstallmentRequestControls(view) {
         result = installmentRequestState({ kind: selected.kind,
           episodes: selected.episodes, nextPage: selected.nextPage,
           monitorFuture: selected.monitorFuture,
-          regularSeason: selected.regularSeason });
+          regularSeason: selected.regularSeason, episodeCount: selected.episodeCount });
       }
     } catch { /* The final request check remains authoritative. */ }
     if (!isCurrentDetail() || checkVersion !== related.selectedCheckVersion ||
@@ -159,11 +170,6 @@ export function createInstallmentRequestControls(view) {
       ? 'Availability could not be confirmed here. Negev will check before saving.' : '';
     view.refreshRequestAction();
   };
-  view.refreshRequestAction();
-  const filmEntries = data.kind === 'movie'
-    ? pager.episodes.filter((episode) => episode.type === 'Episode') : [];
-  const needsFilmChoice = data.kind === 'movie' &&
-    (filmEntries.length !== 1 || pager.nextPage !== null);
   let filmChoice;
   if (needsFilmChoice) {
     filmChoice = element('div', undefined, 'film-request-choice');
@@ -174,6 +180,7 @@ export function createInstallmentRequestControls(view) {
       reviewingRequest = false;
       requestReview.hidden = true;
       requestStatus.textContent = '';
+      filmFeedback.textContent = '';
       view.refreshRequestAction();
     });
     const placeholder = element('option', 'Select a main film entry');
@@ -190,18 +197,22 @@ export function createInstallmentRequestControls(view) {
       'More film entries may be listed under Film entries and extras below.', 'muted'));
     if(filmPopup)filmPopup.insertBefore(filmChoice,filmActions.element);else requestAction.append(filmChoice);
   }
+  view.refreshRequestAction();
   button.addEventListener('click', async () => {
     if (alreadyAvailable() || related.selectedAvailability === 'checking' ||
         requestSaving || requestSaved) return;
+    const filmState = filmEntryState();
+    if (['requests_closed', 'no_entries'].includes(filmState)) return;
     if((state.releaseSearch||needsFilmChoice)&&filmPopup&&!filmPopup.open){
       if(filmChoice)filmChoice.hidden=false;
       filmPopup.showModal();return;
     }
-    if (needsFilmChoice && !view.filmChoiceSelect.value) {
-      filmChoice.hidden = false;
-      button.textContent = 'Request selected film';
-      requestStatus.textContent = 'Choose one main film entry above.';
-      view.filmChoiceSelect.focus();
+    if (filmState !== null && filmState !== 'requestable') {
+      const feedback = filmState === 'already_available' ? 'This film entry is already playable in Plex.' :
+        'Choose one main film entry.';
+      if (filmPopup?.open) filmFeedback.textContent = feedback;
+      else requestStatus.textContent = feedback;
+      view.filmChoiceSelect?.focus();
       return;
     }
     if (!reviewingRequest) {

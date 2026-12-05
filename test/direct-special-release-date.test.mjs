@@ -7,8 +7,9 @@ import { createAcquisitionAccess, recheckSelectedAcquisitionAccess } from '../sr
 import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
+import { readRequestedReleaseDate } from '../src/requests/story-extras.mjs';
 import { createDetailEpisodeControls } from '../src/web/public/detail-episodes.mjs';
-import { element } from './helpers/controller-dom.mjs';
+import { descendants, element } from './helpers/controller-dom.mjs';
 
 const detail = { state: 'details', anidbId: 42, title: 'Example', kind: 'series', restricted: false,
   complete: true, page: 1, total: 2, nextPage: null, airDate: '2025-11-01', endDate: '2025-11-01',
@@ -48,6 +49,37 @@ test('durable sends also enforce a changed release date for a direct Special', a
     'selected_extra_not_released');
 });
 
+test('a corrected Special date releases the persisted acquisition gate after restart', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'negev-corrected-date-'));
+  const dbPath = path.join(root, 'requests.sqlite');
+  let requests = openRequestLedger(dbPath);
+  let queue;
+  t.after(async () => { queue?.close(); requests.close(); await rm(root, { recursive: true, force: true }); });
+  let day = '2026-12-01';
+  let airDate = '2026-12-22';
+  const loadPage = async () => ({ ...detail, episodes: [detail.episodes[0], { ...detail.episodes[1], airDate }] });
+  const submit = createHeldRequestSubmitter({ ledger: requests, confirmKnownTitle: async () => true,
+    loadDetail: loadPage, now: () => Date.parse(day), today: () => day,
+    authorizeRequester: () => ({ active: true, adultAllowed: false }) });
+  const saved = await submit({ requesterId: 7, anidbId: 42, scope: 'episodes', episodeIds: [221], requestKey: 'advanced' });
+  const recheck = async () => {
+    const candidate = requests.claimReleaseDateRecheck(Date.parse(day));
+    assert.equal(candidate.requestId, saved.requestId);
+    return requests.saveReleaseDateRecheck(candidate, await readRequestedReleaseDate({ ...candidate, loadPage, today: day }));
+  };
+  day = '2026-12-07'; airDate = null;
+  assert.equal(await recheck(), false, 'lost date cannot clear a confirmed future release');
+  assert.equal(requests.getRequest(saved.requestId).eligibleAfterMs, Date.parse('2026-12-22'));
+  assert.equal(requests.claimReleaseDateRecheck(Date.parse(day) + 1000), null);
+  day = '2026-12-08'; airDate = '2026-12-08';
+  assert.equal(await recheck(), true);
+  requests.close();
+  requests = openRequestLedger(dbPath);
+  queue = openAcquisitionRequestQueue(dbPath);
+  assert.equal(requests.getRequest(saved.requestId).eligibleAfterMs, undefined);
+  assert.equal(queue.claimNext({ priorityRequestId: saved.requestId, nowMs: Date.parse(day) }).requestId, saved.requestId);
+});
+
 test('a future complete film edition cannot start from a direct exact-entry request', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-direct-film-edition-'));
   const requests = openRequestLedger(path.join(root, 'requests.sqlite'));
@@ -70,6 +102,55 @@ test('a future complete film edition cannot start from a direct exact-entry requ
   assert.equal((await authorize({ requestId: saved.requestId })).reason, 'selected_extra_not_released');
 });
 
+test('each exact film edition uses its own release date independently of other editions', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'negev-direct-film-dates-'));
+  const requests = openRequestLedger(path.join(root, 'requests.sqlite'));
+  t.after(async () => { requests.close(); await rm(root, { recursive: true, force: true }); });
+  const film = { ...detail, kind: 'movie', total: 3, episodes: [detail.episodes[0],
+    { id: 221, number: 2, type: 'Episode', title: 'Restored edition', airDate: '2027-02' },
+    { id: 222, number: 3, type: 'Episode', title: 'Part 2 of 2', airDate: '2027-04-01' }] };
+  const submit = createHeldRequestSubmitter({ ledger: requests, confirmKnownTitle: async () => true,
+    loadDetail: async () => film, now: () => Date.parse('2026-12-03'), today: () => '2026-12-03',
+    authorizeRequester: () => ({ active: true, adultAllowed: false }) });
+  const choose = episodeId => submit({ requesterId: 7, anidbId: 42, scope: 'episodes',
+    episodeIds: [episodeId], requestKey: `film-${episodeId}` });
+  assert.ok((await choose(101)).requestId);
+  assert.deepEqual(await choose(221), { state: 'held', reason: 'selected_extra_not_released' });
+  assert.deepEqual(await choose(222), { state: 'held', reason: 'selected_extra_not_released' });
+});
+
+test('the send boundary rechecks even an ordinary episode if its date has moved', async () => {
+  const request = { id: 1, status: 'held', requesterId: 7, anidbId: 42,
+    kind: 'series', monitorFuture: true, episodeIds: [101] };
+  const authorize = createAcquisitionAccess({ readRequest: () => request, readAttempt: () => ({ requestId: 1, episodeIds: [101] }),
+    readBonuses: () => [], readUser: () => ({ id: 7, adultAllowed: false }), today: () => '2026-12-03',
+    loadDetail: async () => ({ ...detail, episodes: [{ ...detail.episodes[0], airDate: '2026-12-24' }, detail.episodes[1]] }) });
+  assert.deepEqual(await recheckSelectedAcquisitionAccess(authorize, { getSelectedExtraTargets: () => [] },
+    { requestId: 1, attemptId: 1 }), { state: 'held', reason: 'episode_not_aired' });
+});
+
+test('narrow sends resolve the selected id without walking all of a 2001-entry series', async () => {
+  const request = { id: 1, status: 'held', requesterId: 7, anidbId: 42,
+    kind: 'series', monitorFuture: false, episodeIds: [101, 2201] };
+  const pageReads = [], episodeReads = [];
+  const authorize = createAcquisitionAccess({ readRequest: () => request,
+    readAttempt: attemptId => ({ requestId: 1, episodeIds: [attemptId === 1 ? 101 : 2201] }),
+    readBonuses: () => [], readUser: () => ({ id: 7, adultAllowed: false }), today: () => '2026-12-03',
+    loadDetail: async ({ page }) => {
+      pageReads.push(page);
+      return { ...detail, total: 2001, page, complete: false, nextPage: page + 1, episodes: [detail.episodes[0]] };
+    },
+    readEpisode: async input => {
+      episodeReads.push(input);
+      return { ...detail.episodes[0], id: input.episodeId };
+    },
+  });
+  assert.equal((await authorize({ attemptId: 1 })).state, 'authorized');
+  assert.equal((await authorize({ attemptId: 2 })).state, 'authorized');
+  assert.deepEqual(pageReads, [1, 1]);
+  assert.deepEqual(episodeReads, [{ anidbId: 42, episodeId: 2201 }]);
+});
+
 test('an upcoming Special row shows its date and allows saving interest', async () => {
   const panel = element(), sent = [], messages = [];
   createDetailEpisodeControls({ data: { ...detail, scheduleAsOf: '2026-12-03' }, element, panel,
@@ -87,4 +168,16 @@ test('an upcoming Special row shows its date and allows saving interest', async 
   await button.click();
   assert.deepEqual(sent, [['/api/requests', { anidbId: 42, episodeIds: [221], scope: 'episodes', requestKey: 'test' }]]);
   assert.match(messages[0], /2026-12-22/);
+});
+
+test('only a finished installment can request an undated ordinary episode', () => {
+  for (const releaseState of ['airing', 'completed']) {
+    const panel = element();
+    createDetailEpisodeControls({ data: { ...detail, releaseState, scheduleAsOf: '2026-12-03' },
+      element, panel, item: { anidbId: 42 }, state: { user: { id: 7, role: 'member' } },
+      pager: { nextPage: null, episodes: [{ ...detail.episodes[0], airDate: null }] },
+      isCurrentDetail: () => true });
+    const request = descendants(panel).find(node => node.tag === 'button' && node.textContent === 'Request episode');
+    assert.equal(request.disabled, releaseState === 'airing');
+  }
 });

@@ -1,5 +1,5 @@
-// A successful search is the only source of title IDs for the private
-// detail-load prototype. This bounded in-memory proof is lost on restart.
+// Store identities observed through trusted catalogue reads. This bounded
+// in-memory proof is lost on restart and does not grant title access.
 export function createObservedTitleRegistry({ ttlMs = 15 * 60_000, maxEntries = 500, now = Date.now } = {}) {
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
       !Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 10_000 ||

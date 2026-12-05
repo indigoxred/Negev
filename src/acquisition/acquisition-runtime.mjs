@@ -33,6 +33,7 @@ export function openAcquisitionRuntime(options = {}) {
     pipeline = openAcquisitionPipeline({ dbPath, acquisitions,
       recognitionRecoveries, shokoRescans,
       holdingRoot: providers.holdingRoot,
+      recheckRequestReleaseDate: providers.recheckRequestReleaseDate,
       qbBaseUrl, sessionGate, allowedAnidbIds, ownershipGate, readinessGate,
       fetchImpl, now, pureMode: providers.pureMode === true,
       // Give completed imports a turn between each potentially two-minute

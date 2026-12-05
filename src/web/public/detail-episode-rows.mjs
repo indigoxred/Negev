@@ -1,7 +1,8 @@
 import { requestRoute } from './consumer-route.mjs';
 
 export function createEpisodeRows({ element, entryLabel, scheduleLabel,
-  availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave, canCheck }) {
+  availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave, canCheck,
+  requestEligible = () => true }) {
   const regular = element('section', undefined, 'episode-regular');
   const extras = element('section', undefined, 'episode-story-extras');
   const regularList = element('ul', undefined, 'episode-entries');
@@ -15,7 +16,7 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   let checking = false;
   let requesting = false;
   const canRequest = episode => episode.availability !== 'available' &&
-    (episode.type === 'Special' || !scheduleLabel(episode).startsWith('Upcoming'));
+    (episode.type === 'Special' || (!scheduleLabel(episode).startsWith('Upcoming') && requestEligible(episode)));
 
   function renderRow({ episode, note, request }) {
     const schedule = scheduleLabel(episode);

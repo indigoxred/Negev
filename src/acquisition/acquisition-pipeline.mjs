@@ -19,6 +19,7 @@ const held = (reason) => ({ state: 'held', reason });
 export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   recognitionRecoveries = null, shokoRescans = null,
   processRequest, processStart, processCompletion, processPublish,
+  recheckRequestReleaseDate,
   processRecovery, processRescan, processBonus, readinessGate = null,
   qbBaseUrl, sessionGate, allowedAnidbIds = null, ownershipGate = null,
   fetchImpl = fetch, now = Date.now, pureMode = false,
@@ -251,8 +252,10 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         if (result?.state !== 'ready') return held('sonarr_ownership_unavailable');
       }
       const resumed = requestQueue.resumeObservedAttemptHolds({ nowMs: now() });
+      const releaseDateChanged = priorityRequestId === null && resumed.length === 0
+        ? await recheckRequestReleaseDate?.() : null;
       const result = await requestWorker.runOnce({ priorityRequestId:
-        priorityRequestId ?? resumed[0] ?? null });
+        priorityRequestId ?? resumed[0] ?? releaseDateChanged ?? null });
       if (result?.reason === 'queue_unavailable') requestRecoveryNeeded = true;
       return result;
     } }, 'request'),

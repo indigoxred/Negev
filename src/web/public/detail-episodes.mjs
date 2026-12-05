@@ -109,6 +109,8 @@ export function createDetailEpisodeControls(view) {
     };
     const seriesRows = series ? createEpisodeRows({ element, entryLabel, scheduleLabel,
       availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canCheck,
+      requestEligible: episode => !['airing', 'upcoming'].includes(data.releaseState) ||
+        scheduleLabel(episode).startsWith('Aired'),
       canSave: typeof data.restricted === 'boolean' && data.requestsOpen !== false }) : null;
     const appendOptions = (episodes) => {
       for (const episode of episodes) {
@@ -177,7 +179,7 @@ export function createDetailEpisodeControls(view) {
       let requesting = false;
       const selectedFilmState = () => filmEntryRequestState({
         episodes: pager.episodes, nextPage: pager.nextPage,
-        selectedId: Number(select.value),
+        selectedId: Number(select.value), requestsOpen: data.requestsOpen,
       });
       const updateSelection = () => {
         requestSelected.disabled = requesting ||

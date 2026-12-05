@@ -501,6 +501,14 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     }
     const accessError = finalAccessError();
     if (accessError) return accessError;
+    // A successfully opened detail establishes the same server-observed ID as
+    // a search hit. Its neighboring routes can work after search memory expires.
+    if (route === '/api/catalogue/:id' && data?.page === 1 && data.state === 'details' &&
+        data.anidbId === Number(request.params.id) && typeof data.restricted === 'boolean' &&
+        (data.restricted === false || user.adultAllowed === true)) {
+      titleRegistry?.observe?.({ state: 'results', total: 1,
+        items: [{ anidbId: data.anidbId, title: data.title }] });
+    }
     reply.header('X-Negev-Adult-Allowed', String(user.adultAllowed === true));
     return JSON.stringify(data);
   });

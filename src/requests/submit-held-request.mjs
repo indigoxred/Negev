@@ -71,7 +71,13 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       return held('detail_unavailable');
     }
     const currentDate = today();
-    const releaseState = requestReleaseState(detail, currentDate);
+    const selectedFilm = detail.kind === 'movie' && (scope === 'episodes'
+      ? episodeIds.length === 1 && detail.episodes.find(episode => episode.id === episodeIds[0])
+      : detail.episodes.filter(episode => episode.type === 'Episode').length === 1 &&
+        detail.episodes.find(episode => episode.type === 'Episode'));
+    const filmRelease = checkDatedFilmRelease(detail, selectedFilm, currentDate);
+    if (filmRelease?.state === 'held') return filmRelease;
+    const releaseState = filmRelease?.state === 'authorized' ? 'completed' : requestReleaseState(detail, currentDate);
     if (!['airing', 'upcoming', 'completed'].includes(releaseState)) return held('release_state_unknown');
     const intent = planRequest({ detail, releaseState,
       scope, episodeIds, today: currentDate });
@@ -82,11 +88,6 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       currentAvailability[index] !== true);
     if (!intent.monitorFuture && missingIds.length === 0) {
       return held('already_available');
-    }
-    if (detail.kind === 'movie') {
-      const edition = detail.episodes.find(episode => episode.id === missingIds[0]);
-      const release = checkDatedFilmRelease(detail, edition, currentDate);
-      if (release?.state === 'held') return release;
     }
     let eligibleAfterMs = null;
     if (scope === 'episodes' && detail.kind === 'series') {

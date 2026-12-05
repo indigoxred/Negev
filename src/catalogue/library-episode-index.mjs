@@ -58,8 +58,10 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
         if (type === 'Special') specialEpisodes.push(compact);
         if (type === 'Credit' || type === 'Trailer') supplementalIds.push(id);
       }
-      const index = {kind:record.kind, totalEntries:record.episodes.length, regularEpisodes, specialEpisodes,
-        regularIds:regularEpisodes.map(episode => episode.id), supplementalIds};
+      const index = { kind: record.kind,
+        ...(Number.isSafeInteger(record.episodeCount) ? { episodeCount: record.episodeCount } : {}),
+        totalEntries: record.episodes.length, regularEpisodes, specialEpisodes,
+        regularIds: regularEpisodes.map(episode => episode.id), supplementalIds };
       if (save.run(id, observedMs, JSON.stringify(index)).changes === 1) clearRetry.run(id);
       return true;
     },

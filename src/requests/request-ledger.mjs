@@ -5,6 +5,7 @@ import { initializeReleaseControl, readReleaseControl, updateReleaseControl, upd
 import { checkPreferredRelease, getPreferredFallback, closePreferredWaits, getPreferredWait } from '../acquisition/preferred-release.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { hasStatedRegularEpisodes } from '../catalogue/stated-episode-count.mjs';
+import { createReleaseDateRecheck } from './release-date-recheck.mjs';
 import { createRequestGroupLedger, exactActiveGroupRequest, hasLinkedPackForChild, linkedPackForChildSql,
   installRequestGroupSchema } from './request-group-ledger.mjs';
 
@@ -301,6 +302,7 @@ export function openRequestLedger(dbPath) {
 
   return {
     ...createRequestGroupLedger(db, transact, submitRequest),
+    ...createReleaseDateRecheck(db, transact),
     cancelRequest({ requesterId, requestId, nowMs }) {
       if (![requesterId, requestId].every((id) => Number.isSafeInteger(id) && id > 0) ||
           !Number.isSafeInteger(nowMs) || nowMs < 0) {
