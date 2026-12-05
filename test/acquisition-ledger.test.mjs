@@ -856,6 +856,26 @@ test('the video-to-episode plan survives restart and cannot be reinterpreted', a
     } finally { ledger?.close(); }
   }));
 
+test('registered byte identity survives restart and cannot be downgraded to a filename plan', async () =>
+  withLedger(async ({ dbPath, firstId }) => {
+    const ledger = openAcquisitionLedger(dbPath);
+    let attemptId;
+    const hash = 'a'.repeat(40);
+    const file = { name: 'Franchise - 25 (OVA).mkv', size: 1000, episodeIds: [1001] };
+    const registered = { ...file, registeredEd2k: 'B'.repeat(32) };
+    try {
+      ({ attemptId } = ledger.reserve({ requestId: firstId, candidate, episodeIds: [1001], nowMs: 200 }));
+      assert.equal(ledger.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: 201 }).state, 'prepared');
+      assert.equal(ledger.recordFilePlan({ attemptId, hash, plannedFiles: [registered], nowMs: 202 }).state, 'planned');
+    } finally { ledger.close(); }
+    const reopened = openAcquisitionLedger(dbPath);
+    try {
+      assert.deepEqual(reopened.getFilePlan(attemptId), [registered]);
+      assert.deepEqual(reopened.recordFilePlan({ attemptId, hash, plannedFiles: [file], nowMs: 203 }),
+        { state: 'held', reason: 'file_plan_conflict' });
+    } finally { reopened.close(); }
+  }));
+
 test('two disjoint requests cannot claim the same torrent hash', async () =>
   withLedger(async ({ dbPath, firstId, thirdId }) => {
     const one = openAcquisitionLedger(dbPath);

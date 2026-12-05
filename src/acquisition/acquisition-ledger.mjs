@@ -22,12 +22,22 @@ import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack
   reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 import { hasReservationPackBinding, initializeUnsentRequestCancellation,
   isProvablyUnsentReservation } from './unsent-reservation.mjs';
+import { validRegisteredEd2k } from './registered-single-release.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validHash = (value) => typeof value === 'string' &&
   /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(value);
+const readPlanFile = row => {
+  const targets = JSON.parse(row.episode_key);
+  if (!Array.isArray(targets) && !validRegisteredEd2k(targets?.registeredEd2k)) {
+    throw new TypeError('Invalid registered file plan');
+  }
+  return { name: row.file_name, size: row.file_size,
+    ...(Array.isArray(targets) ? { episodeIds: targets } :
+      { episodeIds: targets.episodeIds, registeredEd2k: targets.registeredEd2k }) };
+};
 
 function canonicalFilePlan(plannedFiles) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS) {
@@ -40,7 +50,9 @@ function canonicalFilePlan(plannedFiles) {
         torrentFileKind(file.name) !== 'video' ||
         !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 1024 ** 4 ||
         !Array.isArray(file.episodeIds) || file.episodeIds.length < 1 ||
-        file.episodeIds.length > MAX_ACQUISITION_TARGETS || file.episodeIds.some((id) => !validId(id))) {
+        file.episodeIds.length > MAX_ACQUISITION_TARGETS || file.episodeIds.some((id) => !validId(id)) ||
+        (file.registeredEd2k !== undefined && (plannedFiles.length !== 1 ||
+          file.episodeIds.length !== 1 || !validRegisteredEd2k(file.registeredEd2k)))) {
       throw new TypeError('Invalid acquisition file plan');
     }
     const nameKey = file.name.toLowerCase();
@@ -51,7 +63,8 @@ function canonicalFilePlan(plannedFiles) {
       targets.add(id);
     }
     return { name: file.name, size: file.size,
-      episodeIds: [...file.episodeIds].sort((a, b) => a - b) };
+      episodeIds: [...file.episodeIds].sort((a, b) => a - b),
+      ...(file.registeredEd2k ? { registeredEd2k: file.registeredEd2k } : {}) };
   });
   files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   return { files, targetIds: [...targets].sort((a, b) => a - b) };
@@ -498,8 +511,7 @@ export function openAcquisitionLedger(dbPath) {
         candidate?.indexerId !== row.indexer_id || digestForCandidate(candidate, row.anidb_id) !== row.candidate_digest ||
         preview?.torrentHash !== row.expected_hash || !Array.isArray(preview.episodeIds)) return 'release_choice_changed';
     const expected = selectMissingFiles(preview.files, preview.episodeIds, preview.episodeIds.filter(id => !episodes.includes(id)));
-    const planned = planRows.all(row.id).map(file => ({ name: file.file_name, size: file.file_size,
-      episodeIds: JSON.parse(file.episode_key) }));
+    const planned = planRows.all(row.id).map(readPlanFile);
     return expected.state === 'missing_files' && JSON.stringify(expected.episodeIds) === JSON.stringify(episodes) &&
       sameReleaseFiles(expected.files, planned) ? null : 'release_choice_changed';
   }
@@ -719,7 +731,7 @@ export function openAcquisitionLedger(dbPath) {
       let recovered=false;
       if(!receipt) {
         const owned=activeAttemptEpisodes.all(attempt.id).map(row=>row.episode_id);
-        const planned=planRows.all(attempt.id).map(row=>({name:row.file_name,size:row.file_size,episodeIds:JSON.parse(row.episode_key)}));
+        const planned=planRows.all(attempt.id).map(readPlanFile);
         // The exact full-plan path already has its own ownership proof.
         if(sameReleaseFiles(planned,files) && JSON.stringify(owned)===JSON.stringify([...episodeIds].sort((a,b)=>a-b)))return null;
         const disposition=held('legacy_release_choice_reselection_required');
@@ -760,7 +772,7 @@ export function openAcquisitionLedger(dbPath) {
           JSON.stringify([...preview.episodeIds].sort((a,b)=>a-b))!==JSON.stringify([...episodeIds].sort((a,b)=>a-b)))return null;
       const owned=activeAttemptEpisodes.all(attempt.id).map(row=>row.episode_id);
       if(!owned.length||owned.some(id=>!episodeIds.includes(id)))return null;
-      const planned=planRows.all(attempt.id).map(row=>({name:row.file_name,size:row.file_size,episodeIds:JSON.parse(row.episode_key)}));
+      const planned=planRows.all(attempt.id).map(readPlanFile);
       const expected=selectMissingFiles(preview.files,preview.episodeIds,preview.episodeIds.filter(id=>!owned.includes(id)));
       if(expected.state!=='missing_files'||!sameReleaseFiles(planned,expected.files))return null;
       if(recovered)db.prepare('INSERT INTO acquisition_release_choices VALUES (?,?,?)').run(attempt.id,revision,receipt.selection_json);
@@ -875,7 +887,7 @@ export function openAcquisitionLedger(dbPath) {
             existing.anidb_id === request.anidb_id && existing.evidence_policy === evidencePolicy &&
             existing.expected_hash === preparedHash?.toLowerCase()) {
           const claimed = attemptEpisodes.all(existing.id).map(row => row.episode_id);
-          const previous = planRows.all(existing.id).map(row => ({ name: row.file_name, size: row.file_size, episodeIds: JSON.parse(row.episode_key) }));
+          const previous = planRows.all(existing.id).map(readPlanFile);
           if (JSON.stringify(claimed) === JSON.stringify([...episodeIds].sort((a,b)=>a-b))) reservedFiles = previous;
           else if (Array.isArray(availableEpisodeIds)) {
             const narrowed = selectMissingFiles(previous,claimed,availableEpisodeIds);
@@ -904,7 +916,7 @@ export function openAcquisitionLedger(dbPath) {
           const removed=claimed.filter(id=>!episodeIds.includes(id));
           if (removed.length && removed.every(id=>availableEpisodeIds.includes(id)) && episodeIds.every(id=>claimed.includes(id))) {
             const fresh=canonicalFilePlan(plannedFiles);
-            const previous=planRows.all(existing.id).map(item=>({name:item.file_name,size:item.file_size,episodeIds:JSON.parse(item.episode_key)}));
+            const previous=planRows.all(existing.id).map(readPlanFile);
             const narrowed=previous.length?selectMissingFiles(previous,claimed,availableEpisodeIds):null;
             const selection=selections.getTorrentSelection(existing.id);
             if (JSON.stringify(fresh.targetIds)===JSON.stringify([...episodeIds].sort((a,b)=>a-b)) &&
@@ -943,7 +955,7 @@ export function openAcquisitionLedger(dbPath) {
           const fresh=canonicalFilePlan(plannedFiles);
           if(JSON.stringify(fresh.targetIds)!==JSON.stringify([...episodeIds].sort((a,b)=>a-b)))return held('file_plan_target_mismatch');
           for(const oldId of conflicts){
-            const old=findAttempt.get(oldId),plan=planRows.all(oldId).map(row=>({name:row.file_name,size:row.file_size,episodeIds:JSON.parse(row.episode_key)}));
+            const old=findAttempt.get(oldId),plan=planRows.all(oldId).map(readPlanFile);
             const overlap = fresh.files.filter(file=>plan.some(p=>p.name===file.name));
             if(old.expected_hash===preparedHash.toLowerCase()&&plan.length&&
                 !sameReleaseFiles(plan.filter(file=>overlap.some(p=>p.name===file.name)),overlap))return held('file_plan_conflict');
@@ -1444,7 +1456,7 @@ export function openAcquisitionLedger(dbPath) {
         const accessHold=requestAccessHold(db,row.request_id,restricted);
         if (accessHold) return held(accessHold);
         const ids=attemptEpisodes.all(attemptId).map(item=>item.episode_id);
-        const stored=planRows.all(attemptId).map(item=>({name:item.file_name,size:item.file_size,episodeIds:JSON.parse(item.episode_key)}));
+        const stored=planRows.all(attemptId).map(readPlanFile);
         if (JSON.stringify(stored)!==JSON.stringify(expected.files) ||
             JSON.stringify(ids)!==JSON.stringify(expected.targetIds) ||
             availableEpisodeIds.some(id=>!ids.includes(id))) return held('file_plan_changed');
@@ -1474,13 +1486,15 @@ export function openAcquisitionLedger(dbPath) {
         if (JSON.stringify(claimed) !== JSON.stringify(plan.targetIds)) {
           return held('file_plan_target_mismatch');
         }
-        const stored = planRows.all(attemptId).map((item) => ({ name: item.file_name,
-          size: item.file_size, episodeIds: JSON.parse(item.episode_key) }));
+        const stored = planRows.all(attemptId).map(readPlanFile);
         if (stored.length) return JSON.stringify(stored) === JSON.stringify(plan.files)
           ? { state: 'planned' } : held('file_plan_conflict');
         if (row.status !== 'reserved') return held('file_plan_missing_after_dispatch');
-        for (const file of plan.files) insertPlan.run(attemptId, file.name,
-          file.size, JSON.stringify(file.episodeIds));
+        // Older versions only accept a target array. They must hold this
+        // plan on rollback because they cannot enforce the content digest.
+        for (const file of plan.files) insertPlan.run(attemptId, file.name, file.size,
+          JSON.stringify(file.registeredEd2k ?
+            { episodeIds: file.episodeIds, registeredEd2k: file.registeredEd2k } : file.episodeIds));
         touchAttempt.run(nowMs, attemptId);
         return { state: 'planned' };
       });
@@ -1491,8 +1505,7 @@ export function openAcquisitionLedger(dbPath) {
       const rows = planRows.all(attemptId);
       if (!rows.length) return null;
       try {
-        const files = rows.map((item) => ({ name: item.file_name,
-          size: item.file_size, episodeIds: JSON.parse(item.episode_key) }));
+        const files = rows.map(readPlanFile);
         const plan = canonicalFilePlan(files);
         return JSON.stringify(plan.targetIds) === JSON.stringify(
           attemptEpisodes.all(attemptId).map((item) => item.episode_id)) ? plan.files : null;
@@ -1622,9 +1635,10 @@ export function openAcquisitionLedger(dbPath) {
           AND m.status IN ('published_observed','publish_unknown')
         JOIN acquisition_file_plans f ON f.attempt_id=a.id
         JOIN file_availability_proofs p ON p.anidb_id=a.anidb_id
-          AND p.episode_id IN (SELECT value FROM json_each(f.episode_key))
+          AND p.episode_id IN (SELECT value FROM json_each(COALESCE(json_extract(f.episode_key,'$.episodeIds'),f.episode_key)))
         WHERE a.anidb_id=? AND a.torrent_hash=? AND f.file_name=?
-          AND f.file_size=? AND f.episode_key=? AND p.presentation='exact'
+          AND f.file_size=? AND COALESCE(json_extract(f.episode_key,'$.episodeIds'),f.episode_key)=?
+          AND p.presentation='exact'
         GROUP BY p.file_id,f.file_size,m.manifest_json
         HAVING COUNT(DISTINCT p.episode_id)=? LIMIT 2`)
         .all(anidbId, torrentHash.toLowerCase(), plan.name, plan.size,

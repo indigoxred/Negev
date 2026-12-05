@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v3';
+const relatedGuardRevision = 'trusted-title-season-v4-registered-single';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v2-provider-failure';
+const titleIdentityRevision = 'literal-season-title-v3-registered-single';
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
-const packSubsetRevision = 'trusted-special-directory-v2';
+const packSubsetRevision = 'trusted-special-directory-v3-registered-single';
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
@@ -93,9 +93,12 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;
       const checkedMs = now();
+      const ttl = positive ? 15 * 60_000 :
+        request.episodeIds.length === 1 && ['related_installment_mismatch', 'release_title_mismatch',
+          'ambiguous_or_unrequested_video'].includes(result.reason) ? 5 * 60_000 : 6 * 3_600_000;
       put.run(keyFor({ request, candidate }), request.anidbId,
         JSON.stringify(positive ? result.episodeIds : request.episodeIds), json, checkedMs,
-        checkedMs + (positive ? 15 * 60_000 : 6 * 3_600_000));
+        checkedMs + ttl);
       prune.run();
     },
     invalidateTarget({ anidbId, episodeId }) { invalidate.run(anidbId, episodeId); },

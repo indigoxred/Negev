@@ -1,6 +1,11 @@
 import { renderSeasonExtrasReceipt, seasonExtraKinds } from './season-extras-receipt.mjs';
 import { MAX_INDIVIDUAL_EXTRAS, MAX_STORY_GROUP_EXTRAS, seasonExtraWorkKey } from './season-extra-catalogue.mjs';
 
+function isFeaturedExtra(option) {
+  return ['ova', 'ona'].includes(option.kind) &&
+    !/\bmini[\s‐‑–-]*(?:anime|series)\b/iu.test(option.work?.title ?? option.title);
+}
+
 function extraFormat(option) {
   return option.work?.format ?? (option.kind === 'special' && ['TV Special', 'TV Short'].includes(option.format)
     ? option.format : seasonExtraKinds[option.kind]);
@@ -194,25 +199,20 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       if (!isCurrent()) return;
       if (response.state !== 'extras' || !Array.isArray(response.options)) throw new Error('Extras unavailable');
       relatedIncomplete = response.relatedIncomplete === true;
-      const groups = new Map();
+      const featured = element('section', undefined, 'season-extra-group');
+      featured.append(element('h3', 'Season-linked OVAs and ONAs'));
+      const more = element('details', undefined, 'season-extra-group season-extra-more');
+      more.append(element('summary', 'More extras'));
       for (const option of response.options) {
         if (!Object.hasOwn(seasonExtraKinds, option.kind) || option.kind === 'movie' ||
             option.presentation === 'catalogue_only' || hideAdult && option.restricted !== false) continue;
         const linked = seasonExtraWorkKey(option);
-        const other = !linked && option.presentation === 'other_special';
-        const label = linked ? 'Season-linked titles' : other ? 'Other season specials' : 'Season extras';
-        let group = groups.get(label);
-        if (!group) {
-          group = element(other ? 'details' : 'section', undefined, 'season-extra-group');
-          group.append(element(other ? 'summary' : 'h3', label));
-          groups.set(label, group);
-        }
+        const group = isFeaturedExtra(option) ? featured : more;
         if (linked) addWork(option, group);
         else addOption(option, group);
       }
-      for (const label of ['Season extras', 'Season-linked titles', 'Other season specials']) {
-        const group = groups.get(label);
-        if (group) optionsList.append(group);
+      for (const group of [featured, more]) {
+        if (group.children.length > 1) optionsList.append(group);
       }
       status.textContent = rows.length ? '' : relatedIncomplete
         ? 'Related titles could not be checked. Try again.' : 'There are no requestable extras listed for this season.';

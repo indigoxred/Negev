@@ -83,9 +83,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const titleQueries = trustedReleaseQueries(detail.title, aliases);
     const shortTitle = request.kind === 'series' ? trustedSingleLetterTitle(detail.title, aliases) : null;
     const completedSeries=interactive&&completed&&!shortTitle;
+    const packsOnly=filters!==null&&(filters.packsOnly??(request.episodeIds.length>1));
     const automaticPacks = !interactive && completed && !shortTitle && request.episodeIds.length > 1;
     const matches=item=>(filters===null||matchesReleaseFilters(item,filters))&&
-      !(completedSeries&&filters!==null&&filters.packsOnly!==false&&hasSingleEpisodeHint(item));
+      !(completedSeries&&packsOnly&&hasSingleEpisodeHint(item));
     const targets = exact ? detail.episodes : (releaseState !== 'completed' || shortTitle) && searchTargetEpisodeIds
       ? searchTargetEpisodeIds.map((id) => detail.episodes.find((episode) =>
         episode.id === id)) : target ? [target] : shortTitle
@@ -144,7 +145,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // A broad provider window can fill with individual episodes before older
     // packs appear. Supplement each bounded alias for both interactive modes,
     // preserving refinements and the existing per-query pacing/cache.
-    if(completedSeries&&(filters===null||filters.packsOnly!==false)) {
+    if(completedSeries&&(filters===null||packsOnly)) {
       const batchQueries=queries.filter(value=>!/\bbatch\b/i.test(value))
         .map(value=>`${value} batch`).filter(value=>value.length<=120);
       queries=[...new Set([...queries,...batchQueries])].slice(0,8);

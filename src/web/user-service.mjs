@@ -105,6 +105,8 @@ import { createRequestCandidateDiscovery } from
 import { searchReleaseCandidates } from '../acquisition/prowlarr-search.mjs';
 import { previewRequestCandidate } from '../acquisition/request-candidate-preflight.mjs';
 import { createAniDbCorrespondence } from '../identity/anidb-correspondence.mjs';
+import { previewAniDbRelease } from '../identity/shoko-preview.mjs';
+import { evaluatePreview } from '../identity/evaluate-preview.mjs';
 import { openCandidateCheckCache } from '../acquisition/candidate-check-cache.mjs';
 import { readPreviouslyVerifiedFile } from '../identity/previously-verified-file.mjs';
 import { readShokoVideoExtensions } from '../acquisition/shoko-video-extensions.mjs';
@@ -638,6 +640,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           apiKey: shokoApiKey, shokoMount: plex?.shokoMount, fetchImpl, signal });
       },
     });
+    const readRegisteredIdentity = acquisition?.shokoProviderId ? input =>
+      inspectCorrespondence.readRegisteredIdentity({ ...input, verify: async expected =>
+        evaluatePreview(await metadata.run(() => previewAniDbRelease({
+          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, providerId: acquisition.shokoProviderId,
+          ed2k: expected.ed2k, size: expected.size, fetchImpl, timeoutMs: 5_000,
+        })), expected) }) : undefined;
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
@@ -652,7 +660,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ? candidateChecks.get({ request, candidate }) : null;
       if (saved && (!includeFileListing || saved.state === 'preflight')) return { ...saved, cacheHit: true };
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
-        offlineCache, inspectCorrespondence,
+        offlineCache, inspectCorrespondence, readRegisteredIdentity,
         legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
@@ -1578,7 +1586,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           observePublicTarget: (target) =>
             observeCurrentPublic(target, undefined, true),
           readPublicCoverage: readRequestCoverage,
-          discoverCandidates, previewCandidate, releaseQueries,
+          discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,
           loadDetail: async ({ anidbId, request }) => {

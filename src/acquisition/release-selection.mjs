@@ -76,7 +76,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
   const snapshot=id=>requests.getReleaseControl(id,now());
   const save=(id,revision,next)=>requests.updateReleaseControl(id,revision,next,now());
   const remember=(id,request,releaseState)=>{
-    contexts.set(id,{completedSeries:request.kind==='series'&&releaseState==='completed',confirmedAiring:request.kind==='series'&&request.monitorFuture&&!request.watchClosed&&releaseState==='airing',until:now()+300_000});
+    contexts.set(id,{completedSeries:request.kind==='series'&&request.episodeIds.length>1&&releaseState==='completed',confirmedAiring:request.kind==='series'&&request.monitorFuture&&!request.watchClosed&&releaseState==='airing',until:now()+300_000});
     while(contexts.size>100)contexts.delete(contexts.keys().next().value);
   };
   const contextValue=(id,request,saved)=>{

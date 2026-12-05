@@ -8,7 +8,7 @@ const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('acquisition/process-pure-publish');
 
 export async function processPurePublish({ attemptId, nowMs, pureMoves,
-  stagingHostPath, holdingRoot, importRoot, target, shokoMount, readEpisode,
+  stagingHostPath, holdingRoot, importRoot, target, shokoMount, readEpisode, readPacer, ed2kMode, signal,
   prepare = preparePureMove, publish = publishPureMove,
   observe = observePureMoveImport } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -39,7 +39,8 @@ export async function processPurePublish({ attemptId, nowMs, pureMoves,
     const saved = pureMoves.markPrepared({ attemptId, nowMs });
     if (saved?.state !== 'prepared') return held('move_outcome_unknown');
   }
-  const input = { attemptId, ledger: pureMoves, holdingRoot, importRoot, nowMs };
+  const input = { attemptId, ledger: pureMoves, holdingRoot, importRoot, nowMs,
+    ...(readPacer ? { readPacer } : {}), ...(ed2kMode ? { ed2kMode } : {}), ...(signal ? { signal } : {}) };
   const result = await publish(input);
   if (!['published_tree_absent', 'published_tree_partial'].includes(result?.reason) ||
       row.status !== 'publish_unknown') return result;

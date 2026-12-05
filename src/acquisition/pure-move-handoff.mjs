@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { validRegisteredEd2k } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -63,6 +64,8 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
       files.some((file) => !validName(file?.name) ||
         !['video', 'subtitle'].includes(torrentFileKind(file.name)) ||
         !Number.isSafeInteger(file.size) || file.size < 1 ||
+        (file.registeredEd2k !== undefined && (!validRegisteredEd2k(file.registeredEd2k) ||
+          torrentFileKind(file.name) !== 'video' || file.scope !== undefined || file.episodeIds?.length !== 1)) ||
         (file.scope !== undefined && (file.scope !== 'bonus' || torrentFileKind(file.name) !== 'video' ||
           !Number.isSafeInteger(file.anidbId) || file.anidbId < 1 || !['special','ova','movie','extra'].includes(file.kind))) ||
         (torrentFileKind(file.name) === 'video' &&
@@ -108,6 +111,7 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
       }
       if (source && !within(roots[0], await realpath(cursor))) return held('unsafe_source');
       manifest.push({ name: file.name, size: file.size,
+        ...(file.registeredEd2k ? { registeredEd2k: file.registeredEd2k } : {}),
         ...(file.scope === 'bonus' ? { scope:'bonus', anidbId:file.anidbId, kind:file.kind } : {}),
         ...(torrentFileKind(file.name) === 'video'
           ? { episodeIds: [...file.episodeIds] } : {}),

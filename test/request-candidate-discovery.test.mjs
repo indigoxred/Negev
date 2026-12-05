@@ -431,7 +431,18 @@ test('manual group refinements search same-ID alternate names without losing the
 });
 
 const completedDetail={...detail,airDate:'2016-04-05',endDate:'2016-06-28'};
-const manualFilters={quality:'bd1080',audio:'japanese_dual'};
+const manualFilters={quality:'bd1080',audio:'japanese_dual',packsOnly:true};
+
+test('a completed one-episode request shows Manual Pick listings with franchise numbering by default', async () => {
+  const listing = { indexerId: 7, guid: 'special', title: 'Canonical Anime - 25 (OVA) 1080p',
+    evidence: 'unverified' };
+  const discover = createRequestCandidateDiscovery({ readRequest: () => request,
+    loadDetail: async () => completedDetail, pause: async () => {},
+    searchReleases: async () => ({ state: 'candidates', items: [listing] }) });
+  const result = await discover({ requestId: 12, interactive: true,
+    filters: { quality: 'bd1080', audio: 'japanese_dual' } });
+  assert.equal(result.items[0].guid, listing.guid);
+});
 
 test('a completed numbered season searches its explicit Season spelling for packs', async () => {
   const calls = [];

@@ -144,6 +144,37 @@ test('movie editions stay out of the season extras picker', async () => {
   assert.equal(x.option(402), undefined);
 });
 
+test('mainstream story OVAs and ONAs stay visible while niche extras are collapsed', async () => {
+  const x = fixture({ read: () => ({ state: 'extras', options: [
+    ...options,
+    { ...options[3], anidbId: 46, episodeId: 601, title: 'Overtake! Mini Anime' },
+    { ...options[0], episodeId: 602, work: {
+      id: 'magic', title: 'Frieren Mini Anime · Magic Episodes', format: 'ONA',
+    } },
+    { ...options[0], episodeId: 603, presentation: 'catalogue_only' },
+  ] }) });
+  await x.chooseSeason();
+  await x.showOptions();
+  const more = x.find('.season-extra-more');
+  assert.equal(more.tag, 'details');
+  assert.equal(more.open, false);
+  assert.equal(more.children[0].textContent, 'More extras');
+  for (const id of [201, 601, 602]) {
+    assert.ok(more.querySelector(`.season-extra-option[data-episode-id="${id}"]`));
+  }
+  for (const id of [301, 501]) {
+    assert.ok(x.option(id));
+    assert.equal(more.querySelector(`.season-extra-option[data-episode-id="${id}"]`), null);
+  }
+  assert.equal(x.option(401), undefined);
+  assert.equal(x.option(603), undefined);
+  assert.equal(x.posts.length, 0);
+  more.open = true;
+  await choose(x.option(601));
+  await x.button('Auto-Pick').click();
+  assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 46, episodeId: 601 }]);
+});
+
 test('a season-linked OVA checkbox selects only missing exact episodes', async () => {
   const x = fixture({ read: () => ({ state: 'extras', options: [
     options[1], { ...options[1], episodeId: 302, label: 'Episode 2', availability: 'unconfirmed' },

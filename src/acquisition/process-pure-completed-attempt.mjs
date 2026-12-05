@@ -102,6 +102,8 @@ export async function processPureCompletedAttempt({ requests, acquisitions,
   // hashing/identification; this path checks ownership, completion and files.
   const files = [...completed.files.map((file) => ({ name: file.name,
     size: file.size, episodeIds: [...planned.get(file.name).episodeIds],
+    ...(planned.get(file.name).registeredEd2k ?
+      { registeredEd2k: planned.get(file.name).registeredEd2k } : {}),
     ...(planned.get(file.name).scope==='bonus'?{scope:'bonus',anidbId:planned.get(file.name).anidbId,kind:planned.get(file.name).kind}:{}) })),
   ...completed.subtitles.map((file) => ({ name: file.name, size: file.size }))];
   const result = await prepare({ attemptId, torrentHash: attempt.torrentHash,

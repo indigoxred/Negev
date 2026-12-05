@@ -143,7 +143,9 @@ export async function startStoppedCandidate(options) {
       if (complete.state !== 'details') return held('detail_unavailable');
       checked = check(complete);
     }
-    if (checked.state !== 'related_title_clear') return checked;
+    if (checked.state !== 'related_title_clear' &&
+        !(checked.reason === 'related_installment_mismatch' &&
+          plannedFiles.length === 1 && plannedFiles[0].registeredEd2k)) return checked;
     const selected = new Set(ledger.getSelectedExtraTargets?.({ requestId: request.id, attemptId })
       ?.map(target => `${target.anidbId}:${target.episodeId}`));
     const selectedFiles = bonusFiles.filter(file => selected.has(`${file.anidbId}:${file.episodeIds[0]}`));
