@@ -288,3 +288,33 @@ test('one-page Airing Back retains focusable nodes until the refreshed lists arr
   assert.notEqual(ongoing.children[0], before[0]);
   assert.notEqual(weekly.children[0], before[1]);
 });
+
+test('a superseded Library response stays stale after leaving and reentering the same hash', async () => {
+  const reads = [];
+  const location = { hash: '#/library' };
+  const f = createBrowseFixture({ location, restoreRoutePosition() {},
+    markAdult: node => node, trackedCard: node => node,
+    posterImage: () => f.deps.element('img'), titleLabel: item => f.deps.element('strong', item.title),
+    api: (_url, options) => {
+      const next = Promise.withResolvers();
+      reads.push({ ...next, current: options.catalogueCurrent });
+      return next.promise;
+    },
+  });
+  const obsolete = f.controller.loadLibrary();
+  location.hash = '#/title/1';
+  f.controller.leaveLibraryVisit();
+  location.hash = '#/library';
+  f.controller.leaveLibraryVisit();
+  const live = f.controller.loadLibrary(false, null, { freshNavigation: true });
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].current(), false);
+  assert.equal(reads[1].current(), true);
+  reads[1].resolve({ items: [{ anidbId: 2, title: 'Current title' }], nextAfterAnidbId: null });
+  await live;
+  reads[0].reject(new Error('Obsolete route read was aborted'));
+  await obsolete;
+  assert.equal(f.byId('library-list').querySelectorAll('.poster-card').length, 1);
+  assert.doesNotMatch(f.byId('library-state').textContent, /could not be refreshed/i);
+  assert.equal(f.byId('library-state').children.length, 0);
+});

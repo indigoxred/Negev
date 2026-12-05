@@ -234,7 +234,7 @@ for (const failed of [false, true]) test(`Library Back retains deep results afte
   await f.controller.loadLibrary(true, { marker: list.querySelector('.library-page-marker') });
   const original = list.querySelectorAll('.poster-card')[1];
   f.deps.location.hash = '#/title/2';
-  f.controller.stopLibraryPageObserver();
+  f.controller.leaveLibraryVisit();
   f.deps.location.hash = '#/library';
   returning = true;
   await f.controller.loadLibrary(false, null, { fromTitle: true });
@@ -351,7 +351,7 @@ test('a Library continuation follows the in-flight Back revalidation', async t =
   const list = f.byId('library-list');
   await f.controller.loadLibrary();
   await f.controller.loadLibrary(true, { marker: list.querySelector('.library-page-marker') });
-  f.controller.stopLibraryPageObserver();
+  f.controller.leaveLibraryVisit();
   returning = true;
   const refresh = f.controller.loadLibrary(false, null, { fromTitle: true });
   try {

@@ -47,8 +47,12 @@ test('fresh Library opens at zero while Back restores the deeper Library window'
  })().catch(e=>{const result=document.createElement('pre');result.id='discover-check';result.textContent='ERROR '+e.message;document.body.append(result);});`;
  const fixture=await navigationPageServer({libraryItems,checkScript});
  const profile=await mkdtemp(path.join(tmpdir(),'negev-library-navigation-'));
+ const reads=[];
+ fixture.server.on('request',(request,response)=>{
+  if(request.url.startsWith('/api/library')) response.once('finish',()=>reads.push(request.url+' '+response.statusCode));
+ });
  try {
-  const result=await runNavigationBrowser(browser,profile,new URL(fixture.url));
+  const result=await runNavigationBrowser(browser,profile,new URL(fixture.url),{reads});
   assert.ok(result.savedY>0);
   assert.deepEqual(result.back,{count:60,y:result.savedY});
   assert.deepEqual(result.fresh,{count:20,y:0});

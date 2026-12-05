@@ -212,7 +212,7 @@ function renderRoute() {
     for (const menu of document.querySelectorAll(dropdownSelector)) menu.open = false;
     pendingScrollRestore = { hash: location.hash, y: routePositions.get(location.hash) ?? 0 };
     renderedHash = location.hash;
-    stopLibraryPageObserver();
+    leaveLibraryVisit();
     stopBrowsePageObserver('discover');
     stopBrowsePageObserver('airing');
     state.seasonalRouteKey = null;
@@ -410,7 +410,7 @@ const browse = createBrowseController({
   titleLabel: (...args) => titleLabel(...args),
   trackedCard: (...args) => trackedCard(...args)
 });
-const { loadLibrary, loadSeasonal, loadAiring, loadCurrentAiring, seasonChoice, stopLibraryPageObserver, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh } = browse;
+const { loadLibrary, loadSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh } = browse;
 
 for (let year = new Date().getUTCFullYear() + 2; year >= 1900; year--) {
   const option = element('option', String(year));
@@ -626,7 +626,7 @@ const session = createSessionController({
   sessionResponses,
   state,
   stopBrowsePageObserver: (...args) => stopBrowsePageObserver(...args),
-  stopLibraryPageObserver: (...args) => stopLibraryPageObserver(...args),
+  stopLibraryPageObserver: () => leaveLibraryVisit(),
   tracking,
   updateRequestScopeButtons: (...args) => updateRequestScopeButtons(...args)
 });

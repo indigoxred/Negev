@@ -116,6 +116,12 @@ export function createBrowseController({
     libraryPageObserver = null;
   }
 
+  function leaveLibraryVisit() {
+    libraryResponses.invalidate();
+    libraryRefresh = null;
+    stopLibraryPageObserver();
+  }
+
   function appendLibraryPageMarker(list, observe = true, foregroundFirst = false) {
     const session = sessionResponses.current();
     let epoch = libraryResponses.current();
@@ -463,7 +469,7 @@ export function createBrowseController({
       if(status!=='all')params.set('status',status);
       const current=()=>sessionResponses.isCurrent(session)&&seasonalResponses.isCurrent(epoch)&&state.user?.id===userId&&location.hash===route;
       const mainRead = api(`/api/seasons?${params}`, { catalogueCurrent: current,
-        catalogueForeground: continuation?.foreground === true,
+        catalogueForeground: !append || continuation?.foreground === true,
         catalogueOnStart: continuation?.begin });
       const page=await mainRead;
       if (!sessionResponses.isCurrent(session) ||
@@ -654,7 +660,7 @@ export function createBrowseController({
     try {
       const page = await api(`/api/seasons?${params}`, {
         catalogueCurrent: () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) && state.user?.id === userId && location.hash === route,
-        catalogueForeground: preserve || continuation?.foreground === true,
+        catalogueForeground: after === 0 || continuation?.foreground === true,
         catalogueOnStart: continuation?.begin,
       });
       if (!sessionResponses.isCurrent(session) ||
@@ -940,5 +946,5 @@ export function createBrowseController({
   };
   function handleWeeklyJump(){const heading=byId('weekly-title');heading.focus({preventScroll:true});heading.scrollIntoView({block:'start',behavior:'auto'});}
 
-  return { handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, stopLibraryPageObserver, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
+  return { handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
 }
