@@ -112,24 +112,34 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
     if (trackedOnly) {
       const evaluate = async expression => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value;
       const pointerClick = async selector => {
-        const point = await evaluate(`(() => {
+        const {result} = await send('Runtime.evaluate', {returnByValue:true,awaitPromise:true,expression:`(async () => {
           const target = document.querySelector(${JSON.stringify(selector)});
-          target.scrollIntoView({ block: 'center', inline: 'nearest' });
+          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          // Browser hit testing must see the scroll and layout before the pointer is sent.
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const rect = target.getBoundingClientRect();
           const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
           return { x, y, hits: target.contains(document.elementFromPoint(x, y)) };
-        })()`);
+        })()`});
+        const point = result.value;
         assert.ok(point?.hits, `Pointer can reach ${selector} at ${width}px`);
         const { x, y } = point;
-        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
       };
       await waitForPage("document.querySelector('#tracked-count')?.textContent === '(40)'", 'tracked title preferences');
+      await waitForPage("document.querySelector('#airing-list button.result') && document.querySelector('#airing-season-list a.poster-card')",
+        'initial Airing lists');
+      await send('Runtime.evaluate', {expression:'document.fonts.ready',awaitPromise:true});
       await pointerClick('#tracked-titles > summary');
-      await waitForPage("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length === 20", 'first tracked title page');
+      await waitForPage("document.querySelector('#tracked-titles[open] #tracked-titles-list a')?.textContent === 'Tracked fixture 1'",
+        'open tracked panel and resolve its first title');
+      assert.equal(await evaluate("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length"), 20);
       await pointerClick('#tracked-titles-list > button');
+      await waitForPage("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length === 40",
+        'second tracked title page after one pointer click');
       assert.equal(await evaluate("document.querySelector('#tracked-titles').open"), true);
-      assert.equal(await evaluate("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length"), 40);
       await pointerClick('#tracked-titles-list a[href="#/title/40"]');
       await waitForPage("location.hash === '#/title/40'", 'navigation to tracked title 40');
       return;
@@ -1015,6 +1025,15 @@ test('signed-in consumer routes render real shell with search, library and reque
           ? item.libraryPresence.state === 'in_library'
           : airingPreference.mode !== 'custom' || airingPreference.trackedAnidbIds.includes(item.anidbId));
         response.end(JSON.stringify({ state: 'ready', week: '2026-W45', checkedMs: 1_000, items }));
+        return;
+      }
+      const trackedDisplay = /^\/api\/catalogue\/(\d+)\/display$/.exec(path);
+      if (airingPreference.trackedAnidbIds.length === 40 && trackedDisplay &&
+          airingPreference.trackedAnidbIds.includes(Number(trackedDisplay[1]))) {
+        response.setHeader('Content-Type', 'application/json');
+        const anidbId = Number(trackedDisplay[1]);
+        response.end(JSON.stringify({state:'display',anidbId,title:'Tracked fixture '+anidbId,
+          englishTitle:null,restricted:false,chineseProduction:false}));
         return;
       }
       if (path === '/api/airing/preferences') {
