@@ -1,7 +1,7 @@
 import { includesProvenFile } from '../availability/multipart-availability.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import { createHash } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { probePureMovedFile } from './observe-pure-move-import.mjs';
 import { findMovedShokoFile } from './find-moved-shoko-file.mjs';
@@ -328,23 +328,17 @@ export async function processShokoRescan({ item, ledger, importRoot,
       const checkpointKey = createHash('sha256').update(JSON.stringify(locations)).digest('hex');
       const priorMisses = movedResume?.missCheckpoint?.key === checkpointKey
         ? movedResume.missCheckpoint.witnesses : null;
-      const witnessed = Array.isArray(priorMisses) && priorMisses.length <= locations.length;
-      const witnesses = witnessed ? [...priorMisses] : [];
+      const witnesses = Array.isArray(priorMisses) && priorMisses.length <= locations.length
+        ? [...priorMisses] : [];
       const snapshot = (batch, reads = new Map()) =>
         Promise.all(batch.map(row => directoryWitness(shokoMount.localRoot, row.filePath, reads)));
       const exclude = async ({ filePath }) => {
         try {
           const current = await lstat(filePath, { bigint: true });
-          if (!current.isFile()) return true;
-          if (witnessed) {
-            // An already identical inode could change in place without a
-            // directory mutation. Never carry that negative across turns.
-            return `${current.dev}:${current.ino}` !== `${video.dev}:${video.ino}`;
-          }
-          if (`${current.dev}:${current.ino}:${current.size}:${current.mtimeNs}` !== identity) return true;
-          const [rootReal, fileReal] = await Promise.all([realpath(shokoMount.localRoot), realpath(filePath)]);
-          const relative = path.relative(rootReal, fileReal);
-          return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+          // A matching inode could change in place without changing its
+          // directory. Its size or mtime cannot establish a negative here.
+          return !current.isFile() ||
+            `${current.dev}:${current.ino}` !== `${video.dev}:${video.ino}`;
         } catch (error) {
           return error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
         }
@@ -358,20 +352,18 @@ export async function processShokoRescan({ item, ledger, importRoot,
         return false;
       };
       const firstUnchecked = witnesses.length;
+      const captureReads = new Map();
+      const usedProbeBudget = () => Math.max(performance.now() - checkStarted, now() - checkClock) >= PROBE_MS;
       for (let offset = firstUnchecked; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
-        if (offset !== firstUnchecked && (Math.max(performance.now() - checkStarted, now() - checkClock) >= PROBE_MS ||
-            !canRead())) return pauseWitnesses();
+        if (offset !== firstUnchecked && (usedProbeBudget() || !canRead())) return pauseWitnesses();
         const batch = locations.slice(offset, offset + RECHECK_PATHS_PER_BATCH);
-        const before = witnessed ? await snapshot(batch) : null;
+        // Capture each path's namespace before excluding it. One closing
+        // confirmation revalidates these captures even on the first turn.
+        const before = await snapshot(batch, captureReads);
+        if (before.some(signature => !signature)) return pauseWitnesses();
         const excluded = await Promise.all(batch.map(exclude));
         if (excluded.every(Boolean)) {
-          if (witnessed) {
-            const after = await snapshot(batch);
-            if (before.some((signature, i) => !signature || after[i] !== signature)) {
-              return restartWitnesses();
-            }
-            witnesses.push(...after);
-          }
+          witnesses.push(...before);
           continue;
         }
         // A newly possible match or unreadable path invalidates the miss.
@@ -381,8 +373,8 @@ export async function processShokoRescan({ item, ledger, importRoot,
       }
       // An already-started file probe may consume the rest of the turn.
       // Keep its evidence so the next turn only has to refresh the names.
-      if (witnessed && firstUnchecked < locations.length && !canRead()) return pauseWitnesses();
-      if (witnessed) confirmMissNamespaces = async ({ sourceRoot, sourceWitness }) => {
+      if (firstUnchecked < locations.length && usedProbeBudget() && !canRead()) return pauseWitnesses();
+      confirmMissNamespaces = async ({ sourceRoot, sourceWitness }) => {
         // The positive inode probe and source absence check can both wait
         // on storage. Confirm the competing names after both have finished.
         const replayStarted = performance.now();
