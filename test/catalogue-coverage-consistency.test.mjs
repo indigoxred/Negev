@@ -57,4 +57,3 @@ test('an incomplete declared series roster cannot close the request controls', (
   }});
   assert.deepEqual({verified:projected.verified,listed:projected.total,declared:projected.declaredTotal},{verified:1,listed:1,declared:2});
 });
-
