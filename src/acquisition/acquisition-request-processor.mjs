@@ -30,7 +30,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
   readRequestGroupPack, readBoundRequestGroupPack, fallbackRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
-  recoverUnlistedRequestGroupPack,
+  recoverUnlistedRequestGroupPack, releaseUnlistedRequestReservations,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
   qualityInspectionRetry = openQualityInspectionRetry(),
@@ -47,7 +47,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         typeof readRelatedTitles !== 'function') ||
       [readReleaseControl,selectAutoRelease,consumeReleaseChoice,readChosenAttempt,checkPreferredRelease,getPreferredFallback,closePreferredWaits,
         readRequestGroupPack,readBoundRequestGroupPack,fallbackRequestGroupPack,isSelectedPackAnchor,settleAvailableRequestGroupPack,
-        recoverUnlistedRequestGroupPack].some(fn=>fn!==undefined&&typeof fn!=='function') ||
+        recoverUnlistedRequestGroupPack,releaseUnlistedRequestReservations].some(fn=>fn!==undefined&&typeof fn!=='function') ||
       typeof preferRegisteredCorrespondence!=='boolean' ||
       typeof preferShokoPreview !== 'boolean' ||
       typeof releaseQueries !== 'function' ||
@@ -202,6 +202,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       ? 'availability_check_pending' : 'availability_unverified');
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
+    const searchStartedMs = now();
     try { found = pinned ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
@@ -247,6 +248,18 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     if (found.items.length === 0) {
       if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
+      if (!packGroup && !anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true &&
+          Number.isSafeInteger(found.emptyQuerySinceMs) && found.emptyQuerySinceMs >= 0) {
+        // A completed series search includes the broad title and season-pack
+        // queries. An Airing search with over ten targets checks one exact
+        // episode this turn and only that target may use the empty result.
+        const searchedEpisodeIds = request.kind === 'movie' ||
+          found.releaseState === 'completed' || missingIds.length <= 10
+          ? missingIds : [searchTargetEpisodeId];
+        try { releaseUnlistedRequestReservations?.({ requestId, searchedEpisodeIds, searchStartedMs,
+          emptyQuerySinceMs: found.emptyQuerySinceMs, nowMs: now() }); }
+        catch (error) { return heldAfter(error, 'request_unavailable'); }
+      }
       return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
     }
     const preferSeasonPack = requireReleasePolicy && request.kind === 'series' &&

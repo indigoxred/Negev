@@ -183,6 +183,19 @@ export function openRequestLedger(dbPath) {
   const cancelRow = db.prepare('SELECT requester_id,cancelled_ms FROM requests WHERE id=?');
   const cancel = db.prepare('UPDATE requests SET cancelled_ms=? WHERE id=? AND requester_id=? AND cancelled_ms IS NULL');
   const attemptTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_attempts'");
+  const unlistedReleaseTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_unlisted_releases'");
+  let hasAnyAttempt, hasBlockingAttempt;
+  function acquisitionBlocksCancellation(requestId) {
+    if (hasBlockingAttempt) return Boolean(hasBlockingAttempt.get(requestId));
+    if (!attemptTable.get()) return false;
+    if (!unlistedReleaseTable.get()) {
+      hasAnyAttempt ??= db.prepare("SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1");
+      return Boolean(hasAnyAttempt.get(requestId));
+    }
+    hasBlockingAttempt ??= db.prepare(`SELECT 1 FROM acquisition_attempts a WHERE a.request_id=?
+      AND NOT EXISTS (SELECT 1 FROM acquisition_unlisted_releases u WHERE u.attempt_id=a.id) LIMIT 1`);
+    return Boolean(hasBlockingAttempt.get(requestId));
+  }
   const readAiringCursor = db.prepare('SELECT after_id FROM airing_poll_cursor WHERE id=1');
   const updateAiringCursor = db.prepare('UPDATE airing_poll_cursor SET after_id=? WHERE id=1 AND after_id=?');
 
@@ -277,8 +290,7 @@ export function openRequestLedger(dbPath) {
         const row = cancelRow.get(requestId);
         if (!row || row.requester_id !== requesterId || ownershipUncertain(requestId)) return held('request_not_found');
         if (row.cancelled_ms !== null) return { state: 'cancelled', requestId };
-        if (hasLinkedPackForChild(db, requestId) || (attemptTable.get() && db.prepare(
-          'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId))) {
+        if (hasLinkedPackForChild(db, requestId) || acquisitionBlocksCancellation(requestId)) {
           return held('acquisition_started');
         }
         cancel.run(nowMs, requestId, requesterId);
@@ -419,8 +431,7 @@ export function openRequestLedger(dbPath) {
       const row = get.get(requestId);
       const uncertain = row?.watch_closed === 1 && ownershipUncertain(requestId);
       const canCancel = row?.cancelled_ms === null && !uncertain && !hasLinkedPackForChild(db, requestId) &&
-        !(attemptTable.get() && db.prepare(
-          'SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(requestId));
+        !acquisitionBlocksCancellation(requestId);
       return row ? { id: row.id, requesterId: uncertain ? null : row.requester_id, anidbId: row.anidb_id,
         ...(uncertain ? { ownershipUncertain: true } : {}),
         ...(row.title === null ? {} : { title: row.title }),

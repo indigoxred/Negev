@@ -96,7 +96,7 @@ export async function planPackBonuses({ request, detail, files, related,
     const video = packExtras && torrentFileKind(file?.name) === 'video';
     const stem = video ? path.posix.basename(file.name, path.posix.extname(file.name)) : '';
     const ownShort = video && catalogueSpecials?.size && shortSpecialCoordinate(file.name);
-    const special = inspectStorySpecialName(file?.name);
+    const special = inspectStorySpecialName(file?.name, detail?.title, ...requestedAliases);
     const catalogueShort = special?.marker === 'short' && ownShort && catalogueSpecials.has(ownShort.number) &&
       matchesTrustedReleaseTitle(stem, detail.title, ...requestedAliases);
     const namedSpecial = special?.marker === 'labelled' && catalogueSpecials?.size &&

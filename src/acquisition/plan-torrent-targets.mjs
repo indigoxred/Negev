@@ -145,7 +145,7 @@ export function episodeNumbers(name) {
   return { type: match.type, numbers: [start, end] };
 }
 
-export function inspectStorySpecialName(name) {
+export function inspectStorySpecialName(name, ...trustedTitles) {
   if (torrentFileKind(name) !== 'video' || name.includes(':')) return null;
   const stem = name.slice(0, -path.posix.extname(name).length);
   const basename = path.posix.basename(stem);
@@ -158,7 +158,19 @@ export function inspectStorySpecialName(name) {
   const offset = seasonZero ? special.index : stem.length - basename.length + special.index;
   const title = stem.slice(stem.length - basename.length, offset).trim();
   const number = Number(special[1]);
-  const remnant = stem.slice(0, offset) + ' ' + stem.slice(offset + special[0].length);
+  const prefix = stem.slice(stem.length - basename.length, offset);
+  const group = /^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u.exec(prefix)?.[0] ?? '';
+  const titleKey = literalTitleTokens(prefix.slice(group.length)).join(' ');
+  const knownTitle = titleKey.length >= 2 && trustedTitles.some(name =>
+    literalTitleTokens(name).join(' ') === titleKey);
+  // Only the exact catalogue title can explain a marker-like word before
+  // the Special number. Keep the group, directories and suffix in the scan.
+  const before = knownTitle ? stem.slice(0, stem.length - basename.length) + group
+    : stem.slice(0, offset);
+  const remnant = (before + ' ' + stem.slice(offset + special[0].length))
+    .replace(/(?<![\p{L}\p{N}])([1-9]\d{2,4})[x×]([1-9]\d{2,4})(?![\p{L}\p{N}])/giu,
+      (match, width, height) => +width >= 320 && +width <= 16_384 &&
+        +height >= 200 && +height <= 16_384 ? ' ' : match);
   const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
   // A season folder can describe the enclosing installment. An extra short
   // S-number in the filename itself still contradicts the exact coordinate.
@@ -233,7 +245,7 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
   const [file] = videos;
   const filename = path.posix.basename(file.name);
   if (filename.length > 255) return plan;
-  const marker = inspectStorySpecialName(file.name);
+  const marker = inspectStorySpecialName(file.name, input.detail.title, input.trustedTitle);
   if (marker?.state !== 'numbered' || marker.marker !== 'labelled' || marker.number !== episode.number) return plan;
   const label = marker.title;
   const labelNumber = episodeNumbers(`${label}.mkv`);
@@ -296,7 +308,7 @@ export function planTorrentTargets({ request, detail, prepared,
         names.has(file.name.toLowerCase())) return held('unsafe_or_unselected_file');
     names.add(file.name.toLowerCase());
     if (kind === 'video') {
-      const special = inspectStorySpecialName(file.name);
+      const special = inspectStorySpecialName(file.name, detail.title, trustedTitle);
       if (special?.state === 'ambiguous' && (special.marker === 'season-zero' ||
           hasRequestedSpecial && episodeNumbers(file.name)?.type !== 'Episode')) {
         return held('ambiguous_or_unrequested_video');
