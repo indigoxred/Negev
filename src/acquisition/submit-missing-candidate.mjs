@@ -145,8 +145,9 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const prepared = await prepareStoppedCandidate({ ...prowlarr,
     query: selectedQuery, candidate, saveRoot: qbittorrent.saveRoot });
   if (prepared.state !== 'prepared_stopped') return inspectionResult(prepared);
-  if (expectedHash !== undefined &&
-      prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase()) {
+  const torrentChanged = expectedHash !== undefined &&
+    prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase();
+  if (requiresRegistered && torrentChanged) {
     return held('preflight_torrent_changed');
   }
   if (requiresRegistered && (plannedFiles.length !== 1 ||
@@ -188,6 +189,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     if (checked.state !== 'related_title_clear' &&
         !(requiresRegistered && checked.reason === 'related_installment_mismatch')) return inspectionResult(checked);
   }
+  if (torrentChanged) return held('preflight_torrent_changed');
   const allowOptionalClips = !detail.episodes.some((episode) =>
     episode.type === 'Special' && request.episodeIds.includes(episode.id));
   if (episodeIds !== undefined && (!Array.isArray(episodeIds) || !episodeIds.length ||
