@@ -1148,6 +1148,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       recentAvailableCount: result.recentAvailableCount,
       ...(Number.isSafeInteger(result.runAvailableCount) ? {runAvailableCount:result.runAvailableCount} : {}),
       ...(Number.isSafeInteger(result.reusedCount) ? {reusedCount:result.reusedCount} : {}),
+      ...(Number.isSafeInteger(result.unscopedEntries) && result.unscopedEntries > 0
+        ? { unscopedEntries: result.unscopedEntries } : {}),
       ...(result.lastVerifiedAvailableCount === undefined ? {} :
         { lastVerifiedAvailableCount: result.lastVerifiedAvailableCount }) };
   });

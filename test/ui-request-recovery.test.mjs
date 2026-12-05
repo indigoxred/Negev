@@ -93,7 +93,7 @@ async function deferredBatch(keys){
 test('a delayed cancelled seasonal batch cannot clear a newer key for the same account',async()=>{
  const {createRequestKeyStore}=await import('../src/web/public/request-key.mjs');const keys=realRequestKeys(createRequestKeyStore),scope={userId:7,anidbId:1};
  const x=await deferredBatch(keys),submitted=x.posts[0].seasons[0].requestKey;
- keys.saved(scope);const newer=keys.pending(scope);assert.notEqual(newer,submitted);
+ keys.saved(scope,submitted);const newer=keys.pending(scope);assert.notEqual(newer,submitted);
  x.finish({items:[{anidbId:1,status:409,result:{reason:'request_cancelled'}}]});await tick();
  assert.equal(keys.pending(scope),newer);
 });

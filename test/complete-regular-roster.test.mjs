@@ -41,3 +41,13 @@ test('caps metadata pages before asking for another page', async () => {
   assert.equal(result, null);
   assert.equal(reads, 1);
 });
+
+test('complete pagination can establish an incomplete declared roster', async () => {
+  const first = page(1, [ep(1), ep(2)], { total: 3, episodeCount: 3, endDate: '2025-11-10' });
+  const last = page(2, [ep(4, 'Special')], { total: 3, episodeCount: 3, endDate: first.endDate });
+  assert.equal(await completeRegularRoster({ first, loadPage: async () => last }), null);
+  assert.deepEqual(await completeRegularRoster({ first, loadPage: async () => last,
+    requireDeclaredMatch: false }), [1, 2]);
+  assert.equal(await completeRegularRoster({ first, loadPage: async () => ({ ...last, endDate: null }),
+    requireDeclaredMatch: false }), null);
+});

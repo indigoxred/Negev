@@ -46,6 +46,23 @@ test('historical end determines finished state even before all pages arrive', ()
     episodes:entries(['One','Two'])}, '2026-12-05'),'completed');
 });
 
+test('named film parts keep the missing disc selectable and do not combine editions', () => {
+  for (const names of [
+    ['Part 1 of 2: Arrival', 'Part 2 of 2: Departure'],
+    ['Extended Edition - Disc 1 of 2', 'Extended Edition - Disc 2 of 2'],
+  ]) {
+    const episodes=entries(names,[1]);
+    assert.deepEqual(film(episodes), {direct:false,detail:false,card:false});
+    assert.equal(filmEntryRequestState({ episodes,nextPage:null,selectedId:2 }), 'requestable');
+    assert.deepEqual(film(entries(names)), {direct:true,detail:true,card:true});
+    assert.equal(summarizeFilmAvailability({ kind:'movie', episodes:entries(names), nextPage:2 }).available, false);
+  }
+  assert.deepEqual(film(entries(['Extended Edition - Disc 1 of 2', 'Theatrical Edition - Disc 2 of 2'])),
+    {direct:false,detail:false,card:false});
+  assert.deepEqual(film(entries(['Extended Edition - Disc 1', 'Extended Edition - Disc 2'])),
+    {direct:false,detail:false,card:false});
+});
+
 test('an incomplete declared series roster cannot close the request controls', () => {
   const episodes=entries(['Only listed episode']);
   const input={kind:'series',episodeCount:2,episodes,nextPage:null};

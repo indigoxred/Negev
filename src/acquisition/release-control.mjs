@@ -1,6 +1,42 @@
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { durableControl, canonicalReleaseGuid, rememberLegacyControl } from './durable-release-candidate.mjs';
 import { initializePreferredReleases, validReleasePreference } from './preferred-release.mjs';
+import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
+import { hasReservationPackBinding, isProvablyUnsentReservation } from './unsent-reservation.mjs';
+
+export function hasFutureOnlyConsent(control) {
+  // v361 saved an explicit empty exclusion list for caught-up watches.
+  return control?.futureOnlyExcludedEpisodeIds !== undefined || control?.futureOnlyOptedInOn !== undefined;
+}
+
+export function needsFutureOnlyReconfirmation(control) {
+  return control?.mode === 'auto' && control.phase === 'consumed' &&
+    hasFutureOnlyConsent(control) && !parsePartialDate(control.futureOnlyOptedInOn, true);
+}
+
+export function futureOnlyExcludedTargets(control, detail, episodeIds, today) {
+  const cutoff = control.futureOnlyOptedInOn;
+  if (!parsePartialDate(cutoff, true) || !parsePartialDate(today, true) ||
+      detail?.state !== 'details' || detail.kind !== 'series' || detail.complete !== true) return episodeIds;
+  const excluded = new Set(control.futureOnlyExcludedEpisodeIds);
+  const dates = new Map(detail.episodes.filter(episode => episode.type === 'Episode')
+    .map(episode => [episode.id, parsePartialDate(episode.airDate, true)?.first]));
+  return episodeIds.filter(id => {
+    const date = dates.get(id);
+    return excluded.has(id) || !date || date <= cutoff || date > today;
+  });
+}
+
+export function futureOnlyDispatchHold(control, episodeIds, evidence) {
+  if (!hasFutureOnlyConsent(control)) return null;
+  if (!parsePartialDate(control.futureOnlyOptedInOn, true) ||
+      !Array.isArray(control.futureOnlyExcludedEpisodeIds) || !episodeIds.length ||
+      control.futureOnlyExcludedEpisodeIds?.some(id => episodeIds.includes(id)) ||
+      evidence?.revision !== control.revision || !Array.isArray(evidence.episodeIds) ||
+      episodeIds.length !== evidence.episodeIds.length ||
+      episodeIds.some(id => !evidence.episodeIds.includes(id))) return 'release_selection_pending';
+  return null;
+}
 
 function normalizeReleaseControl(control) {
   // Old consumption overwrote Manual mode. Before choiceRevision existed,
@@ -70,6 +106,8 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
       !Number.isSafeInteger(nowMs) || nowMs<0 || !['auto','manual'].includes(next?.mode) ||
       !['selecting','chosen','proposal','consumed'].includes(next?.phase) ||
       (next.preference!==undefined&&!validReleasePreference(next.preference)) ||
+      (next.futureOnlyOptedInOn !== undefined &&
+        (!parsePartialDate(next.futureOnlyOptedInOn, true) || next.futureOnlyExcludedEpisodeIds === undefined)) ||
       (next.futureOnlyExcludedEpisodeIds !== undefined &&
         (next.mode !== 'auto' || next.phase !== 'consumed' ||
           !Array.isArray(next.futureOnlyExcludedEpisodeIds) ||
@@ -87,12 +125,14 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   if (current.revision!==revision) return {state:'held',reason:'stale_release_selection'};
   const row=db.prepare('SELECT cancelled_ms,release_control FROM requests WHERE id=?').get(id);
   if (!row || row.cancelled_ms!==null) return {state:'held',reason:'request_missing'};
-  // Do not alter a selection whose submission has already reserved its files.
+  // Changing a proven-unsent selection leaves its claim active until the next
+  // exact reservation replaces it. Sent and bound-group choices stay fenced.
   const selectedTargets=next.selection?.preview?.episodeIds??[];
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get() &&
-      db.prepare(`SELECT c.episode_id,a.status FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
+      db.prepare(`SELECT c.episode_id,a.* FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
         WHERE a.request_id=? AND c.active=1`).all(id).some(row=>
-          row.status!=='torrent_observed'||selectedTargets.includes(row.episode_id))) {
+          row.status === 'torrent_observed' ? selectedTargets.includes(row.episode_id) :
+            !isProvablyUnsentReservation(db, row, nowMs) || hasReservationPackBinding(db, row.id))) {
     return {state:'held',reason:'release_already_processing'};
   }
   rememberLegacyControl(db,next);
@@ -132,15 +172,14 @@ function validSelection(s) {
     Array.isArray(s.preview.episodeIds) && s.preview.episodeIds.length>0 &&
     Array.isArray(s.preview.files) && s.preview.files.length>0;
 }
-export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds=[],activeEpisodeIds=[],reservedFiles=[]) {
+export function releaseReservationGate(db,id,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds=[],activeEpisodeIds=[],reservedFiles=[],futureOnlyEvidence) {
   // Old diagnostic databases need no migration just to read their attempts.
   if (!db.prepare('PRAGMA table_info(requests)').all().some(c=>c.name==='release_control')) return null;
   const control=readReleaseControl(db,id,nowMs);
   if (['selecting','proposal'].includes(control.phase) ||
       control.mode === 'manual' && control.phase === 'consumed') return 'release_selection_pending';
-  if (control.futureOnlyExcludedEpisodeIds?.some(id => episodeIds.includes(id))) {
-    return 'release_selection_pending';
-  }
+  const futureOnlyHold = futureOnlyDispatchHold(control, episodeIds, futureOnlyEvidence);
+  if (futureOnlyHold) return futureOnlyHold;
   if (control.phase!=='chosen') return null;
   const s=control.selection;
   // reserve has checked active exclusions against title-scoped live claims

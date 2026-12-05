@@ -5,6 +5,7 @@ import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseF
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { validPreferredGroup } from './preferred-release.mjs';
+import { needsFutureOnlyReconfirmation } from './release-control.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held=reason=>({state:'held',reason});
@@ -265,10 +266,12 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if (control.revision !== revision) return held('stale_release_selection');
     const activeWatch = row => row?.status === 'held' && row.kind === 'series' &&
       row.monitorFuture && !row.watchClosed && !row.preview;
-    if (!activeWatch(request) || control.mode !== 'manual' || !['selecting', 'consumed'].includes(control.phase)) {
+    const reconfirming = needsFutureOnlyReconfirmation(control);
+    if (!activeWatch(request) ||
+        (!reconfirming && (control.mode !== 'manual' || !['selecting', 'consumed'].includes(control.phase)))) {
       return held('future_airing_mode_unavailable');
     }
-    if (request.episodeIds.length) {
+    if (!reconfirming && request.episodeIds.length) {
       const coverage = await readPublicCoverage(request);
       const available = new Set(coverage?.availableEpisodeIds);
       if (coverage?.targetCount !== request.episodeIds.length ||
@@ -284,13 +287,13 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     const detail = await collectAniDbDetail({ anidbId: request.anidbId, loadPage: loadDetail });
     if (detail.state !== 'details' || detail.kind !== 'series' || today() !== optedInOn ||
         !parsePartialDate(optedInOn, true)) return held('detail_unavailable');
-    const excluded = new Set(request.episodeIds);
-    // Existing regular episodes are outside consent unless their known date
-    // places them after the opt-in date. An unknown date cannot confer consent.
+    const excluded = new Set([...(control.futureOnlyExcludedEpisodeIds ?? []), ...request.episodeIds]);
+    // Preserve known backlog exclusions even if a date later moves forward.
+    // Undated targets still need positive evidence after the saved cutoff.
     for (const episode of detail.episodes) {
       if (episode.type !== 'Episode') continue;
       const date = parsePartialDate(episode.airDate);
-      if (!date || date.first <= optedInOn) excluded.add(episode.id);
+      if (date && date.last <= optedInOn) excluded.add(episode.id);
     }
     const accessChanged = authorize ? await authorize() : null;
     if (accessChanged) return accessChanged;
@@ -299,7 +302,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
         request.episodeIds.some((episodeId, index) => latest.episodeIds[index] !== episodeId)) {
       return held('current_episodes_pending');
     }
-    const updated = save(id, revision, { mode: 'auto', phase: 'consumed',
+    const updated = save(id, revision, { mode: 'auto', phase: 'consumed', futureOnlyOptedInOn: optedInOn,
       futureOnlyExcludedEpisodeIds: [...excluded].sort((a, b) => a - b) });
     if (updated.state === 'updated') wake(id);
     return updated;

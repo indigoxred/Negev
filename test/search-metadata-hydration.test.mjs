@@ -15,7 +15,7 @@ function fixture(readDisplay = async () => display) {
     closest: selector => selector === '#library-search-results' ? {} : null,
     replaceWith(next) { cards[cards.indexOf(this)] = next; } });
   const state = { user: { id: 1 }, showAdult: false, showChinese: true,
-    searchToken: 1, searchItems: new Map([[42, { anidbId: 42 }]]) };
+    searchToken: 1, lastSearchQuery: 'library:example', searchItems: new Map([[42, { anidbId: 42 }]]) };
   const ctx = { state,
     sessionResponses: createResponseEpoch(), location: { hash: '#/library?q=example' },
     document: { querySelectorAll: () => cards },

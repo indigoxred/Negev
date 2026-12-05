@@ -1,22 +1,31 @@
-const component = /^(part|disc|disk|segment)\s+([1-9]\d*)(?:\s*(?:of|\/)\s*([1-9]\d*))?$/i;
+const component = /^(?:(?<edition>.+?)(?:\s+[-–—]\s+|:\s+))?(?<family>part|disc|disk|segment)\s+(?<number>[1-9]\d*)(?:\s*(?:of|\/)\s*(?<total>[1-9]\d*))?(?:\s*:\s*\S.*|\s+[-–—]\s+\S.*)?$/iu;
 
-export const isFilmComponent = episode => component.test(episode?.title?.trim() ?? '');
+export function filmComponent(episode) {
+  const label = typeof episode?.title === 'string' ? episode.title.trim() : '';
+  const parts = component.exec(label)?.groups;
+  if (!parts) return null;
+  return {
+    edition: parts.edition?.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en') ?? '',
+    family: parts.family.toLowerCase().replace('disk', 'disc'),
+    number: Number(parts.number),
+    total: parts.total === undefined ? null : Number(parts.total),
+  };
+}
 
 export function filmEditionAvailable(episodes, verifiedIds, { completeList = true } = {}) {
   const groups = new Map();
   for (const episode of episodes) {
     const title = episode.title?.trim() ?? '';
-    const part = component.exec(title);
+    const part = filmComponent(episode);
     if (!part) {
       if (verifiedIds.has(episode.id) && (title || completeList && episodes.length === 1)) return true;
       continue;
     }
-    const count = Number(part[3]);
-    const number = Number(part[2]);
+    if (!completeList) continue;
+    const { edition, family, number, total: count } = part;
     if (!Number.isSafeInteger(count) || count < 2 || count > 20 || number > count) continue;
-    const family = part[1].toLowerCase().replace('disk', 'disc');
-    const key = family + ':' + count;
-    const { entries: group } = groups.get(key) ?? { entries: new Map() };
+    const key = JSON.stringify([edition, family, count]);
+    const group = groups.get(key)?.entries ?? new Map();
     if (!groups.has(key)) groups.set(key, { count, entries: group });
     const ids = group.get(number) ?? [];
     group.set(number, [...ids, episode.id]);

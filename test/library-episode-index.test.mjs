@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { openLibraryEpisodeIndex, createLibraryEpisodeIndexRefresh } from '../src/catalogue/library-episode-index.mjs';
 import { cachedRegularCoverage } from '../src/web/card-coverage.mjs';
 import { catalogueAvailability } from '../src/web/public/card-availability.mjs';
+import { createAniMapRawDetailReader } from '../src/catalogue/animap-raw-detail.mjs';
 
 const regular = (id, number, title = '') => ({ id, number, title, type: 'Episode', airDate: '2025-01-01' });
 const record = { kind: 'series', episodes: [regular(101, 1), regular(103, 2),
@@ -95,3 +96,86 @@ test('a rejected Library roster is retried on the paced deadline across restart'
     assert.equal(await makeRefresh()(), 1);
   } finally { index.close(); }
 });
+
+test('recent legacy rosters get a bounded refresh share ahead of the ordinary cursor', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'negev-library-legacy-refresh-'));
+  const dbPath = join(root, 'library.sqlite');
+  const index = openLibraryEpisodeIndex(dbPath, { now: () => 1000 });
+  t.after(async () => { index.close(); await rm(root, { recursive: true, force: true }); });
+  const old = new DatabaseSync(dbPath);
+  try {
+    for (const id of [4, 6]) old.prepare('INSERT INTO library_episode_indexes VALUES (?,?,?)').run(id, 1000,
+      JSON.stringify({ kind: 'series', totalEntries: 2, regularEpisodes: [regular(101, 1), regular(103, 2)],
+        regularIds: [101, 103], specialEpisodes: [] }));
+  } finally { old.close(); }
+  const reads = [];
+  const refresh = createLibraryEpisodeIndexRefresh({ index, limit: 2,
+    list: ({ afterAnidbId }) => ({ items: [1, 2, 3, 4, 5, 6].filter(id => id > afterAnidbId)
+      .map(anidbId => ({ anidbId })), nextAfterAnidbId: null }),
+    read: async id => { reads.push(id); return { ...record, episodeCount: 2 }; },
+  });
+  assert.equal(await refresh(), 2);
+  assert.deepEqual(reads, [4, 1]);
+  assert.equal(await refresh(), 2);
+  assert.deepEqual(reads, [4, 1, 6, 2]);
+  const availability = catalogueAvailability({ state: 'in_library', regularCoverage:
+    cachedRegularCoverage({ index: index.get(4), verifiedIds: new Set([101, 103]), asOf: '2026-12-05' }) });
+  assert.equal(availability.text, '2/2 episodes available');
+});
+
+test('reusing an independently complete detail restores the Library denominator across restart', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'negev-library-complete-detail-'));
+  const dbPath = join(root, 'library.sqlite');
+  let index = openLibraryEpisodeIndex(dbPath, { now: () => 1000 });
+  t.after(async () => { index.close(); await rm(root, { recursive: true, force: true }); });
+  const old = new DatabaseSync(dbPath);
+  try {
+    old.prepare('INSERT INTO library_episode_indexes VALUES (?,?,?)').run(42, 1000, JSON.stringify({
+      kind: 'series', totalEntries: 1, regularEpisodes: [regular(101, 1)], regularIds: [101], specialEpisodes: [],
+    }));
+  } finally { old.close(); }
+  const detail = { ...record, anidbId: 42, state: 'details', episodeCount: 2,
+    total: 3, page: 1, nextPage: null, complete: true };
+  assert.equal(index.reuseCompleteDetail?.({ ...detail, episodeCount: null }) ?? false, false);
+  assert.equal(index.reuseCompleteDetail?.({ ...detail, nextPage: 2 }) ?? false, false);
+  assert.equal(index.get(42).legacyRoster, true);
+  assert.equal(index.reuseCompleteDetail?.(detail) ?? false, true);
+  index.close();
+  index = openLibraryEpisodeIndex(dbPath, { now: () => 1001 });
+  const availability = catalogueAvailability({ state: 'in_library', regularCoverage:
+    cachedRegularCoverage({ index: index.get(42), verifiedIds: new Set([101]), asOf: '2026-12-05' }) });
+  assert.equal(availability.text, 'Partial · 1/2 episodes');
+});
+
+for (const failure of ['invalid roster', 'invalid JSON', 'oversize body', 'body error']) {
+  test(`Library refresh handles an AniMap 200 with ${failure} across restart`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'negev-library-invalid-archive-'));
+    const dbPath = join(root, 'library.sqlite');
+    let clock = 500_000;
+    let reads = 0;
+    let index = openLibraryEpisodeIndex(dbPath, { now: () => clock });
+    t.after(async () => { index.close(); await rm(root, { recursive: true, force: true }); });
+    const newWorker = () => {
+      const reader = createAniMapRawDetailReader({ now: () => clock, fetchImpl: async () => {
+        reads++;
+        if (failure === 'invalid roster') return Response.json({ anime: { '@id': '99' } });
+        if (failure === 'invalid JSON') return new Response('{');
+        if (failure === 'oversize body') return new Response('too large', { headers: { 'content-length': '4000001' } });
+        return new Response(new ReadableStream({ start: controller => controller.error(new TypeError('socket closed')) }));
+      } });
+      return createLibraryEpisodeIndexRefresh({ index,
+        list: () => ({ items: [{ anidbId: 42 }], nextAfterAnidbId: null }),
+        read: id => reader.readRecord(id, { reportRejected: true }),
+      });
+    };
+    assert.equal(await newWorker()(), 1);
+    index.close();
+    index = openLibraryEpisodeIndex(dbPath, { now: () => clock });
+    clock += 60_000;
+    assert.equal(await newWorker()(), failure === 'body error' ? 1 : 0);
+    assert.equal(reads, failure === 'body error' ? 2 : 1);
+    assert.equal(index.get(42), null);
+    clock += 240_000;
+    assert.equal(await newWorker()(), 1);
+  });
+}

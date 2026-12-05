@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDetailController } from '../src/web/public/detail-controller.mjs';
+import { createResponseEpoch } from '../src/web/public/response-epoch.mjs';
 
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 class Node {
@@ -14,11 +15,14 @@ class Node {
   insertBefore(node, before) { const index = this.children.indexOf(before); node.parentNode = this; this.children.splice(index < 0 ? this.children.length : index, 0, node); }
   querySelectorAll() { return []; }
   contains(node) { return this.children.includes(node); }
+  get isConnected() { return this.root === true ||
+    Boolean(this.parentNode?.isConnected && this.parentNode.children.includes(this)); }
   setAttribute() {}
   addEventListener(name, listener) { this.listeners[name] = listener; }
 }
-function fixture() {
+function fixture(options = {}) {
   const panel = new Node('section'), reads = new Map(), nodes = [],document={createElement:tag=>new Node(tag),title:'Negev · Title'};
+  panel.root = true;
   const state = { user: null, showAdult: true, searchItems: new Map(), detailHydrationQueued: new Set() };
   const controller = createDetailController({ state, byId: () => panel, displayCache: new Map(),
     element: (...args) => { const node = new Node(...args); nodes.push(node); return node; }, posterImage: () => new Node('img'),
@@ -27,7 +31,8 @@ function fixture() {
     updateTrackControls() {}, requestAnimationFrame() {},
     document,
     setTimeout, clearTimeout, applyAdultVisibility() {},
-    api: url => { const read = deferred(); reads.set(url, read); return read.promise; } });
+    api: url => { const read = deferred(); reads.set(url, read); return read.promise; },
+    ...options });
   return { controller, panel, reads, state, nodes,document };
 }
 test('invalidating detail work prevents both metadata and episode replies from replacing the page', async () => {
@@ -59,9 +64,10 @@ for (const kind of ['series', 'movie']) test(`the detail graph builds ${kind} re
 test('detail metadata renders facts and lets the synopsis expand without waiting for episode details', async () => {
   const x = fixture(), pending = x.controller.showDetail({ anidbId: 1, title: 'Title' });
   x.reads.get('/api/catalogue/1/display').resolve({ state: 'display', restricted: false,
-    type: 'TV', startYear: 2026, releaseStatus: 'CURRENTLY_AIRING', description: 'Long synopsis '.repeat(30) });
+    type: 'TV', startYear: 2026, releaseStatus: 'CURRENTLY_AIRING', description: 'The town`s adventure. '.repeat(30) });
   await new Promise(resolve => setImmediate(resolve));
   const description = x.nodes.find(node => node.cls === 'detail-description');
+  assert.match(description.textContent, /town’s adventure/);
   assert.ok(description.classList.contains('is-collapsed'));
   assert.ok(x.nodes.some(node => node.cls === 'detail-facts' && node.textContent.includes('2026')));
   const toggle = x.nodes.find(node => node.cls === 'detail-description-toggle');
@@ -140,3 +146,73 @@ for(const older of [0,1])test('whole-title progress names its own evidence and e
  x.reads.get('/api/catalogue/1/title-check').resolve({state:'done',totalCount:7,checkedCount:7,recentAvailableCount:older?0:1,lastVerifiedAvailableCount:1});await new Promise(r=>setImmediate(r));
  const summary=x.nodes.find(n=>n.cls==='title-check-summary'),text=summary.children[1].textContent;assert.match(text,/Last whole-title check/);assert.match(text,/verified by this check/);assert.equal(text.includes('expired'),older===1);if(older)assert.match(text,/Other episode checks may be newer/);x.controller.invalidate();
 });
+
+test('a historical title check uses the same scope notice on the title page as in Admin', async () => {
+  const x = fixture(); x.state.titleChecks = true; x.state.user = { id: 1, role: 'admin' };
+  const reading = x.controller.showDetail({ anidbId: 1, title: 'Title' });
+  x.reads.get('/api/catalogue/1/display').resolve(null);
+  x.reads.get('/api/catalogue/1').resolve({ state: 'detail_pending', anidbId: 1, title: 'Title', restricted: false });
+  await reading;
+  x.reads.get('/api/catalogue/1/title-check').resolve({ state: 'done', totalCount: 7,
+    checkedCount: 7, recentAvailableCount: 1, unscopedEntries: 7 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(x.nodes.find(node => node.cls === 'title-check-summary').children[1].textContent,
+    'Earlier check · rerun to count episodes and Specials');
+  x.controller.invalidate();
+});
+
+for (const transition of ['another title', 'another session', 'same title refresh']) {
+  test(`a cold request acknowledgement respects ${transition}`, async () => {
+    const sessionResponses = createResponseEpoch();
+    const location = { hash: '#/title/1' };
+    const effects = [];
+    const cleared = [];
+    const x = fixture({ sessionResponses, location,
+      requestKeys: { pending: () => 'original-key', saved: (scope, key) => cleared.push({ scope, key }) },
+      refreshTrackingAfterRequest: () => effects.push('refresh tracking'),
+      loadRequests: () => effects.push('load requests'),
+      message: () => effects.push('notify'),
+    });
+    x.state.user = { id: 1 };
+    x.state.routePage = 'title';
+    const startOpen = anidbId => {
+      location.hash = `#/title/${anidbId}`;
+      const item = { anidbId, title: `Title ${anidbId}` };
+      const reading = x.controller.showDetail(item);
+      return async () => {
+        x.reads.get(`/api/catalogue/${anidbId}/display`).resolve(null);
+        x.reads.get(`/api/catalogue/${anidbId}`).resolve({ ...item, state: 'detail_pending', restricted: false });
+        await reading;
+      };
+    };
+    await startOpen(1)();
+    const action = x.nodes.find(node => node.cls === 'request-action');
+    const button = action.querySelector('.primary');
+    await button.listeners.click();
+    const saving = button.listeners.click();
+    let finishRefresh;
+    if (transition === 'another title') await startOpen(2)();
+    else if (transition === 'another session') {
+      sessionResponses.invalidate();
+      x.state.user = { id: 2 };
+    } else {
+      const query = x.panel.querySelector.bind(x.panel);
+      x.panel.querySelector = selector => selector === '.request-action[data-pending="true"]'
+        ? action : query(selector);
+      finishRefresh = startOpen(1);
+      assert.equal(action.isConnected, false);
+    }
+    x.reads.get('/api/requests').resolve({ state: 'held', requestId: 16 });
+    await saving;
+    if (finishRefresh) {
+      await finishRefresh();
+      assert.equal(action.isConnected, true);
+      assert.equal(action.dataset.saving, 'false');
+      assert.equal(action.dataset.saved, 'true');
+    }
+    assert.deepEqual(cleared, [{ scope: { userId: 1, anidbId: 1 }, key: 'original-key' }]);
+    assert.deepEqual(effects, transition === 'same title refresh'
+      ? ['refresh tracking', 'notify', 'load requests'] : []);
+    x.controller.invalidate();
+  });
+}

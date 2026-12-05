@@ -19,7 +19,7 @@ const heldAfter = heldReporter('acquisition/process-recorded-start');
 export async function processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest,
   stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
   verifyStagingRoot, realpathImpl, readEvidence, readPublicCoverage,
-  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership,
+  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup,
   publicLibraryIds, fetchImpl = fetch, renewQbittorrent, now = Date.now,
   legacyCopy = false, start = startStoppedCandidate } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -154,11 +154,11 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   if (legacyCopy && exceedsLegacyBatchLimit(attempt.episodeIds, plan)) {
     return held('legacy_batch_limit_exceeded');
   }
-  return start({ ledger: acquisitions, attemptId, expected, authorizeRequest,
+  return start({ ledger: acquisitions, attemptId, expected, authorizeRequest, legacyCopy,
     hostPath: stagingHostPath, inspectMounts, verifyStagingRoot, realpathImpl,
     saveRoot: qbitStagingRoot,
     baseUrl: qbittorrent.baseUrl, sessionId: qbittorrent.sessionId,
     readRequest: (id) => requests.getRequest(id), readEvidence, readPublicCoverage,
-    readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership,
+    readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup,
     publicLibraryIds, fetchImpl, renewQbittorrent, now, retireSatisfiedPack });
 }

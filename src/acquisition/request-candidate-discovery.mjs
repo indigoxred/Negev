@@ -1,7 +1,10 @@
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
-import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles } from './trusted-release-queries.mjs';
+import { readLargeExactEpisode } from '../requests/story-extras.mjs';
+import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles,
+  trustedSingleLetterTitle } from './trusted-release-queries.mjs';
+import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
@@ -11,7 +14,7 @@ const heldAfter = heldReporter('acquisition/request-candidate-discovery');
 
 // This joins a saved exact request to a current Shoko title before searching.
 // Neither a title nor a Prowlarr hit proves the release's AniDB file identity.
-export function createRequestCandidateDiscovery({ readRequest, loadDetail,
+export function createRequestCandidateDiscovery({ readRequest, loadDetail, readEpisode,
   searchReleases, releaseQueries = async () => [],
   now = Date.now,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
@@ -39,7 +42,16 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
         request.episodeIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
       return held('request_unavailable');
     }
-    const detail = await collectAniDbDetail({ anidbId: request.anidbId, loadPage: loadDetail });
+    const { anidbId } = request;
+    let first, exact;
+    if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
+      try {
+        first = await loadDetail({ anidbId, page: 1 });
+        exact = await readLargeExactEpisode({ anidbId, episodeId: request.episodeIds[0], first, readEpisode });
+      } catch { return held('detail_unavailable'); }
+    }
+    const detail = exact ?? await collectAniDbDetail({ anidbId,
+      loadPage: input => input.page === 1 && first ? first : loadDetail(input) });
     if (detail.state !== 'details') return held('detail_unavailable');
     if (detail.kind !== request.kind) return held('identity_changed');
     if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
@@ -51,14 +63,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
           new Set(searchTargetEpisodeIds).size !== searchTargetEpisodeIds.length)) {
       return held('invalid_request');
     }
-    const releaseState = inferReleaseState({
+    const releaseState = exact ? 'airing' : inferReleaseState({
       today: new Date(now()).toISOString().slice(0, 10), ...detail,
     }).state;
     const completed = request.kind==='series'&&releaseState==='completed';
-    const completedSeries=interactive&&completed;
-    const automaticPacks = !interactive && completed && request.episodeIds.length > 1;
-    const matches=item=>(filters===null||matchesReleaseFilters(item,filters))&&
-      !(completedSeries&&filters!==null&&filters.packsOnly!==false&&hasSingleEpisodeHint(item));
     let target = null;
     if (searchTargetEpisodeId !== null) {
       target = detail.episodes.find((episode) => episode.id === searchTargetEpisodeId);
@@ -73,9 +81,16 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
     try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
     catch { /* Canonical queries still support ordinary discovery. */ }
     const titleQueries = trustedReleaseQueries(detail.title, aliases);
-    const targets = releaseState !== 'completed' && searchTargetEpisodeIds
+    const shortTitle = request.kind === 'series' ? trustedSingleLetterTitle(detail.title, aliases) : null;
+    const completedSeries=interactive&&completed&&!shortTitle;
+    const automaticPacks = !interactive && completed && !shortTitle && request.episodeIds.length > 1;
+    const matches=item=>(filters===null||matchesReleaseFilters(item,filters))&&
+      !(completedSeries&&filters!==null&&filters.packsOnly!==false&&hasSingleEpisodeHint(item));
+    const targets = exact ? detail.episodes : (releaseState !== 'completed' || shortTitle) && searchTargetEpisodeIds
       ? searchTargetEpisodeIds.map((id) => detail.episodes.find((episode) =>
-        episode.id === id)) : target ? [target] : [];
+        episode.id === id)) : target ? [target] : shortTitle
+        ? detail.episodes.filter(episode => episode.type === 'Episode' && request.episodeIds.includes(episode.id)).slice(0, 10)
+        : [];
     if (targets.some((episode) => request.kind !== 'series' ||
         !episode || !request.episodeIds.includes(episode.id) ||
         !['Episode','Special'].includes(episode.type) ||
@@ -106,6 +121,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
     if(interactive) {
       if(query) {
         const phrase=query.trim();
+        if (shortTitle && !targetByQuery.has(phrase)) return held('untrusted_release_query');
         // Same-ID names are retrieval hints only. Keep the user's extra terms
         // (group, quality, etc.) while trying official alternate spellings.
         const year=/\s+\(((?:19|20)\d{2})\)$/.exec(detail.title)?.[1];
@@ -172,7 +188,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
       }
       successful++;
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
-      for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matches(item))matchingKeys.add(key);}
+      const matchesQuery = item => matches(item) && (!shortTitle ||
+        singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
+      for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
       queryCache.set(cacheKey, { result, anidbId: request.anidbId, queriedMs,
         until: cached ? saved.until :
           now() + (result.items.length ? 300_000 : 20_000) });
@@ -180,13 +198,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
       // Preserve which bucket answered the exact missing-episode query. This
       // is ordering evidence only; stopped metainfo and identity checks still
       // decide whether a candidate can be submitted.
-      buckets.push(result.items.filter(item=>matches(item)).map((item) => ({ ...item,
+      buckets.push(result.items.filter(matchesQuery).map((item) => ({ ...item,
         ...(interactive&&filters!==null?{selectionPolicy:{allowUhd:true,allowEnglishDub:filters.audio==='english'}}:{}),
         ...(!interactive ? {sourceQuery: query} : {}),
         ...(queryTargets.some((episode) => hasTargetEpisodeHint(item, episode.number)) ?
           { targetedEpisode: true } : {}),
         ...(queryTarget ? {
-          ...(!hasTargetEpisodeHint(item, queryTarget.number) ?
+          ...(shortTitle ? { targetedEpisode: true } : !hasTargetEpisodeHint(item, queryTarget.number) ?
             { targetedEpisode: false } : {}),
           targetEpisodeId: queryTarget.id } : {}) })));
     }
@@ -256,10 +274,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
     // Prowlarr reports aggregate candidate rows, not a full inventory or
     // per-indexer success. This receipt only describes the bounded queries
     // that all returned valid responses and found no eligible candidates.
-    const emptyQuerySinceMs = !interactive && items.length === 0 &&
+    const emptyQuerySinceMs = !interactive && !shortTitle && items.length === 0 &&
       successful === queries.length && Array.isArray(aliases) && Number.isSafeInteger(oldestQueryMs)
       ? oldestQueryMs : undefined;
     return { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
       ...(emptyQuerySinceMs === undefined ? {} : { emptyQuerySinceMs }),
       ...(interactiveTruncated?{searchIncomplete:true}:{}),
       items:items.slice(resultOffset,resultOffset+50), exhaustive: false,

@@ -56,6 +56,10 @@ for (const linked of [false,true]) test('live rescan stage '+(linked?'verifies t
   const published=path.join(importRoot,'negev-7-aaaaaaaaaaaaaaaa','group','01.mkv');
   await mkdir(path.dirname(published),{recursive:true});await writeFile(published,Buffer.alloc(1000));
   const physical=await stat(published,{bigint:true});
+  const sourcePath = '/pure/.negev-handoff/source/Negev/negev-7-aaaaaaaaaaaaaaaa/group/01.mkv';
+  const file = { ID: 81, Size: 1000,
+    SeriesIDs: linked ? [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }] : [],
+    Locations: [{ FileID: 81, AbsolutePath: sourcePath, IsAccessible: true }] };
   const stages = createAcquisitionStageProcessors({ ...options(calls),
     pureMode: true, importRoot, holdingRoot: path.join(root, 'handoff', 'holding'),
     pureMoves: { getIntent: () => null, recordIntent: () => ({}),
@@ -68,7 +72,7 @@ for (const linked of [false,true]) test('live rescan stage '+(linked?'verifies t
         firstSeenMs: 300_209 }),
       beginDispatch: () => ({ state: 'dispatched' }),
       observeFile: () => { throw Error('already observed'); },
-      markLinked: () => {}, markUnresolved: () => {},
+      markLinked: () => ({ state: 'linked' }), markUnresolved: () => {},
       delayAttempt: () => {}, endAttempt: () => {},
     },
     observePublicTarget: async (target) => {
@@ -82,11 +86,13 @@ for (const linked of [false,true]) test('live rescan stage '+(linked?'verifies t
         TotalCount: 0, CurrentlyExecuting: [], Pools: [],
       });
       if (url.pathname === '/api/v3/File/PathEndsWith') {
-        const sourcePath = url.searchParams.get('path');
-        assert.equal(sourcePath,
-          '/pure/.negev-handoff/source/Negev/negev-7-aaaaaaaaaaaaaaaa/group/01.mkv');
-        return Response.json([{ ID: 81, Size: 1000, SeriesIDs: linked ? [{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:1001}]}] : [],
-          Locations: [{ AbsolutePath: sourcePath, IsAccessible: true }] }]);
+        const lookup = url.searchParams.get('path');
+        assert.ok(lookup === sourcePath || linked && lookup === '/01.mkv');
+        return Response.json([file]);
+      }
+      if (linked && url.pathname === '/api/v3/File/81') return Response.json(file);
+      if (linked && url.pathname === '/api/v3/Episode/AniDB/1001/Episode') {
+        return Response.json({ IDs: { ID: 555, ParentSeries: 4, AniDB: 1001 }, Files: [file] });
       }
       if (url.pathname === '/api/v3/Episode/AniDB/1001') return Response.json({ID:1001,AnimeID:42});
       assert.equal(url.pathname, '/api/v3/File/81/Rescan');

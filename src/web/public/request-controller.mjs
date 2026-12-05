@@ -57,7 +57,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     (matching ?? byId('main-content'))?.focus({ preventScroll: true });
   }
 
-  async function readPages(url, suffix, through, isCurrent, { beforeId = null, keepFrontier = false } = {}) {
+  async function readPages(url, suffix, through, isCurrent, beforeId = null) {
     const items = new Map();
     let previousCursor = beforeId;
     let nextBeforeId = null;
@@ -74,19 +74,19 @@ export function createRequestController({ api, byId, element, message, posterIma
       suffix = `${url.includes('?') ? '&' : '?'}beforeId=${nextBeforeId}`;
     } while (true);
     const rows = [...items.values()];
-    if (keepFrontier && through !== null) {
+    if (through !== null) {
       const window = rows.filter(item => item.id >= through);
       // A new head row can push the retained boundary into the next page.
       // Leave the untouched tail behind the user's Show older control.
-      if (window.length && window.length < rows.length) {
+      if (window.length < rows.length) {
         return { items: window, nextBeforeId: through };
       }
     }
     return { items: rows, nextBeforeId };
   }
 
-  function rememberPage(retained, items, append) {
-    if (!append) retained.oldestId = null;
+  function rememberPage(retained, items, append, through = null) {
+    if (!append) retained.oldestId = through;
     for (const { id } of items) {
       if (retained.oldestId === null || id < retained.oldestId) retained.oldestId = id;
     }
@@ -155,7 +155,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
       const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
-        through, isCurrent, { beforeId, keepFrontier: !watching });
+        through, isCurrent, beforeId);
       if (!page || !isCurrent()) return;
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = loaded && !append ? expandedRequestDetails(list) : new Map();
@@ -299,7 +299,8 @@ export function createRequestController({ api, byId, element, message, posterIma
         if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch &&
             requestCanAutoPickFutureEpisodes(item) && (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const future = element('div', undefined, 'request-release-actions');
-          const auto = element('button', 'Auto-Pick future episodes', 'quiet');
+          const reconfirm = item.releaseSelection?.futureOnlyReconfirmation === true;
+          const auto = element('button', reconfirm ? 'Confirm future Auto-Pick' : 'Auto-Pick future episodes', 'quiet');
           auto.addEventListener('click', async () => {
             const epoch = sessionResponses.current();
             const path = `/api/requests/${item.id}/release-choice`;
@@ -315,7 +316,8 @@ export function createRequestController({ api, byId, element, message, posterIma
               if (sessionResponses.isCurrent(epoch)) message(requestFailureMessage(error), true);
             } finally { auto.disabled = false; }
           });
-          future.append(element('small', 'Future episodes use Manual Pick.', 'muted'), auto);
+          future.append(element('small', reconfirm ? 'Future Auto-Pick needs a new start date.' :
+            'Future episodes use Manual Pick.', 'muted'), auto);
           details.append(future);
         }
         if(!item.ownershipUncertain&&!item.metadataHidden&&state.releaseSearch&&requestCanEditReleasePreference(item)&&
@@ -350,12 +352,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       restoreRoutePosition();
       if (focusedControl) restoreRequestFocus(list, focusedControl);
       state.nextBeforeId[view] = page.nextBeforeId;
-      const frontier = retained.oldestId;
-      rememberPage(retained, page.items, append);
-      // Keep the prior frontier when a live report contains fewer matching rows.
-      if (through !== null && (retained.oldestId === null || frontier < retained.oldestId)) {
-        retained.oldestId = frontier;
-      }
+      rememberPage(retained, page.items, append, through);
       if (append && !watching) state.requestHistoryExpanded = true;
       more.hidden = state.nextBeforeId[view] === null;
       if (watching && state.requestHistoryExpanded) {
@@ -566,14 +563,14 @@ export function createRequestController({ api, byId, element, message, posterIma
     const suffix = beforeId === null ? '' : `${hideAdult ? '&' : '?'}beforeId=${beforeId}`;
     more.disabled = true;
     try {
-      const page = await readPages(url, suffix, append ? null : extrasPages.oldestId,
-        isCurrent, { beforeId, keepFrontier: !append });
+      const through = append ? null : extrasPages.oldestId;
+      const page = await readPages(url, suffix, through, isCurrent, beforeId);
       if (!page || !isCurrent()) return;
       if (!append) list.replaceChildren();
       if (!append && page.items.length === 0) list.append(element('p',
         'No season extras requests yet.', 'muted'));
       for (const group of page.items) list.append(renderSeasonExtrasReceipt(element, group));
-      rememberPage(extrasPages, page.items, append);
+      rememberPage(extrasPages, page.items, append, through);
       extrasPages.nextBeforeId = page.nextBeforeId;
       more.hidden = page.nextBeforeId == null;
       if (append && more.hidden) list.lastElementChild?.focus();
@@ -595,24 +592,38 @@ export function createRequestController({ api, byId, element, message, posterIma
     const userId = state.user?.id;
     const key = `${session}:${userId}`;
     const responseEpoch = requestResponses.preparing;
-    if (preparationPages.key !== key) {
+    const sameWindow = preparationPages.key === key;
+    const loaded = sameWindow && preparationPages.loaded;
+    const inFlight = preparationPages.read !== null && responseEpoch.isCurrent(preparationPages.read);
+    if (sameWindow && inFlight && append) {
+      if (!preparationPages.appending && loaded) preparationPages.appendAfterRefresh = true;
+      return;
+    }
+    if (sameWindow && inFlight && silent) return;
+    if (append && (!loaded || state.nextBeforeId.preparing == null)) return;
+    if (!sameWindow) {
       preparationPages.loaded = false;
       preparationPages.oldestId = null;
+      preparationPages.appendAfterRefresh = false;
     }
-    else if (silent && preparationPages.read !== null &&
-        responseEpoch.isCurrent(preparationPages.read)) return;
     const epoch = responseEpoch.invalidate();
     preparationPages.key = key;
     preparationPages.read = epoch;
+    preparationPages.appending = append;
     const isCurrent = () => sessionResponses.isCurrent(session) &&
       responseEpoch.isCurrent(epoch) && state.user?.id === userId && !state.focusedRequestId;
     const list = byId('preparing-list');
     const more = byId('more-preparations');
+    if (!loaded) {
+      state.nextBeforeId.preparing = null;
+      more.hidden = true;
+    }
+    const beforeId = append ? state.nextBeforeId.preparing : null;
+    const suffix = beforeId === null ? '' : `?beforeId=${beforeId}`;
+    const through = append ? null : preparationPages.oldestId;
     try {
-      const suffix = append && state.nextBeforeId.preparing
-        ? `?beforeId=${state.nextBeforeId.preparing}` : '';
       const page = await readPages('/api/request-preparations', suffix,
-        append ? null : preparationPages.oldestId, isCurrent);
+        through, isCurrent, beforeId);
       if (!page || !isCurrent()) return;
       if (!append) list.replaceChildren();
       let section = list.querySelector('[data-request-group="preparing"]');
@@ -656,7 +667,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         rows.append(row);
       }
       state.nextBeforeId.preparing = page.nextBeforeId;
-      rememberPage(preparationPages, page.items, append);
+      rememberPage(preparationPages, page.items, append, through);
       more.hidden = page.nextBeforeId === null;
     } catch {
       if (!silent && isCurrent()) {
@@ -666,7 +677,12 @@ export function createRequestController({ api, byId, element, message, posterIma
           : 'Could not refresh preparations. Select Refresh to try again.', true);
       }
     } finally {
-      if (preparationPages.read === epoch) preparationPages.read = null;
+      if (preparationPages.read === epoch) {
+        preparationPages.read = null;
+        const next = preparationPages.appendAfterRefresh;
+        preparationPages.appendAfterRefresh = false;
+        if (next && isCurrent()) void loadPreparations(false, true);
+      }
     }
   }
 

@@ -179,8 +179,8 @@ export function requestCanEditReleasePreference(item) {
 
 export function requestCanAutoPickFutureEpisodes(item) {
   const choice = item?.releaseSelection;
-  return requestCanEditReleasePreference(item) && choice?.mode === 'manual' &&
+  return requestCanEditReleasePreference(item) && (choice?.futureOnlyReconfirmation === true || choice?.mode === 'manual' &&
     ['selecting', 'consumed'].includes(choice.phase) &&
     (item.progress?.targetCount === 0 || (item.progress?.publicAvailability === 'verified_recently' &&
-      item.progress.targetCount > 0 && item.progress.publicVerifiedTargets === item.progress.targetCount));
+      item.progress.targetCount > 0 && item.progress.publicVerifiedTargets === item.progress.targetCount)));
 }

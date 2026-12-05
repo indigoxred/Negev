@@ -27,14 +27,21 @@ export function createSearchController({
       signal: AbortSignal.timeout(30_000) }) });
 
   async function classifySearchCards(searchToken) {
+    if (state.searchToken !== searchToken) return;
     const pass = ++classificationToken;
     if (state.showAdult || !state.user) return;
+    const route = location.hash;
+    const { page, query } = parseConsumerRoute(route);
+    if (!query || state.lastSearchQuery !== `${page}:${query}`) return;
+    const inLibrary = page === 'library';
+    const selector = inLibrary
+      ? '#view-library:not([hidden]) #library-search-section:not([hidden]) #library-search-results [data-anidb-id]'
+      : '#view-discover:not([hidden]) #search-results-section:not([hidden]) #results [data-anidb-id]';
     const userId = state.user.id;
     const session = sessionResponses.current();
-    const route = location.hash;
     const current = () => pass === classificationToken && !state.showAdult && state.searchToken === searchToken &&
       state.user?.id === userId && sessionResponses.isCurrent(session) && location.hash === route;
-    const ids = [...document.querySelectorAll('#results [data-anidb-id], #library-search-results [data-anidb-id]')]
+    const ids = [...document.querySelectorAll(selector)]
       .filter((node) => node.dataset.adult === 'unknown' &&
         !hideChineseProduction(state.showChinese, node.dataset.chineseProduction === 'true'))
       .map((node) => Number(node.dataset.anidbId));
@@ -44,13 +51,12 @@ export function createSearchController({
       const entry = item && { ...item, ...(!item.title ? display : {}),
         ...(typeof display?.englishTitle==='string'&&display.englishTitle.trim()?{englishTitle:display.englishTitle}:{}),adult };
       if (entry) state.searchItems.set(id, entry);
-      for (const node of document.querySelectorAll('#results [data-anidb-id], #library-search-results [data-anidb-id]')) {
+      for (const node of document.querySelectorAll(selector)) {
         if (Number(node.dataset.anidbId) === id) {
           if ((!item?.title && entry?.title)||
               (entry?.englishTitle!==item?.englishTitle)) {
             const focused = document.activeElement === node || node.contains?.(document.activeElement);
-            const replacement = searchResultCard(entry,
-              Boolean(node.closest('#library-search-results')));
+            const replacement = searchResultCard(entry, inLibrary);
             node.replaceWith(replacement);
             if (focused) replacement.focus({ preventScroll: true });
             continue;

@@ -43,7 +43,7 @@ test('a caught-up Manual watch can enable Auto before the next release without s
   assert.equal(requests.getReleaseControl(requestId).mode, 'manual');
   const switched = await selection.autoPickFuture(requestId, revision);
   assert.deepEqual(switched.control, { mode: 'auto', phase: 'consumed', revision: revision + 1,
-    futureOnlyExcludedEpisodeIds: [101] });
+    futureOnlyOptedInOn: '1970-01-01', futureOnlyExcludedEpisodeIds: [101] });
   assert.deepEqual(requests.getRequest(requestId).episodeIds, [101]);
   assert.equal((await selection.autoPickFuture(requestId, revision)).reason, 'stale_release_selection');
 });
@@ -59,5 +59,5 @@ test('an unchosen Manual watch can switch after its current episode becomes avai
     readPublicCoverage: async () => ({ targetCount: 1, verifiedTargets: 1, availableEpisodeIds: [101] }) });
   const result = await selection.autoPickFuture(requestId, 1);
   assert.deepEqual(result.control, { mode: 'auto', phase: 'consumed', revision: 2,
-    futureOnlyExcludedEpisodeIds: [101] });
+    futureOnlyOptedInOn: '1970-01-01', futureOnlyExcludedEpisodeIds: [101] });
 });

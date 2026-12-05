@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openPendingTitleLedger } from '../src/requests/pending-title-ledger.mjs';
+import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
 
 const origin = 'http://localhost:3000';
 const owner = { id: 7, username: 'Owner', role: 'admin',
@@ -70,6 +71,42 @@ async function signedIn(app) {
     headers: { cookie } });
   return { cookie, origin, 'x-negev-csrf': session.json().csrfToken };
 }
+
+test('film interest stays available as catalogue metadata gains a trailer and a future main entry', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'negev-upcoming-film-'));
+  const dbPath = path.join(root, 'state.sqlite');
+  const requests = openRequestLedger(dbPath), pending = openPendingTitleLedger(dbPath);
+  const now = () => Date.UTC(2026, 11, 5);
+  const catalogue = { state:'details', anidbId:4158, title:'Future film', kind:'movie',
+    page:1, complete:true, nextPage:null, total:0, episodeCount:1, restricted:false,
+    airDate:'2026-12-06', endDate:null, episodes:[] };
+  const loadDetail = async () => catalogue;
+  const submitRequest = createHeldRequestSubmitter({ loadDetail, ledger:requests,
+    now, today:()=>'2026-12-05', confirmKnownTitle:()=>true,
+    authorizeRequester:()=>({active:true,adultAllowed:true}) });
+  const app = await buildUserApp({ accounts:accounts(), sessionKey:randomBytes(32),
+    publicOrigin:origin, secureCookies:false, now, loadDetail, submitRequest,
+    readRequest:id=>requests.getRequest(id), confirmKnownTitle:()=>true,
+    queuePendingTitle:input=>pending.enqueue({ ...input, title:catalogue.title, nowMs:now() }) });
+  t.after(async () => { await app.close(); pending.close(); requests.close(); await rm(root, { recursive:true, force:true }); });
+  const headers = await signedIn(app);
+  const trailer = { id:201, number:1, type:'Trailer', title:'Trailer', airDate:'2026-12-01' };
+  const main = { id:101, number:1, type:'Episode', title:'Main film', airDate:'2026-12-06' };
+  const snapshots = [[], [trailer], [trailer, main]];
+  for (let index=0; index<snapshots.length; index++) {
+    catalogue.episodes=snapshots[index];
+    catalogue.total=catalogue.episodes.length;
+    const key='film-'+index;
+    const saved=await app.inject({ method:'POST', url:'/api/requests', headers,
+      payload:{ anidbId:4158, scope:'installment', requestKey:key } });
+    assert.equal(saved.statusCode,202,saved.body);
+    assert.equal(saved.json().state,'pending');
+    assert.equal(pending.getByKey({ requesterId:owner.id, requestKey:key }).state,'pending');
+    assert.equal(requests.countRequests(),0);
+    assert.equal(pending.cancel({ requesterId:owner.id, intentId:saved.json().intentId, nowMs:now() }).state,
+      'cancelled');
+  }
+});
 
 test('cold installment saves a preparation without client-supplied title or target',
   async () => {

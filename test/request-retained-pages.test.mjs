@@ -222,6 +222,44 @@ test('a background refresh does not invalidate Show more in progress', async () 
   assert.match(f.byId('watch-list').textContent, /Latest item.*Older item/);
 });
 
+for (const view of ['watching', 'preparing']) {
+  test(`${view} retains its oldest loaded ID when a new row shifts the page boundary`, async () => {
+    const f = fixture();
+    const watch = view === 'watching';
+    const list = f.byId(watch ? 'watch-list' : 'preparing-list');
+    const item = (id, title) => requestItem(id, title, { state: 'pending', monitorFuture: watch });
+    const load = (append = false, silent = false) => watch
+      ? f.controller.loadRequestView(view, append, silent)
+      : f.controller.loadPreparations(silent, append);
+    let pending = load();
+    f.calls.shift().resolve(page([item(30, 'Latest item'), item(20, 'Loaded boundary')], 20));
+    await pending;
+
+    pending = load(false, true);
+    f.calls.shift().resolve(page([item(40, 'New item'), item(30, 'Latest item')], 30));
+    await settle();
+    assert.match(f.calls[0]?.url ?? '', /beforeId=30/);
+    f.calls.shift().resolve(page([item(20, 'Loaded boundary'), item(10, 'Unopened tail')]));
+    await pending;
+    assert.doesNotMatch(list.textContent, /Unopened tail/);
+    assert.equal(f.state.nextBeforeId[view], 20);
+
+    const refreshing = load(false, true);
+    const first = f.calls.shift();
+    await load(true);
+    assert.equal(f.calls.length, 0, 'Show older waits for the current refresh');
+    first.resolve(page([item(40, 'New item'), item(30, 'Latest item')], 30));
+    await settle();
+    f.calls.shift().resolve(page([item(20, 'Loaded boundary'), item(10, 'Unopened tail')]));
+    await refreshing;
+    assert.match(f.calls[0]?.url ?? '', /beforeId=20/);
+    f.calls.shift().resolve(page([item(10, 'Unopened tail')]));
+    await settle();
+    assert.match(list.textContent, /Unopened tail/);
+    assert.equal(f.state.nextBeforeId[view], null);
+  });
+}
+
 test('ready requests link to the configured Plex app and hidden or unconfirmed requests do not', async () => {
   const f = fixture();
   f.state.plexWebUrl = 'https://plex.example.test/web/';

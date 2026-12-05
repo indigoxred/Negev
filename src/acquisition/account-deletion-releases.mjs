@@ -11,6 +11,11 @@ export function hasExternalAttemptHistory(db, hasTable, attemptId, { ignoreDispa
     db.prepare(`SELECT 1 FROM ${table} WHERE attempt_id=?`).get(attemptId));
 }
 
+export function externalAttemptHistorySql(hasTable, attemptIdExpression) {
+  return EXTERNAL_ATTEMPT_TABLES.filter(hasTable).map(table =>
+    `EXISTS (SELECT 1 FROM ${table} history WHERE history.attempt_id=${attemptIdExpression})`).join(' OR ') || '0';
+}
+
 export function isUnsentAccountReservation(db, hasTable, attempt) {
   // beginDispatch changes the status in its write transaction before any send.
   return attempt.status === 'reserved' && attempt.torrent_hash === null &&

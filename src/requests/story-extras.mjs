@@ -1,6 +1,7 @@
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
+import { filmComponent } from '../web/public/film-editions.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './request-release-state.mjs';
 
@@ -14,10 +15,12 @@ const usableTitle = value => typeof value === 'string' && value.trim() && value.
 const safeDetail = detail => detail?.state === 'details' && detail.complete === true &&
   typeof detail.restricted === 'boolean' && usableTitle(detail.title);
 const unavailable = () => ({ availability: 'pending_verification', eligibleAfterMs: null, request: null });
-const componentLabel = /^(?:part|disc|disk|segment)\s+[1-9]\d*(?:\s*(?:of|\/)\s*[1-9]\d*)?$/i;
-const movieComponent = (detail, episode) => detail.kind === 'movie' && episode.type === 'Episode' &&
-  typeof episode.title === 'string' && componentLabel.test(episode.title.trim()) && (/(?:of|\/)\s*\d/i.test(episode.title) ||
-    detail.complete !== true || detail.episodes.filter(entry => entry.type === 'Episode').length > 1);
+function movieComponent(detail, episode) {
+  if (detail.kind !== 'movie' || episode.type !== 'Episode') return false;
+  const part = filmComponent(episode);
+  return part !== null && (part.total !== null || detail.complete !== true ||
+    detail.episodes.filter(entry => entry.type === 'Episode').length > 1);
+}
 
 function releaseTiming(detail, episode, today) {
   const episodeDate = parsePartialDate(episode.airDate);
@@ -81,7 +84,8 @@ export function prepareStoryExtra({ option, detail, today, nowMs, releaseMode })
       commandKey: JSON.stringify([detail.anidbId, 'episodes', [episode.id]]) } };
 }
 
-async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode, first }) {
+async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode, first,
+  allowFullWalk = true }) {
   const page = first ?? await loadPage({ anidbId, page: 1 });
   if (page?.state !== 'details' || page.anidbId !== anidbId || page.page !== 1 ||
       typeof page.restricted !== 'boolean' || !usableTitle(page.title) ||
@@ -91,9 +95,12 @@ async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEp
       new Set(page.episodes.map(row => row.id)).size !== page.episodes.length) return null;
   const episodes = new Map(page.episodes.map(row => [row.id, row]));
   const missing = [...new Set(episodeIds)].filter(id => !episodes.has(id));
-  const hasEnoughEvidence = () => page.kind !== 'movie' || page.complete === true || episodeIds.every(id => {
+  const hasEnoughEvidence = () => page.complete === true || episodeIds.every(id => {
     const entry = episodes.get(id);
-    return entry?.type !== 'Episode' || Boolean(entry.airDate);
+    if (entry?.type !== 'Episode') return true;
+    // Completion can supply a missing regular episode date only once the
+    // full roster has been compared with AniDB's stated episode count.
+    return page.kind === 'series' ? exactDate(entry.airDate) : Boolean(entry.airDate);
   });
   if (page.complete === true || missing.length === 0 && hasEnoughEvidence()) return { detail: page, episodes };
   // Exact reads save the whole-title walk for narrow selections. A missing
@@ -102,14 +109,27 @@ async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEp
     for (const episodeId of missing) {
       const row = await readEpisode({ anidbId, episodeId });
       if (row === null || row === undefined) break;
-      if (row.id !== episodeId) return null;
+      if (row.id !== episodeId || !Number.isSafeInteger(row.number) || row.number < 1 ||
+          typeof row.type !== 'string' || typeof row.title !== 'string') return null;
       episodes.set(episodeId, row);
     }
     if (missing.every(id => episodes.has(id)) && hasEnoughEvidence()) return { detail: page, episodes };
   }
+  if (!allowFullWalk) return null;
   const detail = await collectAniDbDetail({ anidbId,
     loadPage: args => args.page === 1 ? page : loadPage(args) });
   return safeDetail(detail) ? { detail, episodes: new Map(detail.episodes.map(row => [row.id, row])) } : null;
+}
+
+// A roster larger than the full catalogue walk can still establish one
+// explicit regular episode. Do not present this projection as a full season.
+export async function readLargeExactEpisode({ anidbId, episodeId, first, readEpisode }) {
+  if (first?.kind !== 'series' || first.total <= 2_000 || first.complete !== false) return null;
+  const selection = await readSelectedReleaseDetail({ anidbId, episodeIds: [episodeId], first,
+    readEpisode, allowFullWalk: false });
+  const episode = selection?.episodes.get(episodeId);
+  if (episode?.type !== 'Episode' || !exactDate(episode.airDate)) return null;
+  return { ...first, episodes: [episode], exactEpisodeId: episodeId };
 }
 
 export async function readStoryExtraReleaseChecks({ targets, loadPage, readEpisode, today }) {
@@ -192,13 +212,16 @@ export async function readRequestedReleaseDate({ anidbId, episodeIds, loadPage, 
   let later = null;
   for (const id of episodeIds) {
     const row = episodes.get(id);
-    if (!['Episode', 'Special'].includes(row?.type) || !parsePartialDate(row.airDate)) return null;
+    if (!['Episode', 'Special'].includes(row?.type)) return null;
     if (row.type === 'Episode' && detail.kind === 'series') {
-      const date = parsePartialDate(row.airDate, true);
-      if (!date) return null;
-      if (!later || date.last > later) later = date.last;
+      const date = parsePartialDate(row.airDate);
+      if ((row.airDate != null && !date) ||
+          (date?.first !== date?.last || !date) &&
+          (detail.complete !== true || requestReleaseState(detail, today) !== 'completed')) return null;
+      if (date && (!later || date.last > later)) later = date.last;
       continue;
     }
+    if (!parsePartialDate(row.airDate)) return null;
     const timing = releaseTiming(detail, row, today);
     const check = row.type === 'Special' ? checkPlannedRelease(detail, row, today)
       : checkDatedFilmRelease(detail, row, today);

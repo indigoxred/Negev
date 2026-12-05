@@ -29,7 +29,8 @@ test('future-only Auto cannot re-acquire a previously playable Manual episode', 
   const process = createAcquisitionRequestProcessor({
     readRequest: () => ({ ...request, episodeIds, monitorFuture: true }),
     readReleaseControl: () => ({ mode: 'auto', phase: 'consumed',
-      futureOnlyExcludedEpisodeIds: [1001] }),
+      futureOnlyOptedInOn: '2026-11-01', futureOnlyExcludedEpisodeIds: [1001] }),
+    today: () => '2026-11-03',
     readPublicCoverage: async row => ({ targetCount: row.episodeIds.length,
       verifiedTargets: 0, availableEpisodeIds: [] }),
     discoverCandidates: async input => {
@@ -38,7 +39,10 @@ test('future-only Auto cannot re-acquire a previously playable Manual episode', 
     },
     previewCandidate: async () => ({ ...preflight, episodeIds: [1002],
       files: [{ name: 'Example - 02.mkv', size: 1000, episodeIds: [1002] }] }),
-    loadDetail: async () => detail,
+    loadDetail: async () => ({ ...detail, episodes: [
+      { ...detail.episodes[0], airDate: '2026-10-01' },
+      { ...detail.episodes[1], airDate: '2026-11-02' },
+    ] }),
     submitCandidate: async input => {
       attempts.push(input.episodeIds);
       return { state: 'stopped_observed', attemptId: 5 };

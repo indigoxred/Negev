@@ -314,5 +314,6 @@ test('historical checks with no saved scope do not count unclassified misses as 
     const [summary] = reopened.listWork(6);
     assert.equal(summary.unscopedEntries, 1);
     assert.equal(summary.withoutProof, 0);
+    assert.equal(reopened.getProgress({ anidbId: 42, nowMs: 6 }).unscopedEntries, 1);
   } finally { reopened.close(); }
 });

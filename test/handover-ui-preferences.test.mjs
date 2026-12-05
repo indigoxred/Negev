@@ -5,7 +5,7 @@ import {createSearchController} from '../src/web/public/search-controller.mjs';
 import {createRequestController} from '../src/web/public/request-controller.mjs';
 import {createResponseEpoch} from '../src/web/public/response-epoch.mjs';
 for(const initialEnglish of [false,true])test('late English classification then preference toggle; initial='+initialEnglish,async()=>{
- const state={user:{id:7},showAdult:false,showChinese:true,preferEnglish:false,searchToken:1,searchItems:new Map([[42,{anidbId:42,title:'Original',...(initialEnglish?{englishTitle:'English'}:{})}]])};
+ const state={user:{id:7},showAdult:false,showChinese:true,preferEnglish:false,searchToken:1,lastSearchQuery:'discover:Original',searchItems:new Map([[42,{anidbId:42,title:'Original',...(initialEnglish?{englishTitle:'English'}:{})}]])};
  let card;const nodes=new Map(),byId=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
  const document={createElement:tag=>element(tag),querySelectorAll:selector=>selector==='[data-title-alias]'?[]:selector==='[data-english-title]'?(card.label.dataset.englishTitle?[card.label]:[]):[card]};
  const helpers=createViewHelpers({state,byId,document});const makeCard=item=>({dataset:{adult:'unknown',anidbId:'42'},label:helpers.titleLabel(item),closest:()=>null,querySelector:()=>null,replaceWith:node=>{card=node;}});card=makeCard(state.searchItems.get(42));

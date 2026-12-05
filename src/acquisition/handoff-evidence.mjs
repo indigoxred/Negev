@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { MAX_LEGACY_BATCH_FILES, exceedsLegacySubtitleLimit } from './torrent-file-limits.mjs';
 
 const held = { state: 'held', reason: 'invalid_handoff_evidence' };
 const byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
@@ -11,8 +12,8 @@ export function evaluateHandoffEvidence(input, { maxVideoBytes = 64 * 1024 ** 3 
       maxVideoBytes > 1024 ** 4) throw new TypeError('Invalid handoff byte budget');
   if (!Number.isSafeInteger(input?.anidbId) || input.anidbId < 1 ||
       !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(input.torrentHash) ||
-      !Array.isArray(input.files) || input.files.length < 1 || input.files.length > 50 ||
-      !Array.isArray(input.subtitles) || input.subtitles.length > 50) return held;
+      !Array.isArray(input.files) || input.files.length < 1 || input.files.length > MAX_LEGACY_BATCH_FILES ||
+      !Array.isArray(input.subtitles) || exceedsLegacySubtitleLimit(input.subtitles)) return held;
   const names = new Set();
   const fileIds = new Set();
   const releaseIds = new Set();
@@ -20,7 +21,6 @@ export function evaluateHandoffEvidence(input, { maxVideoBytes = 64 * 1024 ** 3 
   const episodeIds = new Set();
   const subtitleIndexes = new Set();
   let videoBytes = 0;
-  let subtitleBytes = 0;
   const videos = [];
   const subtitles = [];
   const version = input.files.some((file) => file?.identitySource !== undefined ||
@@ -66,12 +66,9 @@ export function evaluateHandoffEvidence(input, { maxVideoBytes = 64 * 1024 ** 3 
     if (torrentFileKind(file?.name) !== 'subtitle' || names.has(file.name.toLowerCase()) ||
         !Number.isSafeInteger(file.index) || file.index < 0 ||
         subtitleIndexes.has(file.index) ||
-        !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 16 * 1024 ** 2 ||
         !/^[0-9A-F]{64}$/.test(file.sha256)) return held;
     names.add(file.name.toLowerCase());
     subtitleIndexes.add(file.index);
-    subtitleBytes += file.size;
-    if (subtitleBytes > 64 * 1024 ** 2) return held;
     subtitles.push({ index: file.index, name: file.name, size: file.size,
       sha256: file.sha256 });
   }

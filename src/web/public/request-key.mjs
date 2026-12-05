@@ -44,14 +44,14 @@ export function createRequestKeyStore({ storage, createKey } = {}) {
     },
     saved(scope, requestKey) {
       const name = slot(scope);
-      if (requestKey === undefined || storage.getItem(name) === requestKey) storage.removeItem(name);
+      if (typeof requestKey === 'string' && storage.getItem(name) === requestKey) storage.removeItem(name);
     },
     rejected(scope, result, requestKey) {
       // A lost acknowledgement is ambiguous. Only the server's definitive
       // cancellation response permits another command identity.
       const name = slot(scope);
       if (result?.reason === 'request_cancelled' &&
-          (requestKey === undefined || storage.getItem(name) === requestKey)) storage.removeItem(name);
+          typeof requestKey === 'string' && storage.getItem(name) === requestKey) storage.removeItem(name);
     },
   };
 }

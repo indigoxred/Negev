@@ -62,6 +62,7 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
     return held('availability_clock_invalid');
   }
   return ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
+    futureOnlyEvidence: access.futureOnlyEvidence,
     unsentReplacements,
     ...(preparedHash===undefined?{}:{preparedHash,plannedFiles}),
     evidencePolicy: checked.evidencePolicy ?? 'strict',

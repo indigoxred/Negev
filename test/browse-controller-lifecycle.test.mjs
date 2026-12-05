@@ -185,7 +185,7 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   t.after(() => { globalThis.IntersectionObserver = previousObserver; });
   const reads = [], preferenceReads = [];
-  let weekReads = 0, mode = 'all';
+  let weekReads = 0, mode = 'all', revision = 'a'.repeat(64);
   const f = createBrowseFixture({ location: { hash: '#/airing' },
     ensureTrackingPreferences: async ({ fresh }) => {
       preferenceReads.push(fresh);
@@ -202,7 +202,7 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
       reads.push([url, options]);
       const after = Number(new URL(url, 'http://fixture').searchParams.get('after'));
       return { state: 'ready', airingMode: mode, availableTags: [], nextAfter: after + 1,
-        catalogueRevision: 'a'.repeat(64), items: [{ anidbId: after + 1, title: 'Show ' + (after + 1) }] };
+        catalogueRevision: revision, items: [{ anidbId: after + 1, title: 'Show ' + (after + 1) }] };
     },
   });
   const turn = async () => new Promise(resolve => setImmediate(resolve));
@@ -215,12 +215,14 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   const firstTwo = [...list.children];
   f.controller.stopBrowsePageObserver('airing');
   f.deps.location.hash = '#/title/2';
+  revision = 'b'.repeat(64);
   f.deps.location.hash = '#/airing';
   await f.controller.loadAiring({ fromTitle: true });
   await turn();
   assert.equal(preferenceReads.at(-1), true);
-  assert.equal(reads.length, 2);
-  assert.equal(weekReads, 1, 'Back keeps the weekly window intact when preferences match');
+  assert.equal(reads.length, 4, 'Back revalidates only the two retained pages');
+  assert.match(reads[3][0], /revision=b{64}/, 'the retained range uses the fresh first-page revision');
+  assert.equal(weekReads, 2, 'Back refreshes the independent weekly schedule');
   assert.deepEqual(list.children, firstTwo);
   await list.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
   await turn();
@@ -231,9 +233,76 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   await turn();
   assert.doesNotMatch(reads.at(-1)[0], /after=/);
   assert.equal(f.byId('airing-view-mode').value, 'custom');
-  assert.equal(weekReads, 2);
+  assert.equal(weekReads, 3);
   assert.equal(list.children.length, 1);
 });
+
+for (const previousWeekly of ['loading', 'retry']) {
+  test(`multi-page Airing Back revalidates withdrawn rows and recovers weekly ${previousWeekly}`, async t => {
+    const previousObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+    t.after(() => { globalThis.IntersectionObserver = previousObserver; });
+    const turn = () => new Promise(resolve => setImmediate(resolve));
+    const initialWeek = Promise.withResolvers(), refreshedSeason = Promise.withResolvers();
+    const reads = [];
+    let returning = false, weekReads = 0, focusRestores = 0;
+    const retained = { anidbId: 42, title: 'Still playable' };
+    const withdrawn = { anidbId: 43, title: 'Withdrawn Plex match' };
+    const seasonPage = (items, nextAfter = null) => ({ state: 'ready', airingMode: 'library',
+      catalogueRevision: 'a'.repeat(64), availableTags: [], items, nextAfter });
+    const f = createBrowseFixture({ location: { hash: '#/airing' },
+      ensureTrackingPreferences: async () => ({ mode: 'library', trackedAnidbIds: [] }),
+      renderTrackedTitles() {}, restoreRoutePosition() { focusRestores++; }, markAdult: node => node, trackedCard: node => node,
+      titleLabel: item => f.deps.element('strong', item.title), posterImage: () => f.deps.element('img'),
+      api: async url => {
+        if (url === '/api/airing') {
+          weekReads++;
+          if (weekReads === 1 && previousWeekly === 'loading') return initialWeek.promise;
+          if (weekReads <= 2) throw Error('Weekly unavailable');
+          return { state: 'ready', week: '2026-W49', items: [{ anidbId: 42, title: 'Fresh weekly item' }] };
+        }
+        const after = Number(new URL(url, 'http://fixture').searchParams.get('after'));
+        reads.push(after);
+        if (returning) return refreshedSeason.promise;
+        return after === 0 ? seasonPage([retained], 12) : seasonPage([withdrawn], 24);
+      },
+    });
+    f.byId('airing-form').querySelector = () => f.deps.element();
+    const initial = f.controller.loadAiring();
+    await turn();
+    if (previousWeekly === 'retry') await initial;
+    const season = f.byId('airing-season-list'), weekly = f.byId('airing-list');
+    await season.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
+    await turn();
+    const retainedNode = season.children[0];
+    assert.equal(season.children.length, 2);
+
+    f.deps.location.hash = '#/title/42';
+    f.controller.stopBrowsePageObserver('airing');
+    returning = true;
+    initialWeek.resolve({ state: 'ready', week: '2026-W49', items: [withdrawn] });
+    await initial;
+    f.deps.location.hash = '#/airing';
+    const restoresBeforeBack = focusRestores;
+    const reopening = f.controller.loadAiring({ fromTitle: true });
+    assert.equal(focusRestores, restoresBeforeBack + 1);
+    await reopening;
+    assert.deepEqual(reads, [0, 12, 0]);
+    assert.equal(season.children[0], retainedNode);
+    assert.equal(season.children.length, 2, 'the retained window stays visible while revalidating');
+    const retry = f.byId('airing-state').children.find(node => node.tag === 'button');
+    assert.equal(retry?.textContent, 'Retry weekly schedule');
+    await retry.listeners.get('click')();
+    await turn();
+    assert.equal(weekReads, 3);
+    assert.equal(weekly.children[0].querySelector('.result-copy').children[0].textContent, 'Fresh weekly item');
+
+    refreshedSeason.resolve(seasonPage([retained]));
+    await turn();
+    assert.deepEqual(season.children, [retainedNode]);
+    assert.deepEqual(reads, [0, 12, 0], 'the new list ends earlier');
+  });
+}
 
 test('one Library entry keeps its foreground refresh across duplicate navigation events', async () => {
   const reads = [];
@@ -288,6 +357,61 @@ test('one-page Airing Back retains focusable nodes until the refreshed lists arr
   assert.notEqual(ongoing.children[0], before[0]);
   assert.notEqual(weekly.children[0], before[1]);
 });
+
+for (const change of ['replacement', 'withdrawal', 'moved focus']) {
+  test(`Airing Back restores focused list controls after ${change}`, async () => {
+    const refresh = Promise.withResolvers();
+    const body = {}, outside = {};
+    const focused = [];
+    let returning = false;
+    const item = (anidbId, title) => ({ anidbId, title });
+    const saved = [item(41, 'First'), item(42, 'Selected'), item(43, 'Next'), item(44, 'Last')];
+    const page = items => ({ state: 'ready', availableTags: [], nextAfter: null, items });
+    const f = createBrowseFixture({ location: { hash: '#/airing' },
+      ensureTrackingPreferences: async () => ({ mode: 'library', trackedAnidbIds: [] }),
+      renderTrackedTitles() {}, restoreRoutePosition() {}, markAdult: node => node,
+      trackedCard: (card, entry) => {
+        const row = f.deps.element('div');
+        row.dataset.anidbId = String(entry.anidbId);
+        row.append(card);
+        row.querySelector = () => card;
+        card.closest = () => entry.anidbId === 43 ? { hidden: true } : null;
+        card.focus = options => { focused.push([entry.anidbId, options]); f.deps.document.activeElement = card; };
+        const remove = row.remove.bind(row);
+        row.remove = () => {
+          if (row.contains(f.deps.document.activeElement)) f.deps.document.activeElement = body;
+          remove();
+        };
+        return row;
+      },
+      titleLabel: () => f.deps.element('strong'), posterImage: () => f.deps.element('img'),
+      api: async url => url === '/api/airing' ? { state: 'ready', week: '2026-W49', items: [] }
+        : returning ? refresh.promise : page(saved),
+    });
+    f.byId('airing-form').querySelector = () => f.deps.element();
+    f.deps.document.body = body;
+    await f.controller.loadAiring();
+    const list = f.byId('airing-season-list');
+    const selected = list.children[1].children[0];
+    f.deps.document.activeElement = selected;
+    returning = true;
+    await f.controller.loadAiring({ fromTitle: true });
+    assert.equal(f.deps.document.activeElement, selected);
+    if (change === 'moved focus') f.deps.document.activeElement = outside;
+    refresh.resolve(page(change === 'replacement'
+      ? [saved[0], item(42, 'Selected with updated availability'), ...saved.slice(2)]
+      : saved.slice(1).filter(entry => entry.anidbId !== 42)));
+    await new Promise(resolve => setImmediate(resolve));
+    if (change === 'moved focus') {
+      assert.equal(f.deps.document.activeElement, outside);
+      assert.deepEqual(focused, []);
+    } else {
+      const expected = change === 'replacement' ? 42 : 44;
+      assert.deepEqual(focused, [[expected, { preventScroll: true }]]);
+      assert.equal(f.deps.document.activeElement, list.children[1].children[0]);
+    }
+  });
+}
 
 test('a superseded Library response stays stale after leaving and reentering the same hash', async () => {
   const reads = [];

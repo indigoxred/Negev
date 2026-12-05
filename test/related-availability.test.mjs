@@ -14,15 +14,15 @@ test('related installment labels use the full season or film proof', () => {
   'Partial · 5/12');
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: null,
     episodes: [{ type: 'Episode', availability: 'available' }] }),
-  'Available · 1/1');
+  'Film available');
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: null,
     episodes: [{ type: 'Episode', title: 'Complete Movie', availability: 'available' },
       { type: 'Episode', title: 'Part 1 of 2', availability: 'unknown' },
       { type: 'Episode', title: 'Part 2 of 2', availability: 'unknown' }] }),
-  'Available · 1 main film verified');
+  'Film available');
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: 2,
     episodes: [{ type: 'Episode', title: 'Complete Movie', availability: 'available' }] }),
-  'Available · 1 main film verified');
+  'Film available');
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: 2,
     episodes: [{ type: 'Episode', availability: 'available' }] }),
   'Partial · No complete film edition verified');

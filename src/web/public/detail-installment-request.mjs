@@ -4,44 +4,10 @@ import { filmEntryRequestState, installmentRequestState } from './season-availab
 import { requestRoute } from './consumer-route.mjs';
 
 export function createInstallmentRequestControls(view) {
-  const { api, currentAcquisitionNotice, data, detailActionRow, earlyRequest, element, family, isCurrentDetail, item, loadRequests, message, notReleased, openPreviewReleaseRequests, openSavedReleaseRequests, pager, panel, refreshTrackingAfterRequest, related, relatedHeading, requestKeys, state, syncInstallmentChoice } = view;
+  const { api, currentAcquisitionNotice, data, detailActionRow, earlyRequest, element, isCurrentDetail, item, loadRequests, message, openPreviewReleaseRequests, openSavedReleaseRequests, pager, panel, refreshTrackingAfterRequest, related, relatedHeading, requestKeys, state } = view;
   const requestAction = element('section', undefined, 'request-action');
   requestAction.append(element('h2', 'Request this installment'));
-  requestAction.append(element('p', data.kind === 'movie'
-    ? 'A film request includes one main film entry, not extras or trailers.'
-    : notReleased
-      ? 'This installment has not aired yet. The request will watch for its first episode. Other installments have separate requests.'
-    : data.monitorFuture === true
-      ? 'This airing installment includes its aired regular episodes and watches for new ones. Other installments have separate requests; Specials can be requested separately.'
-      : 'This anime installment includes its regular episodes. Choose another season or installment under Related titles. Specials can be requested separately.',
-  'muted'));
-  if (data.kind === 'series') {
-    const installmentLabel = element('label', 'Choose a season or installment',
-      'installment-choice');
-    related.installmentSelect = element('select');
-    related.installmentSelect.addEventListener('change', () => {
-      const selectedId = Number(related.installmentSelect.value);
-      if (Number.isSafeInteger(selectedId) &&
-          family.items().some((entry) => entry.anidbId === selectedId)) {
-        if (related.selectedInstallmentId !== selectedId) {
-          reviewingRequest = false;
-          requestReview.hidden = true;
-        }
-        related.selectedInstallmentId = selectedId;
-        related.selectedAvailability = selectedId === item.anidbId ? 'unknown' : 'checking';
-        const checkVersion = ++related.selectedCheckVersion;
-        requestStatus.textContent = '';
-        related.updateRequestReview();
-        view.refreshRequestAction();
-        if (selectedId !== item.anidbId) {
-          void checkSelectedAvailability(selectedId, checkVersion);
-        }
-      }
-    });
-    installmentLabel.append(related.installmentSelect);
-    requestAction.append(installmentLabel);
-    syncInstallmentChoice();
-  }
+  requestAction.append(element('p', 'Choose one main film entry.', 'muted'));
   panel.insertBefore(requestAction, relatedHeading);
   const requestStatus = element('p', '', 'muted request-feedback');
   requestStatus.setAttribute('role', 'status');
@@ -49,27 +15,16 @@ export function createInstallmentRequestControls(view) {
     'text-link request-receipt-link');
   viewRequest.href = '#/requests';
   viewRequest.hidden = true;
-  const alreadyAvailable = () => related.selectedInstallmentId === item.anidbId
-    ? installmentRequestState({ kind: data.kind,
-      episodes: pager.episodes, nextPage: pager.nextPage,
-      monitorFuture: data.monitorFuture,
-      regularSeason: data.regularSeason, episodeCount: data.episodeCount }) === 'already_available'
-    : related.selectedAvailability === 'already_available';
-  const requestLabel = () => data.kind === 'movie'
-    ? view.filmChoiceSelect?.value ? 'Request selected film' : 'Request film' :
-    related.selectedInstallmentId !== item.anidbId ? 'Request selected installment' :
-    data.monitorFuture === true && pager.episodes.some((episode) =>
-      episode.type === 'Episode' && episode.availability === 'available')
-      ? 'Watch future episodes' : 'Request series';
+  const alreadyAvailable = () => installmentRequestState({ kind: 'movie',
+    episodes: pager.episodes, nextPage: pager.nextPage }) === 'already_available';
+  const requestLabel = () => view.filmChoiceSelect?.value ? 'Request selected film' : 'Request film';
   const button = element('button', requestLabel(), 'primary');
-  const filmEntries = data.kind === 'movie'
-    ? pager.episodes.filter((episode) => episode.type === 'Episode') : [];
-  const needsFilmChoice = data.kind === 'movie' &&
-    (filmEntries.length !== 1 || pager.nextPage !== null);
-  const filmEntryState = () => data.kind === 'movie' ? filmEntryRequestState({
+  const filmEntries = pager.episodes.filter((episode) => episode.type === 'Episode');
+  const needsFilmChoice = filmEntries.length !== 1 || pager.nextPage !== null;
+  const filmEntryState = () => filmEntryRequestState({
     episodes: pager.episodes, nextPage: pager.nextPage, requestsOpen: data.requestsOpen,
     selectedId: needsFilmChoice ? Number(view.filmChoiceSelect?.value) : filmEntries[0]?.id,
-  }) : null;
+  });
   let requestSaving = false;
   let requestSaved = false;
   let pendingReview=null;
@@ -83,9 +38,7 @@ export function createInstallmentRequestControls(view) {
   const requestReview = element('div', undefined, 'request-review');
   requestReview.hidden = !reviewingRequest;
   requestReview.append(element('strong', 'Review your request'));
-  const reviewSummary = element('p', data.kind === 'movie'
-    ? `${data.title || item.title} · one film entry`
-    : `${data.title || item.title} · this installment’s regular episodes${data.monitorFuture === true ? ' and future episodes' : ''}`);
+  const reviewSummary = element('p', `${data.title || item.title} · one film entry`);
   requestReview.append(reviewSummary);
   let filmReleaseMode='auto_review';
   const filmReleasePicker={value:()=>state.releaseSearch?filmReleaseMode:'auto'};
@@ -96,11 +49,11 @@ export function createInstallmentRequestControls(view) {
   automaticRequest.type='button';
   automaticRequest.addEventListener('click',()=>{filmReleaseMode='auto';reviewingRequest=true;button.click();});
   if(filmPopup){
-    filmPopup.setAttribute('aria-label',data.kind==='movie'?'Request Movie':'Request Series');
+    filmPopup.setAttribute('aria-label','Request Movie');
     related.openSeasonDialog=filmPopup;
     const heading=element('div',undefined,'season-request-popup-heading');
     const close=element('button','Cancel','quiet');filmClose=close;close.addEventListener('click',()=>{if(!requestSaving)filmPopup.close();});
-    heading.append(element('h2',data.kind==='movie'?'Request Movie':'Request Series'),close);
+    heading.append(element('h2','Request Movie'),close);
     filmPopup.append(heading,element('p',data.title||item.title));
     filmActions=makeReleaseActions(element,{
       onAuto:()=>{if(requestSaving)return;if(!state.releaseSearch){filmFeedback.textContent='Release search is unavailable. You can still save an automatic request.';return;}filmReleaseMode='auto_review';reviewingRequest=true;button.click();},
@@ -112,12 +65,6 @@ export function createInstallmentRequestControls(view) {
   requestReview.append(element('p',
     'You can cancel the saved request until Negev starts processing a release. Cancellation does not remove files.',
     'muted'));
-  related.updateRequestReview = () => {
-    const selected = family.items().find((entry) => entry.anidbId === related.selectedInstallmentId);
-    reviewSummary.textContent = related.selectedInstallmentId === item.anidbId
-      ? `${data.title || item.title} · this installment’s regular episodes${data.monitorFuture === true ? ' and future episodes' : ''}`
-      : `${selected?.title ?? 'Selected installment'} · Negev will check its film or episodes before saving`;
-  };
   const cancelReview = element('button', 'Cancel', 'quiet');
   cancelReview.type = 'button';
   cancelReview.addEventListener('click', () => {
@@ -132,43 +79,15 @@ export function createInstallmentRequestControls(view) {
     const blocked = alreadyAvailable();
     const filmState = filmEntryState();
     const filmBlocked = filmState === 'requests_closed' || filmState === 'no_entries';
-    const checkingSelected = related.selectedInstallmentId === item.anidbId
-      ? view.checkingCompleteSeries : related.selectedAvailability === 'checking';
-    button.disabled = blocked || filmBlocked || checkingSelected;
+    button.disabled = blocked || filmBlocked;
     if(filmActions){filmActions.auto.disabled=button.disabled;filmActions.manual.disabled=button.disabled;}
     button.textContent = blocked ? 'Already available' : filmState === 'requests_closed'
       ? 'Requests not open' : filmState === 'no_entries' ? 'Film entry unavailable' :
-      checkingSelected ? related.selectedInstallmentId === item.anidbId
-        ? 'Checking availability…' : 'Checking selected installment…' :
-        reviewingRequest ? 'Confirm request' : requestLabel();
+      reviewingRequest ? 'Confirm request' : requestLabel();
     if (blocked) requestStatus.textContent = 'This installment is already verified in Negev’s Library.';
-    else if (checkingSelected && related.selectedInstallmentId !== item.anidbId) {
-      requestStatus.textContent = 'Checking this installment’s current Plex availability…';
-    }
     else if (requestStatus.textContent === 'This installment is already verified in Negev’s Library.') {
       requestStatus.textContent = '';
     }
-  };
-  const checkSelectedAvailability = async (selectedId, checkVersion) => {
-    let result = 'unknown';
-    try {
-      const selected = await api(`/api/catalogue/${selectedId}`, {
-        signal: AbortSignal.timeout(4_000) });
-      if (selected.state === 'details' && selected.anidbId === selectedId &&
-          ['series', 'movie'].includes(selected.kind) &&
-          Array.isArray(selected.episodes)) {
-        result = installmentRequestState({ kind: selected.kind,
-          episodes: selected.episodes, nextPage: selected.nextPage,
-          monitorFuture: selected.monitorFuture,
-          regularSeason: selected.regularSeason, episodeCount: selected.episodeCount });
-      }
-    } catch { /* The final request check remains authoritative. */ }
-    if (!isCurrentDetail() || checkVersion !== related.selectedCheckVersion ||
-        related.selectedInstallmentId !== selectedId) return;
-    related.selectedAvailability = result;
-    requestStatus.textContent = result === 'unknown'
-      ? 'Availability could not be confirmed here. Negev will check before saving.' : '';
-    view.refreshRequestAction();
   };
   let filmChoice;
   if (needsFilmChoice) {
@@ -199,15 +118,14 @@ export function createInstallmentRequestControls(view) {
   }
   view.refreshRequestAction();
   button.addEventListener('click', async () => {
-    if (alreadyAvailable() || related.selectedAvailability === 'checking' ||
-        requestSaving || requestSaved) return;
+    if (alreadyAvailable() || requestSaving || requestSaved || !isCurrentDetail()) return;
     const filmState = filmEntryState();
     if (['requests_closed', 'no_entries'].includes(filmState)) return;
     if((state.releaseSearch||needsFilmChoice)&&filmPopup&&!filmPopup.open){
       if(filmChoice)filmChoice.hidden=false;
       filmPopup.showModal();return;
     }
-    if (filmState !== null && filmState !== 'requestable') {
+    if (filmState !== 'requestable') {
       const feedback = filmState === 'already_available' ? 'This film entry is already playable in Plex.' :
         'Choose one main film entry.';
       if (filmPopup?.open) filmFeedback.textContent = feedback;
@@ -231,13 +149,14 @@ export function createInstallmentRequestControls(view) {
     const submittedMode=state.releaseSearch?filmReleaseMode:'auto';
     if(submittedMode==='manual'){
       const selectedFilmId=needsFilmChoice?Number(view.filmChoiceSelect.value):null;
-      const keyScope={userId:state.user.id,anidbId:related.selectedInstallmentId,
+      const keyScope={userId:state.user.id,anidbId:item.anidbId,
         ...(selectedFilmId?{selection:'film-entry-'+selectedFilmId}:{})};
+      const requestKey = requestKeys.pending(keyScope);
       filmPopup?.close();
       await openPreviewReleaseRequests([{title:data.title||item.title,englishTitle:data.englishTitle||item.englishTitle,
-        body:{anidbId:related.selectedInstallmentId,scope:selectedFilmId?'episodes':'installment',
-          ...(selectedFilmId?{episodeIds:[selectedFilmId]}:{}),requestKey:requestKeys.pending(keyScope)},
-        saved:result=>{requestKeys.saved(keyScope);requestSaved=true;reviewingRequest=false;requestReview.hidden=true;
+        body:{anidbId:item.anidbId,scope:selectedFilmId?'episodes':'installment',
+          ...(selectedFilmId?{episodeIds:[selectedFilmId]}:{}),requestKey},
+        saved:result=>{requestKeys.saved(keyScope, requestKey);if(!isCurrentDetail())return;requestSaved=true;reviewingRequest=false;requestReview.hidden=true;
           button.textContent='Requested';button.disabled=true;requestStatus.textContent=savedRequestMessage(result);
           if(Number.isSafeInteger(result.requestId)&&result.requestId>0)viewRequest.href=requestRoute(result.requestId);
           viewRequest.hidden=false;}}]);
@@ -245,23 +164,23 @@ export function createInstallmentRequestControls(view) {
     }
     requestSaving = true;
     if(filmActions){filmActions.auto.disabled=true;filmActions.manual.disabled=true;filmClose.disabled=true;filmFeedback.textContent='Saving request…';}
-    if (related.installmentSelect) related.installmentSelect.disabled = true;
     if (view.filmChoiceSelect) view.filmChoiceSelect.disabled = true;
     button.disabled = true;
     button.textContent = 'Saving request…';
     requestStatus.textContent = 'Saving your request…';
     const selectedFilmId = needsFilmChoice ? Number(view.filmChoiceSelect.value) : null;
-    const scope = { userId: state.user.id, anidbId: related.selectedInstallmentId,
+    const scope = { userId: state.user.id, anidbId: item.anidbId,
       ...(selectedFilmId ? { selection: `film-entry-${selectedFilmId}` } : {}) };
     try {
       const requestKey = requestKeys.pending(scope);
       const saved = await api('/api/requests', { method: 'POST', body: JSON.stringify({
-        anidbId: related.selectedInstallmentId,
+        anidbId: item.anidbId,
         scope: selectedFilmId ? 'episodes' : 'installment',
         ...(selectedFilmId ? { episodeIds: [selectedFilmId] } : {}), requestKey,
         ...(submittedMode==='auto'?{}:{releaseMode:submittedMode}),
       }) });
-      requestKeys.saved(scope);
+      requestKeys.saved(scope, requestKey);
+      if (!isCurrentDetail()) return;
       refreshTrackingAfterRequest();
       requestSaved = true;
       reviewingRequest = false;
@@ -287,44 +206,11 @@ export function createInstallmentRequestControls(view) {
       requestStatus.textContent = feedback;
       message(feedback, true);
       requestSaving = false;
-      if (related.installmentSelect) related.installmentSelect.disabled = false;
       if (view.filmChoiceSelect) view.filmChoiceSelect.disabled = false;
       view.refreshRequestAction();
     }
   });
   requestAction.append(requestReview, detailActionRow(button), requestStatus, viewRequest);
-  if (view.checkingCompleteSeries && view.loadNextEpisodePage) {
-    // A title-level count is only a hint. Keep the request closed until
-    // every exact regular episode has been checked, even after page eight.
-    const continueCheck = element('button', 'Continue availability check', 'quiet');
-    continueCheck.hidden = true;
-    continueCheck.type = 'button';
-    requestAction.append(continueCheck);
-    const checkPages = async () => {
-      continueCheck.hidden = true;
-      requestStatus.textContent = 'Checking the complete episode list…';
-      for (let page = 0; page < 20 && pager.nextPage !== null; page++) {
-        if (!isCurrentDetail()) return;
-        if (!await view.loadNextEpisodePage(false)) {
-          if (!isCurrentDetail()) return;
-          requestStatus.textContent = 'The full availability check could not finish. Try again.';
-          continueCheck.hidden = false;
-          return;
-        }
-      }
-      if (!isCurrentDetail()) return;
-      if (pager.nextPage !== null) {
-        requestStatus.textContent = 'More episodes remain to check before a new request can be made.';
-        continueCheck.hidden = false;
-        return;
-      }
-      view.checkingCompleteSeries = false;
-      requestStatus.textContent = '';
-      view.refreshRequestAction();
-    };
-    continueCheck.addEventListener('click', () => { void checkPages(); });
-    void checkPages();
-  }
   const refreshCapabilities=()=>{
     reviewSaved.hidden=!state.releaseSearch||!pendingReview;reviewSaved.disabled=requestSaving;
     filmActions.element.hidden=filmActions.auto.hidden=filmActions.manual.hidden=!state.releaseSearch;

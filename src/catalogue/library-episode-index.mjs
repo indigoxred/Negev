@@ -25,22 +25,25 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
   const saveRetry = db.prepare(`INSERT INTO library_episode_index_retries VALUES (?,?)
     ON CONFLICT(anidb_id) DO UPDATE SET retry_after_ms=excluded.retry_after_ms`);
   const clearRetry = db.prepare('DELETE FROM library_episode_index_retries WHERE anidb_id=?');
-  return {
+  const index = {
     get(id) {
       const row = find.get(id);
       if (!row || row.observed_ms > now() || now() - row.observed_ms >= 7 * day) return null;
       const index = JSON.parse(row.episodes_json);
-      // Older compact rows did not retain the declared count. Keep their
-      // positive evidence visible while the usual paced refresh replaces them.
-      return index.kind === 'series' && !('episodeCount' in index)
+      // Without a declared count the compact roster can still identify
+      // exact positive episodes while the background refresh fills the gap.
+      return index.kind === 'series' && !Number.isSafeInteger(index.episodeCount)
         ? { ...index, legacyRoster: true } : index;
     },
-    needsRefresh(id) {
+    refreshStatus(id) {
       const row = find.get(id);
       const nowMs = now();
       const retryAt = getRetry.get(id)?.retry_after_ms;
-      if (retryAt > nowMs && retryAt <= nowMs + rosterRetryMs) return false;
-      return !row || row.observed_ms > nowMs || nowMs - row.observed_ms >= day;
+      if (retryAt > nowMs && retryAt <= nowMs + rosterRetryMs) return null;
+      if (!row || row.observed_ms > nowMs) return 'due';
+      const record = JSON.parse(row.episodes_json);
+      if (record?.kind === 'series' && !('episodeCount' in record)) return 'legacy';
+      return nowMs - row.observed_ms >= day ? 'due' : null;
     },
     deferRefresh(id) {
       saveRetry.run(id, now() + rosterRetryMs);
@@ -69,24 +72,46 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
       if (save.run(id, observedMs, JSON.stringify(index)).changes === 1) clearRetry.run(id);
       return true;
     },
+    reuseCompleteDetail(detail) {
+      if (detail?.state !== 'details' || detail.kind !== 'series' || !validId(detail.anidbId) ||
+          detail.page !== 1 || detail.nextPage !== null || detail.complete !== true ||
+          !validId(detail.episodeCount) || !Array.isArray(detail.episodes) ||
+          detail.total !== detail.episodes.length ||
+          detail.episodes.filter(episode => episode?.type === 'Episode').length !== detail.episodeCount) return false;
+      const row = find.get(detail.anidbId);
+      if (!row || row.observed_ms > now()) return false;
+      const saved = JSON.parse(row.episodes_json);
+      if (saved?.kind !== 'series' || Number.isSafeInteger(saved.episodeCount)) return false;
+      return index.put(detail.anidbId, detail);
+    },
     close() { db.close(); },
   };
+  return index;
 }
 
 export function createLibraryEpisodeIndexRefresh({ index, list, read, limit = 4 }) {
   let afterAnidbId = 0;
   return async () => {
     const { items, nextAfterAnidbId } = list({ afterAnidbId, limit:24 });
-    let attempted = 0;
-    for (const { anidbId } of items) {
-      if (attempted >= limit) return attempted;
-      afterAnidbId = anidbId;
-      if (!index.needsRefresh(anidbId)) continue;
-      attempted++;
+    const work = items.map(({ anidbId }) => ({ anidbId, status: index.refreshStatus(anidbId) }));
+    const attempted = new Set();
+    const refresh = async anidbId => {
+      attempted.add(anidbId);
       const record = await read(anidbId);
-      if (record && !index.put(anidbId, record)) index.deferRefresh(anidbId);
+      if (record?.state === 'roster_rejected' || record && !index.put(anidbId, record)) index.deferRefresh(anidbId);
+    };
+    // Reserve a share of the current bounded page for upgraded rows. Keep
+    // the normal cursor on the first unfinished target in catalogue order.
+    const legacy = work.filter(item => item.status === 'legacy').slice(0, Math.floor(limit / 2));
+    for (const { anidbId } of legacy) await refresh(anidbId);
+    for (const { anidbId, status } of work) {
+      if (status && !attempted.has(anidbId)) {
+        if (attempted.size >= limit) return attempted.size;
+        await refresh(anidbId);
+      }
+      afterAnidbId = anidbId;
     }
     afterAnidbId = nextAfterAnidbId ?? 0;
-    return attempted;
+    return attempted.size;
   };
 }

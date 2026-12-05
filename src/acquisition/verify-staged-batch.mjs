@@ -2,7 +2,7 @@ import path from 'node:path';
 import { verifyStagedFile } from '../identity/verify-staged-file.mjs';
 import { verifyStagedSubtitle } from '../identity/verify-staged-subtitle.mjs';
 import { makeBytePacer } from '../identity/read-pacer.mjs';
-import { MAX_LEGACY_BATCH_FILES } from './torrent-file-limits.mjs';
+import { MAX_LEGACY_BATCH_FILES, exceedsLegacySubtitleLimit } from './torrent-file-limits.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -83,12 +83,10 @@ export async function verifyStagedBatch({
       selected.reduce((sum, file) => sum + file.size, 0) > maxTotalBytes) {
     return held('manifest_or_budget_mismatch');
   }
-  if (!Array.isArray(subtitles) || subtitles.length > 50 ||
-    subtitles.reduce((sum, file) => sum + (file?.size ?? 0), 0) > 64 * 1024 ** 2 ||
-    subtitles.some((file) =>
+  if (!Array.isArray(subtitles) || subtitles.some((file) =>
     !Number.isSafeInteger(file?.index) || file.index < 0 ||
-    torrentFileKind(file.name) !== 'subtitle' ||
-    !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 16 * 1024 ** 2) ||
+    torrentFileKind(file.name) !== 'subtitle') ||
+    exceedsLegacySubtitleLimit(subtitles) ||
     new Set([...selected, ...subtitles].map((file) => file.index)).size !==
       selected.length + subtitles.length ||
     new Set([...selected, ...subtitles].map((file) => file.name.toLowerCase())).size !==

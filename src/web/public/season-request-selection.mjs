@@ -52,7 +52,9 @@ export function seasonRequestStatus(detail, { showRequestHints = true } = {}) {
   }
   if (!season?.total) {
     return requestGate({ state: 'unverified',
-      text: showRequestHints ? 'Episode list not published yet · request can be queued'
+      text: showRequestHints ? detail?.monitorFuture === null
+        ? 'Negev will check the episode list before saving'
+        : 'Episode list not published yet · request can be queued'
         : 'Episode availability not loaded', selectable: true }, detail);
   }
   const schedule = detail?.regularSchedule;
@@ -98,10 +100,7 @@ export function relatedAvailabilityText(detail) {
   if (detail.kind !== 'movie' || !Array.isArray(detail.episodes))
     return 'Plex availability not loaded';
   const { available, completeList, verified, total } = summarizeFilmAvailability(detail);
-  if (available && completeList && verified === total) return `Available · ${verified}/${total}`;
-  // One playable main film closes the title's request gate; the remaining
-  // entries can be alternate editions, so do not label this title partial.
-  if (available) return `Available · ${verified} main film${verified === 1 ? '' : 's'} verified`;
+  if (available) return 'Film available';
   if (verified) return 'Partial · No complete film edition verified';
   if (!completeList || !total) return 'No verified film match on this page';
   return 'No verified film match';

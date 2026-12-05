@@ -627,6 +627,99 @@ export function createBrowseController({
   const airingWindowKey = preferences => JSON.stringify([airingFilters, preferences.mode,
     preferences.mode === 'custom' ? preferences.trackedAnidbIds : [], visibility(), state.user?.adultAllowed]);
 
+  function readAiringPage({ year, season, kind, tag, sort }, after, revision, options) {
+    const params = new URLSearchParams({ year: String(year), season, status: 'ongoing', sort });
+    if (kind !== 'all') params.set('kind', kind);
+    if (tag) params.set('tag', tag);
+    if (after) params.set('after', String(after));
+    if (after && revision) params.set('revision', revision);
+    return api(`/api/seasons?${params}`, options);
+  }
+
+  function ongoingCard(item) {
+    const available = item.libraryPresence?.state === 'in_library' &&
+      item.libraryPresence.verifiedEpisodeCount > 0;
+    return trackedCard(discoveryCard(item, item.type || 'Anime',
+      available ? 'In library' : null, available), item);
+  }
+
+  function airingRow(item, render, key = JSON.stringify(item)) {
+    const node = render(item);
+    node.negevAiringItem = key;
+    return node;
+  }
+
+  function updateAiringRows(list, items, render, emptyText) {
+    const previous = [...list.children];
+    const existing = new Map(previous.map(node => [node.negevAiringItem, node]));
+    const rows = items.length ? items.map(item => {
+      const key = JSON.stringify(item);
+      const node = existing.get(key) ?? airingRow(item, render, key);
+      existing.delete(key);
+      return node;
+    }) : emptyText ? [existing.get(null) ?? airingRow(null, () => element('p', emptyText, 'empty-state'), null)] : [];
+    const retained = new Set(rows);
+    const active = document.activeElement;
+    const activeIndex = active ? previous.findIndex(row => row.contains(active)) : -1;
+    for (const child of previous) if (!retained.has(child)) child.remove();
+    for (const [index, row] of rows.entries()) {
+      const current = list.children[index];
+      if (current !== row) list.insertBefore(row, current ?? null);
+    }
+    if (activeIndex < 0 || document.activeElement === active ||
+        document.activeElement && document.activeElement !== document.body) return;
+    if (list.contains(active)) {
+      active.focus({ preventScroll: true });
+      return;
+    }
+    const titleId = previous[activeIndex].dataset.anidbId;
+    let nearest, distance = Infinity;
+    for (const [index, row] of rows.entries()) {
+      const card = row.querySelector('.poster-card, .result');
+      if (!card || card.disabled || card.closest('[hidden]')) continue;
+      if (titleId && row.dataset.anidbId === titleId) {
+        nearest = card;
+        break;
+      }
+      const offset = Math.abs(index - activeIndex);
+      if (offset < distance) {
+        nearest = card;
+        distance = offset;
+      }
+    }
+    (nearest ?? byId('main-content'))?.focus({ preventScroll: true });
+  }
+
+  function airingOrderNotice(page, refreshScores = true) {
+    return page.orderState === 'anilist_score'
+      ? 'Highest rated ongoing anime first · AniList ranking. Other titles follow.'
+      : page.orderState === 'anilist_popular'
+      ? 'Most popular ongoing anime first · AniList ranking. Other titles follow.'
+      : page.orderState === 'anilist_stale'
+      ? 'Showing the last saved AniList ranking; a fresh ranking is unavailable.'
+      : page.orderState === 'anilist_unavailable'
+      ? 'AniList ranking is unavailable; showing ongoing titles in catalogue order.'
+      : page.orderState === 'score_loading'
+      ? 'Ratings are loading in the background. Showing season order until ranking is ready.' +
+        (refreshScores ? ' This page refreshes automatically.' : '')
+      : page.orderState === 'score_unavailable'
+      ? 'Ratings are unavailable. Showing season order.'
+      : page.orderState === 'score'
+      ? 'Highest rated first · MAL score snapshot via AniMap. Unrated titles appear last.'
+      : page.orderState === 'popularity'
+      ? 'Most popular first · MAL member snapshot via AniMap.'
+      : page.orderState === 'fallback'
+      ? 'This week’s episode dates are unavailable; showing newest ongoing titles first.'
+      : page.state === 'stale'
+      ? 'Showing a saved ongoing-title list; release status may have changed.'
+      : 'Titles with episodes this week appear first, followed by other ongoing titles.';
+  }
+
+  function resumeAiringContinuation(session, epoch, userId, list, page) {
+    if (page.nextAfter != null) appendBrowsePageMarker('airing', list, retry =>
+      loadCurrentAiring(session, epoch, userId, page.nextAfter, retry, page.catalogueRevision));
+  }
+
   async function loadCurrentAiring(session, epoch, userId, after = 0,
     continuation = null, revision, { allowModeRefresh = true, preserve = false } = {}) {
     const route = location.hash;
@@ -644,21 +737,16 @@ export function createBrowseController({
         list.replaceChildren();
       }
     }
-    const { year, season, kind, tag, sort } = airingFilters;
+    const filters = airingFilters;
+    const { year, season, kind, tag, sort } = filters;
     const requestKey = state.airingPreferences && airingWindowKey(state.airingPreferences);
     byId('airing-year').value = String(year);
     byId('airing-season').value = season;
     byId('airing-kind').value = kind;
     byId('airing-sort').value = sort;
     renderAiringFilterChips();
-    const params = new URLSearchParams({ year: String(year), season,
-      status: 'ongoing', sort });
-    if (kind !== 'all') params.set('kind', kind);
-    if (tag) params.set('tag', tag);
-    if (after) params.set('after', String(after));
-    if (after && revision) params.set('revision', revision);
     try {
-      const page = await api(`/api/seasons?${params}`, {
+      const page = await readAiringPage(filters, after, revision, {
         catalogueCurrent: () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) && state.user?.id === userId && location.hash === route,
         catalogueForeground: after === 0 || continuation?.foreground === true,
         catalogueOnStart: continuation?.begin,
@@ -687,37 +775,15 @@ export function createBrowseController({
         return;
       }
       if (after === 0) {
-        if (preserve) list.replaceChildren();
         renderGenres('airing', page.availableTags ?? [], tag);
-      }
-      if (after === 0) notice.textContent = page.orderState === 'anilist_score'
-        ? 'Highest rated ongoing anime first · AniList ranking. Other titles follow.'
-        : page.orderState === 'anilist_popular'
-        ? 'Most popular ongoing anime first · AniList ranking. Other titles follow.'
-        : page.orderState === 'anilist_stale'
-        ? 'Showing the last saved AniList ranking; a fresh ranking is unavailable.'
-        : page.orderState === 'anilist_unavailable'
-        ? 'AniList ranking is unavailable; showing ongoing titles in catalogue order.'
-        : page.orderState === 'score_loading'
-        ? 'Ratings are loading in the background. Showing season order until ranking is ready; this page refreshes automatically.'
-        : page.orderState === 'score_unavailable'
-        ? 'Ratings are unavailable. Showing season order.'
-        : page.orderState === 'score'
-        ? 'Highest rated first · MAL score snapshot via AniMap. Unrated titles appear last.'
-        : page.orderState === 'popularity'
-        ? 'Most popular first · MAL member snapshot via AniMap.'
-        : page.orderState === 'fallback'
-        ? 'This week’s episode dates are unavailable; showing newest ongoing titles first.'
-        : page.state === 'stale'
-        ? 'Showing a saved ongoing-title list; release status may have changed.'
-        : 'Titles with episodes this week appear first, followed by other ongoing titles.';
-      for (const item of page.items ?? []) {
-        const count = item.libraryPresence?.verifiedEpisodeCount ?? 0;
-        const available = item.libraryPresence?.state === 'in_library' && count > 0;
-        const card = discoveryCard(item, item.type || 'Anime', available
-          ? 'In library'
-          : null, available);
-        list.append(trackedCard(card, item));
+        notice.textContent = airingOrderNotice(page);
+        updateAiringRows(list, page.items ?? [], ongoingCard,
+          page.nextAfter == null ? 'No ongoing titles match these filters.' : null);
+      } else {
+        for (const item of page.items ?? []) list.append(airingRow(item, ongoingCard));
+        if (!list.children.length && page.nextAfter == null) {
+          updateAiringRows(list, [], ongoingCard, 'No ongoing titles match these filters.');
+        }
       }
       if (after === 0 && page.orderState === 'score_loading') {
         setTimeout(() => {
@@ -729,15 +795,9 @@ export function createBrowseController({
           }
         }, 30_000);
       }
-      if (page.nextAfter != null) {
-        appendBrowsePageMarker('airing', list, (retry) =>
-          loadCurrentAiring(session, epoch, userId, page.nextAfter, retry, page.catalogueRevision));
-      } else if (!list.childElementCount) {
-        list.append(element('p', 'No ongoing titles match these filters.',
-          'empty-state'));
-      }
-      airingWindow = { session, userId, route, key: requestKey, after,
-        nextAfter: page.nextAfter ?? null, revision: page.catalogueRevision,
+      resumeAiringContinuation(session, epoch, userId, list, page);
+      airingWindow = { session, userId, route, key: requestKey,
+        pages: after === 0 ? 1 : (airingWindow?.pages ?? 1) + 1,
         first: list.children[0], count: list.children.length };
       restoreRoutePosition();
     } catch {
@@ -746,6 +806,58 @@ export function createBrowseController({
           location.hash !== route) return;
       if (continuation) continuation.showError();
       else notice.textContent = 'The ongoing-title list is unavailable. This week’s schedule is separate.';
+    }
+  }
+
+  async function refreshRetainedAiring(session, epoch, userId, saved, allowModeRefresh) {
+    const list = byId('airing-season-list');
+    const notice = byId('airing-season-state');
+    const filters = airingFilters;
+    const current = () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) &&
+      state.user?.id === userId && location.hash === saved.route &&
+      state.airingPreferences && saved.key === airingWindowKey(state.airingPreferences);
+    const items = new Map();
+    let first, page, revision;
+    let after = 0, pages = 0;
+    notice.textContent = 'Refreshing saved ongoing titles…';
+    try {
+      do {
+        page = await readAiringPage(filters, after, revision, {
+          catalogueCurrent: current, catalogueForeground: after === 0,
+        });
+        if (!current()) return;
+        if (page.state === 'changed' || page.state === 'unavailable' ||
+            (revision && page.catalogueRevision !== revision) ||
+            (page.nextAfter != null && page.nextAfter <= after)) throw new Error('Inconsistent Airing page');
+        if (page.airingMode && page.airingMode !== state.airingPreferences.mode) {
+          if (!allowModeRefresh) throw new Error('Airing preferences changed');
+          void loadAiring({ refreshPreferences: true, allowModeRefresh: false });
+          return;
+        }
+        first ??= page;
+        revision = first.catalogueRevision;
+        for (const item of page.items ?? []) items.set(item.anidbId, item);
+        pages++;
+        after = page.nextAfter ?? null;
+      } while (after !== null && pages < saved.pages);
+      syncCatalogueYears(first.availableYears, 'airing-year', filters.year);
+      renderGenres('airing', first.availableTags ?? [], filters.tag);
+      notice.textContent = airingOrderNotice(first, false);
+      updateAiringRows(list, [...items.values()], ongoingCard,
+        page.nextAfter == null ? 'No ongoing titles match these filters.' : null);
+      airingWindow = { ...saved, pages, first: list.children[0], count: list.children.length };
+      resumeAiringContinuation(session, epoch, userId, list, page);
+      restoreRoutePosition();
+    } catch {
+      if (!current()) return;
+      const retry = element('button', 'Retry ongoing titles', 'quiet');
+      retry.type = 'button';
+      retry.addEventListener('click', () => {
+        if (!current() || retry.disabled) return;
+        retry.disabled = true;
+        void refreshRetainedAiring(session, epoch, userId, saved, allowModeRefresh);
+      });
+      notice.replaceChildren(element('span', 'Could not refresh the saved ongoing-title list. '), retry);
     }
   }
 
@@ -812,12 +924,11 @@ export function createBrowseController({
     const retained = fromTitle && airingWindow?.session === session &&
       airingWindow.userId === userId && airingWindow.route === route && state.airingPreferences &&
       airingWindow.key === airingWindowKey(state.airingPreferences);
-    if (!retained) refreshWeekly();
-    const resumed = await loadAiringPreferences(session, seasonEpoch, userId, current, preferencesRecovered,
+    if (retained) restoreRoutePosition();
+    refreshWeekly(retained);
+    await loadAiringPreferences(session, seasonEpoch, userId, current, preferencesRecovered,
       { fromTitle, refreshPreferences, allowModeRefresh });
     if (!current()) return;
-    if (retained && !resumed) refreshWeekly(true);
-    if (retained && resumed) state.airingLoaded = true;
     await weekly;
   }
 
@@ -856,21 +967,43 @@ export function createBrowseController({
       const matchingWindow = fromTitle && saved?.session === session && saved.userId === userId &&
         saved.route === location.hash && saved.key === airingWindowKey(preferences) &&
         saved.first === list.children[0] && saved.count === list.children.length;
-      if (matchingWindow && saved.after > 0) {
-        if (saved.nextAfter !== null) appendBrowsePageMarker('airing', list, retry =>
-          loadCurrentAiring(session, seasonEpoch, userId, saved.nextAfter, retry, saved.revision));
-        restoreRoutePosition();
-        return true;
+      if (matchingWindow && saved.pages > 1) {
+        void refreshRetainedAiring(session, seasonEpoch, userId, saved, allowModeRefresh);
+      } else {
+        void loadCurrentAiring(session, seasonEpoch, userId, 0, null, undefined,
+          { allowModeRefresh, preserve: matchingWindow });
       }
-      void loadCurrentAiring(session, seasonEpoch, userId, 0, null, undefined,
-        { allowModeRefresh, preserve: matchingWindow });
     }
     if (retrying) void onRecovered();
+  }
+
+  function weeklyCard(item) {
+    const button = markAdult(element('button', undefined, 'result'), item);
+    button.type = 'button';
+    const art = element('span', 'N', 'poster-fallback');
+    const poster = posterImage(item);
+    poster.addEventListener('load', () => art.classList.add('has-poster'));
+    art.append(poster);
+    const copy = element('span', undefined, 'result-copy');
+    const available = item.libraryPresence?.state === 'in_library' &&
+      item.libraryPresence.verifiedEpisodeCount > 0;
+    copy.append(titleLabel(item),
+      element('small', `Episode ${item.episodeNumber} · scheduled ${item.scheduledDate}`),
+      element('span', available ? '✓ Show has playable items' : 'Scheduled episode',
+        `presence ${available ? 'available' : 'unknown'}`));
+    if (item.adult) copy.append(element('span', '18+', 'badge partial'));
+    button.append(art, copy);
+    button.addEventListener('click', () => {
+      state.searchItems.set(item.anidbId, item);
+      location.hash = titleRoute(item.anidbId);
+    });
+    return trackedCard(button, item);
   }
 
   async function loadWeeklySchedule(current, refreshWeekly, preserve = false) {
     const list = byId('airing-list');
     const notice = byId('airing-state');
+    const hasSavedRows = preserve && [...list.children].some(node => node.negevAiringItem !== undefined);
     const showWeeklyRetry = text => {
       const retry = element('button', 'Retry weekly schedule', 'quiet');
       retry.type = 'button';
@@ -882,8 +1015,8 @@ export function createBrowseController({
       });
       notice.replaceChildren(element('span', text), retry);
     };
-    if (!preserve) {
-      notice.textContent = '';
+    notice.textContent = hasSavedRows ? 'Refreshing this week’s schedule…' : '';
+    if (!hasSavedRows) {
       list.replaceChildren(element('p', 'Loading this week’s schedule…', 'muted'));
     }
     try {
@@ -897,41 +1030,14 @@ export function createBrowseController({
       if (fallback) showWeeklyRetry(scheduleNotice +
         ' Showing all airing titles scheduled this week that your account can access. Saved Airing preferences are unavailable. ');
       else notice.textContent = scheduleNotice;
-      list.replaceChildren();
-      if (schedule.items.length === 0) {
-        list.append(element('p',
-          'No regular episodes are listed for this week. This does not mean no series is airing.',
-          'empty-state'));
-      }
-      for (const item of schedule.items) {
-        const button = markAdult(element('button', undefined, 'result'), item);
-        button.type = 'button';
-        const art = element('span', 'N', 'poster-fallback');
-        const poster = posterImage(item);
-        poster.addEventListener('load', () => art.classList.add('has-poster'));
-        art.append(poster);
-        const copy = element('span', undefined, 'result-copy');
-        const available = item.libraryPresence?.state === 'in_library' &&
-          item.libraryPresence.verifiedEpisodeCount > 0;
-        copy.append(titleLabel(item),
-          element('small', `Episode ${item.episodeNumber} · scheduled ${item.scheduledDate}`),
-          element('span', available
-            ? '✓ Show has playable items' : 'Scheduled episode',
-          `presence ${available ? 'available' : 'unknown'}`));
-        if (item.adult) copy.append(element('span', '18+', 'badge partial'));
-        button.append(art, copy);
-        button.addEventListener('click', () => {
-          state.searchItems.set(item.anidbId, item);
-          location.hash = titleRoute(item.anidbId);
-        });
-        list.append(trackedCard(button, item));
-      }
+      updateAiringRows(list, schedule.items, weeklyCard,
+        'No regular episodes are listed for this week. This does not mean no series is airing.');
       restoreRoutePosition();
       return fallback;
     } catch {
       if (!current()) return;
       showWeeklyRetry('This week’s AniDB schedule is unavailable right now. ');
-      if (!preserve) list.replaceChildren(element('p',
+      if (!hasSavedRows) list.replaceChildren(element('p',
         'Your existing requests and watches are unaffected.',
         'empty-state'));
     }

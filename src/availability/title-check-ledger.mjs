@@ -148,7 +148,8 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
   const counts = db.prepare(`SELECT COUNT(*) AS totalCount,
     COUNT(*) FILTER (WHERE state<>'pending') AS checkedCount,
     COUNT(*) FILTER (WHERE state='available') AS runAvailableCount,
-    COUNT(*) FILTER (WHERE reused=1) AS reusedCount
+    COUNT(*) FILTER (WHERE reused=1) AS reusedCount,
+    COUNT(*) FILTER (WHERE scope_known=0) AS unscopedEntries
     FROM title_check_targets WHERE anidb_id=? AND generation=?
       AND in_scope=1`);
   const positiveCount = db.prepare(`SELECT COUNT(*) AS count
@@ -398,6 +399,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       return { state: job.state, generation: job.generation,
         totalCount: job.state==='loading' || job.totalCount===null ? null : row.totalCount,
         checkedCount: row.checkedCount, runAvailableCount:row.runAvailableCount, reusedCount:row.reusedCount,
+        ...(row.unscopedEntries ? { unscopedEntries: row.unscopedEntries } : {}),
         recentAvailableCount: evidenceTrusted() ? recent.count : 0,
         lastVerifiedAvailableCount: evidenceTrusted() ? retained.count : 0 };
     },

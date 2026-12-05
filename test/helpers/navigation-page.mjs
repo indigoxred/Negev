@@ -4,6 +4,8 @@ import {buildUserApp} from '../../src/web/user-app.mjs';
 export async function navigationPageServer({checkScript,seasonalItems,libraryItems,libraryUnavailable=false}={}){
  const user={id:1,username:'Fixture',role:'member',sessionVersion:1,adultAllowed:true};
  const item={anidbId:42,title:'Navigation fixture',adult:false,type:'Movie'};let app;
+ let weeklyReads = 0;
+ let ongoingReads = 0;
  const check=`(async()=>{
   const until=async (stage,test)=>{
    document.documentElement.dataset.navigationFixtureStage=stage;
@@ -40,7 +42,14 @@ export async function navigationPageServer({checkScript,seasonalItems,libraryIte
   document.querySelector('#jump-weekly').click();const weeklyJump=document.activeElement.id==='weekly-title';
   const weekly=document.querySelector('#airing-list button.result'),ongoing=document.querySelector('#airing-season-list a.poster-card');weekly.focus();weekly.click();
   await until('opening the weekly schedule title',()=>location.hash==='#/title/42'&&document.activeElement.id==='main-content');history.back();
-  await until('refreshing both Airing lists and restoring focus',()=>location.hash==='#/airing'&&document.querySelector('#airing-list button.result')!==weekly&&document.querySelector('#airing-season-list a.poster-card')!==ongoing&&document.querySelector('#airing-season-list a.poster-card')&&document.activeElement===document.querySelector('#airing-list button.result'));
+  await until('refreshing both Airing lists and restoring focus',()=>{
+   const currentWeekly=document.querySelector('#airing-list button.result');
+   return location.hash==='#/airing'&&currentWeekly!==weekly&&
+    currentWeekly?.textContent.includes('Episode 2')&&document.activeElement===currentWeekly&&
+    document.querySelector('#airing-season-state').textContent.includes('AniList ranking.');
+  });
+  if(document.querySelector('#airing-season-list a.poster-card')!==ongoing)
+   throw Error('The unchanged ongoing card lost its DOM identity');
   const weeklyReturn=true;location.hash='#/requests';await until('opening Requests',()=>!document.querySelector('#view-requests').hidden);
   const group=document.querySelector('.request-tabs'),historyButton=group.querySelector('[data-request-tab=history]'),watching=group.querySelector('[data-request-tab=watching]');
   watching.click();const watchingPressed=watching.getAttribute('aria-pressed')==='true'&&historyButton.getAttribute('aria-pressed')==='false'&&!document.querySelector('#request-watching').hidden;
@@ -66,10 +75,11 @@ export async function navigationPageServer({checkScript,seasonalItems,libraryIte
   }:({state:'current_proofs',
     items:[{anidbId:afterAnidbId?42:41,title:afterAnidbId?item.title:'Earlier fixture',
       verifiedEpisodeCount:1,lastVerifiedMs:1}],nextAfterAnidbId:afterAnidbId?null:41}),
-  listSeasonalTitles:async({year,season,after=0})=>seasonalItems?({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],
+  listSeasonalTitles:async({year,season,after=0,status})=>seasonalItems?({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],
     catalogueRevision:'a'.repeat(64),total:seasonalItems.length,items:seasonalItems.slice(after,after+18),nextAfter:after+18<seasonalItems.length?after+18:null}):
-    ({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],total:1,items:[{...item,releaseStatus:'FINISHED'}],nextAfter:null}),
-  listAiringSchedule:async()=>({state:'ready',week:'2026-W49',checkedMs:1,items:[{...item,scheduledDate:'2026-11-30',episodeNumber:'1',libraryPresence:{state:'unknown',verifiedEpisodeCount:0}}]}),
+    ({state:'ready',year,season,sourceDate:'2026-11-30',availableTags:[],total:1,items:[{...item,releaseStatus:'FINISHED'}],nextAfter:null,
+      ...(status==='ongoing'&&++ongoingReads>1 ? {orderState:'anilist_popular'} : {})}),
+  listAiringSchedule:async()=>({state:'ready',week:'2026-W49',checkedMs:1,items:[{...item,scheduledDate:'2026-11-30',episodeNumber:String(++weeklyReads),libraryPresence:{state:'unknown',verifiedEpisodeCount:0}}]}),
   readDisplayMetadata:async()=>({state:'display',...item,restricted:false,description:'Fixture display',tags:[],englishTitle:null}),
   loadDetail:async()=>({state:'details',...item,restricted:false,kind:'movie',page:1,total:0,nextPage:null,episodes:[]}),
   loadRelatedTitles:async()=>({state:'related_titles',anidbId:42,completeness:'unproven',items:[]})});

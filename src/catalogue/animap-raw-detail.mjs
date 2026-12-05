@@ -1,4 +1,4 @@
-import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
+import { cancelResponseBody, readBoundedJson, ResponseByteLimitError } from '../http/bounded-response.mjs';
 
 const kindFor = (value) => value === 'Movie' ? 'movie' :
   ['TV Series', 'TV Special', 'TV Short', 'OVA', 'Web', 'Other'].includes(value)
@@ -83,9 +83,16 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
           method: 'GET', redirect: 'manual', headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(Math.max(1, timeoutMs - (Date.now() - started))),
         });
-        if (response.status === 200) return {
-          value: parseRecord(await readBoundedJson(response, 4_000_000), anidbId),
-          transient: false };
+        if (response.status === 200) {
+          try {
+            const value = parseRecord(await readBoundedJson(response, 4_000_000), anidbId);
+            return { value, transient: false, rejected: value === null };
+          } catch (error) {
+            const rejected = error instanceof SyntaxError || error instanceof ResponseByteLimitError ||
+              error?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA';
+            return { value: null, transient: !rejected, rejected };
+          }
+        }
         await cancelResponseBody(response);
         if (attempt === 0 && (response.status === 429 || response.status >= 500) &&
             Date.now() - started + 200 < timeoutMs) {
@@ -101,25 +108,25 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
     while (active < 2 && queue.length) {
       const job = queue.shift();
       active++;
-      void fetchRecord(job.anidbId).then(({ value, transient }) => {
-        cache.set(job.anidbId, { value, expiresMs: now() +
-          (value ? 600_000 : transient ? 1_000 : 30_000) });
+      void fetchRecord(job.anidbId).then(outcome => {
+        cache.set(job.anidbId, { ...outcome, expiresMs: now() +
+          (outcome.value ? 600_000 : outcome.transient ? 1_000 : 30_000) });
         while (cache.size > 100) cache.delete(cache.keys().next().value);
         pending.delete(job.anidbId);
-        job.resolve(value);
+        job.resolve(outcome);
       }).finally(() => { active--; pump(); });
     }
   };
-  const readRecord = async anidbId => {
+  const readRecord = async (anidbId, { reportRejected = false } = {}) => {
     const hit = cache.get(anidbId);
-    if (hit && hit.expiresMs > now()) return hit.value;
-    let read = pending.get(anidbId);
+    let read = hit && hit.expiresMs > now() ? hit : pending.get(anidbId);
     if (!read) {
       if (queue.length >= 20) return null;
       read = new Promise(resolve => { queue.push({ anidbId, resolve }); pump(); });
       pending.set(anidbId, read);
     }
-    return read;
+    const outcome = await read;
+    return reportRejected && outcome.rejected ? { state: 'roster_rejected' } : outcome.value;
   };
   return {
     readRecord,
@@ -128,6 +135,7 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
       if (!hit?.value || hit.expiresMs <= now()) return null;
       return { totalEntries: hit.value.episodes.length,
         ...(includeSpecials ? { kind: hit.value.kind, episodeCount: hit.value.episodeCount,
+          ...(hit.value.kind === 'series' && hit.value.episodeCount === null ? { legacyRoster: true } : {}),
           specialEpisodes: hit.value.episodes.filter(episode => episode.type === 'Special'),
           supplementalIds: hit.value.episodes.filter(episode =>
             episode.type === 'Credit' || episode.type === 'Trailer').map(episode => episode.id),

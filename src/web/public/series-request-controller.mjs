@@ -459,10 +459,20 @@ export function createSeriesRequestController(detailView) {
     const submittedMode=state.releaseSearch?releaseMode:'auto';
     if(submittedMode==='manual'){
       reviewing=false;review.hidden=true;action.close();
-      await openPreviewReleaseRequests(selected.map(row=>({title:row.title,englishTitle:row.englishTitle,
-        body:{anidbId:row.anidbId,scope:'installment',requestKey:requestKeys.pending({userId:state.user.id,anidbId:row.anidbId})},
-        saved:()=>{requestKeys.saved({userId:state.user.id,anidbId:row.anidbId});row.requested=true;
-          row.statusText.textContent='Requested';refresh();}})));
+      const requesterId = state.user.id;
+      await openPreviewReleaseRequests(selected.map(row => {
+        const scope = { userId: requesterId, anidbId: row.anidbId };
+        const requestKey = requestKeys.pending(scope);
+        return { title: row.title, englishTitle: row.englishTitle,
+          body: { anidbId: row.anidbId, scope: 'installment', requestKey },
+          saved: () => {
+            requestKeys.saved(scope, requestKey);
+            if (!isCurrentDetail() || state.user?.id !== requesterId) return;
+            row.requested = true;
+            row.statusText.textContent = 'Requested';
+            refresh();
+          } };
+      }));
       return;
     }
     saving = true;
