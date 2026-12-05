@@ -1735,7 +1735,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       ]);
       const desktopRelated = await inspectShell('related-desktop', 1200);
       assert.equal(desktopRelated.franchise.posterCards, 7);
-      assert.match(desktopRelated.franchise.listed, /Available · 1\/1/,
+      assert.match(desktopRelated.franchise.listed, /The Garden of WordsFilm available/,
         'a related film shows availability after the mounted row is observed');
       assert.ok(desktopRelated.seriesRelated.includes('Available · 2/2'),
         'a related complete season shows availability in the mounted desktop row');
