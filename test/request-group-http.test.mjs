@@ -74,7 +74,7 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
     },
     wakeRequest: id => wakeups.push(id), onNewParent: () => {}, now, today,
   });
-  const releaseSelection = createReleaseSelection({ requests, now,
+  const releaseSelection = createReleaseSelection({ requests, now, today, loadDetail,
     discoverCandidates: () => assert.fail('a watch without current episodes does not search for a release') });
   const app = await buildUserApp({ accounts, sessionKey: randomBytes(32), publicOrigin: origin, releaseSelection,
     secureCookies: false, loadDetail, readTitleClassification: loadDetail, confirmKnownTitle: known,

@@ -16,13 +16,16 @@ test('related installment labels use the full season or film proof', () => {
     episodes: [{ type: 'Episode', availability: 'available' }] }),
   'Available · 1/1');
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: null,
-    episodes: [{ type: 'Episode', availability: 'available' },
-      { type: 'Episode', availability: 'unknown' },
-      { type: 'Episode', availability: 'unknown' }] }),
+    episodes: [{ type: 'Episode', title: 'Complete Movie', availability: 'available' },
+      { type: 'Episode', title: 'Part 1 of 2', availability: 'unknown' },
+      { type: 'Episode', title: 'Part 2 of 2', availability: 'unknown' }] }),
+  'Available · 1 main film verified');
+  assert.equal(label({ state: 'details', kind: 'movie', nextPage: 2,
+    episodes: [{ type: 'Episode', title: 'Complete Movie', availability: 'available' }] }),
   'Available · 1 main film verified');
   assert.equal(label({ state: 'details', kind: 'movie', nextPage: 2,
     episodes: [{ type: 'Episode', availability: 'available' }] }),
-  'Available · 1 main film verified');
+  'Partial · No complete film edition verified');
   assert.equal(label({ state: 'detail_pending' }), 'Plex availability not loaded');
   assert.equal(label({ state: 'details', kind: 'series', requestsOpen: false,
     episodes: [{ type: 'Episode', availability: 'unknown' }], nextPage: 2 }),

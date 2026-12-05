@@ -6,7 +6,11 @@ export function detailOriginalTitle(item, detail) {
   return detail?.title?.trim() || cardTitle || '';
 }
 
+export function displayTitlePunctuation(value) {
+  return value?.replace(/(?<=\p{L})`(?=\p{L})/gu, '’');
+}
+
 export function detailAliasText(preferEnglish, originalTitle, englishTitle) {
-  return preferEnglish ? `Original title: ${originalTitle}` :
-    `Also known as ${englishTitle}`;
+  return preferEnglish ? `Original title: ${displayTitlePunctuation(originalTitle)}` :
+    `Also known as ${displayTitlePunctuation(englishTitle)}`;
 }

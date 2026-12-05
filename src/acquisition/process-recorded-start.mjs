@@ -4,6 +4,7 @@ import { stagingSavePath } from './staging-save-path.mjs';
 import { startStoppedCandidate } from './start-stopped-candidate.mjs';
 import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
+import { exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
 import { checkAcquisitionAccess } from './acquisition-access.mjs';
 import { recoverTorrentSelection } from './recover-torrent-selection.mjs';
 import { runPrestartMismatchRetirement } from './run-prestart-mismatch-retirement.mjs';
@@ -20,7 +21,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   verifyStagingRoot, realpathImpl, readEvidence, readPublicCoverage,
   readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership,
   publicLibraryIds, fetchImpl = fetch, renewQbittorrent, now = Date.now,
-  start = startStoppedCandidate } = {}) {
+  legacyCopy = false, start = startStoppedCandidate } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       typeof requests?.getRequest !== 'function' ||
       typeof acquisitions?.getAttempt !== 'function' ||
@@ -149,6 +150,9 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
     // An interrupted pre-send intent cannot authorize a delete from old proof.
     const cancelled = acquisitions.cancelStalledRetirement({ attemptId, hash: expected.hash });
     if (cancelled.state !== 'retirement_cancelled') return cancelled;
+  }
+  if (legacyCopy && exceedsLegacyBatchLimit(attempt.episodeIds, plan)) {
+    return held('legacy_batch_limit_exceeded');
   }
   return start({ ledger: acquisitions, attemptId, expected, authorizeRequest,
     hostPath: stagingHostPath, inspectMounts, verifyStagingRoot, realpathImpl,

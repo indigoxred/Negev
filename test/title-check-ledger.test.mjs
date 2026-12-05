@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { openTitleCheckLedger } from '../src/availability/title-check-ledger.mjs';
@@ -257,4 +258,61 @@ test('a change in the same clock millisecond cannot leave a positive visible', a
   assert.deepEqual(job.getTargetStatus({ anidbId: 42,
     episodeId: 1001, nowMs: 5 }), { state: 'unknown' });
   job.close();
+});
+
+test('forcing a pending ordinary run replaces its cache policy and fences the earlier claim', async () => {
+  const { dbPath, job } = await ledger();
+  try {
+    job.start({ anidbId: 42, nowMs: 1 });
+    const old = job.claimNext({ nowMs: 2 });
+    assert.deepEqual(job.start({ anidbId: 42, force: true, nowMs: 3 }),
+      { state: 'queued', generation: 2 });
+    assert.deepEqual(job.recordPage({ claim: old, detail: detail(), checkedMs: 4 }),
+      { state: 'held', reason: 'stale_claim' });
+    assert.equal(job.start({ anidbId: 42, force: true, nowMs: 5 }).state, 'shared');
+  } finally { job.close(); }
+  const reopened = openTitleCheckLedger(dbPath, { cachedAvailable: () => true });
+  try {
+    const fresh = reopened.claimNext({ nowMs: 6 });
+    reopened.recordPage({ claim: fresh, detail: detail(), checkedMs: 7 });
+    assert.equal(reopened.claimNext({ nowMs: 8 }).state, 'claimed_target');
+    assert.equal(reopened.getProgress({ anidbId: 42, nowMs: 8 }).reusedCount, 0);
+  } finally { reopened.close(); }
+});
+
+test('a waiting title gets a turn after the oldest title loads one page, including across restart', async () => {
+  const { dbPath, job } = await ledger();
+  try {
+    job.start({ anidbId: 42, nowMs: 1, force: true });
+    job.start({ anidbId: 43, nowMs: 2, force: true });
+    const first = job.claimNext({ nowMs: 3 });
+    assert.equal(first.anidbId, 42);
+    job.recordPage({ claim: first, detail: detail({ total: 3, nextPage: 2 }), checkedMs: 4 });
+  } finally { job.close(); }
+  const reopened = openTitleCheckLedger(dbPath);
+  try {
+    assert.equal(reopened.claimNext({ nowMs: 5 }).anidbId, 43);
+  } finally { reopened.close(); }
+});
+
+test('historical checks with no saved scope do not count unclassified misses as missing episodes', async () => {
+  const { dbPath, job } = await ledger();
+  try {
+    job.start({ anidbId: 42, nowMs: 1 });
+    const page = job.claimNext({ nowMs: 2 });
+    assert.equal(job.recordPage({ claim: page, detail: detail({ ids: [1001] }), checkedMs: 3 }).state,
+      'recorded_page');
+    const target = job.claimNext({ nowMs: 4 });
+    job.recordTarget({ claim: target, status: 'unknown', checkedMs: 5 });
+    assert.equal(job.listWork(5)[0].withoutProof, 1);
+    const old = new DatabaseSync(dbPath);
+    try { old.exec('ALTER TABLE title_check_targets DROP COLUMN scope_known'); }
+    finally { old.close(); }
+  } finally { job.close(); }
+  const reopened = openTitleCheckLedger(dbPath);
+  try {
+    const [summary] = reopened.listWork(6);
+    assert.equal(summary.unscopedEntries, 1);
+    assert.equal(summary.withoutProof, 0);
+  } finally { reopened.close(); }
 });

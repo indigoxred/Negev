@@ -162,3 +162,159 @@ for(const status of ['released','all'])test('empty future-year Discover explains
     const params=new URLSearchParams(link.href.split('?')[1]);assert.equal(params.get('year'),'2030');assert.equal(params.get('kind'),'movies');assert.equal(params.get('tag'),'drama');assert.equal(params.get('sort'),'score_desc');assert.notEqual(params.get('status'),'released');
   }else{assert.equal(link,undefined);assert.match(empty.textContent,/No verified titles/);}
 });
+
+test('Library continuation waits for Back refresh and uses its new cursor', async t=>{
+ const priorObserver=globalThis.IntersectionObserver;globalThis.IntersectionObserver=class{observe(){}disconnect(){}};
+ t.after(()=>{globalThis.IntersectionObserver=priorObserver;});
+ const calls=[], gate=Promise.withResolvers();
+ const row=id=>({anidbId:id,title:'Title '+id,verifiedEpisodeCount:1});
+ const f=createBrowseFixture({api:async url=>{calls.push(url);if(calls.length===1)return {items:[row(10),row(11)],nextAfterAnidbId:11};if(calls.length===2)return gate.promise;return {items:[row(13)],nextAfterAnidbId:null};},markAdult:node=>node,titleLabel:item=>f.deps.element('span',item.title),posterImage:()=>f.deps.element('img'),trackedCard:node=>node,restoreRoutePosition(){}});
+ await f.controller.loadLibrary();
+ const loading=f.controller.loadLibrary(false,null,{fromTitle:true,originId:10});
+ const marker=f.byId('library-list').querySelector('.library-page-marker');
+ marker.children.find(x=>x.textContent==='Load more titles').listeners.get('click')();
+ assert.equal(calls.length,2,'append waits without starting an obsolete API read');
+ gate.resolve({items:[row(11),row(12)],nextAfterAnidbId:12});
+ await loading;await new Promise(resolve=>setImmediate(resolve));
+ assert.match(calls[2],/afterAnidbId=12/);
+ assert.deepEqual(f.byId('library-list').querySelectorAll('.poster-card').map(x=>x.href),['#/title/11','#/title/12','#/title/13']);
+});
+
+test('Airing title Back retains the loaded window and cursor, while a new mode fetches a fresh page', async t => {
+  const previousObserver = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+  t.after(() => { globalThis.IntersectionObserver = previousObserver; });
+  const reads = [], preferenceReads = [];
+  let weekReads = 0, mode = 'all';
+  const f = createBrowseFixture({ location: { hash: '#/airing' },
+    ensureTrackingPreferences: async ({ fresh }) => {
+      preferenceReads.push(fresh);
+      return { mode, trackedAnidbIds: [] };
+    },
+    renderTrackedTitles() {}, restoreRoutePosition() {},
+    markAdult: node => node, trackedCard: node => node,
+    titleLabel: () => f.deps.element('strong'), posterImage: () => f.deps.element('img'),
+    api: async (url, options) => {
+      if (url === '/api/airing') {
+        weekReads++;
+        return { state: 'ready', week: '2026-W49', items: [] };
+      }
+      reads.push([url, options]);
+      const after = Number(new URL(url, 'http://fixture').searchParams.get('after'));
+      return { state: 'ready', airingMode: mode, availableTags: [], nextAfter: after + 1,
+        catalogueRevision: 'a'.repeat(64), items: [{ anidbId: after + 1, title: 'Show ' + (after + 1) }] };
+    },
+  });
+  const turn = async () => new Promise(resolve => setImmediate(resolve));
+  f.byId('airing-form').querySelector = () => f.deps.element();
+  await f.controller.loadAiring();
+  await turn();
+  const list = f.byId('airing-season-list');
+  await list.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
+  await turn();
+  const firstTwo = [...list.children];
+  f.controller.stopBrowsePageObserver('airing');
+  f.deps.location.hash = '#/title/2';
+  f.deps.location.hash = '#/airing';
+  await f.controller.loadAiring({ fromTitle: true });
+  await turn();
+  assert.equal(preferenceReads.at(-1), true);
+  assert.equal(reads.length, 2);
+  assert.equal(weekReads, 1, 'Back keeps the weekly window intact when preferences match');
+  assert.deepEqual(list.children, firstTwo);
+  await list.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
+  await turn();
+  assert.match(reads.at(-1)[0], /after=2/);
+  assert.equal(list.children.length, 3);
+  mode = 'custom';
+  await f.controller.loadAiring({ fromTitle: true });
+  await turn();
+  assert.doesNotMatch(reads.at(-1)[0], /after=/);
+  assert.equal(f.byId('airing-view-mode').value, 'custom');
+  assert.equal(weekReads, 2);
+  assert.equal(list.children.length, 1);
+});
+
+test('one Library entry keeps its foreground refresh across duplicate navigation events', async () => {
+  const reads = [];
+  const page = Promise.withResolvers();
+  const f = createBrowseFixture({ restoreRoutePosition() {}, api: (url, options) => {
+    reads.push({ url, options });
+    return page.promise;
+  } });
+  const first = f.controller.loadLibrary(false, null, { freshNavigation: true });
+  await f.controller.loadLibrary();
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].options.catalogueForeground, true);
+  page.resolve({ items: [], nextAfterAnidbId: null });
+  await first;
+  assert.equal(f.deps.state.libraryLoaded, true);
+});
+
+test('one-page Airing Back retains focusable nodes until the refreshed lists arrive', async () => {
+  const ong = Promise.withResolvers(), week = Promise.withResolvers();
+  let returning = false;
+  const f = createBrowseFixture({ location: { hash: '#/airing' },
+    ensureTrackingPreferences: async () => ({ mode: 'all', trackedAnidbIds: [] }),
+    renderTrackedTitles() {}, restoreRoutePosition() {},
+    markAdult: node => node, trackedCard: node => node,
+    titleLabel: item => f.deps.element('strong', item.title),
+    posterImage: () => f.deps.element('img'),
+    api: async (url, options) => {
+      if (url === '/api/airing') return returning ? week.promise : {
+        state: 'ready', week: '2026-W49', items: [{ anidbId: 41, title: 'Weekly' }],
+      };
+      if (returning) {
+        assert.equal(options.catalogueForeground, true);
+        return ong.promise;
+      }
+      return { state: 'ready', availableTags: [], nextAfter: null,
+        items: [{ anidbId: 42, title: 'Ongoing' }] };
+    },
+  });
+  f.byId('airing-form').querySelector = () => f.deps.element();
+  await f.controller.loadAiring();
+  const ongoing = f.byId('airing-season-list'), weekly = f.byId('airing-list');
+  const before = [ongoing.children[0], weekly.children[0]];
+  returning = true;
+  const reopening = f.controller.loadAiring({ fromTitle: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([ongoing.children[0], weekly.children[0]], before);
+  ong.resolve({ state: 'ready', availableTags: [], nextAfter: null,
+    items: [{ anidbId: 43, title: 'New ongoing' }] });
+  week.resolve({ state: 'ready', week: '2026-W49',
+    items: [{ anidbId: 44, title: 'New weekly' }] });
+  await reopening;
+  assert.notEqual(ongoing.children[0], before[0]);
+  assert.notEqual(weekly.children[0], before[1]);
+});
+
+test('a superseded Library response stays stale after leaving and reentering the same hash', async () => {
+  const reads = [];
+  const location = { hash: '#/library' };
+  const f = createBrowseFixture({ location, restoreRoutePosition() {},
+    markAdult: node => node, trackedCard: node => node,
+    posterImage: () => f.deps.element('img'), titleLabel: item => f.deps.element('strong', item.title),
+    api: (_url, options) => {
+      const next = Promise.withResolvers();
+      reads.push({ ...next, current: options.catalogueCurrent });
+      return next.promise;
+    },
+  });
+  const obsolete = f.controller.loadLibrary();
+  location.hash = '#/title/1';
+  f.controller.leaveLibraryVisit();
+  location.hash = '#/library';
+  f.controller.leaveLibraryVisit();
+  const live = f.controller.loadLibrary(false, null, { freshNavigation: true });
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].current(), false);
+  assert.equal(reads[1].current(), true);
+  reads[1].resolve({ items: [{ anidbId: 2, title: 'Current title' }], nextAfterAnidbId: null });
+  await live;
+  reads[0].reject(new Error('Obsolete route read was aborted'));
+  await obsolete;
+  assert.equal(f.byId('library-list').querySelectorAll('.poster-card').length, 1);
+  assert.doesNotMatch(f.byId('library-state').textContent, /could not be refreshed/i);
+  assert.equal(f.byId('library-state').children.length, 0);
+});

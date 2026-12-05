@@ -92,6 +92,7 @@ for (const mode of ['auto', 'manual']) for (const scenario of scenarios) {
     const residualMode = scenario.extrasAuto ? 'auto' : mode;
     const f = await fixture(t, {
       completed: !scenario.airing, registered: true, episodes: scenario.large ?? 2, requested,
+      pureMode: Boolean(scenario.large),
       owned: scenario.owned ?? [], specials: scenario.specials ?? scenario.groupSpecials ?? [],
       requestedSpecials: scenario.requestedSpecials ?? [], groupSpecials: scenario.groupSpecials,
       groupRelatedExtra: scenario.related, groupParentMode: mode, groupResidualMode: residualMode,

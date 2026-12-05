@@ -863,3 +863,69 @@ test('legacy path-sorted cursor restarts its pass before switching to file-ID or
     assert.deepEqual(ledger.getCursor(), { page: 1, pass: 4, pageSize: 25 });
   } finally { ledger?.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('full reconciliation respects metadata retry deadlines and reads a newly changed file', async () => {
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-metadata-page-budget-'));
+ const dbPath=path.join(dir,'metadata.sqlite'),ledger=openShokoInventoryLedger(dbPath),db=new DatabaseSync(dbPath);
+ let clock=300_000,seen=[];
+ const old='2026-11-01T00:00:00Z',fresh='2026-11-02T00:00:00Z';
+ const files=Array.from({length:5},(_,i)=>({fileId:i+1,state:'linked',updated:old,pairs:[{anidbId:1,episodeId:i+1}]}));
+ try{
+ for(const item of files)ledger.recordFileObservation({item,observedMs:1});
+ const seed=db.prepare('INSERT INTO shoko_inventory_metadata_rechecks(file_id,updated) VALUES(?,?)');
+ for(const item of files.slice(0,4))seed.run(item.fileId,item.updated); db.prepare("INSERT INTO shoko_file_metadata_signatures VALUES(5,?,?)").run("a".repeat(64),"{}");
+ const readFile=async fileId=>{seen.push(fileId);throw Error('test provider unavailable');};
+ const worker=createShokoInventoryWorker({ledger,now:()=>clock,readFile,readPage:async({page})=>({state:'page',page,total:5,items:clock>300000?files.map(item=>item.fileId===5?{...item,updated:fresh}:item):files})});
+ await worker.tick();
+ const initial=seen.slice();seen=[];
+ const dueBefore=db.prepare('SELECT file_id,next_attempt_ms FROM shoko_inventory_metadata_rechecks ORDER BY file_id').all();
+ clock+=76000;await worker.tick();const second=seen.slice();
+ const premature=second.filter(id=>dueBefore.find(x=>x.file_id===id)?.next_attempt_ms>clock);
+ assert.deepEqual(initial,[1,2,3,4]);assert.deepEqual(second,[5]);
+   assert.deepEqual(premature,[]);
+ }finally{db.close();ledger.close();await rm(dir,{recursive:true,force:true});}
+});
+
+
+test('relinking a page withdraws scalar and sibling multipart proof together', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-proof-bulk-'));
+  const dbPath = path.join(dir, 'inventory.sqlite');
+  const ledger = openShokoInventoryLedger(dbPath, { pageSize: 4 });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE title_check_jobs (
+      anidb_id INTEGER PRIMARY KEY, state TEXT, version INTEGER, lease_until_ms INTEGER);
+      CREATE TABLE title_check_targets (anidb_id INTEGER, episode_id INTEGER, state TEXT, checked_ms INTEGER,
+        PRIMARY KEY(anidb_id, episode_id));
+      CREATE TABLE title_check_positive_proofs (anidb_id INTEGER, episode_id INTEGER, proof_json TEXT,
+        PRIMARY KEY(anidb_id, episode_id));
+      CREATE TABLE file_availability_proofs (
+        anidb_id INTEGER, episode_id INTEGER, file_id INTEGER, library_id INTEGER, rating_key INTEGER,
+        verified_ms INTEGER, components_json TEXT);
+      INSERT INTO title_check_jobs VALUES (42,'done',1,0),(43,'done',1,0);
+      INSERT INTO title_check_targets VALUES (42,1001,'available',10),(42,1002,'available',10),
+        (43,1003,'available',10);
+      INSERT INTO title_check_positive_proofs VALUES (42,1001,'[{"fileId":10}]'),
+        (42,1002,'[{"fileId":11},{"fileId":12}]'),(43,1003,'[{"fileId":12}]');
+      INSERT INTO file_availability_proofs VALUES (42,1001,10,102,600,10,NULL),
+        (42,1002,12,102,601,10,'[{"fileId":12},{"fileId":11}]'),
+        (43,1003,12,102,602,10,NULL)`);
+    const files = [linked, { ...linked, fileId: 11 }, { ...linked, fileId: 12 }];
+    const page = (items, observedMs) => ledger.recordPage({
+      expected: ledger.getCursor(), observedMs, result: { state: 'page', page: 1, total: 3, items },
+    });
+    assert.equal(page(files, 100).state, 'recorded');
+    const fence = ledger.getWitnessVersion();
+    const updated = '2026-10-31T02:00:00Z';
+    assert.equal(page([{ ...files[0], updated }, { ...files[1], updated }, files[2]], 200).state, 'recorded');
+    for (const table of ['file_availability_proofs', 'title_check_positive_proofs']) {
+      assert.deepEqual(db.prepare('SELECT episode_id FROM ' + table).all().map(row => row.episode_id), [1003]);
+    }
+    assert.deepEqual(db.prepare('SELECT anidb_id,state,version FROM title_check_jobs ORDER BY anidb_id')
+      .all().map(row => [row.anidb_id, row.state, row.version]), [[42, 'checking', 2], [43, 'done', 1]]);
+    const part = fileId => ({ fileId, libraryId: 102, ratingKey: 601 });
+    assert.equal(ledger.hasWitnessMutation(part(10), fence), true);
+    assert.equal(ledger.hasWitnessMutation(part(11), fence), true);
+    assert.equal(ledger.hasWitnessMutation(part(12), fence), false);
+  } finally { db.close(); ledger.close(); await rm(dir, { recursive: true, force: true }); }
+});

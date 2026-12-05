@@ -136,6 +136,14 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
     await send('Page.navigate', { url: url.replace('#/discover',
       '?libraryPages=1#/library') });
     await wait(800); await settled();
+    const waitForPage = async (expression, stage) => {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const ready = await send('Runtime.evaluate', { returnByValue: true, expression });
+        if (ready.result.value) return;
+        await wait(100);
+      }
+      assert.fail('The browser could not finish ' + stage);
+    };
     const libraryBrowseFirst = await send('Runtime.evaluate', { returnByValue: true,
       expression: `document.querySelectorAll('#library-list .poster-card').length`,
     });
@@ -186,6 +194,7 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
     await send('Runtime.evaluate', { expression:
       'window.scrollTo(0, document.documentElement.scrollHeight)' });
     await wait(1000); await settled();
+    await waitForPage("document.querySelectorAll('#season-list .poster-card').length === 25", 'returned Discover page');
     const browseReturned = await send('Runtime.evaluate', { returnByValue: true,
       expression: `({cards: document.querySelectorAll('#season-list .poster-card').length,
         first: document.querySelector('#season-list .poster-card strong')?.textContent,
@@ -202,11 +211,12 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
         first: document.querySelector('#season-list .poster-card strong')?.textContent})`,
     });
     await send('Page.navigate', { url: url.replace('#/discover',
-      '#/discover?year=2024&season=ALL') });
+      '?browseRetry=1#/discover?year=2024&season=ALL') });
     await wait(800); await settled();
     await send('Runtime.evaluate', { expression:
       'window.scrollTo(0, document.documentElement.scrollHeight)' });
     await wait(800); await settled();
+    await waitForPage("document.querySelector('#season-list + .browse-page-marker button')?.textContent === 'Retry loading more titles'", 'Discover retry control');
     const browseRetry = await send('Runtime.evaluate', { returnByValue: true,
       expression: `(() => { const retry = document.querySelector(
         '#season-list + .browse-page-marker button');
@@ -214,10 +224,11 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
         retry?.click(); return {before, visible: Boolean(retry)}; })()`,
     });
     await wait(800); await settled();
+    await waitForPage("document.querySelectorAll('#season-list .poster-card').length === 19", 'recovered Discover page');
     const browseRecovered = await send('Runtime.evaluate', { returnByValue: true,
       expression: `document.querySelectorAll('#season-list .poster-card').length`,
     });
-    await send('Page.navigate', { url: url.replace('#/discover', '#/airing') });
+    await send('Page.navigate', { url: url.replace('#/discover', '?airingPaging=1#/airing') });
     await wait(900); await settled();
     await send('Runtime.evaluate', { expression: `(() => {
       document.querySelector('#airing-year').value = '2025';
@@ -230,6 +241,7 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
     await send('Runtime.evaluate', { expression:
       'window.scrollTo(0, document.documentElement.scrollHeight)' });
     await wait(1200); await settled();
+    await waitForPage("document.querySelectorAll('#airing-season-list .tracked-title').length === 15", 'Airing continuation');
     const airingScrolled = await send('Runtime.evaluate', { returnByValue: true,
       expression: `({cards: document.querySelectorAll('#airing-season-list .tracked-title').length,
         retry: Boolean(document.querySelector('#airing-season-list + .browse-page-marker button'))})`,
@@ -242,6 +254,7 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
     await send('Runtime.evaluate', { expression:
       'window.scrollTo(0, document.documentElement.scrollHeight)' });
     await wait(800); await settled();
+    await waitForPage("document.querySelector('#airing-season-list + .browse-page-marker button')?.textContent === 'Retry loading more titles'", 'Airing retry control');
     const airingRetry = await send('Runtime.evaluate', { returnByValue: true,
       expression: `(() => { const retry = document.querySelector(
         '#airing-season-list + .browse-page-marker button');
@@ -249,6 +262,7 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
         retry?.click(); return {before, visible: Boolean(retry)}; })()`,
     });
     await wait(800); await settled();
+    await waitForPage("document.querySelectorAll('#airing-season-list .tracked-title').length === 13", 'recovered Airing page');
     const airingRecovered = await send('Runtime.evaluate', { returnByValue: true,
       expression: `document.querySelectorAll('#airing-season-list .tracked-title').length`,
     });
@@ -841,7 +855,7 @@ test('signed-in consumer routes render real shell with search, library and reque
           for await (const chunk of request) chunks.push(chunk);
           submittedRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
           response.setHeader('Content-Type', 'application/json');
-          response.end(JSON.stringify({ state: 'pending', requestId: 7,
+          response.end(JSON.stringify({ state: 'pending', intentId: 7, requestId: 7,
             waitingFor: 'release_schedule' }));
           return;
         }
@@ -1002,6 +1016,7 @@ test('signed-in consumer routes render real shell with search, library and reque
             if (ongoing) failedAiringContinuation = true;
             else failedDiscoverContinuation = true;
             response.statusCode = 503;
+            response.setHeader('Retry-After', '1');
             response.end(JSON.stringify({ error: 'Temporary page failure' }));
             return;
           }
@@ -1522,7 +1537,13 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(browse, /<h1>Discover<\/h1>/);
       assert.doesNotMatch(browse, /id="discover-shelves"/);
       assert.match(browse, /The Garden of Words/);
-      const mobile = await inspectMobile(`${base}/#/discover`, join(dir, 'mobile'));
+      const inspectShell = (profile, width) => {
+        // Each viewport gets its own one-shot provider failures.
+        failedDiscoverContinuation = false;
+        failedAiringContinuation = false;
+        return inspectMobile(`${base}/#/discover`, join(dir, profile), width);
+      };
+      const mobile = await inspectShell('mobile');
       assert.equal(mobile.width, 390);
       for(const view of [mobile]) {
         assert.deepEqual(view.dropdowns,{accountInside:true,accountOutside:true,
@@ -1687,8 +1708,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         { title: 'FX Senshi Kurumi-chan', badge: '✓ Show has playable items' },
         { title: 'Psyren', badge: 'Scheduled episode' },
       ]);
-      const desktopRelated = await inspectMobile(`${base}/#/discover`,
-        join(dir, 'related-desktop'), 1200);
+      const desktopRelated = await inspectShell('related-desktop', 1200);
       assert.equal(desktopRelated.franchise.posterCards, 7);
       assert.match(desktopRelated.franchise.listed, /Available · 1\/1/,
         'a related film shows availability after the mounted row is observed');
@@ -1714,7 +1734,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.equal(desktopRelated.franchise.titleAlignment, true);
       assert.ok(desktopRelated.franchise.right <= 1200,
         'related anime stay within the desktop page width');
-      const tablet = await inspectMobile(`${base}/#/discover`, join(dir, 'tablet'), 709);
+      const tablet = await inspectShell('tablet', 709);
       assert.ok(tablet.accountTop < tablet.headerBottom,
         'Account control stays inside the tablet header');
       assert.equal(tablet.mobileNavVisible, true,

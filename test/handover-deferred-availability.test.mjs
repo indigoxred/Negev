@@ -79,6 +79,12 @@ for (const deferredBy of ['exact outage', 'read budget']) {
       assert.deepEqual(await z.counts(), playable);
       z.clock(800);
       assert.equal((await z.s.tickShokoInventory()).state, 'recorded');
+      if (deferredBy === 'exact outage') {
+        assert.deepEqual(exact, [], 'the inventory must wait for the recorded retry deadline');
+        assert.equal(savedFileRevision(z, 52), previous);
+        z.clock(300_700);
+        assert.equal((await z.s.tickShokoInventory()).state, 'recorded');
+      }
       assert.deepEqual(exact, [52]);
       assert.equal(savedFileRevision(z, 52), advanced);
       assert.deepEqual(await z.counts(), playable);
@@ -164,9 +170,10 @@ test('a deferred exact Shoko reply cannot overwrite a newer accepted change', as
     assert.deepEqual(await z.counts(), playable);
 
     mode = 'wait';
-    z.clock(800);
+    z.clock(300_700);
     sweep = z.s.tickShokoInventory();
-    await started.promise;
+    await Promise.race([started.promise, sweep.then(() =>
+      assert.fail('the deferred exact read must start at its retry deadline'))]);
     mode = 'ready';
     const latest = '2026-11-25T00:00:00Z';
     z.x.files[1].Updated = latest;
@@ -210,13 +217,13 @@ test('deferred Shoko metadata rejects an exact reply older than the newest page 
     exact = structuredClone(page[1]);
     page[1].Updated = latest;
     delete page[1].SeriesIDs;
-    z.clock(800);
+    z.clock(300_700);
     assert.equal((await z.s.tickShokoInventory()).state, 'recorded');
     assert.equal(savedFileRevision(z, 52), previous);
     assert.deepEqual(await z.counts(), playable);
 
     exact = { ...page[1], SeriesIDs: [], Release: { ...page[1].Release, CrossReferences: [] } };
-    z.clock(900);
+    z.clock(600_700);
     assert.equal((await z.s.tickShokoInventory()).state, 'recorded');
     assert.equal(savedFileRevision(z, 52), latest);
     assert.deepEqual(await z.counts(), unverified);

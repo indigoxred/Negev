@@ -501,6 +501,14 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     }
     const accessError = finalAccessError();
     if (accessError) return accessError;
+    // A successfully opened detail establishes the same server-observed ID as
+    // a search hit. Its neighboring routes can work after search memory expires.
+    if (route === '/api/catalogue/:id' && data?.page === 1 && data.state === 'details' &&
+        data.anidbId === Number(request.params.id) && typeof data.restricted === 'boolean' &&
+        (data.restricted === false || user.adultAllowed === true)) {
+      titleRegistry?.observe?.({ state: 'results', total: 1,
+        items: [{ anidbId: data.anidbId, title: data.title }] });
+    }
     reply.header('X-Negev-Adult-Allowed', String(user.adultAllowed === true));
     return JSON.stringify(data);
   });
@@ -800,13 +808,14 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(503).send({ error: 'Seasonal browse unavailable' });
     }
     const pageLimit = query.status === 'ongoing' ? 12 : 18;
-    let page;
-    try { page = await listSeasonalTitles({ year, season: query.season,
+    let page, airingPreference;
+    try {
+      if (query.status === 'ongoing') airingPreference = accounts.getAiringPreferences({ userId: request.negevUser.id });
+      page = await listSeasonalTitles({ year, season: query.season,
       after, limit: pageLimit, kind: query.kind ?? 'all', tag: query.tag ?? '',
       status: query.status ?? 'all', sort: query.sort ?? 'newest',
       ...(query.revision ? {revision:query.revision} : {}),
-      ...(query.status === 'ongoing' ? { airingPreference:
-        accounts.getAiringPreferences({ userId: request.negevUser.id }) } : {}) }); }
+      ...(airingPreference ? { airingPreference } : {}) }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Seasonal browse unavailable' }); }
     if (page?.state === 'unavailable') return { state: 'unavailable' };
     if (page?.state === 'changed') return { state: 'changed' };
@@ -817,6 +826,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(503).send({ error: 'Seasonal browse unavailable' });
     }
     return { state: page.state, year, season: query.season,
+      ...(airingPreference ? { airingMode: airingPreference.mode } : {}),
       sourceDate: page.sourceDate, availableTags: page.availableTags,
       total: page.total,
       ...(page.catalogueRevision ? {catalogueRevision:page.catalogueRevision} : {}),
@@ -844,7 +854,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     const { q, page: rawPage } = request.query;
     const page = rawPage === undefined ? 1 : Number(rawPage);
     if (Object.keys(request.query).some((key) => !['q', 'page'].includes(key)) ||
-        typeof q !== 'string' || q.trim().length < 2 || q.trim().length > 120 ||
+        typeof q !== 'string' || q.trim().length < 1 || q.trim().length > 120 || /[\x00-\x1f\x7f]/.test(q) ||
         !Number.isSafeInteger(page) || page < 1 || page > 1000) {
       return reply.code(400).send({ error: 'Invalid search' });
     }

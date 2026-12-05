@@ -18,7 +18,7 @@ test('a newly populated sibling detail cache updates existing chooser rows',asyn
  const row=x.all().find(n=>n.dataset.anidbId==='43');assert.equal(row.querySelector('input').disabled,false);
 });
 test('mixed Auto review retains earlier successful requests across a retry exactly once',async()=>{
- let turn=0;const x=seriesFixture({entries:[42,43],releaseSearch:true,api:async()=>({items:++turn===1?[{anidbId:42,status:202,result:{requestId:1,targetIds:[1],created:true}},{anidbId:43,status:503,result:{reason:'detail_unavailable'}}]:[{anidbId:43,status:202,result:{requestId:2,targetIds:[2],created:true}}]})});
+ let turn=0;const x=seriesFixture({entries:[42,43],releaseSearch:true,api:async()=>({items:++turn===1?[{anidbId:42,status:202,result:{state:'held',requestId:1,targetIds:[1],created:true}},{anidbId:43,status:503,result:{reason:'detail_unavailable'}}]:[{anidbId:43,status:202,result:{state:'held',requestId:2,targetIds:[2],created:true}}]})});
  await settle();await x.selectAll();await x.button('Auto-Pick').click();await settle();assert.equal(x.opened.length,0);
  await x.button('Auto-Pick').click();await settle();assert.deepEqual(x.opened[0]?.jobs.map(j=>j.requestId),[1,2]);
 });
@@ -34,7 +34,7 @@ test('an open chooser gains and loses current release actions',async()=>{
 });
 
 test('explicit automatic confirmation recovers from a previous Manual choice after capability loss',async()=>{
- let calls=0;const x=seriesFixture({releaseSearch:true,api:async()=>{calls++;return{items:[{anidbId:42,status:202,result:{requestId:1,created:true,targetIds:[1]}}]}}});
+ let calls=0;const x=seriesFixture({releaseSearch:true,api:async()=>{calls++;return{items:[{anidbId:42,status:202,result:{state:'held',requestId:1,created:true,targetIds:[1]}}]}}});
  await x.selectAll();await x.button('Manual Pick').click();await settle();
  x.view.state.releaseSearch=false;x.controller.refreshCapabilities();await x.find('.season-request-trigger').click();
  const submit=x.button('Request season');await submit.click();await submit.click();await settle();assert.equal(calls,1);
@@ -43,7 +43,7 @@ for(const requestedReview of [false,true])test('review intent follows the submit
  const gate=Promise.withResolvers();let sent;
  const x=seriesFixture({releaseSearch:requestedReview,api:async(url,options)=>{sent=JSON.parse(options.body);return gate.promise}});await x.selectAll();
  if(requestedReview)await x.button('Auto-Pick').click();else{const submit=x.button('Request season');await submit.click();void submit.click();}
- await settle();x.view.state.releaseSearch=!requestedReview;x.controller.refreshCapabilities();gate.resolve({items:[{anidbId:42,status:202,result:{requestId:1,targetIds:[1],created:true}}]});await settle();
+ await settle();x.view.state.releaseSearch=!requestedReview;x.controller.refreshCapabilities();gate.resolve({items:[{anidbId:42,status:202,result:{state:'held',requestId:1,targetIds:[1],created:true}}]});await settle();
  assert.equal(sent.seasons[0].releaseMode,requestedReview?'auto_review':undefined);assert.equal(x.opened.length,0);
  if(requestedReview){x.view.state.releaseSearch=true;x.controller.refreshCapabilities();const review=x.button('Review saved requests');assert.ok(review&&!review.hidden&&!review.disabled);await review.click();assert.deepEqual(x.opened[0].jobs.map(j=>j.requestId),[1]);await x.controller.refreshCapabilities();assert.equal(x.opened.length,1);}
 });

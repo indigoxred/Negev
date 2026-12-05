@@ -8,6 +8,7 @@ import { createSearchController } from './search-controller.mjs';
 import { createSearchCard } from './search-card.mjs';
 import { createBrowseController } from './browse-controller.mjs';
 import { createTrackingController } from './tracking-controller.mjs';
+import { createCatalogueReadPacer } from './search-pages.mjs';
 import { createAuthController } from './auth-controller.mjs';
 import { createRequestController } from './request-controller.mjs';
 import { createAdminController } from './admin-controller.mjs';
@@ -119,7 +120,8 @@ const viewHelpers = createViewHelpers({ byId, state,onTitlePreferenceChange:()=>
 const { message, element, preferredDisplayTitle, titleLabel, applyTitlePreference, posterImage } = viewHelpers;
 const currentAcquisitionNotice = () => acquisitionNotice(state.acquisitionState);
 
-const tracking = createTrackingController({
+const displayPacer = createCatalogueReadPacer({ burst: 4 });
+const tracking = createTrackingController({ displayPacer,
   api: (...args) => api(...args),
   applyAdultVisibility: (...args) => applyAdultVisibility(...args),
   byId,
@@ -181,6 +183,7 @@ function applyAdultVisibility() {
   chinese.querySelector('span').textContent = 'Show Chinese productions';
   chinese.setAttribute('aria-pressed', String(state.showChinese));
   chinese.title = 'Show or hide titles tagged Chinese production';
+  search.updateChineseSearchNotices();
 }
 
 function renderRoute() {
@@ -188,8 +191,8 @@ function renderRoute() {
   if (!state.user) return;
   const route = parseConsumerRoute(location.hash);
   const previousRoute = renderedHash === null ? null : parseConsumerRoute(renderedHash);
-  const librarySearchCleared = route.page === 'library' && route.query.length < 2 &&
-    previousRoute?.page === 'library' && previousRoute.query.length >= 2;
+  const librarySearchCleared = route.page === 'library' && !route.query &&
+    previousRoute?.page === 'library' && Boolean(previousRoute.query);
   const discoverNavigation = { fromTitle: previousRoute?.page === 'title',
     titleOriginRoute: titleOrigin?.hash, freshNavigation: freshBrowseNavigation };
   const titleBack = discoverNavigation.fromTitle && titleOrigin?.hash === location.hash &&
@@ -209,7 +212,7 @@ function renderRoute() {
     for (const menu of document.querySelectorAll(dropdownSelector)) menu.open = false;
     pendingScrollRestore = { hash: location.hash, y: routePositions.get(location.hash) ?? 0 };
     renderedHash = location.hash;
-    stopLibraryPageObserver();
+    leaveLibraryVisit();
     stopBrowsePageObserver('discover');
     stopBrowsePageObserver('airing');
     state.seasonalRouteKey = null;
@@ -257,7 +260,8 @@ function renderRoute() {
     byId('query').value = route.query;
     if (page === 'discover') byId('discover-query').value = route.query;
     if (page === 'library') byId('library-query').value = route.query;
-    const searching = route.query.length >= 2;
+    const searching = Boolean(route.query);
+    if (!searching) state.lastSearchQuery = null;
     if(page==='discover'){document.querySelector('.discover-workbench').dataset.searching=String(searching);byId('discover-clear-search').hidden=!searching;}
     byId('catalogue-browse').hidden = page === 'discover' && searching;
     byId('search-results-section').hidden = page !== 'discover' || !searching;
@@ -266,23 +270,23 @@ function renderRoute() {
     if(page==='library')byId('library-state').hidden=searching;
     if (page === 'library') byId('search-all-catalogue').href = searchRoute(route.query);
     else byId('search-verified-library').href = librarySearchRoute(route.query);
-    if (route.query.length >= 2 &&
+    if (route.query &&
         (returning || `${page}:${route.query}` !== state.lastSearchQuery)) {
       if (titleBack) void search.refreshReturnedSearch(route.query, page, titleOrigin.anidbId);
-      else byId('search-form').requestSubmit();
+      else void search.loadRoutedSearch(route.query, page);
     }
   }
-  if (page === 'discover' && route.query.length < 2) {
+  if (page === 'discover' && !route.query) {
     const choice = seasonChoice(route);
     const key = `${choice.year}-${choice.season}-${choice.after}-${choice.kind}-${choice.tag}-${choice.sort}-${choice.status}-${choice.featured??false}`;
     if (state.seasonalRouteKey !== key) {
       state.seasonalRouteKey = key;
       if(!browse.resumeSeasonal(choice,discoverNavigation))void loadSeasonal(choice);
     }
-  } else if (page === 'library' && route.query.length < 2 &&
+  } else if (page === 'library' && !route.query &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
     void loadLibrary(false, null, { fromTitle: titleBack, originId: titleOrigin?.anidbId,
-      freshNavigation: discoverNavigation.freshNavigation });
+      freshNavigation: discoverNavigation.freshNavigation, fromSearch: librarySearchCleared });
   } else if (page === 'requests' && (firstVisit || returning || focusChanged)) {
     const focus = byId('request-focus');
     focus.hidden = !state.focusedRequestId;
@@ -299,7 +303,9 @@ function renderRoute() {
     }
     void loadRequests();
   } else if (page === 'airing') {
-    if (!state.airingLoaded && (firstVisit || returning)) void loadAiring();
+    if (!state.airingLoaded && (firstVisit || returning)) void loadAiring({
+      fromTitle: titleBack, refreshPreferences: returning,
+    });
   } else if (page === 'admin') {
     if(!state.usersLoaded){void loadUsers();void loadInvites();}
     if(firstVisit||returning)void loadOperationalReview();
@@ -404,7 +410,7 @@ const browse = createBrowseController({
   titleLabel: (...args) => titleLabel(...args),
   trackedCard: (...args) => trackedCard(...args)
 });
-const { loadLibrary, loadSeasonal, loadAiring, loadCurrentAiring, seasonChoice, stopLibraryPageObserver, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh } = browse;
+const { loadLibrary, loadSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh } = browse;
 
 for (let year = new Date().getUTCFullYear() + 2; year >= 1900; year--) {
   const option = element('option', String(year));
@@ -417,7 +423,7 @@ byId('season-form').addEventListener('submit', browse.handleSeasonSubmit);
 byId('season-sort').addEventListener('change', browse.handleSeasonSort);
 byId('season-status').addEventListener('change', browse.handleSeasonSort);
 byId('discover-filters-toggle')?.addEventListener('click', event => {
-  if (parseConsumerRoute(location.hash).query?.length >= 2) location.hash = '#/discover';
+  if (parseConsumerRoute(location.hash).query) location.hash = '#/discover';
   const expanded = byId('season-form').classList.toggle('filters-expanded');
   event.currentTarget.setAttribute('aria-expanded', String(expanded));
   if(!expanded)for(const details of byId(event.currentTarget.id==='airing-filters-toggle'?'airing-form':'season-form').querySelectorAll('details[open]'))details.open=false;
@@ -485,7 +491,7 @@ byId('adult-toggle').addEventListener('click', () => {
     clearExtrasReceipts({ close: false });
     void loadExtrasReceipts();
   }
-  if (route.page === 'library' && route.query.length < 2) void loadLibrary();
+  if (route.page === 'library' && !route.query) void loadLibrary();
   if (route.page === 'title' && state.selected) {
     const item = state.searchItems.get(state.selected) ??
       { anidbId: state.selected, title: `Anime ${state.selected}` };
@@ -508,7 +514,7 @@ byId('english-title-toggle').addEventListener('click', () => {
     state.preferEnglish ? 'on' : 'off'); } catch { /* Applies for this session. */ }
   applyTitlePreference();
 });
-const search = createSearchController({
+const search = createSearchController({ displayPacer,
   api: (...args) => api(...args),
   applyAdultVisibility: (...args) => applyAdultVisibility(...args),
   byId,
@@ -620,7 +626,7 @@ const session = createSessionController({
   sessionResponses,
   state,
   stopBrowsePageObserver: (...args) => stopBrowsePageObserver(...args),
-  stopLibraryPageObserver: (...args) => stopLibraryPageObserver(...args),
+  stopLibraryPageObserver: () => leaveLibraryVisit(),
   tracking,
   updateRequestScopeButtons: (...args) => updateRequestScopeButtons(...args)
 });

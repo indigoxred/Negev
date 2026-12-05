@@ -249,9 +249,11 @@ test('visible episode actions check and request exact entries while preserving P
   await buttons(102)[0].click();
   assert.match(row(102).textContent, /Playable in Plex; episode card not linked/);
   assert.equal(buttons(102)[1].disabled, true);
-  await buttons(221)[1].click();
+  const requestSpecial = buttons(221)[1];
+  await requestSpecial.click();
+  assert.match(row(221).textContent, /View request #18/);
   current = false;
-  await buttons(221)[1].click();
+  await requestSpecial.click();
   assert.deepEqual(calls, [
     ['/api/catalogue/42/episodes/101/availability?kind=series', undefined],
     ['/api/catalogue/42/episodes/102/availability?kind=series', undefined],
@@ -350,4 +352,53 @@ test('Manual Pick shows grouped file coverage before confirming the release', as
   assert.match(row.textContent, /1 of 2 selected extras covered.*1 will need a separate release/);
   await pick.click();
   assert.equal(choices, 1);
+});
+
+test('a failed evidence refresh does not reassert saved playback after a negative live check', async()=>{
+ const panel=element(),episode={id:12,number:1,type:'Episode',title:'Example',availability:'available'};
+ let checks=0;
+ const view={panel,element,data:{kind:'series',restricted:false},state:{user:{id:7,role:'admin'}},isCurrentDetail:()=>true,
+  notReleased:false,item:{anidbId:42},pager:{episodes:[episode],nextPage:null},api:async()=>({state:'unknown'}),
+  refreshEpisodeEvidence:async()=>{if(++checks===1)return false;episode.availability='unknown';return true;},
+  refreshAvailabilitySummary(){},refreshRequestAction(){},refreshSelectedRequestAction(){}};
+ createDetailEpisodeControls(view);
+ const row=panel.querySelector('.episode-entry');
+ await row.querySelectorAll('button')[0].click();
+ assert.match(row.textContent,/last seen playable/i);
+ assert.match(row.textContent,/Try.*again/i);
+ assert.doesNotMatch(row.textContent,/saved Plex availability is still current/);
+ await row.querySelectorAll('button')[0].click();
+ assert.match(row.textContent,/No current Plex match/);
+ assert.doesNotMatch(row.textContent,/last seen playable/i);
+ assert.equal(row.querySelectorAll('button')[1].disabled,false);
+});
+
+test('refreshing extras receipts keeps the user-loaded history boundary after a new first row', async () => {
+  const state = { user: { id: 7 }, routePage: 'requests', showAdult: true };
+  const ids = ['request-extras', 'request-extras-list', 'more-request-extras'];
+  const nodes = new Map(ids.map(id => [id, element()]));
+  nodes.get('request-extras').open = true;
+  const reads = [];
+  let head = 100;
+  const controller = createRequestController({ state, element, byId: id => nodes.get(id),
+    sessionResponses: createResponseEpoch(),
+    api: async url => {
+      const before = Number(new URL(url, 'http://fixture').searchParams.get('beforeId')) || head + 1;
+      reads.push(before);
+      const items = Array.from({ length: 20 }, (_, n) => ({
+        id: before - n - 1, anidbId: 42, extras: [] }));
+      return { items, nextBeforeId: items.at(-1).id };
+    },
+  });
+  const list = nodes.get('request-extras-list');
+  await controller.loadExtrasReceipts();
+  await controller.loadExtrasReceipts({ append: true });
+  assert.equal(list.children.length, 40);
+  head++;
+  await controller.loadExtrasReceipts();
+  assert.equal(list.children.length, 41);
+  assert.deepEqual(reads, [101, 81, 102, 82, 62]);
+  await controller.loadExtrasReceipts({ append: true });
+  assert.equal(reads.at(-1), 61);
+  assert.equal(list.children.length, 61);
 });

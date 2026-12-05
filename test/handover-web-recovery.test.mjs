@@ -234,7 +234,7 @@ for (const failed of [false, true]) test(`Library Back retains deep results afte
   await f.controller.loadLibrary(true, { marker: list.querySelector('.library-page-marker') });
   const original = list.querySelectorAll('.poster-card')[1];
   f.deps.location.hash = '#/title/2';
-  f.controller.stopLibraryPageObserver();
+  f.controller.leaveLibraryVisit();
   f.deps.location.hash = '#/library';
   returning = true;
   await f.controller.loadLibrary(false, null, { fromTitle: true });
@@ -331,7 +331,7 @@ test('Library Back follows a shifted title past the old page count', async t => 
   assert.deepEqual(reads, [0, 2, 0, 1, 2]);
 });
 
-test('a Library continuation takes priority over an in-flight Back revalidation', async t => {
+test('a Library continuation follows the in-flight Back revalidation', async t => {
   const previous = globalThis.IntersectionObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   t.after(() => { globalThis.IntersectionObserver = previous; });
@@ -351,7 +351,7 @@ test('a Library continuation takes priority over an in-flight Back revalidation'
   const list = f.byId('library-list');
   await f.controller.loadLibrary();
   await f.controller.loadLibrary(true, { marker: list.querySelector('.library-page-marker') });
-  f.controller.stopLibraryPageObserver();
+  f.controller.leaveLibraryVisit();
   returning = true;
   const refresh = f.controller.loadLibrary(false, null, { fromTitle: true });
   try {
@@ -359,11 +359,12 @@ test('a Library continuation takes priority over an in-flight Back revalidation'
     assert.ok(more, 'the loaded window keeps its continuation while revalidation is pending');
     more.listeners.get('click')();
     await tick();
-    assert.equal(list.querySelectorAll('.poster-card').length, 3);
+    assert.equal(list.querySelectorAll('.poster-card').length, 2);
   } finally {
     finish(page(1));
     await refresh;
   }
+  await tick();
   assert.equal(list.querySelectorAll('.poster-card').length, 3);
 });
 

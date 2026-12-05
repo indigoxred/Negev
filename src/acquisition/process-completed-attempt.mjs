@@ -1,6 +1,7 @@
 import { previewAniDbRelease } from '../identity/shoko-preview.mjs';
 import { previewOfflineRelease } from '../identity/shoko-offline-preview.mjs';
 import { observeTorrentCompletion } from './qbittorrent-observation.mjs';
+import { withStoppableLegacyRead } from './with-stoppable-legacy-read.mjs';
 import { prepareRecordedHandoff } from './prepare-recorded-handoff.mjs';
 
 // Explicit, one-attempt tick. It binds the durable file plan to qBittorrent's
@@ -12,7 +13,7 @@ export async function processCompletedAttempt({
   stagingHostPath, qbitStagingRoot, holdingRoot, importRoot,
   qbittorrent, shoko, fetchImpl = fetch, shokoFetchImpl = fetchImpl, nowMs,
   renewQbittorrent,
-  readPacer,
+  readPacer, signal,
   ed2kMode,
   verifyHandoffMounts,
   verifyStagingRoot,
@@ -30,9 +31,9 @@ export async function processCompletedAttempt({
     throw new TypeError('Invalid completed-attempt providers');
   }
   let transfer = null;
-  const result = await prepareRecordedHandoff({
+  const result = await withStoppableLegacyRead(readPacer, signal, pacer => prepareRecordedHandoff({
     requests, acquisitions, handoffs, attemptId,
-    stagingHostPath, qbitStagingRoot, holdingRoot, importRoot, nowMs, readPacer,
+    stagingHostPath, qbitStagingRoot, holdingRoot, importRoot, nowMs, readPacer: pacer,
     ed2kMode,
     verifyHandoffMounts,
     verifyStagingRoot,
@@ -60,7 +61,7 @@ export async function processCompletedAttempt({
       baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
       filename, fetchImpl: shokoFetchImpl,
     }),
-  });
+  }));
   return result?.state === 'held' && result.reason === 'incomplete' && transfer
     ? { ...result, transfer } : result;
 }

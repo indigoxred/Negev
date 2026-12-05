@@ -12,13 +12,14 @@ import { recoverOrphanedHolding } from './orphaned-holding-recovery.mjs';
 const held = (reason) => ({ state: 'held', reason });
 
 // Source-only composition of the four existing durable queues. It exposes
-// explicit ticks, not a timer or HTTP route. Media stages serialize their
-// full-file reads; a request search has its own lane and cannot hold a
-// completed transfer behind remote indexer calls. A caller must supply guarded processors
-// and finish restart reconciliation before any tick can run.
+// explicit ticks, not a timer or HTTP route. Legacy verification and
+// publication run separately with a shared read budget. The start, completion
+// and publish queues require distinct durable phases of each attempt. Supply
+// guarded processors and finish restart reconciliation before running ticks.
 export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   recognitionRecoveries = null, shokoRescans = null,
   processRequest, processStart, processCompletion, processPublish,
+  recheckRequestReleaseDate,
   processRecovery, processRescan, processBonus, readinessGate = null,
   qbBaseUrl, sessionGate, allowedAnidbIds = null, ownershipGate = null,
   fetchImpl = fetch, now = Date.now, pureMode = false,
@@ -58,12 +59,15 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   const requestWorker = createAcquisitionPageWorker({ queue: requestQueue,
     processRequest: sessionRunners.processRequest, now,
     limit: requestPageLimit });
+  const legacyReads = pureMode ? null : new AbortController();
+  const withLegacyRead = process => legacyReads ? input =>
+    process({ ...input, signal: legacyReads.signal }) : process;
   const startWorker = createStartWorker({ queue: startQueue,
     processAttempt: sessionRunners.processStart, now });
   const completionWorker = createCompletionWorker({ queue: completionQueue,
-    processAttempt: sessionRunners.processCompletion, now });
+    processAttempt: withLegacyRead(sessionRunners.processCompletion), now });
   const publishWorker = createHandoffPublishWorker({ queue: publishQueue,
-    processAttempt: sessionRunners.processPublish, now });
+    processAttempt: withLegacyRead(sessionRunners.processPublish), now });
   const active = new Set();
   let initialization;
   let recovery;
@@ -71,7 +75,13 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   const mediaRecoveryNeeded={starts:false,completions:false,publishes:false};
   let closed = false;
   let closing;
-  const running = { request: false, media: false, bonus: false };
+  const running = { request: false, media: false, bonus: false,
+    starts: false, completions: false, publishes: false };
+  const mediaLane = stage => pureMode ? 'media' : stage;
+  const beginShutdown = () => {
+    closed = true;
+    legacyReads?.abort();
+  };
   // Optional bonus files are observed one at a time. A bonus whose check
   // could not save a later due time (for example a plan conflict, or a
   // journal error) would otherwise stay first in line and starve the rest,
@@ -147,7 +157,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     mediaRecoveryNeeded[key]=reviewed.held.length>0;
     return reviewed;
   };
-  // Called only while owning the serialized media lane. A failed result save
+  // Called only while owning the worker lane. A failed result save
   // belongs to a finished worker, so the existing crash journal can reconcile
   // it without mistaking a currently running operation for a crash leftover.
   const runMediaWorker=async(worker,queue,key)=>{
@@ -159,7 +169,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     return result;
   };
   // Pure mode only renames selected files; the legacy hashing/copy path stays
-  // one attempt per turn. Serialize claims and preserve stage fairness even
+  // one attempt per turn. Preserve stage fairness even
   // when a backlog is large or a provider is failing.
   const runMediaBatch = async (worker, afterEach = () => {}) => {
     const beganMs = now();
@@ -184,6 +194,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       { ...results.at(-1), processedCount: results.length, results };
   };
   return {
+    backgroundLegacyMedia: !pureMode,
     initialize() {
       if(readinessGate && !closed){
         let ready;
@@ -213,11 +224,11 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
                 nowMs: now() });
               return reviewed;
             });
-          const starts = await withLane('media', previous?.starts,
+          const starts = await withLane(mediaLane('starts'), previous?.starts,
             () => reconcileMedia(startQueue,'starts'));
-          const completions = await withLane('media', previous?.completions,
+          const completions = await withLane(mediaLane('completions'), previous?.completions,
             () => reconcileMedia(completionQueue,'completions'));
-          const publishes = await withLane('media', previous?.publishes,
+          const publishes = await withLane(mediaLane('publishes'), previous?.publishes,
             () => reconcileMedia(publishQueue,'publishes'));
           // Each queue excludes its own unresolved claims. Keep those claims
           // for review while independent items continue through the workers.
@@ -241,8 +252,10 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         if (result?.state !== 'ready') return held('sonarr_ownership_unavailable');
       }
       const resumed = requestQueue.resumeObservedAttemptHolds({ nowMs: now() });
+      const releaseDateChanged = priorityRequestId === null && resumed.length === 0
+        ? await recheckRequestReleaseDate?.() : null;
       const result = await requestWorker.runOnce({ priorityRequestId:
-        priorityRequestId ?? resumed[0] ?? null });
+        priorityRequestId ?? resumed[0] ?? releaseDateChanged ?? null });
       if (result?.reason === 'queue_unavailable') requestRecoveryNeeded = true;
       return result;
     } }, 'request'),
@@ -252,7 +265,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       requestQueue.wakeHydratedTitle(input),
     listMetadataRetries: () => closed ? [] :
       requestQueue.listMetadataRetries({ nowMs: now() }),
-    tickStarts: () => run({runOnce:()=>runMediaWorker(startWorker,startQueue,'starts')}),
+    tickStarts: () => run({runOnce:()=>runMediaWorker(startWorker,startQueue,'starts')}, mediaLane('starts')),
     ...(recognitionRecoveries || shokoRescans ? { tickRecovery: () => run({
       runOnce: async () => {
         const due = shokoRescans?.listDue({ nowMs: now(), limit: 1,
@@ -308,9 +321,9 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
           }
         }
       });
-    } }),
-    tickPublish: () => run({ runOnce: () => runMediaBatch({runOnce:()=>runMediaWorker(publishWorker,publishQueue,'publishes')}) }),
-    beginShutdown() { closed = true; },
+    } }, mediaLane('completions')),
+    tickPublish: () => run({ runOnce: () => runMediaBatch({runOnce:()=>runMediaWorker(publishWorker,publishQueue,'publishes')}) }, mediaLane('publishes')),
+    beginShutdown,
     closeUnstarted() {
       if (initialization || recovery || active.size || Object.values(running).some(Boolean)) {
         throw new Error('Cannot synchronously close a started pipeline');
@@ -322,7 +335,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     },
     close() {
       if (!closing) {
-        closed = true;
+        beginShutdown();
         closing = (async () => {
           if (initialization) await Promise.allSettled([initialization]);
           await Promise.allSettled([...active]);

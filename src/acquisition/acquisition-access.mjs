@@ -12,7 +12,7 @@ export async function checkAcquisitionAccess(authorizeRequest, input) {
   } catch { return held('restricted_or_unverified'); }
 }
 
-// Selected extras, standalone Specials and dated film editions require a fresh release-date check
+// Selected episodes, extras and film editions require a fresh release-date check
 // after provider I/O at the journal boundary.
 export async function recheckSelectedAcquisitionAccess(authorizeRequest, ledger, input) {
   if (!authorizeRequest || (!ledger.getSelectedExtraTargets && !authorizeRequest.needsDirectStoryCheck)) return null;
@@ -29,16 +29,17 @@ export async function recheckSelectedAcquisitionAccess(authorizeRequest, ledger,
 // catalogue and then the current owner. Existing send intents reconcile through
 // their normal journal paths without invoking this new-send authorization.
 export function createAcquisitionAccess({ readRequest, readAttempt, readUser, loadDetail,
-  readBonuses, checkSelectedExtras = () => null, today }) {
+  readEpisode, readBonuses, checkSelectedExtras = () => null, today }) {
   if ([readRequest, readAttempt, readUser, loadDetail, readBonuses, checkSelectedExtras]
     .some(value => typeof value !== 'function'))
     throw new TypeError('Acquisition access readers required');
   const needsDirectStoryCheck = request => typeof today === 'function' && request?.episodeIds?.length > 0 &&
-    (request.kind === 'movie' || request.kind === 'series' && request.monitorFuture === false);
-  const authorize = async ({ requestId, attemptId } = {}) => {
+    ['movie', 'series'].includes(request.kind);
+  const authorize = async ({ requestId, attemptId, episodeIds } = {}) => {
     try {
-      const request = readRequest(requestId ?? readAttempt(attemptId)?.requestId);
-      if (!request || request.status !== 'held') return held('request_missing');
+      const attempt = attemptId === undefined ? null : readAttempt(attemptId);
+      const request = readRequest(requestId ?? attempt?.requestId);
+      if (!request || request.status !== 'held' || (attempt && attempt.requestId !== request.id)) return held('request_missing');
       if (request.ownershipUncertain) return held('account_access_changed');
       const owner = () => readUser(request.requesterId);
       if (owner()?.id !== request.requesterId) return held('account_access_changed');
@@ -52,7 +53,8 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
           return held('restricted_or_unverified');
         restricted ||= detail.restricted;
         if (anidbId === request.anidbId && needsDirectStoryCheck(request)) {
-          const release = await checkDirectStoryRelease({ detail, episodeIds: request.episodeIds, loadPage: loadDetail, today: today() });
+          const selected = attempt?.episodeIds ?? episodeIds ?? request.episodeIds;
+          const release = await checkDirectStoryRelease({ detail, episodeIds: selected, loadPage: loadDetail, readEpisode, today: today() });
           if (release?.state === 'held') return release;
         }
       }

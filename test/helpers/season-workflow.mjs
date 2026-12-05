@@ -35,7 +35,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,onGroupBonusRead,onQbitFetch,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -67,7 +67,8 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
       label: 'Special '+number, kind: 'special', availability: 'missing',
       request: { intent: { ...intent, episodeIds: [2000+number], monitorFuture: false } },
     })), ...relatedExtras] }).group;
-  const saved=group ? { requestId: group.parentRequestId } : wholeShow ? await createHeldRequestSubmitter({ledger:requests,confirmKnownTitle:async()=>true,
+  const saved = saveThrough ? await saveThrough({ dbPath, requests, detail, available }) :
+    group ? { requestId: group.parentRequestId } : wholeShow ? await createHeldRequestSubmitter({ledger:requests,confirmKnownTitle:async()=>true,
     authorizeRequester:()=>({active:true,adultAllowed:true}),loadDetail:async()=>detail,
     recentlyAvailable:({episodeId})=>available.has(episodeId),now:()=>100,today:()=> '2026-11-23'})({requesterId:1,anidbId:42,scope:'installment',requestKey:'desired'}) :
     requests.submit({requesterId:1,requestKey:'desired',nowMs:100,intent});
@@ -136,7 +137,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   };
   let qualityInspectionRetry=openQualityInspectionRetry(dbPath);cleanups.push(()=>qualityInspectionRetry.close());
   const createStages=()=>createAcquisitionStageProcessors({qualityInspectionRetry,providerFetchImpl:prowlarrFetch,readVideoExtensions:async()=>({state:"extensions",values:[".mkv"]}),requests,acquisitions,handoffs:{getHandoff:()=>null},discoverCandidates,previewCandidate,loadDetail,releaseQueries,readRelatedTitles,readStoryRelations,ownershipGate,readSelectedBonusRelease,authorizeRequest,
-    ...(group ? {pureMode:true,pureMoves:{getIntent:()=>null,recordIntent:()=>{},markPrepared:()=>{}}} : {}),
+    ...(group || pureMode ? {pureMode:true,pureMoves:{getIntent:()=>null,recordIntent:()=>{},markPrepared:()=>{}}} : {}),
     readPublicCoverage:coverageReader??(async request=>({verifiedTargets:request.episodeIds.filter(id=>available.has(id)).length,targetCount:request.episodeIds.length,availableEpisodeIds:request.episodeIds.filter(id=>available.has(id)),uncertainEpisodeIds:[]})),
     readEvidence:async({anidbId,episodeIds})=>({anidbId,episodeIds,observedAtMs:clock-1,importFence:{state:'settled',anidbId,episodeIds,beforeObservedAtMs:clock-2,afterObservedAtMs:clock-1},shoko:{state:'ok',complete:true,files:[]},plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]}}),
     publicSections:{episode:[102],movie:[123]},prowlarr:{baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3]},

@@ -16,6 +16,7 @@ const validProof = (proof) => validId(proof?.fileId) &&
     ['fileId','partId'].every(key=>new Set(proof.parts.map(part=>part[key])).size===proof.parts.length)));
 const positiveLifetimeMs = 30 * 60_000;
 const retryMs = 5 * 60_000;
+const supplementalRetryMs = 24 * 60 * 60_000;
 const freshEventRetryMs = 30_000;
 const freshEventWindowMs = 3 * 60_000;
 const recentEventRetryMs = 30 * 60_000;
@@ -325,7 +326,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         ? { state: 'held', reason: 'metadata_busy' }
         : { state: 'held', reason: 'stale_claim' };
     },
-    recordResult({ claim: receipt, state, checkedMs, proof = null }) {
+    recordResult({ claim: receipt, state, checkedMs, proof = null, backgroundDisposition = null }) {
       if (receipt?.state !== 'claimed' || !validId(receipt.target?.anidbId) ||
           !validId(receipt.target?.episodeId) || !validTime(receipt.observedMs) ||
           !validId(receipt.version) || !validTime(receipt.startedMs) ||
@@ -333,7 +334,9 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           !validTime(receipt.changeId) ||
           !validTime(receipt.shokoChangeId) ||
           !['available', 'unknown'].includes(state) || !validTime(checkedMs) ||
-          (proof !== null && (state !== 'available' || !validProof(proof)))) {
+          (proof !== null && (state !== 'available' || !validProof(proof))) ||
+          (backgroundDisposition !== null && (state !== 'unknown' || receipt.priority !== 0 ||
+            backgroundDisposition !== 'supplemental'))) {
         throw new TypeError('Invalid availability result');
       }
       if (checkedMs < receipt.observedMs || checkedMs < receipt.startedMs) {
@@ -341,8 +344,9 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       }
       const freshEvent = state === 'unknown' && receipt.priority === 1 &&
         checkedMs - receipt.observedMs < freshEventWindowMs;
+      const retryDelay = backgroundDisposition === 'supplemental' ? supplementalRetryMs : retryMs;
       const dueMs = checkedMs + (state === 'available'
-        ? positiveLifetimeMs : freshEvent ? freshEventRetryMs : retryMs);
+        ? positiveLifetimeMs : freshEvent ? freshEventRetryMs : retryDelay);
       let begun = false;
       try {
         db.exec('BEGIN IMMEDIATE'); begun = true;
@@ -391,12 +395,12 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
 // An explicit tick checks one target. No automatic timer or broad Plex scan.
 export function createDirectAvailabilityWorker({ queue, observeTarget,
   now = Date.now, requireProof = false,
-  onRecordedAvailable } = {}) {
+  onRecordedAvailable, backgroundDisposition = () => null } = {}) {
   if (typeof queue?.claimNext !== 'function' ||
       typeof queue?.recordResult !== 'function' ||
       typeof queue?.retryBusy !== 'function' ||
       typeof observeTarget !== 'function' || typeof now !== 'function' ||
-      typeof requireProof !== 'boolean' ||
+      typeof requireProof !== 'boolean' || typeof backgroundDisposition !== 'function' ||
       (onRecordedAvailable !== undefined &&
         typeof onRecordedAvailable !== 'function')) {
     throw new TypeError('Invalid direct availability worker');
@@ -410,8 +414,17 @@ export function createDirectAvailabilityWorker({ queue, observeTarget,
         const receipt = queue.claimNext({ nowMs: now() });
         if (receipt.state === 'idle') return receipt;
         let outcome;
-        try { outcome = await observeTarget(receipt.target); }
-        catch { outcome = { state: 'unknown' }; }
+        let disposition = null;
+        if (receipt.priority === 0) {
+          try { disposition = backgroundDisposition(receipt.target); } catch { /* Fall through to the normal check. */ }
+        }
+        if (disposition !== 'supplemental') {
+          try { outcome = await observeTarget(receipt.target, { routine: receipt.priority === 0 }); }
+          catch { outcome = { state: 'unknown' }; }
+          const suggested = outcome?.backgroundDisposition;
+          disposition = receipt.priority === 0 && outcome?.state === 'unknown' &&
+            suggested === 'supplemental' ? suggested : null;
+        }
         if (outcome?.state === 'busy') {
           return queue.retryBusy({ claim: receipt, nowMs: now() });
         }
@@ -421,7 +434,7 @@ export function createDirectAvailabilityWorker({ queue, observeTarget,
           ? 'available' : 'unknown';
         const saved = queue.recordResult({ claim: receipt, state,
           checkedMs: now(), proof: state === 'available'
-            ? proof ?? null : null });
+            ? proof ?? null : null, backgroundDisposition: disposition });
         if (saved.state === 'recorded' && state === 'available' && proof) {
           onRecordedAvailable?.(proof, receipt.target, outcome);
         }

@@ -10,7 +10,7 @@ const validPath = value => typeof value === 'string' && value.length <= 4096 &&
   path.posix.isAbsolute(value) && path.posix.normalize(value) === value && !/[\0\r\n\\]/.test(value);
 
 export async function findMovedShokoFile({ previous, initialMatches, priorFileId,
-  video, sourcePath, appRoot, canRead, readFile, findFileIds, readFileById,
+  video, sourcePath, appRoot, canRead, readFile, findFileIds, readFileById, refreshNominations,
   exactLink, physicallyMatches }) {
   const basename = path.posix.basename(video.name);
   const candidate = (file, allowRename = false) => {
@@ -46,18 +46,25 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   let pathIds = previous?.pathIds ?? [];
   const canNominate = typeof findFileIds === 'function';
   const canReadExact = typeof readFileById === 'function';
+  const readBasename = async () => {
+    try { return await readFile({ sourcePath: `/${basename}` }); }
+    catch { return null; }
+  };
+  const validateCandidates = rows => {
+    // A response of exactly the endpoint limit may omit competing records.
+    if (!Array.isArray(rows) || rows.length >= 100 ||
+        new Set(rows.map(row => row?.ID)).size !== rows.length) return null;
+    const candidates = rows.map(file => candidate(file));
+    return candidates.includes(undefined) ? null : candidates;
+  };
   if (step === 'path' || step === 'basename') {
     let rows = initialMatches;
     if (step === 'basename') {
       if (!canRead()) return continuation({ step });
-      try { rows = await readFile({ sourcePath: `/${basename}` }); }
-      catch { return unavailable; }
+      rows = await readBasename();
     }
-    // A response of exactly the endpoint limit may omit competing records.
-    if (!Array.isArray(rows) || rows.length >= 100 ||
-        new Set(rows.map(row => row?.ID)).size !== rows.length) return unavailable;
-    const candidates = rows.map(file => candidate(file));
-    if (candidates.includes(undefined)) return unavailable;
+    const candidates = validateCandidates(rows);
+    if (!candidates) return unavailable;
     // A basename lookup cannot see another record that points to a renamed
     // hardlink. Resolve all nominated IDs through the same exact-file reads.
     if (!canNominate && !canReadExact) return decide(candidates, { step });
@@ -65,9 +72,7 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     step = 'episode';
   }
   if (!canNominate || !canReadExact || !validIds(pathIds)) return unavailable;
-  const nominate = async () => {
-    let result;
-    try { result = await findFileIds(); } catch { return null; }
+  const nominatedIds = result => {
     const legacy = Array.isArray(result);
     const fileIds = legacy ? result : result?.fileIds;
     const fingerprint = legacy ? null : result?.fingerprint;
@@ -79,7 +84,9 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   let fingerprint = previous?.fingerprint ?? null;
   if (step === 'episode') {
     if (!canRead()) return continuation({ step, pathIds });
-    const current = await nominate();
+    let result;
+    try { result = await findFileIds(); } catch { return unavailable; }
+    const current = nominatedIds(result);
     if (!current) return unavailable;
     ({ ids, fingerprint } = current);
     step = 'ids';
@@ -87,8 +94,8 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   // Older confirm-only checkpoints discarded the other nominated IDs.
   if (step === 'confirm') return continuation({ step: 'episode' });
   if (step !== 'ids' || !validIds(ids)) return unavailable;
-  const checkpoint = { step, ids, pathIds, fingerprint };
   const saved = previous?.step === 'ids' ? previous : null;
+  const checkpoint = { step, ids, pathIds, fingerprint };
   const candidates = [...(saved?.candidates ?? [])];
   const refreshThrough = saved?.refreshThrough ?? candidates.length;
   const readCandidate = async fileId => {
@@ -114,14 +121,28 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     if (prepared === undefined) return unavailable;
     candidates[refreshed] = prepared;
   }
-  if (saved) {
-    if (!canRead()) return continuation({ ...checkpoint, candidates, refreshThrough, refreshed: refreshThrough });
-    const current = await nominate();
+  if (saved || previous?.step === 'episode') {
+    const reading = refreshNominations({ sourcePath: `/${basename}` });
+    if (!reading) return continuation({ ...checkpoint, candidates, refreshThrough, refreshed: refreshThrough });
+    const [episode, basenameRows] = await reading;
+    if (episode.status !== 'fulfilled' || basenameRows.status !== 'fulfilled') return unavailable;
+    const current = validateCandidates(basenameRows.value);
     if (!current) return unavailable;
-    if (current.fingerprint !== fingerprint || current.ids.length !== ids.length ||
-        !ids.every(id => current.ids.includes(id))) {
-      return continuation({ ...checkpoint, ...current });
+    // Keep earlier nominations even if a path was removed or renamed. Only
+    // their fresh exact reads may exclude a previously known competitor.
+    const nominated = current.filter(Boolean);
+    pathIds = [...new Set([...pathIds, ...nominated.map(file => file.ID)])];
+    const refreshed = nominatedIds(episode.value);
+    if (!validIds(pathIds) || !refreshed) return unavailable;
+    const changedPaths = nominated.some(file => {
+      const exact = candidates[ids.indexOf(file.ID)];
+      return !exact || file.Locations.some(({ AbsolutePath }) =>
+        !exact.Locations.some(location => location.AbsolutePath === AbsolutePath));
+    });
+    if (changedPaths || refreshed.fingerprint !== fingerprint || refreshed.ids.length !== ids.length ||
+        !ids.every(id => refreshed.ids.includes(id))) {
+      return continuation({ ...checkpoint, ...refreshed, pathIds });
     }
   }
-  return decide(candidates, checkpoint);
+  return decide(candidates, { ...checkpoint, pathIds });
 }

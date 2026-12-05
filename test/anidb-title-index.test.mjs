@@ -134,11 +134,13 @@ test('pages distinct IDs and rejects a stale or malformed dump rather than parti
 
 test('search validates user input and never treats a title as file evidence', () => {
   const index = parseAniDbTitleDump(fixture);
-  for (const query of ['', 'x', 'x'.repeat(121)]) {
+  for (const query of ['', 'x'.repeat(121)]) {
     assert.deepEqual(searchAniDbTitleIndex(index, { query }), { state: 'invalid_query' });
   }
-  assert.deepEqual(searchAniDbTitleIndex(index, { query: 'missing' }),
-    { state: 'results', total: 0, page: 1, items: [] });
+  for (const query of ['x', 'missing']) {
+    assert.deepEqual(searchAniDbTitleIndex(index, { query }),
+      { state: 'results', total: 0, page: 1, items: [] });
+  }
 });
 
 test('finds shortened title terms in order without requiring an exact phrase', () => {

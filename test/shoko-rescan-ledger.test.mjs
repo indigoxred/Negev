@@ -227,9 +227,9 @@ for (const route of ['basename', 'renamed unique', 'renamed ambiguous']) {
         clock += 60_000;
       }
       const expected = {
-        basename: ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'public'],
-        'renamed unique': ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'public'],
-        'renamed ambiguous': ['source', 'basename', 'episode', 81, 82, 81, 'episode'],
+        basename: ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'basename', 'public'],
+        'renamed unique': ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'basename', 'public'],
+        'renamed ambiguous': ['source', 'basename', 'episode', 81, 82, 81, 'episode', 'basename'],
       };
       assert.deepEqual(reads, expected[route]);
       assert.equal(result.state, route === 'renamed ambiguous' ? 'rescan_unresolved' : 'linked');

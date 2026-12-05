@@ -70,8 +70,11 @@ export function observeCatalogueContinuation(marker, load, viewportHeight,
     for (const event of intentEvents) events?.removeEventListener(event, intent);
   };
   const attempt = () => {
-    if (!active || !near || (budget && !budget.claim(readScrollY(), viewportHeight))) return;
-    disconnect(); load();
+    if (!active || !near) return;
+    const foreground = budget?.hasNewIntent() === true;
+    if (budget && !budget.claim(readScrollY(), viewportHeight)) return;
+    disconnect();
+    load(foreground);
   };
   const observer = new Observer((entries) => {
     near = entries.some(entry => entry.isIntersecting); attempt();
@@ -87,6 +90,7 @@ export function createCataloguePrefetchBudget() {
   return {
     reset() { last = null; intent = used = 0; },
     noteIntent() { intent++; },
+    hasNewIntent() { return intent !== used; },
     consume(scrollY) { last = Math.max(0, Number.isFinite(scrollY) ? scrollY : 0); used = intent; },
     claim(scrollY, height) {
       const position = Math.max(0, Number.isFinite(scrollY) ? scrollY : 0);
@@ -120,7 +124,7 @@ export function createCatalogueReadPacer({ now = Date.now, burst = 2,
       const parsed = /^\d+$/.test(value ?? '') ? time + Number(value) * 1000 : Date.parse(value);
       blockedUntil = Math.max(blockedUntil, Number.isFinite(parsed) && parsed > time ? parsed : time + fallbackMs);
     },
-    run(read, current = () => true) {
+    run(read, current = () => true, { foreground = false } = {}) {
       cancelSuperseded();
       const job={current,controller:new AbortController()};jobs.add(job);
       const result = tail.then(async () => {
@@ -136,8 +140,14 @@ export function createCatalogueReadPacer({ now = Date.now, burst = 2,
           const time = now();
           while (starts.length && starts[0] <= time - 60_000) starts.shift();
           const due = Math.max(blockedUntil, starts.length >= 10 ? starts[0] + 60_000 : 0,
-            starts.length >= burst ? starts.at(-1) + 6000 : 0);
-          if (due <= time) { starts.push(time); return await Promise.race([Promise.resolve().then(()=>{check();return read(signal);}),aborted]); }
+            !foreground && starts.length >= burst ? starts.at(-1) + 6000 : 0);
+          if (due <= time) {
+            return await Promise.race([Promise.resolve().then(() => {
+              check();
+              starts.push(now());
+              return read(signal);
+            }), aborted]);
+          }
           await Promise.race([sleep(due - time,signal),aborted]);
         } }finally{signal.removeEventListener('abort',abort);}
       }).finally(()=>jobs.delete(job));

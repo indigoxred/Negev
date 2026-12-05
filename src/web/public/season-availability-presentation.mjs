@@ -1,11 +1,15 @@
-import { filmEditionAvailable, isFilmComponent } from './film-editions.mjs';
+import { filmEditionAvailable } from './film-editions.mjs';
 
-export function summarizeSeasonAvailability({ kind, episodes, nextPage }) {
+export function summarizeSeasonAvailability({ kind, episodes, nextPage, episodeCount }) {
   if (kind !== 'series' || !Array.isArray(episodes)) return null;
   const regular = episodes.filter((episode) => episode.type === 'Episode');
   return { verified: regular.filter((episode) =>
     episode.availability === 'available').length,
-  total: regular.length, completeList: nextPage === null };
+  total: regular.length, completeList: nextPage === null && !incompleteRegularRoster(episodeCount, regular.length) };
+}
+
+export function incompleteRegularRoster(episodeCount, listed) {
+  return Number.isSafeInteger(episodeCount) && episodeCount > listed;
 }
 
 export function seasonAvailabilityText(season, schedule) {
@@ -34,7 +38,7 @@ export function seasonAvailabilityText(season, schedule) {
 }
 
 export function titleAvailabilitySummary({ kind, episodes, nextPage,
-  regularSeason, regularSchedule, monitorFuture = false, verifiedTitleItems = 0 }) {
+  regularSeason, regularSchedule, episodeCount, monitorFuture = false, verifiedTitleItems = 0 }) {
   const pageCount = episodes.filter((episode) =>
     episode.availability === 'available').length;
   const titleHasProof = verifiedTitleItems > 0 || pageCount > 0;
@@ -60,14 +64,14 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
   if (kind === 'series') {
     const validFull = Number.isSafeInteger(regularSeason?.total) &&
       Number.isSafeInteger(regularSeason?.verified) &&
-      regularSeason.total > 0 && regularSeason.verified >= 0 &&
+      regularSeason.total > 0 && !incompleteRegularRoster(episodeCount, regularSeason.total) && regularSeason.verified >= 0 &&
       regularSeason.verified <= regularSeason.total;
     const season = validFull ? regularSeason :
-      summarizeSeasonAvailability({ kind, episodes, nextPage });
+      summarizeSeasonAvailability({ kind, episodes, nextPage, episodeCount });
     if (season?.total > 0) {
       const completeCount = validFull || season.completeList;
       const airedComplete = regularSchedule?.total === season.total &&
-        regularSchedule.upcoming > 0 && regularSchedule.aired > 0 &&
+        (regularSchedule.upcoming > 0 || monitorFuture && regularSchedule.undated > 0) && regularSchedule.aired > 0 &&
         regularSchedule.verifiedAired === regularSchedule.aired;
       const notAired = completeCount && season.verified === 0 &&
         regularSchedule?.total === season.total && regularSchedule.aired === 0 &&
@@ -79,14 +83,17 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
             ? 'Available so far' : 'Already available'
             : season.verified > 0 ? 'Partially available' : 'No verified episode match';
       const missingCount = completeCount && season.verified > 0 &&
-        season.verified < season.total && !regularSchedule?.upcoming
+        season.verified < season.total && !regularSchedule?.upcoming && !regularSchedule?.undated
         ? ` ${season.total - season.verified} episode${season.total - season.verified === 1 ? ' has' : 's have'} no verified Plex match.` : '';
-      const description = completeCount
+      const incomplete = nextPage === null && incompleteRegularRoster(episodeCount, season.total);
+      const description = incomplete
+        ? season.verified+' of '+season.total+' listed episodes playable. The catalogue lists '+episodeCount+' expected episodes.'
+        : completeCount
         ? seasonAvailabilityText(season, regularSchedule).replace(
           / Specials are separate\.$/, `${missingCount} Specials are separate.`)
         : `${season.verified} regular episodes on this page verified playable in Plex. More episodes remain to load.`;
       return {
-        text: `${label} · ${description}`,
+        text: `${incomplete ? 'Episode list incomplete' : label} · ${description}`,
         available: season.verified > 0,
         state: season.verified === 0 ? 'unverified' :
           label === 'Already available' || label === 'Available so far'
@@ -105,31 +112,32 @@ export function summarizeFilmAvailability({ kind, episodes, nextPage }) {
   const main = episodes.filter((episode) => episode.type === 'Episode');
   const verified = main.filter((episode) =>
     episode.availability === 'available').length;
-  const available = main.some(isFilmComponent)
-    ? filmEditionAvailable(main.map((episode, id) => ({ ...episode, id })),
-      new Set(main.flatMap((episode, id) => episode.availability === 'available' ? [id] : [])))
-    : verified > 0;
+  const available = filmEditionAvailable(main.map((episode, id) => ({ ...episode, id })),
+    new Set(main.flatMap((episode, id) => episode.availability === 'available' ? [id] : [])),
+    { completeList: nextPage === null });
   return { verified, total: main.length,
     completeList: nextPage === null, available };
 }
 
 export function installmentRequestState({ kind, episodes, nextPage,
-  monitorFuture = false, regularSeason = null }) {
+  monitorFuture = false, regularSeason = null, episodeCount }) {
   if (kind === 'movie') return summarizeFilmAvailability({ kind, episodes, nextPage })?.available
     ? 'already_available' : 'requestable';
   if (monitorFuture === true) return 'requestable';
   if (kind === 'series' && Number.isSafeInteger(regularSeason?.total) &&
-      regularSeason.total > 0 &&
+      regularSeason.total > 0 && !incompleteRegularRoster(episodeCount, regularSeason.total) &&
       regularSeason.verified === regularSeason.total) return 'already_available';
-  const season = summarizeSeasonAvailability({ kind, episodes, nextPage });
+  const season = summarizeSeasonAvailability({ kind, episodes, nextPage, episodeCount });
   return season?.completeList && season.total > 0 && season.verified === season.total
     ? 'already_available' : 'requestable';
 }
 
-export function filmEntryRequestState({ episodes, nextPage, selectedId }) {
+export function filmEntryRequestState({ episodes, nextPage, selectedId, requestsOpen }) {
+  if (requestsOpen === false) return 'requests_closed';
+  if (nextPage === null && !episodes?.some(episode => episode.type === 'Episode')) return 'no_entries';
   if (installmentRequestState({ kind: 'movie', episodes, nextPage }) ===
       'already_available') return 'already_available';
   const selected = episodes?.find((episode) => episode.id === selectedId);
-  return selected?.type === 'Episode' && selected.availability !== 'available'
-    ? 'requestable' : 'entry_unavailable';
+  if (selected?.type !== 'Episode') return 'entry_unavailable';
+  return selected.availability === 'available' ? 'already_available' : 'requestable';
 }

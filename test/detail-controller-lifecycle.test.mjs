@@ -24,7 +24,7 @@ function fixture() {
     element: (...args) => { const node = new Node(...args); nodes.push(node); return node; }, posterImage: () => new Node('img'),
     titleLabel: (item,{className}={}) => new Node('h1', state.preferEnglish&&item.englishTitle||item.title,className),
     preferredDisplayTitle:item=>state.preferEnglish&&item.englishTitle||item.title, makeTrackButton: () => new Node('button'),
-    pendingTitleAction: () => null, updateTrackControls() {}, requestAnimationFrame() {},
+    updateTrackControls() {}, requestAnimationFrame() {},
     document,
     setTimeout, clearTimeout, applyAdultVisibility() {},
     api: url => { const read = deferred(); reads.set(url, read); return read.promise; } });
@@ -71,6 +71,31 @@ test('detail metadata renders facts and lets the synopsis expand without waiting
   x.controller.invalidate();
   x.reads.get('/api/catalogue/1').resolve({});
   await pending;
+});
+
+test('a title detail that establishes identity retries the display request that got a 404', async () => {
+  const x = fixture(), pending = x.controller.showDetail({ anidbId: 1, title: 'Title' });
+  const display = x.reads.get('/api/catalogue/1/display');
+  display.reject(Object.assign(new Error('Title not found'), { status: 404 }));
+  x.reads.get('/api/catalogue/1').resolve({ state: 'details', anidbId: 1, title: 'Title', kind: 'movie',
+    restricted: false, requestsOpen: true, total: 0, page: 1, nextPage: null, episodes: [] });
+  await pending;
+  const retried = x.reads.get('/api/catalogue/1/display');
+  assert.notEqual(retried, display);
+  retried.resolve({ state: 'display', restricted: false, type: 'Movie', startYear: 2026 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(x.nodes.some(node => node.cls === 'detail-facts' && node.textContent.includes('2026')));
+});
+
+for (const requestsOpen of [true, false]) test(`film preparation respects request access with empty metadata: ${requestsOpen}`, async () => {
+  const x = fixture();
+  x.state.user = { id: 1, role: 'member', adultAllowed: true };
+  const pending = x.controller.showDetail({ anidbId: 1, title: 'Title' });
+  x.reads.get('/api/catalogue/1/display').resolve(null);
+  x.reads.get('/api/catalogue/1').resolve({ state: 'details', anidbId: 1, title: 'Title', kind: 'movie',
+    restricted: false, requestsOpen, total: 0, page: 1, nextPage: null, episodes: [] });
+  await pending;
+  assert.equal(x.panel.descendants().some(node => node.cls === 'request-action'), requestsOpen);
 });
 test('a previous title failure cannot replace the newer title or add its retry button', async () => {
   const x = fixture(), old = x.controller.showDetail({ anidbId: 1, title: 'Old' });

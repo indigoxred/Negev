@@ -38,7 +38,8 @@ test('fresh Library opens at zero while Back restores the deeper Library window'
   card().click();
   await until('title again',()=>location.hash==='#/title/42'&&document.querySelector('#detail h1'));
   nav().click();
-  await until('fresh Library',()=>location.hash==='#/library'&&cards().length>=20);
+  await until('fresh Library',()=>location.hash==='#/library'&&cards().length===20&&
+    !document.querySelector('#library-state').textContent.includes('Refreshing'));
   await new Promise(r=>setTimeout(r,450));
   const out=document.createElement('pre');out.id='discover-check';
   out.textContent=JSON.stringify({savedY,back,fresh:{count:cards().length,y:scrollY}});
@@ -46,8 +47,12 @@ test('fresh Library opens at zero while Back restores the deeper Library window'
  })().catch(e=>{const result=document.createElement('pre');result.id='discover-check';result.textContent='ERROR '+e.message;document.body.append(result);});`;
  const fixture=await navigationPageServer({libraryItems,checkScript});
  const profile=await mkdtemp(path.join(tmpdir(),'negev-library-navigation-'));
+ const reads=[];
+ fixture.server.on('request',(request,response)=>{
+  if(request.url.startsWith('/api/library')) response.once('finish',()=>reads.push(request.url+' '+response.statusCode));
+ });
  try {
-  const result=await runNavigationBrowser(browser,profile,new URL(fixture.url));
+  const result=await runNavigationBrowser(browser,profile,new URL(fixture.url),{reads});
   assert.ok(result.savedY>0);
   assert.deepEqual(result.back,{count:60,y:result.savedY});
   assert.deepEqual(result.fresh,{count:20,y:0});

@@ -64,9 +64,10 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         list.replaceChildren();
         if (!items.length) list.append(element('p','No title checks recorded.','muted'));
         for (const item of items) {
-          const row=element('p'), link=element('a',`AniDB ${item.anidbId}`,'text-link');
+          const row=element('p'), link=element('a',item.title ?? `AniDB ${item.anidbId}`,'text-link');
           link.href=titleRoute(item.anidbId);
           const detail=item.state==='loading'?'Loading entry list':item.state==='held'?'Catalogue needs another try':
+            item.unscopedEntries ? 'Earlier check · rerun to count episodes and Specials' :
             `${item.checkedCount}/${item.totalCount} checked · ${item.withoutProof} without a Plex match`;
           row.append(link,element('span',` · ${detail}${item.retrying?` · ${item.retrying} waiting on another provider check`:''}`));
           list.append(row);

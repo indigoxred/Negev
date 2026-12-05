@@ -5,7 +5,8 @@ import { initializeReleaseControl, readReleaseControl, updateReleaseControl, upd
 import { checkPreferredRelease, getPreferredFallback, closePreferredWaits, getPreferredWait } from '../acquisition/preferred-release.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { hasStatedRegularEpisodes } from '../catalogue/stated-episode-count.mjs';
-import { createRequestGroupLedger, exactActiveGroupRequest, hasLinkedPackForChild,
+import { createReleaseDateRecheck } from './release-date-recheck.mjs';
+import { createRequestGroupLedger, exactActiveGroupRequest, hasLinkedPackForChild, linkedPackForChildSql,
   installRequestGroupSchema } from './request-group-ledger.mjs';
 
 const REASON = 'awaiting_availability_evidence';
@@ -148,20 +149,33 @@ export function openRequestLedger(dbPath) {
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id`);
   const get = db.prepare(`SELECT id,requester_id,title,anidb_id,kind,monitor_future,watch_closed,cancelled_ms,eligible_after_ms,created_ms,status,reason
     FROM requests WHERE id=?`);
-  const listOwnRequests = (view, requesterId, beforeId, limit) => {
-    const viewFilter = view === 'watching' ? 'AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL'
-      : view === 'history' ? 'AND (monitor_future=0 OR watch_closed=1 OR cancelled_ms IS NOT NULL)' : '';
-    return db.prepare(`SELECT r.id FROM requests r WHERE requester_id=? AND r.id<?
-      AND NOT ${uncertainRequestOwnerSql(db, 'r')} ${viewFilter} ORDER BY r.id DESC LIMIT ?`)
-      .all(requesterId, beforeId, limit);
+  const listPageRows = ({ view, scope, requesterId, beforeId, limit }) => {
+    const viewFilter = view === 'watching' ? 'AND r.monitor_future=1 AND r.watch_closed=0 AND r.cancelled_ms IS NULL'
+      : view === 'history' ? 'AND (r.monitor_future=0 OR r.watch_closed=1 OR r.cancelled_ms IS NOT NULL)' : '';
+    const uncertain = uncertainRequestOwnerSql(db, 'r');
+    const blocked = acquisitionCancellationBlockSql('r.id');
+    const owners = scope === 'mine' ? 'AND r.requester_id=? AND NOT ' + uncertain : '';
+    return db.prepare(`SELECT r.*, ${uncertain} AS uncertain,
+      (SELECT json_group_array(episode_id) FROM (
+        SELECT t.episode_id FROM request_targets rt JOIN targets t ON t.id=rt.target_id
+        WHERE rt.request_id=r.id ORDER BY t.episode_id)) AS episode_ids,
+      CASE WHEN r.cancelled_ms IS NOT NULL OR ${uncertain} THEN 0
+        ELSE NOT (${linkedPackForChildSql(db, 'r.id')} OR ${blocked}) END AS can_cancel
+      FROM requests r WHERE r.id<? ${owners} ${viewFilter} ORDER BY r.id DESC LIMIT ?`)
+      .all(beforeId, ...(scope === 'mine' ? [requesterId] : []), limit + 1);
   };
+  const presentRequest = (row, episodeIds, uncertain, canCancel) => ({
+    id: row.id, requesterId: uncertain ? null : row.requester_id, anidbId: row.anidb_id,
+    ...(uncertain ? { ownershipUncertain: true } : {}),
+    ...(row.title === null ? {} : { title: row.title }),
+    kind: row.kind, monitorFuture: Boolean(row.monitor_future),
+    watchClosed: Boolean(row.watch_closed), canCancel, episodeIds,
+    status: row.cancelled_ms === null ? row.status : 'cancelled',
+    ...(row.eligible_after_ms === null ? {} : { eligibleAfterMs: row.eligible_after_ms }),
+    reason: row.reason, createdMs: row.created_ms,
+  });
   const ownershipUncertain = requestId => Boolean(db.prepare(`SELECT 1 FROM requests r
     WHERE r.id=? AND ${uncertainRequestOwnerSql(db, 'r')}`).get(requestId));
-  const listAllRequests = db.prepare(`SELECT id FROM requests WHERE id<? ORDER BY id DESC LIMIT ?`);
-  const listAllWatching = db.prepare(`SELECT id FROM requests WHERE id<?
-    AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL ORDER BY id DESC LIMIT ?`);
-  const listAllHistory = db.prepare(`SELECT id FROM requests WHERE id<?
-    AND (monitor_future=0 OR watch_closed=1 OR cancelled_ms IS NOT NULL) ORDER BY id DESC LIMIT ?`);
   const countRequests = db.prepare('SELECT COUNT(*) AS count FROM requests');
   const countTargets = db.prepare('SELECT COUNT(*) AS count FROM targets');
   const watchRow = db.prepare('SELECT anidb_id,kind,monitor_future,watch_closed,cancelled_ms FROM requests WHERE id=?');
@@ -184,17 +198,17 @@ export function openRequestLedger(dbPath) {
   const cancel = db.prepare('UPDATE requests SET cancelled_ms=? WHERE id=? AND requester_id=? AND cancelled_ms IS NULL');
   const attemptTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_attempts'");
   const unlistedReleaseTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_unlisted_releases'");
-  let hasAnyAttempt, hasBlockingAttempt;
+  function acquisitionCancellationBlockSql(requestIdExpression) {
+    if (!attemptTable.get()) return '0';
+    const protectedAttempt = unlistedReleaseTable.get()
+      ? 'AND NOT EXISTS (SELECT 1 FROM acquisition_unlisted_releases u WHERE u.attempt_id=a.id)' : '';
+    return `EXISTS (SELECT 1 FROM acquisition_attempts a WHERE a.request_id=${requestIdExpression}
+      ${protectedAttempt})`;
+  }
   function acquisitionBlocksCancellation(requestId) {
-    if (hasBlockingAttempt) return Boolean(hasBlockingAttempt.get(requestId));
-    if (!attemptTable.get()) return false;
-    if (!unlistedReleaseTable.get()) {
-      hasAnyAttempt ??= db.prepare("SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1");
-      return Boolean(hasAnyAttempt.get(requestId));
-    }
-    hasBlockingAttempt ??= db.prepare(`SELECT 1 FROM acquisition_attempts a WHERE a.request_id=?
-      AND NOT EXISTS (SELECT 1 FROM acquisition_unlisted_releases u WHERE u.attempt_id=a.id) LIMIT 1`);
-    return Boolean(hasBlockingAttempt.get(requestId));
+    const blocked = acquisitionCancellationBlockSql('r.id');
+    return db.prepare(`SELECT ${blocked} AS blocked FROM requests r WHERE r.id=?`)
+      .get(requestId)?.blocked === 1;
   }
   const readAiringCursor = db.prepare('SELECT after_id FROM airing_poll_cursor WHERE id=1');
   const updateAiringCursor = db.prepare('UPDATE airing_poll_cursor SET after_id=? WHERE id=1 AND after_id=?');
@@ -214,7 +228,8 @@ export function openRequestLedger(dbPath) {
   }
 
   function submitRequest({ requesterId, requestKey, commandKey = null, intent, nowMs,
-    releaseMode = 'auto', initialReleaseControl = null, eligibleAfterMs = null }, includeUngroupedReuse = false) {
+    releaseMode = 'auto', initialReleaseControl = null, eligibleAfterMs = null,
+    reuseActiveEpisode = false }, includeUngroupedReuse = false) {
     if (!['auto','manual','auto_review'].includes(releaseMode)) throw new TypeError('Invalid release mode');
     if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
         typeof requestKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(requestKey) ||
@@ -238,12 +253,18 @@ export function openRequestLedger(dbPath) {
         ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
         targetIds: findLinks.all(existing.id).map((row) => row.id), created: false };
     }
-    const groupRequestId = exactActiveGroupRequest(db, requesterId, item, includeUngroupedReuse);
+    const reuseExact = reuseActiveEpisode === true && item.kind === 'series' &&
+      !item.monitorFuture && item.episodeIds.length === 1 && releaseMode === 'auto' &&
+      initialReleaseControl === null;
+    const groupRequestId = exactActiveGroupRequest(db, requesterId, item,
+      includeUngroupedReuse || reuseExact);
     if (groupRequestId !== null) {
       if (initialReleaseControl !== null) return held('request_exists_open_saved');
       saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId);
+      const savedDue = db.prepare('SELECT eligible_after_ms FROM requests WHERE id = ?')
+        .get(groupRequestId).eligible_after_ms;
       return { state: 'held', reason: REASON, requestId: groupRequestId,
-        ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
+        ...(savedDue === null ? {} : { eligibleAfterMs: savedDue }),
         targetIds: findLinks.all(groupRequestId).map(row => row.id), created: false };
     }
     if (item.kind === 'series' && item.monitorFuture) {
@@ -281,6 +302,7 @@ export function openRequestLedger(dbPath) {
 
   return {
     ...createRequestGroupLedger(db, transact, submitRequest),
+    ...createReleaseDateRecheck(db, transact),
     cancelRequest({ requesterId, requestId, nowMs }) {
       if (![requesterId, requestId].every((id) => Number.isSafeInteger(id) && id > 0) ||
           !Number.isSafeInteger(nowMs) || nowMs < 0) {
@@ -306,11 +328,11 @@ export function openRequestLedger(dbPath) {
           !['mine', 'all'].includes(scope)) {
         throw new TypeError('Invalid request history page');
       }
-      const all = view === 'watching' ? listAllWatching :
-        view === 'history' ? listAllHistory : listAllRequests;
-      const rows = scope === 'all' ? all.all(beforeId, limit + 1)
-        : listOwnRequests(view, requesterId, beforeId, limit + 1);
-      const items = rows.slice(0, limit).map((row) => this.getRequest(row.id));
+      const rows = listPageRows({ view, scope, requesterId, beforeId, limit });
+      const visible = rows.slice(0, limit);
+      if (visible.length === 0) return { items: [], nextBeforeId: null };
+      const items = visible.map(row => presentRequest(row, JSON.parse(row.episode_ids),
+        Boolean(row.uncertain), Boolean(row.can_cancel)));
       return { items, nextBeforeId: rows.length > limit ? items.at(-1).id : null };
     },
     getAiringCursor() { return readAiringCursor.get().after_id; },
@@ -432,15 +454,8 @@ export function openRequestLedger(dbPath) {
       const uncertain = row?.watch_closed === 1 && ownershipUncertain(requestId);
       const canCancel = row?.cancelled_ms === null && !uncertain && !hasLinkedPackForChild(db, requestId) &&
         !acquisitionBlocksCancellation(requestId);
-      return row ? { id: row.id, requesterId: uncertain ? null : row.requester_id, anidbId: row.anidb_id,
-        ...(uncertain ? { ownershipUncertain: true } : {}),
-        ...(row.title === null ? {} : { title: row.title }),
-        kind: row.kind, monitorFuture: Boolean(row.monitor_future),
-        watchClosed: Boolean(row.watch_closed), canCancel,
-        episodeIds: findLinks.all(row.id).map((link) => link.episode_id),
-        status: row.cancelled_ms === null ? row.status : 'cancelled',
-        ...(row.eligible_after_ms === null ? {} : { eligibleAfterMs: row.eligible_after_ms }),
-        reason: row.reason, createdMs: row.created_ms } : null;
+      return row ? presentRequest(row, findLinks.all(row.id).map(link => link.episode_id),
+        uncertain, canCancel) : null;
     },
     getReleaseControl(id,nowMs=Date.now()) { return readReleaseControl(db,id,nowMs); },
     updateReleasePreference(id,revision,preference,nowMs=Date.now()) {

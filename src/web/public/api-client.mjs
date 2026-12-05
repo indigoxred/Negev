@@ -1,4 +1,5 @@
 import { createCatalogueReadPacer } from './search-pages.mjs';
+import { isSavedRequestReceipt } from './request-feedback.mjs';
 
 // Owns authenticated API requests and catalogue pacing. Construction does not register event handlers.
 export function createApiClient({ clearWorkspace, requestKeys, sessionResponses, state, refreshSession, fetch = globalThis.fetch }) {
@@ -7,7 +8,7 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
 
   async function api(url, options = {}) {
     cancelSupersededCatalogueReads();
-    const { catalogueCurrent, ...fetchOptions } = options;
+    const { catalogueCurrent, catalogueForeground = false, catalogueOnStart, ...fetchOptions } = options;
     const pacer = /^\/api\/seasons(?:\?|$)/.test(url) ? cataloguePacers.seasons :
       /^\/api\/library(?:\?|$)/.test(url) ? cataloguePacers.library : null;
     const userId = state.user?.id;
@@ -25,11 +26,12 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, headers, signal });
       // Provider budgets apply even when an obsolete body read is cancelled.
       if (pacer && [429, 503].includes(response.status)) pacer.defer(response.headers.get('Retry-After'), response.status === 429 ? 60_000 : 5000);
-      const data = await response.json().catch(error => {
+      const body = await response.json().catch(error => {
         if (signal?.aborted) throw error;
         return {};
       });
       signal?.throwIfAborted();
+      const data = body && typeof body === 'object' ? body : {};
       const adultAllowed = response.headers?.get('x-negev-adult-allowed');
       if (url !== '/api/session' && typeof refreshSession === 'function' &&
           sessionResponses.isCurrent(session) && state.user?.id === userId &&
@@ -54,9 +56,20 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
         error.status = response.status; error.reason = data.reason; error.field = data.field;
         error.retryAfter = response.headers?.get('Retry-After'); throw error;
       }
+      if (url === '/api/requests' && fetchOptions.method === 'POST' &&
+          !isSavedRequestReceipt(data)) {
+        throw Object.assign(new Error('Request save could not be confirmed'), {
+          reason: 'request_receipt_unconfirmed',
+        });
+      }
       return data;
     };
-    return pacer ? pacer.run(read, catalogueCurrent ?? (() => sessionResponses.isCurrent(session) && state.user?.id === userId)) : read();
+    return pacer ? pacer.run(signal => {
+      catalogueOnStart?.();
+      return read(signal);
+    }, catalogueCurrent ??
+      (() => sessionResponses.isCurrent(session) && state.user?.id === userId),
+    { foreground: catalogueForeground }) : read();
   }
   api.cancelSupersededCatalogueReads=cancelSupersededCatalogueReads;
   return { api, cancelSupersededCatalogueReads };

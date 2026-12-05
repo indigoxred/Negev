@@ -1,5 +1,7 @@
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, mkdir, writeFile, stat, rename, utimes, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -686,3 +688,198 @@ test('same Shoko ID does not attribute another public inode to the published cop
   assert.equal(result.state,'awaiting_plex',JSON.stringify(result));assert.equal(ledger.getAttemptStatus(x.attemptId),'pending');
  }finally{ledger.close();x.moves.close();x.acquisition.close();await rm(x.root,{recursive:true,force:true});}
 });
+
+for (const knownId of [false, true]) {
+  test('a resumed moved lookup refreshes a ' + (knownId ? 'known competitor’s changed path' : 'new basename competitor'), async () => {
+    const x = await fixture({ count: 1 });
+    let ledger = x.rescan;
+    try {
+      const [video] = x.files;
+      const basename = path.posix.basename(video.name);
+      const published = path.join(x.root, 'Anime', basename);
+      const competitor = path.join(x.root, 'Competitor', basename);
+      await mkdir(path.dirname(published));
+      await mkdir(path.dirname(competitor));
+      await rename(path.join(x.root, 'original.mkv'), published);
+      const row = (id, dirs) => ({
+        ID: id, Size: video.size,
+        Locations: dirs.map(dir => ({ AbsolutePath: '/pure/' + dir + '/' + basename, IsAccessible: true })),
+        SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }],
+      });
+      const original = row(81, ['Missing', 'Anime']);
+      const alternate = row(82, ['Competitor']);
+      let exactAlternate = row(82, ['Previous location']);
+      let clock = 1_000_000;
+      let expanded = false;
+      let episodePending = false;
+      let readsOverlapped = false;
+      const tick = () => processShokoRescan({
+        item: ledger.listDue({ nowMs: clock })[0], ledger, nowMs: clock, now: () => clock,
+        importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
+        readQueue: async () => ({ state: 'queue_idle_unverified' }),
+        readFile: async ({ sourcePath }) => {
+          if (sourcePath !== '/' + basename) return [];
+          if (!expanded) return [original];
+          readsOverlapped ||= episodePending;
+          exactAlternate = alternate;
+          return [original, alternate];
+        },
+        findFileIds: async () => {
+          episodePending = true;
+          await Promise.resolve();
+          episodePending = false;
+          return { fileIds: knownId ? [81, 82] : [81], fingerprint: 'a'.repeat(64) };
+        },
+        readFileById: async ({ fileId }) => fileId === 81 ? original : exactAlternate,
+        probeImpl: async input => {
+          const result = await probePureMovedFile(input);
+          if (!expanded && path.dirname(input.filePath).endsWith('Missing')) clock += 2_100;
+          return result;
+        },
+        rescan: async () => assert.fail('ambiguous observation must not dispatch'),
+        verifyPlex: async () => assert.fail('ambiguous observation must not reach Plex'),
+      });
+      assert.equal((await tick()).reason, 'shoko_recovery_continuation');
+      assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      ledger.close();
+      ledger = openShokoRescanLedger(x.dbPath);
+      await link(published, competitor);
+      expanded = true;
+      clock += 120_000;
+      assert.equal((await tick()).reason, 'shoko_recovery_continuation');
+      assert.equal(readsOverlapped, true);
+      assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      clock += 120_000;
+      assert.equal((await tick()).state, 'rescan_unresolved');
+      assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      assert.equal(ledger.getAttemptStatus(x.attemptId), 'review');
+    } finally {
+      ledger.close(); x.moves.close(); x.acquisition.close();
+      await rm(x.root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
+  ['reaches later locations after restarting through two slow batches', false, false],
+  ['rechecks a directory that gains a hardlink', true, false],
+  ['continues after the last negative itself exhausts the turn', false, true],
+  ['rechecks a hardlink added after the last negative exhausted the turn', true, true],
+  ['rejects a hardlink introduced during the last positive probe', true, false, 'positive'],
+  ['rejects a hardlink introduced during the last source-absence check', true, false, 'source'],
+  ['waits when the source reappears during the last positive probe', false, false, 'source-return'],
+  ['closes the final ambiguity check with one quick negative', true, false, 'positive', true],
+  ['links normally with one quick negative and no competitor', false, false, null, true],
+]) {
+  test('bounded final Shoko recheck ' + scenario, async () => {
+    const x = await fixture({ count: 1 });
+    let ledger = x.rescan;
+    const originalLstat = fs.lstat;
+    try {
+      const [video] = x.files;
+      const name = path.basename(video.name);
+      const published = path.join(x.root, 'Anime', name);
+      await mkdir(path.dirname(published));
+      await rename(path.join(x.root, 'original.mkv'), published);
+      const dirs = Array.from({ length: shortMisses ? 1 : 17 }, (_, i) => 'Miss-' + i);
+      const firstMiss = path.join(x.root, dirs[0], name);
+      await mkdir(path.dirname(firstMiss));
+      const row = (id, directories) => ({
+        ID: id, Size: video.size,
+        Locations: directories.map(dir => ({ AbsolutePath: '/pure/' + dir + '/' + name, IsAccessible: true })),
+        SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }],
+      });
+      const rows = [row(81, ['Anime']), row(82, dirs)];
+      let timeMs = 1_000_000;
+      const lastLocation = path.join(x.root, dirs.at(-1), name);
+      const secondSlowLocation = shortMisses ? null : path.join(x.root, dirs[8], name);
+      let lastProbes = 0;
+      let positiveProbes = 0;
+      let linkedDuringCheck = false;
+      const raceAt = async step => {
+        if (linkedDuringCheck) return;
+        if (lateHardlink === 'source-return' && step === 'positive') {
+          const source = path.join(x.root, 'Import', 'negev-' + x.attemptId + '-' + 'a'.repeat(16),
+            ...video.name.split('/'));
+          await mkdir(path.dirname(source), { recursive: true });
+          await link(published, source);
+        } else if (lateHardlink === step) await link(published, firstMiss);
+        else return;
+        linkedDuringCheck = true;
+      };
+      fs.lstat = async (file, ...args) => {
+        if (positiveProbes === 2 && file.startsWith(path.join(x.root, 'Import') + path.sep)) {
+          await raceAt('source');
+        }
+        if (!shortMisses && (file === firstMiss || file === secondSlowLocation)) timeMs += 2_100;
+        if (file === lastLocation) {
+          lastProbes++;
+          if (slowLast) timeMs += 8_100;
+        }
+        return originalLstat(file, ...args);
+      };
+      syncBuiltinESMExports();
+      const tick = async () => {
+        const result = await processShokoRescan({
+          item: ledger.listDue({ nowMs: timeMs })[0], ledger, nowMs: timeMs, now: () => timeMs,
+          importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
+          readQueue: async () => ({ state: 'queue_idle_unverified' }),
+          readFile: async ({ sourcePath }) => sourcePath === '/' + name ? rows : [],
+          findFileIds: async () => ({ fileIds: [81, 82], fingerprint: 'a'.repeat(64) }),
+          readFileById: async ({ fileId }) => rows.find(row => row.ID === fileId),
+          probeImpl: async ({ filePath }) => {
+            if (filePath === published && ++positiveProbes === 2) await raceAt('positive');
+            try {
+              const actual = await stat(filePath, { bigint: true });
+              return { state: 'candidate', candidateKey: [actual.dev, actual.ino, actual.size, actual.mtimeNs].join(':') };
+            } catch (error) {
+              if (error.code === 'ENOENT') return { state: 'missing' };
+              throw error;
+            }
+          },
+          rescan: async () => assert.fail('unexpected rescan'),
+          verifyPlex: async ({ fileId }) => ({ state: 'available', fileId }),
+        });
+        ledger.close();
+        ledger = openShokoRescanLedger(x.dbPath);
+        timeMs += 120_000;
+        return result;
+      };
+      if (!shortMisses) {
+        assert.equal((await tick()).reason, 'shoko_recovery_continuation');
+        assert.equal(lastProbes, 0);
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+        if (addHardlink && !slowLast && !lateHardlink) await link(published, firstMiss);
+        assert.equal((await tick()).reason, 'shoko_recovery_continuation');
+      }
+      let result = await tick();
+      if (slowLast) {
+        assert.equal(result.reason, 'shoko_recovery_continuation');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+        if (addHardlink) await link(published, firstMiss);
+        result = await tick();
+      }
+      assert.equal(lastProbes, 1);
+      if (lateHardlink === 'source-return') {
+        assert.equal(linkedDuringCheck, true);
+        assert.equal(result.reason, 'shoko_processing');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      } else if (addHardlink) {
+        if (lateHardlink) assert.equal(linkedDuringCheck, true);
+        assert.equal(result.reason, 'shoko_recovery_continuation');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+        result = await tick();
+        assert.equal(result.state, 'rescan_unresolved');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      } else {
+        assert.equal(result.state, 'linked');
+        assert.equal(ledger.getFile(x.attemptId, video.name)?.fileId, 81);
+      }
+    } finally {
+      fs.lstat = originalLstat;
+      syncBuiltinESMExports();
+      ledger.close(); x.moves.close(); x.acquisition.close();
+      await rm(x.root, { recursive: true, force: true });
+    }
+  });
+}

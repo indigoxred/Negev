@@ -58,3 +58,59 @@ test('partial tracked metadata response cannot cross a session change',async()=>
  assert.equal(visibilityWrites,0);
  assert.doesNotMatch(byId('tracked-titles-list').textContent,/Private old response|Old English/);
 });
+
+test('a session reset clears the already-rendered private tracked list immediately', async()=>{
+ const state={user:{id:7},searchItems:new Map([[42,{anidbId:42,title:'Private title'}]]),airingPreferences:{mode:'custom',trackedAnidbIds:[42]}};
+ const nodes=new Map(),byId=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)};
+ const panel=byId('tracked-titles');panel.open=true;
+ const epoch=createResponseEpoch(),gate=Promise.withResolvers();
+ const controller=createTrackingController({state,byId,element,document:{querySelectorAll:()=>[]},sessionResponses:epoch,api:()=>gate.promise,markAdult:row=>row});
+ controller.renderTrackedTitles();
+ assert.match(byId('tracked-titles-list').textContent,/Private title/);
+ epoch.invalidate();state.airingPreferences=null;state.user={id:8};
+ controller.resetTracking();
+ assert.equal(panel.open,false);
+ assert.equal(byId('tracked-count').textContent,'');
+ assert.equal(byId('tracked-titles-list').children.length,0);
+ gate.resolve({state:'display',title:'Late private title'});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(byId('tracked-titles-list').children.length,0);
+});
+
+test('tracked metadata shares the minute budget and offers recovery after a provider rate limit', async () => {
+  const { createCatalogueReadPacer } = await import('../src/web/public/search-pages.mjs');
+  let time = 0;
+  const reads = [];
+  const pacer = createCatalogueReadPacer({ burst: 4, now: () => time,
+    sleep: async ms => { time += ms; } });
+  const state = { user: { id: 7 }, searchItems: new Map(),
+    airingPreferences: { mode: 'custom', trackedAnidbIds: Array.from({ length: 40 }, (_, i) => 100 + i) } };
+  const nodes = new Map(), byId = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  byId('tracked-titles').open = true;
+  const controller = createTrackingController({ state, byId, element,
+    document: { querySelectorAll: () => [] }, markAdult: row => row, applyAdultVisibility() {},
+    sessionResponses: createResponseEpoch(), displayPacer: pacer,
+    api: async url => {
+      const id = Number(url.split('/').at(-2));
+      reads.push([id, time]);
+      if (reads.length === 1) throw Object.assign(new Error('rate limit'), { status: 429, retryAfter: '65' });
+      return { state: 'display', anidbId: id, title: 'Title ' + id,
+        englishTitle: null, chineseProduction: false, restricted: false };
+    },
+  });
+  controller.renderTrackedTitles();
+  const list = byId('tracked-titles-list');
+  await list.children.at(-1).click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 40);
+  assert.equal(reads[1][1], 65_000);
+  for (const [, at] of reads) assert.ok(reads.filter(([, time]) => time >= at && time < at + 60_000).length <= 10);
+  const row = list.children[0];
+  assert.equal(row.querySelectorAll('button').at(-1).hidden, false);
+  await row.querySelectorAll('button').at(-1).click();
+  assert.equal(state.searchItems.get(100).title, 'Title 100');
+  assert.equal(row.querySelectorAll('button').at(-1).hidden, true);
+});

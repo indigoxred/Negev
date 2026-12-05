@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
 import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisition-request-processor.mjs';
 import { fixture, release, NOW } from './helpers/season-workflow.mjs';
 
@@ -190,4 +191,64 @@ test('an incomplete search cannot release an unsent reservation, and a returning
   assert.notEqual(result.attemptId, 1);
   assert.equal(worker.added.length, 1);
   assert.equal(worker.requests.getRequest(worker.requestId).canCancel, false);
+});
+async function enableFutureOnly(worker) {
+  const { requestId, requests } = worker;
+  const current = requests.getReleaseControl(requestId);
+  assert.equal(requests.updateReleaseControl(requestId, current.revision,
+    { mode: 'manual', phase: 'selecting' }, NOW).state, 'updated');
+  const selection = createReleaseSelection({ requests, now: () => NOW,
+    loadDetail: async () => worker.detail,
+    readPublicCoverage: async request => {
+      const availableEpisodeIds = request.episodeIds.filter(id => worker.available.has(id));
+      return { targetCount: request.episodeIds.length,
+        verifiedTargets: availableEpisodeIds.length, availableEpisodeIds };
+    },
+  });
+  const switched = await selection.autoPickFuture(requestId, requests.getReleaseControl(requestId).revision);
+  assert.equal(switched.state, 'updated', JSON.stringify(switched));
+  return switched.control.futureOnlyExcludedEpisodeIds;
+}
+
+test('Future Auto-Pick excludes an aired episode omitted from the original watch even after ownership is withdrawn', async t => {
+  const worker = await fixture(t, { wholeShow: true, episodes: 1, owned: [1],
+    items: [release('old', '[G] Example - 01 1080p')] });
+  assert.deepEqual(worker.requests.getRequest(worker.requestId).episodeIds, []);
+  assert.deepEqual(await enableFutureOnly(worker), [1001]);
+  worker.requests.advanceAiring({ requestId: worker.requestId,
+    detail: worker.detail, releaseState: 'airing', today: '2026-11-23' });
+  worker.reopen();
+  worker.available.delete(1001);
+  assert.equal((await worker.run()).state, 'held');
+  assert.deepEqual(worker.added, []);
+  assert.deepEqual(worker.started, []);
+});
+
+for (const [layout, names, expected] of [
+  ['separate files', ['Example S01E01.mkv', 'Example S01E02.mkv'], true],
+  ['standalone', ['Example S01E02.mkv'], true],
+  ['joined file', ['Example - 01-02.mkv'], false],
+]) test(`Future Auto-Pick keeps its original consent with ${layout}`, async t => {
+  const worker = await fixture(t, { owned: [1], registered: true,
+    items: [{ ...release('new', '[G] Example - 02 1080p'), names }] });
+  worker.detail.episodes[1].airDate = '2026-11-24';
+  assert.deepEqual(await enableFutureOnly(worker), [1001]);
+  assert.deepEqual(worker.requests.advanceAiring({ requestId: worker.requestId, detail: worker.detail,
+    releaseState: 'airing', today: '2026-11-23' }).addedEpisodeIds, []);
+  assert.deepEqual(worker.requests.advanceAiring({ requestId: worker.requestId, detail: worker.detail,
+    releaseState: 'airing', today: '2026-11-24' }).addedEpisodeIds, [1002]);
+  worker.reopen();
+  worker.available.delete(1001);
+  worker.setClock(NOW + 86_400_000);
+  const outcome = await worker.run();
+  if (!expected) {
+    assert.equal(outcome.state, 'held', JSON.stringify(outcome));
+    assert.deepEqual(worker.added, []);
+    assert.deepEqual(worker.started, []);
+    return;
+  }
+  assert.equal(outcome.state, 'stopped_observed', JSON.stringify({ outcome, previews: worker.previews }));
+  assert.equal((await worker.runStart(outcome.attemptId)).state, 'start_unknown');
+  assert.deepEqual(worker.startPriorities[0],
+    names.map(name => ({ name, priority: name.includes('E02') ? 1 : 0 })));
 });

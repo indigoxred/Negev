@@ -30,7 +30,8 @@ import { reconcilePendingRemoval } from '../acquisition/reconcile-pending-remova
 import { listOperationalReview } from '../acquisition/operational-review.mjs';
 import { deleteAccount as deleteAccountData } from '../auth/delete-account.mjs';
 import { createHeldRequestSubmitter, requestReleaseState } from '../requests/submit-held-request.mjs';
-import { checkStoryExtraRelease, createStoryExtrasReader, readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
+import { checkStoryExtraRelease, createStoryExtrasReader, readRequestedReleaseDate,
+  readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
 import { checkSelectedExtraOwnership, createStoryExtrasService } from './story-extras-service.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { openHydrationLedger } from '../catalogue/hydration-ledger.mjs';
@@ -57,7 +58,7 @@ import { readAniDbRelatedTitles } from '../catalogue/shoko-related-titles.mjs';
 import { readAniDbRelatedTitles as readArchiveRelatedTitles,
   createCachedDisplayRelations, readDisplayRelations } from
   '../catalogue/anidb-related-titles.mjs';
-import { loadAniDbDetail } from '../catalogue/shoko-detail.mjs';
+import { loadAniDbDetail, readAniDbEpisode } from '../catalogue/shoko-detail.mjs';
 import { createStoryRelationReader } from '../catalogue/story-relations.mjs';
 import { requestAniDbHydration } from '../catalogue/shoko-hydration.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
@@ -378,6 +379,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       archive: (input) => rawDetailReader.read(input),
       shoko: (input) => metadata.run(() => loadDetail(input)),
     });
+    const readCurrentEpisode = input => metadata.run(() => readAniDbEpisode({
+      baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...input, fetchImpl,
+    }));
     const authorizeRequest = createAcquisitionAccess({
       today,
       readRequest: id => requests.getRequest(id),
@@ -385,10 +389,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readUser: userId => accounts.getActiveUser({ userId }),
       readBonuses: attemptId => acquisitions.getBonusPlan(attemptId),
       loadDetail: input => loadCurrentDetail(input),
+      readEpisode: readCurrentEpisode,
       checkSelectedExtras: async ({ requestId, attemptId }) => {
         const targets = acquisitions.getSelectedExtraTargets?.({ requestId, attemptId });
         if (!targets?.length) return null;
-        const release = await checkStoryExtraRelease({ targets, loadPage: loadCurrentDetail, today: today() });
+        const release = await checkStoryExtraRelease({ targets, loadPage: loadCurrentDetail,
+          readEpisode: readCurrentEpisode, today: today() });
         if (release.state === 'held') return release;
         const ownership = await checkSelectedExtraOwnership([...new Set(targets.map(target => target.anidbId))],
           { allowedAnidbIds: acquisitionAllowedAnidbIds, ownershipGate: acquisitionOwnershipGate });
@@ -433,7 +439,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const directWorker = createDirectAvailabilityWorker({ queue: directAvailability,
       now, requireProof: true,
       onRecordedAvailable,
-      observeTarget: async (target) => {
+      backgroundDisposition: (target) => {
+        const roster = rawDetailReader.cachedEpisodeIndex(target.anidbId, { includeSpecials: true }) ??
+          libraryEpisodeIndex?.get(target.anidbId);
+        return roster?.supplementalIds?.includes(target.episodeId) ? 'supplemental' : null;
+      },
+      observeTarget: async (target, { routine } = {}) => {
         if (!plexObserver) return { state: 'unknown' };
         if (inventory.getObservedFileIds(target).length === 0) {
           return { state: 'unknown' };
@@ -442,6 +453,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           anidbId: target.anidbId, page: 1 }));
         if (detail?.state === 'busy') return detail;
         if (detail?.state !== 'details') return { state: 'unknown' };
+        if (routine && detail.episodes?.some(episode => episode.id === target.episodeId &&
+            (episode.type === 'Credit' || episode.type === 'Trailer'))) {
+          return { state: 'unknown', backgroundDisposition: 'supplemental' };
+        }
         return observeCurrentPublic({ ...target, kind: detail.kind },
           undefined, true);
       } });
@@ -482,11 +497,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     }) : null;
     const titleWorker = titleChecks ? createTitleCheckWorker({
       ledger: titleChecks, now,
-      onRecordedAvailable: (proof, target, outcome) => {
-        if (fileProofs?.getCurrent(target).state !== 'available') {
-          onRecordedAvailable(proof, target, outcome);
-        }
-      },
+      onRecordedAvailable,
       loadDetail: (input) => metadata.run(() => loadDetail(input)),
       observeTarget: (target) => observeCurrentPublic(target, undefined, true),
     }) : null;
@@ -684,7 +695,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
       readReselectionRequired:id=>acquisitions?.needsLegacyReleaseReselection(id)===true,
       loadDetail:input=>loadCurrentDetail(input),
-      wake:id=>acquisitionRuntime?.wakeRequest(id),now }):undefined;
+      wake:id=>acquisitionRuntime?.wakeRequest(id),now,today }):undefined;
     releasePreviews = releaseSelection ? createReleasePreviews({requests,prepare:preparePreview,now,
       selectionOptions:{discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
         loadDetail:input=>loadCurrentDetail(input)},
@@ -946,6 +957,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             : withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               ...(sourceStatus.cacheWriteFailed ? { catalogueCacheWriteFailed: true } : {}) });
         }
+        // The fallback's approximate paging cannot prove an exact one-letter match.
+        if (query.length === 1) return { state: 'results', total: 0, page, items: [],
+          catalogueSource: 'shoko_cache', catalogueStale: true };
         const result = await metadata.run(() => searchAniDbTitles({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, query, page, fetchImpl,
         }));
@@ -978,23 +992,25 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ]);
         if (!Array.isArray(schedule.items)) return schedule;
         const tracked = new Set(airingPreference?.trackedAnidbIds ?? []);
-        const items = schedule.items.map((item) => ({ ...item,
+        const libraryTitles = airingPreference?.mode === 'library'
+          ? new Set(fileProofs?.getCurrentTitleIds() ?? []) : null;
+        const items = schedule.items.filter(item => airingPreference?.mode === 'custom'
+          ? tracked.has(item.anidbId) : !libraryTitles || libraryTitles.has(item.anidbId)).map((item) => ({ ...item,
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
           chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
           libraryPresence: libraryPresenceForTitle(item.anidbId) }));
-        return { ...schedule, items: items.filter((item) =>
-          airingPreference?.mode === 'custom' ? tracked.has(item.anidbId)
-            : airingPreference?.mode === 'library'
-            ? item.libraryPresence.state === 'in_library' : true) };
+        return { ...schedule, items };
       },
       listSeasonalTitles: async ({ airingPreference, ...input }) => {
         await plexObserver?.ensureScope();
         const checkedMs = now();
         const presence = airingPreference ? libraryPresenceForTitle
           : (anidbId) => publicPresenceForTitle(anidbId, checkedMs);
-        const eligibleTitle = airingPreference?.mode === 'library'
-          ? (anidbId) => presence(anidbId).state === 'in_library'
-          : undefined;
+        let libraryTitles;
+        const eligibleTitle = airingPreference?.mode === 'library' ? anidbId => {
+          libraryTitles ??= new Set(fileProofs?.getCurrentTitleIds() ?? []);
+          return libraryTitles.has(anidbId);
+        } : undefined;
         const eligibleIds = airingPreference?.mode === 'custom'
           ? new Set(airingPreference.trackedAnidbIds) : undefined;
         const [page] = await Promise.all([
@@ -1049,17 +1065,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             detail.episodes.length > 100) return detail;
         const originalTitle = titleSource?.getTitle(detail.anidbId) ?? null;
         const scheduleAsOf = today();
-        const releaseState = requestReleaseState(detail, scheduleAsOf);
+        let releaseState = requestReleaseState(detail, scheduleAsOf);
         const scheduledEpisodes = detail.episodes.map(episode => episode.type === 'Special'
           ? { ...episode, requestReleaseDate: storyExtraReleaseDate(detail, episode, scheduleAsOf) }
           : episode);
-        const requestMode = detail.nextPage === null && detail.complete === true
-          ? { monitorFuture: ['airing', 'upcoming'].includes(releaseState) }
-          : {};
+        const requestMode = () => ({ monitorFuture: detail.kind === 'series' &&
+          ['airing', 'upcoming'].includes(releaseState) });
         // A confirmed future premiere has no public episode availability to
         // inspect. Keep the request/watch path, but skip Plex evidence work.
         if (releaseState === 'upcoming' || !plexObserver) {
-          return { ...detail, originalTitle, releaseState, ...requestMode, scheduleAsOf,
+          return { ...detail, originalTitle, releaseState, ...requestMode(), scheduleAsOf,
             episodes: scheduledEpisodes };
         }
         await plexObserver.ensureScope();
@@ -1088,10 +1103,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                   apiKey: shokoApiKey, anidbId: detail.anidbId, page,
                   fetchImpl, timeoutMs: Math.min(600,
                     Math.max(1, Math.floor(remainingMs / 2))) })) }) :
-          detail.kind === 'series' && detail.nextPage === null
+          detail.kind === 'series' && detail.complete === true
             ? detail.episodes.filter((episode) => episode.type === 'Episode') : null);
         // A proof may expire or be withdrawn while metadata pages are read.
         const verifiedIds = publicAvailableIdsForTitle(detail.anidbId, now());
+        if (regularEpisodes) releaseState = requestReleaseState({ ...detail, complete: true, episodes: regularEpisodes }, scheduleAsOf);
         const regularIds = regularEpisodes?.map((episode) => episode.id) ?? null;
         const regularSeason = countVerifiedRegularEpisodes({ regularIds,
           verifiedIds });
@@ -1108,7 +1124,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const specialCoverage = specials?.length ? {
           total: specials.length, verified: specials.filter(episode => verifiedIds.has(episode.id)).length,
         } : null;
-        return { ...detail, originalTitle, releaseState, ...requestMode,
+        return { ...detail, originalTitle, releaseState, ...requestMode(),
           scheduleAsOf,
           ...(regularSeason === null ? {} : { regularSeason }),
           ...(regularSchedule === null ? {} : { regularSchedule }),
@@ -1134,7 +1150,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return publicAvailableIdsForTitle(target.anidbId,now()).has(target.episodeId)
           ? {state:'available'} : {state:'unknown'};
       },
-      listTitleChecks: titleChecks ? () => titleChecks.listWork(now()) : undefined,
+      listTitleChecks: titleChecks ? () => titleChecks.listWork(now()).map(item => ({
+        ...item, title: titleSource?.getTitle(item.anidbId) ??
+          titleRegistry.getTitle({ anidbId: item.anidbId }),
+      })) : undefined,
       startTitleCheck: titleChecks ? ({ anidbId, force, authorizeCommit }) =>
         authorizeCommit?.() ?? titleChecks.start({ anidbId, force, nowMs: now() }) : undefined,
       getTitleCheck: titleChecks ? async ({ anidbId, authorizeCommit }) => {
@@ -1514,8 +1533,19 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           inspectMounts, verifyStagingRoot, verifyShokoSource,
           realpathImpl, readPacer, fetchImpl, now,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
+          recheckRequestReleaseDate: async () => {
+            const candidate = requests.claimReleaseDateRecheck(now());
+            if (!candidate) return null;
+            let evidence;
+            try {
+              evidence = await readRequestedReleaseDate({ ...candidate, loadPage: loadCurrentDetail,
+                readEpisode: readCurrentEpisode, today: today(), nowMs: now() });
+            } catch { return null; }
+            return requests.saveReleaseDateRecheck(candidate, evidence) &&
+              (evidence.eligibleAfterMs === null || evidence.eligibleAfterMs <= now()) ? candidate.requestId : null;
+          },
           readSelectedBonusRelease: targets => readStoryExtraReleaseChecks({
-            targets, loadPage: loadCurrentDetail, today: today() }),
+            targets, loadPage: loadCurrentDetail, readEpisode: readCurrentEpisode, today: today() }),
           readRelatedTitles, readStoryRelations,
           shoko: { baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
             providerId: shokoProviderId },

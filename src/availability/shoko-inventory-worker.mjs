@@ -209,8 +209,6 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   const saveMetadataRecheck = db.prepare(`INSERT INTO shoko_inventory_metadata_rechecks(file_id,updated)
     VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET updated=excluded.updated,
     next_attempt_ms=CASE WHEN updated<>excluded.updated THEN 0 ELSE next_attempt_ms END`);
-  const oldestMetadataRechecks = db.prepare(`SELECT file_id AS fileId FROM shoko_inventory_metadata_rechecks
-    ORDER BY last_attempt,file_id LIMIT ?`);
   const markMetadataAttempt = db.prepare(`UPDATE shoko_inventory_metadata_rechecks
     SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM shoko_inventory_metadata_rechecks),next_attempt_ms=?
     WHERE file_id=?`);
@@ -301,7 +299,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     if (!floor || providerRevisionOlder(floor, deferred.updated)) saveProviderFloor.run(fileId, deferred.updated);
     clearMetadataRecheck.run(fileId);
   };
-  const invalidateProvenFile = (fileId, observedMs) => {
+  const invalidateDirectFile = (fileId, observedMs) => {
     if (!invalidateDirect) {
       const columns = new Set(db.prepare(
         'PRAGMA table_info(direct_availability_targets)').all()
@@ -315,7 +313,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       }
     }
     invalidateDirect?.run(observedMs, fileId);
+  };
+  const invalidateProvenFile = (fileId, observedMs) => {
+    invalidateDirectFile(fileId, observedMs);
     invalidateFileProof.invalidateFile(fileId);
+  };
+  const invalidateProvenFiles = invalidations => {
+    for (const [fileId, observedMs] of invalidations) invalidateDirectFile(fileId, observedMs);
+    invalidateFileProof.invalidateFiles([...invalidations.keys()]);
   };
   const retireInventoryFile = (fileId, observedMs) => {
     const previous = find.get(fileId);
@@ -339,7 +344,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       stored.pairsJson === JSON.stringify(sortInventoryPairs(item.pairs)) &&
       Boolean(readMetadataSignature.get(item.fileId)?.classification);
   };
-  function saveObservation(item, seenPass, observedMs, { omission = false, explicitLinks = false } = {}) {
+  function saveObservation(item, seenPass, observedMs, {
+    omission = false, explicitLinks = false, invalidations,
+  } = {}) {
     const previous = find.get(item.fileId);
     if (!omission && providerRevisionOlder(item.updated, getProviderRevision(item.fileId))) {
       // The page still proves this ID was present for omission reconciliation.
@@ -412,7 +419,8 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     if (previous && (identityChanged || hintChanged || metadataChanged)) {
       if (affectedPairs) {
         for (const target of affectedPairs) invalidateFileProof.invalidateEpisodeFile(target, item.fileId);
-      } else invalidateProvenFile(item.fileId, observedMs);
+      } else if (invalidations) invalidations.set(item.fileId, observedMs);
+      else invalidateProvenFile(item.fileId, observedMs);
     }
     if (rebaseRevision) invalidateFileProof.rebaseMultipartFileRevision({
       fileId: item.fileId, previous: previous.updated, updated: item.updated,
@@ -442,7 +450,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     removePairs.run(item.fileId);
     for (const pair of pairs) addPair.run(item.fileId, pair.anidbId, pair.episodeId);
   }
-  function applyExactMetadata({ version, attempts, floors }, observedMs, pageItems = []) {
+  function applyExactMetadata({ version, attempts, floors }, observedMs, invalidations, pageItems = []) {
     for (const [fileId, exact] of attempts) {
       if (!findMetadataRecheck.get(fileId) || (floors && floors.get(fileId) !== getProviderRevision(fileId))) continue;
       markMetadataAttempt.run(observedMs + METADATA_RETRY_MS, fileId);
@@ -454,7 +462,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       const includeHint = findHint.get(fileId) || (pageItem && Object.hasOwn(pageItem, 'hint'));
       const item = includeHint && validHint(exact.metadataHint)
         ? { ...fresh, hint: exact.metadataHint } : fresh;
-      saveObservation(item, seenPass, observedMs, { explicitLinks: exact.explicitLinks });
+      saveObservation(item, seenPass, observedMs, { explicitLinks: exact.explicitLinks, invalidations });
     }
   }
   return {
@@ -464,18 +472,28 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     recordExactMetadata(metadata, observedMs) {
       db.exec('BEGIN IMMEDIATE');
       try {
-        applyExactMetadata(metadata, observedMs);
+        const invalidations = new Map();
+        applyExactMetadata(metadata, observedMs, invalidations);
+        invalidateProvenFiles(invalidations);
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     readSavedMultipart: target => invalidateFileProof.readSavedMultipart(target),
-    getPageMetadataRechecks(items) {
-      const ids = new Set(oldestMetadataRechecks.all(PAGE_METADATA_BUDGET).map(row => row.fileId));
+    getPageMetadataRechecks(items, nowMs) {
+      const newlyChanged = [];
       for (const item of items) {
-        if (ids.size >= PAGE_METADATA_BUDGET) break;
-        if (needsPageMetadata(item)) ids.add(item.fileId);
+        if (newlyChanged.length >= PAGE_METADATA_BUDGET) break;
+        if (!needsPageMetadata(item)) continue;
+        const pending = findMetadataRecheck.get(item.fileId);
+        if (!pending || providerRevisionOlder(pending.updated, item.updated)) {
+          newlyChanged.push(item.fileId);
+        }
       }
-      return [...ids];
+      // Use part of the existing page budget for new revisions. Ordinary
+      // queued retries keep their deadline and receive the remaining turns.
+      const due = dueMetadataRechecks.all(nowMs, PAGE_METADATA_BUDGET).map(row => row.fileId);
+      return [...new Set([...newlyChanged.slice(0, PAGE_METADATA_BUDGET / 2),
+        ...due, ...newlyChanged])].slice(0, PAGE_METADATA_BUDGET);
     },
     getWitnessVersion: () => witnessRevisions.version(),
     hasWitnessMutation: (part, expectedVersion, target) => witnessRevisions.changed(part, expectedVersion, target),
@@ -746,11 +764,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         // tail changes the total. Continue the bounded traversal, but keep its
         // pass invalid for omission and feed-gap proof. Reordered/shifted pages
         // still contribute no observations and restart the traversal.
+        const invalidations = new Map();
         if (positivePage) {
           for (const item of result.items) {
             const deferred = metadata && findMetadataRecheck.get(item.fileId);
             if (!metadata || (!deferred && !needsPageMetadata(item))) {
-              saveObservation(item, current.pass, observedMs);
+              saveObservation(item, current.pass, observedMs, { invalidations });
               continue;
             }
             // A page still establishes presence. Treat omitted or malformed
@@ -762,14 +781,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
             }
             if (deferred && item.explicitLinks === true && item.state !== 'unverified' &&
                 find.get(item.fileId).pairsJson !== JSON.stringify(sortInventoryPairs(item.pairs))) {
-              saveObservation(item, current.pass, observedMs, { explicitLinks: true });
+              saveObservation(item, current.pass, observedMs, { explicitLinks: true, invalidations });
             } else {
               saveMetadataRecheck.run(item.fileId, item.updated);
             }
             markSeen.run(current.pass, item.fileId);
           }
         }
-        if (metadata) applyExactMetadata(metadata, observedMs, result.items);
+        if (metadata) applyExactMetadata(metadata, observedMs, invalidations, result.items);
         const retired = [];
         let retirementHeld;
         if (status === 'complete') {
@@ -790,13 +809,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
                 state: before.state, pairs: JSON.parse(before.pairsJson),
                 seenPass: before.seenPass, observedMs: before.observedMs };
               saveObservation({ fileId: old.fileId, updated: old.updated,
-                state: 'unverified', pairs: [] }, current.pass, observedMs, { omission: true });
+                state: 'unverified', pairs: [] }, current.pass, observedMs, { omission: true, invalidations });
               retired.push({ before: old, after: { ...old,
                 state: 'unverified', pairs: [], seenPass: current.pass,
                 observedMs } });
             }
           }
         }
+        invalidateProvenFiles(invalidations);
         updatePass.run(count, result.items.at(-1)?.fileId ?? pass.lastFileId,
           digest, status, current.pass);
         const abandonPass = status === 'invalid' && (!positivePage || last);
@@ -870,7 +890,7 @@ export function createShokoInventoryWorker({ ledger, readPage, readFile, now = D
       catch (error) { return heldAfter(error, 'file_page_unavailable'); }
       if (result?.state !== 'page') return held('file_page_unavailable');
       if (metadata && Array.isArray(result.items)) {
-        await readMetadata(ledger.getPageMetadataRechecks(result.items), metadata);
+        await readMetadata(ledger.getPageMetadataRechecks(result.items, observedMs), metadata);
       }
       const saved = ledger.recordPage({ expected, result, observedMs, metadata });
       if (saved.state === 'recorded' && onChangedFile) {

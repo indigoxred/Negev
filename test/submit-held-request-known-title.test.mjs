@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
 
 const authorized = () => ({ active: true, adultAllowed: true });
@@ -179,4 +183,30 @@ test('submitter distinguishes a paused other-owner watch before reporting monito
   loadDetail:async()=>{throw Error('no catalogue read needed')},now:()=>1000,today:()=> '2026-11-28',
   ledger:{findSubmission:()=>null,findOtherActiveWatch:()=>true,findOtherPausedWatch:()=>true,submit:()=>{throw Error('no competing watch')}}});
  assert.equal((await submit({requesterId:8,anidbId:42,scope:'installment',requestKey:'member'})).reason,'watch_paused_elsewhere');
+});
+
+test('same-account exact Specials reuse the active request and keep its due time and key history', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'negev-exact-special-'));
+  const file = join(root, 'state.sqlite');
+  let ledger = openRequestLedger(file);
+  t.after(async () => { ledger.close(); await rm(root, { recursive: true, force: true }); });
+  let now = 5_000;
+  const input = { requesterId: 7, intent: { state: 'ready', kind: 'series',
+    anidbId: 42, monitorFuture: false, episodeIds: [221] }, restricted: false,
+    reuseActiveEpisode: true };
+  const save = (requestKey, eligibleAfterMs, requesterId = 7) =>
+    ledger.submit({ ...input, requestKey, eligibleAfterMs, requesterId, nowMs: now++ });
+  const first = save('first', 30_000);
+  ledger.close();
+  ledger = openRequestLedger(file);
+  const duplicate = save('second-device', 70_000);
+  assert.equal(duplicate.requestId, first.requestId);
+  assert.equal(duplicate.eligibleAfterMs, 30_000);
+  assert.equal(duplicate.created, false);
+  const other = save('first', 30_000, 8);
+  assert.notEqual(other.requestId, first.requestId);
+  assert.equal(ledger.cancelRequest({ requestId: first.requestId, requesterId: 7, nowMs: now++ }).state, 'cancelled');
+  assert.equal(save('second-device', 30_000).reason, 'request_cancelled');
+  assert.notEqual(save('deliberate-new', 30_000).requestId, first.requestId);
+  assert.equal(ledger.countRequests(), 3);
 });

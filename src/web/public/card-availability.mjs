@@ -29,7 +29,13 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
     ? `${coverage.specialVerified}/${coverage.specialTotal} season extras playable` : null;
   const enrich=result=>({...result,...(specialText?{specialText,specialState:coverage.specialVerified===coverage.specialTotal?'available':coverage.specialVerified>0?'partial':'unknown'}:{})});
   const ongoing=['ongoing','airing','releasing','currentlyairing'].includes(String(releaseStatus).replace(/[^a-z]/gi,'').toLowerCase());
-  if((ongoing||upcoming>0)&&aired>0){
+  if (Number.isSafeInteger(coverage.declaredTotal) && coverage.declaredTotal > total) {
+    return enrich({text: 'Episode list incomplete · '+verified+'/'+total+' listed playable',state:'partial'});
+  }
+  if (coverage.legacyRoster === true && verified > 0) {
+    return enrich({text:`${verified} episode${verified===1?'':'s'} verified in Plex`,state:'available'});
+  }
+  if((ongoing||upcoming>0||coverage.undated>0)&&aired>0){
     return enrich(verifiedAired===aired?{text:`All ${aired} aired episodes available`,state:'available'}:
       verifiedAired>0?{text:`Partial · ${verifiedAired}/${aired} aired available`,state:'partial'}:
         {text:'No verified match for aired episodes',state:'unknown'});

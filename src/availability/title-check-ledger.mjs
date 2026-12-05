@@ -33,6 +33,13 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     if (!db.prepare('PRAGMA table_info(title_check_jobs)').all().some(c => c.name === 'force')) {
       db.exec('ALTER TABLE title_check_jobs ADD COLUMN force INTEGER NOT NULL DEFAULT 0 CHECK(force IN (0,1))');
     }
+    if (!db.prepare('PRAGMA table_info(title_check_jobs)').all().some(c => c.name === 'last_turn')) {
+      db.exec('ALTER TABLE title_check_jobs ADD COLUMN last_turn INTEGER NOT NULL DEFAULT 0 CHECK(last_turn>=0)');
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS title_check_turn_order
+      ON title_check_jobs(last_turn,requested_ms,anidb_id)
+      WHERE state IN ('loading','checking');
+    CREATE INDEX IF NOT EXISTS title_check_last_turn ON title_check_jobs(last_turn)`);
     db.exec(`CREATE TABLE IF NOT EXISTS title_check_targets (
       anidb_id INTEGER NOT NULL,
       generation INTEGER NOT NULL CHECK(generation>0),
@@ -45,7 +52,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       FOREIGN KEY(anidb_id) REFERENCES title_check_jobs(anidb_id)
     ) STRICT`);
     const targetColumns = new Set(db.prepare('PRAGMA table_info(title_check_targets)').all().map(c => c.name));
-    for (const [field, fallback] of [['in_scope',1],['priority',1],['reused',0]]) {
+    for (const [field, fallback] of [['in_scope',1],['priority',1],['reused',0],['scope_known',0]]) {
       if (!targetColumns.has(field)) db.exec(`ALTER TABLE title_check_targets
         ADD COLUMN ${field} INTEGER NOT NULL DEFAULT ${fallback} CHECK(${field} IN (0,1))`);
     }
@@ -77,17 +84,19 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     total_count AS totalCount,next_page AS nextPage,version,
     lease_until_ms AS leaseUntilMs FROM title_check_jobs WHERE anidb_id=?`);
   const add = db.prepare(`INSERT INTO title_check_jobs
-    (anidb_id,generation,state,next_page,version,requested_ms,lease_until_ms,force)
-    VALUES (?,1,'loading',1,1,?,0,?)`);
+    (anidb_id,generation,state,next_page,version,requested_ms,lease_until_ms,force,last_turn)
+    VALUES (?,1,'loading',1,1,?,0,?,(SELECT COALESCE(MAX(last_turn),0)+1 FROM title_check_jobs))`);
   const restart = db.prepare(`UPDATE title_check_jobs SET generation=generation+1,
     force=?,state='loading',kind=NULL,total_count=NULL,next_page=1,version=version+1,
-    requested_ms=?,lease_until_ms=0 WHERE anidb_id=?`);
+    requested_ms=?,lease_until_ms=0,
+    last_turn=(SELECT COALESCE(MAX(last_turn),0)+1 FROM title_check_jobs) WHERE anidb_id=?`);
   const clearTargets = db.prepare(`DELETE FROM title_check_targets WHERE anidb_id=?`);
   const due = db.prepare(`SELECT anidb_id AS anidbId FROM title_check_jobs
     WHERE state IN ('loading','checking') AND lease_until_ms<=?
-    ORDER BY requested_ms,anidb_id LIMIT 1`);
+    ORDER BY last_turn,requested_ms,anidb_id LIMIT 1`);
   const claim = db.prepare(`UPDATE title_check_jobs SET version=version+1,
-    lease_until_ms=? WHERE anidb_id=? AND version=?`);
+    lease_until_ms=?,last_turn=(SELECT COALESCE(MAX(last_turn),0)+1 FROM title_check_jobs)
+    WHERE anidb_id=? AND version=?`);
   const countTargets = db.prepare(`SELECT COUNT(*) AS count FROM title_check_targets
     WHERE anidb_id=? AND generation=?`);
   // For pending rows checked_ms is the next permitted attempt time; completed
@@ -123,8 +132,8 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     state=CASE WHEN state='done' THEN 'checking' ELSE state END,
     version=version+1,lease_until_ms=0 WHERE anidb_id=? AND generation=?`);
   const addTarget = db.prepare(`INSERT INTO title_check_targets
-    (anidb_id,generation,ordinal,episode_id,state,checked_ms,in_scope,priority,reused)
-    VALUES (?,?,?,?,?,?,?,?,?)`);
+    (anidb_id,generation,ordinal,episode_id,state,checked_ms,in_scope,priority,reused,scope_known)
+    VALUES (?,?,?,?,?,?,?,?,?,1)`);
   const recordPage = db.prepare(`UPDATE title_check_jobs SET kind=?,
     total_count=?,next_page=?,state=?,lease_until_ms=0
     WHERE anidb_id=? AND generation=? AND version=?`);
@@ -186,7 +195,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
           add.run(anidbId, nowMs, Number(force));
           return { state: 'queued', generation: 1 };
         }
-        if (['loading', 'checking'].includes(old.state)) {
+        if (['loading', 'checking'].includes(old.state) && (!force || old.force)) {
           return { state: 'shared', generation: old.generation };
         }
         if (!validId(old.generation + 1)) {
@@ -396,7 +405,8 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       return db.prepare(`SELECT j.anidb_id AS anidbId, j.state, COUNT(t.episode_id) AS totalCount,
         COUNT(*) FILTER (WHERE t.state<>'pending') AS checkedCount,
         COUNT(*) FILTER (WHERE t.state='pending' AND t.checked_ms>?) AS retrying,
-        COUNT(*) FILTER (WHERE t.state='unknown') AS withoutProof
+        COUNT(*) FILTER (WHERE t.state='unknown' AND t.scope_known=1) AS withoutProof,
+        COUNT(*) FILTER (WHERE t.scope_known=0) AS unscopedEntries
         FROM title_check_jobs j LEFT JOIN title_check_targets t
           ON t.anidb_id=j.anidb_id AND t.generation=j.generation AND t.in_scope=1
         GROUP BY j.anidb_id ORDER BY j.state IN ('loading','checking') DESC,j.requested_ms DESC LIMIT 20`).all(nowMs);

@@ -6,6 +6,7 @@ import { parseConsumerRoute, searchRoute, librarySearchRoute } from './consumer-
 // Owns search requests, response classification and session-scoped metadata hydration. Construction does not register event handlers.
 export function createSearchController({
   verifier,
+  displayPacer,
   api,
   applyAdultVisibility,
   byId,
@@ -21,7 +22,7 @@ export function createSearchController({
   let classificationToken = 0;
   const searchWindows = new Map();
 
-  const adultSearchVerifier = verifier ?? createAdultSearchVerifier({ readDisplay: (id) =>
+  const adultSearchVerifier = verifier ?? createAdultSearchVerifier({ pacer: displayPacer, readDisplay: (id) =>
     api(`/api/catalogue/${id}/display`, { cache: 'no-store',
       signal: AbortSignal.timeout(30_000) }) });
 
@@ -66,18 +67,20 @@ export function createSearchController({
       refreshMetadata: ids.some(id => !state.searchItems.get(id)?.title) });
   }
 
+  function updateChineseSearchNotice(results) {
+    const cards = [...results.querySelectorAll('[data-anidb-id]')];
+    const previous = results.querySelector('.search-chinese-hidden');
+    const allHidden = !state.showChinese && cards.length > 0 && cards.every(card =>
+      card.dataset.chineseProduction === 'true');
+    if (!allHidden) previous?.remove();
+    else if (!previous) results.prepend(element('p',
+      'These results are hidden by your Chinese production filter.', 'muted search-chinese-hidden'));
+  }
+
   function submitInlineSearch(inputId, destination) {
     const input = byId(inputId);
     const query = input.value.trim();
-    if (query.length < 2) {
-      input.focus();
-      return;
-    }
-    byId('query').value = query;
-    if (destination === 'discover' && parseConsumerRoute(location.hash).page === 'airing') {
-      location.hash = searchRoute(query);
-    }
-    byId('search-form').requestSubmit();
+    return navigateSearch(query, destination === 'library');
   }
 
   async function loadSearch(query, inLibrary, { refreshWindow = false, originId } = {}) {
@@ -114,6 +117,7 @@ export function createSearchController({
         state.searchItems.set(item.anidbId, entry);
         results.append(searchResultCard(entry, inLibrary));
       }
+      updateChineseSearchNotice(results);
       void classifySearchCards(token);
     };
     const addMore = (resultWindow) => {
@@ -197,12 +201,23 @@ export function createSearchController({
       message(error.message, true);
     }
   }
+  function navigateSearch(query, inLibrary) {
+    const route = inLibrary ? librarySearchRoute(query) : searchRoute(query);
+    if (route !== location.hash) {
+      location.hash = route;
+      return;
+    }
+    if (query) return loadSearch(query, inLibrary);
+  }
   const handleSearchSubmit = (event) => {
     event.preventDefault();
-    const query = byId('query').value.trim();
-    if (query.length >= 2) return loadSearch(query, parseConsumerRoute(location.hash).page === 'library');
+    return navigateSearch(byId('query').value.trim(), parseConsumerRoute(location.hash).page === 'library');
   };
   return { classifySearchCards, submitInlineSearch, handleSearchSubmit,
+    loadRoutedSearch: (query, page) => loadSearch(query, page === 'library'),
+    updateChineseSearchNotices() {
+      for (const id of ['results', 'library-search-results']) updateChineseSearchNotice(byId(id));
+    },
     refreshReturnedSearch: (query, page, originId) =>
       loadSearch(query, page === 'library', { refreshWindow: true, originId }),
     invalidate() { classificationToken++; } };

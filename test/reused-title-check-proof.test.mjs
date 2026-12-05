@@ -135,3 +135,27 @@ test('an authenticated coverage contradiction rechecks a cached multipart entry 
   assert.equal((await progress()).runAvailableCount, 1);
   assert.equal((await harness.counts()).library, 1);
 });
+
+test('a successful forced title check renews durable multipart Library proof before its old deadline', async t => {
+  const harness = await setup();
+  t.after(() => harness.finish());
+  const route = '/api/catalogue/42/title-check';
+  for (const fileId of [51, 52]) await harness.s.refreshShokoFile(fileId);
+  harness.clock(600);
+  await harness.s.tickPublicPlexPage({ libraryId: 102, kind: 'episode' });
+  for (let turn = 0; turn < 6; turn++) await harness.s.tickFileBackfill();
+  assert.equal((await harness.counts()).library, 1);
+
+  harness.clock(10_000);
+  const session = await harness.s.app.inject({ url: '/api/session', headers: harness.headers });
+  const start = await harness.s.app.inject({ method: 'POST', url: route,
+    payload: { force: true }, headers: { ...harness.headers, origin: 'http://localhost:3000',
+      'x-negev-csrf': session.json().csrfToken } });
+  assert.equal(start.statusCode, 202, start.body);
+  assert.equal((await harness.s.tickTitleCheck()).state, 'page_loaded');
+  const result = await harness.s.tickTitleCheck();
+  assert.equal(result.state, 'target_checked', JSON.stringify(result));
+  harness.clock(1_800_601);
+  assert.equal((await harness.counts()).library, 1);
+  assert.equal((await harness.counts()).detail, 1);
+});

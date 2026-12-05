@@ -16,6 +16,7 @@ import { previewAniDbRelease } from '../identity/shoko-preview.mjs';
 import { previewOfflineRelease } from '../identity/shoko-offline-preview.mjs';
 import { verifyHandoffMountRoots } from './handoff-mount-roots.mjs';
 import { ensureImportChild } from './ensure-import-child.mjs';
+import { makeBytePacer } from '../identity/read-pacer.mjs';
 import { ED2K_CHUNK_SIZE } from '../identity/ed2k.mjs';
 import { readShokoEd2kMode } from '../identity/shoko-ed2k-mode.mjs';
 import { readAniDbRelatedTitles } from '../catalogue/shoko-related-titles.mjs';
@@ -96,6 +97,10 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         typeof ownershipGate?.status !== 'function'))) {
     throw new TypeError('Invalid acquisition stage providers');
   }
+  // Legacy verification and publication can advance independently, but
+  // they share the old disk throughput budget. Idle time earns no burst.
+  const legacyReadPacer = !pureMode ? readPacer ?? makeBytePacer({
+    bytesPerSecond: 16 * 1024 ** 2, maxIdleCreditMs: 0 }) : undefined;
   const checkOwnership = async (anidbId) => {
     if (!ownershipGate) return null;
     try {
@@ -313,7 +318,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
             recognitionRecoveries.getReleasedTargets(requestId),
         } : {}),
         discoverCandidates, previewCandidate, loadDetail, releaseQueries, offlineLookup,
-        preferShokoPreview: true, requireReleasePolicy: true,
+        preferShokoPreview: true, requireReleasePolicy: true, legacyCopy: !pureMode,
         ...(readRelatedTitles ? { readRelatedTitles: relatedTitleReader } : {}),
         submitCandidate: async ({ request, ...selected }) => {
           const ownership = await checkOwnership(request.anidbId);
@@ -324,7 +329,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
             readVideoExtensions, readBonusOwnership: pureMode
               ? selectedBonusOwnership(selected.packGroup?.extras, request.anidbId) : undefined,
             allowRestrictedBonuses: canAcquireRestrictedBonuses(request)===true,
-            ledger: acquisitions, firstTimePolicy,
+            ledger: acquisitions, firstTimePolicy, legacyCopy: !pureMode,
             renewQbittorrent,
             publicLibraryIds: publicLibraryIds(request.kind), now,
             prowlarr: { ...prowlarr, fetchImpl: searchFetch },
@@ -350,7 +355,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       const ownership = await checkOwnership(request.anidbId);
       if (ownership) return ownership;
       const relatedExtras = acquisitions.getSelectedExtraTargets?.({ requestId: request.id, attemptId });
-      return processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest,
+      return processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest, legacyCopy: !pureMode,
         stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
         verifyStagingRoot, realpathImpl,
         readEvidence, readPublicCoverage, publicLibraryIds: publicLibraryIds(request.kind),
@@ -359,7 +364,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         fetchImpl, renewQbittorrent, now });
     },
     async processCompletion({ attemptId, qbittorrent, fetchImpl,
-      shokoFetchImpl, renewQbittorrent } = {}) {
+      shokoFetchImpl, renewQbittorrent, signal } = {}) {
       if (!await stagingMountReady()) return held('staging_root_unverified');
       if (!await handoffMountReady()) return held('handoff_mount_unavailable');
       if (pureMode) return processPureCompletedAttempt({ attemptId, requests,
@@ -375,12 +380,12 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       return processCompletedAttempt({ attemptId, requests, acquisitions,
         handoffs, stagingHostPath, qbitStagingRoot, holdingRoot, importRoot,
         qbittorrent, shoko, fetchImpl, shokoFetchImpl, renewQbittorrent,
-        readPacer, verifyHandoffMounts, verifyStagingRoot: stagingMountReady,
+        readPacer: legacyReadPacer, signal, verifyHandoffMounts, verifyStagingRoot: stagingMountReady,
         checkExisting: (verified) => checkExisting(verified,
           shokoFetchImpl ?? providerFetchImpl),
         nowMs: now(), ed2kMode });
     },
-    async processPublish({ attemptId } = {}) {
+    async processPublish({ attemptId, signal } = {}) {
       if (pureMode) {
         if (!await handoffMountReady()) return held('handoff_mount_unavailable');
         if (!await stagingMountReady()) return held('staging_root_unverified');
@@ -405,13 +410,13 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (handoff?.status === 'published_observed') {
         return processRecordedHandoff({ attemptId, ledger: handoffs,
           holdingRoot, importRoot, lookup, offlineLookup,
-          readPacer, nowMs: now() });
+          readPacer: legacyReadPacer, signal, nowMs: now() });
       }
       if (!await handoffMountReady()) return held('handoff_mount_unavailable');
       const ed2kMode = await selectedEd2kMode(handoff?.manifest?.videos);
       if (ed2kMode === null) return held('ed2k_boundary_mode_unverified');
       return processRecordedHandoff({ attemptId, ledger: handoffs,
-        holdingRoot, importRoot, lookup, offlineLookup, readPacer, ed2kMode,
+        holdingRoot, importRoot, lookup, offlineLookup, readPacer: legacyReadPacer, signal, ed2kMode,
         verifyHandoffMounts, checkExisting, readEpisode: readHandoffEpisode,
         nowMs: now() });
     },

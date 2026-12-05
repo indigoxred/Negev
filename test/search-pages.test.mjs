@@ -210,3 +210,17 @@ test('manual page and retry consume their click intent instead of chaining anoth
  budget.noteIntent();assert.equal(budget.claim(1000,800),true);
  budget.reset();budget.noteIntent();budget.consume(0);assert.equal(budget.claim(800,800),false,'manual loading also consumes the initial warm-up grant');
 });
+
+test('foreground browsing skips soft pacing but obeys the minute budget and Retry-After', async () => {
+  const { createCatalogueReadPacer } = await import('../src/web/public/search-pages.mjs');
+  let time = 0;
+  const starts = [];
+  const pacer = createCatalogueReadPacer({ now: () => time, sleep: async ms => { time += ms; } });
+  for (let i = 0; i < 11; i++) {
+    await pacer.run(() => starts.push(time), () => true, { foreground: true });
+  }
+  assert.deepEqual(starts, [...Array(10).fill(0), 60_000]);
+  pacer.defer('42');
+  await pacer.run(() => starts.push(time), () => true, { foreground: true });
+  assert.equal(starts.at(-1), 102_000);
+});

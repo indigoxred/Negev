@@ -127,7 +127,11 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
       const hit = cache.get(anidbId);
       if (!hit?.value || hit.expiresMs <= now()) return null;
       return { totalEntries: hit.value.episodes.length,
-        ...(includeSpecials?{kind:hit.value.kind,specialEpisodes:hit.value.episodes.filter(episode=>episode.type==='Special')}:{}),
+        ...(includeSpecials ? { kind: hit.value.kind, episodeCount: hit.value.episodeCount,
+          specialEpisodes: hit.value.episodes.filter(episode => episode.type === 'Special'),
+          supplementalIds: hit.value.episodes.filter(episode =>
+            episode.type === 'Credit' || episode.type === 'Trailer').map(episode => episode.id),
+        } : {}),
         regularEpisodes: hit.value.episodes.filter((episode) =>
           episode.type === 'Episode'),
         regularIds: hit.value.episodes.filter((episode) =>

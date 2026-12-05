@@ -12,6 +12,10 @@ export function cachedRegularCoverage({index,verifiedIds,asOf}) {
   const specials=index.specialEpisodes;
   const separate=Array.isArray(specials)&&specials.length<=10000&&specials.every(e=>e.type==='Special'&&Number.isSafeInteger(e.id))&&new Set(specials.map(e=>e.id)).size===specials.length
     ?{specialTotal:specials.length,specialVerified:specials.filter(e=>verifiedIds.has(e.id)).length}:{};
+  if (index.kind === 'series' && Number.isSafeInteger(index.episodeCount) && index.episodeCount > episodes.length && index.episodeCount <= 10000) {
+    separate.declaredTotal = index.episodeCount;
+  }
+  if (index.legacyRoster === true) separate.legacyRoster = true;
   if (index.kind === 'movie') separate.filmAvailable = filmEditionAvailable(episodes, verifiedIds);
   return {...separate,...(['series','movie'].includes(index.kind)?{kind:index.kind}:{}),total:episodes.length,verified:episodes.filter(e=>verifiedIds.has(e.id)).length,aired:schedule.aired,verifiedAired:schedule.verifiedAired,upcoming:schedule.upcoming,undated:schedule.undated};
 }

@@ -1,7 +1,7 @@
 import { includesProvenFile } from '../availability/multipart-availability.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import { createHash } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { probePureMovedFile } from './observe-pure-move-import.mjs';
 import { findMovedShokoFile } from './find-moved-shoko-file.mjs';
@@ -15,6 +15,35 @@ const TURN_MS = 8_000;
 const PROBE_MS = 2_000;
 const RECHECK_PATHS_PER_BATCH = 8;
 const MOVED_LOOKUP_MS = 30 * 60_000;
+
+// A cross-turn negative is reusable only if every directory controlling
+// the name stayed the same. A missing ancestor is fenced by its nearest
+// existing parent. Symlinks and unavailable directory metadata are never
+// valid checkpoint evidence.
+async function directoryWitness(root, filePath, reads) {
+  const relative = path.relative(root, path.dirname(filePath));
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  const ancestors = relative ? relative.split(path.sep) : [];
+  if (ancestors.length > 64) return null;
+  const revisions = [];
+  let current = root;
+  for (let index = 0; index <= ancestors.length; index++) {
+    if (!reads.has(current)) {
+      reads.set(current, lstat(current, { bigint: true }).catch(error =>
+        error?.code === 'ENOENT' ? 'missing' : null));
+    }
+    const status = await reads.get(current);
+    if (status === 'missing' && index > 0) {
+      revisions.push('missing');
+      break;
+    }
+    if (!status?.isDirectory?.() || status.isSymbolicLink() || status.ino === 0n ||
+        status.mtimeNs <= 0n || status.ctimeNs <= 0n) return null;
+    revisions.push([status.dev, status.ino, status.mtimeNs, status.ctimeNs].join(':'));
+    current = path.join(current, ancestors[index] ?? '');
+  }
+  return createHash('sha256').update(revisions.join('|')).digest('hex');
+}
 
 async function sourceAbsent(filePath) {
   try { await lstat(filePath); return false; }
@@ -84,7 +113,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
   const started = performance.now();
   let providerCalls = 0;
   let probeMs = 0;
-  const canRead = () => providerCalls < PROVIDER_CALLS_PER_TURN &&
+  const canRead = (calls = 1) => providerCalls <= PROVIDER_CALLS_PER_TURN - calls &&
     now() - nowMs < TURN_MS && performance.now() - started < TURN_MS;
   // Do not start a second read after exhausting the turn. Allow the current
   // operation to settle under its own timeout while this worker owns its lane.
@@ -92,6 +121,19 @@ export async function processShokoRescan({ item, ledger, importRoot,
     if (!canRead()) throw new Error('Shoko recovery turn finished');
     providerCalls++;
     return fn(...args);
+  };
+  const pathLookup = readFile;
+  const episodeLookup = findFileIds;
+  // Both fresh nominations must fit on one resumed decision, even when a
+  // provider read uses the whole soft time budget. Reserve the two existing
+  // read slots before starting either request and wait for both to settle.
+  const refreshMovedNominations = ({ sourcePath, episodeId }) => {
+    if (!canRead(2)) return null;
+    providerCalls += 2;
+    return Promise.allSettled([
+      Promise.resolve().then(() => episodeLookup({ anidbId, episodeId })),
+      Promise.resolve().then(() => pathLookup({ sourcePath })),
+    ]);
   };
   readQueue = bounded(readQueue);
   readFile = bounded(readFile);
@@ -197,8 +239,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
       return reviewHold('published_file_outside_tree');
     }
     const relative = path.relative(shokoMount.localRoot, local);
-    if (shokoSourcePath === null && (!relative || relative === '..' ||
-        relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))) {
+    const sourceUnderMount = relative && relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    if (shokoSourcePath === null && !sourceUnderMount) {
       return reviewHold('shoko_source_outside_mount');
     }
     const sourcePath = shokoSourcePath === null
@@ -216,12 +259,14 @@ export async function processShokoRescan({ item, ledger, importRoot,
       continuation.sourcePath === sourcePath && continuation.priorFileId === (prior?.fileId ?? null) &&
       nowMs >= continuation.checkedMs && nowMs - continuation.checkedMs < MOVED_LOOKUP_MS ? continuation : null;
     const probeProgress = new Map(physicalResume?.probeProgress ?? []);
+    let missCheckpoint = null;
+    let confirmMissNamespaces = null;
     const checkedHere = new Set();
     const matchesHere = new Map();
     const missedLocations = new Map();
     const remember = (checkpoint) => ({ ...checkpoint, identity, sourcePath,
       priorFileId: prior?.fileId ?? null, checkedMs: nowMs,
-      probeProgress: [...probeProgress].slice(-120) });
+      probeProgress: [...probeProgress].slice(-120), ...(missCheckpoint ? { missCheckpoint } : {}) });
     const continueRecovery = checkpoint => recovery.set(index, remember(checkpoint));
     let physicalProbes = 0;
     const cutoff = () => physicalProbes > 0 && probeMs >= PROBE_MS;
@@ -277,30 +322,81 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const checkMisses = async () => {
       const locations = [...missedLocations].flatMap(([key, paths]) =>
         paths.map(location => ({ key, filePath: mappedPath(location) }))).filter(row => row.filePath);
+      if (!locations.length) return true;
       const checkStarted = performance.now();
       const checkClock = now();
+      const checkpointKey = createHash('sha256').update(JSON.stringify(locations)).digest('hex');
+      const priorMisses = movedResume?.missCheckpoint?.key === checkpointKey
+        ? movedResume.missCheckpoint.witnesses : null;
+      const witnesses = Array.isArray(priorMisses) && priorMisses.length <= locations.length
+        ? [...priorMisses] : [];
+      const snapshot = (batch, reads = new Map()) =>
+        Promise.all(batch.map(row => directoryWitness(shokoMount.localRoot, row.filePath, reads)));
       const exclude = async ({ filePath }) => {
         try {
           const current = await lstat(filePath, { bigint: true });
-          if (!current.isFile() ||
-              `${current.dev}:${current.ino}:${current.size}:${current.mtimeNs}` !== identity) return true;
-          const [rootReal, fileReal] = await Promise.all([realpath(shokoMount.localRoot), realpath(filePath)]);
-          const relative = path.relative(rootReal, fileReal);
-          return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+          // A matching inode could change in place without changing its
+          // directory. Its size or mtime cannot establish a negative here.
+          return !current.isFile() ||
+            `${current.dev}:${current.ino}` !== `${video.dev}:${video.ino}`;
         } catch (error) {
           return error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
         }
       };
-      for (let offset = 0; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
-        if (offset && Math.max(performance.now() - checkStarted, now() - checkClock) >= PROBE_MS) return false;
+      const restartWitnesses = () => {
+        missCheckpoint = { key: checkpointKey, witnesses: [] };
+        return false;
+      };
+      const pauseWitnesses = () => {
+        missCheckpoint = { key: checkpointKey, witnesses };
+        return false;
+      };
+      const firstUnchecked = witnesses.length;
+      const captureReads = new Map();
+      const usedProbeBudget = () => Math.max(performance.now() - checkStarted, now() - checkClock) >= PROBE_MS;
+      for (let offset = firstUnchecked; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
+        if (offset !== firstUnchecked && (usedProbeBudget() || !canRead())) return pauseWitnesses();
         const batch = locations.slice(offset, offset + RECHECK_PATHS_PER_BATCH);
+        // Capture each path's namespace before excluding it. One closing
+        // confirmation revalidates these captures even on the first turn.
+        const before = await snapshot(batch, captureReads);
+        if (before.some(signature => !signature)) return pauseWitnesses();
         const excluded = await Promise.all(batch.map(exclude));
-        if (excluded.every(Boolean)) continue;
+        if (excluded.every(Boolean)) {
+          witnesses.push(...before);
+          continue;
+        }
         // A newly possible match or unreadable path invalidates the miss.
         // The next slice must apply the full mounted-path probe.
         batch.forEach(({ key }, i) => { if (!excluded[i]) probeProgress.delete(key); });
-        return false;
+        return restartWitnesses();
       }
+      // An already-started file probe may consume the rest of the turn.
+      // Keep its evidence so the next turn only has to refresh the names.
+      if (firstUnchecked < locations.length && usedProbeBudget() && !canRead()) return pauseWitnesses();
+      confirmMissNamespaces = async ({ sourceRoot, sourceWitness }) => {
+        // The positive inode probe and source absence check can both wait
+        // on storage. Confirm the competing names after both have finished.
+        const replayStarted = performance.now();
+        const replayClock = now();
+        const replayReads = new Map();
+        if (!sourceWitness ||
+            await directoryWitness(sourceRoot, local, replayReads) !== sourceWitness) return pauseWitnesses();
+        for (let offset = 0; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
+          if (offset && Math.max(performance.now() - replayStarted, now() - replayClock) >= PROBE_MS) {
+            return pauseWitnesses();
+          }
+          const batch = locations.slice(offset, offset + RECHECK_PATHS_PER_BATCH);
+          const current = await snapshot(batch, replayReads);
+          if (current.some((signature, i) => !signature || signature !== witnesses[offset + i])) {
+            batch.forEach(({ key }, i) => {
+              if (current[i] !== witnesses[offset + i]) probeProgress.delete(key);
+            });
+            return restartWitnesses();
+          }
+        }
+        return true;
+      };
       return true;
     };
     const movedResume = physicalResume?.phase === 'moved' && await sourceAbsent(local) ? physicalResume : null;
@@ -333,6 +429,8 @@ export async function processShokoRescan({ item, ledger, importRoot,
         video, sourcePath, appRoot: shokoMount.appRoot, canRead, readFile, readFileById,
         findFileIds: typeof findFileIds === 'function' ?
           () => findFileIds({ anidbId, episodeId: video.episodeIds[0] }) : null,
+        refreshNominations: ({ sourcePath }) =>
+          refreshMovedNominations({ sourcePath, episodeId: video.episodeIds[0] }),
         exactLink: file => exactLink(file, anidbId, video.episodeIds, true), physicallyMatches,
       });
       if (moved.state === 'continuing') {
@@ -362,8 +460,15 @@ export async function processShokoRescan({ item, ledger, importRoot,
           continueRecovery({ phase: 'moved', progress: moved.progress });
           continue files;
         }
+        const sourceRoot = sourceUnderMount ? shokoMount.localRoot : path.dirname(importRoot);
+        const sourceWitness = confirmMissNamespaces
+          ? await directoryWitness(sourceRoot, local, new Map()) : null;
         if (!await sourceAbsent(local)) {
           deferFile('awaiting_shoko', 'shoko_processing'); continue;
+        }
+        if (confirmMissNamespaces && !await confirmMissNamespaces({ sourceRoot, sourceWitness })) {
+          continueRecovery({ phase: 'moved', progress: moved.progress });
+          continue files;
         }
         if (moved.state === 'ambiguous') {
           reviewHold('shoko_identity_ambiguous'); review = true; continue;

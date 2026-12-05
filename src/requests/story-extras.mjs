@@ -17,13 +17,16 @@ const unavailable = () => ({ availability: 'pending_verification', eligibleAfter
 const componentLabel = /^(?:part|disc|disk|segment)\s+[1-9]\d*(?:\s*(?:of|\/)\s*[1-9]\d*)?$/i;
 const movieComponent = (detail, episode) => detail.kind === 'movie' && episode.type === 'Episode' &&
   typeof episode.title === 'string' && componentLabel.test(episode.title.trim()) && (/(?:of|\/)\s*\d/i.test(episode.title) ||
-    detail.episodes.filter(entry => entry.type === 'Episode').length > 1);
+    detail.complete !== true || detail.episodes.filter(entry => entry.type === 'Episode').length > 1);
 
 function releaseTiming(detail, episode, today) {
   const episodeDate = parsePartialDate(episode.airDate);
   if (episode.airDate && !episodeDate) return null;
-  const datedFilm = detail.kind === 'movie' && episode.type === 'Episode' && exactDate(episode.airDate);
+  const film = detail.kind === 'movie' && episode.type === 'Episode';
+  const datedFilm = film && episodeDate;
   const titleStart = parsePartialDate(detail.airDate, !datedFilm);
+  if (film && !datedFilm && (!titleStart || detail.complete !== true ||
+      detail.episodes.filter(entry => entry.type === 'Episode').length !== 1)) return null;
   let earliestSafeDay = titleStart?.last;
   // Use the exact edition date to resolve an enclosing title period. A date
   // outside that partial period provides contradictory catalogue evidence.
@@ -31,8 +34,12 @@ function releaseTiming(detail, episode, today) {
     if (episodeDate.first < titleStart.first || episodeDate.last > titleStart.last) return null;
     earliestSafeDay = episodeDate.last;
   }
+  if (datedFilm) {
+    const end = parsePartialDate(detail.endDate);
+    if (!titleStart || (detail.endDate != null && (!end || end.last < titleStart.first))) return null;
+  }
   const scheduled = [episodeDate?.last, earliestSafeDay].filter(Boolean).sort().at(-1);
-  return { datedFilm, due: scheduled > today ? scheduled : null };
+  return { datedFilm: Boolean(datedFilm), due: scheduled > today ? scheduled : null, scheduled };
 }
 
 export function storyExtraReleaseDate(detail, episode, today) {
@@ -44,8 +51,7 @@ export function planStoryExtraRelease(detail, episode, today) {
   if (!timing) return unavailable();
   const { datedFilm, due } = timing;
   const effectiveDay = due ?? today;
-  const inferred = requestReleaseState(datedFilm ? { ...detail, episodes: [episode] } : detail, effectiveDay);
-  const releaseState = datedFilm && inferred === 'airing' ? 'completed' : inferred;
+  const releaseState = datedFilm ? 'completed' : requestReleaseState(detail, effectiveDay);
   if (!['airing', 'completed'].includes(releaseState)) return unavailable();
   const intent = planRequest({ detail, releaseState,
     scope: 'episodes', episodeIds: [episode.id], today: effectiveDay });
@@ -75,14 +81,45 @@ export function prepareStoryExtra({ option, detail, today, nowMs, releaseMode })
       commandKey: JSON.stringify([detail.anidbId, 'episodes', [episode.id]]) } };
 }
 
-export async function readStoryExtraReleaseChecks({ targets, loadPage, today }) {
+async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode, first }) {
+  const page = first ?? await loadPage({ anidbId, page: 1 });
+  if (page?.state !== 'details' || page.anidbId !== anidbId || page.page !== 1 ||
+      typeof page.restricted !== 'boolean' || !usableTitle(page.title) ||
+      !Number.isSafeInteger(page.total) || !Array.isArray(page.episodes) || page.episodes.length > page.total ||
+      ![null, 2].includes(page.nextPage) || (page.nextPage === null) !== (page.episodes.length === page.total) ||
+      page.complete !== (page.nextPage === null) ||
+      new Set(page.episodes.map(row => row.id)).size !== page.episodes.length) return null;
+  const episodes = new Map(page.episodes.map(row => [row.id, row]));
+  const missing = [...new Set(episodeIds)].filter(id => !episodes.has(id));
+  const hasEnoughEvidence = () => page.kind !== 'movie' || page.complete === true || episodeIds.every(id => {
+    const entry = episodes.get(id);
+    return entry?.type !== 'Episode' || Boolean(entry.airDate);
+  });
+  if (page.complete === true || missing.length === 0 && hasEnoughEvidence()) return { detail: page, episodes };
+  // Exact reads save the whole-title walk for narrow selections. A missing
+  // exact response can still be resolved through the bounded historical path.
+  if (readEpisode && missing.length > 0 && missing.length <= 8) {
+    for (const episodeId of missing) {
+      const row = await readEpisode({ anidbId, episodeId });
+      if (row === null || row === undefined) break;
+      if (row.id !== episodeId) return null;
+      episodes.set(episodeId, row);
+    }
+    if (missing.every(id => episodes.has(id)) && hasEnoughEvidence()) return { detail: page, episodes };
+  }
+  const detail = await collectAniDbDetail({ anidbId,
+    loadPage: args => args.page === 1 ? page : loadPage(args) });
+  return safeDetail(detail) ? { detail, episodes: new Map(detail.episodes.map(row => [row.id, row])) } : null;
+}
+
+export async function readStoryExtraReleaseChecks({ targets, loadPage, readEpisode, today }) {
   const byTitle = Map.groupBy(targets, target => target.anidbId);
   const checked = new Map();
   for (const [anidbId, rows] of byTitle) {
-    const detail = await collectAniDbDetail({ anidbId, loadPage });
-    const episodes = safeDetail(detail) ? new Map(detail.episodes.map(row => [row.id, row])) : null;
+    const selection = await readSelectedReleaseDetail({ anidbId, episodeIds: rows.map(row => row.episodeId),
+      loadPage, readEpisode });
     for (const { episodeId } of rows) {
-      checked.set(episodeId, checkEpisode(episodes, episodeId, detail, today));
+      checked.set(episodeId, checkEpisode(selection?.episodes, episodeId, selection?.detail, today));
     }
   }
   return checked;
@@ -98,35 +135,78 @@ function checkEpisode(episodes, episodeId, detail, today) {
 }
 
 function checkPlannedRelease(detail, episode, today) {
-  const planned = planStoryExtraRelease(detail, episode, today);
-  if (planned.availability === 'missing') return { state: 'authorized', restricted: detail.restricted };
-  return { state: 'held', reason: planned.availability === 'upcoming'
-    ? 'selected_extra_not_released' : 'selected_extra_release_unknown' };
+  const timing = releaseTiming(detail, episode, today);
+  const release = timing?.datedFilm ? 'completed' : requestReleaseState(detail, timing?.due ?? today);
+  if (!timing || !['airing', 'completed'].includes(release))
+    return { state: 'held', reason: 'selected_extra_release_unknown' };
+  if (timing.due) return { state: 'held', reason: 'selected_extra_not_released' };
+  if (episode.type === 'Episode' && release === 'airing' && !parsePartialDate(episode.airDate, true))
+    return { state: 'held', reason: 'selected_extra_release_unknown' };
+  return { state: 'authorized', restricted: detail.restricted };
 }
 
 export function checkDatedFilmRelease(detail, episode, today) {
-  return detail.kind === 'movie' && episode?.type === 'Episode' && exactDate(episode.airDate) &&
-    !movieComponent(detail, episode) ? checkPlannedRelease(detail, episode, today) : null;
+  if (detail.kind !== 'movie' || episode?.type !== 'Episode') return null;
+  const timing = releaseTiming(detail, episode, today);
+  if (!timing) return { state: 'held', reason: 'selected_extra_release_unknown' };
+  if (timing.due) return { state: 'held', reason: 'selected_extra_not_released' };
+  if (timing.datedFilm) return { state: 'authorized', restricted: detail.restricted };
+  if (!episode.airDate && detail.complete === true &&
+      detail.episodes.filter(entry => entry.type === 'Episode').length === 1 &&
+      requestReleaseState(detail, today) === 'completed') {
+    return { state: 'authorized', restricted: detail.restricted };
+  }
+  return { state: 'held', reason: 'selected_extra_release_unknown' };
 }
 
-export async function checkDirectStoryRelease({ detail: first, episodeIds, loadPage, today }) {
-  const selected = new Set(episodeIds);
-  const onFirstPage = (first.episodes ?? []).filter(episode => selected.has(episode.id));
-  if (first.kind === 'series' && onFirstPage.length === episodeIds.length &&
-      onFirstPage.every(episode => episode.type === 'Episode')) return null;
-  const detail = first.complete === true ? first : await collectAniDbDetail({
-    anidbId: first.anidbId, loadPage: args => args.page === 1 ? first : loadPage(args),
+export async function checkDirectStoryRelease({ detail: first, episodeIds, loadPage, readEpisode, today }) {
+  const selection = await readSelectedReleaseDetail({
+    anidbId: first.anidbId, first, episodeIds, loadPage, readEpisode,
   });
-  if (!safeDetail(detail)) return { state: 'held', reason: 'detail_unavailable' };
-  const episodes = new Map(detail.episodes.map(row => [row.id, row]));
-  for (const id of selected) {
+  if (!selection) return { state: 'held', reason: 'detail_unavailable' };
+  const { detail, episodes } = selection;
+  for (const id of episodeIds) {
     const episode = episodes.get(id);
     if (!['Episode', 'Special'].includes(episode?.type)) return { state: 'held', reason: 'target_missing' };
-    const check = episode.type === 'Special' ? checkEpisode(episodes, id, detail, today) :
-      checkDatedFilmRelease(detail, episode, today);
+    if (episode.type === 'Episode' && detail.kind === 'series') {
+      const date = parsePartialDate(episode.airDate);
+      const titleStart = parsePartialDate(detail.airDate);
+      if ((date && date.last > today) || (titleStart && titleStart.first > today) ||
+          (episode.airDate != null && !date) ||
+          ((!date || date.first !== date.last) && requestReleaseState(detail, today) !== 'completed')) {
+        return { state: 'held', reason: 'episode_not_aired' };
+      }
+      continue;
+    }
+    const check = episode.type === 'Special' ? checkEpisode(episodes, id, detail, today) : checkDatedFilmRelease(detail, episode, today);
     if (check?.state === 'held') return check;
   }
   return null;
+}
+
+export async function readRequestedReleaseDate({ anidbId, episodeIds, loadPage, readEpisode, today,
+  nowMs = Date.parse(today) }) {
+  const selection = await readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode });
+  if (!selection) return null;
+  const { detail, episodes } = selection;
+  let later = null;
+  for (const id of episodeIds) {
+    const row = episodes.get(id);
+    if (!['Episode', 'Special'].includes(row?.type) || !parsePartialDate(row.airDate)) return null;
+    if (row.type === 'Episode' && detail.kind === 'series') {
+      const date = parsePartialDate(row.airDate, true);
+      if (!date) return null;
+      if (!later || date.last > later) later = date.last;
+      continue;
+    }
+    const timing = releaseTiming(detail, row, today);
+    const check = row.type === 'Special' ? checkPlannedRelease(detail, row, today)
+      : checkDatedFilmRelease(detail, row, today);
+    if (!timing || !check || (check.state === 'held' && check.reason !== 'selected_extra_not_released')) return null;
+    if (timing.scheduled && (!later || timing.scheduled > later)) later = timing.scheduled;
+  }
+  const latest = later === null ? null : Date.parse(later);
+  return { restricted: detail.restricted, eligibleAfterMs: latest !== null && latest > nowMs ? latest : null };
 }
 
 export async function checkStoryExtraRelease(input) {

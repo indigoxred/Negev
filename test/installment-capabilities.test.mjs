@@ -15,11 +15,12 @@ test('open film controls gain release search and keep a stale manual action reco
  assert.match(panel.textContent,/release search.*unavailable/i);
 });
 
-function filmFixture({releaseSearch=false,entries=[88],api}={}){
+function filmFixture({releaseSearch=false,entries=[88],api,configure=()=>{}}={}){
  const panel=element(),heading=element('h2'),state={user:{id:7},releaseSearch};panel.append(heading);const opened=[];
  const view={element,panel,relatedHeading:heading,state,data:{kind:'movie',title:'Film',anidbId:42},item:{anidbId:42,title:'Film'},pager:{episodes:entries.map((id,i)=>({id,number:i+1,type:'Episode',availability:'unknown'})),nextPage:null},
   related:{selectedInstallmentId:42,selectedAvailability:'unknown'},family:{items:()=>[]},detailActionRow:(...items)=>{const row=element();row.append(...items);return row},
   isCurrentDetail:()=>true,openPreviewReleaseRequests:async()=>{},requestKeys:{pending:()=> 'key',saved(){}},api:api??(async()=>({state:'held',requestId:1,created:true})),message(){},currentAcquisitionNotice:()=>'',refreshTrackingAfterRequest(){},loadRequests(){},openSavedReleaseRequests:(jobs,mode)=>opened.push({jobs,mode})};
+ configure(view);
  const controls=createInstallmentRequestControls(view),button=label=>descendants(panel).find(n=>n.tag==='button'&&n.textContent===label);
  return {panel,state,view,controls,button,opened};
 }
@@ -45,6 +46,30 @@ test('film entry selection stays reachable without release search and saves the 
  await x.button('Request film').click();assert.equal(x.panel.querySelector('dialog').open,true);
  x.view.filmChoiceSelect.value='99';await x.view.filmChoiceSelect.emit('change');await x.button('Save automatic request').click();await settled();
  assert.deepEqual(sent.episodeIds,[99]);assert.equal(sent.scope,'episodes');
+});
+
+test('film chooser keeps warnings visible and does not submit a playable part',async()=>{
+ let saves=0;
+ const x=filmFixture({entries:[88,99],api:async()=>{saves++;},configure(view){
+   Object.assign(view.pager.episodes[0],{ title:'Part 1 of 2',availability:'available' });
+   view.pager.episodes[1].title='Part 2 of 2';
+ }});
+ await x.button('Request film').click();
+ const popup=x.panel.querySelector('dialog');
+ await x.button('Save automatic request').click();
+ assert.match(popup.textContent,/Choose one main film entry/);
+ x.view.filmChoiceSelect.value='88';
+ await x.view.filmChoiceSelect.emit('change');
+ await x.button('Save automatic request').click();
+ assert.match(popup.textContent,/already playable in Plex/);
+ assert.equal(saves,0);
+});
+
+test('a closed or trailer-only film never opens an unusable request dialog',async()=>{
+ const closed=filmFixture({configure(view){ view.data.requestsOpen=false; }});
+ assert.equal(closed.button('Requests not open').disabled,true);
+ const trailer=filmFixture({configure(view){ view.pager.episodes[0].type='Trailer'; }});
+ assert.equal(trailer.button('Film entry unavailable').disabled,true);
 });
 test('film explicit automatic confirmation can follow a previous Manual choice',async()=>{
  let saves=0;const x=filmFixture({releaseSearch:true,api:async()=>{saves++;return{state:'held',requestId:1,created:true}}});

@@ -24,7 +24,7 @@
     </nav>
     <form id="search-form" class="global-search" role="search" hidden>
       <label for="query" class="sr-only">Search anime</label>
-      <input id="query" name="query" type="search" minlength="2" maxlength="120" placeholder="Search anime…" required>
+      <input id="query" name="query" type="search" maxlength="120" placeholder="Search anime…">
       <button type="submit" class="sr-only">Search</button>
     </form>
 
@@ -89,7 +89,7 @@
       <section id="view-discover" class="page-view">
         <header class="page-head"><h1>Discover</h1></header>
         <div class="discover-workbench"><div class="discover-search-lane">            <label class="discover-search"><span class="sr-only">Search anime</span>
-              <input id="discover-query" type="search" minlength="2" maxlength="120" placeholder="Search anime by title…" autocomplete="off">
+              <input id="discover-query" type="search" maxlength="120" placeholder="Search anime by title…" autocomplete="off">
             </label>
             <button id="discover-search-button" type="button">Search</button>          <button id="discover-filters-toggle" class="filters-toggle" type="button" aria-expanded="false" aria-controls="season-form">Filters</button>            <label><span class="sr-only">Sort</span><select id="season-sort" form="season-form" name="sort">
               <option value="newest">Newest</option><option value="oldest">Oldest</option>
@@ -134,7 +134,7 @@
       </section>
       <section id="view-airing" class="page-view" hidden>
         <header class="page-head"><h1>Airing</h1><button id="jump-weekly" class="quiet weekly-jump" type="button">Jump to this week ↓</button></header><div class="browse-search-lane airing-search-lane">            <label class="browse-query"><span class="sr-only">Search all anime</span>
-              <input id="airing-query" type="search" minlength="2" maxlength="120" placeholder="Search all anime…" autocomplete="off">
+              <input id="airing-query" type="search" maxlength="120" placeholder="Search all anime…" autocomplete="off">
             </label>
             <button id="airing-search-button" class="primary" type="button">Search</button><button id="airing-filters-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="airing-form">Filters</button>            <label class="browse-sort"><span class="sr-only">Sort</span><select id="airing-sort" form="airing-form" name="sort">
               <option value="popular_desc">Most popular</option>
@@ -192,7 +192,7 @@
         <div class="library-controls browse-search-lane">
 
           <label class="inline-search browse-query"><span class="sr-only">Search Negev’s Library</span>
-            <input id="library-query" type="search" minlength="2" maxlength="120" placeholder="Search the library…" autocomplete="off">
+            <input id="library-query" type="search" maxlength="120" placeholder="Search the library…" autocomplete="off">
           </label>
           <button id="library-search-button" class="primary" type="button">Search</button>
         </div>

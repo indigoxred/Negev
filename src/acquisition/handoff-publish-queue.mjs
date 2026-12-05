@@ -157,6 +157,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
         const due = state === 'publish_unknown' ? checkedMs + 60_000 :
           pureMode && state === 'held' && reason === 'move_outcome_unknown' &&
             run <= 12 ? checkedMs + 60_000 :
+          state === 'held' && reason === 'service_stopping' ? checkedMs + UNCERTAIN_RETRY_MS :
           state === 'held' && PREFLIGHT_PUBLISH_HOLDS.includes(reason)
             ? checkedMs + MOUNT_RETRY_MS :
           pureMode && state === 'held' && reason === 'publish_outcome_unknown' &&

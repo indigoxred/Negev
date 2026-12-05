@@ -131,3 +131,17 @@ test('a delayed successful seasonal batch cannot clear a newer uncertain request
  x.finish({items:[{anidbId:1,status:201,result:{state:'saved',requestId:91,targetIds:[]}}]});await tick();
  assert.equal(keys.pending(scope),newer);
 });
+
+test('a malformed direct save keeps the original command key for retry', async()=>{
+ const {createRequestKeyStore}=await import('../src/web/public/request-key.mjs');
+ const keys=realRequestKeys(createRequestKeyStore),scope={userId:7,anidbId:1,selection:'film-entry-11'};
+ const key=keys.pending(scope);
+ const replies=[new Response('{',{status:200}),Response.json({state:'held'}),Response.json({state:'pending',intentId:28})];
+ const {api}=createApiClient({state:{user:{id:7}},requestKeys:keys,sessionResponses:{current:()=>1,isCurrent:()=>true},fetch:async()=>replies.shift()});
+ const submit=()=>api('/api/requests',{method:'POST',body:JSON.stringify({anidbId:1,scope:'episodes',episodeIds:[11],requestKey:keys.pending(scope)})});
+ await assert.rejects(submit,{reason:'request_receipt_unconfirmed'});
+ assert.equal(keys.pending(scope),key);
+ await assert.rejects(submit,{reason:'request_receipt_unconfirmed'});
+ assert.equal(keys.pending(scope),key);
+ assert.deepEqual(await submit(),{state:'pending',intentId:28});
+});

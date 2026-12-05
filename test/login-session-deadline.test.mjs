@@ -84,9 +84,9 @@ test('session deadlines do not add a deadline or retry to a mutation', async t =
   const f = fixture(async (_url, options) => {
     calls++;
     assert.equal(options.signal, undefined);
-    return { ok: true, status: 200, json: async () => ({ saved: true }) };
+    return { ok: true, status: 200, json: async () => ({ state: 'held', requestId: 12 }) };
   });
-  assert.deepEqual(await f.client.api('/api/requests', { method: 'POST', body: '{}' }), { saved: true });
+  assert.deepEqual(await f.client.api('/api/requests', { method: 'POST', body: '{}' }), { state: 'held', requestId: 12 });
   assert.equal(calls, 1);
 });
 
