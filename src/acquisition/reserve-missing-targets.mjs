@@ -55,9 +55,15 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   }
   const coverage = await checkedPublicCoverage(readPublicCoverage, request, now);
   if (coverage.state === 'held') return coverage;
+  // Journal the reservation time, even when the preceding provider reads
+  // took time. Empty-search recovery compares its evidence against this write.
+  const reservedAtMs = now();
+  if (!Number.isSafeInteger(reservedAtMs) || reservedAtMs < checked.checkedAtMs) {
+    return held('availability_clock_invalid');
+  }
   return ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
     unsentReplacements,
     ...(preparedHash===undefined?{}:{preparedHash,plannedFiles}),
     evidencePolicy: checked.evidencePolicy ?? 'strict',
-    nowMs: checked.checkedAtMs });
+    nowMs: reservedAtMs });
 }
