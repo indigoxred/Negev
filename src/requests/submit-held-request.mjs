@@ -109,6 +109,8 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       if (denied) return denied;
     }
     return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
+      reuseActiveEpisode: scope === 'episodes' && detail.kind === 'series' &&
+        episodeIds.length === 1 && releaseMode === 'auto',
       ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
       intent: { ...intent, episodeIds: missingIds, title, restricted: detail.restricted }, nowMs: now() });
   };

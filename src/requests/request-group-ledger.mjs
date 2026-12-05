@@ -272,9 +272,12 @@ function settledPackBonusSql(db, extraAlias) {
   return packBonusStatusSql(db, extraAlias, 'skipped');
 }
 
+export function linkedPackForChildSql(db, requestIdExpression) {
+  return `EXISTS (SELECT 1 FROM request_group_extras ge WHERE ge.request_id=${requestIdExpression}
+    AND ge.pack_attempt_id IS NOT NULL AND NOT ${settledPackBonusSql(db, 'ge')})`;
+}
 export function hasLinkedPackForChild(db, requestId) {
-  return Boolean(db.prepare(`SELECT 1 FROM request_group_extras ge WHERE ge.request_id=?
-    AND ge.pack_attempt_id IS NOT NULL AND NOT ${settledPackBonusSql(db, 'ge')} LIMIT 1`).get(requestId));
+  return db.prepare(`SELECT ${linkedPackForChildSql(db, '?')} AS linked`).get(requestId).linked === 1;
 }
 
 export function hasSelectedPackExtras(db, attemptId) {

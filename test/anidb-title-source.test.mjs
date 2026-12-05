@@ -4,6 +4,7 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { searchAniDbTitleIndex } from '../src/catalogue/anidb-title-index.mjs';
 import { createAniDbTitleSource } from '../src/catalogue/anidb-title-source.mjs';
 
 const dump = gzipSync('# aid|type|language|title\n17|1|x-jat|Main Name\n17|4|en|English Name\n');
@@ -198,4 +199,16 @@ test('coalesces refreshes and backs off after an unavailable AniDB response', as
   time = 15 * 60_000;
   await source.refresh();
   assert.equal(calls, 2);
+});
+
+test('a single-character catalogue search matches exact aliases only', () => {
+  const index = new Map([
+    [1, { anidbId: 1, title: 'K', aliases: ['k'] }],
+    [2, { anidbId: 2, title: 'K Project', aliases: ['k project'] }],
+    [3, { anidbId: 3, title: 'Another anime', aliases: ['another anime', 'k'] }],
+    [4, { anidbId: 4, title: 'Break', aliases: ['break'] }],
+  ]);
+  const result = searchAniDbTitleIndex(index, { query: ' K ' });
+  assert.equal(result.total, 2);
+  assert.deepEqual(result.items.map(item => item.anidbId).sort(), [1, 3]);
 });

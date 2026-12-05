@@ -406,6 +406,12 @@ export function createDetailController({
         const evidenceText = element('p');
         evidence.append(element('summary', 'Availability details'), evidenceText);
         refreshAvailabilitySummary = () => {
+          if (pager.episodes.some(episode => episode.availabilityRefreshFailed)) {
+            summary.textContent = 'Plex availability could not be refreshed';
+            summary.className = 'presence unknown';
+            evidenceText.textContent = 'Check the affected entry again to update its saved availability.';
+            return;
+          }
           const savedCount = data.libraryPresence?.state === 'in_library' &&
             Number.isSafeInteger(data.libraryPresence.verifiedEpisodeCount)
             ? data.libraryPresence.verifiedEpisodeCount : 0;
@@ -500,23 +506,24 @@ export function createDetailController({
           const [current,aggregate] = await Promise.all([page===1?first:api(`${path}?page=${page}`),first]);
           if (!isCurrentDetail() || current.state!=='details' || current.anidbId!==item.anidbId ||
               current.page!==page || current.total!==data.total || current.restricted!==data.restricted ||
-              !current.episodes?.some(entry=>entry.id===episode.id)) return false;
+              !current.episodes?.some(entry => entry.id === episode.id &&
+                entry.type === episode.type && entry.number === episode.number) ||
+              aggregate.state !== 'details' || aggregate.anidbId !== item.anidbId ||
+              aggregate.page !== 1 || aggregate.total !== data.total || aggregate.restricted !== data.restricted) return false;
           const updates = new Map(current.episodes.map(entry=>[entry.id,entry]));
           for (const target of pager.episodes) {
             const entry=updates.get(target.id);
             if (entry?.type!==target.type || entry.number!==target.number) continue;
             target.availability=entry.availability;
             target.availabilityNote=entry.availabilityNote;
+            delete target.availabilityRefreshFailed;
           }
-          if (aggregate.state==='details' && aggregate.anidbId===item.anidbId &&
-              aggregate.page===1 && aggregate.total===data.total && aggregate.restricted===data.restricted) {
-            data.regularSeason=aggregate.regularSeason;
-            data.regularSchedule=aggregate.regularSchedule;
-            data.savedRegularSeason=aggregate.savedRegularSeason;
-            data.savedRegularSchedule=aggregate.savedRegularSchedule;
-            data.specialCoverage=aggregate.specialCoverage;
-            data.libraryPresence=aggregate.libraryPresence;
-          }
+          data.regularSeason = aggregate.regularSeason;
+          data.regularSchedule = aggregate.regularSchedule;
+          data.savedRegularSeason = aggregate.savedRegularSeason;
+          data.savedRegularSchedule = aggregate.savedRegularSchedule;
+          data.specialCoverage = aggregate.specialCoverage;
+          data.libraryPresence = aggregate.libraryPresence;
           return true;
         } catch { return false; }
       };

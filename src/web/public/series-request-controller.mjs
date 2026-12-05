@@ -1,5 +1,5 @@
 import { canOpenSeasonRequest, seasonRequestStatus, seasonSelectionSummary, seasonSelectionScope, seasonTriggerPresentation } from './season-request-selection.mjs';
-import { requestFailureMessage } from './request-feedback.mjs';
+import { isSavedRequestReceipt, requestFailureMessage } from './request-feedback.mjs';
 import { requestRoute } from './consumer-route.mjs';
 import { createSeasonExtrasControls } from './season-extras-controller.mjs';
 
@@ -488,13 +488,21 @@ export function createSeriesRequestController(detailView) {
       const result = await api('/api/requests/seasons', { method: 'POST',
         body: JSON.stringify({ seasons: submittedSeasons }) });
       if (!responseIsCurrent()) return;
-      for (const itemResult of result.items ?? []) {
-        const row = rows.get(itemResult.anidbId);
-        if (!row || !submittedKeys.has(row.anidbId)) continue;
-        const payload = itemResult.result ?? {};
+      const returnedSeasons = new Map((Array.isArray(result?.items) ? result.items : [])
+        .filter(itemResult => itemResult && Number.isSafeInteger(itemResult.anidbId))
+        .map(itemResult => [itemResult.anidbId, itemResult]));
+      for (const row of selected) {
+        const itemResult = returnedSeasons.get(row.anidbId);
+        const payload = itemResult?.result ?? {};
+        const successfulStatus = itemResult?.status >= 200 && itemResult.status < 300;
+        if (!itemResult || successfulStatus && !isSavedRequestReceipt(payload)) {
+          row.statusText.textContent = requestFailureMessage({ reason: 'request_receipt_unconfirmed' });
+          failed.push(row.title);
+          continue;
+        }
         requestKeys.rejected({ userId: requesterId, anidbId: row.anidbId },
           payload, submittedKeys.get(row.anidbId));
-        if (itemResult.status >= 200 && itemResult.status < 300) {
+        if (successfulStatus) {
           if (Number.isSafeInteger(payload.requestId) && payload.requestId > 0) {
             savedRequestId ??= payload.requestId;
           }

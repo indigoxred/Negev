@@ -946,6 +946,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             : withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               ...(sourceStatus.cacheWriteFailed ? { catalogueCacheWriteFailed: true } : {}) });
         }
+        // The fallback's approximate paging cannot prove an exact one-letter match.
+        if (query.length === 1) return { state: 'results', total: 0, page, items: [],
+          catalogueSource: 'shoko_cache', catalogueStale: true };
         const result = await metadata.run(() => searchAniDbTitles({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, query, page, fetchImpl,
         }));
@@ -978,23 +981,25 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ]);
         if (!Array.isArray(schedule.items)) return schedule;
         const tracked = new Set(airingPreference?.trackedAnidbIds ?? []);
-        const items = schedule.items.map((item) => ({ ...item,
+        const libraryTitles = airingPreference?.mode === 'library'
+          ? new Set(fileProofs?.getCurrentTitleIds() ?? []) : null;
+        const items = schedule.items.filter(item => airingPreference?.mode === 'custom'
+          ? tracked.has(item.anidbId) : !libraryTitles || libraryTitles.has(item.anidbId)).map((item) => ({ ...item,
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
           chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
           libraryPresence: libraryPresenceForTitle(item.anidbId) }));
-        return { ...schedule, items: items.filter((item) =>
-          airingPreference?.mode === 'custom' ? tracked.has(item.anidbId)
-            : airingPreference?.mode === 'library'
-            ? item.libraryPresence.state === 'in_library' : true) };
+        return { ...schedule, items };
       },
       listSeasonalTitles: async ({ airingPreference, ...input }) => {
         await plexObserver?.ensureScope();
         const checkedMs = now();
         const presence = airingPreference ? libraryPresenceForTitle
           : (anidbId) => publicPresenceForTitle(anidbId, checkedMs);
-        const eligibleTitle = airingPreference?.mode === 'library'
-          ? (anidbId) => presence(anidbId).state === 'in_library'
-          : undefined;
+        let libraryTitles;
+        const eligibleTitle = airingPreference?.mode === 'library' ? anidbId => {
+          libraryTitles ??= new Set(fileProofs?.getCurrentTitleIds() ?? []);
+          return libraryTitles.has(anidbId);
+        } : undefined;
         const eligibleIds = airingPreference?.mode === 'custom'
           ? new Set(airingPreference.trackedAnidbIds) : undefined;
         const [page] = await Promise.all([

@@ -17,8 +17,8 @@ test('a new catalogue read aborts stale response-body work while preserving the 
 test('route cancellation never cancels or retries an acquisition mutation',async()=>{
  let current=true,signal,finish;const seen=[];
  const client=createApiClient({state:{user:{id:1}},sessionResponses:createResponseEpoch(),fetch:async(url,options)=>{
-  seen.push(url);signal=options.signal;await new Promise(resolve=>finish=resolve);return Response.json({state:'saved'});}});
+  seen.push(url);signal=options.signal;await new Promise(resolve=>finish=resolve);return Response.json({state:'saved',requestId:7});}});
  const saving=client.api('/api/requests',{method:'POST',body:'{}',catalogueCurrent:()=>current});await tick();current=false;
  try{client.api.cancelSupersededCatalogueReads();assert.equal(signal,undefined);assert.deepEqual(seen,['/api/requests']);}
- finally{finish();assert.deepEqual(await saving,{state:'saved'});}
+ finally{finish();assert.deepEqual(await saving,{state:'saved',requestId:7});}
 });

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createResponseEpoch } from '../src/web/public/response-epoch.mjs';
 import { createAdultSearchVerifier } from '../src/web/public/adult-search-visibility.mjs';
 import { createSearchController } from '../src/web/public/search-controller.mjs';
+import { element } from './helpers/controller-dom.mjs';
 import { createSearchCard } from '../src/web/public/search-card.mjs';
 const display = { state: 'display', anidbId: 42, title: 'Verified title',
   englishTitle: 'Verified English', restricted: false, chineseProduction: true,
@@ -67,4 +68,46 @@ test('ID-only cards do not request posters or build labels before verification',
   assert.equal(result.node.tag, 'div');
   assert.equal(result.options.hideUnknown, true);
   assert.equal(posters, 0); assert.equal(labels, 0);
+});
+
+test('an inline Airing search navigates once, accepts exact one-character titles and clears on blank submit', async () => {
+  const reads = [], nodes = new Map();
+  const byId = id => {
+    if (!nodes.has(id)) {
+      const node = element();
+      node.prepend = child => node.insertBefore(child, node.children[0] ?? null);
+      nodes.set(id, node);
+    }
+    return nodes.get(id);
+  };
+  const location = { hash: '#/airing' };
+  const state = { searchItems: new Map(), searchToken: 0, showAdult: true, showChinese: false };
+  const search = createSearchController({ byId, state, element, location,
+    sessionResponses: createResponseEpoch(), restoreRoutePosition() {}, message() {},
+    api: async url => {
+      reads.push(url);
+      return { state: 'results', total: 1, page: 1,
+        items: [{ anidbId: 7, title: 'K', chineseProduction: true }] };
+    },
+    searchResultCard: item => {
+      const card = element('a', item.title);
+      card.dataset.anidbId = String(item.anidbId);
+      card.dataset.chineseProduction = String(item.chineseProduction);
+      return card;
+    },
+  });
+  byId('airing-query').value = 'K';
+  search.submitInlineSearch('airing-query', 'discover');
+  assert.equal(location.hash, '#/discover?q=K');
+  assert.deepEqual(reads, []);
+  await search.loadRoutedSearch('K', 'discover');
+  assert.deepEqual(reads, ['/api/catalogue/search?q=K']);
+  assert.match(byId('results').textContent, /hidden by your Chinese production filter/);
+  state.showChinese = true;
+  search.updateChineseSearchNotices();
+  assert.doesNotMatch(byId('results').textContent, /Chinese production filter/);
+  byId('discover-query').value = ' ';
+  search.submitInlineSearch('discover-query', 'discover');
+  assert.equal(location.hash, '#/discover');
+  assert.equal(reads.length, 1);
 });

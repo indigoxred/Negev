@@ -113,7 +113,7 @@ export async function parseAniDbTitleDumpAsync(text, options) {
 export function searchAniDbTitleIndex(index, { query, page = 1,
   pageSize = 20 } = {}) {
   const term = typeof query === 'string' ? query.trim() : '';
-  if (!(index instanceof Map) || term.length < 2 || term.length > 120 ||
+  if (!(index instanceof Map) || term.length < 1 || term.length > 120 ||
       !Number.isSafeInteger(page) || page < 1 || page > 1000 ||
       !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 50) {
     return { state: 'invalid_query' };
@@ -125,6 +125,7 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
     let rank = Infinity;
     for (const alias of entry.aliases) {
       if (alias === needle) rank = 0;
+      else if (term.length === 1) continue;
       else if (alias.startsWith(needle)) rank = Math.min(rank, 1);
       else if (alias.includes(needle)) rank = Math.min(rank, 2);
       else if (words.length > 1) {

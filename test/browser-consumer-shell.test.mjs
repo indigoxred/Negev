@@ -841,7 +841,7 @@ test('signed-in consumer routes render real shell with search, library and reque
           for await (const chunk of request) chunks.push(chunk);
           submittedRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
           response.setHeader('Content-Type', 'application/json');
-          response.end(JSON.stringify({ state: 'pending', requestId: 7,
+          response.end(JSON.stringify({ state: 'pending', intentId: 7, requestId: 7,
             waitingFor: 'release_schedule' }));
           return;
         }

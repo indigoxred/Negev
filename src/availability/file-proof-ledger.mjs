@@ -90,6 +90,9 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
   const positiveForAnime = prepareCurrentFileProofRead(db, `SELECT DISTINCT episode_id AS episodeId
     FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>?
       AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
+  const currentTitleIds = prepareCurrentFileProofRead(db, `SELECT anidb_id AS anidbId
+    FROM file_availability_proofs WHERE verified_ms>? AND verified_ms<=?
+    GROUP BY anidb_id HAVING COUNT(DISTINCT episode_id) BETWEEN 1 AND 10000`);
   const currentTitles = prepareCurrentFileProofRead(db, `SELECT anidb_id AS anidbId,
       COUNT(DISTINCT episode_id) AS verifiedEpisodeCount,
       MAX(verified_ms) AS lastVerifiedMs
@@ -235,6 +238,12 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         nowMs - positiveLifetimeMs, nowMs);
       return card ? { libraryId: card.libraryId,
         ratingKey: card.ratingKey } : null;
+    },
+    getCurrentTitleIds() {
+      if (!evidenceTrusted()) return [];
+      const nowMs = now();
+      if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
+      return currentTitleIds.all(nowMs - positiveLifetimeMs, nowMs).map(row => row.anidbId);
     },
     listCurrentTitles({ afterAnidbId = 0, limit = 20 } = {}) {
       if (!evidenceTrusted()) return {items:[],nextAfterAnidbId:null};

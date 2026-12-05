@@ -1,5 +1,5 @@
 import { attachPosterRecovery } from './poster-recovery.mjs';
-import { detailAliasText } from './title-preference.mjs';
+import { detailAliasText, displayTitlePunctuation } from './title-preference.mjs';
 
 // Owns DOM construction, title presentation and poster rendering. Construction does not register event handlers.
 export function createViewHelpers({ onTitlePreferenceChange,byId, state, document = globalThis.document }) {
@@ -17,7 +17,7 @@ export function createViewHelpers({ onTitlePreferenceChange,byId, state, documen
   }
 
   function preferredDisplayTitle(item) {
-    return state.preferEnglish && item.englishTitle?.trim() || item.title;
+    return displayTitlePunctuation(state.preferEnglish && item.englishTitle?.trim() || item.title);
   }
 
   function titleLabel(item, { tag = 'strong', className } = {}) {
@@ -27,7 +27,8 @@ export function createViewHelpers({ onTitlePreferenceChange,byId, state, documen
     if (english && english !== item.title) {
       label.dataset.originalTitle = item.title;
       label.dataset.englishTitle = english;
-      label.title = state.preferEnglish ? `Original: ${item.title}` : `English: ${english}`;
+      label.title = state.preferEnglish
+        ? `Original: ${displayTitlePunctuation(item.title)}` : `English: ${displayTitlePunctuation(english)}`;
     }
     return label;
   }
@@ -37,11 +38,11 @@ export function createViewHelpers({ onTitlePreferenceChange,byId, state, documen
     toggle.textContent = 'Show English titles';
     toggle.setAttribute('aria-pressed', String(state.preferEnglish));
     for (const label of document.querySelectorAll('[data-english-title]')) {
-      label.textContent = state.preferEnglish
-        ? label.dataset.englishTitle : label.dataset.originalTitle;
+      label.textContent = displayTitlePunctuation(state.preferEnglish
+        ? label.dataset.englishTitle : label.dataset.originalTitle);
       label.title = state.preferEnglish
-        ? `Original: ${label.dataset.originalTitle}`
-        : `English: ${label.dataset.englishTitle}`;
+        ? `Original: ${displayTitlePunctuation(label.dataset.originalTitle)}`
+        : `English: ${displayTitlePunctuation(label.dataset.englishTitle)}`;
     }
     onTitlePreferenceChange?.();
     for (const alias of document.querySelectorAll('[data-title-alias]')) {

@@ -11,7 +11,7 @@ function fixture() {
   const state = { user: { id: 7, role: 'member' }, requestScope: 'mine',
     routePage: 'requests', nextBeforeId: {} };
   const byId = id => {
-    if (!nodes.has(id)) nodes.set(id, element());
+    if (!nodes.has(id)) nodes.set(id, makeElement());
     return nodes.get(id);
   };
   const makeElement = (...args) => {
@@ -25,6 +25,7 @@ function fixture() {
     };
     Object.defineProperty(node, 'childElementCount', { get: () => node.children.length });
     Object.defineProperty(node, 'parentElement', { get: () => node.parentNode });
+    node.contains = child => { for (let n=child;n;n=n.parentNode) if (n===node) return true; return false; };
     node.closest = selector => {
       for (let current = node; current; current = current.parentNode) {
         if (current.classList.contains(selector.slice(1))) return current;
@@ -40,7 +41,7 @@ function fixture() {
       .map(view => [view, createResponseEpoch()])),
     posterImage: () => element('img'), titleLabel: item => element('strong', item.title),
     restoreRoutePosition() {}, message: (...args) => messages.push(args),
-    document: { hidden: false, querySelectorAll: () => [] } });
+    document: { hidden: false, querySelectorAll: () => [] }, window:{confirm:()=>true} });
   return { byId, calls, controller, state, messages, sessionResponses };
 }
 
@@ -265,4 +266,22 @@ test('expanded history adds and removes the Plex link as playback verification c
   pending = f.controller.loadRequestView('history', false, true);
   f.calls.shift().resolve(page(entries)); await pending;
   assert.equal(link(), undefined);
+});
+
+test('a cancelled row moves immediately and an older-page click waits for its refresh', async()=>{
+ const f=fixture();await loadTwoHistoryPages(f);
+ const row=historyRows(f)[0];
+ const saving=row.querySelectorAll('button').find(n=>n.textContent==='Cancel request').click();
+ assert.match(f.calls[0].url,/\/60\/cancel$/);f.calls.shift().resolve({state:'cancelled',requestId:60});await saving;
+ assert.equal(f.byId('request-list').querySelector('[data-request-group="cancelled"]').querySelector('.request-row').dataset.requestId,'60');
+ const history=f.calls.findIndex(call=>call.url.includes('view=history'));
+ const after=f.calls.splice(history,1)[0];
+ const others=f.calls.splice(0);for(const call of others)call.resolve(page([]));
+ await f.controller.loadRequestView('history',true);
+ assert.equal(f.calls.length,0,'no read at the stale history cursor');
+ after.resolve(page([requestItem(60,'Cancelled',{status:'cancelled'}),...historyPage(59,41).items],41));
+ await settle();f.calls.shift().resolve(historyPage(40,21));
+ await settle();assert.match(f.calls[0]?.url??'',/beforeId=21/);
+ f.calls.shift().resolve(historyPage(20,1,null));await settle();
+ assert.match(f.messages.at(-1)[0],/Request cancelled/);
 });

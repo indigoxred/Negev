@@ -1,8 +1,10 @@
 import { trackingAction } from './airing-tracking-controls.mjs';
 import { titleRoute } from './consumer-route.mjs';
+import { createCatalogueReadPacer } from './search-pages.mjs';
 
 // Owns tracking preference serialization, controls and tracked title rendering. Construction does not register event handlers.
-export function createTrackingController({ api, applyAdultVisibility, byId, element, loadAiring, markAdult, message, sessionResponses, state, titleLabel = (item,options)=>element(options.tag,item.title,options.className), document = globalThis.document }) {
+export function createTrackingController({ api, applyAdultVisibility, byId, element, loadAiring, markAdult, message, sessionResponses, state, titleLabel = (item,options)=>element(options.tag,item.title,options.className), document = globalThis.document, displayPacer = createCatalogueReadPacer({ burst: 4 }) }) {
+  const pendingDisplay = new Map();
   let trackingPrefsPromise = null;
 
   let trackingSaving = false;
@@ -22,8 +24,8 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     }
   }
 
-  async function ensureTrackingPreferences() {
-    if (state.airingPreferences) return state.airingPreferences;
+  async function ensureTrackingPreferences({ fresh = false } = {}) {
+    if (!fresh && state.airingPreferences) return state.airingPreferences;
     const userId = state.user?.id;
     if (!userId) return null;
     if (trackingPrefsPromise) return trackingPrefsPromise;
@@ -113,6 +115,25 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     return wrapper;
   }
 
+  function trackedDisplay(id, current, session) {
+    const key = `${session}:${id}`;
+    let job = pendingDisplay.get(key);
+    if (job) {
+      job.consumers.add(current);
+      return job.promise;
+    }
+    job = { consumers: new Set([current]) };
+    pendingDisplay.set(key, job);
+    const visible = () => [...job.consumers].some(check => check());
+    job.promise = displayPacer.run(signal =>
+      api(`/api/catalogue/${id}/display`, { signal }), visible)
+      .catch(error => {
+        if (error?.status === 429) displayPacer.defer(error.retryAfter);
+        throw error;
+      }).finally(() => { if (pendingDisplay.get(key) === job) pendingDisplay.delete(key); });
+    return job.promise;
+  }
+
   function renderTrackedTitles() {
     const list = byId('tracked-titles-list');
     const panel = byId('tracked-titles');
@@ -142,20 +163,37 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
           (typeof known?.englishTitle === 'string' || known?.englishTitle === null && known.englishTitleChecked === true) &&
           typeof known?.chineseProduction === 'boolean';
         if (!metadataComplete && panel.open) {
-          void api(`/api/catalogue/${id}/display`).then((display) => {
-            if (!sessionResponses.isCurrent(session) || state.user?.id !== userId || !row.isConnected ||
-                display?.state !== 'display') return;
-            const facts=Object.fromEntries(Object.entries(display).filter(([,value])=>value!==undefined));
-            const hydrated={...state.searchItems.get(id),...facts,anidbId:id,
-              ...(display.englishTitle === null || typeof display.englishTitle === 'string' ? { englishTitleChecked: true } : {}),
-              ...(typeof display.restricted==='boolean'?{adult:display.restricted}:{})};
-            const label=titleLabel(hydrated,{tag:'a',className:'text-link'});label.href=titleRoute(id);link.replaceWith(label);link=label;
-            row.querySelector('[data-track-id]').dataset.trackTitle = display.title;
-            state.searchItems.set(id, hydrated);
-            markAdult(row,hydrated);
-            applyAdultVisibility();
-            updateTrackControls();
-          }).catch(() => {});
+          const visible = () => sessionResponses.isCurrent(session) && state.user?.id === userId &&
+            row.isConnected && panel.open;
+          const retry = element('button', 'Retry title details', 'text-link');
+          retry.type = 'button';
+          retry.hidden = true;
+          const hydrate = async () => {
+            retry.hidden = true;
+            try {
+              const display = await trackedDisplay(id, visible, session);
+              if (!visible()) return;
+              if (display?.state !== 'display') throw new Error('Title details unavailable');
+              const facts = Object.fromEntries(Object.entries(display).filter(([,value])=>value!==undefined));
+              const hydrated = { ...state.searchItems.get(id), ...facts, anidbId:id,
+                ...(display.englishTitle === null || typeof display.englishTitle === 'string' ? { englishTitleChecked: true } : {}),
+                ...(typeof display.restricted==='boolean'?{adult:display.restricted}:{}) };
+              const label = titleLabel(hydrated,{tag:'a',className:'text-link'});
+              label.href = titleRoute(id);
+              link.replaceWith(label);
+              link = label;
+              row.querySelector('[data-track-id]').dataset.trackTitle = display.title;
+              state.searchItems.set(id, hydrated);
+              markAdult(row, hydrated);
+              applyAdultVisibility();
+              updateTrackControls();
+            } catch {
+              if (visible()) retry.hidden = false;
+            }
+          };
+          retry.addEventListener('click', hydrate);
+          row.append(retry);
+          void hydrate();
         }
       }
       shown = end;
@@ -188,5 +226,21 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
       byId('airing-season-state').textContent = error.message;
     } finally { if (sessionResponses.isCurrent(session)) select.disabled = false; }
   };
-  return { updateTrackControls, ensureTrackingPreferences, changeTrackingPreferences, refreshTrackingAfterRequest, makeTrackButton, trackedCard, renderTrackedTitles, handleViewModeChange, resetTracking() { trackingPrefsPromise = null; trackingPreferencesRevision++; trackingMutationTail = Promise.resolve(); trackingSaving = false; } };
+  function resetTracking() {
+    trackingPrefsPromise = null;
+    displayPacer.cancelSuperseded?.();
+    pendingDisplay.clear();
+    trackingPreferencesRevision++;
+    trackingMutationTail = Promise.resolve();
+    trackingSaving = false;
+    const panel = byId('tracked-titles');
+    if (panel) panel.open = false;
+    byId('tracked-titles-list')?.replaceChildren();
+    const count = byId('tracked-count');
+    if (count) count.textContent = '';
+  }
+
+  return { updateTrackControls, ensureTrackingPreferences, changeTrackingPreferences,
+    refreshTrackingAfterRequest, makeTrackButton, trackedCard, renderTrackedTitles,
+    handleViewModeChange, resetTracking };
 }

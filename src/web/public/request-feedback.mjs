@@ -1,4 +1,5 @@
 const messages = {
+  request_receipt_unconfirmed: 'Negev could not confirm the save. Try again to check the same request.',
   watch_paused_elsewhere: 'Watching is paused. Ask an administrator to re-enable the existing watch owner, then try again.',
   release_state_unknown: 'Negev could not confirm this title’s release timing from catalogue dates. Please try again shortly.',
   invalid_episode_selection: 'The episode selection changed. Refresh this title and choose again.',
@@ -22,6 +23,12 @@ const messages = {
 export function requestFailureMessage(error) {
   return messages[error?.reason] ?? messages[error?.message] ??
     'The request could not be saved. Please try again.';
+}
+
+export function isSavedRequestReceipt(saved) {
+  const id = saved?.state === 'pending' ? saved.intentId : saved?.requestId;
+  return ['held', 'saved', 'pending'].includes(saved?.state) &&
+    Number.isSafeInteger(id) && id > 0;
 }
 
 export function savedRequestMessage(saved) {

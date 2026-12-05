@@ -120,7 +120,7 @@ export function createCatalogueReadPacer({ now = Date.now, burst = 2,
       const parsed = /^\d+$/.test(value ?? '') ? time + Number(value) * 1000 : Date.parse(value);
       blockedUntil = Math.max(blockedUntil, Number.isFinite(parsed) && parsed > time ? parsed : time + fallbackMs);
     },
-    run(read, current = () => true) {
+    run(read, current = () => true, { foreground = false } = {}) {
       cancelSuperseded();
       const job={current,controller:new AbortController()};jobs.add(job);
       const result = tail.then(async () => {
@@ -136,8 +136,14 @@ export function createCatalogueReadPacer({ now = Date.now, burst = 2,
           const time = now();
           while (starts.length && starts[0] <= time - 60_000) starts.shift();
           const due = Math.max(blockedUntil, starts.length >= 10 ? starts[0] + 60_000 : 0,
-            starts.length >= burst ? starts.at(-1) + 6000 : 0);
-          if (due <= time) { starts.push(time); return await Promise.race([Promise.resolve().then(()=>{check();return read(signal);}),aborted]); }
+            !foreground && starts.length >= burst ? starts.at(-1) + 6000 : 0);
+          if (due <= time) {
+            return await Promise.race([Promise.resolve().then(() => {
+              check();
+              starts.push(now());
+              return read(signal);
+            }), aborted]);
+          }
           await Promise.race([sleep(due - time,signal),aborted]);
         } }finally{signal.removeEventListener('abort',abort);}
       }).finally(()=>jobs.delete(job));

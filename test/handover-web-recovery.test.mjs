@@ -331,7 +331,7 @@ test('Library Back follows a shifted title past the old page count', async t => 
   assert.deepEqual(reads, [0, 2, 0, 1, 2]);
 });
 
-test('a Library continuation takes priority over an in-flight Back revalidation', async t => {
+test('a Library continuation follows the in-flight Back revalidation', async t => {
   const previous = globalThis.IntersectionObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   t.after(() => { globalThis.IntersectionObserver = previous; });
@@ -359,11 +359,12 @@ test('a Library continuation takes priority over an in-flight Back revalidation'
     assert.ok(more, 'the loaded window keeps its continuation while revalidation is pending');
     more.listeners.get('click')();
     await tick();
-    assert.equal(list.querySelectorAll('.poster-card').length, 3);
+    assert.equal(list.querySelectorAll('.poster-card').length, 2);
   } finally {
     finish(page(1));
     await refresh;
   }
+  await tick();
   assert.equal(list.querySelectorAll('.poster-card').length, 3);
 });
 

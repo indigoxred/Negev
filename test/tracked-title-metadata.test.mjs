@@ -58,3 +58,21 @@ test('partial tracked metadata response cannot cross a session change',async()=>
  assert.equal(visibilityWrites,0);
  assert.doesNotMatch(byId('tracked-titles-list').textContent,/Private old response|Old English/);
 });
+
+test('a session reset clears the already-rendered private tracked list immediately', async()=>{
+ const state={user:{id:7},searchItems:new Map([[42,{anidbId:42,title:'Private title'}]]),airingPreferences:{mode:'custom',trackedAnidbIds:[42]}};
+ const nodes=new Map(),byId=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)};
+ const panel=byId('tracked-titles');panel.open=true;
+ const epoch=createResponseEpoch(),gate=Promise.withResolvers();
+ const controller=createTrackingController({state,byId,element,document:{querySelectorAll:()=>[]},sessionResponses:epoch,api:()=>gate.promise,markAdult:row=>row});
+ controller.renderTrackedTitles();
+ assert.match(byId('tracked-titles-list').textContent,/Private title/);
+ epoch.invalidate();state.airingPreferences=null;state.user={id:8};
+ controller.resetTracking();
+ assert.equal(panel.open,false);
+ assert.equal(byId('tracked-count').textContent,'');
+ assert.equal(byId('tracked-titles-list').children.length,0);
+ gate.resolve({state:'display',title:'Late private title'});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(byId('tracked-titles-list').children.length,0);
+});

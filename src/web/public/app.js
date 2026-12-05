@@ -8,6 +8,7 @@ import { createSearchController } from './search-controller.mjs';
 import { createSearchCard } from './search-card.mjs';
 import { createBrowseController } from './browse-controller.mjs';
 import { createTrackingController } from './tracking-controller.mjs';
+import { createCatalogueReadPacer } from './search-pages.mjs';
 import { createAuthController } from './auth-controller.mjs';
 import { createRequestController } from './request-controller.mjs';
 import { createAdminController } from './admin-controller.mjs';
@@ -119,7 +120,8 @@ const viewHelpers = createViewHelpers({ byId, state,onTitlePreferenceChange:()=>
 const { message, element, preferredDisplayTitle, titleLabel, applyTitlePreference, posterImage } = viewHelpers;
 const currentAcquisitionNotice = () => acquisitionNotice(state.acquisitionState);
 
-const tracking = createTrackingController({
+const displayPacer = createCatalogueReadPacer({ burst: 4 });
+const tracking = createTrackingController({ displayPacer,
   api: (...args) => api(...args),
   applyAdultVisibility: (...args) => applyAdultVisibility(...args),
   byId,
@@ -299,7 +301,9 @@ function renderRoute() {
     }
     void loadRequests();
   } else if (page === 'airing') {
-    if (!state.airingLoaded && (firstVisit || returning)) void loadAiring();
+    if (!state.airingLoaded && (firstVisit || returning)) void loadAiring({
+      fromTitle: titleBack, refreshPreferences: returning,
+    });
   } else if (page === 'admin') {
     if(!state.usersLoaded){void loadUsers();void loadInvites();}
     if(firstVisit||returning)void loadOperationalReview();
@@ -508,7 +512,7 @@ byId('english-title-toggle').addEventListener('click', () => {
     state.preferEnglish ? 'on' : 'off'); } catch { /* Applies for this session. */ }
   applyTitlePreference();
 });
-const search = createSearchController({
+const search = createSearchController({ displayPacer,
   api: (...args) => api(...args),
   applyAdultVisibility: (...args) => applyAdultVisibility(...args),
   byId,

@@ -119,13 +119,18 @@ export function createRequestController({ api, byId, element, message, posterIma
     const sameWindow = retained.key === key;
     const loaded = sameWindow && retained.loaded;
     const inFlight = retained.read !== null && responseEpoch.isCurrent(retained.read);
-    if (sameWindow && inFlight && (silent || (append && retained.appending))) return;
+    if (sameWindow && inFlight && append) {
+      if (!retained.appending && loaded) retained.appendAfterRefresh = true;
+      return;
+    }
+    if (sameWindow && inFlight && silent) return;
     if (append && (!loaded || state.nextBeforeId[view] == null)) return;
     const listRequest = responseEpoch.invalidate();
     if (!sameWindow) {
       retained.loaded = false;
       retained.oldestId = null;
       retained.error = null;
+      retained.appendAfterRefresh = false;
       if (!watching) state.requestHistoryExpanded = false;
     }
     retained.key = key;
@@ -147,6 +152,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const suffix = beforeId === null ? '' : `&beforeId=${beforeId}`;
     const through = !append && !focused && (watching || state.requestHistoryExpanded)
       ? retained.oldestId : null;
+    let refreshed = false;
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
       const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
@@ -237,13 +243,34 @@ export function createRequestController({ api, byId, element, message, posterIma
             if(!window.confirm('Cancel this request? Existing files stay in place.'))return;
             cancel.disabled = true;
             try {
-              await api(`/api/requests/${item.id}/cancel`, {
+              const result = await api(`/api/requests/${item.id}/cancel`, {
                 method: 'POST', body: JSON.stringify({}) });
+              if (!sessionResponses.isCurrent(session) || state.user?.id !== userId) return;
+              if (result?.state !== 'cancelled' || result.requestId !== item.id) {
+                throw new Error('Negev could not confirm cancellation. Refresh before trying again.');
+              }
+              if (list.contains?.(row)) {
+                const cancelled = { ...item, status: 'cancelled', releaseSelection: null, preferredWait: null };
+                status.negevRequest = cancelled;
+                renderRequestStatus(status, requestItemPresentation(cancelled));
+                cancel.remove();
+                details.replaceChildren();
+                updatePlexLink(actions, cancelled, requestItemPresentation(cancelled));
+                if (!watching) {
+                  requestGroupRows(list, 'cancelled').append(row);
+                  for (const group of list.querySelectorAll('[data-request-group]')) {
+                    if (!group.querySelector('.request-row')) group.remove();
+                  }
+                  updateHistoryGroupCounts(list);
+                }
+              }
               message('Request cancelled. Existing files have not been removed.');
               loadRequests();
             } catch (error) {
-              message(error.message, true);
-              cancel.disabled = false;
+              if (sessionResponses.isCurrent(session) && state.user?.id === userId) {
+                message(error.message, true);
+                cancel.disabled = false;
+              }
             }
           });
           actions.append(cancel);
@@ -350,6 +377,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         : 'No more older requests.');
       else if (retained.error && byId('message').textContent === retained.error) message('');
       retained.error = null;
+      refreshed = true;
     } catch (error) {
       if (isCurrent()) {
         if (!append && !loaded) list.replaceChildren(element('p',
@@ -360,7 +388,12 @@ export function createRequestController({ api, byId, element, message, posterIma
         }
       }
     } finally {
-      if (retained.read === listRequest) retained.read = null;
+      if (retained.read === listRequest) {
+        retained.read = null;
+        const next = retained.appendAfterRefresh;
+        retained.appendAfterRefresh = false;
+        if (next && refreshed && isCurrent()) void loadRequestView(view, true, true);
+      }
     }
   }
 
@@ -536,7 +569,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     more.disabled = true;
     try {
       const page = await readPages(url, suffix, append ? null : extrasPages.oldestId,
-        isCurrent, { beforeId });
+        isCurrent, { beforeId, keepFrontier: !append });
       if (!page || !isCurrent()) return;
       if (!append) list.replaceChildren();
       if (!append && page.items.length === 0) list.append(element('p',

@@ -1,3 +1,5 @@
+import { requestRoute } from './consumer-route.mjs';
+
 export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave, canCheck }) {
   const regular = element('section', undefined, 'episode-regular');
@@ -8,26 +10,34 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   extras.append(element('h3', 'Season extras'), extrasList);
 
   const rows = [];
+  const ordered = new Map([[regularList, []], [extrasList, []]]);
+  const compare = (a, b) => a.number - b.number || a.id - b.id;
   let checking = false;
   let requesting = false;
   const canRequest = episode => episode.availability !== 'available' &&
     (episode.type === 'Special' || !scheduleLabel(episode).startsWith('Upcoming'));
 
-  function refresh() {
+  function renderRow({ episode, note, request }) {
+    const schedule = scheduleLabel(episode);
+    const availability = availabilityLabel(episode) ||
+      (schedule.startsWith('Upcoming') ? '' : 'No verified Plex match');
+    const text = [schedule, availability].filter(Boolean).join(' · ');
+    if (note.textContent !== text) note.textContent = text;
+    if (request?.parentNode) {
+      const disabled = !canRequest(episode);
+      if (request.disabled !== disabled) request.disabled = disabled;
+      // Keep the eligibility status in the row, without a dead request action.
+      if (request.hidden !== disabled) request.hidden = disabled;
+      const label = episode.type !== 'Special' ? 'Request episode' :
+        schedule.startsWith('Upcoming') ? 'Save Special request' : 'Request Special';
+      if (request.textContent !== label) request.textContent = label;
+    }
+  }
+
+  function refresh() { for (const row of rows) renderRow(row); }
+  function finishPage() {
     regular.hidden = regularList.children.length === 0;
     extras.hidden = extrasList.children.length === 0;
-    for (const { episode, note, verify, request } of rows) {
-      const schedule = scheduleLabel(episode);
-      const availability = availabilityLabel(episode) ||
-        (schedule.startsWith('Upcoming') ? '' : 'No verified Plex match');
-      note.textContent = [schedule, availability].filter(Boolean).join(' · ');
-      verify.disabled = checking;
-      if (request) {
-        request.disabled = requesting || !canRequest(episode);
-        if (episode.type === 'Special') request.textContent = scheduleLabel(episode).startsWith('Upcoming')
-          ? 'Save Special request' : 'Request Special';
-      }
-    }
   }
 
   function append(episode) {
@@ -47,9 +57,9 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     verify.addEventListener('click', async () => {
       if (checking || !isCurrentDetail()) return;
       checking = true;
-      refresh();
+      verify.disabled = true;
       try { await checkAvailability(episode, result, refresh); }
-      finally { checking = false; refresh(); }
+      finally { checking = false; verify.disabled = false; }
     });
 
     const special = episode.type === 'Special';
@@ -59,25 +69,42 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
       request.type = 'button';
       request.setAttribute('aria-label', `Request ${title}`);
       request.addEventListener('click', async () => {
-        if (requesting || !canRequest(episode) || !isCurrentDetail()) return;
+        if (requesting || !request.parentNode || !canRequest(episode) || !isCurrentDetail()) return;
         requesting = true;
-        refresh();
+        request.disabled = true;
         try {
-          await saveEpisode(episode, `episode-${episode.id}`, `${episode.type.toLowerCase()} ${episode.number}`);
-        } finally { requesting = false; refresh(); }
+          const requestId = await saveEpisode(episode, `episode-${episode.id}`,
+            `${episode.type.toLowerCase()} ${episode.number}`);
+          if (Number.isSafeInteger(requestId) && requestId > 0 && isCurrentDetail()) {
+            const link = element('a', `View request #${requestId}`, 'text-link');
+            link.href = requestRoute(requestId);
+            request.replaceWith(link);
+            link.focus?.({ preventScroll: true });
+          }
+        } finally { requesting = false; renderRow(entry); }
       });
       actions.append(request);
     }
     row.append(description, actions, result);
     const list=special ? extrasList : regularList;
-    const after=rows.find(entry=>entry.row.parentNode===list &&
-      (entry.episode.number > episode.number ||
-        entry.episode.number === episode.number && entry.episode.id > episode.id));
-    list.insertBefore(row,after?.row ?? null);
-    const entry={ episode, note, verify, request, row };
-    if (after) rows.splice(rows.indexOf(after),0,entry);
-    else rows.push(entry);
+    const entries = ordered.get(list);
+    const entry = { episode, note, request, row };
+    renderRow(entry);
+    if (entries.length === 0 || compare(entries.at(-1).episode, episode) <= 0) {
+      list.append(row);
+      entries.push(entry);
+    } else {
+      let low = 0, high = entries.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (compare(entries[middle].episode, episode) <= 0) low = middle + 1;
+        else high = middle;
+      }
+      list.insertBefore(row, entries[low]?.row ?? null);
+      entries.splice(low, 0, entry);
+    }
+    rows.push(entry);
   }
 
-  return { sections: [regular, extras], append, refresh };
+  return { sections: [regular, extras], append, finishPage };
 }
