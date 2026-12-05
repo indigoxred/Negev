@@ -63,8 +63,17 @@ export function trustedReleaseQueries(title, aliases = []) {
 // belongs to the AniDB title. Only the main title or same-ID official names
 // may establish the provisional file-planning identity.
 export function trustedPackQueries(title, aliases = []) {
-  return trustedReleaseQueries(title, aliases).map(query => `${query} batch`)
+  const queries = trustedReleaseQueries(title, aliases);
+  const batches = queries.map(query => `${query} batch`)
     .filter(query => query.length <= 120);
+  // A bare installment number can be swallowed by fuzzy indexer searches.
+  // Spell it out for retrieval while preserving the original identity names.
+  const canonical = queries[0] === title ? title : '';
+  const numbered = /^(.+[^\s]) ([2-9]|[1-9]\d)$/u.exec(canonical);
+  if (!numbered || !/\p{L}/u.test(numbered[1]) ||
+      /\b(?:season|part|volume|episode)$/iu.test(numbered[1])) return batches;
+  const precise = `${numbered[1]} Season ${numbered[2]}`;
+  return precise.length <= 120 && !queries.includes(precise) ? [precise, ...batches] : batches;
 }
 
 export function trustedIdentityTitles(title, aliases = []) {

@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries } from
+import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from
   '../src/acquisition/trusted-release-queries.mjs';
+
+test('a numbered pack query is retrieval-only and preserves existing pack queries', () => {
+  const title = 'Bungo Stray Dogs 5';
+  const aliases = ['Bungou Stray Dogs (2023) TV'];
+  assert.deepEqual(trustedPackQueries(title, aliases),
+    ['Bungo Stray Dogs Season 5', 'Bungo Stray Dogs 5 batch', 'Bungou Stray Dogs (2023) TV batch']);
+  assert.deepEqual(trustedIdentityTitles(title, aliases), [title, ...aliases]);
+  assert.deepEqual(trustedPackQueries('Anime Part 2'), ['Anime Part 2 batch']);
+  assert.deepEqual(trustedPackQueries('Anime 2023'), ['Anime 2023 batch']);
+});
 
 test('a long same-ID title keeps its distinctive main title for release search', () => {
   const longTitle = 'Kashita Maryoku wa "Revo-barai" de Kyousei Choushuu: ' +

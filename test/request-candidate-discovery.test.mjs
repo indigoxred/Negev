@@ -433,6 +433,30 @@ test('manual group refinements search same-ID alternate names without losing the
 const completedDetail={...detail,airDate:'2016-04-05',endDate:'2016-06-28'};
 const manualFilters={quality:'bd1080',audio:'japanese_dual'};
 
+test('a completed numbered season searches its explicit Season spelling for packs', async () => {
+  const calls = [];
+  const candidate = { indexerId: 7, guid: 'complete-fifth-season',
+    title: 'Bungo Stray Dogs S05 Complete WEB 1080p', seeders: 24, evidence: 'unverified' };
+  const discover = createRequestCandidateDiscovery({
+    readRequest: () => ({ ...request, episodeIds: [1001, 1002] }),
+    loadDetail: async () => ({ ...completedDetail, title: 'Bungo Stray Dogs 5',
+      total: 2, episodeCount: 2,
+      episodes: [...detail.episodes, { id: 1002, number: 2, type: 'Episode', title: 'Second' }] }),
+    releaseQueries: async () => ['Bungou Stray Dogs (2023) TV'],
+    pause: async () => {},
+    searchReleases: async ({ query }) => {
+      calls.push(query);
+      return { state: 'candidates', items: query === 'Bungo Stray Dogs Season 5' ? [candidate] : [] };
+    },
+  });
+  const result = await discover({ requestId: 12 });
+  assert.ok(calls.includes('Bungo Stray Dogs Season 5'));
+  assert.ok(calls.includes('Bungo Stray Dogs 5 batch'));
+  assert.ok(calls.length <= 16);
+  assert.equal(result.items[0].guid, candidate.guid);
+  assert.equal(result.items[0].sourceQuery, 'Bungo Stray Dogs Season 5');
+});
+
 test('completed Manual Pick supplements the capped broad window with batches and deduplicates before pagination',async()=>{
  const calls=[];
  const release=(guid,title)=>({indexerId:7,guid,title,seeders:10,evidence:'unverified'});
