@@ -39,7 +39,7 @@ function releaseTiming(detail, episode, today) {
     if (!titleStart || (detail.endDate != null && (!end || end.last < titleStart.first))) return null;
   }
   const scheduled = [episodeDate?.last, earliestSafeDay].filter(Boolean).sort().at(-1);
-  return { datedFilm: Boolean(datedFilm), due: scheduled > today ? scheduled : null };
+  return { datedFilm: Boolean(datedFilm), due: scheduled > today ? scheduled : null, scheduled };
 }
 
 export function storyExtraReleaseDate(detail, episode, today) {
@@ -184,7 +184,8 @@ export async function checkDirectStoryRelease({ detail: first, episodeIds, loadP
   return null;
 }
 
-export async function readRequestedReleaseDate({ anidbId, episodeIds, loadPage, readEpisode, today }) {
+export async function readRequestedReleaseDate({ anidbId, episodeIds, loadPage, readEpisode, today,
+  nowMs = Date.parse(today) }) {
   const selection = await readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode });
   if (!selection) return null;
   const { detail, episodes } = selection;
@@ -195,16 +196,17 @@ export async function readRequestedReleaseDate({ anidbId, episodeIds, loadPage, 
     if (row.type === 'Episode' && detail.kind === 'series') {
       const date = parsePartialDate(row.airDate, true);
       if (!date) return null;
-      if (date.last > today && (!later || date.last > later)) later = date.last;
+      if (!later || date.last > later) later = date.last;
       continue;
     }
     const timing = releaseTiming(detail, row, today);
     const check = row.type === 'Special' ? checkPlannedRelease(detail, row, today)
       : checkDatedFilmRelease(detail, row, today);
     if (!timing || !check || (check.state === 'held' && check.reason !== 'selected_extra_not_released')) return null;
-    if (timing.due && (!later || timing.due > later)) later = timing.due;
+    if (timing.scheduled && (!later || timing.scheduled > later)) later = timing.scheduled;
   }
-  return { restricted: detail.restricted, eligibleAfterMs: later === null ? null : Date.parse(later) };
+  const latest = later === null ? null : Date.parse(later);
+  return { restricted: detail.restricted, eligibleAfterMs: latest !== null && latest > nowMs ? latest : null };
 }
 
 export async function checkStoryExtraRelease(input) {

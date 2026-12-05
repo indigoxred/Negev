@@ -80,6 +80,13 @@ test('a corrected Special date releases the persisted acquisition gate after res
   assert.equal(queue.claimNext({ priorityRequestId: saved.requestId, nowMs: Date.parse(day) }).requestId, saved.requestId);
 });
 
+test('a local date rollover does not advance an unchanged persisted not-before time', async () => {
+  const input = { anidbId: 42, episodeIds: [221], loadPage: async () => detail,
+    today: '2026-12-22', nowMs: Date.parse('2026-12-21T13:01:00Z') };
+  assert.deepEqual(await readRequestedReleaseDate(input),
+    { restricted: false, eligibleAfterMs: Date.parse('2026-12-22') });
+});
+
 test('a future complete film edition cannot start from a direct exact-entry request', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-direct-film-edition-'));
   const requests = openRequestLedger(path.join(root, 'requests.sqlite'));

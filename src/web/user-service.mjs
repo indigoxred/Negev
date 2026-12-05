@@ -1539,7 +1539,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             let evidence;
             try {
               evidence = await readRequestedReleaseDate({ ...candidate, loadPage: loadCurrentDetail,
-                readEpisode: readCurrentEpisode, today: today() });
+                readEpisode: readCurrentEpisode, today: today(), nowMs: now() });
             } catch { return null; }
             return requests.saveReleaseDateRecheck(candidate, evidence) &&
               (evidence.eligibleAfterMs === null || evidence.eligibleAfterMs <= now()) ? candidate.requestId : null;
