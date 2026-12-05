@@ -20,6 +20,10 @@ export function releaseCoverageHint(title = '') {
     ? {kind:'advertised_pack'} : {kind:'unknown'};
 }
 
+// Recognize only a contiguous language-code list explicitly marked as
+// subtitles and including English. Audio declarations elsewhere still apply.
+const bracketedSubtitleRoster = /\[multi(?:ple)?[ .-]*(?:subs?|subtitles?)\]((?:\s*\[(?:en|eng|ja|jpn|ru|rus|fr|fra|fre|de|deu|ger|es|spa|pt|por|it|ita|ar|ara|ko|kor|zh|chi|zho|tr|tur|pl|pol|th|tha|vi|vie|id|ind|ms|msa|hi|hin)(?:-[a-z]{2})?\]){2,})/gi;
+
 export function releaseFacts(title = '') {
   const qualityTitle = title.replaceAll('_', ' ');
   const source = /\b(?:BD(?:rip|remux)?|Blu[ ._-]?ray)\b/i.test(qualityTitle) ? 'BD' :
@@ -33,7 +37,8 @@ export function releaseFacts(title = '') {
   const dual = /\b(?:dual[ ._-]*audio|multi[ ._-]*audio|dual)\b/i.test(languageTitle);
   const english = /\b(?:english|eng)[ ._-]*(?:dub(?:bed)?|audio)\b|\b(?:dub(?:bed)?|audio)[ ._-]*in[ ._-]+(?:english|eng)\b|\bdub[ ._-]*only\b/i.test(languageTitle);
   const otherLanguage = '(?:russian|rus|french|german|spanish|italian|portuguese|hindi|tamil|telugu|ukrainian|korean|chinese)';
-  const annotationTitle=languageTitle.replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u,'');
+  const annotationTitle=languageTitle.replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u,'')
+    .replace(bracketedSubtitleRoster, (field, roster) => /\[(?:en|eng)(?:-[a-z]{2})?\]/i.test(roster) ? ' ' : field);
   const languageAnnotation = new RegExp('(?:\\(|\\[)\\s*'+otherLanguage+'\\s*(?:\\)|\\])','i').test(annotationTitle);
   const other = languageAnnotation && !dual || new RegExp('\\b'+otherLanguage+'[ ._-]*(?:dub(?:bed)?|audio)\\b|\\b(?:dub(?:bed)?|audio)[ ._-]*in[ ._-]+'+otherLanguage+'\\b','i').test(languageTitle);
   const explicitJapanese = /\b(?:japanese|jpn)[ ._-]*(?:audio|dub(?:bed)?)\b|\b(?:audio|dub(?:bed)?)[ ._-]*in[ ._-]+(?:japanese|jpn)\b/i.test(languageTitle);

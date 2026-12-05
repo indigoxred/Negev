@@ -46,6 +46,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   }
   const cache = new Map();
   const inFlight = new Map();
+  const registeredProofs = new Map();
   let minuteStart = now(), minuteCalls = 0;
   const bounded = async (operation, remaining) => {
     if (remaining <= 0) return null;
@@ -142,10 +143,22 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     const match = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
     if (!match || rows.length !== 1 || !hex(rows[0].ed2k, 32)) return null;
     const ed2k = rows[0].ed2k.toUpperCase();
+    // A worker can check the same metainfo in preflight, selection and
+    // submission. Reuse only positive complete evidence for the exact bytes
+    // and target, briefly. Publication still hashes the downloaded file.
+    const key = JSON.stringify([match.anidbFileId, anidbId, file.episodeIds, file.size, ed2k]);
+    const proofUntil = registeredProofs.get(key);
+    if (proofUntil > now()) return ed2k;
+    registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
-    return result?.state === 'accepted' && result.fileId === match.anidbFileId &&
-      result.isCorrupted === false && result.coverage.length === 1 &&
-      result.coverage[0].start === 0 && result.coverage[0].end === 100 ? ed2k : null;
+    if (result?.state !== 'accepted' || result.fileId !== match.anidbFileId ||
+        result.isCorrupted !== false || result.coverage?.length !== 1 ||
+        result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return null;
+    registeredProofs.set(key, now() + 60_000);
+    while (registeredProofs.size > maxCacheEntries) {
+      registeredProofs.delete(registeredProofs.keys().next().value);
+    }
+    return ed2k;
   };
   return inspect;
 }

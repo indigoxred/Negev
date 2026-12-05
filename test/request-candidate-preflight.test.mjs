@@ -113,6 +113,25 @@ test('an advertised checksum must resolve to one exact registered file with comp
   }
 });
 
+test('repeat checks for identical registered bytes share short-lived proof and recheck after expiry', async () => {
+  const ed2k = 'A'.repeat(32);
+  const file = { name: 'Franchise - 25 (OVA) [AABBCCDD].mkv', size: 1000, episodeIds: [1001] };
+  const row = { anidb_file_id: 70, anidb_id: 42, anidb_episode_id: 1001,
+    size: file.size, crc32: 'AABBCCDD', ed2k };
+  let now = 1, reads = 0;
+  const inspect = createAniDbCorrespondence({ now: () => now, fetchImpl: async () => Response.json([row]) });
+  const input = { anidbId: 42, file, verify: async () => ++reads === 1
+    ? { state: 'accepted', fileId: 70, isCorrupted: false, coverage: [{ episodeId: 1001, start: 0, end: 100 }] }
+    : { state: 'held', reason: 'provider_unavailable' } };
+  assert.equal(await inspect.readRegisteredIdentity(input), ed2k);
+  assert.equal(await inspect.readRegisteredIdentity(input), ed2k);
+  assert.equal(reads, 1);
+  assert.equal(await inspect.readRegisteredIdentity({ ...input, file: { ...file, episodeIds: [1002] } }), null);
+  now += 61_000;
+  assert.equal(await inspect.readRegisteredIdentity(input), null);
+  assert.equal(reads, 2);
+});
+
 test('preflight exposes per-file correspondence without making it an acquisition gate', async () => {
   for (const throws of [false, true]) {
     let calls = 0;

@@ -18,7 +18,7 @@ import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
-import { planRegisteredSingle } from './registered-single-release.mjs';
+import { planRegisteredSingle, validRegisteredEd2k } from './registered-single-release.mjs';
 
 function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, excludedVideoNames = []) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS ||
@@ -145,6 +145,14 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const prepared = await prepareStoppedCandidate({ ...prowlarr,
     query: selectedQuery, candidate, saveRoot: qbittorrent.saveRoot });
   if (prepared.state !== 'prepared_stopped') return inspectionResult(prepared);
+  const torrentChanged = expectedHash !== undefined &&
+    prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase();
+  if (requiresRegistered && torrentChanged) {
+    return held('preflight_torrent_changed');
+  }
+  if (requiresRegistered && (plannedFiles.length !== 1 ||
+      !validRegisteredEd2k(plannedFiles[0].registeredEd2k) ||
+      !exactFilePlan(prepared, plannedFiles, episodeIds, false))) return held('file_plan_mismatch');
   let related;
   if (readRelatedTitles) {
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
@@ -170,7 +178,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) }, offlineLookup);
-  if (requiresRegistered && !mapped?.plannedFiles?.[0]?.registeredEd2k) return held('file_plan_mismatch');
+  if (requiresRegistered && !mapped) return held('provider_unavailable');
   if(readRelatedTitles){
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
@@ -181,10 +189,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     if (checked.state !== 'related_title_clear' &&
         !(requiresRegistered && checked.reason === 'related_installment_mismatch')) return inspectionResult(checked);
   }
-  if (expectedHash !== undefined &&
-      prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase()) {
-    return held('preflight_torrent_changed');
-  }
+  if (torrentChanged) return held('preflight_torrent_changed');
   const allowOptionalClips = !detail.episodes.some((episode) =>
     episode.type === 'Special' && request.episodeIds.includes(episode.id));
   if (episodeIds !== undefined && (!Array.isArray(episodeIds) || !episodeIds.length ||
