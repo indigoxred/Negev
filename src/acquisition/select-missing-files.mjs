@@ -1,7 +1,7 @@
 const held = reason => ({ state: 'held', reason });
 
-// Remove only whole physical files whose every target has current positive
-// public proof. A combined video cannot be split around an owned episode.
+// Remove only whole physical files whose every target is excluded by the
+// caller's checked scope. A combined video cannot be split around an excluded target.
 export function selectMissingFiles(files, episodeIds, availableEpisodeIds) {
   if (!Array.isArray(files) || !files.length || !Array.isArray(episodeIds) ||
       !Array.isArray(availableEpisodeIds)) return held('file_plan_mismatch');

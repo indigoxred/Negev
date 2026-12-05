@@ -684,7 +684,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
       readReselectionRequired:id=>acquisitions?.needsLegacyReleaseReselection(id)===true,
       loadDetail:input=>loadCurrentDetail(input),
-      wake:id=>acquisitionRuntime?.wakeRequest(id),now }):undefined;
+      wake:id=>acquisitionRuntime?.wakeRequest(id),now,today }):undefined;
     releasePreviews = releaseSelection ? createReleasePreviews({requests,prepare:preparePreview,now,
       selectionOptions:{discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
         loadDetail:input=>loadCurrentDetail(input)},

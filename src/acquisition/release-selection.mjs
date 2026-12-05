@@ -2,7 +2,8 @@ import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { assessRelease, compareReleases } from './release-preference.mjs';
 import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
-import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
+import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
+import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { validPreferredGroup } from './preferred-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -65,7 +66,8 @@ export function chooseReleaseProposal(selections) {
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
 export function createReleaseSelection({requests,discoverCandidates,previewCandidate,
-  readPublicCoverage,loadDetail,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now}) {
+  readPublicCoverage,loadDetail,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
+  today=()=>new Date(now()).toISOString().slice(0,10)}) {
   const receipts=new Map();
   const inFlight=new Map();
   const contexts=new Map();
@@ -277,13 +279,28 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     }
     const denied = authorize ? await authorize() : null;
     if (denied) return denied;
+    if (!loadDetail) return held('detail_unavailable');
+    const optedInOn = today();
+    const detail = await collectAniDbDetail({ anidbId: request.anidbId, loadPage: loadDetail });
+    if (detail.state !== 'details' || detail.kind !== 'series' || today() !== optedInOn ||
+        !parsePartialDate(optedInOn, true)) return held('detail_unavailable');
+    const excluded = new Set(request.episodeIds);
+    // Existing regular episodes are outside consent unless their known date
+    // places them after the opt-in date. An unknown date cannot confer consent.
+    for (const episode of detail.episodes) {
+      if (episode.type !== 'Episode') continue;
+      const date = parsePartialDate(episode.airDate);
+      if (!date || date.first <= optedInOn) excluded.add(episode.id);
+    }
+    const accessChanged = authorize ? await authorize() : null;
+    if (accessChanged) return accessChanged;
     const latest = requests.getRequest(id);
     if (!activeWatch(latest) || latest.episodeIds.length !== request.episodeIds.length ||
         request.episodeIds.some((episodeId, index) => latest.episodeIds[index] !== episodeId)) {
       return held('current_episodes_pending');
     }
     const updated = save(id, revision, { mode: 'auto', phase: 'consumed',
-      futureOnlyExcludedEpisodeIds: [...request.episodeIds] });
+      futureOnlyExcludedEpisodeIds: [...excluded].sort((a, b) => a - b) });
     if (updated.state === 'updated') wake(id);
     return updated;
   };

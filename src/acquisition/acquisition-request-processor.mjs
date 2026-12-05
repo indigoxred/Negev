@@ -190,8 +190,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
     }
     if (control?.mode === 'manual' && !pinned) return held('release_selection_pending');
-    if (control?.futureOnlyExcludedEpisodeIds?.length) {
-      const excluded = new Set(control.futureOnlyExcludedEpisodeIds);
+    const previewScope = request.episodeIds;
+    const excluded = new Set(control?.futureOnlyExcludedEpisodeIds);
+    if (excluded.size) {
       request = { ...request, episodeIds: request.episodeIds.filter(id => !excluded.has(id)) };
       if (!request.episodeIds.length) return held('release_selection_pending');
     }
@@ -520,13 +521,24 @@ export function createAcquisitionRequestProcessor({ readRequest,
           !Array.isArray(preview.episodeIds) ||
           preview.episodeIds.length < 1 || preview.episodeIds.length > MAX_ACQUISITION_TARGETS ||
           new Set(preview.episodeIds).size !== preview.episodeIds.length ||
-          preview.episodeIds.some((id) => !request.episodeIds.includes(id)) ||
+          preview.episodeIds.some((id) => !previewScope.includes(id)) ||
           !Array.isArray(preview.files) || preview.files.length < 1 ||
           preview.files.length > MAX_ACQUISITION_VIDEOS ||
           (preview.mappingFiles !== undefined && (!Array.isArray(preview.mappingFiles) ||
             preview.mappingFiles.length < 1 || preview.mappingFiles.length > MAX_TORRENT_FILES))) {
         if(requireReleasePolicy&&!pinned&&preview?.state==='preflight'){qualityInspectionRetry.fail(request,candidate,now());transientFailure=true;}
         continue;
+      }
+      // A preview can include old episodes to establish file numbering.
+      // Outside the saved consent, only entirely separate files can be omitted.
+      if (preview.episodeIds.some(id => excluded.has(id))) {
+        const remaining = selectMissingFiles(preview.files, preview.episodeIds, [...excluded]);
+        if (remaining.state !== 'missing_files') continue;
+        const names = new Set(remaining.files.map(file => file.name));
+        preview = { ...preview, episodeIds: remaining.episodeIds, files: remaining.files,
+          mappingFiles: preview.mappingFiles ?? preview.files.map(file => ({ name: file.name, size: file.size })),
+          ...(preview.correspondence?.files ? { correspondence: { ...preview.correspondence,
+            files: preview.correspondence.files.filter(file => names.has(file.name)) } } : {}) };
       }
       // A valid preview, including a cached positive, is not final recovery.
       // Keep failed inspection hints until submission or confirmed rejection.

@@ -7,6 +7,10 @@ import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
 import * as requestProgress from '../src/web/public/request-progress-text.mjs';
 
+const loadDetail = async () => ({ state: 'details', kind: 'series', anidbId: 42,
+  title: 'Example', total: 1, page: 1, complete: true, nextPage: null,
+  episodes: [{ id: 101, number: 1, title: 'Episode 1', type: 'Episode', airDate: '1970-01-01' }] });
+
 test('a caught-up Manual watch can enable Auto before the next release without searching', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'manual-future-watch-'));
   const requests = openRequestLedger(path.join(root, 'requests.sqlite'));
@@ -28,7 +32,7 @@ test('a caught-up Manual watch can enable Auto before the next release without s
   assert.equal(requestProgress.requestCanAutoPickFutureEpisodes?.(waiting), false);
   assert.equal(requestProgress.requestCanAutoPickFutureEpisodes?.({ ...item, watchClosed: true }), false);
   let availableEpisodeIds = [];
-  const selection = createReleaseSelection({ requests,
+  const selection = createReleaseSelection({ requests, loadDetail,
     discoverCandidates: () => assert.fail('enabling Auto on a caught-up watch must not search'),
     readPublicCoverage: async () => ({ targetCount: 1, verifiedTargets: availableEpisodeIds.length,
       availableEpisodeIds }), now: () => 7000 });
@@ -51,7 +55,7 @@ test('an unchosen Manual watch can switch after its current episode becomes avai
   const { requestId } = requests.submit({ requesterId: 7, requestKey: 'watch', nowMs: 5000,
     releaseMode: 'manual', intent: { state: 'ready', kind: 'series', anidbId: 42,
       episodeIds: [101], monitorFuture: true } });
-  const selection = createReleaseSelection({ requests, now: () => 7000,
+  const selection = createReleaseSelection({ requests, loadDetail, now: () => 7000,
     readPublicCoverage: async () => ({ targetCount: 1, verifiedTargets: 1, availableEpisodeIds: [101] }) });
   const result = await selection.autoPickFuture(requestId, 1);
   assert.deepEqual(result.control, { mode: 'auto', phase: 'consumed', revision: 2,
