@@ -36,7 +36,7 @@ export function openAcquisitionRuntime(options = {}) {
       qbBaseUrl, sessionGate, allowedAnidbIds, ownershipGate, readinessGate,
       fetchImpl, now, pureMode: providers.pureMode === true,
       // Give completed imports a turn between each potentially two-minute
-      // first-time request check. The four stages remain strictly serial.
+      // first-time request check. Legacy media reads have separate workers.
       requestPageLimit: 1, ...stages });
     const scheduler = createPipelineScheduler({ pipeline, now });
     let stopPromise;

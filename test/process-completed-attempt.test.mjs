@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
+import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openHandoffLedger } from '../src/acquisition/handoff-ledger.mjs';
 import { ED2K_CHUNK_SIZE, ed2kFile } from '../src/identity/ed2k.mjs';
@@ -378,3 +379,106 @@ test('a reopened handoff journal can publish once and observe the exact destinat
         [reopened.getHandoff(attemptId).publishName]);
     } finally { queue.close(); reopened.close(); }
   }));
+
+for (const [phase, blockAfter] of [['hash', 1], ['private copy', 2]]) {
+  test(`shutdown safely interrupts a real legacy ${phase}, and a fresh run verifies and publishes`, { timeout: 10_000 }, async () => {
+    await fixture(async context => {
+      const { dbPath, requests, acquisitions, handoffs, config, attemptId, holdingRoot, importRoot } = context;
+      const replacement = requests.submit({ requesterId: 2, requestKey: 'unrelated', nowMs: 206,
+        intent: { state: 'ready', anidbId: 42, kind: 'series', episodeIds: [1002], monitorFuture: false } });
+      const descriptor = { indexerId: 7, guid: 'unrelated-candidate' };
+      const other = acquisitions.reserve({ requestId: replacement.requestId, candidate: descriptor,
+        episodeIds: [1002], nowMs: 207 });
+      const otherHash = 'e'.repeat(40);
+      acquisitions.bindPreparedTorrent({ attemptId: other.attemptId, candidate: descriptor, hash: otherHash, nowMs: 208 });
+      acquisitions.recordFilePlan({ attemptId: other.attemptId, hash: otherHash,
+        plannedFiles: [{ name: '02.mkv', size: 1000, episodeIds: [1002] }], nowMs: 209 });
+      acquisitions.beginDispatch({ attemptId: other.attemptId, nowMs: 210 });
+      acquisitions.recordTorrent({ attemptId: other.attemptId, hash: otherHash, nowMs: 211 });
+      let reads = 0, clock = 212, block;
+      const blocked = new Promise(resolve => { block = resolve; });
+      const started = [];
+      const startPipeline = readPacer => openAcquisitionPipeline({
+        dbPath, acquisitions, qbBaseUrl: config.qbittorrent.baseUrl, now: () => clock,
+        sessionGate: { get: async () => ({ state: 'authenticated', sessionId: 'session' }), invalidate() {} },
+        fetchImpl: config.fetchImpl,
+        processRequest: async () => ({ state: 'held', reason: 'awaiting_transfer' }),
+        processStart: async ({ attemptId }) => {
+          started.push(attemptId);
+          return { state: 'held', reason: 'availability_unverified' };
+        },
+        processCompletion: async input => processCompletedAttempt({
+          ...context, ...config, ...input, nowMs: clock, readPacer }),
+        processPublish: async input => processRecordedHandoff({
+          ...input, ledger: handoffs, holdingRoot, importRoot, nowMs: clock, readPacer,
+          lookup: ({ ed2k, size }) => previewAniDbRelease({ ...config.shoko,
+            ed2k, size, fetchImpl: config.fetchImpl }),
+        }),
+      });
+      const pipeline = startPipeline({ afterBytes: async bytes => {
+        if (++reads !== blockAfter) return;
+        block(bytes);
+        await new Promise(() => {});
+      } });
+      try {
+        await pipeline.initialize();
+        const pending = pipeline.tickCompletions();
+        const first = await Promise.race([blocked, pending]);
+        assert.ok(Number.isSafeInteger(first) && first > 0, JSON.stringify(first));
+        assert.equal((await pipeline.tickStarts()).state, 'processed');
+        assert.deepEqual(started, [other.attemptId]);
+        assert.deepEqual(await pipeline.tickCompletions(), { state: 'held', reason: 'pipeline_busy' });
+        await pipeline.close();
+        assert.deepEqual((await pending).result, { state: 'held', reason: 'service_stopping' });
+      } finally { await pipeline.close(); }
+      assert.equal(handoffs.getHandoff(attemptId), null);
+      assert.deepEqual(await readdir(holdingRoot), []);
+      assert.deepEqual(await readdir(importRoot), []);
+
+      const retryQueue = openCompletionQueue(dbPath);
+      try {
+        const saved = retryQueue.getResult(attemptId);
+        assert.equal(saved.reason, 'service_stopping');
+        clock = saved.nextDueMs;
+      } finally { retryQueue.close(); }
+      const restarted = startPipeline(config.readPacer);
+      try {
+        await restarted.initialize();
+        assert.equal((await restarted.tickCompletions()).state, 'pass_complete');
+        assert.equal((await restarted.tickCompletions()).result.state, 'handoff_prepared');
+        assert.equal((await restarted.tickPublish()).result.state, 'published_observed');
+        assert.equal(handoffs.getHandoff(attemptId).status, 'published_observed');
+        assert.equal((await readdir(importRoot)).length, 1);
+      } finally { await restarted.close(); }
+    }, { videoBytes: Buffer.alloc(2 * 1024 ** 2, 2) });
+  });
+}
+
+
+test('shutdown during legacy publication verification preserves the private journal and allows a safe retry', { timeout: 10_000 }, async () => {
+  await fixture(async context => {
+    const { attemptId, handoffs, holdingRoot, importRoot, config } = context;
+    assert.equal((await processCompletedAttempt({ ...context, ...config })).state, 'handoff_prepared');
+    const prepared = handoffs.getHandoff(attemptId);
+    const publish = options => processRecordedHandoff({
+      attemptId, ledger: handoffs, holdingRoot, importRoot, nowMs: 207,
+      lookup: ({ ed2k, size }) => previewAniDbRelease({ ...config.shoko,
+        ed2k, size, fetchImpl: config.fetchImpl }),
+      ...options,
+    });
+    const shutdown = new AbortController();
+    let waitForRead;
+    const readStarted = new Promise(resolve => { waitForRead = resolve; });
+    const running = publish({ signal: shutdown.signal, readPacer: { afterBytes: async () => {
+      waitForRead();
+      await new Promise(() => {});
+    } } });
+    assert.equal(await Promise.race([readStarted, running]), undefined);
+    shutdown.abort();
+    assert.deepEqual(await running, { state: 'held', reason: 'service_stopping' });
+    assert.deepEqual(handoffs.getHandoff(attemptId), prepared);
+    assert.deepEqual(await readdir(importRoot), []);
+    assert.equal((await publish({ readPacer: config.readPacer })).state, 'published_observed');
+    assert.equal((await readdir(importRoot)).length, 1);
+  }, { videoBytes: Buffer.alloc(2 * 1024 ** 2, 2) });
+});

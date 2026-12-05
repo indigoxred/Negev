@@ -1,5 +1,5 @@
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
-import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
+import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { createHash } from 'node:crypto';
@@ -34,7 +34,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
   qualityInspectionRetry = openQualityInspectionRetry(),
-  maxPreflights = 3, now = Date.now } = {}) {
+  maxPreflights = 3, legacyCopy = false, now = Date.now } = {}) {
   if ([readRequest, discoverCandidates, previewCandidate, loadDetail,
     submitCandidate].some((fn) => typeof fn !== 'function') ||
       (offlineLookup !== undefined && typeof offlineLookup !== 'function') ||
@@ -51,7 +51,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       typeof preferRegisteredCorrespondence!=='boolean' ||
       typeof preferShokoPreview !== 'boolean' ||
       typeof releaseQueries !== 'function' ||
-      typeof requireReleasePolicy !== 'boolean' ||
+      typeof requireReleasePolicy !== 'boolean' || typeof legacyCopy !== 'boolean' ||
       typeof now !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
@@ -462,6 +462,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     let nextIndex = start;
     let freshReads = 0;
     let transientFailure = false;
+    let exceedsLegacyLimit = false;
     for (let index = start; index < ordered.length; index++) {
       if (freshReads >= maxPreflights) break;
       const candidate = ordered[index];
@@ -598,6 +599,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
       // independent retained files. Uncertainty on any retained target still
       // blocks acquisition; exclusions never become public ownership proof.
       if (preview.episodeIds.some((id) => uncertainOwned.has(id))) continue;
+      if (legacyCopy && exceedsLegacyBatchLimit(preview.episodeIds, preview.files)) {
+        if (pinned) return held('legacy_batch_limit_exceeded');
+        exceedsLegacyLimit = true;
+        continue;
+      }
       if (preview.episodeIds.some((id) => recoveredTargets.has(id)) &&
           preview.shokoPreview !== 'exact') continue;
       if (preferSeasonPack && !fallbackPhase && !resumingReservation &&
@@ -704,7 +710,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         const fallback = releaseExtras();
         if (fallback) return fallback;
       }
-      return { ...held('no_safe_release'),
+      return { ...held(exceedsLegacyLimit ? 'legacy_batch_limit_exceeded' : 'no_safe_release'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
     }

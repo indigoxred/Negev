@@ -616,3 +616,36 @@ test('operator status distinguishes waiting, active work and a stopped worker', 
   await scheduler.stop();
   assert.equal(scheduler.getStatus().state, 'stopped');
 });
+
+test('one clock serves starts and requests while legacy completion and publication await their read budget', async () => {
+  const timer = clock();
+  const calls = [];
+  let settleCompletion, settlePublish;
+  const completion = new Promise(resolve => { settleCompletion = resolve; });
+  const publication = new Promise(resolve => { settlePublish = resolve; });
+  const pipeline = {
+    backgroundLegacyMedia: true, initialize: async () => ({ state: 'reconciled' }),
+    tickCompletions: async () => { calls.push('completion'); return completion; },
+    tickPublish: async () => { calls.push('publish'); return publication; },
+    tickStarts: async () => { calls.push('start'); return { state: 'idle' }; },
+    tickRequests: async () => { calls.push('request'); return { state: 'idle' }; },
+    beginShutdown() {
+      calls.push('begin shutdown');
+      settleCompletion({ state: 'held', reason: 'service_stopping' });
+      settlePublish({ state: 'held', reason: 'service_stopping' });
+    },
+    close: async () => { calls.push('close'); },
+  };
+  const scheduler = createPipelineScheduler({ pipeline, setTimer: timer.setTimer, clearTimer: timer.clearTimer });
+  try {
+    await scheduler.start();
+    for (let i = 0; i < 8; i++) {
+      assert.equal(timer.delays().length, 1);
+      await timer.advance();
+    }
+    assert.deepEqual(calls, ['completion', 'publish', 'start', 'request', 'start', 'request']);
+    assert.equal(scheduler.getStatus().activeStage, 'completions');
+  } finally { await scheduler.stop(); }
+  assert.deepEqual(calls.slice(-2), ['begin shutdown', 'close']);
+  assert.deepEqual(timer.delays(), []);
+});

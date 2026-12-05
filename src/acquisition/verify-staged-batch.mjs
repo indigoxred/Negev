@@ -2,6 +2,7 @@ import path from 'node:path';
 import { verifyStagedFile } from '../identity/verify-staged-file.mjs';
 import { verifyStagedSubtitle } from '../identity/verify-staged-subtitle.mjs';
 import { makeBytePacer } from '../identity/read-pacer.mjs';
+import { MAX_LEGACY_BATCH_FILES } from './torrent-file-limits.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -43,11 +44,11 @@ export async function verifyStagedBatch({
       typeof attempt.torrentHash !== 'string' ||
       attempt.torrentHash.toLowerCase() !== expectedTorrent.hash.toLowerCase() ||
       !Array.isArray(attempt.episodeIds) || attempt.episodeIds.length === 0 ||
-      attempt.episodeIds.length > 50 ||
+      attempt.episodeIds.length > MAX_LEGACY_BATCH_FILES ||
       attempt.episodeIds.some((id) => !Number.isSafeInteger(id) || id <= 0 ||
         !request.episodeIds.includes(id)) ||
       new Set(attempt.episodeIds).size !== attempt.episodeIds.length ||
-      !Array.isArray(plannedFiles) || plannedFiles.length === 0 || plannedFiles.length > 50) {
+      !Array.isArray(plannedFiles) || plannedFiles.length === 0 || plannedFiles.length > MAX_LEGACY_BATCH_FILES) {
     return held('invalid_batch_plan');
   }
   const plannedByName = new Map();

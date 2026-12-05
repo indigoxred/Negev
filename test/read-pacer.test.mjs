@@ -17,3 +17,15 @@ test('rejects invalid rate and byte counts', async () => {
   const pacer = makeBytePacer({ bytesPerSecond: 1024 * 1024 });
   await assert.rejects(() => pacer.afterBytes(0), TypeError);
 });
+
+test('a shared read pacer serializes concurrent byte budgets without banking idle time', async () => {
+  let now = 0;
+  const waits = [];
+  const readPacer = makeBytePacer({ bytesPerSecond: 1024 * 1024, maxIdleCreditMs: 0,
+    now: () => now, wait: async ms => { waits.push(ms); now += ms; } });
+  now = 10_000;
+  await Promise.all([readPacer.afterBytes(1024 ** 2), readPacer.afterBytes(1024 ** 2)]);
+  now += 50_000;
+  await readPacer.afterBytes(1024 ** 2);
+  assert.deepEqual(waits, [1000, 1000, 1000]);
+});

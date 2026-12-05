@@ -57,7 +57,7 @@ export const COMPLETION_SESSION_RETRY_HOLDS = Object.freeze([
   'provider_http_403', 'authentication_backoff',
   'authentication_unavailable', 'completion_transition', 'torrent_not_stopped',
   'torrent_still_present', 'staging_not_empty',
-  'media_retirement_pending', 'media_retirement_unavailable',
+  'media_retirement_pending', 'media_retirement_unavailable', 'service_stopping',
 ]);
 
 // Request search holds retried after a minute or after five minutes.

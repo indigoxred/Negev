@@ -30,7 +30,7 @@ import {NOW,encode,release,fixture} from './helpers/season-workflow.mjs';
 
 for(const count of [6,51,104,220,500])test(`completed ${count}-video pack reaches the actual Auto worker and starts once`,async t=>{
  const numbers=Array.from({length:count},(_,i)=>i+1);
- const f=await fixture(t,{episodes:count,requested:numbers,completed:true,registered:true,items:[release('batch','[G] Example Complete 1080p Batch',numbers)]});
+ const f=await fixture(t,{episodes:count,requested:numbers,completed:true,registered:true,pureMode:true,items:[release('batch','[G] Example Complete 1080p Batch',numbers)]});
  const selected=await f.run();assert.equal(selected.state,'stopped_observed',JSON.stringify({selected,previews:f.previews}));
  assert.equal(f.acquisitions.getFilePlan(selected.attemptId).length,count);if(count>100)assert.ok(f.metadataPages.includes(Math.ceil(count/100)));assert.deepEqual(f.added,['batch']);
  const started=await f.runStart(selected.attemptId);assert.equal(started.state,'start_unknown',JSON.stringify(started));
@@ -81,7 +81,7 @@ test('trusted year-suffixed textual season alias survives preflight, submission 
 
 for(const count of [52,220,500])test(`${count}-video pack passes actual completion, journal reopen, physical publication and exact import confirmation`,async t=>{
  const numbers=Array.from({length:count},(_,i)=>i+1);
- const f=await fixture(t,{episodes:count,requested:numbers,completed:true,registered:true,items:[release('pack','[G] Example Complete 1080p Batch',numbers)]});
+ const f=await fixture(t,{episodes:count,requested:numbers,completed:true,registered:true,pureMode:true,items:[release('pack','[G] Example Complete 1080p Batch',numbers)]});
  const selected=await f.run();assert.equal(selected.state,'stopped_observed',JSON.stringify(selected));await f.runStart(selected.attemptId);
  const hash=f.acquisitions.getAttempt(selected.attemptId).torrentHash;
  const stagingHostPath=path.join(f.root,'stage'),stagingRoot=path.join(stagingHostPath,hash),holdingRoot=path.join(f.root,'holding'),importRoot=path.join(f.root,'import');
@@ -104,7 +104,7 @@ for(const count of [52,220,500])test(`${count}-video pack passes actual completi
 });
 
 test('Manual Pick retains an exact 104-video unknown-registration choice through ledger reopen',async t=>{
- const numbers=Array.from({length:104},(_,i)=>i+1),f=await fixture(t,{episodes:104,requested:numbers,completed:true,registered:false,items:[release('manual','[G] Example Complete 1080p Batch',numbers)]});
+ const numbers=Array.from({length:104},(_,i)=>i+1),f=await fixture(t,{episodes:104,requested:numbers,completed:true,registered:false,pureMode:true,items:[release('manual','[G] Example Complete 1080p Batch',numbers)]});
  const begun=f.selection.begin(f.requestId,'manual',f.selection.snapshot(f.requestId).revision),found=await f.selection.search(f.requestId);
  assert.equal(found.items.length,1);const token=found.items[0].token;
  assert.equal((await f.selection.inspect(f.requestId,token)).files.length,104);

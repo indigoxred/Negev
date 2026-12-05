@@ -1,7 +1,7 @@
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
-import { MAX_ACQUISITION_VIDEOS, MAX_ACQUISITION_TARGETS } from './torrent-file-limits.mjs';
+import { MAX_ACQUISITION_VIDEOS, MAX_ACQUISITION_TARGETS, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
 import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { reserveMissingTargets } from './reserve-missing-targets.mjs';
@@ -58,7 +58,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   allowRestrictedBonuses = false, packGroup, requireCompletePack = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
   renewQbittorrent, authorizeRequest,
-  firstTimePolicy = 'strict', now = Date.now, prowlarr, qbittorrent }) {
+  firstTimePolicy = 'strict', legacyCopy = false, now = Date.now, prowlarr, qbittorrent }) {
   let beforeReservation = true;
   const inspectionResult = result => {
     if (!beforeReservation || result?.state !== 'held') return result;
@@ -182,6 +182,9 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
+  if (legacyCopy && exceedsLegacyBatchLimit(selectedEpisodeIds, selectedFiles)) {
+    return held('legacy_batch_limit_exceeded');
+  }
   if (!exactFilePlan(mainPrepared, selectedFiles, selectedEpisodeIds,
     allowOptionalClips, mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const mappedByName = new Map(mapped.plannedFiles.map((file) =>

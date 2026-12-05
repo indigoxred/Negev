@@ -5,8 +5,8 @@ const hasReviewHolds = (result) => [result?.requests, result?.starts,
 
 // One paced clock for the four durable acquisition stages. Each queue is
 // reviewed before the first tick; unresolved claims stay excluded while
-// independent work proceeds. A later stage cannot overlap an active media
-// read. This clock has no provider credentials or startup wiring.
+// independent work proceeds. A slow legacy read has its own tracked worker
+// while this same clock keeps turning. The clock has no provider credentials.
 export function createPipelineScheduler({ pipeline,
   initialDelayMs = 15_000, stepDelayMs = 15_000,
   failureDelayMs = 5 * 60_000,
@@ -28,6 +28,7 @@ export function createPipelineScheduler({ pipeline,
       'tickStarts', 'tickRequests'] : baseStages;
   let running;
   let requestRunning;
+  const legacyMedia = new Map();
   let initialization;
   let stopping;
   let started = false;
@@ -126,6 +127,8 @@ export function createPipelineScheduler({ pipeline,
     if (!extraTurn) stageIndex = (stageIndex + 1) % stages.length;
     priorityServed = extraTurn;
     activeStage = stage.slice(4).toLowerCase();
+    const backgroundMedia = pipeline.backgroundLegacyMedia === true &&
+      (stage === 'tickCompletions' || stage === 'tickPublish');
     let workerFailed = false;
     try {
       if (stage === 'tickRequests' && requestRunning) {
@@ -137,6 +140,15 @@ export function createPipelineScheduler({ pipeline,
           .catch(() => { recordFinished('requests', { state: 'held',
             reason: 'worker_unavailable' }); })
           .finally(() => { requestRunning = undefined; });
+      } else if (backgroundMedia) {
+        const name = activeStage;
+        if (!legacyMedia.has(name)) {
+          const task = Promise.resolve().then(() => pipeline[stage]())
+            .then(result => recordFinished(name, result))
+            .catch(() => recordFinished(name, { state: 'held', reason: 'worker_unavailable' }))
+            .finally(() => legacyMedia.delete(name));
+          legacyMedia.set(name, task);
+        }
       } else {
         lastResult = await pipeline[stage](priorityRequestId === null
           ? undefined : { priorityRequestId });
@@ -144,7 +156,7 @@ export function createPipelineScheduler({ pipeline,
     }
     catch { workerFailed = true;
       lastResult = { state: 'held', reason: 'worker_unavailable' }; }
-    if (stage !== 'tickRequests') recordFinished(activeStage, lastResult);
+    if (stage !== 'tickRequests' && !backgroundMedia) recordFinished(activeStage, lastResult);
     activeStage = null;
     // Retry unresolved crash claims after a complete stage cycle. Their
     // queue rows stay excluded, but they cannot stall independent work.
@@ -252,6 +264,7 @@ export function createPipelineScheduler({ pipeline,
           if (initialization) await Promise.allSettled([initialization]);
           if (running) await Promise.allSettled([running]);
           if (requestRunning) await Promise.allSettled([requestRunning]);
+          await Promise.allSettled(legacyMedia.values());
           await pipeline.close();
           stopped = true;
         })();
@@ -260,9 +273,10 @@ export function createPipelineScheduler({ pipeline,
     },
     getLastResult() { return lastResult; },
     getStatus() {
+      const backgroundStage = legacyMedia.keys().next().value;
       return { state: stopped ? 'stopped' : closed ? 'stopping' :
-        activeStage || requestRunning ? 'running' : recoveryState,
-      activeStage: activeStage ?? (requestRunning ? 'requests' : null), lastStage,
+        activeStage || backgroundStage || requestRunning ? 'running' : recoveryState,
+      activeStage: activeStage ?? backgroundStage ?? (requestRunning ? 'requests' : null), lastStage,
       lastResult: typeof lastResult?.state === 'string'
         ? lastResult.state : null,
       lastFinishedMs,
