@@ -55,3 +55,24 @@ test('movie card coverage treats split editions as alternatives to a complete mo
   assert.equal(asCard([2]).text, '1 film entry available');
   assert.equal(asCard([2], [film[1]]).text, '1 film entry available');
 });
+
+test('a rejected Library roster is retried on the paced deadline across restart', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'negev-library-index-retry-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dbPath = join(root, 'library.sqlite');
+  let now = 500_000;
+  let index = openLibraryEpisodeIndex(dbPath, { now: () => now });
+  const makeRefresh = () => createLibraryEpisodeIndexRefresh({ index,
+    list: () => ({ items: [{ anidbId: 42 }], nextAfterAnidbId: null }),
+    read: async () => ({ kind: 'series', episodes: [regular(101, 1), regular(101, 2)] }),
+  });
+  try {
+    assert.equal(await makeRefresh()(), 1);
+    assert.equal(index.get(42), null);
+    index.close();
+    index = openLibraryEpisodeIndex(dbPath, { now: () => now });
+    assert.equal(await makeRefresh()(), 0);
+    now += 300_000;
+    assert.equal(await makeRefresh()(), 1);
+  } finally { index.close(); }
+});

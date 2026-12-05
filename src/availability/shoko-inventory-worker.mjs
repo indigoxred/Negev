@@ -209,8 +209,6 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   const saveMetadataRecheck = db.prepare(`INSERT INTO shoko_inventory_metadata_rechecks(file_id,updated)
     VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET updated=excluded.updated,
     next_attempt_ms=CASE WHEN updated<>excluded.updated THEN 0 ELSE next_attempt_ms END`);
-  const oldestMetadataRechecks = db.prepare(`SELECT file_id AS fileId FROM shoko_inventory_metadata_rechecks
-    ORDER BY last_attempt,file_id LIMIT ?`);
   const markMetadataAttempt = db.prepare(`UPDATE shoko_inventory_metadata_rechecks
     SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM shoko_inventory_metadata_rechecks),next_attempt_ms=?
     WHERE file_id=?`);
@@ -469,13 +467,21 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     readSavedMultipart: target => invalidateFileProof.readSavedMultipart(target),
-    getPageMetadataRechecks(items) {
-      const ids = new Set(oldestMetadataRechecks.all(PAGE_METADATA_BUDGET).map(row => row.fileId));
+    getPageMetadataRechecks(items, nowMs) {
+      const newlyChanged = [];
       for (const item of items) {
-        if (ids.size >= PAGE_METADATA_BUDGET) break;
-        if (needsPageMetadata(item)) ids.add(item.fileId);
+        if (newlyChanged.length >= PAGE_METADATA_BUDGET) break;
+        if (!needsPageMetadata(item)) continue;
+        const pending = findMetadataRecheck.get(item.fileId);
+        if (!pending || providerRevisionOlder(pending.updated, item.updated)) {
+          newlyChanged.push(item.fileId);
+        }
       }
-      return [...ids];
+      // Use part of the existing page budget for new revisions. Ordinary
+      // queued retries keep their deadline and receive the remaining turns.
+      const due = dueMetadataRechecks.all(nowMs, PAGE_METADATA_BUDGET).map(row => row.fileId);
+      return [...new Set([...newlyChanged.slice(0, PAGE_METADATA_BUDGET / 2),
+        ...due, ...newlyChanged])].slice(0, PAGE_METADATA_BUDGET);
     },
     getWitnessVersion: () => witnessRevisions.version(),
     hasWitnessMutation: (part, expectedVersion, target) => witnessRevisions.changed(part, expectedVersion, target),
@@ -870,7 +876,7 @@ export function createShokoInventoryWorker({ ledger, readPage, readFile, now = D
       catch (error) { return heldAfter(error, 'file_page_unavailable'); }
       if (result?.state !== 'page') return held('file_page_unavailable');
       if (metadata && Array.isArray(result.items)) {
-        await readMetadata(ledger.getPageMetadataRechecks(result.items), metadata);
+        await readMetadata(ledger.getPageMetadataRechecks(result.items, observedMs), metadata);
       }
       const saved = ledger.recordPage({ expected, result, observedMs, metadata });
       if (saved.state === 'recorded' && onChangedFile) {

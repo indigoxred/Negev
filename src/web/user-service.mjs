@@ -433,7 +433,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const directWorker = createDirectAvailabilityWorker({ queue: directAvailability,
       now, requireProof: true,
       onRecordedAvailable,
-      observeTarget: async (target) => {
+      backgroundDisposition: (target) => {
+        const roster = rawDetailReader.cachedEpisodeIndex(target.anidbId, { includeSpecials: true }) ??
+          libraryEpisodeIndex?.get(target.anidbId);
+        return roster?.supplementalIds?.includes(target.episodeId) ? 'supplemental' : null;
+      },
+      observeTarget: async (target, { routine } = {}) => {
         if (!plexObserver) return { state: 'unknown' };
         if (inventory.getObservedFileIds(target).length === 0) {
           return { state: 'unknown' };
@@ -442,6 +447,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           anidbId: target.anidbId, page: 1 }));
         if (detail?.state === 'busy') return detail;
         if (detail?.state !== 'details') return { state: 'unknown' };
+        if (routine && detail.episodes?.some(episode => episode.id === target.episodeId &&
+            (episode.type === 'Credit' || episode.type === 'Trailer'))) {
+          return { state: 'unknown', backgroundDisposition: 'supplemental' };
+        }
         return observeCurrentPublic({ ...target, kind: detail.kind },
           undefined, true);
       } });
@@ -482,11 +491,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     }) : null;
     const titleWorker = titleChecks ? createTitleCheckWorker({
       ledger: titleChecks, now,
-      onRecordedAvailable: (proof, target, outcome) => {
-        if (fileProofs?.getCurrent(target).state !== 'available') {
-          onRecordedAvailable(proof, target, outcome);
-        }
-      },
+      onRecordedAvailable,
       loadDetail: (input) => metadata.run(() => loadDetail(input)),
       observeTarget: (target) => observeCurrentPublic(target, undefined, true),
     }) : null;
@@ -1139,7 +1144,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return publicAvailableIdsForTitle(target.anidbId,now()).has(target.episodeId)
           ? {state:'available'} : {state:'unknown'};
       },
-      listTitleChecks: titleChecks ? () => titleChecks.listWork(now()) : undefined,
+      listTitleChecks: titleChecks ? () => titleChecks.listWork(now()).map(item => ({
+        ...item, title: titleSource?.getTitle(item.anidbId) ??
+          titleRegistry.getTitle({ anidbId: item.anidbId }),
+      })) : undefined,
       startTitleCheck: titleChecks ? ({ anidbId, force, authorizeCommit }) =>
         authorizeCommit?.() ?? titleChecks.start({ anidbId, force, nowMs: now() }) : undefined,
       getTitleCheck: titleChecks ? async ({ anidbId, authorizeCommit }) => {

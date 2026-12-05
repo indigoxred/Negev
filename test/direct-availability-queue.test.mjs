@@ -768,3 +768,27 @@ test('overdue unknowns across titles share the existing worker with arrivals and
     } finally { db.close(); }
   });
 });
+
+test('background retries stand back on known supplemental entries without skipping a fresh event', async () => {
+  await fixture(async ({ queue }) => {
+    const credit = { anidbId: 42, episodeId: 1001 };
+    const episode = { anidbId: 42, episodeId: 1002 };
+    let now = 1000;
+    const reads = [];
+    const worker = createDirectAvailabilityWorker({ queue, now: () => now,
+      backgroundDisposition: ({ episodeId }) => episodeId === credit.episodeId ? 'supplemental' : null,
+      observeTarget: async target => { reads.push(target.episodeId); return { state: 'unknown' }; },
+    });
+    queue.enqueue({ ...credit, observedMs: 100 });
+    queue.enqueue({ ...episode, observedMs: 200 });
+    assert.equal((await worker.runOnce()).result, 'unknown');
+    assert.deepEqual(reads, []);
+    assert.equal((await worker.runOnce()).target.episodeId, episode.episodeId);
+    now += 300_000;
+    await worker.runOnce();
+    assert.deepEqual(reads, [episode.episodeId, episode.episodeId]);
+    queue.enqueue({ ...credit, observedMs: now, priority: 'event' });
+    assert.equal((await worker.runOnce()).target.episodeId, credit.episodeId);
+    assert.deepEqual(reads, [episode.episodeId, episode.episodeId, credit.episodeId]);
+  });
+});

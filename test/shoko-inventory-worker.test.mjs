@@ -863,3 +863,25 @@ test('legacy path-sorted cursor restarts its pass before switching to file-ID or
     assert.deepEqual(ledger.getCursor(), { page: 1, pass: 4, pageSize: 25 });
   } finally { ledger?.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('full reconciliation respects metadata retry deadlines and reads a newly changed file', async () => {
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-metadata-page-budget-'));
+ const dbPath=path.join(dir,'metadata.sqlite'),ledger=openShokoInventoryLedger(dbPath),db=new DatabaseSync(dbPath);
+ let clock=300_000,seen=[];
+ const old='2026-11-01T00:00:00Z',fresh='2026-11-02T00:00:00Z';
+ const files=Array.from({length:5},(_,i)=>({fileId:i+1,state:'linked',updated:old,pairs:[{anidbId:1,episodeId:i+1}]}));
+ try{
+ for(const item of files)ledger.recordFileObservation({item,observedMs:1});
+ const seed=db.prepare('INSERT INTO shoko_inventory_metadata_rechecks(file_id,updated) VALUES(?,?)');
+ for(const item of files.slice(0,4))seed.run(item.fileId,item.updated); db.prepare("INSERT INTO shoko_file_metadata_signatures VALUES(5,?,?)").run("a".repeat(64),"{}");
+ const readFile=async fileId=>{seen.push(fileId);throw Error('test provider unavailable');};
+ const worker=createShokoInventoryWorker({ledger,now:()=>clock,readFile,readPage:async({page})=>({state:'page',page,total:5,items:clock>300000?files.map(item=>item.fileId===5?{...item,updated:fresh}:item):files})});
+ await worker.tick();
+ const initial=seen.slice();seen=[];
+ const dueBefore=db.prepare('SELECT file_id,next_attempt_ms FROM shoko_inventory_metadata_rechecks ORDER BY file_id').all();
+ clock+=76000;await worker.tick();const second=seen.slice();
+ const premature=second.filter(id=>dueBefore.find(x=>x.file_id===id)?.next_attempt_ms>clock);
+ assert.deepEqual(initial,[1,2,3,4]);assert.deepEqual(second,[5]);
+   assert.deepEqual(premature,[]);
+ }finally{db.close();ledger.close();await rm(dir,{recursive:true,force:true});}
+});
