@@ -22,6 +22,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   }
   witnessRevisions ??= createWitnessRevisions(db);
   let fileStatement;
+  let filesStatement;
   let cardStatement;
   let prioritizeCardFiles;
   let rebaseMultipart;
@@ -212,6 +213,25 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       fileStatement ??= prepare(`DELETE FROM file_availability_proofs
         WHERE file_id=?`);
       return removeProofs(fileStatement, fileId);
+    },
+    invalidateFiles(fileIds) {
+      if (!fileIds.length) return 0;
+      for (const fileId of fileIds) witnessRevisions.changeFile(fileId);
+      const ids = JSON.stringify(fileIds);
+      const matchId = 'IN (SELECT value FROM json_each(:ids))';
+      const memberMatches = `json_extract(w.value,'$.fileId') ${matchId}`;
+      invalidateReferencedParts(memberMatches, [{ ids }]);
+      if (!filesStatement) {
+        const columns = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
+        if (!columns.some(c => c.name === 'file_id')) return 0;
+        const components = columns.some(c => c.name === 'components_json');
+        filesStatement = db.prepare(`DELETE FROM file_availability_proofs
+          WHERE file_id ${matchId}${components
+            ? ' OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) w WHERE ' + memberMatches + '))'
+            : ''} RETURNING anidb_id,episode_id,verified_ms`);
+      }
+      // Both predicates use the same named parameter.
+      return removeProofs(filesStatement, { ids });
     },
     invalidateCard(libraryId, ratingKey) {
       witnessRevisions.changeCard(libraryId,ratingKey);

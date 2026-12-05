@@ -299,7 +299,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     if (!floor || providerRevisionOlder(floor, deferred.updated)) saveProviderFloor.run(fileId, deferred.updated);
     clearMetadataRecheck.run(fileId);
   };
-  const invalidateProvenFile = (fileId, observedMs) => {
+  const invalidateDirectFile = (fileId, observedMs) => {
     if (!invalidateDirect) {
       const columns = new Set(db.prepare(
         'PRAGMA table_info(direct_availability_targets)').all()
@@ -313,7 +313,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       }
     }
     invalidateDirect?.run(observedMs, fileId);
+  };
+  const invalidateProvenFile = (fileId, observedMs) => {
+    invalidateDirectFile(fileId, observedMs);
     invalidateFileProof.invalidateFile(fileId);
+  };
+  const invalidateProvenFiles = invalidations => {
+    for (const [fileId, observedMs] of invalidations) invalidateDirectFile(fileId, observedMs);
+    invalidateFileProof.invalidateFiles([...invalidations.keys()]);
   };
   const retireInventoryFile = (fileId, observedMs) => {
     const previous = find.get(fileId);
@@ -337,7 +344,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       stored.pairsJson === JSON.stringify(sortInventoryPairs(item.pairs)) &&
       Boolean(readMetadataSignature.get(item.fileId)?.classification);
   };
-  function saveObservation(item, seenPass, observedMs, { omission = false, explicitLinks = false } = {}) {
+  function saveObservation(item, seenPass, observedMs, {
+    omission = false, explicitLinks = false, invalidations,
+  } = {}) {
     const previous = find.get(item.fileId);
     if (!omission && providerRevisionOlder(item.updated, getProviderRevision(item.fileId))) {
       // The page still proves this ID was present for omission reconciliation.
@@ -410,7 +419,8 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     if (previous && (identityChanged || hintChanged || metadataChanged)) {
       if (affectedPairs) {
         for (const target of affectedPairs) invalidateFileProof.invalidateEpisodeFile(target, item.fileId);
-      } else invalidateProvenFile(item.fileId, observedMs);
+      } else if (invalidations) invalidations.set(item.fileId, observedMs);
+      else invalidateProvenFile(item.fileId, observedMs);
     }
     if (rebaseRevision) invalidateFileProof.rebaseMultipartFileRevision({
       fileId: item.fileId, previous: previous.updated, updated: item.updated,
@@ -440,7 +450,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     removePairs.run(item.fileId);
     for (const pair of pairs) addPair.run(item.fileId, pair.anidbId, pair.episodeId);
   }
-  function applyExactMetadata({ version, attempts, floors }, observedMs, pageItems = []) {
+  function applyExactMetadata({ version, attempts, floors }, observedMs, invalidations, pageItems = []) {
     for (const [fileId, exact] of attempts) {
       if (!findMetadataRecheck.get(fileId) || (floors && floors.get(fileId) !== getProviderRevision(fileId))) continue;
       markMetadataAttempt.run(observedMs + METADATA_RETRY_MS, fileId);
@@ -452,7 +462,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       const includeHint = findHint.get(fileId) || (pageItem && Object.hasOwn(pageItem, 'hint'));
       const item = includeHint && validHint(exact.metadataHint)
         ? { ...fresh, hint: exact.metadataHint } : fresh;
-      saveObservation(item, seenPass, observedMs, { explicitLinks: exact.explicitLinks });
+      saveObservation(item, seenPass, observedMs, { explicitLinks: exact.explicitLinks, invalidations });
     }
   }
   return {
@@ -462,7 +472,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     recordExactMetadata(metadata, observedMs) {
       db.exec('BEGIN IMMEDIATE');
       try {
-        applyExactMetadata(metadata, observedMs);
+        const invalidations = new Map();
+        applyExactMetadata(metadata, observedMs, invalidations);
+        invalidateProvenFiles(invalidations);
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
@@ -752,11 +764,12 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         // tail changes the total. Continue the bounded traversal, but keep its
         // pass invalid for omission and feed-gap proof. Reordered/shifted pages
         // still contribute no observations and restart the traversal.
+        const invalidations = new Map();
         if (positivePage) {
           for (const item of result.items) {
             const deferred = metadata && findMetadataRecheck.get(item.fileId);
             if (!metadata || (!deferred && !needsPageMetadata(item))) {
-              saveObservation(item, current.pass, observedMs);
+              saveObservation(item, current.pass, observedMs, { invalidations });
               continue;
             }
             // A page still establishes presence. Treat omitted or malformed
@@ -768,14 +781,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
             }
             if (deferred && item.explicitLinks === true && item.state !== 'unverified' &&
                 find.get(item.fileId).pairsJson !== JSON.stringify(sortInventoryPairs(item.pairs))) {
-              saveObservation(item, current.pass, observedMs, { explicitLinks: true });
+              saveObservation(item, current.pass, observedMs, { explicitLinks: true, invalidations });
             } else {
               saveMetadataRecheck.run(item.fileId, item.updated);
             }
             markSeen.run(current.pass, item.fileId);
           }
         }
-        if (metadata) applyExactMetadata(metadata, observedMs, result.items);
+        if (metadata) applyExactMetadata(metadata, observedMs, invalidations, result.items);
         const retired = [];
         let retirementHeld;
         if (status === 'complete') {
@@ -796,13 +809,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
                 state: before.state, pairs: JSON.parse(before.pairsJson),
                 seenPass: before.seenPass, observedMs: before.observedMs };
               saveObservation({ fileId: old.fileId, updated: old.updated,
-                state: 'unverified', pairs: [] }, current.pass, observedMs, { omission: true });
+                state: 'unverified', pairs: [] }, current.pass, observedMs, { omission: true, invalidations });
               retired.push({ before: old, after: { ...old,
                 state: 'unverified', pairs: [], seenPass: current.pass,
                 observedMs } });
             }
           }
         }
+        invalidateProvenFiles(invalidations);
         updatePass.run(count, result.items.at(-1)?.fileId ?? pass.lastFileId,
           digest, status, current.pass);
         const abandonPass = status === 'invalid' && (!positivePage || last);
