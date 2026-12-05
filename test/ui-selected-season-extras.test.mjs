@@ -85,8 +85,8 @@ test('related TV specials called Episode 1 use their own title and relationship'
   ]})});
   await x.chooseSeason();
   await x.showOptions();
-  assert.match(x.find('.season-extra-option[data-episode-id="501"]').textContent,/First side story.*Episode 1.*TV Special.*Side story.*No verified Plex match for this extra/);
-  assert.match(x.find('.season-extra-option[data-episode-id="601"]').textContent,/Second short.*Episode 1.*TV Short.*Side story/);
+  assert.match(x.find('.season-extra-work[data-anidb-id="50"]').textContent,/First side story.*TV Special.*Episode 1.*No verified Plex match for this extra/);
+  assert.match(x.find('.season-extra-work[data-anidb-id="60"]').textContent,/Second short.*TV Short.*Episode 1/);
 });
 
 test('a single-season Auto request saves only the explicitly selected exact extras', async () => {
@@ -96,7 +96,7 @@ test('a single-season Auto request saves only the explicitly selected exact extr
   assert.deepEqual(x.reads, ['/api/catalogue/42/extras']);
   assert.equal(x.option(301).disabled, true, 'already playable OVA stays visible and cannot be selected');
   await choose(x.option(201));
-  await choose(x.option(401));
+  await choose(x.option(501));
   assert.match(x.find('.season-extra-selection').textContent, /2 selected extras/);
   assert.match(x.find('.season-extra-selection').textContent, /pack.*separately/);
   assert.equal(x.find('.season-request-row[data-anidb-id="44"]').children[0].disabled, true);
@@ -104,11 +104,11 @@ test('a single-season Auto request saves only the explicitly selected exact extr
   await settle();
   assert.deepEqual(x.posts, [{ url: '/api/request-groups', body: {
     anidbId: 42, includeSeason: true, requestKey: 'key', releaseMode: 'auto', residualMode: 'auto',
-    extras: [{ anidbId: 42, episodeId: 201 }, { anidbId: 44, episodeId: 401 }],
+    extras: [{ anidbId: 42, episodeId: 201 }, { anidbId: 45, episodeId: 501 }],
   } }]);
   const receipt = x.find('.season-extras-receipt');
   assert.match(receipt.textContent, /After the Journey/);
-  assert.match(receipt.textContent, /The New Film.*Waiting for release/);
+  assert.match(receipt.textContent, /Web Story/);
   assert.ok(descendants(receipt).some(node => node.tag === 'a' && node.href.includes('91')));
 });
 
@@ -125,26 +125,68 @@ test('opening and reading optional extras leaves the regular Auto request comman
 
 test('the extras picker follows the current account’s 18+ display preference', async () => {
   const x = fixture({ read: () => ({ state: 'extras', options: options.map(option => ({
-    ...option, restricted: option.episodeId === 401,
+    ...option, restricted: option.episodeId === 501,
   })) }) });
   x.view.state.showAdult = false;
   await x.chooseSeason();
   await x.showOptions();
   assert.ok(x.option(201));
-  assert.equal(x.option(401), undefined);
+  assert.equal(x.option(501), undefined);
 });
 
-test('choosing a second edition of a related film keeps only its exact entry', async () => {
+test('movie editions stay out of the season extras picker', async () => {
   const x = fixture({ read: () => ({ state: 'extras', options: [options[2], {
     ...options[2], episodeId: 402, label: 'Alternate edition',
   }] }) });
   await x.chooseSeason();
   await x.showOptions();
-  await choose(x.option(401));
-  await choose(x.option(402));
-  assert.equal(x.option(401).checked, false);
+  assert.equal(x.option(401), undefined);
+  assert.equal(x.option(402), undefined);
+});
+
+test('a season-linked OVA checkbox selects only missing exact episodes', async () => {
+  const x = fixture({ read: () => ({ state: 'extras', options: [
+    options[1], { ...options[1], episodeId: 302, label: 'Episode 2', availability: 'unconfirmed' },
+    { ...options[1], episodeId: 303, label: 'Episode 3', availability: 'unconfirmed' },
+  ] }) });
+  await x.chooseSeason();
+  await x.showOptions();
+  const work = x.find('.season-extra-work[data-anidb-id="43"]');
+  assert.ok(work, 'the OVA has one selectable title row');
+  await choose(work.querySelector('.season-extra-work-select'));
+  assert.equal(x.option(301).checked, false);
+  assert.equal(x.option(302).checked, true);
+  assert.equal(x.option(303).checked, true);
+  x.option(302).checked = false;
+  await x.option(302).emit('change');
+  assert.equal(work.querySelector('.season-extra-work-select').indeterminate, true);
   await x.button('Auto-Pick').click();
-  assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 44, episodeId: 402 }]);
+  assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 43, episodeId: 303 }]);
+});
+
+test('bulk selection never silently truncates a work at the twenty-episode request limit', async () => {
+  const x = fixture({ read: () => ({ state: 'extras', options: Array.from({ length: 21 }, (_, index) =>
+    ({ ...options[3], episodeId: 501 + index, label: `Episode ${index + 1}` })) }) });
+  await x.chooseSeason();
+  await x.showOptions();
+  const work = x.find('.season-extra-work[data-anidb-id="45"]');
+  assert.equal(work.querySelector('.season-extra-work-select').disabled, true);
+  assert.match(work.textContent, /Choose up to 20 episodes/);
+  await choose(x.option(521));
+  assert.equal(x.option(501).checked, false);
+  assert.equal(x.option(521).checked, true);
+});
+
+test('Request extras is available before the season is complete', async () => {
+  const x = fixture();
+  const trigger = x.button('Request extras');
+  assert.ok(trigger && !trigger.hidden);
+  await trigger.click();
+  await settle();
+  await choose(x.option(501));
+  await x.button('Auto-Pick').click();
+  assert.equal(x.posts[0].body.includeSeason, false);
+  assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 45, episodeId: 501 }]);
 });
 
 for (const watched of [false, true]) test(`an ${watched ? 'already watched' : 'already playable'} season can request an extra on its own`, async () => {
@@ -194,7 +236,7 @@ test('a pending group key can survive reload without colliding with a season or 
   assert.notEqual(store.pending(choice), first);
 });
 
-test('episode controls show regular episodes and story Specials above hidden credits and previews', () => {
+test('episode controls retain exact requests for unidentified Specials in a collapsed section', () => {
   const panel = element(), episodes = [
     { id: 1, number: 1, type: 'Episode', title: 'The Beginning' },
     { id: 2, number: 3, type: 'Credit', title: 'Ending 1a' },
@@ -205,7 +247,10 @@ test('episode controls show regular episodes and story Specials above hidden cre
     element, isCurrentDetail: () => true, item: { anidbId: 42 }, panel, state:{user:{role:'admin'}},
     pager: { episodes, nextPage: null }, notReleased: false });
   assert.match(panel.querySelector('.episode-regular')?.textContent, /Episodes.*The Beginning/);
-  assert.match(panel.querySelector('.episode-story-extras')?.textContent, /Season extras.*Special S21/);
+  const other = panel.querySelector('.episode-other-specials');
+  assert.equal(other.open, false);
+  assert.match(other.textContent, /Other season specials.*Special S21/);
+  assert.equal(other.querySelectorAll('button')[1].textContent, 'Request Special');
   const supplemental = panel.querySelector('.episode-supplemental');
   assert.equal(supplemental.open, false);
   assert.match(supplemental.textContent, /Ending 1a/);

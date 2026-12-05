@@ -3,9 +3,10 @@ import { episodeScheduleLabel } from './episode-schedule.mjs';
 import { createEpisodeRows } from './detail-episode-rows.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
 import { displayTitlePunctuation } from './title-preference.mjs';
+import { describeSeasonSpecial } from './season-extra-catalogue.mjs';
 
 export function createDetailEpisodeControls(view) {
-  const { api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, refreshAvailabilitySummary, requestKeys, state, Event = globalThis.Event } = view;
+  const { api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, relatedHeading, refreshAvailabilitySummary, requestKeys, state, Event = globalThis.Event } = view;
   // One explicit check at a time: a pending or incomplete public observation
   // is Unknown, never a claim that an episode is missing.
   if ((pager.episodes.length > 0 || pager.nextPage !== null) &&
@@ -113,8 +114,11 @@ export function createDetailEpisodeControls(view) {
     const appendOptions = (episodes) => {
       for (const episode of episodes) {
         if (notReleased && episode.type !== 'Special') continue;
-        if (seriesRows && (episode.type === 'Episode' || episode.type === 'Special')) {
-          seriesRows.append(episode);
+        const classification = series ? describeSeasonSpecial(item.anidbId, episode) : {};
+        if (classification.work) continue;
+        const promotional = classification.presentation === 'catalogue_only';
+        if (seriesRows && !promotional && (episode.type === 'Episode' || episode.type === 'Special')) {
+          seriesRows.append(episode, classification.presentation === 'other_special');
           continue;
         }
         const option = element('option', optionText(episode));
@@ -122,11 +126,11 @@ export function createDetailEpisodeControls(view) {
         if (episode.type === 'Episode') {
           if (!episodeGroup.parentNode) select.insertBefore(episodeGroup, specialGroup.parentNode ? specialGroup : null);
           episodeGroup.append(option);
-        } else if (episode.type === 'Special') {
+        } else if (episode.type === 'Special' && !promotional) {
           if (!specialGroup.parentNode) select.append(specialGroup);
           specialGroup.append(option);
         } else {
-          const type = ({ Credit: 'Credits', Trailer: 'Trailers and previews',
+          const type = promotional ? 'Promotional material' : ({ Credit: 'Credits', Credits: 'Credits', Trailer: 'Trailers and previews',
             Parody: 'Parodies', Other: 'Other entries' })[episode.type] ?? 'Other entries';
           if (!supplementalGroups.has(type)) {
             const group = element('optgroup');
@@ -213,7 +217,7 @@ export function createDetailEpisodeControls(view) {
     syncGroups();
     if (seriesRows) advanced.append(...seriesRows.sections, supplemental);
     else advanced.append(element('summary', 'Film entries and extras'), check, supplemental);
-    panel.append(advanced);
+    panel.insertBefore(advanced, relatedHeading ?? null);
     if (pager.nextPage !== null) {
       const more = element('button', 'Show more episodes');
       view.loadNextEpisodePage = async (notifyError = true) => {

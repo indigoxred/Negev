@@ -2,6 +2,7 @@ import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
 import { filmComponent } from '../web/public/film-editions.mjs';
+import { describeSeasonSpecial } from '../web/public/season-extra-catalogue.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './request-release-state.mjs';
 
@@ -272,6 +273,7 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
         const plan = available ? null : planStoryExtraRelease(detail, episode, currentDate);
         return { anidbId: detail.anidbId, episodeId: episode.id, kind,
           title: detail.title.trim(), label: storyLabel(detail, episode, ownSeason), relation,
+          ...(ownSeason ? describeSeasonSpecial(detail.anidbId, episode) : {}),
           ...(!ownSeason && kind === 'special' ? { format: detail.format } : {}),
           restricted: detail.restricted,
           availability: available ? 'available' : plan.availability === 'upcoming' ? 'upcoming' : 'unconfirmed',

@@ -38,7 +38,7 @@ for(const width of [360,375,709,1200])test('visible episode rows fit '+width+'px
   assert.ok(option.left>=0&&option.right<=result.width&&option.scrollWidth<=option.width+1,JSON.stringify(option));
   assert.deepEqual(result.extraCommand,{url:'/api/request-groups',anidbId:1,includeSeason:false,
    extras:[{anidbId:2,episodeId:311}],requestKey:'ui-fixture',releaseMode:'auto',residualMode:'auto'});
-  assert.match(result.extrasReceipt,/A film with a very long title.*Queued for a separate release/);
+  assert.match(result.extrasReceipt,/An OVA with a very long title.*Queued for a separate release/);
   assert.deepEqual(result.seasonCommands,[{url:'/api/requests/seasons',
    seasons:[{anidbId:1,releaseMode:'auto_review',requestKey:'ui-fixture'}]},
   {url:'/api/request-groups',anidbId:1,includeSeason:true,

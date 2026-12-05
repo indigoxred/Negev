@@ -53,7 +53,7 @@ export async function episodeLayoutServer(){
    result.episodeCommands=commands.slice();
    result.episodeProof=entries[0].textContent;
    const heading=element('h2','Related titles');panel.append(heading);
-   const extra={anidbId:2,episodeId:311,kind:'movie',title:'A film with a very long title including a very long subtitle that must also wrap on a narrow phone',label:'Film entry',relation:'side_story',availability:'unconfirmed',restricted:false};
+   const extra={anidbId:2,episodeId:311,kind:'ova',title:'An OVA with a very long title including a very long subtitle that must also wrap on a narrow phone',label:'Episode 1',relation:'side_story',availability:'unconfirmed',restricted:false};
    const seasonView={...view,relatedHeading:heading,document,makeReleaseActions,
     data:{...view.data,state:'details',title:'Example',regularSeason:{total:1,verified:1}},
     detailActionRow:(...nodes)=>{const row=element('div',undefined,'detail-action-row');row.append(...nodes);return row;},
@@ -70,6 +70,8 @@ export async function episodeLayoutServer(){
    panel.querySelector('.season-extras-trigger').click();
    await new Promise(resolve=>setTimeout(resolve,0));
    const dialog=panel.querySelector('.season-request-dialog');
+   const work=dialog.querySelector('.season-extra-work details');
+   if(work)work.open=true;
    const option=dialog.querySelector('.season-extra-option');
    if(option){
     const optionBox=option.getBoundingClientRect();
@@ -98,7 +100,7 @@ export async function episodeLayoutServer(){
     await new Promise(resolve=>setTimeout(resolve,0));
     panel.querySelector('.season-extras-chooser').open=true;
     await new Promise(resolve=>setTimeout(resolve,20));
-    panel.querySelector('.season-extra-option input').click();
+    panel.querySelector('.season-extra-work-select').click();
     pickAuto.click();
     await new Promise(resolve=>setTimeout(resolve,0));
     result.combinedReceipt=panel.querySelector('.season-extras-receipt')?.textContent;

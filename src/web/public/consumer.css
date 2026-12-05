@@ -1001,6 +1001,37 @@ main {
   font-size:15px
 }
 
+.season-extra-work {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  align-items:start;
+  border-bottom:1px solid var(--line)
+}
+
+.season-extra-work-bulk {
+  display:grid;
+  place-items:center;
+  margin:0;
+  width:40px;
+  min-height:48px
+}
+
+.season-extra-work-bulk input { margin:0 }
+.season-extra-work details { min-width:0 }
+.season-extra-work summary {
+  min-height:48px;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:4px 12px;
+  padding:6px 8px;
+  overflow-wrap:anywhere
+}
+
+.season-extra-work details[open] summary { border-bottom:1px solid var(--line) }
+.season-extra-work .season-extra-option:last-child { border-bottom:0 }
+
 .season-extra-option,.season-extra-fallback {
   display:grid;
   grid-template-columns:auto minmax(0,1fr);
@@ -3835,25 +3866,6 @@ main {
   .detail-action-row .detail-tracking-help {
     margin-top:4px!important
   }
-}
-
-.special-coverage {
-  display:block;
-  margin-top:2px;
-  font-size:14px;
-  line-height:1.45
-}
-
-.special-coverage.available {
-  color:var(--success)
-}
-
-.special-coverage.partial {
-  color:var(--warm)
-}
-
-.special-coverage.unknown {
-  color:var(--muted)
 }
 
 @media(max-width:700px) {

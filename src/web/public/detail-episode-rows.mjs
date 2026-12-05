@@ -5,13 +5,16 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   requestEligible = () => true }) {
   const regular = element('section', undefined, 'episode-regular');
   const extras = element('section', undefined, 'episode-story-extras');
+  const other = element('details', undefined, 'episode-other-specials');
   const regularList = element('ul', undefined, 'episode-entries');
   const extrasList = element('ul', undefined, 'episode-entries');
+  const otherList = element('ul', undefined, 'episode-entries');
   regular.append(element('h3', 'Episodes'), regularList);
   extras.append(element('h3', 'Season extras'), extrasList);
+  other.append(element('summary', 'Other season specials'), otherList);
 
   const rows = [];
-  const ordered = new Map([[regularList, []], [extrasList, []]]);
+  const ordered = new Map([[regularList, []], [extrasList, []], [otherList, []]]);
   const compare = (a, b) => a.number - b.number || a.id - b.id;
   let checking = false;
   let requesting = null;
@@ -42,9 +45,10 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   function finishPage() {
     regular.hidden = regularList.children.length === 0;
     extras.hidden = extrasList.children.length === 0;
+    other.hidden = otherList.children.length === 0;
   }
 
-  function append(episode) {
+  function append(episode, otherSpecial = false) {
     const row = element('li', undefined, 'episode-entry');
     row.dataset.episodeId = String(episode.id);
     const title = entryLabel(episode);
@@ -90,7 +94,7 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
       actions.append(request);
     }
     row.append(description, actions, result);
-    const list=special ? extrasList : regularList;
+    const list = otherSpecial ? otherList : special ? extrasList : regularList;
     const entries = ordered.get(list);
     const entry = { episode, note, request, row, verify };
     renderRow(entry);
@@ -110,5 +114,5 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     rows.push(entry);
   }
 
-  return { sections: [regular, extras], append, finishPage };
+  return { sections: [regular, extras, other], append, finishPage };
 }

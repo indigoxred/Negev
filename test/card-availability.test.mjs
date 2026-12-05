@@ -26,9 +26,10 @@ test('cached projection intersects exact regular IDs and excludes Specials',()=>
  assert.equal(cachedRegularCoverage({index:null,verifiedIds:new Set([1]),asOf:'2026-11-21'}),undefined);
 });
 
-test('Specials are counted separately and never inflate regular coverage',()=>{
+test('the card shows regular coverage without advertising a generic Special count',()=>{
  const index={kind:'series',regularIds:[1,2],regularEpisodes:[{id:1,type:'Episode',airDate:'2026-01-01'},{id:2,type:'Episode',airDate:'2026-01-02'}],specialEpisodes:[{id:900,type:'Special'}]};
  const regularCoverage=cachedRegularCoverage({index,verifiedIds:new Set([1,900]),asOf:'2026-11-21'});
  const badge=catalogueAvailability({state:'in_library',regularCoverage});
- assert.equal(badge.text,'Partial · 1/2 episodes');assert.equal(badge.specialText,'1/1 season extras playable');assert.equal(badge.specialState,'available');
+ assert.equal(regularCoverage.specialVerified,1);
+ assert.deepEqual(badge,{text:'Partial · 1/2 episodes',state:'partial'});
 });

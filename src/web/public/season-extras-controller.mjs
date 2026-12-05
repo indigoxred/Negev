@@ -2,18 +2,20 @@ import { renderSeasonExtrasReceipt, seasonExtraKinds } from './season-extras-rec
 
 const MAX_SELECTED_EXTRAS = 20;
 
-function extraDetails(option) {
-  const format = option.kind === 'special' && ['TV Special', 'TV Short'].includes(option.format)
-    ? option.format : seasonExtraKinds[option.kind];
+function extraFormat(option) {
+  return option.work?.format ?? (option.kind === 'special' && ['TV Special', 'TV Short'].includes(option.format)
+    ? option.format : seasonExtraKinds[option.kind]);
+}
+
+function extraDetails(option, grouped) {
   const role = ({ side_story: 'Side story', SideStory: 'Side story',
     parent_story: 'Parent story', ParentStory: 'Parent story' }[option.relation] ?? '');
   const availability = {
     available: 'Playable in Plex',
     upcoming: option.airDate ? `Upcoming · ${option.airDate}` : 'Upcoming',
-    unconfirmed: option.kind === 'movie'
-      ? 'No verified Plex match for this film entry' : 'No verified Plex match for this extra',
+    unconfirmed: 'No verified Plex match for this extra',
   }[option.availability];
-  return [format, role, availability].filter(Boolean).join(' · ');
+  return (grouped ? [availability] : [extraFormat(option), role, availability]).filter(Boolean).join(' · ');
 }
 
 export function createSeasonExtrasControls({ api, element, state, isCurrentDetail,
@@ -46,6 +48,8 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   let includeSeason = true;
   let read = null;
   let rows = [];
+  let works = new Map();
+  let pendingWork = null;
   let blocked = false;
   let saved = null;
   let relatedIncomplete = false;
@@ -63,10 +67,21 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   function updateInputs() {
     const choices = selected();
     const atLimit = choices.length >= MAX_SELECTED_EXTRAS;
-    const chosenFilms = new Set(choices.filter(option => option.kind === 'movie').map(option => option.anidbId));
     for (const { option, input } of rows) {
       input.disabled = blocked || option.availability === 'available' ||
-        (!input.checked && atLimit && !(option.kind === 'movie' && chosenFilms.has(option.anidbId)));
+        (!input.checked && atLimit);
+    }
+    for (const work of works.values()) {
+      const requested = work.members.filter(({ option }) => option.availability !== 'available');
+      const selectedCount = requested.filter(({ input }) => input.checked).length;
+      const remaining = requested.length - selectedCount;
+      const canSelectAll = remaining <= MAX_SELECTED_EXTRAS - choices.length;
+      work.bulk.checked = requested.length > 0 && remaining === 0;
+      work.bulk.indeterminate = selectedCount > 0 && remaining > 0;
+      work.bulk.disabled = blocked || requested.length === 0 || !canSelectAll;
+      work.hint.textContent = selectedCount
+        ? `${selectedCount} selected`
+        : requested.length > MAX_SELECTED_EXTRAS ? `Choose up to ${MAX_SELECTED_EXTRAS} episodes` : 'Choose episodes';
     }
     confirm.disabled = blocked || choices.length === 0;
     useAuto.disabled = blocked;
@@ -76,30 +91,72 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       relatedIncomplete ? 'Some related titles could not be checked. You can still choose the extras shown.' : '';
   }
 
-  function addOption(option, list) {
+  function selectionChanged() {
+    setManualReview(false);
+    updateInputs();
+    onSelectionChange();
+  }
+
+  function addOption(option, list, grouped = false) {
     const row = element('label', undefined, 'season-extra-option');
     row.dataset.episodeId = String(option.episodeId);
     const input = element('input');
     input.type = 'checkbox';
     const description = element('span', undefined, 'season-extra-description');
     const ownSeason = option.kind==='special' && (!option.relation || option.relation==='same_title');
-    const labels = ownSeason ? [option.label || option.title] : [option.title, option.label];
+    const labels = grouped || ownSeason ? [option.label || option.title] : [option.title, option.label];
     const title = labels.filter((value, index, all) =>
       value && (index === 0 || value !== all[0])).join(' · ');
-    description.append(element('strong', title), element('span', extraDetails(option), 'muted'));
+    description.append(element('strong', title), element('span', extraDetails(option, grouped), 'muted'));
     row.append(input, description);
-    input.addEventListener('change', () => {
-      if (input.checked && option.kind === 'movie') for (const row of rows) {
-        if (row.input !== input && row.option.kind === 'movie' && row.option.anidbId === option.anidbId) {
-          row.input.checked = false;
-        }
-      }
-      setManualReview(false);
-      updateInputs();
-      onSelectionChange();
-    });
-    rows.push({ option, input });
+    input.addEventListener('change', selectionChanged);
+    const member = { option, input };
+    rows.push(member);
     list.append(row);
+    return member;
+  }
+
+  function addWork(option, list) {
+    const id = option.work?.id ?? String(option.anidbId);
+    let work = works.get(id);
+    if (!work) {
+      const title = option.work?.title ?? option.title;
+      const row = element('div', undefined, 'season-extra-work');
+      row.dataset.anidbId = String(option.anidbId);
+      row.dataset.workId = id;
+      const bulk = element('input', undefined, 'season-extra-work-select');
+      bulk.type = 'checkbox';
+      bulk.setAttribute('aria-label', `Select missing episodes of ${title}`);
+      const bulkAction = element('label', undefined, 'season-extra-work-bulk');
+      bulkAction.append(bulk);
+      const disclosure = element('details');
+      const summary = element('summary');
+      const hint = element('span', 'Choose episodes', 'muted');
+      const description = element('span', undefined, 'season-extra-description');
+      description.append(element('strong', title), element('small', extraFormat(option), 'muted'));
+      summary.append(description, hint);
+      disclosure.append(summary);
+      row.append(bulkAction, disclosure);
+      work = { bulk, disclosure, summary, hint, members: [] };
+      works.set(id, work);
+      bulk.addEventListener('change', () => {
+        if (blocked || bulk.disabled) return;
+        for (const member of work.members) {
+          if (member.option.availability !== 'available') member.input.checked = bulk.checked;
+        }
+        selectionChanged();
+      });
+      list.append(row);
+    }
+    work.members.push(addOption(option, work.disclosure, true));
+  }
+
+  function revealWork() {
+    const work = works.get(pendingWork);
+    if (!work) return;
+    work.disclosure.open = true;
+    work.summary.focus();
+    pendingWork = null;
   }
 
   async function load() {
@@ -124,22 +181,29 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       relatedIncomplete = response.relatedIncomplete === true;
       const groups = new Map();
       for (const option of response.options) {
-        const label = option.kind==='special' && (!option.relation || option.relation==='same_title')
-          ? 'Season extras' : 'Related OVAs, ONAs, films and specials';
-        if (!Object.hasOwn(seasonExtraKinds, option.kind) || hideAdult && option.restricted !== false) continue;
+        if (!Object.hasOwn(seasonExtraKinds, option.kind) || option.kind === 'movie' ||
+            option.presentation === 'catalogue_only' || hideAdult && option.restricted !== false) continue;
+        const linked = option.work || option.relation && option.relation !== 'same_title';
+        const other = !linked && option.presentation === 'other_special';
+        const label = linked ? 'Season-linked titles' : other ? 'Other season specials' : 'Season extras';
         let group = groups.get(label);
         if (!group) {
-          group = element('section', undefined, 'season-extra-group');
-          group.append(element('h3', label));
-          optionsList.append(group);
+          group = element(other ? 'details' : 'section', undefined, 'season-extra-group');
+          group.append(element(other ? 'summary' : 'h3', label));
           groups.set(label, group);
         }
-        addOption(option, group);
+        if (linked) addWork(option, group);
+        else addOption(option, group);
+      }
+      for (const label of ['Season extras', 'Season-linked titles', 'Other season specials']) {
+        const group = groups.get(label);
+        if (group) optionsList.append(group);
       }
       status.textContent = rows.length ? '' : relatedIncomplete
         ? 'Related titles could not be checked. Try again.' : 'There are no requestable extras listed for this season.';
       retry.hidden = !relatedIncomplete;
       updateInputs();
+      revealWork();
     } catch {
       if (!isCurrent()) return;
       read = null;
@@ -153,6 +217,7 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
     if (selected().length) return;
     read = null;
     rows = [];
+    works = new Map();
     optionsList.textContent = '';
     void load();
   });
@@ -163,6 +228,8 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       read?.abort();
       read = null;
       rows = [];
+      works = new Map();
+      pendingWork = null;
       relatedIncomplete = false;
       anchorId = id;
       includeSeason = includesSeason;
@@ -196,5 +263,6 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   }
 
   return { chooser, manualReview, confirm, receiptSlot, selected, setScope,
+    openWork(id) { pendingWork = id; revealWork(); },
     setManualReview, wantsFallback: () => useAuto.checked, savedReceipt, clearReceipt };
 }
