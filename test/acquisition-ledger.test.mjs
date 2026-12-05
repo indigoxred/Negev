@@ -1004,3 +1004,20 @@ for(const phase of ['bind','plan','dispatch'])test('Auto replacement rejects a s
     assert.equal(db.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(old.attemptId).active,1);
   }finally{db.close();ledger.close();}
 }));
+
+test('a retained reservation cannot begin dispatch for a cancelled request', async () =>
+  withLedger(async ({ dbPath, firstId }) => {
+    const ledger = openAcquisitionLedger(dbPath);
+    const hash = 'd'.repeat(40);
+    try {
+      const { attemptId } = ledger.reserve({ requestId: firstId, candidate, episodeIds: [1001], nowMs: 200 });
+      ledger.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: 201 });
+      // Simulate an old inconsistent row rather than bypass the current cancel guard.
+      const db = new DatabaseSync(dbPath);
+      try { db.prepare('UPDATE requests SET cancelled_ms=? WHERE id=?').run(202, firstId); }
+      finally { db.close(); }
+      assert.deepEqual(ledger.beginDispatch({ attemptId, nowMs: 203 }),
+        { state: 'held', reason: 'request_missing' });
+      assert.equal(ledger.getAttempt(attemptId).status, 'reserved');
+    } finally { ledger.close(); }
+  }));

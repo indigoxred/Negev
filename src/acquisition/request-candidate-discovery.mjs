@@ -71,7 +71,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
     }
     let aliases;
     try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
-    catch { aliases = []; }
+    catch { /* Canonical queries still support ordinary discovery. */ }
     const titleQueries = trustedReleaseQueries(detail.title, aliases);
     const targets = releaseState !== 'completed' && searchTargetEpisodeIds
       ? searchTargetEpisodeIds.map((id) => detail.episodes.find((episode) =>
@@ -139,6 +139,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
     const buckets = [];
     const rawKeys=new Set(),matchingKeys=new Set();
     let successful = 0;
+    let oldestQueryMs = Infinity;
     const failedQueries = [];
     for (const [index, query] of queries.entries()) {
       let result;
@@ -146,10 +147,16 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
       const searchLimit = interactive ? 200 : automaticPacks ? 50 : 25;
       const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit]);
       const saved = queryCache.get(cacheKey);
+      const cached = saved && saved.until > now();
+      let queriedMs;
       try {
-        if (saved && saved.until > now()) result = saved.result;
+        if (cached) {
+          result = saved.result;
+          queriedMs = saved.queriedMs;
+        }
         else {
           if (index > 0) await pause(1_000);
+          queriedMs = now();
           result = await searchReleases({ query,
             ...(interactive||automaticPacks?{limit:searchLimit}:{}),
             targetEpisodeNumber: queryTarget?.number ?? null });
@@ -164,9 +171,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
         continue;
       }
       successful++;
+      oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
       for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matches(item))matchingKeys.add(key);}
-      queryCache.set(cacheKey, { result, anidbId: request.anidbId,
-        until: saved?.result === result ? saved.until :
+      queryCache.set(cacheKey, { result, anidbId: request.anidbId, queriedMs,
+        until: cached ? saved.until :
           now() + (result.items.length ? 300_000 : 20_000) });
       while (queryCache.size > 64) queryCache.delete(queryCache.keys().next().value);
       // Preserve which bucket answered the exact missing-episode query. This
@@ -245,7 +253,14 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail,
     if (items.length === 0 && failedQueries.length > 0) {
       return held('release_search_incomplete');
     }
+    // Prowlarr reports aggregate candidate rows, not a full inventory or
+    // per-indexer success. This receipt only describes the bounded queries
+    // that all returned valid responses and found no eligible candidates.
+    const emptyQuerySinceMs = !interactive && items.length === 0 &&
+      successful === queries.length && Array.isArray(aliases) && Number.isSafeInteger(oldestQueryMs)
+      ? oldestQueryMs : undefined;
     return { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(emptyQuerySinceMs === undefined ? {} : { emptyQuerySinceMs }),
       ...(interactiveTruncated?{searchIncomplete:true}:{}),
       items:items.slice(resultOffset,resultOffset+50), exhaustive: false,
       ...(interactive?{filteredOut:rawKeys.size-matchingKeys.size,nextOffset:items.length>resultOffset+50&&resultOffset<150?resultOffset+50:null}:{}),

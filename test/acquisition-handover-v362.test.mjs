@@ -81,6 +81,74 @@ for (const dispatch of ['unsent', 'unknown']) test(`vanished ordinary completed 
   assert.equal(worker.requests.getRequest(worker.requestId).canCancel, dispatch === 'unsent');
 });
 
+test('an empty cached search from before a reservation cannot release that reservation', async t => {
+  const worker = await fixture(t, {
+    items: [release('vanished', '[G] Example - 01 1080p')], visibleCandidate: () => false,
+  });
+  assert.equal((await worker.run()).reason, 'no_release_candidates');
+  worker.setClock(NOW + 1);
+  const reserved = worker.acquisitions.reserve({ requestId: worker.requestId,
+    candidate: { indexerId: 3, guid: 'vanished' }, episodeIds: [1001], nowMs: NOW + 1 });
+  assert.equal(reserved.state, 'reserved');
+  worker.setClock(NOW + 2);
+  assert.equal((await worker.run({ pass: 2 })).reason, 'no_release_candidates');
+  assert.equal(worker.acquisitions.getAttempt(reserved.attemptId).status, 'reserved');
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, false);
+  worker.setClock(NOW + 20_001);
+  assert.equal((await worker.run({ pass: 3 })).reason, 'no_release_candidates');
+  assert.equal(worker.acquisitions.getAttempt(reserved.attemptId).status, 'released_pre_dispatch');
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, true);
+});
+
+
+test('cancelling while the returning release is being checked leaves no new claim or stopped add', async t => {
+  let visible = true, pause = false, preflightRead = false;
+  let waiting, finish;
+  const blocked = new Promise(resolve => { waiting = resolve; });
+  const unblock = new Promise(resolve => { finish = resolve; });
+  const worker = await fixture(t, {
+    items: [release('resurfaced', '[G] Example - 01 1080p')], visibleCandidate: () => visible,
+    readVersion: () => {
+      if (!pause) throw new TypeError('controlled early connection failure');
+      return new Response('v5.3.0');
+    },
+    onQbitFetch: url => {
+      if (pause && url.pathname.endsWith('/info') && url.searchParams.has('hashes')) preflightRead = true;
+    },
+    coverageReader: async request => {
+      if (preflightRead) { waiting(); await unblock; }
+      return { targetCount: request.episodeIds.length, verifiedTargets: 0, availableEpisodeIds: [] };
+    },
+  });
+  await worker.run();
+  assert.equal(worker.acquisitions.getAttempt(1).status, 'reserved');
+  worker.setClock(NOW + 300_000);
+  visible = false;
+  worker.reopen();
+  assert.equal((await worker.run()).reason, 'no_release_candidates');
+  assert.equal(worker.acquisitions.getAttempt(1).status, 'released_pre_dispatch');
+
+  visible = true;
+  pause = true;
+  worker.reopen();
+  worker.setClock(NOW + 600_000);
+  const pending = worker.run();
+  try {
+    assert.equal(await Promise.race([blocked, pending]), undefined);
+    assert.equal(worker.requests.getRequest(worker.requestId).canCancel, true);
+    assert.equal(worker.requests.cancelRequest({ requesterId: 1, requestId: worker.requestId,
+      nowMs: NOW + 600_001 }).state, 'cancelled');
+  } finally { finish(); }
+  await pending;
+  assert.equal(worker.acquisitions.getAttempt(2), null);
+  assert.deepEqual(worker.added, []);
+  const next = worker.requests.submit({ requesterId: 2, requestKey: 'new-client', nowMs: NOW + 600_002,
+    intent: { state: 'ready', kind: 'series', anidbId: 42, episodeIds: [1001], monitorFuture: false } });
+  assert.equal(worker.acquisitions.reserve({ requestId: next.requestId,
+    candidate: { indexerId: 3, guid: 'other' }, episodeIds: [1001], nowMs: NOW + 600_003 }).state, 'reserved');
+});
+
+
 test('an incomplete search cannot release an unsent reservation, and a returning release gets one fresh attempt', async t => {
   let visible = true, connected = false;
   const worker = await fixture(t, { items: [release('returning', '[G] Example - 01 1080p')],

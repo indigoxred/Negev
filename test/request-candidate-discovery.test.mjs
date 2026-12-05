@@ -529,3 +529,29 @@ test('mixed explicit Special and regular number one retain their distinct retrie
  const found=await discover({requestId:12,searchTargetEpisodeId:1001,searchTargetEpisodeIds:[1001,2001]});
  assert.equal(found.state,'candidates');assert.ok(queries.length>0);assert.equal(found.items[0].targetEpisodeId,undefined,'S00E01 must never become regular episode01');
 });
+
+test('empty-search receipt requires the full bounded set and preserves the oldest cached query time', async () => {
+  let clock = 1_000, failAlias = true;
+  const calls = [];
+  const discover = createRequestCandidateDiscovery({ readRequest: () => request,
+    loadDetail: async () => detail, releaseQueries: async () => ['Alternate Anime'],
+    now: () => clock, pause: async () => { clock += 1; },
+    searchReleases: async ({ query }) => {
+      calls.push(query);
+      if (failAlias && query === 'Alternate Anime') return { state: 'unavailable' };
+      return { state: 'candidates', items: [] };
+    },
+  });
+  assert.deepEqual(await discover({ requestId: 12 }),
+    { state: 'held', reason: 'release_search_incomplete' });
+  assert.deepEqual(calls, ['Canonical Anime', 'Alternate Anime']);
+  failAlias = false;
+  clock = 2_000;
+  const receipt = await discover({ requestId: 12 });
+  assert.equal(receipt.emptyQuerySinceMs, 1_000);
+  assert.equal(receipt.exhaustive, false);
+  assert.deepEqual(calls, ['Canonical Anime', 'Alternate Anime', 'Alternate Anime']);
+
+  clock = 23_000;
+  assert.equal((await discover({ requestId: 12 })).emptyQuerySinceMs, 23_000);
+});
