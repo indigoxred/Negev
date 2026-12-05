@@ -760,11 +760,14 @@ for (const knownId of [false, true]) {
   });
 }
 
-for (const [scenario, addHardlink, slowLast] of [
+for (const [scenario, addHardlink, slowLast, lateHardlink] of [
   ['reaches later locations after restarting through two slow batches', false, false],
   ['rechecks a directory that gains a hardlink', true, false],
   ['continues after the last negative itself exhausts the turn', false, true],
   ['rechecks a hardlink added after the last negative exhausted the turn', true, true],
+  ['rejects a hardlink introduced during the last positive probe', true, false, 'positive'],
+  ['rejects a hardlink introduced during the last source-absence check', true, false, 'source'],
+  ['waits when the source reappears during the last positive probe', false, false, 'source-return'],
 ]) {
   test('bounded final Shoko recheck ' + scenario, async () => {
     const x = await fixture({ count: 1 });
@@ -789,7 +792,23 @@ for (const [scenario, addHardlink, slowLast] of [
       const lastLocation = path.join(x.root, dirs.at(-1), name);
       const secondSlowLocation = path.join(x.root, dirs[8], name);
       let lastProbes = 0;
+      let positiveProbes = 0;
+      let linkedDuringCheck = false;
+      const raceAt = async step => {
+        if (linkedDuringCheck) return;
+        if (lateHardlink === 'source-return' && step === 'positive') {
+          const source = path.join(x.root, 'Import', 'negev-' + x.attemptId + '-' + 'a'.repeat(16),
+            ...video.name.split('/'));
+          await mkdir(path.dirname(source), { recursive: true });
+          await link(published, source);
+        } else if (lateHardlink === step) await link(published, firstMiss);
+        else return;
+        linkedDuringCheck = true;
+      };
       fs.lstat = async (file, ...args) => {
+        if (positiveProbes === 2 && file.startsWith(path.join(x.root, 'Import') + path.sep)) {
+          await raceAt('source');
+        }
         if (file === firstMiss || file === secondSlowLocation) timeMs += 2_100;
         if (file === lastLocation) {
           lastProbes++;
@@ -807,6 +826,7 @@ for (const [scenario, addHardlink, slowLast] of [
           findFileIds: async () => ({ fileIds: [81, 82], fingerprint: 'a'.repeat(64) }),
           readFileById: async ({ fileId }) => rows.find(row => row.ID === fileId),
           probeImpl: async ({ filePath }) => {
+            if (filePath === published && ++positiveProbes === 2) await raceAt('positive');
             try {
               const actual = await stat(filePath, { bigint: true });
               return { state: 'candidate', candidateKey: [actual.dev, actual.ino, actual.size, actual.mtimeNs].join(':') };
@@ -827,7 +847,7 @@ for (const [scenario, addHardlink, slowLast] of [
       assert.equal((await tick()).reason, 'shoko_recovery_continuation');
       assert.equal(lastProbes, 0);
       assert.equal(ledger.getFile(x.attemptId, video.name), null);
-      if (addHardlink && !slowLast) await link(published, firstMiss);
+      if (addHardlink && !slowLast && !lateHardlink) await link(published, firstMiss);
       assert.equal((await tick()).reason, 'shoko_recovery_continuation');
       let result = await tick();
       if (slowLast) {
@@ -837,7 +857,12 @@ for (const [scenario, addHardlink, slowLast] of [
         result = await tick();
       }
       assert.equal(lastProbes, 1);
-      if (addHardlink) {
+      if (lateHardlink === 'source-return') {
+        assert.equal(linkedDuringCheck, true);
+        assert.equal(result.reason, 'shoko_processing');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+      } else if (addHardlink) {
+        if (lateHardlink) assert.equal(linkedDuringCheck, true);
         assert.equal(result.reason, 'shoko_recovery_continuation');
         assert.equal(ledger.getFile(x.attemptId, video.name), null);
         result = await tick();

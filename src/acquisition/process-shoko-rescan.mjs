@@ -239,8 +239,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
       return reviewHold('published_file_outside_tree');
     }
     const relative = path.relative(shokoMount.localRoot, local);
-    if (shokoSourcePath === null && (!relative || relative === '..' ||
-        relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))) {
+    const sourceUnderMount = relative && relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    if (shokoSourcePath === null && !sourceUnderMount) {
       return reviewHold('shoko_source_outside_mount');
     }
     const sourcePath = shokoSourcePath === null
@@ -259,6 +260,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
       nowMs >= continuation.checkedMs && nowMs - continuation.checkedMs < MOVED_LOOKUP_MS ? continuation : null;
     const probeProgress = new Map(physicalResume?.probeProgress ?? []);
     let missCheckpoint = null;
+    let confirmMissNamespaces = null;
     const checkedHere = new Set();
     const matchesHere = new Map();
     const missedLocations = new Map();
@@ -380,24 +382,29 @@ export async function processShokoRescan({ item, ledger, importRoot,
       // An already-started file probe may consume the rest of the turn.
       // Keep its evidence so the next turn only has to refresh the names.
       if (witnessed && firstUnchecked < locations.length && !canRead()) return pauseWitnesses();
-      // Directory reads have their own small soft budget. In particular a
-      // slow final provider lookup must not prevent this filesystem fence.
-      const replayStarted = performance.now();
-      const replayClock = now();
-      const replayReads = new Map();
-      for (let offset = 0; offset < firstUnchecked; offset += RECHECK_PATHS_PER_BATCH) {
-        if (offset && Math.max(performance.now() - replayStarted, now() - replayClock) >= PROBE_MS) {
-          return pauseWitnesses();
+      if (witnessed) confirmMissNamespaces = async ({ sourceRoot, sourceWitness }) => {
+        // The positive inode probe and source absence check can both wait
+        // on storage. Confirm the competing names after both have finished.
+        const replayStarted = performance.now();
+        const replayClock = now();
+        const replayReads = new Map();
+        if (!sourceWitness ||
+            await directoryWitness(sourceRoot, local, replayReads) !== sourceWitness) return pauseWitnesses();
+        for (let offset = 0; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
+          if (offset && Math.max(performance.now() - replayStarted, now() - replayClock) >= PROBE_MS) {
+            return pauseWitnesses();
+          }
+          const batch = locations.slice(offset, offset + RECHECK_PATHS_PER_BATCH);
+          const current = await snapshot(batch, replayReads);
+          if (current.some((signature, i) => !signature || signature !== witnesses[offset + i])) {
+            batch.forEach(({ key }, i) => {
+              if (current[i] !== witnesses[offset + i]) probeProgress.delete(key);
+            });
+            return restartWitnesses();
+          }
         }
-        const batch = locations.slice(offset, Math.min(firstUnchecked, offset + RECHECK_PATHS_PER_BATCH));
-        const current = await snapshot(batch, replayReads);
-        if (current.some((signature, i) => !signature || signature !== witnesses[offset + i])) {
-          batch.forEach(({ key }, i) => {
-            if (current[i] !== witnesses[offset + i]) probeProgress.delete(key);
-          });
-          return restartWitnesses();
-        }
-      }
+        return true;
+      };
       return true;
     };
     const movedResume = physicalResume?.phase === 'moved' && await sourceAbsent(local) ? physicalResume : null;
@@ -461,8 +468,15 @@ export async function processShokoRescan({ item, ledger, importRoot,
           continueRecovery({ phase: 'moved', progress: moved.progress });
           continue files;
         }
+        const sourceRoot = sourceUnderMount ? shokoMount.localRoot : path.dirname(importRoot);
+        const sourceWitness = confirmMissNamespaces
+          ? await directoryWitness(sourceRoot, local, new Map()) : null;
         if (!await sourceAbsent(local)) {
           deferFile('awaiting_shoko', 'shoko_processing'); continue;
+        }
+        if (confirmMissNamespaces && !await confirmMissNamespaces({ sourceRoot, sourceWitness })) {
+          continueRecovery({ phase: 'moved', progress: moved.progress });
+          continue files;
         }
         if (moved.state === 'ambiguous') {
           reviewHold('shoko_identity_ambiguous'); review = true; continue;
