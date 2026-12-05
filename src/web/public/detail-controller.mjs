@@ -549,8 +549,8 @@ export function createDetailController({
       }
       if (data.restricted) panel.append(element('p', '18+ title', 'badge partial'));
       if (data.kind === 'movie' && pager.episodes.length === 0) {
-        const pendingFilmAction = earlyRequest ?? pendingTitleAction({ ...item,
-          adult: data.restricted });
+        const pendingFilmAction = requestAccess ? earlyRequest ?? pendingTitleAction({ ...item,
+          adult: data.restricted }) : null;
         setPendingTitleKind(pendingFilmAction,
           { title: data.title || item.title }, 'movie');
         panel.insertBefore(detailActionRow(...(pendingFilmAction ? [pendingFilmAction] : [])),
