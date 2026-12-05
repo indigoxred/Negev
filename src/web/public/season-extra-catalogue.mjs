@@ -27,7 +27,11 @@ export function describeSeasonSpecial(anidbId, episode) {
   const catalogue = embeddedWorks.get(anidbId);
   if (catalogue?.episodeIds.has(episode.id)) return { work: catalogue.work };
   const title = episode.title?.trim();
-  if (catalogue?.catalogueOnly.has(episode.id) || clipLabel.test(title ?? '')) return { presentation: 'catalogue_only' };
+  const clipTitle = title?.replace(/^episode[ ._-]+\d{1,3}[ ._:-]+/i, '') ?? '';
+  if (catalogue?.catalogueOnly.has(episode.id) || clipLabel.test(clipTitle) ||
+      /^(?:famous scene )?key animation collection$/i.test(clipTitle)) {
+    return { presentation: 'catalogue_only' };
+  }
   if (!title || /^(?:episode\s+)?(?:s|special\s*)\s*\d+$/i.test(title)) {
     return { presentation: 'other_special' };
   }

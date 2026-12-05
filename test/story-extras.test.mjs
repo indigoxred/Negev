@@ -46,6 +46,10 @@ test('obvious credit labels stay out of the picker even when the source calls th
     episode(1, 'Episode', 'First'),
     episode(22, 'Special', 'Creditless Ending 1a'),
     episode(23, 'Special', 'Opening the Door'),
+    episode(24, 'Special', 'Episode 4 Ending'),
+    episode(25, 'Special', 'Episode 6: Textless Ending 2a'),
+    episode(26, 'Special', 'Episode 8: Opening the Door'),
+    episode(27, 'Special', 'Famous Scene Key Animation Collection'),
   ]);
   const read = createStoryExtrasReader({ today, loadPage: () => source,
     readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: [] }),
@@ -53,6 +57,10 @@ test('obvious credit labels stay out of the picker even when the source calls th
   const { options } = await read({ anidbId: 11, mayRead: async () => true });
   assert.equal(options.find(option => option.episodeId === 22).presentation, 'catalogue_only');
   assert.equal(options.find(option => option.episodeId === 23).presentation, undefined);
+  assert.equal(options.find(option => option.episodeId === 24).presentation, 'catalogue_only');
+  assert.equal(options.find(option => option.episodeId === 25).presentation, 'catalogue_only');
+  assert.equal(options.find(option => option.episodeId === 26).presentation, undefined);
+  assert.equal(options.find(option => option.episodeId === 27).presentation, 'catalogue_only');
 });
 
 test('story options keep exact Specials and direct OVA, ONA, TV special and movie targets', async () => {
