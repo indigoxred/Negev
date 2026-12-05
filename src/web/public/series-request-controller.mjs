@@ -25,10 +25,10 @@ export function createSeriesRequestController(detailView) {
     'text-link request-receipt-link');
   monitoredLink.href = '#/requests';
   monitoredLink.hidden = true;
-  if (data.requestsOpen === false) panel.append(element('p',
+  if (data.requestsOpen === false) panel.insertBefore(element('p',
     'Anime requests for this title are temporarily unavailable in Negev. Please try again later.',
-    'muted request-preview-gate'));
-  if(data.futureEpisodesPaused)panel.append(element('p',requestFailureMessage({reason:'watch_paused_elsewhere'}),'muted'));
+    'muted request-preview-gate'), relatedHeading);
+  if(data.futureEpisodesPaused)panel.insertBefore(element('p',requestFailureMessage({reason:'watch_paused_elsewhere'}),'muted'),relatedHeading);
   const action = element('dialog', undefined,
     'request-action season-request-action season-request-dialog');
   detailView.openSeasonDialog = action;
@@ -163,7 +163,7 @@ export function createSeriesRequestController(detailView) {
       row.anidbId !== item.anidbId && row.status?.selectable &&
       !row.futureEpisodesMonitored && !row.requested);
     monitoredButton.hidden = !currentMonitored;
-    extrasTrigger.hidden = data.requestsOpen === false || (!currentMonitored && !presentation.showAvailable);
+    extrasTrigger.hidden = data.requestsOpen === false;
     extrasTrigger.disabled = saving;
     const watchRequestId = rows.get(item.anidbId)?.activeWatchRequestId;
     monitoredLink.hidden = !watchRequestId;
@@ -347,7 +347,7 @@ export function createSeriesRequestController(detailView) {
       else void loadRelated({ batch: true });
     }
   });
-  extrasTrigger.addEventListener('click', () => {
+  const openExtras = (workId) => {
     if (!isCurrentDetail() || !state.user || saving) return;
     extrasOnly = true;
     extras.clearReceipt();
@@ -355,7 +355,9 @@ export function createSeriesRequestController(detailView) {
     view.hidden = true;
     action.showModal();
     refresh();
-  });
+    if (workId) extras.openWork(workId);
+  };
+  extrasTrigger.addEventListener('click', () => openExtras());
   action.addEventListener('close', () => {
     reviewing = false;
     review.hidden = true;
@@ -585,7 +587,7 @@ export function createSeriesRequestController(detailView) {
     continueCheck = element('button', 'Continue availability check', 'quiet');
     continueCheck.hidden = true;
     continueCheck.type = 'button';
-    panel.append(continueCheck);
+    panel.insertBefore(continueCheck, relatedHeading);
     const checkPages = async () => {
       continueCheck.hidden = true;
       for (let page = 0; page < 20 && pager.nextPage !== null; page++) {
@@ -615,5 +617,5 @@ export function createSeriesRequestController(detailView) {
   panel.insertBefore(detailActionRow(availableButton, trigger,
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
-  return {refreshCapabilities:refresh};
+  return {refreshCapabilities:refresh, openExtras};
 }

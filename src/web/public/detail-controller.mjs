@@ -449,15 +449,6 @@ export function createDetailController({
             summary.append(element('span', `${count} episode${count === 1 ? '' : 's'} with no verified Plex match`, 'availability-note'));
           }
           summary.className = `presence ${headline.state}`;
-          const specials = pager.nextPage === null ? pager.episodes.filter(episode => episode.type === 'Special') : null;
-          const coverage = specials ? {
-            total: specials.length, verified: specials.filter(episode => episode.availability === 'available').length,
-          } : data.specialCoverage;
-          if (coverage?.total) {
-            const { verified, total } = coverage;
-            summary.append(element('span',`${verified} of ${total} season extras playable`,
-              'special-coverage '+(verified===total?'available':verified?'partial':'unknown')));
-          }
         };
         refreshAvailabilitySummary();
         panel.append(summary, evidence);
@@ -497,7 +488,8 @@ export function createDetailController({
           ? 'AniDB has no exact film entry listed yet. You can save a request; Negev will wait for an exact film entry before any download.'
           : 'AniDB has no episodes listed yet. An airing-series request can watch for future episodes.',
         'muted'));
-      const related = createDetailRelated({ franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel });
+      const related = createDetailRelated({ franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel,
+        openEmbeddedWork: workId => requestCapabilities?.openExtras?.(workId) });
       const { family, relatedDetails, loadRelated, relatedHeading } = related;
       if (!pager) return;
       let filmChoiceSelect = null;
@@ -539,24 +531,23 @@ export function createDetailController({
           data.regularSchedule = aggregate.regularSchedule;
           data.savedRegularSeason = aggregate.savedRegularSeason;
           data.savedRegularSchedule = aggregate.savedRegularSchedule;
-          data.specialCoverage = aggregate.specialCoverage;
           data.libraryPresence = aggregate.libraryPresence;
           return true;
         } catch { return false; }
       };
       createDetailEpisodeControls({
-        api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
+        api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, relatedHeading, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
         get filmChoiceSelect() { return filmChoiceSelect; }, set filmChoiceSelect(value) { filmChoiceSelect = value; },
         get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; },
         get refreshSelectedRequestAction() { return refreshSelectedRequestAction; }, set refreshSelectedRequestAction(value) { refreshSelectedRequestAction = value; },
         get loadNextEpisodePage() { return loadNextEpisodePage; }, set loadNextEpisodePage(value) { loadNextEpisodePage = value; }
       });
       if (typeof data.restricted !== 'boolean') {
-        panel.append(element('p',
-          'This title is not requestable until its catalogue status is verified.', 'muted'));
+        panel.insertBefore(element('p',
+          'This title is not requestable until its catalogue status is verified.', 'muted'), relatedHeading);
         return;
       }
-      if (data.restricted) panel.append(element('p', '18+ title', 'badge partial'));
+      if (data.restricted) panel.insertBefore(element('p', '18+ title', 'badge partial'), relatedHeading);
       const mainFilmEntries = data.kind === 'movie'
         ? pager.episodes.filter(episode => episode.type === 'Episode') : [];
       const futureMainFilm = mainFilmEntries.length === 1 &&

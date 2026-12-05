@@ -19,6 +19,42 @@ const parent = detail(11, 'TV', [
 ]);
 const edge = (anidbId, relation = 'SideStory') => ({ anidbId, relation });
 
+test('Frieren groups the verified mini-series IDs and does not infer grouping from a similar name', async () => {
+  const source = detail(17617, 'TV', [
+    episode(1, 'Episode', 'First'),
+    episode(274604, 'Special', 'Magic Episode 5: Magic to Improve Luck', '2023-12-02', 6),
+    episode(999, 'Special', 'Magic Episode 5: A distinct special', '2023-12-02', 19),
+    episode(291316, 'Special', 'Completed Screening Theater Greeting Event', '2024-12-01', 25),
+  ]);
+  const read = createStoryExtrasReader({ today, loadPage: () => source,
+    readRelations: async () => ({ state: 'related_titles', anidbId: 17617, items: [] }),
+    recentlyAvailable: () => false });
+  const result = await read({ anidbId: 17617, mayRead: async () => true });
+  const mapped = result.options.find(option => option.episodeId === 274604);
+  assert.equal(mapped.work?.title, 'Frieren Mini Anime · Magic Episodes');
+  assert.equal(mapped.work.format, 'ONA');
+  assert.equal(mapped.kind, 'special', 'display grouping leaves the acquisition classification intact');
+  assert.equal(mapped.anidbId, 17617);
+  assert.equal(result.options.find(option => option.episodeId === 999).work, undefined);
+  assert.equal(result.options.find(option => option.episodeId === 291316).presentation, 'catalogue_only');
+  const prepared = prepareStoryExtra({ option: mapped, detail: source, today: today(), nowMs: 1, releaseMode: 'auto' });
+  assert.deepEqual(prepared.request.intent.episodeIds, [274604]);
+});
+
+test('obvious credit labels stay out of the picker even when the source calls them Specials', async () => {
+  const source = detail(11, 'TV', [
+    episode(1, 'Episode', 'First'),
+    episode(22, 'Special', 'Creditless Ending 1a'),
+    episode(23, 'Special', 'Opening the Door'),
+  ]);
+  const read = createStoryExtrasReader({ today, loadPage: () => source,
+    readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: [] }),
+    recentlyAvailable: () => false });
+  const { options } = await read({ anidbId: 11, mayRead: async () => true });
+  assert.equal(options.find(option => option.episodeId === 22).presentation, 'catalogue_only');
+  assert.equal(options.find(option => option.episodeId === 23).presentation, undefined);
+});
+
 test('story options keep exact Specials and direct OVA, ONA, TV special and movie targets', async () => {
   const pages = new Map([[11, parent],
     [12, detail(12, 'OVA', [episode(101, 'Episode', 'OVA'), episode(102, 'Credit', 'Opening')])],

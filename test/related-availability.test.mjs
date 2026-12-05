@@ -2,6 +2,30 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as franchise from '../src/web/public/franchise-explorer.mjs';
 import * as selection from '../src/web/public/season-request-selection.mjs';
+import { createDetailRelated } from '../src/web/public/detail-related.mjs';
+import { element } from './helpers/controller-dom.mjs';
+
+test('the related titles gallery shows one mini-series card for its exact embedded episodes', async () => {
+  const panel = element(), opened = [];
+  const item = { anidbId: 17617, title: 'Frieren' };
+  const family = franchise.createFranchiseExplorer({ anidbId: item.anidbId, title: item.title });
+  const observer = class { observe() {} unobserve() {} disconnect() {} };
+  createDetailRelated({ franchise: family, item, data: { requestsOpen: true, episodes: [
+    { id: 1, type: 'Episode' },
+    { id: 273428, type: 'Special' }, { id: 274604, type: 'Special' },
+    { id: 291316, type: 'Special' },
+  ] }, api: async () => { throw new Error('The gallery uses catalogue data already loaded'); },
+  isCurrentDetail: () => true, element, posterImage: () => element('img'),
+  state: { searchItems: new Map() }, panel, openEmbeddedWork: id => opened.push(id),
+  IntersectionObserver: observer, ResizeObserver: observer, location: {},
+  getComputedStyle: () => ({ gridTemplateColumns: '160px 160px 160px' }) });
+  const gallery = panel.querySelector('.related-list');
+  const cards = gallery.querySelectorAll('.related-card');
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].textContent, /ONA.*Frieren Mini Anime · Magic Episodes/);
+  await cards[0].click();
+  assert.deepEqual(opened, ['frieren-magic-episodes']);
+});
 
 test('related installment labels use the full season or film proof', () => {
   assert.equal(typeof selection.relatedAvailabilityText, 'function');

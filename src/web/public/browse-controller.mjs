@@ -79,7 +79,7 @@ export function createBrowseController({
       verifiedEpisodeCount:item.verifiedEpisodeCount??item.libraryPresence?.verifiedEpisodeCount,
       regularCoverage:item.regularCoverage??item.libraryPresence?.regularCoverage},item.releaseStatus):null;
     if(badge){const label=element('span',coverage?.text??badge,`badge ${coverage?.state==='partial'?'partial':coverage?.state==='unknown'?'unknown':available?'ready':'unknown'}`);
-      if(coverage?.specialText)label.append(element('span',coverage.specialText,'special-coverage '+coverage.specialState));copy.append(label);}
+      copy.append(label);}
     if (item.rating) {
       const members = new Intl.NumberFormat('en', { notation: 'compact',
         maximumFractionDigits: 1 }).format(item.rating.members);
@@ -102,7 +102,7 @@ export function createBrowseController({
     const badge=catalogueAvailability(presence,item.releaseStatus);
     if(!badge)return document.createDocumentFragment();
     const label=element('span',badge.text,'presence '+badge.state);
-    if(badge.specialText)label.append(element('span',badge.specialText,'special-coverage '+badge.specialState));return label;
+    return label;
   }
 
   const prefetchBudgets = { library: createCataloguePrefetchBudget(), discover: createCataloguePrefetchBudget(), airing: createCataloguePrefetchBudget() };
