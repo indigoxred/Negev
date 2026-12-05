@@ -76,3 +76,41 @@ test('a session reset clears the already-rendered private tracked list immediate
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(byId('tracked-titles-list').children.length,0);
 });
+
+test('tracked metadata shares the minute budget and offers recovery after a provider rate limit', async () => {
+  const { createCatalogueReadPacer } = await import('../src/web/public/search-pages.mjs');
+  let time = 0;
+  const reads = [];
+  const pacer = createCatalogueReadPacer({ burst: 4, now: () => time,
+    sleep: async ms => { time += ms; } });
+  const state = { user: { id: 7 }, searchItems: new Map(),
+    airingPreferences: { mode: 'custom', trackedAnidbIds: Array.from({ length: 40 }, (_, i) => 100 + i) } };
+  const nodes = new Map(), byId = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  byId('tracked-titles').open = true;
+  const controller = createTrackingController({ state, byId, element,
+    document: { querySelectorAll: () => [] }, markAdult: row => row, applyAdultVisibility() {},
+    sessionResponses: createResponseEpoch(), displayPacer: pacer,
+    api: async url => {
+      const id = Number(url.split('/').at(-2));
+      reads.push([id, time]);
+      if (reads.length === 1) throw Object.assign(new Error('rate limit'), { status: 429, retryAfter: '65' });
+      return { state: 'display', anidbId: id, title: 'Title ' + id,
+        englishTitle: null, chineseProduction: false, restricted: false };
+    },
+  });
+  controller.renderTrackedTitles();
+  const list = byId('tracked-titles-list');
+  await list.children.at(-1).click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 40);
+  assert.equal(reads[1][1], 65_000);
+  for (const [, at] of reads) assert.ok(reads.filter(([, time]) => time >= at && time < at + 60_000).length <= 10);
+  const row = list.children[0];
+  assert.equal(row.querySelectorAll('button').at(-1).hidden, false);
+  await row.querySelectorAll('button').at(-1).click();
+  assert.equal(state.searchItems.get(100).title, 'Title 100');
+  assert.equal(row.querySelectorAll('button').at(-1).hidden, true);
+});

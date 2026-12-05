@@ -335,7 +335,7 @@ export function createBrowseController({
         if (previous && !previous.partial && previous.nextAfter !== null) {
           list.querySelector('.library-page-marker')?.remove();
           state.libraryAfter = previous.nextAfter;
-          appendLibraryPageMarker(list);
+          nextPage = appendLibraryPageMarker(list);
         }
         restoreRoutePosition();
       } else {

@@ -285,3 +285,18 @@ test('a cancelled row moves immediately and an older-page click waits for its re
  f.calls.shift().resolve(historyPage(20,1,null));await settle();
  assert.match(f.messages.at(-1)[0],/Request cancelled/);
 });
+
+test('a clicked older page still loads from the retained cursor when its refresh fails', async () => {
+  const f = fixture();
+  await loadTwoHistoryPages(f);
+  const refreshing = f.controller.loadRequestView('history', false, true);
+  const refresh = f.calls.shift();
+  await f.controller.loadRequestView('history', true);
+  assert.equal(f.calls.length, 0);
+  refresh.reject(new Error('Controlled refresh failure'));
+  await refreshing;
+  assert.match(f.calls[0].url, /beforeId=21/);
+  f.calls.shift().resolve(historyPage(20, 1, null));
+  await settle();
+  assert.equal(historyRows(f).length, 60);
+});

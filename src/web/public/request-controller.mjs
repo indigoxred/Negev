@@ -152,7 +152,6 @@ export function createRequestController({ api, byId, element, message, posterIma
     const suffix = beforeId === null ? '' : `&beforeId=${beforeId}`;
     const through = !append && !focused && (watching || state.requestHistoryExpanded)
       ? retained.oldestId : null;
-    let refreshed = false;
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
       const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
@@ -377,7 +376,6 @@ export function createRequestController({ api, byId, element, message, posterIma
         : 'No more older requests.');
       else if (retained.error && byId('message').textContent === retained.error) message('');
       retained.error = null;
-      refreshed = true;
     } catch (error) {
       if (isCurrent()) {
         if (!append && !loaded) list.replaceChildren(element('p',
@@ -392,7 +390,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         retained.read = null;
         const next = retained.appendAfterRefresh;
         retained.appendAfterRefresh = false;
-        if (next && refreshed && isCurrent()) void loadRequestView(view, true, true);
+        if (next && isCurrent()) void loadRequestView(view, true, true);
       }
     }
   }
