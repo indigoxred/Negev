@@ -24,7 +24,9 @@ export async function planRegisteredSingle({ request, detail, prepared, readRegi
   const episodeIds = [...request.episodeIds];
   let ed2k;
   try { ed2k = await readRegisteredIdentity({ anidbId: request.anidbId,
-    file: { name, size, episodeIds } }); } catch { return null; }
+    file: { name, size, episodeIds } }); }
+  catch { return { state: 'held', reason: 'provider_unavailable' }; }
+  if (ed2k?.state === 'held' && ed2k.reason === 'provider_unavailable') return ed2k;
   return validRegisteredEd2k(ed2k) ? { state: 'planned_targets', episodeIds,
     plannedFiles: [{ name, size, episodeIds, registeredEd2k: ed2k }] } : null;
 }

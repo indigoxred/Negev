@@ -178,6 +178,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     (plan.state !== 'planned_targets' || !verifiedIdentity ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity }) : null;
+  if (registered?.state === 'held') return held(registered.reason);
   if (registered) {
     if (readRelatedTitles && checkRelatedInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
