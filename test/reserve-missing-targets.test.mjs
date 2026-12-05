@@ -350,3 +350,22 @@ test('freshness clock is read after the observer finishes', async () =>
       now: () => { assert.equal(observed, true); return 101; } });
     assert.equal(result.state, 'reserved');
   }));
+
+test('reservation time follows the absence observation and the awaited final preflight', async () =>
+  withLedgers(async ({ request, acquisitions }) => {
+    let clock = 101;
+    const result = await reserveMissingTargets({ request, candidate, episodeIds: [1001, 1002],
+      readEvidence: async () => evidence(), publicLibraryIds: [102],
+      ledger: acquisitions, now: () => clock,
+      beforeReserve: async () => { clock = 103; return { state: 'ready' }; },
+    });
+    assert.equal(result.state, 'reserved');
+    const check = { requestId: request.id, searchedEpisodeIds: [1001, 1002], nowMs: 105 };
+    assert.equal(acquisitions.releaseUnlistedRequestReservations({
+      ...check, searchStartedMs: 102, emptyQuerySinceMs: 102,
+    }), 0);
+    assert.equal(acquisitions.getAttempt(result.attemptId).status, 'reserved');
+    assert.equal(acquisitions.releaseUnlistedRequestReservations({
+      ...check, searchStartedMs: 104, emptyQuerySinceMs: 104,
+    }), 1);
+  }));
