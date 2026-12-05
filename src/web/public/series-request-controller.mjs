@@ -186,7 +186,8 @@ export function createSeriesRequestController(detailView) {
         (useGroup && row !== anchor);
       if (row.input.disabled && !saving) row.input.checked = false;
     }
-    submit.disabled = saving || (extrasOnly ? !useGroup : selected.length === 0);
+    submit.disabled = saving || (extrasOnly ? !useGroup : selected.length === 0) ||
+      (useGroup && !extras.requestSelection(selectedExtras).valid);
     const waitingForRelease = (!useGroup || extrasOnly) && selected.every(row => row.status?.state === 'upcoming') &&
       selectedExtras.every(extra => extra.availability === 'upcoming');
     if(modeActions){modeActions.auto.disabled=submit.disabled;modeActions.manual.disabled=submit.disabled||waitingForRelease;
@@ -347,7 +348,7 @@ export function createSeriesRequestController(detailView) {
       else void loadRelated({ batch: true });
     }
   });
-  const openExtras = (workId) => {
+  extrasTrigger.addEventListener('click', () => {
     if (!isCurrentDetail() || !state.user || saving) return;
     extrasOnly = true;
     extras.clearReceipt();
@@ -355,9 +356,7 @@ export function createSeriesRequestController(detailView) {
     view.hidden = true;
     action.showModal();
     refresh();
-    if (workId) extras.openWork(workId);
-  };
-  extrasTrigger.addEventListener('click', () => openExtras());
+  });
   action.addEventListener('close', () => {
     reviewing = false;
     review.hidden = true;
@@ -375,7 +374,9 @@ export function createSeriesRequestController(detailView) {
       state.user?.id === requesterId && state.showAdult === showAdult && isCurrentDetail();
     const includeSeason = !extrasOnly;
     const residualMode = mode === 'manual' && !extras.wantsFallback() ? 'manual' : 'auto';
-    const targets = selectedExtras.map(({ anidbId, episodeId }) => ({ anidbId, episodeId }));
+    const selection = extras.requestSelection(selectedExtras);
+    if (!selection.valid) return;
+    const targets = selection.targets.map(({ anidbId, episodeId }) => ({ anidbId, episodeId }));
     const identities = targets.map(({ anidbId, episodeId }) => `${anidbId}_${episodeId}`).sort();
     const keyScope = { userId: requesterId, anidbId: anchor.anidbId,
       selection: `group-${Number(includeSeason)}-${mode}-${residualMode}-${identities.join('.')}` };
@@ -617,5 +618,5 @@ export function createSeriesRequestController(detailView) {
   panel.insertBefore(detailActionRow(availableButton, trigger,
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
-  return {refreshCapabilities:refresh, openExtras};
+  return {refreshCapabilities:refresh};
 }

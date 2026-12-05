@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { prepareStoryExtra } from '../requests/story-extras.mjs';
+import { MAX_INDIVIDUAL_EXTRAS, seasonExtraWorkKey } from './public/season-extra-catalogue.mjs';
 
 const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_elsewhere', 'already_available']);
 const held = (reason, unavailable = false) => ({ state: 'held', reason, unavailable });
@@ -90,6 +91,15 @@ export function createStoryExtrasService({
       if (selections.some(item => !item)) return held(
         evaluated.relatedIncomplete ? 'extras_unavailable' : 'extra_selection_changed',
         evaluated.relatedIncomplete);
+      if (selections.length > MAX_INDIVIDUAL_EXTRAS) {
+        const selected = new Set(extras.map(exactKey));
+        const works = Map.groupBy(evaluated.options, seasonExtraWorkKey);
+        let individual = selections.length;
+        for (const [key, members] of works) {
+          if (key && members.every(row => selected.has(exactKey(row)))) individual -= members.length;
+        }
+        if (individual > MAX_INDIVIDUAL_EXTRAS) return held('extra_selection_changed');
+      }
       const films = selections.filter(row => row.kind === 'movie').map(row => row.anidbId);
       if (new Set(films).size !== films.length) return held('ambiguous_movie_scope');
       const ready = selections.map(option => {

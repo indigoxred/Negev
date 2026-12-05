@@ -164,17 +164,29 @@ test('a season-linked OVA checkbox selects only missing exact episodes', async (
   assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 43, episodeId: 303 }]);
 });
 
-test('bulk selection never silently truncates a work at the twenty-episode request limit', async () => {
-  const x = fixture({ read: () => ({ state: 'extras', options: Array.from({ length: 21 }, (_, index) =>
-    ({ ...options[3], episodeId: 501 + index, label: `Episode ${index + 1}` })) }) });
-  await x.chooseSeason();
-  await x.showOptions();
+test('a whole mini-series can be requested in one selection even above twenty episodes', async () => {
+  const options = Array.from({ length: 24 }, (_, index) =>
+    ({ anidbId: 45, episodeId: 501 + index, kind: 'ona', title: 'Web Story',
+      relation: 'side_story', label: `Episode ${index + 1}`,
+      availability: index === 0 ? 'available' : 'unconfirmed' }));
+  const x = fixture({ data: details(42, { regularSeason: { total: 1, verified: 1 } }),
+    read: () => ({ state: 'extras', options }) });
+  await x.button('Request extras').click();
+  await settle();
   const work = x.find('.season-extra-work[data-anidb-id="45"]');
-  assert.equal(work.querySelector('.season-extra-work-select').disabled, true);
-  assert.match(work.textContent, /Choose up to 20 episodes/);
-  await choose(x.option(521));
+  const bulk = work.querySelector('.season-extra-work-select');
+  assert.match(work.textContent, /Select all 23 missing episodes/);
+  await choose(bulk);
   assert.equal(x.option(501).checked, false);
-  assert.equal(x.option(521).checked, true);
+  assert.equal(x.option(524).checked, true);
+  assert.match(work.textContent, /23 of 23 selected/);
+  x.option(524).checked = false;
+  await x.option(524).emit('change');
+  assert.equal(x.button('Auto-Pick').disabled, true, 'over twenty individual choices still cannot be submitted');
+  await choose(bulk);
+  await x.button('Auto-Pick').click();
+  assert.equal(x.posts[0].body.includeSeason, false);
+  assert.deepEqual(x.posts[0].body.extras, options.map(({ anidbId, episodeId }) => ({ anidbId, episodeId })));
 });
 
 test('Request extras is available before the season is complete', async () => {
@@ -234,6 +246,11 @@ test('a pending group key can survive reload without colliding with a season or 
   assert.notEqual(store.pending({ ...choice, selection: 'group-1-manual-manual-42_201.44_401' }), first);
   store.saved(choice, first);
   assert.notEqual(store.pending(choice), first);
+  const group = length => ({ ...choice, selection: 'group-0-auto-auto-' +
+    Array.from({ length }, (_, i) => `45_${501 + i}`).join('.') });
+  const whole = store.pending(group(24));
+  assert.equal(createRequestKeyStore(config).pending(group(24)), whole);
+  assert.throws(() => store.pending(group(51)), /Invalid request key selection/);
 });
 
 test('episode controls retain exact requests for unidentified Specials in a collapsed section', () => {

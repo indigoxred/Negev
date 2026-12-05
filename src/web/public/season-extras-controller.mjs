@@ -1,6 +1,5 @@
 import { renderSeasonExtrasReceipt, seasonExtraKinds } from './season-extras-receipt.mjs';
-
-const MAX_SELECTED_EXTRAS = 20;
+import { MAX_INDIVIDUAL_EXTRAS, MAX_STORY_GROUP_EXTRAS, seasonExtraWorkKey } from './season-extra-catalogue.mjs';
 
 function extraFormat(option) {
   return option.work?.format ?? (option.kind === 'special' && ['TV Special', 'TV Short'].includes(option.format)
@@ -49,13 +48,30 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   let read = null;
   let rows = [];
   let works = new Map();
-  let pendingWork = null;
   let blocked = false;
   let saved = null;
   let relatedIncomplete = false;
 
   function selected() {
     return rows.filter(row => row.input.checked).map(({ option }) => option);
+  }
+
+  function requestSelection(choices = selected()) {
+    const targets = new Set(choices);
+    const whole = new Set();
+    const selectedSet = new Set(choices);
+    for (const { members } of works.values()) {
+      if (!members.some(({ option }) => selectedSet.has(option)) ||
+          !members.every(({ option }) => option.availability === 'available' || selectedSet.has(option))) continue;
+      for (const { option } of members) whole.add(option);
+    }
+    const individual = choices.filter(option => !whole.has(option)).length;
+    if (choices.length > MAX_INDIVIDUAL_EXTRAS) {
+      for (const option of whole) targets.add(option);
+    }
+    return { targets: rows.map(({ option }) => option).filter(option => targets.has(option)),
+      individual, valid: individual <= MAX_INDIVIDUAL_EXTRAS &&
+      targets.size <= MAX_STORY_GROUP_EXTRAS };
   }
 
   function setManualReview(active) {
@@ -66,28 +82,37 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
 
   function updateInputs() {
     const choices = selected();
-    const atLimit = choices.length >= MAX_SELECTED_EXTRAS;
+    const selection = requestSelection(choices);
+    const atLimit = selection.individual >= MAX_INDIVIDUAL_EXTRAS;
     for (const { option, input } of rows) {
       input.disabled = blocked || option.availability === 'available' ||
-        (!input.checked && atLimit);
+        (!input.checked && (atLimit || selection.targets.length >= MAX_STORY_GROUP_EXTRAS) &&
+          !requestSelection([...choices, option]).valid);
     }
     for (const work of works.values()) {
       const requested = work.members.filter(({ option }) => option.availability !== 'available');
       const selectedCount = requested.filter(({ input }) => input.checked).length;
       const remaining = requested.length - selectedCount;
-      const canSelectAll = remaining <= MAX_SELECTED_EXTRAS - choices.length;
+      const all = requested.filter(({ input }) => !input.checked).map(({ option }) => option);
       work.bulk.checked = requested.length > 0 && remaining === 0;
-      work.bulk.indeterminate = selectedCount > 0 && remaining > 0;
-      work.bulk.disabled = blocked || requested.length === 0 || !canSelectAll;
-      work.hint.textContent = selectedCount
-        ? `${selectedCount} selected`
-        : requested.length > MAX_SELECTED_EXTRAS ? `Choose up to ${MAX_SELECTED_EXTRAS} episodes` : 'Choose episodes';
+      work.bulk.indeterminate = selectedCount > 0 && !work.bulk.checked;
+      const canSelectAll = requestSelection([...choices, ...all]).valid;
+      work.bulk.disabled = blocked || requested.length === 0 || (!work.bulk.checked && !canSelectAll);
+      work.bulk.setAttribute('aria-label', work.bulk.checked ? `Clear selection for ${work.title}`
+        : `Select all missing episodes of ${work.title}`);
+      work.hint.textContent = selectedCount ? `${selectedCount} of ${requested.length} selected`
+        : requested.length === 0 ? 'All episodes playable'
+          : canSelectAll ? `Select all ${requested.length} missing episode${requested.length === 1 ? '' : 's'}`
+            : 'Choose episodes';
     }
-    confirm.disabled = blocked || choices.length === 0;
+    confirm.disabled = blocked || choices.length === 0 || !selection.valid;
     useAuto.disabled = blocked;
     retry.disabled = blocked || choices.length > 0;
     if (!read || !rows.length) return;
-    status.textContent = atLimit ? `You can select up to ${MAX_SELECTED_EXTRAS} extras.` :
+    status.textContent = selection.targets.length > MAX_STORY_GROUP_EXTRAS
+      ? `Choose up to ${MAX_STORY_GROUP_EXTRAS} extras in one request.`
+      : !selection.valid || atLimit
+      ? `Choose up to ${MAX_INDIVIDUAL_EXTRAS} individual extras, or select a whole linked title.` :
       relatedIncomplete ? 'Some related titles could not be checked. You can still choose the extras shown.' : '';
   }
 
@@ -117,16 +142,14 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   }
 
   function addWork(option, list) {
-    const id = option.work?.id ?? String(option.anidbId);
+    const id = seasonExtraWorkKey(option);
     let work = works.get(id);
     if (!work) {
       const title = option.work?.title ?? option.title;
       const row = element('div', undefined, 'season-extra-work');
       row.dataset.anidbId = String(option.anidbId);
-      row.dataset.workId = id;
       const bulk = element('input', undefined, 'season-extra-work-select');
       bulk.type = 'checkbox';
-      bulk.setAttribute('aria-label', `Select missing episodes of ${title}`);
       const bulkAction = element('label', undefined, 'season-extra-work-bulk');
       bulkAction.append(bulk);
       const disclosure = element('details');
@@ -137,26 +160,18 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       summary.append(description, hint);
       disclosure.append(summary);
       row.append(bulkAction, disclosure);
-      work = { bulk, disclosure, summary, hint, members: [] };
+      work = { title, bulk, disclosure, hint, members: [] };
       works.set(id, work);
       bulk.addEventListener('change', () => {
         if (blocked || bulk.disabled) return;
-        for (const member of work.members) {
-          if (member.option.availability !== 'available') member.input.checked = bulk.checked;
+        for (const { option, input } of work.members) {
+          if (option.availability !== 'available') input.checked = bulk.checked;
         }
         selectionChanged();
       });
       list.append(row);
     }
     work.members.push(addOption(option, work.disclosure, true));
-  }
-
-  function revealWork() {
-    const work = works.get(pendingWork);
-    if (!work) return;
-    work.disclosure.open = true;
-    work.summary.focus();
-    pendingWork = null;
   }
 
   async function load() {
@@ -183,7 +198,7 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       for (const option of response.options) {
         if (!Object.hasOwn(seasonExtraKinds, option.kind) || option.kind === 'movie' ||
             option.presentation === 'catalogue_only' || hideAdult && option.restricted !== false) continue;
-        const linked = option.work || option.relation && option.relation !== 'same_title';
+        const linked = seasonExtraWorkKey(option);
         const other = !linked && option.presentation === 'other_special';
         const label = linked ? 'Season-linked titles' : other ? 'Other season specials' : 'Season extras';
         let group = groups.get(label);
@@ -203,7 +218,6 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
         ? 'Related titles could not be checked. Try again.' : 'There are no requestable extras listed for this season.';
       retry.hidden = !relatedIncomplete;
       updateInputs();
-      revealWork();
     } catch {
       if (!isCurrent()) return;
       read = null;
@@ -229,7 +243,6 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       read = null;
       rows = [];
       works = new Map();
-      pendingWork = null;
       relatedIncomplete = false;
       anchorId = id;
       includeSeason = includesSeason;
@@ -263,6 +276,5 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   }
 
   return { chooser, manualReview, confirm, receiptSlot, selected, setScope,
-    openWork(id) { pendingWork = id; revealWork(); },
-    setManualReview, wantsFallback: () => useAuto.checked, savedReceipt, clearReceipt };
+    requestSelection, setManualReview, wantsFallback: () => useAuto.checked, savedReceipt, clearReceipt };
 }

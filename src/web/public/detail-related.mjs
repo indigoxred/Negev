@@ -14,7 +14,6 @@ export function createDetailRelated({
   posterImage,
   state,
   panel,
-  openEmbeddedWork,
   location = globalThis.location,
   IntersectionObserver = globalThis.IntersectionObserver,
   ResizeObserver = globalThis.ResizeObserver,
@@ -44,6 +43,15 @@ export function createDetailRelated({
   const relatedButton = element('button', 'Show more related titles', 'text-link related-trigger');
   const relatedList = element('div', undefined, 'related-list');
   const embedded = embeddedSeasonWorks(item.anidbId, data.episodes ?? []);
+  const relatedWorks = element('ul', undefined, 'related-works');
+  relatedWorks.hidden = embedded.length === 0;
+  for (const work of embedded) {
+    const row = element('li');
+    const link = element('a', work.title, 'text-link related-work-link');
+    link.href = work.catalogueUrl;
+    row.append(link, element('small', `${work.format} · Side story`, 'muted'));
+    relatedWorks.append(row);
+  }
   let relatedExpanded = false;
   const relatedRowCapacity = () => Math.max(1,
     getComputedStyle(relatedList).gridTemplateColumns.trim().split(/\s+/).length);
@@ -76,32 +84,14 @@ export function createDetailRelated({
     const groups = groupFranchiseItems(family.items(), item.anidbId);
     const capacity = relatedRowCapacity();
     const allRelated = groups.flatMap((group) => group.items);
-    const nativeCapacity = Math.max(0, capacity - embedded.length);
     const visibleIds = new Set((relatedExpanded ? allRelated :
-      allRelated.slice(0, nativeCapacity)).map((entry) => entry.anidbId));
-    const firstRowIds = new Set(allRelated.slice(0, nativeCapacity).map((entry) =>
+      allRelated.slice(0, capacity)).map((entry) => entry.anidbId));
+    const firstRowIds = new Set(allRelated.slice(0, capacity).map((entry) =>
       entry.anidbId));
     const titles = new Map(family.items().map((entry) =>
       [entry.anidbId, entry.title]));
     if (groups.length === 0 && embedded.length === 0) relatedList.append(element('p',
       'No related anime links are available from the current metadata. Other installments may still exist; search by title to find them.', 'muted'));
-    for (const work of embedded) {
-      const canOpenExtras = data.requestsOpen !== false && typeof openEmbeddedWork === 'function';
-      const card = element(canOpenExtras ? 'button' : 'a', undefined, 'related-card');
-      card.dataset.workId = work.id;
-      if (canOpenExtras) {
-        card.type = 'button';
-        card.addEventListener('click', () => {
-          if (isCurrentDetail()) openEmbeddedWork(work.id);
-        });
-      } else card.href = work.catalogueUrl;
-      const copy = element('span', undefined, 'related-copy');
-      copy.append(element('small', `${work.format} · Side story`, 'related-relation'),
-        element('strong', work.title),
-        element('span', canOpenExtras ? 'Choose episodes' : 'View title', 'related-presence'));
-      card.append(element('span', work.format, 'related-art poster-fallback'), copy);
-      relatedList.append(card);
-    }
     for (const group of groups) {
       // Direct relation labels already appear on each card. Keep those
       // cards together in one compact grid; only separate indirect hops.
@@ -143,7 +133,7 @@ export function createDetailRelated({
         } else relatedObserver.observe(open);
       }
     }
-    const overflow = allRelated.length + embedded.length > capacity;
+    const overflow = allRelated.length > capacity;
     relatedButton.textContent = 'Show more related titles';
     relatedButton.hidden = relatedExpanded || !overflow;
     relatedButton.disabled = relatedButton.hidden;
@@ -173,7 +163,7 @@ export function createDetailRelated({
         read: (anidbId) => api(`/api/catalogue/${anidbId}/related`),
         maxReads: initial ? 12 : batch ? 8 : 1,
         minNewItems: initial ? Math.min(49, Math.max(1,
-          relatedRowCapacity() + 1 - (family.items().length - 1) - embedded.length)) : batch ? 8 : 1,
+          relatedRowCapacity() + 1 - (family.items().length - 1))) : batch ? 8 : 1,
         shouldContinue: isCurrentDetail });
       if (isCurrentDetail()) {
         renderFamily();
@@ -218,14 +208,14 @@ export function createDetailRelated({
     }
   };
   relatedButton.addEventListener('click', () => {
-    if (!relatedExpanded && family.items().length - 1 + embedded.length > relatedRowCapacity()) {
+    if (!relatedExpanded && family.items().length - 1 > relatedRowCapacity()) {
       relatedExpanded = true;
       renderFamily();
     }
     if (family.next()) void loadRelated({ batch: true });
   });
   const relatedHeading = element('h2', 'Related titles', 'related-heading');
-  panel.append(relatedHeading, relatedList, relatedButton);
+  panel.append(relatedHeading, relatedList, relatedWorks, relatedButton);
   let relatedWidth = -1;
   let initialRelatedStarted = false;
   const relatedResize = new ResizeObserver(([entry]) => {
@@ -237,7 +227,7 @@ export function createDetailRelated({
     // Grid capacity is unreliable before the panel is mounted. Fill the
     // actual visible row (plus one overflow card) after layout is known.
     if (!initialRelatedStarted && family.next() &&
-        family.items().length - 1 + embedded.length <= relatedRowCapacity()) {
+        family.items().length - 1 <= relatedRowCapacity()) {
       initialRelatedStarted = true;
       void loadRelated({ initial: true });
     }

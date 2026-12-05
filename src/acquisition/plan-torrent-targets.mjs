@@ -160,9 +160,10 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
   const seasonZero = /(?<![\p{L}\p{N}])s0{1,3}e(0*[1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(stem);
   const short = /(?:^|(?<=\s-\s))s(0*[1-9]\d{0,3})(?:v\d{1,2})?(?=\s|$)/i.exec(basename);
   const labelled = /(?<![\p{L}\p{N}])(?:ova|oad|special)[ ._-]*0*([1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(basename);
-  const special = seasonZero ?? short ?? labelled;
+  const numberedSp = /(?<=\s-\s)sp(0*[1-9]\d{0,3})(?:v\d{1,2})?(?=\s*(?:\[|$))/i.exec(basename);
+  const special = seasonZero ?? short ?? labelled ?? numberedSp;
   if (!special) return specialClipMarker.test(stem) ? { state: 'clip' } : null;
-  const marker = seasonZero ? 'season-zero' : short ? 'short' : 'labelled';
+  const marker = seasonZero ? 'season-zero' : short ? 'short' : labelled ? 'labelled' : 'numbered-sp';
   const offset = seasonZero ? special.index : stem.length - basename.length + special.index;
   const title = stem.slice(stem.length - basename.length, offset).trim();
   const number = Number(special[1]);
@@ -184,15 +185,16 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
   const clipDirectory = directory.split('/').map(part =>
     trustedKeys.has(literalTitleTokens(part).join(' ')) ? '' : part).join('/');
   const clipContext = clipDirectory + before.slice(directory.length) + ' ' + stem.slice(offset + special[0].length);
-  const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
+  const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|sp|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
   // A season folder can describe the enclosing installment. An extra short
   // S-number in the filename itself still contradicts the exact coordinate.
   const conflictingShort = /(?<![\p{L}\p{N}])s\d+(?:v\d+)?(?![\p{L}\p{N}])/iu
     .test(path.posix.basename(remnant));
   const otherNumber = /(?:\s-\s+|[[\(]\s*)\d{1,3}(?:v\d{1,2})?(?=$|[\s\]\)_.-])/iu;
   const range = /^[ ._]*(?:[-–+&]|and\b)[ ._]*\d/iu.test(stem.slice(offset + special[0].length));
-  const parsed = marker === 'labelled' ? null : episodeNumbers(name);
-  if ((marker !== 'labelled' && (parsed?.type !== 'Special' || parsed.numbers[0] !== number)) ||
+  const coordinatesParsed = marker === 'short' || marker === 'season-zero';
+  const parsed = coordinatesParsed ? episodeNumbers(name) : null;
+  if ((coordinatesParsed && (parsed?.type !== 'Special' || parsed.numbers[0] !== number)) ||
       offset <= stem.lastIndexOf('/') || conflictingCoordinate.test(remnant) || conflictingShort ||
       specialClipMarker.test(clipContext) || otherNumber.test(remnant) || range) {
     return { state: 'ambiguous', marker, title };
@@ -245,6 +247,20 @@ function completePackNumbers(files, wantedNumbers, { allowAbsolute = false } = {
     numbers: sourceNumbers.map((number) => number - ordered[0] + 1) };
 }
 
+async function checkStandaloneSpecial({ file, request, offlineLookup, offlineCache }) {
+  const filename = path.posix.basename(file.name);
+  if (filename.length > 255) return held('invalid_offline_evidence');
+  let evidence = offlineCache?.get(filename);
+  if (!evidence) {
+    try { evidence = await offlineLookup({ filename }); }
+    catch { return held('provider_unavailable'); }
+    offlineCache?.set(filename, evidence);
+  }
+  return evaluateOfflinePreview(evidence, {
+    animeId: request.anidbId, episodeIds: request.episodeIds, filename,
+  });
+}
+
 export async function planWithStandaloneSpecialPrediction(input, offlineLookup, offlineCache) {
   const plan = planTorrentTargets(input);
   if (plan.reason !== 'ambiguous_or_unrequested_video' || typeof offlineLookup !== 'function' ||
@@ -254,10 +270,30 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
   if (!episode) return plan;
   const videos = input.prepared.files.filter(file => torrentFileKind(file.name) === 'video' &&
     !isStandalonePackClip(file.name));
+  const titles = [input.detail.title, input.trustedTitle];
+  const numbered = videos.map(file => ({ file, marker: inspectStorySpecialName(file.name, ...titles) }));
+  if (numbered.length > 0 && numbered.every(({ marker }) =>
+    marker?.state === 'numbered' && marker.marker === 'numbered-sp')) {
+    const ownNames = new Set(titles.map(title => literalTitleTokens(title).join(' ')).filter(Boolean));
+    const available = Map.groupBy(input.detail.episodes.filter(e => e.type === 'Special'), e => e.number);
+    const coordinates = new Set();
+    const mapped = new Map();
+    for (const { file, marker } of numbered) {
+      const label = marker.title.replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u, '');
+      if (!ownNames.has(literalTitleTokens(label).join(' ')) || coordinates.has(marker.number) ||
+          available.get(marker.number)?.length !== 1) return plan;
+      coordinates.add(marker.number);
+      mapped.set(file.name, available.get(marker.number)[0].id);
+      if (marker.number !== episode.number) continue;
+      const check = await checkStandaloneSpecial({ file, request: input.request, offlineLookup, offlineCache });
+      if (check.reason === 'provider_unavailable') return held('provider_unavailable');
+      if (check.state !== 'accepted') return check.state === 'rejected' ? held('shoko_preview_wrong_identity') : plan;
+    }
+    if (!coordinates.has(episode.number)) return plan;
+    return planTorrentTargets({ ...input, [confirmedStandaloneSpecial]: mapped });
+  }
   if (videos.length !== 1) return plan;
   const [file] = videos;
-  const filename = path.posix.basename(file.name);
-  if (filename.length > 255) return plan;
   const marker = inspectStorySpecialName(file.name, input.detail.title, input.trustedTitle);
   if (marker?.state !== 'numbered' || marker.marker !== 'labelled' || marker.number !== episode.number) return plan;
   const label = marker.title;
@@ -266,16 +302,10 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
   const exactTitle = [input.detail.title, input.trustedTitle].some(title => literalTitleTokens(title).join(' ') === labelWords);
   if (!matchesTrustedReleaseTitle(label, input.detail.title, input.trustedTitle) ||
       (!exactTitle && labelNumber?.type !== 'Unnumbered')) return plan;
-  let evidence = offlineCache?.get(filename);
-  if (!evidence) {
-    try { evidence = await offlineLookup({ filename }); }
-    catch { return held('provider_unavailable'); }
-    offlineCache?.set(filename, evidence);
-  }
-  const check = evaluateOfflinePreview(evidence, { animeId: input.request.anidbId, episodeIds: [episodeId], filename });
+  const check = await checkStandaloneSpecial({ file, request: input.request, offlineLookup, offlineCache });
   if (check.reason === 'provider_unavailable') return held('provider_unavailable');
   if (check.state !== 'accepted') return check.state === 'rejected' ? held('shoko_preview_wrong_identity') : plan;
-  return planTorrentTargets({ ...input, [confirmedStandaloneSpecial]: { name: file.name, episodeId } });
+  return planTorrentTargets({ ...input, [confirmedStandaloneSpecial]: new Map([[file.name, episodeId]]) });
 }
 
 // Provisional filename-to-AniDB episode mapping. A successful plan permits
@@ -414,7 +444,8 @@ export function planTorrentTargets({ request, detail, prepared,
           episode.numbers[0] !== (packSequence.sourceNumbers?.[index] ?? inferred))) {
       return held('ambiguous_pack_numbering');
     }
-    const ids = specialMatch?.name === file.name ? [specialMatch.episodeId] :
+    const confirmedId = specialMatch?.get(file.name);
+    const ids = confirmedId !== undefined ? [confirmedId] :
       inferred !== null ? [byNumber.get(`Episode:${inferred}`)] :
       episode?.type === 'Unnumbered' && soleUnnumberedTarget
       ? [soleUnnumberedTarget]
@@ -429,7 +460,7 @@ export function planTorrentTargets({ request, detail, prepared,
       // A physical file can be excluded as a whole. A file containing both a
       // wanted and an excluded episode cannot be split and remains held.
       if (!titleMatched || ids.some(id => requested.has(id)) ||
-          (inferred === null && episode?.type !== 'Episode' &&
+          (confirmedId === undefined && inferred === null && episode?.type !== 'Episode' &&
             !(hasRequestedSpecial && episode?.type === 'Special'))) {
         return held('ambiguous_or_unrequested_video');
       }
