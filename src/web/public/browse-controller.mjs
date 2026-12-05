@@ -116,7 +116,7 @@ export function createBrowseController({
     libraryPageObserver = null;
   }
 
-  function appendLibraryPageMarker(list, observe = true) {
+  function appendLibraryPageMarker(list, observe = true, foregroundFirst = false) {
     const session = sessionResponses.current();
     let epoch = libraryResponses.current();
     const route = location.hash;
@@ -147,7 +147,7 @@ export function createBrowseController({
     let started = false, observer = null;
     const start = (foreground = false) => {
       if (started || !current()) return;
-      continuation.foreground = foreground;
+      continuation.foreground = foreground || foregroundFirst;
       started = true; observer?.disconnect();
       if (libraryPageObserver === observer) libraryPageObserver = null;
       marker.textContent = 'Waiting to load more titles…';
@@ -220,7 +220,11 @@ export function createBrowseController({
   }
 
   async function loadLibrary(append = false, continuation = null,
-    { fromTitle = false, originId, retryPages = 1, freshNavigation = false } = {}) {
+    { fromTitle = false, originId, retryPages = 1, freshNavigation = false, fromSearch = false } = {}) {
+    if (libraryRefresh?.current()) {
+      if (append) libraryRefresh.loadMore = true;
+      return;
+    }
     if (!append) { stopLibraryPageObserver(); prefetchBudgets.library.reset(); }
     const route = location.hash;
     const session = sessionResponses.current();
@@ -234,10 +238,6 @@ export function createBrowseController({
       prior.route === route && prior.hideAdult === hideAdult && prior.adultAllowed === adultAllowed
       ? prior : null;
     const previous = freshNavigation ? null : retained;
-    if (append && libraryRefresh?.current()) {
-      libraryRefresh.loadMore = true;
-      return;
-    }
     if (append && (!previous || previous.partial || state.libraryAfter == null)) return;
     const epoch = libraryResponses.invalidate();
     const current = () => sessionResponses.isCurrent(session) &&
@@ -262,7 +262,7 @@ export function createBrowseController({
       if (hideAdult) params.set('hideAdult', 'true');
       return api(`/api/library${params.size ? `?${params}` : ''}`, {
         catalogueCurrent: current,
-        catalogueForeground: freshNavigation && after === 0 || continuation?.foreground === true,
+        catalogueForeground: !append && after === 0 || continuation?.foreground === true,
         catalogueOnStart: continuation?.begin,
       });
     };
@@ -324,7 +324,9 @@ export function createBrowseController({
       if (partial) {
         showRetry('Some titles could not be checked against your 18+ settings. ',
           Math.max(pageCount, libraryWindow.pages));
-      } else if (state.libraryAfter !== null) nextPage = appendLibraryPageMarker(list);
+      } else if (state.libraryAfter !== null) {
+        nextPage = appendLibraryPageMarker(list, true, fromSearch && !append);
+      }
       else if(!list.querySelector('.poster-card')&&!list.querySelector('.empty-state'))list.append(element('p',
         'Nothing is confirmed available here yet. Try searching the catalogue.','empty-state'));
       restoreRoutePosition();
@@ -620,7 +622,7 @@ export function createBrowseController({
     preferences.mode === 'custom' ? preferences.trackedAnidbIds : [], visibility(), state.user?.adultAllowed]);
 
   async function loadCurrentAiring(session, epoch, userId, after = 0,
-    continuation = null, revision, { allowModeRefresh = true } = {}) {
+    continuation = null, revision, { allowModeRefresh = true, preserve = false } = {}) {
     const route = location.hash;
     const list = byId('airing-season-list');
     const notice = byId('airing-season-state');
@@ -628,11 +630,13 @@ export function createBrowseController({
     // list beneath its pending continuation or its explicit refresh prompt.
     if (after > 0) airingBrowseAfter = after;
     if (after === 0) {
-      airingWindow = null;
+      if (!preserve) airingWindow = null;
       airingBrowseAfter = 0; prefetchBudgets.airing.reset();
       stopBrowsePageObserver('airing');
-      notice.textContent = 'Loading ongoing titles…';
-      list.replaceChildren();
+      if (!preserve) {
+        notice.textContent = 'Loading ongoing titles…';
+        list.replaceChildren();
+      }
     }
     const { year, season, kind, tag, sort } = airingFilters;
     const requestKey = state.airingPreferences && airingWindowKey(state.airingPreferences);
@@ -650,7 +654,7 @@ export function createBrowseController({
     try {
       const page = await api(`/api/seasons?${params}`, {
         catalogueCurrent: () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) && state.user?.id === userId && location.hash === route,
-        catalogueForeground: continuation?.foreground === true,
+        catalogueForeground: preserve || continuation?.foreground === true,
         catalogueOnStart: continuation?.begin,
       });
       if (!sessionResponses.isCurrent(session) ||
@@ -676,7 +680,10 @@ export function createBrowseController({
         else notice.textContent = 'Airing preferences changed. Reopen Airing to load that view.';
         return;
       }
-      if (after === 0) renderGenres('airing', page.availableTags ?? [], tag);
+      if (after === 0) {
+        if (preserve) list.replaceChildren();
+        renderGenres('airing', page.availableTags ?? [], tag);
+      }
       if (after === 0) notice.textContent = page.orderState === 'anilist_score'
         ? 'Highest rated ongoing anime first · AniList ranking. Other titles follow.'
         : page.orderState === 'anilist_popular'
@@ -723,7 +730,7 @@ export function createBrowseController({
         list.append(element('p', 'No ongoing titles match these filters.',
           'empty-state'));
       }
-      airingWindow = { session, userId, route, key: requestKey,
+      airingWindow = { session, userId, route, key: requestKey, after,
         nextAfter: page.nextAfter ?? null, revision: page.catalogueRevision,
         first: list.children[0], count: list.children.length };
       restoreRoutePosition();
@@ -786,9 +793,9 @@ export function createBrowseController({
     const current=()=>sessionResponses.isCurrent(session)&&airingResponses.isCurrent(epoch)&&
       state.user?.id===userId&&location.hash===route;
     let weekly, weeklyRead = 0;
-    const refreshWeekly = () => {
+    const refreshWeekly = (preserve = false) => {
       const latest = ++weeklyRead;
-      weekly = loadWeeklySchedule(() => current() && latest === weeklyRead, refreshWeekly);
+      weekly = loadWeeklySchedule(() => current() && latest === weeklyRead, refreshWeekly, preserve);
       return weekly;
     };
     const preferencesRecovered = async () => {
@@ -803,7 +810,7 @@ export function createBrowseController({
     const resumed = await loadAiringPreferences(session, seasonEpoch, userId, current, preferencesRecovered,
       { fromTitle, refreshPreferences, allowModeRefresh });
     if (!current()) return;
-    if (retained && !resumed) refreshWeekly();
+    if (retained && !resumed) refreshWeekly(true);
     if (retained && resumed) state.airingLoaded = true;
     await weekly;
   }
@@ -840,20 +847,22 @@ export function createBrowseController({
     if (airingSeasonResponses.isCurrent(seasonEpoch)) {
       const saved = airingWindow;
       const list = byId('airing-season-list');
-      if (fromTitle && saved?.session === session && saved.userId === userId &&
-          saved.route === location.hash && saved.key === airingWindowKey(preferences) &&
-          saved.first === list.children[0] && saved.count === list.children.length) {
+      const matchingWindow = fromTitle && saved?.session === session && saved.userId === userId &&
+        saved.route === location.hash && saved.key === airingWindowKey(preferences) &&
+        saved.first === list.children[0] && saved.count === list.children.length;
+      if (matchingWindow && saved.after > 0) {
         if (saved.nextAfter !== null) appendBrowsePageMarker('airing', list, retry =>
           loadCurrentAiring(session, seasonEpoch, userId, saved.nextAfter, retry, saved.revision));
         restoreRoutePosition();
         return true;
       }
-      void loadCurrentAiring(session, seasonEpoch, userId, 0, null, undefined, { allowModeRefresh });
+      void loadCurrentAiring(session, seasonEpoch, userId, 0, null, undefined,
+        { allowModeRefresh, preserve: matchingWindow });
     }
     if (retrying) void onRecovered();
   }
 
-  async function loadWeeklySchedule(current, refreshWeekly) {
+  async function loadWeeklySchedule(current, refreshWeekly, preserve = false) {
     const list = byId('airing-list');
     const notice = byId('airing-state');
     const showWeeklyRetry = text => {
@@ -867,8 +876,10 @@ export function createBrowseController({
       });
       notice.replaceChildren(element('span', text), retry);
     };
-    notice.textContent = '';
-    list.replaceChildren(element('p', 'Loading this week’s schedule…', 'muted'));
+    if (!preserve) {
+      notice.textContent = '';
+      list.replaceChildren(element('p', 'Loading this week’s schedule…', 'muted'));
+    }
     try {
       const schedule = await api('/api/airing');
       if (!current()) return;
@@ -914,7 +925,7 @@ export function createBrowseController({
     } catch {
       if (!current()) return;
       showWeeklyRetry('This week’s AniDB schedule is unavailable right now. ');
-      list.replaceChildren(element('p',
+      if (!preserve) list.replaceChildren(element('p',
         'Your existing requests and watches are unaffected.',
         'empty-state'));
     }

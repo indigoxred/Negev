@@ -286,7 +286,7 @@ function renderRoute() {
   } else if (page === 'library' && !route.query &&
       (returning || librarySearchCleared || !state.libraryLoaded)) {
     void loadLibrary(false, null, { fromTitle: titleBack, originId: titleOrigin?.anidbId,
-      freshNavigation: discoverNavigation.freshNavigation });
+      freshNavigation: discoverNavigation.freshNavigation, fromSearch: librarySearchCleared });
   } else if (page === 'requests' && (firstVisit || returning || focusChanged)) {
     const focus = byId('request-focus');
     focus.hidden = !state.focusedRequestId;

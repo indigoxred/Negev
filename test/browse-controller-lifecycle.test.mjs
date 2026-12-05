@@ -234,3 +234,57 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   assert.equal(weekReads, 2);
   assert.equal(list.children.length, 1);
 });
+
+test('one Library entry keeps its foreground refresh across duplicate navigation events', async () => {
+  const reads = [];
+  const page = Promise.withResolvers();
+  const f = createBrowseFixture({ restoreRoutePosition() {}, api: (url, options) => {
+    reads.push({ url, options });
+    return page.promise;
+  } });
+  const first = f.controller.loadLibrary(false, null, { freshNavigation: true });
+  await f.controller.loadLibrary();
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].options.catalogueForeground, true);
+  page.resolve({ items: [], nextAfterAnidbId: null });
+  await first;
+  assert.equal(f.deps.state.libraryLoaded, true);
+});
+
+test('one-page Airing Back retains focusable nodes until the refreshed lists arrive', async () => {
+  const ong = Promise.withResolvers(), week = Promise.withResolvers();
+  let returning = false;
+  const f = createBrowseFixture({ location: { hash: '#/airing' },
+    ensureTrackingPreferences: async () => ({ mode: 'all', trackedAnidbIds: [] }),
+    renderTrackedTitles() {}, restoreRoutePosition() {},
+    markAdult: node => node, trackedCard: node => node,
+    titleLabel: item => f.deps.element('strong', item.title),
+    posterImage: () => f.deps.element('img'),
+    api: async (url, options) => {
+      if (url === '/api/airing') return returning ? week.promise : {
+        state: 'ready', week: '2026-W49', items: [{ anidbId: 41, title: 'Weekly' }],
+      };
+      if (returning) {
+        assert.equal(options.catalogueForeground, true);
+        return ong.promise;
+      }
+      return { state: 'ready', availableTags: [], nextAfter: null,
+        items: [{ anidbId: 42, title: 'Ongoing' }] };
+    },
+  });
+  f.byId('airing-form').querySelector = () => f.deps.element();
+  await f.controller.loadAiring();
+  const ongoing = f.byId('airing-season-list'), weekly = f.byId('airing-list');
+  const before = [ongoing.children[0], weekly.children[0]];
+  returning = true;
+  const reopening = f.controller.loadAiring({ fromTitle: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([ongoing.children[0], weekly.children[0]], before);
+  ong.resolve({ state: 'ready', availableTags: [], nextAfter: null,
+    items: [{ anidbId: 43, title: 'New ongoing' }] });
+  week.resolve({ state: 'ready', week: '2026-W49',
+    items: [{ anidbId: 44, title: 'New weekly' }] });
+  await reopening;
+  assert.notEqual(ongoing.children[0], before[0]);
+  assert.notEqual(weekly.children[0], before[1]);
+});

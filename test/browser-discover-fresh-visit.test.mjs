@@ -38,7 +38,8 @@ test('fresh Library opens at zero while Back restores the deeper Library window'
   card().click();
   await until('title again',()=>location.hash==='#/title/42'&&document.querySelector('#detail h1'));
   nav().click();
-  await until('fresh Library',()=>location.hash==='#/library'&&cards().length>=20);
+  await until('fresh Library',()=>location.hash==='#/library'&&cards().length===20&&
+    !document.querySelector('#library-state').textContent.includes('Refreshing'));
   await new Promise(r=>setTimeout(r,450));
   const out=document.createElement('pre');out.id='discover-check';
   out.textContent=JSON.stringify({savedY,back,fresh:{count:cards().length,y:scrollY}});
