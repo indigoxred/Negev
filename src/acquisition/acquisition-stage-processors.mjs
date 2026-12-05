@@ -45,6 +45,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   handoffs, pureMoves = null, recognitionRecoveries = null,
   shokoRescans = null, pureMode = false,
   discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
+  readRegisteredIdentity,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
   publicSections, prowlarr,
   stagingHostPath, qbitStagingRoot, holdingRoot, importRoot, inspectMounts,
@@ -126,8 +127,9 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     hasFutureOnlyConsent(requests.getReleaseControl?.(id, now()));
   // Legacy verification and publication can advance independently, but
   // they share the old disk throughput budget. Idle time earns no burst.
-  const legacyReadPacer = !pureMode ? readPacer ?? makeBytePacer({
-    bytesPerSecond: 16 * 1024 ** 2, maxIdleCreditMs: 0 }) : undefined;
+  const verificationPacer = readPacer ?? makeBytePacer({
+    bytesPerSecond: 16 * 1024 ** 2, maxIdleCreditMs: 0 });
+  const legacyReadPacer = !pureMode ? verificationPacer : undefined;
   const checkOwnership = async (anidbId) => {
     if (!ownershipGate) return null;
     try {
@@ -346,14 +348,14 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           readRecoveredTargets: (requestId) =>
             recognitionRecoveries.getReleasedTargets(requestId),
         } : {}),
-        discoverCandidates, previewCandidate, loadDetail, releaseQueries, offlineLookup,
+        discoverCandidates, previewCandidate, loadDetail, releaseQueries, offlineLookup, readRegisteredIdentity,
         preferShokoPreview: true, requireReleasePolicy: true, legacyCopy: !pureMode,
         ...(readRelatedTitles ? { readRelatedTitles: relatedTitleReader } : {}),
         submitCandidate: async ({ request, ...selected }) => {
           const ownership = await checkOwnership(request.anidbId);
           if (ownership) return ownership;
           return submitMissingCandidate({ request, ...selected, authorizeRequest: authorizeSend,
-            releaseQueries, readEvidence, readPublicCoverage, offlineLookup,
+            releaseQueries, readEvidence, readPublicCoverage, offlineLookup, readRegisteredIdentity,
             readRelatedTitles: relatedTitleReader, readStoryRelations, loadDetail: input=>loadDetail(input),
             readVideoExtensions, readBonusOwnership: pureMode
               ? selectedBonusOwnership(selected.packGroup?.extras, request.anidbId) : undefined,
@@ -418,19 +420,23 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (pureMode) {
         if (!await handoffMountReady()) return held('handoff_mount_unavailable');
         if (!await stagingMountReady()) return held('staging_root_unverified');
-        let target = null;
+        let target = null, registered = [];
         try {
           const attempt = acquisitions.getAttempt(attemptId);
           const request = requests.getRequest(attempt?.requestId);
           const move = pureMoves.getIntent(attemptId);
+          registered = move?.manifest?.files?.filter(file => file.registeredEd2k) ?? [];
           const episodeIds = [...new Set(move?.manifest?.files
             ?.filter(file=>file.scope!=='bonus').flatMap((file) => file.episodeIds ?? []) ?? [])];
           if (request?.anidbId && episodeIds.length > 0) {
             target = { anidbId: request.anidbId, episodeIds };
           }
         } catch { /* Publication still proceeds; uncertain recovery stays held. */ }
+        const ed2kMode = await selectedEd2kMode(registered);
+        if (ed2kMode === null) return held('ed2k_boundary_mode_unverified');
         return processPurePublish({ attemptId, nowMs: now(), pureMoves,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
+          ...(registered.length ? { readPacer: verificationPacer, ed2kMode, signal } : {}),
           readEpisode: readHandoffEpisode });
       }
       let handoff;

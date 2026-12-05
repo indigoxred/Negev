@@ -59,15 +59,14 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   const requestWorker = createAcquisitionPageWorker({ queue: requestQueue,
     processRequest: sessionRunners.processRequest, now,
     limit: requestPageLimit });
-  const legacyReads = pureMode ? null : new AbortController();
-  const withLegacyRead = process => legacyReads ? input =>
-    process({ ...input, signal: legacyReads.signal }) : process;
+  const mediaReads = new AbortController();
+  const withMediaRead = process => input => process({ ...input, signal: mediaReads.signal });
   const startWorker = createStartWorker({ queue: startQueue,
     processAttempt: sessionRunners.processStart, now });
   const completionWorker = createCompletionWorker({ queue: completionQueue,
-    processAttempt: withLegacyRead(sessionRunners.processCompletion), now });
+    processAttempt: pureMode ? sessionRunners.processCompletion : withMediaRead(sessionRunners.processCompletion), now });
   const publishWorker = createHandoffPublishWorker({ queue: publishQueue,
-    processAttempt: withLegacyRead(sessionRunners.processPublish), now });
+    processAttempt: withMediaRead(sessionRunners.processPublish), now });
   const active = new Set();
   let initialization;
   let recovery;
@@ -80,7 +79,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   const mediaLane = stage => pureMode ? 'media' : stage;
   const beginShutdown = () => {
     closed = true;
-    legacyReads?.abort();
+    mediaReads.abort();
   };
   // Optional bonus files are observed one at a time. A bonus whose check
   // could not save a later due time (for example a plan conflict, or a

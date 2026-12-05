@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { validRegisteredEd2k } from './registered-single-release.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -27,6 +28,8 @@ function canonical(input) {
     const kind = torrentFileKind(file?.name);
     if ((file.scope !== undefined && (file.scope !== 'bonus' || kind !== 'video' || !validId(file.anidbId) || !['ova','movie','special','extra'].includes(file.kind))) || !['video', 'subtitle'].includes(kind) || names.has(file.name.toLowerCase()) ||
         !Number.isSafeInteger(file.size) || file.size < 1 ||
+        (file.registeredEd2k !== undefined && (!validRegisteredEd2k(file.registeredEd2k) ||
+          kind !== 'video' || file.scope !== undefined || file.episodeIds?.length !== 1)) ||
         !digits(file.dev) || !digits(file.ino) || !digits(file.mtimeNs) ||
         (kind === 'video' && (!Array.isArray(file.episodeIds) ||
           file.episodeIds.length < 1 || file.episodeIds.some((id) =>
@@ -34,6 +37,7 @@ function canonical(input) {
     names.add(file.name.toLowerCase());
     if (kind === 'video' && file.scope !== 'bonus') for (const id of file.episodeIds) episodes.add(id);
     files.push({ name: file.name, size: file.size,
+      ...(file.registeredEd2k ? { registeredEd2k: file.registeredEd2k } : {}),
       ...(file.scope === 'bonus' ? { scope:'bonus',anidbId:file.anidbId,kind:file.kind } : {}),
       ...(kind === 'video' ? { episodeIds: [...file.episodeIds] } : {}),
       dev: file.dev, ino: file.ino, mtimeNs: file.mtimeNs });
@@ -82,6 +86,8 @@ export function openPureMoveLedger(dbPath) {
   const start = db.prepare('SELECT torrent_hash FROM acquisition_starts WHERE attempt_id=?');
   const claims = db.prepare(`SELECT episode_id FROM acquisition_target_claims
     WHERE attempt_id=? AND active=1 ORDER BY episode_id`);
+  const registeredPlan = db.prepare(`SELECT file_name, json_extract(episode_key,'$.registeredEd2k') AS registered_ed2k
+    FROM acquisition_file_plans WHERE attempt_id=? AND json_type(episode_key)='object'`);
   const hasLegacy = !!db.prepare(`SELECT name FROM sqlite_master
     WHERE type='table' AND name='handoff_intents'`).get();
   const old = hasLegacy
@@ -127,6 +133,12 @@ export function openPureMoveLedger(dbPath) {
           ? db.prepare('SELECT file_name,size,anidb_id,episode_id,kind FROM acquisition_bonus_files WHERE attempt_id=? AND excluded_before_start=0').all(input.attemptId) : [];
         if(savedBonuses.length!==selectedBonuses.length || selectedBonuses.some(file=>!savedBonuses.some(saved=>saved.file_name===file.name && saved.size===file.size && saved.anidb_id===file.anidbId && saved.kind===file.kind && file.episodeIds.length===1 && saved.episode_id===file.episodeIds[0])))return held('bonus_plan_mismatch');
         const expected = claims.all(input.attemptId).map((row) => row.episode_id);
+        const registered = registeredPlan.all(input.attemptId);
+        if (evidence.manifest.files.filter(file => file.registeredEd2k).length !== registered.length ||
+            registered.some(plan => !evidence.manifest.files.some(file =>
+              file.name === plan.file_name && file.registeredEd2k === plan.registered_ed2k))) {
+          return held('file_plan_mismatch');
+        }
         if (expected.length !== evidence.episodes.size ||
             expected.some((id) => !evidence.episodes.has(id))) {
           return held('target_claim_mismatch');

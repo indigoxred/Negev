@@ -91,7 +91,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       return rows;
     } finally { inFlight.delete(key); }
   };
-  return async ({ anidbId, torrentHash, files, filenamePrediction = false } = {}) => {
+  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false } = {}) => {
     if (!validId(anidbId) || !hex(torrentHash, 40) && !hex(torrentHash, 64) ||
         !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
         files.some((file) => typeof file?.name !== 'string' || file.name.length > 1000 ||
@@ -131,4 +131,21 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       evidence.every(known) ? 'likely' : evidence.some(known) ? 'partial' :
         all('filename_prediction') ? 'filename_prediction' : 'unknown', files: evidence };
   };
+  // The advertised CRC nominates a registry entry. Only the exact Shoko
+  // release can establish complete, uncorrupted coverage for its ED2K digest.
+  inspect.readRegisteredIdentity = async ({ anidbId, file, verify }) => {
+    const crc32 = advertisedCrc(file.name);
+    if (!crc32) return null;
+    const start = performance.now();
+    const rows = await lookup('crc32', crc32, file.size, {
+      calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) });
+    const match = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
+    if (!match || rows.length !== 1 || !hex(rows[0].ed2k, 32)) return null;
+    const ed2k = rows[0].ed2k.toUpperCase();
+    const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
+    return result?.state === 'accepted' && result.fileId === match.anidbFileId &&
+      result.isCorrupted === false && result.coverage.length === 1 &&
+      result.coverage[0].start === 0 && result.coverage[0].end === 100 ? ed2k : null;
+  };
+  return inspect;
 }

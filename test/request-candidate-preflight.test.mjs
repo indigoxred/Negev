@@ -21,6 +21,98 @@ const prepared = { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) }
   files: [{ name: 'Example - 01.mkv', size: 1_000 }],
   form: new FormData() };
 
+test('one-off franchise numbering uses exact registered evidence across release labels', async () => {
+  const oneOff = { ...request, episodeIds: [1001] };
+  const catalogue = { ...detail, title: 'Example: Side Story', format: 'OVA',
+    total: 1, episodes: [detail.episodes[0]] };
+  for (const [label, file] of [
+    ['Episode 25 (OVA)', 'Example - 25 (OVA) [AABBCCDD].mkv'],
+    ['OVA', 'Example - OVA [AABBCCDD].mkv'],
+    ['Special 13', 'Example Special 13 [AABBCCDD].mkv'],
+    ['S00E01', 'Example.S00E01 [AABBCCDD].mkv'],
+    ['Special 25', 'Specials/Example - 25 (OVA) [AABBCCDD].mkv'],
+    ['Episode 13', 'Example - 13 [AABBCCDD].mkv'],
+  ]) {
+    const input = { requestId: 4, candidate: { ...candidate, title: 'Example - ' + label },
+      readRequest: () => oneOff, loadDetail: async () => catalogue,
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+        items: [{ anidbId: 41, title: 'Example', relation: 'ParentStory' }] }),
+      offlineLookup: async () => ({ status: 200, release: { CrossReferences: [] } }),
+      prepare: async () => ({ ...prepared, files: [{ name: file, size: 1_000 }] }) };
+    const registeredEd2k = 'A'.repeat(32);
+    const result = await previewRequestCandidate({ ...input,
+      readRegisteredIdentity: async ({ anidbId, file: video }) => {
+        assert.deepEqual([anidbId, video.name, video.size, ...video.episodeIds],
+          [42, file, 1_000, 1001]);
+        return registeredEd2k;
+      } });
+    assert.equal(result.state, 'preflight');
+    assert.deepEqual(result.files, [{ name: file, size: 1_000,
+      episodeIds: [1001], registeredEd2k }]);
+    assert.equal((await previewRequestCandidate({ ...input,
+      readRegisteredIdentity: async () => null })).state, 'held');
+  }
+});
+
+test('a registered alternate coordinate is independently confirmed before automatic submission', async () => {
+  const oneOff = { ...request, title: 'Example: Side Story', episodeIds: [1001] };
+  const catalogue = { ...detail, title: oneOff.title, format: 'OVA',
+    total: 1, episodes: [detail.episodes[0]] };
+  const listing = { ...candidate, title: 'Example - 25 (OVA) 1080p',
+    seeders: 10, evidence: 'unverified' };
+  const ready = { ...prepared, files: [{ name: 'Example - 25 (OVA) [AABBCCDD].mkv', size: 1_000 }] };
+  for (const changed of [false, true]) {
+    let reads = 0, submits = 0;
+    const readRegisteredIdentity = async () => (++reads === 1 || !changed) ? 'A'.repeat(32) : 'B'.repeat(32);
+    const process = createAcquisitionRequestProcessor({
+      readRequest: () => oneOff, loadDetail: async () => catalogue,
+      readRegisteredIdentity, requireReleasePolicy: true, preferShokoPreview: true,
+      discoverCandidates: async () => ({ state: 'candidates', requestId: 4, anidbId: 42, items: [listing] }),
+      previewCandidate: input => previewRequestCandidate({ ...input,
+        readRequest: () => oneOff, loadDetail: async () => catalogue,
+        prepare: async () => ready, readRegisteredIdentity }),
+      submitCandidate: async ({ plannedFiles }) => {
+        submits++;
+        assert.equal(plannedFiles[0].registeredEd2k, 'A'.repeat(32));
+        return { state: 'stopped_observed', attemptId: 11 };
+      },
+    });
+    const result = await process({ requestId: 4 });
+    assert.equal(reads, 2);
+    assert.equal(submits, changed ? 0 : 1);
+    assert.equal(result.state, changed ? 'held' : 'stopped_observed');
+    if (changed) assert.equal(result.reason, 'preflight_mapping_changed');
+  }
+});
+
+test('an advertised checksum must resolve to one exact registered file with complete coverage', async () => {
+  const digest = 'A'.repeat(32);
+  const row = { anidb_file_id: 70, anidb_id: 42, anidb_episode_id: 1001,
+    size: 1000, crc32: 'AABBCCDD', ed2k: digest };
+  const file = { name: 'Example - 13 (Special) [AABBCCDD].mkv', size: 1000, episodeIds: [1001] };
+  const valid = { state: 'accepted', fileId: 70, isCorrupted: false,
+    coverage: [{ episodeId: 1001, start: 0, end: 100 }] };
+  for (const [rows, registration, accepted, providerReads] of [
+    [[row], valid, true, 1],
+    [[row, { ...row, anidb_file_id: 71 }], valid, false, 0],
+    [[{ ...row, anidb_episode_id: 1002 }], valid, false, 0],
+    [[{ ...row, size: 1001 }], valid, false, 0],
+    [[row], { ...valid, coverage: [{ episodeId: 1001, start: 0, end: 50 }] }, false, 1],
+    [[row], { ...valid, isCorrupted: true }, false, 1],
+    [[row], { ...valid, fileId: 71 }, false, 1],
+  ]) {
+    let reads = 0;
+    const inspect = createAniDbCorrespondence({ fetchImpl: async () => Response.json(rows) });
+    const identity = await inspect.readRegisteredIdentity({ anidbId: 42, file, verify: async expected => {
+      reads++;
+      assert.deepEqual(expected, { animeId: 42, episodeIds: [1001], size: 1000, ed2k: digest });
+      return registration;
+    } });
+    assert.equal(identity, accepted ? digest : null);
+    assert.equal(reads, providerReads);
+  }
+});
+
 test('preflight exposes per-file correspondence without making it an acquisition gate', async () => {
   for (const throws of [false, true]) {
     let calls = 0;

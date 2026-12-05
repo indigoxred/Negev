@@ -6,8 +6,9 @@ import test from 'node:test';
 import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
 import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 import { processPurePublish } from '../src/acquisition/process-pure-publish.mjs';
+import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 
-async function withPrepared(run, extraFiles = []) {
+async function withPrepared(run, extraFiles = [], registeredEd2k) {
   // Match the canonical roots journalled by preparePureMove, including Windows
   // temporary-directory aliases whose spelling differs from realpath.
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'negev-pure-publish-')));
@@ -22,7 +23,8 @@ async function withPrepared(run, extraFiles = []) {
   for (const file of extraFiles) await writeFile(path.join(stagingRoot, file.name), 'def');
   const prepared = await preparePureMove({ attemptId: 7, torrentHash: hash,
     stagingRoot, holdingRoot, importRoot,
-    files: [{ name: 'Show/01.mkv', size: 3, episodeIds: [1001] }, ...extraFiles],
+    files: [{ name: 'Show/01.mkv', size: 3, episodeIds: [1001],
+      ...(registeredEd2k ? { registeredEd2k } : {}) }, ...extraFiles],
     recordIntent: async () => ({ state: 'recorded' }) });
   assert.equal(prepared.state, 'prepared');
   const row = { status: 'prepared', manifest: { attemptId: 7, torrentHash: hash,
@@ -40,6 +42,34 @@ async function withPrepared(run, extraFiles = []) {
   try { await run({ prepared, ledger, holdingRoot, importRoot, row }); }
   finally { await rm(root, { recursive: true, force: true }); }
 }
+
+test('registered one-file publication requires its pinned bytes after prepare and reload', async () => {
+  for (const correctBytes of [false, true]) {
+    const digest = ed2kBuffer(Buffer.from(correctBytes ? 'abc' : 'xyz'));
+    await withPrepared(async ({ prepared, ledger, holdingRoot, importRoot, row }) => {
+      assert.equal(prepared.files[0].registeredEd2k, digest);
+      row.manifest = JSON.parse(JSON.stringify(row.manifest));
+      const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100 });
+      if (correctBytes) {
+        assert.equal(result.state, 'published_observed');
+      } else {
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.equal(row.status, 'prepared');
+        await assert.rejects(stat(path.join(importRoot, path.basename(prepared.holdingPath))), { code: 'ENOENT' });
+      }
+    }, [], digest);
+  }
+});
+
+test('shutdown leaves verified-path media in private holding for the next turn', async () =>
+  withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    const controller = new AbortController();
+    const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot,
+      nowMs: 100, signal: controller.signal,
+      readPacer: { afterBytes: async () => controller.abort() } });
+    assert.deepEqual(result, { state: 'held', reason: 'service_stopping' });
+    assert.equal(row.status, 'prepared');
+  }, [], ed2kBuffer(Buffer.from('abc'))));
 
 test('publishes a complete checked tree by one directory rename', async () =>
   withPrepared(async ({ ledger, holdingRoot, importRoot }) => {

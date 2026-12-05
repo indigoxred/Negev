@@ -72,7 +72,8 @@ export function sameReleaseFiles(left,right) {
     if(!Array.isArray(files)||!files.length||files.some(f=>typeof f?.name!=='string'||
       !Number.isSafeInteger(f.size)||f.size<1||!Array.isArray(f.episodeIds)||!f.episodeIds.length))return null;
     if(new Set(files.map(f=>f.name)).size!==files.length)return null;
-    return files.map(f=>({name:f.name,size:f.size,episodeIds:[...f.episodeIds].sort((a,b)=>a-b)}))
+    return files.map(f=>({name:f.name,size:f.size,episodeIds:[...f.episodeIds].sort((a,b)=>a-b),
+      registeredEd2k:f.registeredEd2k}))
       .sort((a,b)=>a.name.localeCompare(b.name));
   };
   const a=normalize(left),b=normalize(right);

@@ -2,6 +2,9 @@ import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { constants } from 'node:fs';
 import { chmod, lstat, open, readdir, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { ed2kFile, ED2K_CHUNK_SIZE } from '../identity/ed2k.mjs';
+import { validRegisteredEd2k } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -70,7 +73,7 @@ async function pathStatus(target) {
 // holding. A whole-directory rename is the only watched-folder mutation.
 // If a crash follows rename, the exact destination tree resolves the outcome.
 export async function publishPureMove({ attemptId, ledger, holdingRoot,
-  importRoot, nowMs, renamePrepared = rename, reconcileOnly = false } = {}) {
+  importRoot, nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       typeof ledger?.getIntent !== 'function' ||
@@ -136,6 +139,30 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
       !await inspectPureMoveTree(manifest.holdingPath, manifest.files)) {
     return held('manifest_changed');
   }
+  const registered = manifest.files.filter(file => file.registeredEd2k !== undefined);
+  let witness;
+  if (registered.length) {
+    const [file] = registered;
+    if (registered.length !== 1 || !validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
+    if (file.size % ED2K_CHUNK_SIZE === 0 && !ed2kMode) return held('ed2k_boundary_mode_unverified');
+    const pathname = path.join(manifest.holdingPath, ...file.name.split('/'));
+    try {
+      signal?.throwIfAborted();
+      const stat = await pathStatus(pathname);
+      if (!stat?.isFile() || String(stat.dev) !== file.dev || String(stat.ino) !== file.ino ||
+          String(stat.mtimeNs) !== file.mtimeNs || stat.size !== BigInt(file.size)) {
+        return held('manifest_changed');
+      }
+      const hashed = await ed2kFile(pathname, { expectedStat: stat, pacer: readPacer, mode: ed2kMode,
+        yieldCpu: () => yieldToEventLoop(undefined, { signal }) });
+      if (hashed.ed2k !== file.registeredEd2k) return held('file_wrong_identity');
+      witness = { pathname, stat };
+      if (!await inspectPureMoveTree(manifest.holdingPath, manifest.files)) return held('manifest_changed');
+    } catch (error) {
+      return signal?.aborted ? held('service_stopping') : heldAfter(error, 'file_changed_or_unavailable');
+    }
+  }
+  if (witness && signal?.aborted) return held('service_stopping');
   const begin = ledger.beginPublish({ attemptId, nowMs });
   if (begin?.state !== 'publish_unknown') return held('publish_outcome_unknown');
   try {
@@ -150,6 +177,12 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
     }
     for (const directory of directories) await chmod(directory, 0o755);
     await chmod(manifest.holdingPath, 0o755);
+    if (witness) {
+      const latest = await pathStatus(witness.pathname);
+      if (!latest?.isFile() || latest.dev !== witness.stat.dev || latest.ino !== witness.stat.ino ||
+          latest.size !== witness.stat.size || latest.mtimeNs !== witness.stat.mtimeNs ||
+          latest.ctimeNs !== witness.stat.ctimeNs) return held('manifest_changed');
+    }
     await renamePrepared(manifest.holdingPath, destination);
     await syncDirectory(roots[0]);
     await syncDirectory(roots[1]);

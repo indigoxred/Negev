@@ -18,6 +18,7 @@ import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
+import { planRegisteredSingle } from './registered-single-release.mjs';
 
 function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, excludedVideoNames = []) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS ||
@@ -56,6 +57,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
+  readRegisteredIdentity,
   allowRestrictedBonuses = false, packGroup, requireCompletePack = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
   renewQbittorrent, authorizeRequest,
@@ -130,8 +132,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
-  if (!identityQuery) return held('release_title_mismatch');
-  if (!verifiedIdentity && !offlineLookup) return held('release_title_mismatch');
+  const requiresRegistered = plannedFiles?.some(file => file.registeredEd2k !== undefined);
+  if (!requiresRegistered && (!identityQuery || !verifiedIdentity && !offlineLookup)) return held('release_title_mismatch');
   if (typeof qbittorrent.verifyStagingRoot === 'function') {
     let staging;
     try { staging = await qbittorrent.verifyStagingRoot(); }
@@ -150,7 +152,9 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
-  const bonus = await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
+  if (requiresRegistered && packGroup?.extras?.length) return held('file_plan_mismatch');
+  const bonus = requiresRegistered ? { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] }
+    : await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
     loadDetail,readStoryRelations,readRelatedTitles,releaseQueries,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
     requestedAliases:aliases,packExtras:packGroup?.extras});
   if (bonus.state === 'held') return inspectionResult(bonus);
@@ -160,10 +164,13 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const mainPrepared={...prepared,files:bonus.mainFiles};
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
-  const mapped = shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
+  const mapped = requiresRegistered
+    ? await planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity })
+    : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) }, offlineLookup);
+  if (requiresRegistered && !mapped?.plannedFiles?.[0]?.registeredEd2k) return held('file_plan_mismatch');
   if(readRelatedTitles){
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
@@ -171,7 +178,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       fileNames: mainPrepared.files.filter((file) =>
         torrentFileKind(file.name) === 'video').map((file) => file.name) },
     { detail, requestedEpisodeIds: request.episodeIds, plan: mapped, offlineLookup });
-    if (checked.state !== 'related_title_clear') return inspectionResult(checked);
+    if (checked.state !== 'related_title_clear' &&
+        !(requiresRegistered && checked.reason === 'related_installment_mismatch')) return inspectionResult(checked);
   }
   if (expectedHash !== undefined &&
       prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase()) {
@@ -202,21 +210,21 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   if (!exactFilePlan(mainPrepared, selectedFiles, selectedEpisodeIds,
     allowOptionalClips, mapped.excludedVideoNames)) return held('file_plan_mismatch');
-  const mappedByName = new Map(mapped.plannedFiles.map((file) =>
-    [file.name, file.episodeIds]));
+  const mappedByName = new Map(mapped.plannedFiles.map(file => [file.name, file]));
   if (selectedFiles.some((file) => JSON.stringify([...file.episodeIds]
-    .sort((a, b) => a - b)) !== JSON.stringify(mappedByName.get(file.name)))) {
+    .sort((a, b) => a - b)) !== JSON.stringify(mappedByName.get(file.name)?.episodeIds) ||
+    file.registeredEd2k !== mappedByName.get(file.name)?.registeredEd2k)) {
     return held('file_plan_mismatch');
   }
   const absolute = mapped.numberingEvidence === 'complete_absolute_sequence';
   const scope = absolute ? await verifyAbsoluteNumberingScope({ anidbId:request.anidbId,
     offset:mapped.absoluteOffset, related, readRelatedTitles, loadDetail }) : null;
-  const verifySelectedIdentity = shortTarget ? () =>
+  const verifySelectedIdentity = !requiresRegistered && shortTarget ? () =>
     verifySingleLetterEpisode(offlineLookup, request.anidbId, selectedFiles[0]) : undefined;
   if (verifySelectedIdentity) {
     const unverified = await verifySelectedIdentity();
     if (unverified) return inspectionResult(unverified);
-  } else if (!verifiedIdentity || absolute && scope.state !== 'scope_confirmed') {
+  } else if (!requiresRegistered && (!verifiedIdentity || absolute && scope.state !== 'scope_confirmed')) {
     if (typeof offlineLookup !== 'function') {
       return held(absolute && scope.reason === 'provider_unavailable' ? 'provider_unavailable' :
         absolute ? 'absolute_numbering_unverified' : 'release_title_mismatch');

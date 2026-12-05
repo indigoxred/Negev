@@ -98,7 +98,9 @@ export async function verifyStagedBatch({
     let result;
     try {
       result = await verify({ root, relativePath: file.name,
-        expected: { animeId: request.anidbId, episodeIds: plannedByName.get(file.name).episodeIds },
+        expected: { animeId: request.anidbId, episodeIds: plannedByName.get(file.name).episodeIds,
+          ...(plannedByName.get(file.name).registeredEd2k ?
+            { registeredEd2k: plannedByName.get(file.name).registeredEd2k } : {}) },
         lookup, offlineLookup, readPacer: pacer, ed2kMode });
     } catch (error) { return heldAfter(error, 'file_unavailable'); }
     if (result?.state !== 'identity_verified') {

@@ -10,11 +10,12 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
-import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
+import { checkRelatedInstallment, checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
 import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
+import { canMatchRegisteredSingle, planRegisteredSingle } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -27,7 +28,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 export async function previewRequestCandidate({ requestId, candidate,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence,
+  readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
@@ -86,7 +87,9 @@ export async function previewRequestCandidate({ requestId, candidate,
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
-  if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing) return held('release_title_mismatch');
+  const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
+    canMatchRegisteredSingle(request, detail);
+  if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered) return held('release_title_mismatch');
   let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];
   if (!sourceQuery) return held('query_too_long');
   if (candidate.sourceQuery !== undefined) {
@@ -140,7 +143,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   if (includeFileListing && Array.isArray(prepared.files) && prepared.files.length <= MAX_TORRENT_FILES) {
     inspectedFiles = prepared.files.map(file => ({name:file.name,size:file.size,type:torrentFileKind(file.name)}));
   }
-  if (!firstQuery || !verifiedIdentity && !offlineLookup) return held('release_title_mismatch');
+  if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !matchRegistered) return held('release_title_mismatch');
   let extensions;
   if (readVideoExtensions) {
     try { extensions = await readVideoExtensions(); } catch (error) { return heldAfter(error, 'shoko_settings_unavailable'); }
@@ -151,17 +154,17 @@ export async function previewRequestCandidate({ requestId, candidate,
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
   }
-  const bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
+  let bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
     offlineLookup, loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: readBonusOwnership,
     allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
-  if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
-  const mainPrepared = { ...prepared, files: bonus.mainFiles };
+  const mainPrepared = { ...prepared, files: bonus.mainFiles ?? [] };
   if (offlineLookup) offlineCache ??= new Map();
-  const plan = shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
+  let plan = bonus.state === 'held' ? bonus : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     await planWithStandaloneSpecialPrediction({ request, detail, prepared: mainPrepared,
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity }, offlineLookup, offlineCache);
-  if (readRelatedTitles) {
+  let relatedResult;
+  if (readRelatedTitles && bonus.state !== 'held') {
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
       specialTargets: requestedSpecialTargets(detail, request.anidbId, request.episodeIds),
@@ -169,8 +172,22 @@ export async function previewRequestCandidate({ requestId, candidate,
         torrentFileKind(file.name) === 'video').map((file) => file.name) },
     { detail, requestedEpisodeIds: request.episodeIds, plan, offlineLookup,
       offlineCache, maxElapsedMs: maxFilenamePreviewMs });
-    if (checked.state !== 'related_title_clear') return {...checked,...(inspectedFiles?{inspectedFiles}:{})};
+    relatedResult = checked;
   }
+  const registered = matchRegistered && !bonus.bonusFiles?.length &&
+    (plan.state !== 'planned_targets' || !verifiedIdentity ||
+      relatedResult && relatedResult.state !== 'related_title_clear')
+    ? await planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity }) : null;
+  if (registered) {
+    if (readRelatedTitles && checkRelatedInstallment({ anidbId: request.anidbId,
+      requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
+      fileNames: [registered.plannedFiles[0].name] }).reason === 'related_title_unavailable') {
+      return held('related_title_unavailable');
+    }
+    plan = registered;
+    bonus = { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] };
+  }
+  else if (relatedResult && relatedResult.state !== 'related_title_clear') return {...relatedResult,...(inspectedFiles?{inspectedFiles}:{})};
   if (plan.state !== 'planned_targets') return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
@@ -190,7 +207,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     }
   }
   let shokoPreview, shokoPreviewConflict, filenameBudgetExpired = false, filenameProviderUnavailable = false;
-  if (offlineLookup) {
+  if (offlineLookup && !registered) {
     const verdicts = [], predictionOffsets = [];
     const budget = plan.plannedFiles.length > 50 ? createReadDeadline(maxFilenamePreviewMs) : null;
     for (const file of plan.plannedFiles) {
@@ -253,7 +270,7 @@ export async function previewRequestCandidate({ requestId, candidate,
         filenameProviderUnavailable || scope.reason === 'provider_unavailable' ? 'provider_unavailable' : 'absolute_numbering_unverified');
     }
   }
-  if (!verifiedIdentity && shokoPreview !== 'exact') {
+  if (!registered && !verifiedIdentity && shokoPreview !== 'exact') {
     return held(filenameBudgetExpired ? 'metadata_reader_busy' : filenameProviderUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
   }
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(prepared.expected?.hash) ||
@@ -274,7 +291,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   return { state: 'preflight', requestId, anidbId: request.anidbId,
     // Hydration can replace the canonical display title before submission.
     // Retain the independently checked identity and exact retrieval query.
-    searchQuery, identityTitle: firstQuery,
+    searchQuery, ...(registered ? {} : { identityTitle: firstQuery }),
     torrentHash: prepared.expected.hash.toLowerCase(),
     ...(shokoPreview ? { shokoPreview } : {}),
     ...(shokoPreviewConflict ? { shokoPreviewConflict } : {}),

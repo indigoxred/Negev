@@ -151,7 +151,10 @@ export function createBonusPackLedger(db) {
       const main = db.prepare('SELECT * FROM acquisition_file_plans WHERE attempt_id=?').all(attemptId);
       if (!main.length) return held('main_plan_missing');
       const mainNames = new Set(main.map((file) => file.file_name.toLowerCase()));
-      const mainIds = new Set(main.flatMap((file) => JSON.parse(file.episode_key)));
+      const mainIds = new Set(main.flatMap((file) => {
+        const targets = JSON.parse(file.episode_key);
+        return Array.isArray(targets) ? targets : targets.episodeIds;
+      }));
       if (canonical.some((file) => mainNames.has(file.name.toLowerCase()) ||
           (file.anidbId === parent.anidb_id && mainIds.has(file.episodeIds[0])))) return held('main_plan_conflict');
       const selected = [], skipped = [];

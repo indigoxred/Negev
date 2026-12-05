@@ -86,12 +86,15 @@ export async function verifyStagedFile({
   try { hash = await ed2kFile(fullPath, { pacer, expectedStat: before,
     mode: ed2kMode ?? 'edonkey' }); }
   catch (error) { return heldAfter(error, 'file_changed_or_unavailable'); }
+  if (expected?.registeredEd2k !== undefined && expected.registeredEd2k !== hash.ed2k) {
+    return held('wrong_identity');
+  }
 
   let preview;
   try { preview = await lookup(hash); }
   catch (error) { return heldAfter(error, 'provider_unavailable'); }
   let offlinePreview;
-  if (preview?.status === 204 && offlineLookup &&
+  if (preview?.status === 204 && offlineLookup && expected?.registeredEd2k === undefined &&
       expected?.episodeIds?.length === 1) {
     try { offlinePreview = await offlineLookup({ ...hash,
       filename: parts.at(-1) }); }
