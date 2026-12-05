@@ -126,7 +126,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     pendingDisplay.set(key, job);
     const visible = () => [...job.consumers].some(check => check());
     job.promise = displayPacer.run(signal =>
-      api(`/api/catalogue/${id}/display`, { signal }), visible)
+      api(`/api/catalogue/${id}/display`, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) }), visible)
       .catch(error => {
         if (error?.status === 429) displayPacer.defer(error.retryAfter);
         throw error;

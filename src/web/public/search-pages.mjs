@@ -70,8 +70,11 @@ export function observeCatalogueContinuation(marker, load, viewportHeight,
     for (const event of intentEvents) events?.removeEventListener(event, intent);
   };
   const attempt = () => {
-    if (!active || !near || (budget && !budget.claim(readScrollY(), viewportHeight))) return;
-    disconnect(); load();
+    if (!active || !near) return;
+    const foreground = budget?.hasNewIntent() === true;
+    if (budget && !budget.claim(readScrollY(), viewportHeight)) return;
+    disconnect();
+    load(foreground);
   };
   const observer = new Observer((entries) => {
     near = entries.some(entry => entry.isIntersecting); attempt();
@@ -87,6 +90,7 @@ export function createCataloguePrefetchBudget() {
   return {
     reset() { last = null; intent = used = 0; },
     noteIntent() { intent++; },
+    hasNewIntent() { return intent !== used; },
     consume(scrollY) { last = Math.max(0, Number.isFinite(scrollY) ? scrollY : 0); used = intent; },
     claim(scrollY, height) {
       const position = Math.max(0, Number.isFinite(scrollY) ? scrollY : 0);

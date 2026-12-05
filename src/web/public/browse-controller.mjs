@@ -606,6 +606,9 @@ export function createBrowseController({
     for(const label of labels)active.append(element('span',String(label),'filter-chip'));
     active.hidden=labels.length===0;
     if(labels.length){const clear=element('button','Clear filters','text-link');clear.type='button';clear.addEventListener('click',()=>{
+      clearTimeout(filterApplyTimers.airing);
+      delete filterApplyTimers.airing;
+      genreSelections.airing = new Set();
       airingFilters={...airingFilters,year:0,season:'ALL',kind:'all',tag:''};
       void loadCurrentAiring(sessionResponses.current(),airingSeasonResponses.invalidate(),state.user?.id);
     });active.append(clear);}
