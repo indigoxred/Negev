@@ -17,3 +17,8 @@ export function exclusiveSubtitleNames(files, excludedVideos, retainedVideos) {
     excludedVideos.some(video => associated(file.name, video)) &&
     !retainedVideos.some(video => associated(file.name, video))).map(file => file.name);
 }
+
+export function selectedTorrentSubtitles(files, excludedNames) {
+  const excluded = new Set(excludedNames);
+  return files.filter(file => torrentFileKind(file.name) === 'subtitle' && !excluded.has(file.name));
+}

@@ -102,8 +102,9 @@ document.addEventListener('click', (event) => {
       /^#\/(?:discover|library)(?:\?|$)/.test(link?.getAttribute('href') ?? '')) {
     freshBrowseNavigation = true;
   }
+  const path = event.composedPath();
   for (const menu of document.querySelectorAll(dropdownSelector)) {
-    if (!menu.contains(event.target)) menu.open = false;
+    if (!path.includes(menu)) menu.open = false;
   }
 });
 document.addEventListener('keydown', (event) => {

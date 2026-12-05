@@ -76,12 +76,10 @@ export function createDetailEpisodeControls(view) {
         }
         result.textContent = refreshFailed
           ? 'Could not refresh Plex availability. Try the check again.'
-          : status.state === 'available' ?
-          status.presentation === 'alternate_card'
+          : episode.availability === 'available' ?
+          episode.availabilityNote === 'alternate_card'
             ? 'Playable in Plex; episode card not linked to this entry'
-            : 'Playable in Plex' :
-          episode.availability === 'available' ? 'The saved Plex availability is still current.' :
-            'No current Plex match for this entry.';
+            : 'Playable in Plex' : 'No current Plex match for this entry.';
       } catch {
         if (isCurrentDetail()) result.textContent = 'Availability check is temporarily unavailable';
       }

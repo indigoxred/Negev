@@ -1,4 +1,4 @@
-import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
+import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import { MAX_ACQUISITION_VIDEOS, MAX_ACQUISITION_TARGETS, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -7,9 +7,10 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
+import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
@@ -83,7 +84,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(expectedHash)))) {
     throw new TypeError('Invalid stopped acquisition configuration');
   }
-  if (!isCompleteAniDbDetail(detail, request?.anidbId) ||
+  if (!(isCompleteAniDbDetail(detail, request?.anidbId) || hasExactRegularTarget(detail, request)) ||
       detail.kind !== request.kind) return held('detail_unavailable');
   if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
   // Direct callers snapshot before provider/absence awaits. Processor callers
@@ -98,11 +99,16 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   // Reconstruct a canonical query for legacy callers. Current preflights retain
   // their retrieval query, which must still be independently trusted below.
-  let selectedQuery = trustedReleaseQueries(detail.title)[0];
   let aliases = [];
-  if (searchQuery !== undefined) {
+  let shortTarget;
+  if (searchQuery !== undefined || !trustedReleaseQueries(detail.title).length) {
     try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
     catch { return held('trusted_query_unavailable'); }
+    shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate?.title);
+  }
+  let selectedQuery = shortTarget?.query ?? trustedReleaseQueries(detail.title)[0];
+  if (searchQuery !== undefined) {
+    if (shortTarget && searchQuery !== shortTarget.query) return held('untrusted_release_query');
     const trusted = trustedReleaseQueries(detail.title, aliases);
     const targeted = Array.isArray(episodeIds) && episodeIds.some((id) => {
       const episode = detail.episodes.find((entry) => entry.id === id &&
@@ -123,7 +129,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     trustedReleaseQueries(detail.title, aliases)
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
-      .find((title) => matchesSeasonLabelledTitle(candidate?.title, title));
+      .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
   if (!identityQuery) return held('release_title_mismatch');
   if (!verifiedIdentity && !offlineLookup) return held('release_title_mismatch');
   if (typeof qbittorrent.verifyStagingRoot === 'function') {
@@ -154,7 +160,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const mainPrepared={...prepared,files:bonus.mainFiles};
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
-  const mapped = await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
+  const mapped = shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
+    await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) }, offlineLookup);
   if(readRelatedTitles){
@@ -182,8 +189,16 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
-  if (legacyCopy && exceedsLegacyBatchLimit(selectedEpisodeIds, selectedFiles)) {
-    return held('legacy_batch_limit_exceeded');
+  if (legacyCopy) {
+    const retained = selectedFiles.map(file => file.name);
+    const excluded = [
+      ...(mapped.excludedVideoNames ?? []), ...bonus.skippedBonuses.map(file => file.name),
+    ];
+    const subtitles = selectedTorrentSubtitles(prepared.files,
+      exclusiveSubtitleNames(prepared.files, excluded, retained));
+    if (exceedsLegacyBatchLimit(selectedEpisodeIds, selectedFiles, subtitles)) {
+      return held('legacy_batch_limit_exceeded');
+    }
   }
   if (!exactFilePlan(mainPrepared, selectedFiles, selectedEpisodeIds,
     allowOptionalClips, mapped.excludedVideoNames)) return held('file_plan_mismatch');
@@ -196,7 +211,12 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const absolute = mapped.numberingEvidence === 'complete_absolute_sequence';
   const scope = absolute ? await verifyAbsoluteNumberingScope({ anidbId:request.anidbId,
     offset:mapped.absoluteOffset, related, readRelatedTitles, loadDetail }) : null;
-  if (!verifiedIdentity || absolute && scope.state !== 'scope_confirmed') {
+  const verifySelectedIdentity = shortTarget ? () =>
+    verifySingleLetterEpisode(offlineLookup, request.anidbId, selectedFiles[0]) : undefined;
+  if (verifySelectedIdentity) {
+    const unverified = await verifySelectedIdentity();
+    if (unverified) return inspectionResult(unverified);
+  } else if (!verifiedIdentity || absolute && scope.state !== 'scope_confirmed') {
     if (typeof offlineLookup !== 'function') {
       return held(absolute && scope.reason === 'provider_unavailable' ? 'provider_unavailable' :
         absolute ? 'absolute_numbering_unverified' : 'release_title_mismatch');
@@ -307,7 +327,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         excludableVideoNames: [...(mapped.excludedVideoNames ?? []),
           ...bonus.skippedBonuses.map(file => file.name), ...bonus.bonusFiles.map(file => file.name)] } });
     if (selected.state !== 'selection_recorded') return selected;
-    return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest,
+    return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest, verifySelectedIdentity,
       attemptId: reserved.attemptId, candidate, prepared, nowMs: now(), now,
       plannedFileNames: [...selectedFiles, ...selected.bonusFiles].map(file => file.name),
       excludedFileNames: selected.excludedFileNames });
@@ -338,7 +358,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     ...bonus.skippedBonuses.map(file=>file.name),
     ...bonus.bonusFiles.filter(file=>!retainedNames.has(file.name)).map(file=>file.name)])];
   const excludedSubtitles=exclusiveSubtitleNames(prepared.files,excludedVideos,retainedVideos);
-  return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest,
+  return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest, verifySelectedIdentity,
     attemptId: reserved.attemptId, candidate, prepared, nowMs:now(), now,
     plannedFileNames: [...selectedFiles,...bonusFiles].map((file) => file.name),
     excludedFileNames: [...excludedVideos,...excludedSubtitles] });

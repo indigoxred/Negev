@@ -1,17 +1,21 @@
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
+import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { createHash } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { correspondenceLevel, publicRelease } from './release-selection.mjs';
-import { sameReleaseFiles } from './release-control.mjs';
+import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
+import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
+  planSingleLetterEpisode } from './single-letter-release.mjs';
+import { singleLetterTitle } from './trusted-release-queries.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -27,14 +31,15 @@ export function createAcquisitionRequestProcessor({ readRequest,
   discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup,
   readPublicCoverage, inspectCandidateTargets, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
-  readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt,
+  readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
   readRequestGroupPack, readBoundRequestGroupPack, fallbackRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
   recoverUnlistedRequestGroupPack, releaseUnlistedRequestReservations,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
   qualityInspectionRetry = openQualityInspectionRetry(),
-  maxPreflights = 3, legacyCopy = false, now = Date.now } = {}) {
+  maxPreflights = 3, legacyCopy = false, now = Date.now,
+  today = () => new Date(now()).toISOString().slice(0, 10) } = {}) {
   if ([readRequest, discoverCandidates, previewCandidate, loadDetail,
     submitCandidate].some((fn) => typeof fn !== 'function') ||
       (offlineLookup !== undefined && typeof offlineLookup !== 'function') ||
@@ -52,7 +57,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       typeof preferShokoPreview !== 'boolean' ||
       typeof releaseQueries !== 'function' ||
       typeof requireReleasePolicy !== 'boolean' || typeof legacyCopy !== 'boolean' ||
-      typeof now !== 'function' ||
+      typeof now !== 'function' || typeof today !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
   return async ({ requestId, pass = 1, candidateOffset = 0,
@@ -191,7 +196,15 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     if (control?.mode === 'manual' && !pinned) return held('release_selection_pending');
     const previewScope = request.episodeIds;
-    const excluded = new Set(control?.futureOnlyExcludedEpisodeIds);
+    let excluded = new Set();
+    if (hasFutureOnlyConsent(control)) {
+      if (!control.futureOnlyOptedInOn) return held('release_selection_pending');
+      let detail;
+      try { detail = await loadDetail({ anidbId: request.anidbId }); }
+      catch (error) { return heldAfter(error, 'detail_unavailable'); }
+      if (!isCompleteAniDbDetail(detail, request.anidbId)) return held('detail_unavailable');
+      excluded = new Set(futureOnlyExcludedTargets(control, detail, request.episodeIds, today()));
+    }
     if (excluded.size) {
       request = { ...request, episodeIds: request.episodeIds.filter(id => !excluded.has(id)) };
       if (!request.episodeIds.length) return held('release_selection_pending');
@@ -263,7 +276,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
       return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
     }
-    const preferSeasonPack = requireReleasePolicy && request.kind === 'series' &&
+    const preferSeasonPack = requireReleasePolicy && request.kind === 'series' && found.standaloneEpisodesOnly !== true &&
       missingIds.length > 1 && found.releaseState === 'completed';
     let safeTitles = found.items;
     if (readRelatedTitles) {
@@ -510,6 +523,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
         transientFailure = true;
         if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());
       } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
+      const short = preview?.shokoPreview === 'exact' ? singleLetterTitle(preview.identityTitle) : null;
+      const shortNumber = short ? singleLetterEpisodeNumber(candidate.title, short) : null;
+      const verifiedShort = shortNumber !== null && preview?.files?.length === 1 &&
+        matchesSingleLetterFile(preview.files[0].name, short, shortNumber);
       if (preview?.state !== 'preflight' ||
           preview.requestId !== requestId ||
           preview.anidbId !== request.anidbId ||
@@ -521,9 +538,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
               /[\x00-\x1f\x7f]/.test(preview.searchQuery))) ||
           (preview.identityTitle !== undefined &&
             (typeof preview.identityTitle !== 'string' ||
-              preview.identityTitle.length < 2 || preview.identityTitle.length > 120 ||
+              preview.identityTitle.length > 120 ||
               /[\x00-\x1f\x7f]/.test(preview.identityTitle) ||
-              !(matchesTrustedReleaseTitle(candidate.title, preview.identityTitle) ||
+              !(verifiedShort || matchesTrustedReleaseTitle(candidate.title, preview.identityTitle) ||
                 preview.shokoPreview === 'exact' && matchesSeasonLabelledTitle(candidate.title, preview.identityTitle)))) ||
           !Array.isArray(preview.episodeIds) ||
           preview.episodeIds.length < 1 || preview.episodeIds.length > MAX_ACQUISITION_TARGETS ||
@@ -536,6 +553,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         if(requireReleasePolicy&&!pinned&&preview?.state==='preflight'){qualityInspectionRetry.fail(request,candidate,now());transientFailure=true;}
         continue;
       }
+      const originalFiles = preview.files;
       // A preview can include old episodes to establish file numbering.
       // Outside the saved consent, only entirely separate files can be omitted.
       if (preview.episodeIds.some(id => excluded.has(id))) {
@@ -605,10 +623,23 @@ export function createAcquisitionRequestProcessor({ readRequest,
       // independent retained files. Uncertainty on any retained target still
       // blocks acquisition; exclusions never become public ownership proof.
       if (preview.episodeIds.some((id) => uncertainOwned.has(id))) continue;
-      if (legacyCopy && exceedsLegacyBatchLimit(preview.episodeIds, preview.files)) {
-        if (pinned) return held('legacy_batch_limit_exceeded');
-        exceedsLegacyLimit = true;
-        continue;
+      if (legacyCopy) {
+        const retained = new Set(preview.files.map(file => file.name));
+        const excluded = originalFiles.filter(file => !retained.has(file.name)).map(file => file.name);
+        const subtitles = Array.isArray(preview.subtitles) ? preview.subtitles : [];
+        const activeSubtitles = selectedTorrentSubtitles(subtitles,
+          exclusiveSubtitleNames(subtitles, excluded, [...retained]));
+        if (exceedsLegacyBatchLimit(preview.episodeIds, preview.files, activeSubtitles)) {
+          if (pinned) {
+            if (control.mode === 'auto' && !packGroup &&
+                retryOverBudgetAuto?.(requestId, control.revision, now())?.state === 'updated') {
+              return held('release_preflight_unavailable');
+            }
+            return held('legacy_batch_limit_exceeded');
+          }
+          exceedsLegacyLimit = true;
+          continue;
+        }
       }
       if (preview.episodeIds.some((id) => recoveredTargets.has(id)) &&
           preview.shokoPreview !== 'exact') continue;
@@ -736,9 +767,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
       return {...held('release_preflight_unavailable'),nextCandidateOffset:0,nextCandidateFingerprint:cursor};
     }
     let detail;
-    try { detail = await loadDetail({ anidbId: request.anidbId }); }
+    try { detail = await loadDetail({ anidbId: request.anidbId, request }); }
     catch (error) { return heldAfter(error, 'detail_unavailable'); }
-    if (!isCompleteAniDbDetail(detail, request.anidbId) ||
+    if (!(isCompleteAniDbDetail(detail, request.anidbId) || hasExactRegularTarget(detail, request)) ||
         detail.kind !== request.kind || typeof detail.restricted !== 'boolean') {
       return held('detail_unavailable');
     }
@@ -746,7 +777,16 @@ export function createAcquisitionRequestProcessor({ readRequest,
     if (request.episodeIds.some((id) => !currentIds.has(id))) {
       return held('target_missing');
     }
-    const freshPlan = await planWithStandaloneSpecialPrediction({ request: { ...request, episodeIds: selected.preview.episodeIds }, detail,
+    const selectedRequest = { ...request, episodeIds: selected.preview.episodeIds };
+    let shortTarget;
+    if (singleLetterTitle(selected.preview.identityTitle)) {
+      let aliases;
+      try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
+      catch (error) { return heldAfter(error, 'trusted_query_unavailable'); }
+      shortTarget = singleLetterReleaseTarget(detail, selectedRequest, aliases, selected.candidate.title);
+    }
+    const freshPlan = shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
+      await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
       // Excluded files still establish a complete absolute-numbered pack.
       // Revalidating only the selected suffix loses its independently checked
       // numbering context. Final submission re-reads the actual metainfo.

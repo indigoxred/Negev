@@ -17,7 +17,7 @@ export function trustedReleaseQueries(title, aliases = []) {
     const main = long ? full.split(/[:：]/u, 1)[0].trim() : full;
     const query = !long || (main !== full && main.length >= 16 &&
       main.split(/\s+/u).length >= 3) ? main : null;
-    if (query !== null && (query.length < 2 || query.length > 120 ||
+    if (query !== null && ([...query].length < 2 || query.length > 120 ||
         /[\x00-\x1f\x7f]/.test(query))) continue;
     // Prowlarr treats punctuation in a long AniDB main title literally for
     // some indexers. Search its distinctive leading words as a second same-ID
@@ -76,7 +76,7 @@ export function trustedIdentityTitles(title, aliases = []) {
     if (typeof value !== 'string') continue;
     const full = value.trim();
     const name = full.length > 120 ? full.split(/[:：]/u, 1)[0].trim() : full;
-    if (name.length >= 2 && name.length <= 120 &&
+    if ([...name].length >= 2 && name.length <= 120 &&
         !/[\x00-\x1f\x7f]/.test(name)) names.add(name);
   }
   return trustedReleaseQueries(title, aliases).filter((query) => names.has(query));
@@ -89,10 +89,23 @@ export function trustedTargetedQuery(title, aliases, episodeNumber) {
   return trustedTargetedQueries(title, aliases, episodeNumber)[0] ?? null;
 }
 
+export function singleLetterTitle(title) {
+  const value = typeof title === 'string' ? title.trim() : '';
+  return /^\p{L}$/u.test(value) ? value : null;
+}
+
+export function trustedSingleLetterTitle(title, aliases) {
+  const short = singleLetterTitle(title);
+  return short && Array.isArray(aliases) && !aliases.some(value =>
+    typeof value === 'string' && [...value.trim()].length > 1) ? short : null;
+}
+
 export function trustedTargetedQueries(title, aliases, episodeNumber) {
   if (!Number.isSafeInteger(episodeNumber) || episodeNumber < 1 ||
       episodeNumber > 9_999) return [];
   const suffix = ` ${String(episodeNumber).padStart(2, '0')}`;
-  return trustedReleaseQueries(title, aliases).map((query) => `${query}${suffix}`)
+  const queries = trustedReleaseQueries(title, aliases);
+  const short = trustedSingleLetterTitle(title, aliases);
+  return (short && !queries.length ? [short] : queries).map((query) => `${query}${suffix}`)
     .filter((query) => query.length <= 120).slice(0, 4);
 }

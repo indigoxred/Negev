@@ -8,6 +8,7 @@ import { cachedRegularCoverage } from './card-coverage.mjs';
 import { createReleasePreviews } from '../requests/release-previews.mjs';
 import { createReleaseWake, observedReleaseEpisodes } from '../acquisition/release-wake.mjs';
 import { createReleaseSelection } from '../acquisition/release-selection.mjs';
+import { needsFutureOnlyReconfirmation } from '../acquisition/release-control.mjs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { openAccountLedger } from '../auth/account-ledger.mjs';
@@ -30,7 +31,7 @@ import { reconcilePendingRemoval } from '../acquisition/reconcile-pending-remova
 import { listOperationalReview } from '../acquisition/operational-review.mjs';
 import { deleteAccount as deleteAccountData } from '../auth/delete-account.mjs';
 import { createHeldRequestSubmitter, requestReleaseState } from '../requests/submit-held-request.mjs';
-import { checkStoryExtraRelease, createStoryExtrasReader, readRequestedReleaseDate,
+import { checkStoryExtraRelease, createStoryExtrasReader, readLargeExactEpisode, readRequestedReleaseDate,
   readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
 import { checkSelectedExtraOwnership, createStoryExtrasService } from './story-extras-service.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
@@ -521,7 +522,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       return result;
     };
     const heldRequestOptions = {
-      titleRegistry, confirmKnownTitle, loadDetail: loadFastDetail,
+      titleRegistry, confirmKnownTitle, loadDetail: loadFastDetail, readEpisode: readCurrentEpisode,
       ledger: requests, now, today,
       authorizeRequester: ({ requesterId }) => {
         const user = accounts.getActiveUser({ userId: requesterId });
@@ -586,7 +587,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       now,
       readRequest: readSelectionRequest,
-      loadDetail: (input) => loadCurrentDetail(input),
+      loadDetail: (input) => loadCurrentDetail(input), readEpisode: readCurrentEpisode,
       releaseQueries,
       searchReleases: ({ query, targetEpisodeNumber, limit = 25 }) => searchReleaseCandidates({
         baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
@@ -652,6 +653,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       if (saved && (!includeFileListing || saved.state === 'preflight')) return { ...saved, cacheHit: true };
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         offlineCache, inspectCorrespondence,
+        legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
@@ -661,7 +663,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readVideoExtensions: () => metadata.run(() => readShokoVideoExtensions({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl })),
         readRequest: readSelectionRequest,
-        loadDetail: (input) => loadCurrentDetail(input),
+        loadDetail: (input) => loadCurrentDetail(input), readEpisode: readCurrentEpisode,
         readRelatedTitles, readStoryRelations,
         releaseQueries,
         prepare: (input) => metadata.run(() => prepareStoppedCandidate({
@@ -774,11 +776,20 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     // Airing's "In library" preset must use the same current file evidence
     // as Negev's Library page. A short-lived title or direct check may inform
     // availability, but it does not place a title in the library catalogue.
-    const libraryCardIndex = anidbId => rawDetailReader.cachedEpisodeIndex(anidbId,{includeSpecials:true}) ??
-      libraryEpisodeIndex?.get(anidbId);
+    const libraryCardIndex = anidbId => {
+      const recent = rawDetailReader.cachedEpisodeIndex(anidbId, { includeSpecials: true });
+      if (recent && recent.legacyRoster !== true) return recent;
+      const saved = libraryEpisodeIndex?.get(anidbId);
+      if (recent && saved?.kind === 'series' && saved.episodeCount === recent.regularIds.length &&
+          Array.isArray(saved.regularIds) && saved.regularIds.length === recent.regularIds.length &&
+          recent.regularIds.every((id, index) => id === saved.regularIds[index])) {
+        return { ...recent, episodeCount: saved.episodeCount, legacyRoster: false };
+      }
+      return recent ?? saved;
+    };
     const refreshLibraryCards = libraryEpisodeIndex && fileProofs ? createLibraryEpisodeIndexRefresh({
       index: libraryEpisodeIndex, list: input => fileProofs.listCurrentTitles(input),
-      read: rawDetailReader.readRecord,
+      read: anidbId => rawDetailReader.readRecord(anidbId, { reportRejected: true }),
     }) : null;
     const libraryPresenceForTitle = (anidbId) => {
       const ids=new Set(fileProofs?.getRecentAvailableIds({ anidbId })??[]);
@@ -912,6 +923,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,
             ...(archived ? {archived:true} : {}),
             releaseSelection: item.ownershipUncertain || archived ? null : (()=>{const c=releaseControl;
+              if (needsFutureOnlyReconfirmation(c)) return { mode: c.mode, phase: c.phase, futureOnlyReconfirmation: true };
               return ['selecting','proposal','chosen'].includes(c.phase) || c.mode==='manual' && c.phase==='consumed'
                 ? {mode:c.mode,phase:c.phase,expiresMs:c.expiresMs??null,
                   ...(acquisitions.needsLegacyReleaseReselection(item.id)?{reselectionRequired:true}:{})}:null;})(),
@@ -1063,14 +1075,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           englishTitle: titleSource?.getEnglishTitle(loaded.anidbId) ?? loaded.englishTitle ?? null } : loaded;
         if (detail?.state !== 'details' || !Array.isArray(detail.episodes) ||
             detail.episodes.length > 100) return detail;
+        try { libraryEpisodeIndex?.reuseCompleteDetail(detail); }
+        catch { /* An optional cache write cannot prevent opening the detail. */ }
         const originalTitle = titleSource?.getTitle(detail.anidbId) ?? null;
         const scheduleAsOf = today();
         let releaseState = requestReleaseState(detail, scheduleAsOf);
+        let monitoringKnown = detail.complete === true || releaseState === 'upcoming';
         const scheduledEpisodes = detail.episodes.map(episode => episode.type === 'Special'
           ? { ...episode, requestReleaseDate: storyExtraReleaseDate(detail, episode, scheduleAsOf) }
           : episode);
-        const requestMode = () => ({ monitorFuture: detail.kind === 'series' &&
-          ['airing', 'upcoming'].includes(releaseState) });
+        const requestMode = () => ({ monitorFuture: detail.kind !== 'series' ? false :
+          monitoringKnown ? ['airing', 'upcoming'].includes(releaseState) : null });
         // A confirmed future premiere has no public episode availability to
         // inspect. Keep the request/watch path, but skip Plex evidence work.
         if (releaseState === 'upcoming' || !plexObserver) {
@@ -1088,7 +1103,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         // A durable roster can describe coverage, but a correction on an unseen
         // page must never hide the season's request action.
         const cachedRegularEpisodes = cachedRoster ? index.regularEpisodes : null;
-        const recentRegularEpisodes = cachedRoster && memoryRoster ? cachedRegularEpisodes : null;
+        const recentRegularEpisodes = cachedRoster && memoryRoster && index.episodeCount === detail.episodeCount &&
+          detail.episodes.every(episode => episode.type !== 'Episode' || index.regularEpisodes.some(row =>
+            row.id === episode.id && row.number === episode.number && row.airDate === episode.airDate))
+          ? cachedRegularEpisodes : null;
         const proofBeforeRoster = publicAvailableIdsForTitle(detail.anidbId,
           checkedMs);
         // Only titles with current exact file proof need an immediate full
@@ -1097,17 +1115,22 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const regularEpisodes = recentRegularEpisodes ??
           (detail.kind === 'series' && input.page === 1 &&
             proofBeforeRoster.size > 0 ? await completeRegularRoster({ first: detail,
-              includeEpisodes: true,
-              loadPage: (page, remainingMs) => metadata.run(() =>
-                loadAniDbDetail({ baseUrl: shokoBaseUrl,
-                  apiKey: shokoApiKey, anidbId: detail.anidbId, page,
-                  fetchImpl, timeoutMs: Math.min(600,
-                    Math.max(1, Math.floor(remainingMs / 2))) })) }) :
+              includeEpisodes: true, requireDeclaredMatch: false,
+              loadPage: async (page, remainingMs) => {
+                const loadedPage = await metadata.run(() => loadAniDbDetail({ baseUrl: shokoBaseUrl,
+                  apiKey: shokoApiKey, anidbId: detail.anidbId, page, fetchImpl,
+                  timeoutMs: Math.min(600, Math.max(1, Math.floor(remainingMs / 2))) }));
+                return loadedPage?.state === 'details' && loadedPage.title === loaded.title
+                  ? { ...loadedPage, title: detail.title } : loadedPage;
+              } }) :
           detail.kind === 'series' && detail.complete === true
             ? detail.episodes.filter((episode) => episode.type === 'Episode') : null);
         // A proof may expire or be withdrawn while metadata pages are read.
         const verifiedIds = publicAvailableIdsForTitle(detail.anidbId, now());
-        if (regularEpisodes) releaseState = requestReleaseState({ ...detail, complete: true, episodes: regularEpisodes }, scheduleAsOf);
+        if (regularEpisodes) {
+          releaseState = requestReleaseState({ ...detail, complete: true, episodes: regularEpisodes }, scheduleAsOf);
+          monitoringKnown = true;
+        }
         const regularIds = regularEpisodes?.map((episode) => episode.id) ?? null;
         const regularSeason = countVerifiedRegularEpisodes({ regularIds,
           verifiedIds });
@@ -1531,7 +1554,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           qbBaseUrl, sessionGate,
           stagingHostPath, qbitStagingRoot, holdingRoot, importRoot,
           inspectMounts, verifyStagingRoot, verifyShokoSource,
-          realpathImpl, readPacer, fetchImpl, now,
+          realpathImpl, readPacer, fetchImpl, now, today,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
           recheckRequestReleaseDate: async () => {
             const candidate = requests.claimReleaseDateRecheck(now());
@@ -1558,11 +1581,19 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           discoverCandidates, previewCandidate, releaseQueries,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,
-          loadDetail: ({ anidbId }) => collectAniDbDetail({ anidbId,
-            loadPage: async ({ page }) => {
+          loadDetail: async ({ anidbId, request }) => {
+            const first = await loadCurrentDetail({ anidbId, page: 1 });
+            if (request?.kind === 'series' && !request.monitorFuture && request.episodeIds.length === 1) {
+              const exact = await readLargeExactEpisode({ anidbId, episodeId: request.episodeIds[0], first,
+                readEpisode: readCurrentEpisode });
+              if (exact) return exact;
+            }
+            return collectAniDbDetail({ anidbId, loadPage: async ({ page }) => {
+              if (page === 1) return first;
               if (page > 1) await sleep(250);
               return loadCurrentDetail({ anidbId, page });
-            } }),
+            } });
+          },
           readEvidence: observeFirstTimeUncertain,
         });
         return acquisitionRuntime;

@@ -1,12 +1,14 @@
-import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
+import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
-import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
+import { MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
 import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
+import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
+import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
@@ -23,10 +25,10 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // This never sends the prepared FormData to qBittorrent and does not claim
 // that the future downloaded bytes are registered with AniDB.
 export async function previewRequestCandidate({ requestId, candidate,
-  readRequest, loadDetail, releaseQueries = async () => [], includeFileListing = false,
+  readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   readRelatedTitles, readStoryRelations,
   readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence,
-  readBonusOwnership, allowRestrictedBonuses = false, packExtras,
+  readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
   let inspectedFiles;
@@ -55,8 +57,15 @@ export async function previewRequestCandidate({ requestId, candidate,
       !Array.isArray(request.episodeIds) || request.episodeIds.length < 1 ||
       request.episodeIds.some((id) => !validId(id))) return held('request_missing');
   let detail;
-  try { detail = await collectAniDbDetail({ anidbId: request.anidbId,
-    loadPage: loadDetail }); }
+  try {
+    const { anidbId } = request;
+    const first = !request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1
+      ? await loadDetail({ anidbId, page: 1 }) : null;
+    const exact = await readLargeExactEpisode({ anidbId, episodeId: request.episodeIds[0],
+      first, readEpisode });
+    detail = exact ?? await collectAniDbDetail({ anidbId,
+      loadPage: input => input.page === 1 && first ? first : loadDetail(input) });
+  }
   catch (error) { return heldAfter(error, 'detail_unavailable'); }
   if (detail.state !== 'details' || detail.kind !== request.kind ||
       typeof detail.restricted !== 'boolean') {
@@ -66,17 +75,19 @@ export async function previewRequestCandidate({ requestId, candidate,
   if (request.episodeIds.some((id) => !knownTargets.has(id))) {
     return held('target_missing');
   }
-  let aliases = [];
+  let aliases;
   try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
   catch { /* The canonical title can still be used. */ }
+  const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
+  aliases ??= [];
   const queries = trustedReleaseQueries(detail.title, aliases);
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
-      matchesSeasonLabelledTitle(candidate.title, query));
+      matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
   if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing) return held('release_title_mismatch');
-  let sourceQuery = firstQuery ?? queries[0];
+  let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];
   if (!sourceQuery) return held('query_too_long');
   if (candidate.sourceQuery !== undefined) {
     if (typeof candidate.sourceQuery !== 'string' ||
@@ -95,6 +106,7 @@ export async function previewRequestCandidate({ requestId, candidate,
         !trustedPackQueries(detail.title, aliases).includes(candidate.sourceQuery)) {
       return held('untrusted_release_query');
     }
+    if (shortTarget && candidate.sourceQuery !== shortTarget.query) return held('untrusted_release_query');
     sourceQuery = candidate.sourceQuery;
   }
   const hasBroadMatch = candidate.broadSourceQuery !== undefined;
@@ -145,7 +157,8 @@ export async function previewRequestCandidate({ requestId, candidate,
   if (bonus.state === 'held') return { ...bonus, ...(inspectedFiles ? { inspectedFiles } : {}) };
   const mainPrepared = { ...prepared, files: bonus.mainFiles };
   if (offlineLookup) offlineCache ??= new Map();
-  const plan = await planWithStandaloneSpecialPrediction({ request, detail, prepared: mainPrepared,
+  const plan = shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
+    await planWithStandaloneSpecialPrediction({ request, detail, prepared: mainPrepared,
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity }, offlineLookup, offlineCache);
   if (readRelatedTitles) {
@@ -162,6 +175,10 @@ export async function previewRequestCandidate({ requestId, candidate,
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));
+  const subtitles = selectedTorrentSubtitles(prepared.files, plan.excludedSubtitleNames);
+  if (legacyCopy && exceedsLegacyBatchLimit(plan.episodeIds, plan.plannedFiles, subtitles)) {
+    return held('legacy_batch_limit_exceeded');
+  }
   if (candidate.targetEpisodeId !== undefined && !hasBroadMatch &&
       !plan.episodeIds.includes(candidate.targetEpisodeId)) {
     return held('targeted_result_wrong_episode');
@@ -271,9 +288,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     ...(bonus.bonusFiles.length || bonus.skippedBonuses.length ?
       { bonusFiles: bonus.bonusFiles, skippedBonuses: bonus.skippedBonuses } : {}),
     ...(packExtras ? { extraCoverage: selectedPackCoverage(packExtras, bonus.bonusFiles) } : {}),
-    subtitles: prepared.files.filter((file) =>
-      torrentFileKind(file.name) === 'subtitle' && !plan.excludedSubtitleNames?.includes(file.name)).map((file) => ({
-      name: file.name, size: file.size })),
+    subtitles: subtitles.map(({ name, size }) => ({ name, size })),
     filesToExclude: prepared.files.filter((file) =>
       torrentFileKind(file.name) === 'passive' ||
       plan.excludedVideoNames?.includes(file.name) ||

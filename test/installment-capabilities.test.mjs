@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {element,descendants} from './helpers/controller-dom.mjs';
 import {createInstallmentRequestControls} from '../src/web/public/detail-installment-request.mjs';
+import {createRequestKeyStore} from '../src/web/public/request-key.mjs';
 
 test('open film controls gain release search and keep a stale manual action recoverable',async()=>{
  const panel=element(),heading=element('h2'),state={user:{id:7},releaseSearch:false};panel.append(heading);
@@ -25,6 +26,25 @@ function filmFixture({releaseSearch=false,entries=[88],api,configure=()=>{}}={})
  return {panel,state,view,controls,button,opened};
 }
 const settled=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('a late film acknowledgement leaves the replacement retry key intact', async () => {
+  const pending = Promise.withResolvers();
+  const values = new Map();
+  let sequence = 0;
+  const keys = createRequestKeyStore({ createKey: () => 'film-'+ ++sequence,
+    storage: { getItem: name => values.get(name), setItem: (name,value) => values.set(name,value),
+      removeItem: name => values.delete(name) } });
+  const scope = { userId: 7, anidbId: 42 };
+  const x = filmFixture({ api: () => pending.promise,
+    configure(view) { view.requestKeys = keys; } });
+  await x.button('Request film').click();
+  const acknowledgement = x.button('Confirm request').click();
+  keys.rejected(scope, { reason: 'request_cancelled' }, 'film-1');
+  assert.equal(keys.pending(scope), 'film-2');
+  pending.resolve({ state: 'held', requestId: 1 });
+  await acknowledgement;
+  assert.equal(keys.pending(scope), 'film-2');
+});
 
 for (const scenario of [
   { name: 'replayed live review', created: false, pending: true, open: true },

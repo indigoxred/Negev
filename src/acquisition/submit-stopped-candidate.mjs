@@ -48,6 +48,7 @@ export async function submitStoppedCandidate(input) {
 
 async function submitOwnedCandidate({
   ledger, attemptId, candidate, prepared, hostPath, inspectMounts, realpathImpl, authorizeRequest,
+  verifySelectedIdentity,
   verifyStagingRoot, saveRoot, plannedFileNames, excludedFileNames,
   baseUrl, sessionId, nowMs, now = () => nowMs, fetchImpl = fetch, timeoutMs = 10_000,
 }) {
@@ -62,6 +63,7 @@ async function submitOwnedCandidate({
       (typeof verifyStagingRoot !== 'function' &&
         (typeof inspectMounts !== 'function' || typeof realpathImpl !== 'function')) ||
       typeof now !== 'function' || typeof fetchImpl !== 'function' || !ledger ||
+      (verifySelectedIdentity !== undefined && typeof verifySelectedIdentity !== 'function') ||
       typeof ledger.bindPreparedTorrent !== 'function' ||
       typeof ledger.beginDispatch !== 'function' ||
       typeof ledger.recordTorrent !== 'function') {
@@ -138,10 +140,15 @@ async function submitOwnedCandidate({
     if (existing.length !== 0) return held('torrent_hash_in_use');
     const isolation = await checkMounts();
     if (isolation.state !== 'isolated_mount') return isolation;
+    if (verifySelectedIdentity) {
+      const unverified = await verifySelectedIdentity();
+      if (unverified) return unverified;
+    }
     const refreshedAccess = await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { attemptId });
     if (refreshedAccess?.state === 'held') return refreshedAccess;
-    if (refreshedAccess) observedAt = now;
+    if (refreshedAccess || verifySelectedIdentity) observedAt = now;
     const intent = ledger.beginDispatch({ attemptId, nowMs: observedAt(),
+      futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
       restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
     if (intent.state === 'held') return intent;
     if (intent.sendNow) {

@@ -30,11 +30,14 @@ function canonicalFiles(files) {
 const canonicalRow = (row) => ({ name: row.file_name, size: row.size,
   anidbId: row.anidb_id, episodeIds: [row.episode_id], kind: row.kind, evidence: row.evidence });
 
+export function advancedBonusClaimsSql(attemptIdExpression, nowParameter) {
+  return `EXISTS (SELECT 1 FROM acquisition_bonus_files b WHERE b.attempt_id=${attemptIdExpression}
+    AND (b.status NOT IN ('selected','skipped') OR b.checked_ms>${nowParameter} OR
+      b.progress_stage<>0 OR b.shoko_file_id IS NOT NULL))`;
+}
+
 export function hasAdvancedBonusClaims(db, attemptId, nowMs) {
-  return Boolean(db.prepare(
-    "SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? AND " +
-    "(status NOT IN ('selected','skipped') OR checked_ms>? OR progress_stage<>0 OR shoko_file_id IS NOT NULL) LIMIT 1",
-  ).get(attemptId, nowMs));
+  return db.prepare(`SELECT ${advancedBonusClaimsSql('?1', '?2')} AS advanced`).get(attemptId, nowMs).advanced === 1;
 }
 
 // Bonuses own independent claims; their lifecycle never changes requested main targets.

@@ -10,6 +10,14 @@ import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs
 const held = (reason) => ({ state: 'held', reason });
 const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
 const confirmedStandaloneSpecial = Symbol('confirmedStandaloneSpecial');
+
+export const hasExactRegularTarget = (detail, request) =>
+  detail?.state === 'details' && detail.complete === false && detail.kind === 'series' &&
+  detail.anidbId === request?.anidbId && request.kind === 'series' && !request.monitorFuture &&
+  Number.isSafeInteger(detail.total) && detail.total > 2_000 &&
+  request.episodeIds?.length === 1 && request.episodeIds[0] === detail.exactEpisodeId &&
+  detail.episodes?.length === 1 && detail.episodes[0].id === detail.exactEpisodeId &&
+  detail.episodes[0].type === 'Episode';
 const literalTitleTokens = (value) => typeof value === 'string'
   ? value.normalize('NFKC').toLocaleLowerCase('en')
     .replace(/&/g, ' and ').replace(/×/g, ' x ')
@@ -161,16 +169,21 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
   const prefix = stem.slice(stem.length - basename.length, offset);
   const group = /^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u.exec(prefix)?.[0] ?? '';
   const titleKey = literalTitleTokens(prefix.slice(group.length)).join(' ');
-  const knownTitle = titleKey.length >= 2 && trustedTitles.some(name =>
-    literalTitleTokens(name).join(' ') === titleKey);
-  // Only the exact catalogue title can explain a marker-like word before
-  // the Special number. Keep the group, directories and suffix in the scan.
+  const trustedKeys = new Set(trustedTitles.map(name => literalTitleTokens(name).join(' '))
+    .filter(key => key.length >= 2));
+  const knownTitle = trustedKeys.has(titleKey);
+  // Only a full trusted title can explain a marker-like word. Keep every
+  // other directory, the release group, and the suffix in the clip scan.
+  const directory = stem.slice(0, stem.length - basename.length);
   const before = knownTitle ? stem.slice(0, stem.length - basename.length) + group
     : stem.slice(0, offset);
   const remnant = (before + ' ' + stem.slice(offset + special[0].length))
     .replace(/(?<![\p{L}\p{N}])([1-9]\d{2,4})[x×]([1-9]\d{2,4})(?![\p{L}\p{N}])/giu,
       (match, width, height) => +width >= 320 && +width <= 16_384 &&
         +height >= 200 && +height <= 16_384 ? ' ' : match);
+  const clipDirectory = directory.split('/').map(part =>
+    trustedKeys.has(literalTitleTokens(part).join(' ')) ? '' : part).join('/');
+  const clipContext = clipDirectory + before.slice(directory.length) + ' ' + stem.slice(offset + special[0].length);
   const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
   // A season folder can describe the enclosing installment. An extra short
   // S-number in the filename itself still contradicts the exact coordinate.
@@ -181,7 +194,7 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
   const parsed = marker === 'labelled' ? null : episodeNumbers(name);
   if ((marker !== 'labelled' && (parsed?.type !== 'Special' || parsed.numbers[0] !== number)) ||
       offset <= stem.lastIndexOf('/') || conflictingCoordinate.test(remnant) || conflictingShort ||
-      specialClipMarker.test(remnant) || otherNumber.test(remnant) || range) {
+      specialClipMarker.test(clipContext) || otherNumber.test(remnant) || range) {
     return { state: 'ambiguous', marker, title };
   }
   return { state: 'numbered', number, marker, title };
@@ -274,7 +287,7 @@ export function planTorrentTargets({ request, detail, prepared,
   if (!Number.isSafeInteger(request?.id) || request.id < 1 ||
       request.status !== 'held' ||
       !['series', 'movie'].includes(request.kind) ||
-      !isCompleteAniDbDetail(detail, request.anidbId) ||
+      !(isCompleteAniDbDetail(detail, request.anidbId) || hasExactRegularTarget(detail, request)) ||
       typeof detail.restricted !== 'boolean' ||
       detail.kind !== request.kind ||
       !Array.isArray(request.episodeIds) || request.episodeIds.length < 1 ||
@@ -320,6 +333,14 @@ export function planTorrentTargets({ request, detail, prepared,
   if (videos.length < 1 || videos.length > MAX_ACQUISITION_VIDEOS ||
       !Number.isSafeInteger(totalBytes) || totalBytes > MAX_VIDEO_BYTES) {
     return held('video_budget_exceeded');
+  }
+  if (hasExactRegularTarget(detail, request)) {
+    const [episode] = detail.episodes;
+    const coordinate = videos.length === 1 ? episodeNumbers(videos[0].name) : null;
+    if (coordinate?.type !== 'Episode' || coordinate.numbers.length !== 1 ||
+        coordinate.numbers[0] !== episode.number) return held('ambiguous_or_unrequested_video');
+    return { state: 'planned_targets', episodeIds: [episode.id],
+      plannedFiles: [{ name: videos[0].name, size: videos[0].size, episodeIds: [episode.id] }] };
   }
   // The enlarged capacity is for established completed series only. Unknown
   // schedules and Airing catch-up retain the former per-attempt boundary.

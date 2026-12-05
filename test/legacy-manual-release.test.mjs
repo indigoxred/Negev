@@ -286,12 +286,13 @@ test('cleanup preserves sent legacy attempts and a newer Manual reservation', as
       scenario === 'dispatch_unknown' ? 'dispatch_unknown' : 'torrent_observed');
     if (scenario === 'started') assert.equal(start.status, 'start_unknown');
     const changed = release.begin(requestId, 'auto', current.revision);
-    if (['torrent_observed', 'started'].includes(scenario)) assert.equal(changed.state, 'updated');
-    else assert.deepEqual(changed, { state: 'held', reason: 'release_already_processing' });
+    if (scenario === 'dispatch_unknown') assert.deepEqual(changed, { state: 'held', reason: 'release_already_processing' });
+    else assert.equal(changed.state, 'updated');
     assert.deepEqual(acquisitions.getAttempt(attemptId), attempt);
     assert.deepEqual(acquisitions.getStart(attemptId), start);
     const result = acquisitions.beginDispatch({ attemptId, nowMs: now });
-    assert.equal(result.sendNow, readyToSend);
+    if (readyToSend) assert.deepEqual(result, { state: 'held', reason: 'release_selection_pending' });
+    else assert.equal(result.sendNow, false);
   });
 });
 

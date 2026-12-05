@@ -51,3 +51,11 @@ for (const mode of ['fresh', 'history', 'title-link']) {
       ? { firstReturn: 0, nextBack: 0 } : { firstReturn: 2600 });
   });
 }
+
+test('the tracked menu remains open when its Show more target was removed during the click', () => {
+  const result = JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL('./helpers/client-entry-probe.mjs', import.meta.url)),
+    'member', '#/airing', 'tracked-menu',
+  ], { encoding: 'utf8' }));
+  assert.deepEqual(result.trackedMenu, { inside: true, outside: false });
+});

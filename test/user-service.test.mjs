@@ -54,7 +54,8 @@ test('opening an authorized Shoko-only detail renews dependent route access afte
   const detail = await get('42');
   assert.equal(detail.statusCode, 200, detail.body);
   assert.equal(detail.json().releaseState, 'completed');
-  assert.equal(detail.json().monitorFuture, false);
+  assert.equal(detail.json().monitorFuture, null,
+    'the first page alone does not establish whether the saved request will monitor future episodes');
   assert.equal((await get('42/display')).statusCode, 200);
   time += 16 * 60_000;
   assert.equal((await get('42/display')).statusCode, 404);

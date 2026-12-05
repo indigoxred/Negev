@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createDetailEpisodeControls } from '../src/web/public/detail-episodes.mjs';
+import { element } from './helpers/controller-dom.mjs';
+
+function fixture(overrides) {
+  const panel = element('section');
+  const episodes = [1, 2].map(id => ({ id, number: id, type: 'Episode', availability: 'missing' }));
+  createDetailEpisodeControls({ panel, element, data: { kind: 'series', restricted: false },
+    item: { anidbId: 42 }, pager: { episodes, nextPage: null }, state: { user: { id: 7, role: 'admin' } },
+    isCurrentDetail: () => true, refreshAvailabilitySummary() {}, refreshRequestAction() {},
+    refreshSelectedRequestAction() {}, requestKeys: { pending: () => 'key', saved() {} },
+    currentAcquisitionNotice: () => '', message() {}, loadRequests() {}, ...overrides });
+  return { panel, episodes };
+}
+
+for (const action of ['check', 'request']) test(`episode ${action} controls show that another row is busy`, async () => {
+  const reply = Promise.withResolvers();
+  const { panel } = fixture({ api: () => reply.promise });
+  const buttons = panel.querySelectorAll('button').filter(node =>
+    node.textContent === (action === 'check' ? 'Check in Plex' : 'Request episode'));
+  const waiting = buttons[0].click();
+  assert.equal(buttons[1].disabled, true);
+  assert.equal(buttons[1].hidden, false);
+  reply.resolve(action === 'check' ? { state: 'missing' } : { requestId: 11 });
+  await waiting;
+  assert.equal(buttons[1].disabled, false);
+});
+
+test('a refreshed withdrawal supersedes the earlier playable result for an episode', async () => {
+  const { panel } = fixture({ api: async () => ({ state: 'available' }),
+    refreshEpisodeEvidence: async episode => { episode.availability = 'previously_available'; return true; } });
+  const verify = panel.querySelectorAll('button').find(node => node.textContent === 'Check in Plex');
+  await verify.click();
+  assert.match(panel.querySelector('.episode-check-result').textContent, /No current Plex match/);
+  assert.match(panel.querySelector('.episode-entry-description').textContent, /Previously playable/);
+  assert.equal(panel.querySelectorAll('button').find(node => node.textContent === 'Request episode').hidden, false);
+});

@@ -1,4 +1,7 @@
 // Bound bytes while reading, including when Content-Length is absent or false.
+export class ResponseByteLimitError extends Error {
+  constructor() { super('Response exceeds byte limit'); }
+}
 const validate = (response, maxBytes) => {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || !response) {
     throw new TypeError('Invalid bounded response');
@@ -46,7 +49,7 @@ async function consumeChunks(response, maxBytes, consume, signal) {
   const declared = response.headers?.get?.('content-length');
   if (declared != null && (!/^\d+$/.test(declared) || Number(declared) > maxBytes)) {
     await cancelResponseBody(response);
-    throw new Error('Response exceeds byte limit');
+    throw new ResponseByteLimitError();
   }
   const reader = typeof body.getReader === 'function' ? body.getReader() : null;
   const iterator = reader ?? body[Symbol.asyncIterator]();
@@ -66,7 +69,7 @@ async function consumeChunks(response, maxBytes, consume, signal) {
       if (item.done) break;
       if (!(item.value instanceof Uint8Array)) throw new TypeError('Invalid response byte chunk');
       total += item.value.byteLength;
-      if (total > maxBytes) throw new Error('Response exceeds byte limit');
+      if (total > maxBytes) throw new ResponseByteLimitError();
       consume(item.value);
     }
   } catch (error) {
@@ -83,7 +86,7 @@ async function readText(response, maxBytes, signal) {
   // Legacy isolated fetch fixtures supply text() without a native stream.
   if (!(response instanceof Response) && !response.body && typeof response.text === 'function') {
     const fixture = await response.text();
-    if (new TextEncoder().encode(fixture).byteLength > maxBytes) throw new Error('Response exceeds byte limit');
+    if (new TextEncoder().encode(fixture).byteLength > maxBytes) throw new ResponseByteLimitError();
     return fixture;
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });

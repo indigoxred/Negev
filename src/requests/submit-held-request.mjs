@@ -1,7 +1,8 @@
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
+import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './request-release-state.mjs';
-import { checkDatedFilmRelease, planStoryExtraRelease } from './story-extras.mjs';
+import { checkDatedFilmRelease, planStoryExtraRelease, readLargeExactEpisode } from './story-extras.mjs';
 export { requestReleaseState } from './request-release-state.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -12,7 +13,7 @@ const heldAfter = heldReporter('requests/submit-held-request');
 // qBittorrent. The authenticated caller supplies requesterId.
 export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
   (input) => titleRegistry?.isKnownTitle(input) ?? false,
-  loadDetail, ledger, now, today, recentlyAvailable = () => false,
+  loadDetail, readEpisode, ledger, now, today, recentlyAvailable = () => false,
   authorizeRequester }) {
   if (typeof confirmKnownTitle !== 'function' ||
       typeof loadDetail !== 'function' || typeof ledger?.submit !== 'function' ||
@@ -48,7 +49,26 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       // Enabled owners still need the fresh title classification below.
       if (ledger.findOtherPausedWatch?.({requesterId,anidbId})) return held('watch_paused_elsewhere');
     }
-    const detail = await collectAniDbDetail({ anidbId, loadPage: loadDetail });
+    let first, narrow, narrowDate;
+    if (scope === 'episodes' && episodeIds.length === 1) {
+      try { first = await loadDetail({ anidbId, page: 1 }); }
+      catch { return held('detail_unavailable'); }
+    }
+    if (first?.kind === 'series' && first.total > 2_000 && first.complete === false) {
+      let selection;
+      try { selection = await readLargeExactEpisode({ anidbId, episodeId: episodeIds[0], first,
+        readEpisode }); }
+      catch { return held('detail_unavailable'); }
+      if (!selection) return held('detail_unavailable');
+      narrowDate = today();
+      if (selection.episodes[0].airDate > narrowDate || parsePartialDate(first.airDate)?.first > narrowDate) {
+        return held('episode_not_aired');
+      }
+      narrow = { state: 'ready', anidbId, kind: 'series', monitorFuture: false,
+        episodeIds: [...episodeIds] };
+    }
+    const detail = narrow ? first : await collectAniDbDetail({ anidbId,
+      loadPage: input => input.page === 1 && first ? first : loadDetail(input) });
     if (detail.state !== 'details') {
       return held(detail.state === 'detail_pending' ? 'detail_pending' : 'detail_unavailable');
     }
@@ -71,15 +91,19 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       return held('detail_unavailable');
     }
     const currentDate = today();
+    if (narrow && (currentDate !== narrowDate || !parsePartialDate(currentDate, true))) return held('detail_unavailable');
     const selectedFilm = detail.kind === 'movie' && (scope === 'episodes'
       ? episodeIds.length === 1 && detail.episodes.find(episode => episode.id === episodeIds[0])
       : detail.episodes.filter(episode => episode.type === 'Episode').length === 1 &&
         detail.episodes.find(episode => episode.type === 'Episode'));
     const filmRelease = checkDatedFilmRelease(detail, selectedFilm, currentDate);
-    if (filmRelease?.state === 'held') return filmRelease;
+    if (filmRelease?.state === 'held') {
+      return scope === 'installment' && filmRelease.reason === 'selected_extra_not_released'
+        ? held('release_state_unknown') : filmRelease;
+    }
     const releaseState = filmRelease?.state === 'authorized' ? 'completed' : requestReleaseState(detail, currentDate);
     if (!['airing', 'upcoming', 'completed'].includes(releaseState)) return held('release_state_unknown');
-    const intent = planRequest({ detail, releaseState,
+    const intent = narrow ?? planRequest({ detail, releaseState,
       scope, episodeIds, today: currentDate });
     if (intent.state !== 'ready') return intent;
     const currentAvailability = await Promise.all(intent.episodeIds.map((episodeId) =>

@@ -43,7 +43,7 @@ const dump = async (url, profile, captureName, viewport = '1440,900', virtualTim
   });
 });
 
-async function inspectMobile(url, profile, width = 390, posterOnly = false) {
+async function inspectMobile(url, profile, width = 390, posterOnly = false, trackedOnly = false) {
   const child = spawn(browser, ['--headless=new', '--no-first-run',
     '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
@@ -96,11 +96,44 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
       }
       assert.fail('catalogue read did not settle within its bounded pacing window');
     };
+    const waitForPage = async (expression, stage) => {
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const ready = await send('Runtime.evaluate', { returnByValue: true, expression });
+        if (ready.result.value) return;
+        await wait(100);
+      }
+      assert.fail('The browser could not finish ' + stage);
+    };
     await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', {
-      width, height: 844, deviceScaleFactor: 1, mobile: true,
+      width, height: 844, deviceScaleFactor: 1, mobile: !trackedOnly || width < 800,
     });
     await send('Page.navigate', { url });
+    if (trackedOnly) {
+      const evaluate = async expression => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value;
+      const pointerClick = async selector => {
+        const point = await evaluate(`(() => {
+          const target = document.querySelector(${JSON.stringify(selector)});
+          target.scrollIntoView({ block: 'center', inline: 'nearest' });
+          const rect = target.getBoundingClientRect();
+          const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+          return { x, y, hits: target.contains(document.elementFromPoint(x, y)) };
+        })()`);
+        assert.ok(point?.hits, `Pointer can reach ${selector} at ${width}px`);
+        const { x, y } = point;
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+      };
+      await waitForPage("document.querySelector('#tracked-count')?.textContent === '(40)'", 'tracked title preferences');
+      await pointerClick('#tracked-titles > summary');
+      await waitForPage("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length === 20", 'first tracked title page');
+      await pointerClick('#tracked-titles-list > button');
+      assert.equal(await evaluate("document.querySelector('#tracked-titles').open"), true);
+      assert.equal(await evaluate("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length"), 40);
+      await pointerClick('#tracked-titles-list a[href="#/title/40"]');
+      await waitForPage("location.hash === '#/title/40'", 'navigation to tracked title 40');
+      return;
+    }
     if (posterOnly) {
       for (let attempt=0; attempt<150; attempt++) {
         const {result}=await send('Runtime.evaluate',{returnByValue:true,
@@ -136,14 +169,6 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false) {
     await send('Page.navigate', { url: url.replace('#/discover',
       '?libraryPages=1#/library') });
     await wait(800); await settled();
-    const waitForPage = async (expression, stage) => {
-      for (let attempt = 0; attempt < 150; attempt++) {
-        const ready = await send('Runtime.evaluate', { returnByValue: true, expression });
-        if (ready.result.value) return;
-        await wait(100);
-      }
-      assert.fail('The browser could not finish ' + stage);
-    };
     const libraryBrowseFirst = await send('Runtime.evaluate', { returnByValue: true,
       expression: `document.querySelectorAll('#library-list .poster-card').length`,
     });
@@ -1915,6 +1940,10 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(requests, /data-request-group="completed"(?:(?!<\/details>)[\s\S])*The Garden of Words/);
       assert.match(requests, /data-request-group="cancelled"(?:(?!<\/details>)[\s\S])*A cancelled request/);
       assert.doesNotMatch(requests, /data-request-group="completed"(?:(?!<\/details>)[\s\S])*A cancelled request/);
+      airingPreference = { mode: 'library', trackedAnidbIds: Array.from({ length: 40 }, (_, index) => index + 1) };
+      for (const width of [1440, 390]) {
+        await inspectMobile(`${base}/#/airing`, join(dir, `tracked-${width}`), width, false, true);
+      }
       allowAdult = false;
       const ordinaryDescription = await dump(`${base}/#/title/19847`,
         join(dir, 'ordinary-description-adult-blocked'));

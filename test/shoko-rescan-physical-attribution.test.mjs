@@ -355,12 +355,28 @@ test(`a ${reviewFirst ? 'reviewed' : 'changing moved'} candidate yields to the n
 }
 
 for (const scenario of ['old_first','incoming_first','only_old_public','offline_sibling',
-  'unreadable_sibling','truncated_path','provider_failure','wrong_link','location_revision']) {
+  'unreadable_sibling','truncated_path','provider_failure','wrong_link','location_revision',
+  'source_moved_duplicate','source_present_duplicate','source_moved_unique',
+  'source_present_unique','source_episode_unavailable','source_restart_duplicate',
+  'source_legacy_plex_duplicate','source_plex_resume','source_same_turn_duplicate']) {
   test(`production rescan adapter retains exact physical recovery evidence: ${scenario}`,async()=>{
     const x=await fixture({count:1});
     try {
       const video=x.files[0],dir=path.join(x.root,'Anime');await mkdir(dir);
-      await rename(path.join(x.root,'original.mkv'),path.join(dir,'renamed.mkv'));
+      const source = scenario.startsWith('source_');
+      const duplicate = scenario.endsWith('_duplicate');
+      const restartSource = scenario === 'source_restart_duplicate';
+      const lateSource = scenario === 'source_same_turn_duplicate';
+      const legacyPlex = scenario === 'source_legacy_plex_duplicate';
+      const resumePlex = scenario === 'source_plex_resume';
+      const sourcePath = `/pure/Import/negev-${x.attemptId}-${'a'.repeat(16)}/${video.name}`;
+      const sourcePresent = scenario.startsWith('source_present_');
+      const localSource = path.join(x.root, ...sourcePath.split('/').slice(2));
+      const imported = path.join(dir, 'renamed.mkv');
+      if (sourcePresent) await mkdir(path.dirname(localSource), { recursive: true });
+      await rename(path.join(x.root, 'original.mkv'), sourcePresent ? localSource : imported);
+      if (sourcePresent) await link(localSource, imported);
+      if (duplicate) await link(imported, path.join(dir, 'alias.mkv'));
       await writeFile(path.join(dir,'old.mkv'),Buffer.alloc(video.size,2));
       const changesLocation = scenario === 'location_revision';
       if (changesLocation) await link(path.join(dir, 'renamed.mkv'), path.join(dir, 'alias.mkv'));
@@ -372,10 +388,14 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
           ReleaseURI:'https://anidb.net/file/800',FileSize:video.size,IsCorrupted:false,
           Hashes:[{Type:'ED2K',Value:'A'.repeat(32)}],
           CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]},
-        Locations:paths.map(AbsolutePath=>({FileID:81,AbsolutePath,IsAccessible:true})),
+        Locations:[...(source ? [sourcePath] : []), ...paths]
+          .map(AbsolutePath=>({FileID:81,AbsolutePath,IsAccessible:true})),
         SeriesIDs:[{SeriesID:{ID:99,AniDB:scenario==='wrong_link'?43:42},EpisodeIDs:[{AniDB:1001}]}]};
-      const sibling={...raw,ID:82,Locations:[{FileID:82,AbsolutePath:'/pure/offline.mkv',IsAccessible:false}]};
-      let episodeReads = 0, clock = 1000000;
+      const sibling = { ...raw, ID: 82, Locations: [
+        { FileID: 82, AbsolutePath: duplicate ? '/pure/Anime/alias.mkv' : '/pure/offline.mkv', IsAccessible: duplicate },
+        ...(restartSource || lateSource ? [{ FileID: 82, AbsolutePath: sourcePath, IsAccessible: true }] : []),
+      ] };
+      let episodeReads = 0, sourceReads = 0, basenameReads = 0, clock = 1_000_000;
       const currentFile = fileId => {
         if (!changesLocation) return fileId === 81 ? raw : sibling;
         const name = fileId === 82 ? 'renamed.mkv' : episodeReads > 1 ? 'alias.mkv' : 'old.mkv';
@@ -405,21 +425,29 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
           shokoMount:{appRoot:'/pure',localRoot:x.root},now:()=>clock,
           providerFetchImpl:async(url,options)=>{
             if(options.method==='POST'){scans++;throw Error('already linked files must not be rescanned');}
-            if(url.pathname==='/api/v3/File/PathEndsWith')return Response.json(
-              scenario==='truncated_path' && url.searchParams.get('path')==='/' + path.basename(video.name)
-                ? Array.from({length:100},(_,index)=>({...raw,ID:81+index})) : []);
+            if(url.pathname==='/api/v3/File/PathEndsWith') {
+              const lookup = url.searchParams.get('path');
+              if (restartSource && lookup === sourcePath && ++sourceReads === 1) clock += 8100;
+              if (resumePlex && lookup === '/' + path.basename(video.name) && ++basenameReads === 2) clock += 8100;
+              return Response.json(source && lookup === sourcePath
+                ? [raw, ...((restartSource && clock >= 1_060_000 || lateSource && exactReads > 0) ? [sibling] : [])] :
+                scenario==='truncated_path' && lookup==='/' + path.basename(video.name)
+                  ? Array.from({length:100},(_,index)=>({...raw,ID:81+index})) : []);
+            }
             if (url.pathname === '/api/v3/File/81' || url.pathname === '/api/v3/File/82') {
               exactReads++;
               const fileId = Number(url.pathname.split('/').at(-1));
               if (changesLocation) clock += 8100;
-              return fileId === 81 || scenario === 'offline_sibling' || changesLocation
+              return fileId === 81 || scenario === 'offline_sibling' || changesLocation || duplicate
                 ? Response.json(currentFile(fileId)) : new Response(null, { status: 503 });
             }
             if (url.pathname === '/api/v3/Episode/AniDB/1001/Episode') {
               episodeReads++;
-              return scenario === 'provider_failure' ? new Response(null, { status: 503 }) :
+              return ['provider_failure', 'source_episode_unavailable'].includes(scenario)
+                ? new Response(null, { status: 503 }) :
                 Response.json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 1001 }, Files: [currentFile(81),
-                  ...(['offline_sibling', 'unreadable_sibling', 'location_revision'].includes(scenario) ? [currentFile(82)] : [])] });
+                  ...(duplicate && !restartSource && !lateSource || ['offline_sibling', 'unreadable_sibling', 'location_revision'].includes(scenario)
+                    ? [currentFile(82)] : [])] });
             }
             throw Error('Unexpected read '+url.pathname);
           },observePublicTarget:async target=>{proofs.push(target);return observeKnownCardAvailability({target,shoko,plex,
@@ -442,8 +470,65 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
           assert.equal(scans, 0);
           return;
         }
+        if (resumePlex) {
+          const [item] = x.rescan.listDue({ nowMs: clock });
+          await stages(x.rescan).processRescan({ item });
+          assert.equal(x.rescan.getFile(x.attemptId, video.name)?.fileId, 81);
+          assert.equal(proofs.length, 0);
+          clock += 60_000;
+          const ledger = openShokoRescanLedger(x.dbPath);
+          try {
+            const [resumed] = ledger.listDue({ nowMs: clock });
+            assert.equal((await stages(ledger).processRescan({ item: resumed })).state, 'linked');
+          } finally { ledger.close(); }
+          assert.equal(exactReads, 1);
+          assert.equal(proofs.length, 1);
+          assert.equal(scans, 0);
+          return;
+        }
+        if (legacyPlex) {
+          const prior = { attemptId: x.attemptId, fileName: video.name, fileId: 81, nowMs: 940_000 };
+          x.rescan.observeFile(prior);
+          x.rescan.markLinked(prior);
+          x.rescan.saveSweep({ attemptId: x.attemptId, progress: { fileIndex: 0,
+            resume: { phase: 'plex', episodeIndex: 0, fileId: 81 } }, nextDueMs: clock, nowMs: 940_000 });
+        }
+        if (restartSource || legacyPlex || lateSource) {
+          let result;
+          for (let turn = 0; turn < 5; turn++) {
+            const ledger = openShokoRescanLedger(x.dbPath);
+            try {
+              const [item] = ledger.listDue({ nowMs: clock });
+              if (!item) break;
+              result = await stages(ledger).processRescan({ item });
+              if (result.state === 'rescan_unresolved') break;
+            } finally { ledger.close(); }
+            clock += 60_000;
+          }
+          assert.equal(result.state, 'rescan_unresolved');
+          assert.equal(x.rescan.getAttemptStatus(x.attemptId), 'review');
+          assert.equal(x.rescan.getFile(x.attemptId, video.name)?.fileId, legacyPlex ? 81 : undefined);
+          assert.equal(proofs.length, 0);
+          assert.equal(scans, 0);
+          return;
+        }
         const result=await stages(x.rescan).processRescan({item:x.rescan.listDue({nowMs:clock})[0]});
-        const succeeds=['old_first','incoming_first','offline_sibling'].includes(scenario);
+        if (duplicate) {
+          assert.equal(result.state, 'rescan_unresolved');
+          assert.equal(x.rescan.getAttemptStatus(x.attemptId), 'review');
+          assert.equal(x.rescan.getFile(x.attemptId, video.name), null);
+          assert.equal(exactReads, 2);
+          assert.equal(proofs.length, 0);
+          assert.equal(scans, 0);
+          return;
+        }
+        if (scenario === 'source_episode_unavailable') {
+          assert.equal(result.reason, 'shoko_provider_unavailable');
+          assert.equal(x.rescan.getFile(x.attemptId, video.name), null);
+          assert.equal(proofs.length, 0);
+        }
+        const succeeds=['old_first','incoming_first','offline_sibling',
+          'source_moved_unique','source_present_unique'].includes(scenario);
         assert.equal(result.state,succeeds?'linked':scenario==='only_old_public'?'awaiting_plex':scenario==='wrong_link'?'awaiting_shoko':'held',JSON.stringify(result));
         assert.equal(scans,0);
         assert.equal(x.rescan.getAttemptStatus(x.attemptId),succeeds?'done':'pending');
@@ -760,7 +845,7 @@ for (const knownId of [false, true]) {
   });
 }
 
-for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
+for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses, slowDirectory] of [
   ['reaches later locations after restarting through two slow batches', false, false],
   ['rechecks a directory that gains a hardlink', true, false],
   ['continues after the last negative itself exhausts the turn', false, true],
@@ -770,6 +855,8 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
   ['waits when the source reappears during the last positive probe', false, false, 'source-return'],
   ['closes the final ambiguity check with one quick negative', true, false, 'positive', true],
   ['links normally with one quick negative and no competitor', false, false, null, true],
+  ['finishes after restarting with a consistently slow directory', false, false, null, false, true],
+  ['detects a late hardlink after restarting with a consistently slow directory', true, false, 'positive', false, true],
 ]) {
   test('bounded final Shoko recheck ' + scenario, async () => {
     const x = await fixture({ count: 1 });
@@ -781,9 +868,11 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
       const published = path.join(x.root, 'Anime', name);
       await mkdir(path.dirname(published));
       await rename(path.join(x.root, 'original.mkv'), published);
-      const dirs = Array.from({ length: shortMisses ? 1 : 17 }, (_, i) => 'Miss-' + i);
+      const dirs = Array.from({ length: shortMisses ? 1 : slowDirectory ? 9 : 17 }, (_, i) => 'Miss-' + i);
       const firstMiss = path.join(x.root, dirs[0], name);
-      await mkdir(path.dirname(firstMiss));
+      const firstMissDirectory = path.dirname(firstMiss);
+      await mkdir(firstMissDirectory);
+      const competingDirectories = new Set(dirs.map(dir => path.join(x.root, dir)));
       const row = (id, directories) => ({
         ID: id, Size: video.size,
         Locations: directories.map(dir => ({ AbsolutePath: '/pure/' + dir + '/' + name, IsAccessible: true })),
@@ -792,10 +881,13 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
       const rows = [row(81, ['Anime']), row(82, dirs)];
       let timeMs = 1_000_000;
       const lastLocation = path.join(x.root, dirs.at(-1), name);
+      if (slowDirectory) await mkdir(path.dirname(lastLocation));
       const secondSlowLocation = shortMisses ? null : path.join(x.root, dirs[8], name);
       let lastProbes = 0;
       let positiveProbes = 0;
       let linkedDuringCheck = false;
+      let activeDirectoryReads = 0;
+      let maxDirectoryReads = 0;
       const raceAt = async step => {
         if (linkedDuringCheck) return;
         if (lateHardlink === 'source-return' && step === 'positive') {
@@ -803,7 +895,7 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
             ...video.name.split('/'));
           await mkdir(path.dirname(source), { recursive: true });
           await link(published, source);
-        } else if (lateHardlink === step) await link(published, firstMiss);
+        } else if (lateHardlink === step) await link(published, slowDirectory ? lastLocation : firstMiss);
         else return;
         linkedDuringCheck = true;
       };
@@ -811,12 +903,16 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
         if (positiveProbes === 2 && file.startsWith(path.join(x.root, 'Import') + path.sep)) {
           await raceAt('source');
         }
-        if (!shortMisses && (file === firstMiss || file === secondSlowLocation)) timeMs += 2_100;
+        if (slowDirectory ? file === firstMissDirectory :
+          !shortMisses && (file === firstMiss || file === secondSlowLocation)) timeMs += 2_100;
         if (file === lastLocation) {
           lastProbes++;
           if (slowLast) timeMs += 8_100;
         }
-        return originalLstat(file, ...args);
+        if (!competingDirectories.has(file)) return originalLstat(file, ...args);
+        maxDirectoryReads = Math.max(maxDirectoryReads, ++activeDirectoryReads);
+        try { return await originalLstat(file, ...args); }
+        finally { activeDirectoryReads--; }
       };
       syncBuiltinESMExports();
       const tick = async () => {
@@ -850,7 +946,7 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
         assert.equal(lastProbes, 0);
         assert.equal(ledger.getFile(x.attemptId, video.name), null);
         if (addHardlink && !slowLast && !lateHardlink) await link(published, firstMiss);
-        assert.equal((await tick()).reason, 'shoko_recovery_continuation');
+        if (!slowDirectory) assert.equal((await tick()).reason, 'shoko_recovery_continuation');
       }
       let result = await tick();
       if (slowLast) {
@@ -860,6 +956,7 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses] of [
         result = await tick();
       }
       assert.equal(lastProbes, 1);
+      if (slowDirectory) assert.ok(maxDirectoryReads <= 8, `started ${maxDirectoryReads} directory reads at once`);
       if (lateHardlink === 'source-return') {
         assert.equal(linkedDuringCheck, true);
         assert.equal(result.reason, 'shoko_processing');

@@ -45,6 +45,7 @@ export function createDetailController({
   let detailPollTimer = null;
   let requestCapabilities = null;
   let validatedTabTitle=null;
+  let activePendingAction = null;
   function refreshTitlePreference(){
     const current=validatedTabTitle;
     const allowed=current?.restricted===false||state.showAdult&&state.user?.adultAllowed===true;
@@ -82,7 +83,7 @@ export function createDetailController({
     review.append(cancelReview);
     action.append(review, button, status, viewRequest);
     button.addEventListener('click', async () => {
-      if (button.disabled) return;
+      if (button.disabled || !state.user) return;
       if (action.dataset.reviewing !== 'true') {
         action.dataset.reviewing = 'true';
         review.hidden = false;
@@ -95,11 +96,17 @@ export function createDetailController({
       button.textContent = 'Saving request…';
       status.textContent = 'Saving your request…';
       const scope = { userId: state.user.id, anidbId: item.anidbId };
+      const session = sessionResponses.current();
+      const route = location.hash;
+      const current = () => sessionResponses.isCurrent(session) &&
+        state.user?.id === scope.userId && location.hash === route && activePendingAction === action;
       try {
+        const requestKey = requestKeys.pending(scope);
         const saved = await api('/api/requests', { method: 'POST',
           body: JSON.stringify({ anidbId: item.anidbId, scope: 'installment',
-            requestKey: requestKeys.pending(scope) }) });
-        requestKeys.saved(scope);
+            requestKey }) });
+        requestKeys.saved(scope, requestKey);
+        if (!current()) return;
         refreshTrackingAfterRequest();
         action.dataset.saving = 'false';
         action.dataset.saved = 'true';
@@ -118,6 +125,7 @@ export function createDetailController({
           : 'Request saved. Follow it under My Requests.');
         loadRequests();
       } catch (error) {
+        if (!current()) return;
         action.dataset.saving = 'false';
         button.disabled = false;
         button.textContent = 'Confirm request';
@@ -165,6 +173,8 @@ export function createDetailController({
           progress.textContent = 'This title has not been checked in Plex yet.';
         } else if (status.state === 'held') {
           progress.textContent = 'The check needs another try. No episodes were marked missing.';
+        } else if (status.state !== 'loading' && status.unscopedEntries > 0) {
+          progress.textContent = 'Earlier check · rerun to count episodes and Specials';
         } else {
           const olderCount = Math.max(0,
             (status.lastVerifiedAvailableCount ?? status.recentAvailableCount) -
@@ -200,9 +210,7 @@ export function createDetailController({
 
   async function showDetail(item, franchise = null, refreshAttempt = 0) {
     validatedTabTitle=null;document.title='Negev · Title';
-    const previousAction = state.selected === item.anidbId
-      ? byId('detail').querySelector('.request-action[data-pending="true"]')
-      : null;
+    const previousAction = state.selected === item.anidbId ? activePendingAction : null;
     if (detailPollTimer !== null) clearTimeout(detailPollTimer);
     detailPollTimer = null;
     requestCapabilities = null;
@@ -248,6 +256,7 @@ export function createDetailController({
       element('p', 'Loading episode details…', 'muted'), displaySummary);
     // An uncached catalogue read must not make the request path wait for Shoko.
     const earlyRequest = previousAction ?? pendingTitleAction(item);
+    activePendingAction = earlyRequest;
     const fallbackTimer = earlyRequest ? setTimeout(() => {
       if (!isCurrentDetail() || !panel.contains(loadingArt) ||
           !state.showAdult && state.searchItems.get(item.anidbId)?.adult !== false) return;
@@ -489,7 +498,7 @@ export function createDetailController({
           : 'AniDB has no episodes listed yet. An airing-series request can watch for future episodes.',
         'muted'));
       const related = createDetailRelated({ franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel });
-      const { family, relatedDetails, syncInstallmentChoice, loadRelated, relatedHeading } = related;
+      const { family, relatedDetails, loadRelated, relatedHeading } = related;
       if (!pager) return;
       let filmChoiceSelect = null;
       let refreshRequestAction = () => {};
@@ -548,9 +557,16 @@ export function createDetailController({
         return;
       }
       if (data.restricted) panel.append(element('p', '18+ title', 'badge partial'));
-      if (data.kind === 'movie' && pager.episodes.length === 0) {
+      const mainFilmEntries = data.kind === 'movie'
+        ? pager.episodes.filter(episode => episode.type === 'Episode') : [];
+      const futureMainFilm = mainFilmEntries.length === 1 &&
+        /^\d{4}-\d{2}-\d{2}$/.test(mainFilmEntries[0].airDate ?? '') &&
+        mainFilmEntries[0].airDate > data.scheduleAsOf;
+      if (data.kind === 'movie' && (pager.episodes.length === 0 || pager.nextPage === null &&
+          (notReleased && mainFilmEntries.length === 0 || futureMainFilm))) {
         const pendingFilmAction = requestAccess ? earlyRequest ?? pendingTitleAction({ ...item,
           adult: data.restricted }) : null;
+        activePendingAction = pendingFilmAction;
         setPendingTitleKind(pendingFilmAction,
           { title: data.title || item.title }, 'movie');
         panel.insertBefore(detailActionRow(...(pendingFilmAction ? [pendingFilmAction] : [])),
@@ -580,11 +596,9 @@ export function createDetailController({
         return;
       }
       requestCapabilities = createInstallmentRequestControls({
-        api, currentAcquisitionNotice, data, detailActionRow, earlyRequest, element, family, isCurrentDetail, item, loadRequests, message, notReleased, openPreviewReleaseRequests, openSavedReleaseRequests, pager, panel, refreshTrackingAfterRequest, related, relatedHeading, requestKeys, state, syncInstallmentChoice,
+        api, currentAcquisitionNotice, data, detailActionRow, earlyRequest, element, isCurrentDetail, item, loadRequests, message, openPreviewReleaseRequests, openSavedReleaseRequests, pager, panel, refreshTrackingAfterRequest, related, relatedHeading, requestKeys, state,
         get filmChoiceSelect() { return filmChoiceSelect; }, set filmChoiceSelect(value) { filmChoiceSelect = value; },
-        get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; },
-        get checkingCompleteSeries() { return checkingCompleteSeries; }, set checkingCompleteSeries(value) { checkingCompleteSeries = value; },
-        get loadNextEpisodePage() { return loadNextEpisodePage; }, set loadNextEpisodePage(value) { loadNextEpisodePage = value; }
+        get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; }
       });
     } catch (error) {
       if (!isCurrentDetail()) return;
@@ -602,5 +616,5 @@ export function createDetailController({
       void displayRead.then((display) => renderDisplay(display, item.title));
     }
   }
-  return { showDetail,refreshTitlePreference, refreshCapabilities(){requestCapabilities?.refreshCapabilities?.();}, invalidate() { validatedTabTitle=null;requestCapabilities=null; detailResponses.invalidate(); if (detailPollTimer !== null) clearTimeout(detailPollTimer); detailPollTimer = null; } };
+  return { showDetail,refreshTitlePreference, refreshCapabilities(){requestCapabilities?.refreshCapabilities?.();}, invalidate() { validatedTabTitle=null;requestCapabilities=null;activePendingAction=null; detailResponses.invalidate(); if (detailPollTimer !== null) clearTimeout(detailPollTimer); detailPollTimer = null; } };
 }

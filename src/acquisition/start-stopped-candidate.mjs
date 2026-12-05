@@ -13,7 +13,10 @@ import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
 import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
+import { exceedsLegacySubtitleLimit } from './torrent-file-limits.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
+import { singleLetterTitle, trustedSingleLetterTitle } from './trusted-release-queries.mjs';
+import { matchesSingleLetterFile, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
 
@@ -28,8 +31,8 @@ export async function startStoppedCandidate(options) {
   ledger, attemptId, expected, hostPath, inspectMounts, realpathImpl, authorizeRequest,
   verifyStagingRoot, saveRoot,
   baseUrl, sessionId, readRequest, readEvidence, readPublicCoverage, publicLibraryIds,
-  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership,
-  retireSatisfiedPack,
+  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup,
+  retireSatisfiedPack, legacyCopy = false,
   now = Date.now, fetchImpl = fetch, renewQbittorrent, timeoutMs = 10_000,
 } = options;
   let base;
@@ -45,6 +48,7 @@ export async function startStoppedCandidate(options) {
       (loadDetail !== undefined && typeof loadDetail !== 'function') ||
       (releaseQueries !== undefined && typeof releaseQueries !== 'function') ||
       (readVideoExtensions !== undefined && typeof readVideoExtensions !== 'function') ||
+      (offlineLookup !== undefined && typeof offlineLookup !== 'function') ||
       !Array.isArray(publicLibraryIds) || publicLibraryIds.length < 1 ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       (typeof verifyStagingRoot !== 'function' &&
@@ -73,6 +77,7 @@ export async function startStoppedCandidate(options) {
   }
   const plannedFiles = ledger.getFilePlan(attemptId);
   if (!plannedFiles) return held('file_plan_missing');
+  let singleLetterFile;
   let selection = ledger.getTorrentSelection?.(attemptId);
   let bonusSelectionChanged = false;
   if (selection && selection.torrentHash !== expected.hash.toLowerCase()) return held('torrent_conflict');
@@ -105,7 +110,7 @@ export async function startStoppedCandidate(options) {
     // torrent filenames cannot manufacture trusted aliases at the start boundary.
     let requestedTitle=request.title,requestedAliases=[],detail;
     if(loadDetail){
-      try{detail=await loadDetail({anidbId:request.anidbId});}
+      try{detail=await loadDetail({anidbId:request.anidbId,request});}
       catch (error) { return heldAfter(error, 'detail_unavailable'); }
       if(detail?.state!=='details'||detail.anidbId!==request.anidbId||
         detail.kind!==request.kind||typeof detail.title!=='string'||!detail.title.trim())return held('detail_unavailable');
@@ -115,6 +120,15 @@ export async function startStoppedCandidate(options) {
       try{requestedAliases=await releaseQueries({anidbId:request.anidbId});}
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
+    }
+    const short = singleLetterTitle(requestedTitle) ?? singleLetterTitle(request.title);
+    if (short && request.kind === 'series' && !ledger.getStart?.(attemptId)) {
+      const episode = detail?.episodes.find(row => attempt.episodeIds.length === 1 &&
+        row.id === attempt.episodeIds[0] && row.type === 'Episode');
+      const matches = episode && plannedFiles.length === 1 &&
+        matchesSingleLetterFile(plannedFiles[0].name, short, episode.number);
+      if (matches) singleLetterFile = plannedFiles[0];
+      else if (trustedSingleLetterTitle(requestedTitle, requestedAliases)) return held('file_plan_mismatch');
     }
     const relationEvidence = { anidbId: request.anidbId,
       requestedTitle, requestedAliases, related, plannedFiles,
@@ -250,6 +264,7 @@ export async function startStoppedCandidate(options) {
     if (manifest.reason==='unexpected_selected_file' || manifest.state==='manifest_needs_exclusions') return held('passive_exclusion_unconfirmed');
   }
   if (manifest.state !== 'manifest_safe') return manifest;
+  if (legacyCopy && exceedsLegacySubtitleLimit(manifest.subtitles)) return held('legacy_batch_limit_exceeded');
   let manifestAtMs;
   try { manifestAtMs = now(); }
   catch (error) { return heldAfter(error, 'availability_evidence_stale'); }
@@ -384,6 +399,10 @@ export async function startStoppedCandidate(options) {
     if (finalIsolation.state !== 'isolated_mount') return finalIsolation;
     if (realPath !== hostPath) return held('staging_path_not_canonical');
   }
+  if (singleLetterFile && !ledger.getStart?.(attemptId)) {
+    const unverified = await verifySingleLetterEpisode(offlineLookup, request.anidbId, singleLetterFile);
+    if (unverified) return unverified;
+  }
   const refreshedAccess = ledger.getStart?.(attemptId) ? null :
     await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { requestId: request.id, attemptId });
   if (refreshedAccess?.state === 'held') return refreshedAccess;
@@ -401,6 +420,7 @@ export async function startStoppedCandidate(options) {
   })).digest('hex');
   const sendToken = randomUUID();
   const intent = ledger.beginStart({ attemptId, hash: expected.hash,
+    futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
     restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted,
     manifestDigest, nowMs: startMs, sendToken });
   if (intent.state === 'held' || !intent.sendNow) return intent;

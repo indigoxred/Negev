@@ -9,6 +9,10 @@ for (const [title, name, accepted] of [
   ['Example', '1920x1080/Example S00E21.mkv', true],
   ['Example', 'Example S00E21.mkv', true],
   ['Takt Op. Destiny', 'Takt Op. Destiny S00E21.mkv', true],
+  ['Takt Op. Destiny', 'Takt Op. Destiny/Takt Op. Destiny S00E21 [1920x1080].mkv', true],
+  ['Takt Op. Destiny', 'Takt Op. Destiny/NCOP1/Takt Op. Destiny S00E21.mkv', false],
+  ['Takt Op. Destiny', 'Takt Op. Destiny/S01E02/Takt Op. Destiny S00E21.mkv', false],
+  ['Takt Op. Destiny', 'Other Op. Track/Takt Op. Destiny S00E21.mkv', false],
   ['Takt Op. Destiny', 'Takt Op. Destiny S00E21 [NCOP1].mkv', false],
   ['Example', 'Example S00E21 [2x01].mkv', false],
   ['Example', 'Example - NCOP1.mkv', true],
@@ -94,7 +98,7 @@ test('an empty cached search from before a reservation cannot release that reser
   worker.setClock(NOW + 2);
   assert.equal((await worker.run({ pass: 2 })).reason, 'no_release_candidates');
   assert.equal(worker.acquisitions.getAttempt(reserved.attemptId).status, 'reserved');
-  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, false);
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, true);
   worker.setClock(NOW + 20_001);
   assert.equal((await worker.run({ pass: 3 })).reason, 'no_release_candidates');
   assert.equal(worker.acquisitions.getAttempt(reserved.attemptId).status, 'released_pre_dispatch');
@@ -178,7 +182,8 @@ test('an incomplete search cannot release an unsent reservation, and a returning
   });
   await incomplete({ requestId: worker.requestId });
   assert.equal(recoveryCalls, 0);
-  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, false);
+  assert.equal(worker.acquisitions.getAttempt(1).status, 'reserved');
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, true);
   worker.setClock(NOW + 300_000);
   assert.equal((await worker.run({ pass: 2 })).reason, 'no_release_candidates');
   assert.equal(worker.acquisitions.getAttempt(1).status, 'released_pre_dispatch');
@@ -209,6 +214,63 @@ async function enableFutureOnly(worker) {
   assert.equal(switched.state, 'updated', JSON.stringify(switched));
   return switched.control.futureOnlyExcludedEpisodeIds;
 }
+
+test('legacy copy bypasses a subtitle-heavy pack and starts the 50-subtitle control', async t => {
+  const numbers = Array.from({ length: 26 }, (_, index) => index + 1);
+  const names = numbers.flatMap(number => {
+    const stem = 'Example S01E' + String(number).padStart(2, '0');
+    return [stem + '.mkv', stem + '.eng.ass', stem + '.jpn.ass'];
+  });
+  const worker = await fixture(t, { episodes: 26, requested: numbers, completed: true, registered: true,
+    items: [
+      { ...release('too-many-subs', '[G] Example Complete Batch 1080p', numbers, 50), names },
+      { ...release('within-budget', '[G] Example Complete Batch 1080p', numbers, 20), names: names.slice(0, -2) },
+    ] });
+  const result = await worker.run();
+  assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+  assert.deepEqual(worker.added, ['within-budget']);
+  assert.equal((await worker.runStart(result.attemptId)).state, 'start_unknown');
+  assert.equal(worker.startPriorities[0].filter(row => row.name.endsWith('.ass') && row.priority > 0).length, 50);
+});
+
+for (const oldChoice of [false, true]) test(
+  'legacy Auto selects a usable fallback around a 51-video pack, old choice=' + oldChoice, async t => {
+  const numbers = Array.from({ length: 51 }, (_, index) => index + 1);
+  const worker = await fixture(t, { episodes: 51, requested: numbers, completed: true, registered: true,
+    items: [release('large', '[G] Example Complete Batch 1080p', numbers, 50),
+      release('one', '[G] Example - 01 1080p')],
+  });
+  const before = worker.requests.getReleaseControl(worker.requestId);
+  if (oldChoice) {
+    const { metadata, guid, title, indexerId, size, seeders, protocol, downloadUrl } = worker.records[0];
+    const episodeIds = numbers.map(number => 1_000 + number);
+    const files = metadata.files.map(({ name, size }, index) => ({ name, size, episodeIds: [episodeIds[index]] }));
+    const saved = worker.requests.updateReleaseControl(worker.requestId, before.revision,
+      { mode: 'auto', phase: 'chosen', selection: {
+        candidate: { guid, title, indexerId, size, seeders, protocol, downloadUrl },
+        preview: { state: 'preflight', episodeIds, files, torrentHash: metadata.hash },
+      } }, NOW);
+    assert.equal(saved.state, 'updated', JSON.stringify(saved));
+  } else {
+    const begun = worker.selection.begin(worker.requestId, 'auto', before.revision);
+    assert.equal(begun.state, 'updated');
+    const result = await worker.selection.auto(worker.requestId, begun.control.revision);
+    assert.equal(result.state, 'updated', JSON.stringify(result));
+    assert.notEqual(result.control.selection?.candidate.guid, 'large');
+    assert.ok(worker.previews.some(row => row.reason === 'legacy_batch_limit_exceeded'));
+  }
+  let attempt, candidateOffset, candidateFingerprint;
+  const outcomes = [];
+  for (let pass = 1; pass <= 5 && !attempt; pass++) {
+    const outcome = await worker.run({pass,candidateOffset,candidateFingerprint});
+    outcomes.push(outcome);
+    candidateOffset = outcome.nextCandidateOffset;
+    candidateFingerprint = outcome.nextCandidateFingerprint;
+    if (outcome.state === 'stopped_observed') attempt = outcome.attemptId;
+  }
+  assert.ok(attempt, JSON.stringify(outcomes));
+  assert.deepEqual(worker.added, ['one']);
+});
 
 test('Future Auto-Pick excludes an aired episode omitted from the original watch even after ownership is withdrawn', async t => {
   const worker = await fixture(t, { wholeShow: true, episodes: 1, owned: [1],

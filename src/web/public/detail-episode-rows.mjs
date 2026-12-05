@@ -14,22 +14,25 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   const ordered = new Map([[regularList, []], [extrasList, []]]);
   const compare = (a, b) => a.number - b.number || a.id - b.id;
   let checking = false;
-  let requesting = false;
+  let requesting = null;
   const canRequest = episode => episode.availability !== 'available' &&
     (episode.type === 'Special' || (!scheduleLabel(episode).startsWith('Upcoming') && requestEligible(episode)));
 
-  function renderRow({ episode, note, request }) {
+  function renderRow({ episode, note, request, verify }) {
     const schedule = scheduleLabel(episode);
     const availability = availabilityLabel(episode) ||
       (schedule.startsWith('Upcoming') ? '' : 'No verified Plex match');
     const text = [schedule, availability].filter(Boolean).join(' · ');
     if (note.textContent !== text) note.textContent = text;
+    if (verify.disabled !== checking) verify.disabled = checking;
     if (request?.parentNode) {
-      const disabled = !canRequest(episode);
+      const hidden = !canRequest(episode);
+      const disabled = hidden || requesting !== null;
       if (request.disabled !== disabled) request.disabled = disabled;
       // Keep the eligibility status in the row, without a dead request action.
-      if (request.hidden !== disabled) request.hidden = disabled;
-      const label = episode.type !== 'Special' ? 'Request episode' :
+      if (request.hidden !== hidden) request.hidden = hidden;
+      const label = requesting === episode.id ? 'Saving request…' :
+        episode.type !== 'Special' ? 'Request episode' :
         schedule.startsWith('Upcoming') ? 'Save Special request' : 'Request Special';
       if (request.textContent !== label) request.textContent = label;
     }
@@ -58,9 +61,9 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     verify.addEventListener('click', async () => {
       if (checking || !isCurrentDetail()) return;
       checking = true;
-      verify.disabled = true;
+      refresh();
       try { await checkAvailability(episode, result, refresh); }
-      finally { checking = false; verify.disabled = false; }
+      finally { checking = false; refresh(); }
     });
 
     const special = episode.type === 'Special';
@@ -70,9 +73,9 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
       request.type = 'button';
       request.setAttribute('aria-label', `Request ${title}`);
       request.addEventListener('click', async () => {
-        if (requesting || !request.parentNode || !canRequest(episode) || !isCurrentDetail()) return;
-        requesting = true;
-        request.disabled = true;
+        if (requesting !== null || !request.parentNode || !canRequest(episode) || !isCurrentDetail()) return;
+        requesting = episode.id;
+        refresh();
         try {
           const requestId = await saveEpisode(episode, `episode-${episode.id}`,
             `${episode.type.toLowerCase()} ${episode.number}`);
@@ -82,14 +85,14 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
             request.replaceWith(link);
             link.focus?.({ preventScroll: true });
           }
-        } finally { requesting = false; renderRow(entry); }
+        } finally { requesting = null; refresh(); }
       });
       actions.append(request);
     }
     row.append(description, actions, result);
     const list=special ? extrasList : regularList;
     const entries = ordered.get(list);
-    const entry = { episode, note, request, row };
+    const entry = { episode, note, request, row, verify };
     renderRow(entry);
     if (entries.length === 0 || compare(entries.at(-1).episode, episode) <= 0) {
       list.append(row);

@@ -50,12 +50,23 @@ await new Promise(resolve => setImmediate(resolve));
 if(updateMode){node('update-banner').hidden=true;node('register-form').elements.username.value='In progress';await intervals.find(i=>i.callback.name==='refreshClientRevision').callback();}
 const navigationMode = process.argv[4];
 let discoverPosition;
-if (navigationMode) {
-  const dispatch = (target, type, event) => {
-    for (const listener of listeners.filter(listener => listener.target === target && listener.type === type)) {
-      listener.callback(event);
-    }
-  };
+let trackedMenu;
+const dispatch = (target, type, event) => {
+  for (const listener of listeners.filter(listener => listener.target === target && listener.type === type)) {
+    listener.callback(event);
+  }
+};
+if (navigationMode === 'tracked-menu') {
+  const menu = node('tracked-titles');
+  menu.open = true;
+  menu.contains = () => false;
+  document.querySelectorAll = selector => selector.includes('#tracked-titles[open]') ? [menu] : [];
+  const target = { closest: () => null };
+  dispatch('document', 'click', { target, composedPath: () => [target, menu, document, window] });
+  const inside = menu.open;
+  dispatch('document', 'click', { target, composedPath: () => [target, document, window] });
+  trackedMenu = { inside, outside: menu.open };
+} else if (navigationMode) {
   // An unchanged scroll position produces no scroll event.
   window.scrollTo = ({ top }) => {
     if (window.scrollY === top) return;
@@ -68,7 +79,7 @@ if (navigationMode) {
   };
   const clickDiscover = id => dispatch('document', 'click', { target: {
     closest: () => ({ id, getAttribute: () => '#/discover' }),
-  } });
+  }, composedPath: () => [document, window] });
   document.documentElement.scrollHeight = 5000;
   window.scrollTo({ top: 2600 });
   navigate('#/title/45');
@@ -84,4 +95,4 @@ if (navigationMode) {
   }
 }
 console.log(JSON.stringify({reloads,bannerHidden:node('update-banner').hidden,hash:location.hash,registerCode:node('register-form').elements.code.value,resetCode:node('reset-form').elements.code.value,username:node('register-form').elements.username.value, listeners: listeners.map(({ target, type }) => `${target}:${type}`),
-  discoverPosition, signedOut: node('workspace').hidden, adminHidden: node('admin-link').hidden, requests }));
+  discoverPosition, trackedMenu, signedOut: node('workspace').hidden, adminHidden: node('admin-link').hidden, requests }));

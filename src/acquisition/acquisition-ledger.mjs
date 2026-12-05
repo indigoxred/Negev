@@ -3,10 +3,10 @@ import { selectMissingFiles } from './select-missing-files.mjs';
 import { pendingRecognitionSql } from './recognition-release-sql.mjs';
 import { canonicalReleaseGuid } from './durable-release-candidate.mjs';
 import { MAX_ACQUISITION_VIDEOS, MAX_ACQUISITION_TARGETS } from './torrent-file-limits.mjs';
-import { createBonusPackLedger, hasAdvancedBonusClaims } from './bonus-pack-ledger.mjs';
+import { createBonusPackLedger } from './bonus-pack-ledger.mjs';
 import { createTorrentSelectionLedger } from './torrent-selection-ledger.mjs';
 import { createHash } from 'node:crypto';
-import { releaseReservationGate, readReleaseControl, sameReleaseFiles } from './release-control.mjs';
+import { releaseReservationGate, readReleaseControl, sameReleaseFiles, futureOnlyDispatchHold } from './release-control.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -14,12 +14,14 @@ import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { requestAccessHold } from './request-owner.mjs';
 import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
   ORPHANED_PRESTART_REVIEW } from './orphaned-prestart-attempts.mjs';
-import { initializeAccountDeletionReleases, isUnsentAccountReservation,
+import { initializeAccountDeletionReleases,
   repairDeletedAccountReservations } from './account-deletion-releases.mjs';
 import { initializeManualContinuationReleases, repairUnsentManualRemainders } from './manual-continuation-releases.mjs';
 import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, installRequestGroupSchema,
-  getSelectedExtraTargets, hasSelectedPackExtras, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
+  getSelectedExtraTargets, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
   reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
+import { hasReservationPackBinding, initializeUnsentRequestCancellation,
+  isProvablyUnsentReservation } from './unsent-reservation.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -127,6 +129,7 @@ export function openAcquisitionLedger(dbPath) {
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_unlisted_releases (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_releases(attempt_id) ON DELETE CASCADE
     ) STRICT`);
+    initializeUnsentRequestCancellation(db);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_dispatch_refusals (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       anidb_id INTEGER NOT NULL,indexer_id INTEGER NOT NULL,
@@ -307,6 +310,7 @@ export function openAcquisitionLedger(dbPath) {
           EXISTS (SELECT 1 FROM acquisition_account_deletion_releases d WHERE d.attempt_id=a.id) OR
           EXISTS (SELECT 1 FROM acquisition_manual_continuation_releases m WHERE m.attempt_id=a.id) OR
           EXISTS (SELECT 1 FROM acquisition_unlisted_releases u WHERE u.attempt_id=a.id) OR
+          EXISTS (SELECT 1 FROM acquisition_request_cancellation_releases c WHERE c.attempt_id=a.id) OR
           EXISTS (SELECT 1 FROM acquisition_unlisted_pack_releases p
             WHERE p.attempt_id=a.id AND p.recorded_ms=released.released_ms)))) AND NOT EXISTS
       (SELECT 1 FROM acquisition_dispatch_refusals d JOIN acquisition_releases released
@@ -354,6 +358,7 @@ export function openAcquisitionLedger(dbPath) {
   const findRelease = db.prepare('SELECT released_ms FROM acquisition_releases WHERE attempt_id=?');
   const findUnsentReplacement = db.prepare('SELECT 1 FROM acquisition_unsent_replacements WHERE attempt_id=?');
   const findUnlistedRelease = db.prepare('SELECT 1 FROM acquisition_unlisted_releases WHERE attempt_id=?');
+  const findRequestCancellationRelease = db.prepare('SELECT 1 FROM acquisition_request_cancellation_releases WHERE attempt_id=?');
   const recordUnlistedRelease = db.prepare('INSERT INTO acquisition_unlisted_releases(attempt_id) VALUES (?)');
   const findUnlistedPackRelease = db.prepare('SELECT 1 FROM acquisition_unlisted_pack_releases WHERE attempt_id=?');
   const findManualContinuationRelease = db.prepare('SELECT 1 FROM acquisition_manual_continuation_releases WHERE attempt_id=?');
@@ -408,7 +413,7 @@ export function openAcquisitionLedger(dbPath) {
       if (!prior || prior.anidb_id !== anidbId || prior.status !== 'reserved' ||
           prior.torrent_hash !== null || !findRelease.get(prior.id)) return digest;
       if (findUnsentReplacement.get(prior.id) || findUnlistedPackRelease.get(prior.id) || findUnlistedRelease.get(prior.id) ||
-          findManualContinuationRelease.get(prior.id)) {
+          findManualContinuationRelease.get(prior.id) || findRequestCancellationRelease.get(prior.id)) {
         digest = hashIdentity(['unsent-replacement-retry-v1', anidbId, guid, prior.id]);
       } else if (findAccountDeletionRelease.get(prior.id)) {
         digest = hashIdentity(['account-deletion-retry-v1', anidbId, guid, prior.id]);
@@ -468,18 +473,23 @@ export function openAcquisitionLedger(dbPath) {
 
   // Capture the original full consent under the same lock which admits a
   // physical subset. Never infer a missing historical revision after dispatch.
-  const rememberReleaseChoice=(attemptId,requestId,nowMs)=>{
+  const rememberReleaseChoice=(attemptId,requestId,nowMs,refresh=false)=>{
     const control=readReleaseControl(db,requestId,nowMs);
     if(control.phase==='chosen'&&control.selection)db.prepare(`INSERT INTO acquisition_release_choices
-      (attempt_id,revision,selection_json) VALUES (?,?,?) ON CONFLICT(attempt_id) DO NOTHING`)
+      (attempt_id,revision,selection_json) VALUES (?,?,?) ON CONFLICT(attempt_id) ${refresh
+        ? 'DO UPDATE SET revision=excluded.revision,selection_json=excluded.selection_json'
+        : 'DO NOTHING'}`)
       .run(attemptId,control.revision,JSON.stringify(control.selection));
   };
 
-  function dispatchReleaseHold(row, nowMs) {
+  function dispatchReleaseHold(row, nowMs, futureOnlyEvidence) {
     if (!db.prepare('PRAGMA table_info(requests)').all().some(column => column.name === 'release_control')) return null;
     const control = readReleaseControl(db, row.request_id, nowMs);
     if (['selecting', 'proposal'].includes(control.phase) ||
         control.mode === 'manual' && control.phase === 'consumed') return 'release_selection_pending';
+    const episodes = activeAttemptEpisodes.all(row.id).map(claim => claim.episode_id);
+    const futureOnlyHold = futureOnlyDispatchHold(control, episodes, futureOnlyEvidence);
+    if (futureOnlyHold) return futureOnlyHold;
     if (control.phase !== 'chosen') return null;
 
     const receipt = db.prepare('SELECT revision,selection_json FROM acquisition_release_choices WHERE attempt_id=?').get(row.id);
@@ -487,20 +497,16 @@ export function openAcquisitionLedger(dbPath) {
     if (receipt?.revision !== control.revision || receipt.selection_json !== JSON.stringify(control.selection) ||
         candidate?.indexerId !== row.indexer_id || digestForCandidate(candidate, row.anidb_id) !== row.candidate_digest ||
         preview?.torrentHash !== row.expected_hash || !Array.isArray(preview.episodeIds)) return 'release_choice_changed';
-    const episodes = activeAttemptEpisodes.all(row.id).map(claim => claim.episode_id);
     const expected = selectMissingFiles(preview.files, preview.episodeIds, preview.episodeIds.filter(id => !episodes.includes(id)));
     const planned = planRows.all(row.id).map(file => ({ name: file.file_name, size: file.file_size,
       episodeIds: JSON.parse(file.episode_key) }));
     return expected.state === 'missing_files' && JSON.stringify(expected.episodeIds) === JSON.stringify(episodes) &&
       sameReleaseFiles(expected.files, planned) ? null : 'release_choice_changed';
   }
-  const replaceableUnsent=(attemptId,requestId,episodeIds)=>{
+  const replaceableUnsent=(attemptId,requestId,episodeIds,nowMs=Number.MAX_SAFE_INTEGER)=>{
     const old=findAttempt.get(attemptId);
-    const raw=db.prepare('SELECT release_control FROM requests WHERE id=?').get(requestId)?.release_control;
-    const mode=raw?JSON.parse(raw).mode:'auto';
-    if(old?.request_id!==requestId||old.status!=='reserved'||old.torrent_hash!==null||
-        findStart.get(attemptId)||findRelease.get(attemptId)||findRejection.get(attemptId)||
-        findRetirement.get(attemptId)||mode!=='auto'||hasSelectedPackExtras(db,attemptId))return false;
+    if (old?.request_id !== requestId || !isProvablyUnsentReservation(db, old, nowMs) ||
+        hasReservationPackBinding(db, attemptId)) return false;
     const active=activeAttemptEpisodes.all(attemptId).map(row=>row.episode_id);
     return active.length>0&&active.some(id=>episodeIds.includes(id));
   };
@@ -542,16 +548,9 @@ export function openAcquisitionLedger(dbPath) {
     const row = findAttempt.get(attemptId);
     const selection = selections.getTorrentSelection(attemptId);
     if (row?.request_id !== requestId || row.status !== 'reserved' ||
-        row.torrent_hash !== null || !validHash(row.expected_hash) ||
-        selection?.torrentHash !== row.expected_hash || nowMs < row.updated_ms ||
-        findStart.get(attemptId) || findRelease.get(attemptId) || findRetirement.get(attemptId) ||
-        findRejection.get(attemptId) || findDispatchRefusal.get(attemptId) ||
-        findRecovery.get(attemptId) || findMediaIntent.get(attemptId) || findStallIntent.get(attemptId) ||
-        findPrestartMismatchRetirement.get(attemptId) ||
-        (handoffTable.get() && db.prepare('SELECT 1 FROM handoff_intents WHERE attempt_id=?').get(attemptId)) ||
+        !isProvablyUnsentReservation(db, row, nowMs) || !validHash(row.expected_hash) ||
+        selection?.torrentHash !== row.expected_hash ||
         !activeAttemptEpisodes.all(attemptId).length ||
-        db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?
-          AND (status NOT IN ('selected','skipped') OR checked_ms>?)`).get(attemptId, nowMs) ||
         candidates?.some(candidate => candidate.indexerId === row.indexer_id &&
           digestForCandidate(candidate, row.anidb_id) === row.candidate_digest)) return null;
     const group = getBoundRequestGroupPack(db, requestId, attemptId);
@@ -628,7 +627,7 @@ export function openAcquisitionLedger(dbPath) {
         if (request?.status !== 'held' || requestAccessHold(db, requestId, false)) return 0;
         const control = readReleaseControl(db, requestId, nowMs);
         if (control.mode !== 'auto' || control.phase !== 'consumed') return 0;
-        const attempts = db.prepare(`SELECT a.id,a.status,a.torrent_hash FROM acquisition_attempts a
+        const attempts = db.prepare(`SELECT a.* FROM acquisition_attempts a
           WHERE a.request_id=? AND a.anidb_id=? AND a.status='reserved' AND a.updated_ms<=?
             AND a.updated_ms<? AND a.torrent_hash IS NULL
             AND NOT EXISTS (SELECT 1 FROM acquisition_releases r WHERE r.attempt_id=a.id)
@@ -639,7 +638,7 @@ export function openAcquisitionLedger(dbPath) {
         let released = 0;
         for (const attempt of attempts) {
           if (!activeAttemptEpisodes.all(attempt.id).every(row => scope.has(row.episode_id)) ||
-              !isUnsentAccountReservation(db, hasTable, attempt) || hasAdvancedBonusClaims(db, attempt.id, nowMs)) continue;
+              !isProvablyUnsentReservation(db, attempt, nowMs)) continue;
           insertRelease.run(attempt.id, nowMs);
           recordUnlistedRelease.run(attempt.id);
           deactivateClaims.run(attempt.id);
@@ -836,7 +835,7 @@ export function openAcquisitionLedger(dbPath) {
       } catch { return false; }
     },
     reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
-      evidencePolicy = 'strict', nowMs, restricted }) {
+      evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -884,9 +883,8 @@ export function openAcquisitionLedger(dbPath) {
                 JSON.stringify(narrowed.episodeIds) === JSON.stringify([...episodeIds].sort((a,b)=>a-b))) reservedFiles = narrowed.files;
           }
         }
-        const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds,activeEpisodeIds,reservedFiles);
+        const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds,activeEpisodeIds,reservedFiles,futureOnlyEvidence);
         if (selectionReason) return held(selectionReason);
-        if(existing?.status==='reserved'&&existing.request_id===requestId)rememberReleaseChoice(existing.id,requestId,nowMs);
         if (existing && findRelease.get(existing.id)) return held('candidate_released');
         if (existing && findRejection.get(existing.id)) return held('candidate_rejected');
         if (existing && findRetirement.get(existing.id)) return held('candidate_retired');
@@ -916,17 +914,25 @@ export function openAcquisitionLedger(dbPath) {
             }
           }
         }
-        if (existing) return existing.request_id === requestId && existing.anidb_id === request.anidb_id &&
-          existing.evidence_policy === evidencePolicy &&
-          JSON.stringify(attemptEpisodes.all(existing.id).map((row) => row.episode_id)) ===
-          JSON.stringify([...episodeIds].sort((a, b) => a - b))
-          ? { state: 'existing', attemptId: existing.id, status: existing.status }
-          : held('candidate_claimed');
+        if (existing) {
+          if (existing.request_id !== requestId || existing.anidb_id !== request.anidb_id ||
+              existing.evidence_policy !== evidencePolicy ||
+              JSON.stringify(attemptEpisodes.all(existing.id).map(row => row.episode_id)) !==
+              JSON.stringify([...episodeIds].sort((a, b) => a - b))) return held('candidate_claimed');
+          // An explicit re-selection needs the current exact reservation
+          // gate before it can renew a receipt for the same unsent attempt.
+          if (isProvablyUnsentReservation(db, existing, nowMs) &&
+              (existing.expected_hash === null || existing.expected_hash === preparedHash?.toLowerCase()) &&
+              !hasReservationPackBinding(db, existing.id)) {
+            rememberReleaseChoice(existing.id, requestId, nowMs, true);
+          }
+          return { state: 'existing', attemptId: existing.id, status: existing.status };
+        }
         if (episodeIds.some((id) => replacementAlreadyUsed.get(requestId,
           request.anidb_id, id))) return held('replacement_attempt_exhausted');
         const conflicts=[...new Set(episodeIds.map(id=>busyTarget.get(request.anidb_id,id)?.attempt_id).filter(Boolean))];
-        const currentUnsent=new Set(conflicts.filter(id=>replaceableUnsent(id,requestId,episodeIds) &&
-          nowMs>=findAttempt.get(id).updated_ms && unsentReplacements.some(r=>r.attemptId===id&&r.revision===unsentRevision(id))));
+        const currentUnsent=new Set(conflicts.filter(id=>replaceableUnsent(id,requestId,episodeIds,nowMs) &&
+          unsentReplacements.some(r=>r.attemptId===id&&r.revision===unsentRevision(id))));
         // Exempt only proven-unsent predecessors carrying a current snapshot.
         // Sent, ambiguous and historical unknown attempts still spend the
         // one uncertain-send budget, even when their claims are inactive.
@@ -1492,7 +1498,7 @@ export function openAcquisitionLedger(dbPath) {
           attemptEpisodes.all(attemptId).map((item) => item.episode_id)) ? plan.files : null;
       } catch { return null; }
     },
-    beginDispatch({ attemptId, nowMs, restricted }) {
+    beginDispatch({ attemptId, nowMs, restricted, futureOnlyEvidence }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid dispatch intent');
       return transact(() => {
         const row = findAttempt.get(attemptId);
@@ -1505,7 +1511,7 @@ export function openAcquisitionLedger(dbPath) {
           if (requestRow.get(row.request_id)?.status !== 'held') return held('request_missing');
           const accessHold = requestAccessHold(db, row.request_id, restricted);
           if (accessHold) return held(accessHold);
-          const consentHold = dispatchReleaseHold(row, nowMs);
+          const consentHold = dispatchReleaseHold(row, nowMs, futureOnlyEvidence);
           if (consentHold) return held(consentHold);
           begin.run(nowMs, attemptId);
           return { state: 'dispatch_unknown', sendNow: true };
@@ -1549,7 +1555,7 @@ export function openAcquisitionLedger(dbPath) {
         return { state: 'torrent_observed' };
       });
     },
-    beginStart({ attemptId, hash, manifestDigest, nowMs, sendToken = null, restricted }) {
+    beginStart({ attemptId, hash, manifestDigest, nowMs, sendToken = null, restricted, futureOnlyEvidence }) {
       if (!validId(attemptId) || typeof hash !== 'string' ||
           !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(hash) ||
           typeof manifestDigest !== 'string' || !/^[0-9a-f]{64}$/i.test(manifestDigest) ||
@@ -1576,6 +1582,12 @@ export function openAcquisitionLedger(dbPath) {
         }
         const accessHold = requestAccessHold(db, row.request_id, restricted);
           if (accessHold) return held(accessHold);
+        if (db.prepare('PRAGMA table_info(requests)').all().some(column => column.name === 'release_control')) {
+          const control = readReleaseControl(db, row.request_id, nowMs);
+          const episodes = activeAttemptEpisodes.all(attemptId).map(claim => claim.episode_id);
+          const consentHold = futureOnlyDispatchHold(control, episodes, futureOnlyEvidence);
+          if (consentHold) return held(consentHold);
+        }
         insertStart.run(attemptId, normalizedHash, normalizedDigest, nowMs, nowMs);
         db.prepare('UPDATE acquisition_starts SET send_token=? WHERE attempt_id=?').run(sendToken,attemptId);
         return { state: 'start_unknown', sendNow: true };

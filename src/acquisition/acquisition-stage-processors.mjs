@@ -28,6 +28,9 @@ import { processRecognitionRecovery } from './process-recognition-recovery.mjs';
 import { processShokoRescan } from './process-shoko-rescan.mjs';
 import { requestShokoFileRescan } from './request-shoko-file-rescan.mjs';
 import { readShokoImportActivity } from '../availability/shoko-import-activity.mjs';
+import { checkAcquisitionAccess } from './acquisition-access.mjs';
+import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
+import { hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -52,6 +55,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   readSelectedBonusRelease = null,
   shoko, shokoMount = null, shokoSourcePath = null,
   providerFetchImpl = fetch, readPacer, now = Date.now,
+  today = () => new Date(now()).toISOString().slice(0, 10),
   verifyHandoffMounts = verifyHandoffMountRoots,
   ensureImportRoot = ensureImportChild,
   readEd2kMode = readShokoEd2kMode,
@@ -69,7 +73,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         typeof pureMoves?.recordIntent !== 'function' ||
         typeof pureMoves?.markPrepared !== 'function')) ||
       [discoverCandidates, previewCandidate, loadDetail, releaseQueries,
-        readEvidence, readPublicCoverage, realpathImpl, providerFetchImpl, now,
+        readEvidence, readPublicCoverage, realpathImpl, providerFetchImpl, now, today,
         verifyHandoffMounts, ensureImportRoot, readEd2kMode,
         readVideoExtensions,
         verifyShokoSource]
@@ -97,6 +101,29 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         typeof ownershipGate?.status !== 'function'))) {
     throw new TypeError('Invalid acquisition stage providers');
   }
+  const authorizeSend = async input => {
+    const access = await checkAcquisitionAccess(authorizeRequest, input);
+    if (access.state === 'held') return access;
+    const attempt = input.attemptId === undefined ? null : acquisitions.getAttempt(input.attemptId);
+    const requestId = input.requestId ?? attempt?.requestId;
+    const control = requests.getReleaseControl?.(requestId, now());
+    if (!hasFutureOnlyConsent(control)) return { restricted: false, ...access };
+    const episodeIds = attempt?.episodeIds ?? input.episodeIds;
+    if (!control.futureOnlyOptedInOn || !episodeIds?.length) return held('release_selection_pending');
+    const request = requests.getRequest(requestId);
+    if (request?.status !== 'held') return held('request_missing');
+    const detail = await loadDetail({ anidbId: request.anidbId });
+    if (!isCompleteAniDbDetail(detail, request.anidbId) || typeof detail.restricted !== 'boolean') {
+      return held('detail_unavailable');
+    }
+    if (futureOnlyExcludedTargets(control, detail, episodeIds, today()).length) {
+      return held('release_selection_pending');
+    }
+    return { ...access, restricted: access.restricted === true || detail.restricted,
+      futureOnlyEvidence: { revision: control.revision, episodeIds: [...episodeIds] } };
+  };
+  authorizeSend.needsDirectStoryCheck = id => authorizeRequest?.needsDirectStoryCheck?.(id) ||
+    hasFutureOnlyConsent(requests.getReleaseControl?.(id, now()));
   // Legacy verification and publication can advance independently, but
   // they share the old disk throughput budget. Idle time earns no burst.
   const legacyReadPacer = !pureMode ? readPacer ?? makeBytePacer({
@@ -284,11 +311,13 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         const ownership = await checkOwnership(request?.anidbId);
         if (ownership) return ownership;
       }
-      const process = createAcquisitionRequestProcessor({ qualityInspectionRetry, now,
+      const process = createAcquisitionRequestProcessor({ qualityInspectionRetry, now, today,
         readRequest: (id) => requests.getRequest(id),
         readReleaseControl: requests.getReleaseControl?.bind(requests),
         selectAutoRelease,
         consumeReleaseChoice: requests.consumeReleaseChoice?.bind(requests),
+        retryOverBudgetAuto: (id, revision, when) =>
+          requests.updateReleaseControl?.(id, revision, { mode: 'auto', phase: 'consumed' }, when),
         checkPreferredRelease: requests.checkPreferredRelease?.bind(requests),
         getPreferredFallback: requests.getPreferredFallback?.bind(requests),
         closePreferredWaits: requests.closePreferredWaits?.bind(requests),
@@ -323,7 +352,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         submitCandidate: async ({ request, ...selected }) => {
           const ownership = await checkOwnership(request.anidbId);
           if (ownership) return ownership;
-          return submitMissingCandidate({ request, ...selected, authorizeRequest,
+          return submitMissingCandidate({ request, ...selected, authorizeRequest: authorizeSend,
             releaseQueries, readEvidence, readPublicCoverage, offlineLookup,
             readRelatedTitles: relatedTitleReader, readStoryRelations, loadDetail: input=>loadDetail(input),
             readVideoExtensions, readBonusOwnership: pureMode
@@ -355,11 +384,11 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       const ownership = await checkOwnership(request.anidbId);
       if (ownership) return ownership;
       const relatedExtras = acquisitions.getSelectedExtraTargets?.({ requestId: request.id, attemptId });
-      return processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest, legacyCopy: !pureMode,
+      return processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest: authorizeSend, legacyCopy: !pureMode,
         stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
         verifyStagingRoot, realpathImpl,
         readEvidence, readPublicCoverage, publicLibraryIds: publicLibraryIds(request.kind),
-        readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries,
+        readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries, offlineLookup,
         readVideoExtensions, readBonusOwnership: selectedBonusOwnership(relatedExtras, request.anidbId),
         fetchImpl, renewQbittorrent, now });
     },

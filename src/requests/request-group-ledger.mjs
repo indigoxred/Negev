@@ -345,12 +345,16 @@ export function getRequestGroupPack(db, requestId, nowMs) {
     parentMode: manual ? 'manual' : 'auto' });
 }
 
-export function getBoundRequestGroupPack(db, requestId, attemptId) {
-  const group = db.prepare(`SELECT g.* FROM request_groups g JOIN requests p ON p.id=g.parent_request_id
-    WHERE p.id=? AND p.cancelled_ms IS NULL AND g.pack_state='bound'
+export function boundRequestGroupPackSql(db, requestIdExpression, attemptIdExpression, columns = 'g.*') {
+  return `SELECT ${columns} FROM request_groups g JOIN requests p ON p.id=g.parent_request_id
+    WHERE p.id=${requestIdExpression} AND p.cancelled_ms IS NULL AND g.pack_state='bound'
       AND ${activeRequestOwnerSql(db, 'p.id')}
-      AND EXISTS (SELECT 1 FROM request_group_extras e WHERE e.group_id=g.id AND e.pack_attempt_id=?)`)
-    .get(requestId, attemptId);
+      AND EXISTS (SELECT 1 FROM request_group_extras e
+        WHERE e.group_id=g.id AND e.pack_attempt_id=${attemptIdExpression})`;
+}
+
+export function getBoundRequestGroupPack(db, requestId, attemptId) {
+  const group = db.prepare(boundRequestGroupPackSql(db, '?', '?')).get(requestId, attemptId);
   if (!group) return null;
   const extras = db.prepare(`SELECT e.* FROM request_group_extras e JOIN acquisition_bonus_files b
     ON b.attempt_id=e.pack_attempt_id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
@@ -362,8 +366,8 @@ export function getBoundRequestGroupPack(db, requestId, attemptId) {
 // The acquisition ledger calls this only while atomically releasing a
 // demonstrably unsent pack. Child requests cannot start during reopening.
 export function reopenBoundRequestGroupPack(db, { requestId, groupId, attemptId, nowMs, fallback = false }) {
-  const current = getBoundRequestGroupPack(db, requestId, attemptId);
-  if (!validTime(nowMs + PACK_WINDOW_MS) || current?.groupId !== groupId) return false;
+  const current = db.prepare(boundRequestGroupPackSql(db, '?', '?', 'g.id')).get(requestId, attemptId);
+  if (!validTime(nowMs + PACK_WINDOW_MS) || current?.id !== groupId) return false;
   db.prepare('UPDATE request_group_extras SET pack_attempt_id=NULL WHERE group_id=? AND pack_attempt_id=?')
     .run(groupId, attemptId);
   db.prepare('UPDATE request_groups SET pack_state=?, deadline_ms=? WHERE id=?')

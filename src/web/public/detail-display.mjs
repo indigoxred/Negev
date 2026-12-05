@@ -1,4 +1,4 @@
-import { detailAliasText } from './title-preference.mjs';
+import { detailAliasText, displayTitlePunctuation } from './title-preference.mjs';
 import { nextAirDateLabel } from './episode-schedule.mjs';
 
 export function createDetailDisplay({ onTitleRendered,isCurrentDetail, state, panel, titleLabel, item, setPendingTitleKind, earlyRequest, displaySummary, element, titleBlock }) {
@@ -39,7 +39,7 @@ export function createDetailDisplay({ onTitleRendered,isCurrentDetail, state, pa
       titleBlock.append(alias);
     }
     const synopsis = typeof display.description === 'string'
-      ? display.description.trim() : '';
+      ? displayTitlePunctuation(display.description.trim()) : '';
     const description = element('p', synopsis ||
       'No synopsis is available for this title yet.', 'detail-description');
     main.append(description);

@@ -1,5 +1,6 @@
 import {openQualityInspectionRetry} from '../../src/acquisition/quality-inspection-retry.mjs';
 import { collectAniDbDetail } from '../../src/catalogue/collect-detail.mjs';
+import { readLargeExactEpisode } from '../../src/requests/story-extras.mjs';
 import {openStartQueue,createStartWorker} from '../../src/acquisition/start-queue.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdir,writeFile,readFile,rename} from 'node:fs/promises';
@@ -97,19 +98,28 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   const readRelatedTitles=async({anidbId})=>anidbId===41?(prequelRelationRead?prequelRelationRead({state:'related_titles',anidbId:41,items:[]}):{state:'related_titles',anidbId:41,items:[]}):
     {state:'related_titles',anidbId,items:[...(anidbId===42?related.items:[]),...relatedRows(anidbId)]},releaseQueries=async()=>aliases;
   const loadPage=async({page=1}={})=>{metadataPages.push(page);const next=page*100<detail.total?page+1:null;return {...detail,page,complete:detail.total<=100,episodes:detail.episodes.slice((page-1)*100,page*100),nextPage:next}};
-  const loadDetail=async({anidbId})=>{
+  const readEpisode = async ({ anidbId, episodeId }) =>
+    anidbId === detail.anidbId ? detail.episodes.find(row => row.id === episodeId) ?? null : null;
+  const loadDetail=async({anidbId,page,request})=>{
     if(anidbId===groupRelatedExtra?.anidbId)return {...detail,anidbId,title:groupRelatedExtra.title,
       kind:relatedKind,format:relatedKind==='movie'?'Movie':'OVA',episodeCount:1,total:1,complete:true,
       episodes:[{id:groupRelatedExtra.episodeId,number:1,type:'Episode',title:'Side story',airDate}]};
     if(anidbId===41&&prequelEpisodes!==null){const value={...detail,anidbId:41,title:'Example Season 1',complete:true,total:prequelEpisodes,nextPage:null,episodes:Array.from({length:prequelEpisodes},(_,i)=>({id:3001+i,number:i+1,type:'Episode',title:'Previous '+(i+1)}))};return prequelRead?prequelRead(value):value;}
+    if (detail.total > 2_000 && page !== undefined) return loadPage({ page });
+    if (detail.total > 2_000 && request?.episodeIds.length === 1 && !request.monitorFuture) {
+      const exact = await readLargeExactEpisode({ anidbId, episodeId: request.episodeIds[0],
+        first: await loadPage(), readEpisode });
+      if (exact) return exact;
+    }
     return collectAniDbDetail({anidbId,loadPage});
   };
   const readRequest=id=>requests.getRequest(id);const inspected=[],previews=[];
-  const createDiscovery=()=>createRequestCandidateDiscovery({readRequest,loadDetail,releaseQueries,now:()=>clock,pause:async()=>{},
+  const createDiscovery=()=>createRequestCandidateDiscovery({readRequest,loadDetail,readEpisode,releaseQueries,now:()=>clock,pause:async()=>{},
     searchReleases:async()=>({state:'candidates',items:searchRows.filter(visibleCandidate).map(c=>({...c,evidence:'unverified'}))})});
   let discovery = createDiscovery();
   const discoverCandidates = input => discovery(input);
-  const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,releaseQueries,readRelatedTitles,readStoryRelations,
+  const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,readEpisode,releaseQueries,readRelatedTitles,readStoryRelations,
+    legacyCopy: input.includeFileListing === true && !pureMode && !group,
     ...(group && !input.packExtras ? { packExtras: acquisitions.getRequestGroupPack(input.requestId,clock)?.extras } : {}),
     offlineLookup, ...(group ? { readVideoExtensions: async () => ({state:'extensions',values:['.mkv']}),
       readBonusOwnership: async () => ({state:'missing'}) } : {}),

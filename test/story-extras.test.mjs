@@ -98,6 +98,8 @@ test('a future movie edition does not block a released full film or authorize a 
     episode(105, 'Episode', 'Extended edition', '2027-02-01', 2),
     episode(106, 'Episode', 'Part 1 of 2', '2020-01-01', 3),
     episode(107, 'Episode', 'Restored edition', null, 4),
+    episode(108, 'Episode', 'Extended Edition - Disc 1 of 2', '2020-01-01', 5),
+    episode(109, 'Episode', 'Part 2 of 2: Departure', '2020-01-01', 6),
   ]);
   const prepare = episodeId => prepareStoryExtra({ option: { anidbId: 14, episodeId },
     detail: title, today: today(), nowMs: Date.parse(today()), releaseMode: 'auto' });
@@ -110,6 +112,10 @@ test('a future movie edition does not block a released full film or authorize a 
   assert.deepEqual(await send(105), { state: 'held', reason: 'selected_extra_not_released' });
   assert.equal(prepare(106).request, null);
   assert.equal((await send(106)).state, 'held');
+  assert.equal(prepare(108).request, null);
+  assert.equal(prepare(109).request, null);
+  assert.deepEqual(await send(108), { state: 'held', reason: 'target_missing' });
+  assert.deepEqual(await send(109), { state: 'held', reason: 'target_missing' });
   assert.equal(prepare(107).availability, 'pending_verification');
   assert.equal((await send(107)).state, 'held');
   assert.deepEqual(await checkStoryExtraRelease({ targets: [{ anidbId: 14, episodeId: 104 }],

@@ -69,7 +69,7 @@ test('actual search classifier only reads unknown cards when visibility requires
   let reads = [];
   const nodes = [{ dataset: { adult: 'unknown', anidbId: '1', chineseProduction: 'false' } },
     { dataset: { adult: 'unknown', anidbId: '2', chineseProduction: 'true' } }];
-  const context = vm.createContext({ state: { user: { id: 1 }, searchToken: 1,
+  const context = vm.createContext({ state: { user: { id: 1 }, searchToken: 1, lastSearchQuery: 'discover:anime',
     showAdult: true, showChinese: false, searchItems: new Map() }, classificationToken: 0,
     sessionResponses: createResponseEpoch(), location: { hash: '#/discover?q=anime' },
     hideChineseProduction, document: { querySelectorAll: () => nodes },
@@ -184,7 +184,7 @@ for (const status of [429, 503]) test(`actual client classifier recovers a ${sta
       if (reads === 1) throw Object.assign(new Error('busy'), { status, retryAfter: '12' });
       return { state: 'display', anidbId: id, restricted: false };
     } });
-  const context = vm.createContext({ state: { user: { id: 1 }, searchToken: 1,
+  const context = vm.createContext({ state: { user: { id: 1 }, searchToken: 1, lastSearchQuery: 'discover:anime',
     showAdult: false, showChinese: true, searchItems: new Map([[1, {}]]) }, classificationToken: 0,
     sessionResponses: createResponseEpoch(), location: { hash: '#/discover?q=anime' },
     hideChineseProduction, document: { querySelectorAll: () => [node] },
@@ -201,7 +201,7 @@ for (const transition of ['route', 'session', 'toggle', 'expiry']) test(`actual 
   const pause = deferred();
   const node = { dataset: { adult: 'unknown', anidbId: '1' } };
   const epoch = createResponseEpoch();
-  const state = { user: { id: 1 }, searchToken: 1, showAdult: false, showChinese: true, searchItems: new Map() };
+  const state = { user: { id: 1 }, searchToken: 1, lastSearchQuery: 'discover:anime', showAdult: false, showChinese: true, searchItems: new Map() };
   const location = { hash: '#/discover?q=anime' };
   const verifier = createAdultSearchVerifier({ now: () => now,
     pacer: createCatalogueReadPacer({ now: () => now, sleep: async ms => { await pause.promise; now += ms; } }),
@@ -228,8 +228,8 @@ test('actual classifier rejects a successful old-session response before caching
     if (++reads === 1) return pending.promise;
     return { state: 'display', anidbId: id, restricted: false };
   } });
-  const state = { user: { id: 1 }, searchToken: 1, showAdult: false, showChinese: true, searchItems: new Map() };
-  const context = vm.createContext({ state, classificationToken: 0, sessionResponses: epoch, location: { hash: '#/discover' },
+  const state = { user: { id: 1 }, searchToken: 1, lastSearchQuery: 'discover:anime', showAdult: false, showChinese: true, searchItems: new Map() };
+  const context = vm.createContext({ state, classificationToken: 0, sessionResponses: epoch, location: { hash: '#/discover?q=anime' },
     hideChineseProduction, document: { querySelectorAll: () => [node] }, adultSearchVerifier: verifier, applyAdultVisibility() {} });
   attachSearch(context);
   const run = context.classifySearchCards(1);
@@ -244,7 +244,7 @@ test('actual classifier rejects a successful old-session response before caching
 
 test('a superseded classification pass cannot resume after visibility toggles back', async () => {
   const checks = [];
-  const state = { user: { id: 1 }, searchToken: 1, showAdult: false, showChinese: true, searchItems: new Map() };
+  const state = { user: { id: 1 }, searchToken: 1, lastSearchQuery: 'discover:anime', showAdult: false, showChinese: true, searchItems: new Map() };
   const context = vm.createContext({ state, classificationToken: 0,
     sessionResponses: createResponseEpoch(), location: { hash: '#/discover?q=anime' },
     hideChineseProduction, document: { querySelectorAll: () => [] },

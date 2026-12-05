@@ -10,7 +10,7 @@ const validPath = value => typeof value === 'string' && value.length <= 4096 &&
   path.posix.isAbsolute(value) && path.posix.normalize(value) === value && !/[\0\r\n\\]/.test(value);
 
 export async function findMovedShokoFile({ previous, initialMatches, priorFileId,
-  video, sourcePath, appRoot, canRead, readFile, findFileIds, readFileById, refreshNominations,
+  video, sourcePath, includeSource, appRoot, canRead, readFile, findFileIds, readFileById, refreshNominations,
   exactLink, physicallyMatches }) {
   const basename = path.posix.basename(video.name);
   const candidate = (file, allowRename = false) => {
@@ -21,8 +21,9 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
         (location.IsAccessible && !validPath(location.AbsolutePath)))) return undefined;
     const locations = file.Locations.filter(location => {
       const absolute = location?.AbsolutePath;
-      if (!location.IsAccessible || absolute === sourcePath ||
-          (!allowRename && path.posix.basename(absolute) !== basename)) return false;
+      if (!location.IsAccessible) return false;
+      if (absolute === sourcePath) return includeSource;
+      if (!allowRename && path.posix.basename(absolute) !== basename) return false;
       const relative = path.posix.relative(appRoot, absolute);
       return relative && relative !== '..' && !relative.startsWith('../') &&
         !path.posix.isAbsolute(relative);
@@ -57,19 +58,19 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     const candidates = rows.map(file => candidate(file));
     return candidates.includes(undefined) ? null : candidates;
   };
-  if (step === 'path' || step === 'basename') {
+  while (step === 'path' || step === 'basename') {
     let rows = initialMatches;
     if (step === 'basename') {
-      if (!canRead()) return continuation({ step });
+      if (!canRead()) return continuation({ step, pathIds });
       rows = await readBasename();
     }
     const candidates = validateCandidates(rows);
     if (!candidates) return unavailable;
-    // A basename lookup cannot see another record that points to a renamed
+    // A path lookup cannot see another record that points to a renamed
     // hardlink. Resolve all nominated IDs through the same exact-file reads.
     if (!canNominate && !canReadExact) return decide(candidates, { step });
-    pathIds = candidates.filter(Boolean).map(file => file.ID);
-    step = 'episode';
+    pathIds = [...new Set([...pathIds, ...candidates.filter(Boolean).map(file => file.ID)])];
+    step = includeSource && step === 'path' ? 'basename' : 'episode';
   }
   if (!canNominate || !canReadExact || !validIds(pathIds)) return unavailable;
   const nominatedIds = result => {
@@ -121,16 +122,18 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     if (prepared === undefined) return unavailable;
     candidates[refreshed] = prepared;
   }
-  if (saved || previous?.step === 'episode') {
-    const reading = refreshNominations({ sourcePath: `/${basename}` });
+  // Source path results are only nominations. Re-read their page after the
+  // exact IDs even on the first turn to fence IDs added during those reads.
+  if (saved || previous?.step === 'episode' || includeSource) {
+    const reading = refreshNominations({ basenamePath: `/${basename}`, includeSource });
     if (!reading) return continuation({ ...checkpoint, candidates, refreshThrough, refreshed: refreshThrough });
-    const [episode, basenameRows] = await reading;
-    if (episode.status !== 'fulfilled' || basenameRows.status !== 'fulfilled') return unavailable;
-    const current = validateCandidates(basenameRows.value);
-    if (!current) return unavailable;
+    const [episode, ...pathPages] = await reading;
+    if (episode.status !== 'fulfilled' || pathPages.some(page => page.status !== 'fulfilled')) return unavailable;
+    const current = pathPages.map(page => validateCandidates(page.value));
+    if (current.includes(null)) return unavailable;
     // Keep earlier nominations even if a path was removed or renamed. Only
     // their fresh exact reads may exclude a previously known competitor.
-    const nominated = current.filter(Boolean);
+    const nominated = current.flat().filter(Boolean);
     pathIds = [...new Set([...pathIds, ...nominated.map(file => file.ID)])];
     const refreshed = nominatedIds(episode.value);
     if (!validIds(pathIds) || !refreshed) return unavailable;

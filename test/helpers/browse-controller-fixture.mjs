@@ -6,6 +6,9 @@ export function createBrowseFixture(overrides = {}) {
   const element = (tag = 'div', text = '',className='') => ({ tag, textContent: text, className,dataset: {}, value: '',
     children: [], classList: { add() {}, remove() {}, toggle() {} },
     append(...children) { this.children.push(...children);for(const child of children)if(typeof child==='object')child.parentNode=this; },
+    insertBefore(child, other) { child.remove(); const index = this.children.indexOf(other); child.parentNode = this;
+      this.children.splice(index < 0 ? this.children.length : index, 0, child); },
+    contains(node) { for (let parent = node; parent; parent = parent.parentNode) if (parent === this) return true; return false; },
     replaceChildren(...children) { for(const child of this.children)if(typeof child==='object')child.parentNode=null;this.children=[];this.append(...children); },
     listeners:new Map(),addEventListener(name,fn) { this.listeners.set(name,fn); }, setAttribute() {},
     remove() {if(this.parentNode){const siblings=this.parentNode.children;const index=siblings.indexOf(this);if(index>=0)siblings.splice(index,1);this.parentNode=null;}},after(node) { this.nextSibling=node; },

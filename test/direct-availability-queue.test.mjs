@@ -792,3 +792,84 @@ test('background retries stand back on known supplemental entries without skippi
     assert.deepEqual(reads, [episode.episodeId, episode.episodeId, credit.episodeId]);
   });
 });
+
+test('routine updates preserve a supplemental arrival and its paced retry across reopening', async () => {
+  await fixture(async ctx => {
+    const target = { anidbId: 42, episodeId: 1001 };
+    const proof = { fileId: 51, libraryId: 102, ratingKey: 500, partId: 600 };
+    let clock = 1100;
+    const reads = [];
+    const worker = () => createDirectAvailabilityWorker({ queue: ctx.queue,
+      now: () => clock, requireProof: true, backgroundDisposition: () => 'supplemental',
+      observeTarget: async (_target, { routine }) => {
+        reads.push(routine);
+        return reads.length === 1 ? { state: 'unknown' } : { state: 'available', proof };
+      } });
+    ctx.queue.enqueue({ ...target, observedMs: 1000, priority: 'event' });
+    ctx.queue.enqueue({ ...target, observedMs: 1100, priority: 'reconcile' });
+    assert.equal((await worker().runOnce()).result, 'unknown');
+    assert.deepEqual(reads, [false]);
+
+    ctx.queue.enqueue({ ...target, observedMs: 1200, priority: 'reconcile' });
+    ctx.reopen();
+    clock = 31_099;
+    assert.deepEqual(await worker().runOnce(), { state: 'idle' });
+    clock++;
+    assert.equal((await worker().runOnce()).result, 'available');
+    assert.deepEqual(reads, [false, false]);
+    assert.equal(ctx.queue.getStatus({ ...target, nowMs: clock }).state, 'available');
+  });
+});
+
+test('same arrival coalesces and a routine update fences its old claim without losing arrival eligibility', async () => {
+  await fixture(async ctx => {
+    const target = { anidbId: 42, episodeId: 1001 };
+    const event = { ...target, observedMs: 1000, priority: 'event' };
+    const proof = { fileId: 51, libraryId: 102, ratingKey: 500, partId: 600 };
+    ctx.queue.enqueue(event);
+    const old = ctx.queue.claimNext({ nowMs: 1001 });
+    ctx.reopen();
+    assert.equal(ctx.queue.enqueue(event).state, 'unchanged');
+    ctx.queue.enqueue({ ...target, observedMs: 1100, priority: 'reconcile' });
+    assert.equal(ctx.queue.recordResult({ claim: old, state: 'available', checkedMs: 1100, proof }).reason, 'stale_claim');
+    assert.equal(ctx.queue.enqueue(event).state, 'unchanged');
+    const worker = createDirectAvailabilityWorker({ queue: ctx.queue, now: () => 1100,
+      requireProof: true, backgroundDisposition: () => 'supplemental',
+      observeTarget: async () => ({ state: 'available', proof }) });
+    assert.equal((await worker.runOnce()).result, 'available');
+  });
+});
+
+test('a routine observation cannot renew the short retry window of an arrival', async () => {
+  await fixture(async ctx => {
+    const target = { anidbId: 42, episodeId: 1001 };
+    ctx.queue.enqueue({ ...target, observedMs: 1000, priority: 'event' });
+    const first = ctx.queue.claimNext({ nowMs: 1100 });
+    ctx.queue.recordResult({ claim: first, state: 'unknown', checkedMs: 1100 });
+    ctx.queue.enqueue({ ...target, observedMs: 180_900, priority: 'reconcile' });
+    ctx.reopen();
+    const afterWindow = ctx.queue.claimNext({ nowMs: 181_000 });
+    ctx.queue.recordResult({ claim: afterWindow, state: 'unknown', checkedMs: 181_000 });
+    assert.equal(ctx.queue.claimNext({ nowMs: 211_000 }).state, 'idle');
+    assert.equal(ctx.queue.claimNext({ nowMs: 481_000 }).state, 'claimed');
+  });
+});
+
+test('a routine metadata retry still respects a newly classified supplemental entry', async () => {
+  await fixture(async ctx => {
+    const target = { anidbId: 42, episodeId: 1001 };
+    let knownSupplemental = false;
+    let reads = 0;
+    const worker = () => createDirectAvailabilityWorker({ queue: ctx.queue, now: () => 1100,
+      backgroundDisposition: () => knownSupplemental ? 'supplemental' : null,
+      observeTarget: async () => { reads++; return { state: 'busy' }; } });
+    ctx.queue.enqueue({ ...target, observedMs: 1000, priority: 'reconcile' });
+    assert.equal((await worker().runOnce()).reason, 'metadata_busy');
+    ctx.reopen();
+    knownSupplemental = true;
+    assert.equal((await worker().runOnce()).result, 'unknown');
+    assert.equal(reads, 1);
+    assert.equal(ctx.queue.claimNext({ nowMs: 1100 + 300_000 }).state, 'idle');
+    assert.equal(ctx.queue.claimNext({ nowMs: 1100 + 24 * 60 * 60_000 }).state, 'claimed');
+  });
+});

@@ -62,6 +62,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       .all().map((column) => column.name));
     for (const [name, declaration] of [
       ['priority', 'INTEGER NOT NULL DEFAULT 0 CHECK(priority IN (0,1))'],
+      ['event_observed_ms', 'INTEGER CHECK(event_observed_ms>=0)'],
       ['interactive_until_ms', 'INTEGER NOT NULL DEFAULT 0'],
       ['proof_file_id', 'INTEGER'], ['proof_library_id', 'INTEGER'],
       ['proof_rating_key', 'INTEGER'], ['proof_part_id', 'INTEGER'],
@@ -118,16 +119,17 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   } catch (error) { db.close(); throw error; }
   const witnessRevisions=createWitnessRevisions(db);
   const find = db.prepare(`SELECT observed_ms AS observedMs,due_ms AS dueMs,
-    version,state,interactive_until_ms AS interactiveUntilMs,verified_ms AS verifiedMs,
+    version,state,priority,event_observed_ms AS eventObservedMs,
+    interactive_until_ms AS interactiveUntilMs,verified_ms AS verifiedMs,
     ${currentMultipartMetadata('proof_components_json')} AS metadataCurrent,
     proof_presentation AS proofPresentation FROM direct_availability_targets
     WHERE anidb_id=? AND episode_id=?`);
   const insert = db.prepare(`INSERT INTO direct_availability_targets
-    (anidb_id,episode_id,observed_ms,due_ms,version,priority,state,verified_ms,interactive_until_ms)
-    VALUES (?,?,?, ?,1,?,'pending',NULL,?)`);
+    (anidb_id,episode_id,observed_ms,due_ms,version,priority,state,verified_ms,interactive_until_ms,event_observed_ms)
+    VALUES (?,?,?, ?,1,?,'pending',NULL,?,?)`);
   const replace = db.prepare(`UPDATE direct_availability_targets SET
-    observed_ms=?,due_ms=?,version=version+1,priority=?,interactive_until_ms=?,
-    state='pending',verified_ms=NULL,proof_file_id=NULL,
+    observed_ms=?,due_ms=?,version=version+1,priority=?,interactive_until_ms=?,event_observed_ms=?,
+    state=?,verified_ms=NULL,proof_file_id=NULL,
     proof_library_id=NULL,proof_rating_key=NULL,proof_part_id=NULL
     WHERE anidb_id=? AND episode_id=? AND observed_ms<=?`);
   const due = db.prepare(directAvailabilityQueries.due);
@@ -138,11 +140,12 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     FROM direct_availability_fairness JOIN direct_availability_retry_turn USING(id) WHERE id=1`);
   const advanceFairness = db.prepare('UPDATE direct_availability_fairness SET prefer_new=1-prefer_new WHERE id=1');
   const advanceRetryTurn = db.prepare('UPDATE direct_availability_retry_turn SET prefer_retry=1-prefer_retry WHERE id=1');
-  const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,version,priority
+  const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,event_observed_ms AS eventObservedMs,version,priority
     FROM direct_availability_targets WHERE anidb_id=? AND episode_id=?
     AND due_ms<=?`);
   const claim = db.prepare(`UPDATE direct_availability_targets SET
-    state='checking',due_ms=?,version=version+1,priority=0,verified_ms=NULL,
+    state='checking',due_ms=?,version=version+1,
+    priority=CASE WHEN event_observed_ms IS NULL THEN 0 ELSE priority END,verified_ms=NULL,
     proof_file_id=NULL,proof_library_id=NULL,proof_rating_key=NULL,
     proof_part_id=NULL
     WHERE anidb_id=? AND episode_id=? AND version=?`);
@@ -163,9 +166,11 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   const shokoChanged = db.prepare(`SELECT id FROM shoko_file_change_events
     WHERE file_id=? ORDER BY id DESC LIMIT 1`);
   const releaseChanged = db.prepare(`UPDATE direct_availability_targets SET
-    state='pending',due_ms=?,priority=1,version=version+1
+    state='pending',due_ms=?,priority=?,version=version+1
     WHERE anidb_id=? AND episode_id=? AND observed_ms=? AND version=?
       AND state='checking'`);
+  const requeueClaim = (receipt, nowMs) => releaseChanged.run(nowMs, receipt.priority,
+    receipt.target.anidbId, receipt.target.episodeId, receipt.observedMs, receipt.version);
   const positiveForAnime = db.prepare(`SELECT episode_id AS episodeId
     FROM direct_availability_targets WHERE anidb_id=? AND state='available'
     AND ${currentMultipartMetadata('proof_components_json')}
@@ -193,25 +198,37 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         throw new TypeError('Invalid Shoko availability observation');
       }
       const rank = priority === 'reconcile' ? 0 : 1;
-      const old = find.get(anidbId, episodeId);
       const interactiveUntil = priority === 'interactive' ? observedMs + 60_000 : 0;
-      // Coalesce clicks within a window without cancelling a live worker.
-      // A later explicit check may renew an expired window; no retry renews it.
-      if (priority === 'interactive' && old?.state === 'checking' && old.dueMs > observedMs) {
-        return { state: 'unchanged' };
+      const event = priority === 'event';
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const old = find.get(anidbId, episodeId);
+        let changed = false;
+        const eventObservedMs = event ? observedMs : old?.eventObservedMs ?? null;
+        // Coalesce duplicate arrivals and clicks during an active lease.
+        if (!old) {
+          insert.run(anidbId, episodeId, observedMs, observedMs, rank, interactiveUntil, eventObservedMs);
+          changed = true;
+        } else if (priority === 'interactive' && old.state === 'pending') {
+          changed = promote.run(interactiveUntil, observedMs, anidbId, episodeId, observedMs).changes === 1;
+        } else if (!(priority === 'interactive' && old.state === 'checking' && old.dueMs > observedMs) &&
+            !(event && old.eventObservedMs === observedMs) &&
+            (observedMs > old.observedMs || rank === 1 && observedMs === old.observedMs)) {
+          // Routine observations still fence stale proof. Keep an active
+          // arrival's original age and retry due time across those updates.
+          const keepArrival = priority === 'reconcile' && old.priority === 1 &&
+            eventObservedMs !== null && observedMs - eventObservedMs < recentEventRetryMs;
+          const dueMs = keepArrival && old.state !== 'checking' ? old.dueMs : observedMs;
+          const state = keepArrival && old.state === 'unknown' ? 'unknown' : 'pending';
+          changed = replace.run(observedMs, dueMs, keepArrival ? 1 : rank, interactiveUntil,
+            eventObservedMs, state, anidbId, episodeId, observedMs).changes === 1;
+        }
+        db.exec('COMMIT');
+        return { state: changed ? 'queued' : 'unchanged' };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
       }
-      if (priority === 'interactive' && old?.state === 'pending') {
-        const updated = promote.run(interactiveUntil, observedMs, anidbId, episodeId, observedMs);
-        return { state: updated.changes === 1 ? 'queued' : 'unchanged' };
-      }
-      const changed = !old || observedMs > old.observedMs ||
-        (rank === 1 && observedMs === old.observedMs);
-      if (!old) insert.run(anidbId, episodeId, observedMs, observedMs, rank, interactiveUntil);
-      else if (changed) {
-        replace.run(observedMs, observedMs, rank, interactiveUntil,
-          anidbId, episodeId, observedMs);
-      }
-      return { state: changed ? 'queued' : 'unchanged' };
     },
     getStatus({ anidbId, episodeId, nowMs }) {
       if (!evidenceTrusted()) return {state:'unknown'};
@@ -276,6 +293,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         if (updated.changes !== 1) return { state: 'idle' };
         return { state: 'claimed', target: { anidbId: row.anidbId,
           episodeId: row.episodeId }, observedMs: row.observedMs,
+          eventObservedMs: row.eventObservedMs,
           version: row.version + 1, priority: row.priority,
           startedMs: nowMs, changeId,
           shokoChangeId,witnessVersion:witnessRevisions.version() };
@@ -306,6 +324,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
             target.episodeId, row.version).changes !== 1) continue;
           receipts.push({ state: 'claimed', target: { anidbId: target.anidbId,
             episodeId: target.episodeId }, observedMs: row.observedMs,
+            eventObservedMs: row.eventObservedMs,
             version: row.version + 1, priority: row.priority,
             startedMs: nowMs, changeId,
             shokoChangeId,witnessVersion:witnessRevisions.version() });
@@ -317,12 +336,11 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     retryBusy({ claim: receipt, nowMs }) {
       if (receipt?.state !== 'claimed' || !validId(receipt.target?.anidbId) ||
           !validId(receipt.target?.episodeId) || !validTime(receipt.observedMs) ||
-          !validId(receipt.version) || !validTime(nowMs) ||
+          !validId(receipt.version) || ![0, 1].includes(receipt.priority) || !validTime(nowMs) ||
           nowMs < receipt.observedMs) {
         throw new TypeError('Invalid busy availability retry');
       }
-      return releaseChanged.run(nowMs, receipt.target.anidbId,
-        receipt.target.episodeId, receipt.observedMs, receipt.version).changes === 1
+      return requeueClaim(receipt, nowMs).changes === 1
         ? { state: 'held', reason: 'metadata_busy' }
         : { state: 'held', reason: 'stale_claim' };
     },
@@ -342,8 +360,8 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       if (checkedMs < receipt.observedMs || checkedMs < receipt.startedMs) {
         return { state: 'held', reason: 'clock_regressed' };
       }
-      const freshEvent = state === 'unknown' && receipt.priority === 1 &&
-        checkedMs - receipt.observedMs < freshEventWindowMs;
+      const eventAge = checkedMs - (receipt.eventObservedMs ?? receipt.observedMs);
+      const freshEvent = state === 'unknown' && receipt.priority === 1 && eventAge < freshEventWindowMs;
       const retryDelay = backgroundDisposition === 'supplemental' ? supplementalRetryMs : retryMs;
       const dueMs = checkedMs + (state === 'available'
         ? positiveLifetimeMs : freshEvent ? freshEventRetryMs : retryDelay);
@@ -354,14 +372,12 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           proof.ratingKey);
         const fileChange = proof && (proof.parts ?? [proof]).map(part=>shokoChanged.get(part.fileId)).find(change=>change?.id>receipt.shokoChangeId);
         if (fileChange && fileChange.id > receipt.shokoChangeId) {
-          releaseChanged.run(checkedMs, receipt.target.anidbId,
-            receipt.target.episodeId, receipt.observedMs, receipt.version);
+          requeueClaim(receipt, checkedMs);
           db.exec('COMMIT'); begun = false;
           return { state: 'held', reason: 'shoko_changed' };
         }
         if (change && change.id > receipt.changeId) {
-          releaseChanged.run(checkedMs, receipt.target.anidbId,
-            receipt.target.episodeId, receipt.observedMs, receipt.version);
+          requeueClaim(receipt, checkedMs);
           db.exec('COMMIT'); begun = false;
           return { state: 'held', reason: 'card_changed' };
         }
@@ -369,11 +385,10 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         if ((multipart && witnessRevisions.multipartWithdrawn(receipt.target, multipart,
           proof.observationVersion ?? receipt.witnessVersion ?? 0)) ||
           (proof && (proof.parts??[proof]).some(part=>witnessRevisions.changed(part,receipt.witnessVersion??0,receipt.target)))) {
-          releaseChanged.run(checkedMs,receipt.target.anidbId,receipt.target.episodeId,receipt.observedMs,receipt.version);
+          requeueClaim(receipt, checkedMs);
           db.exec('COMMIT');begun=false;return {state:'held',reason:'source_generation_changed'};
         }
-        const recentRetry = state === 'unknown' && receipt.priority === 1 &&
-          checkedMs - receipt.observedMs < recentEventRetryMs;
+        const recentRetry = state === 'unknown' && receipt.priority === 1 && eventAge < recentEventRetryMs;
         const updated = record.run(state, dueMs, recentRetry ? 1 : 0,
           state === 'available' ? checkedMs : null,
           proof?.fileId ?? null, proof?.libraryId ?? null,

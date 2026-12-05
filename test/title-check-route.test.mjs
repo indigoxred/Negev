@@ -80,6 +80,9 @@ test('one authenticated title action is CSRF guarded and returns shared progress
       headers: { cookie } });
     assert.equal(retained.statusCode, 200);
     assert.deepEqual(retained.json(), progressResult);
+    progressResult = { state: 'done', generation: 1, totalCount: 12,
+      checkedCount: 12, recentAvailableCount: 2, unscopedEntries: 12 };
+    assert.deepEqual((await app.inject({ url, headers: { cookie } })).json(), progressResult);
     assert.equal(starts, 2);
     assert.equal((await app.inject({ method: 'POST', url,
       headers, payload: { episodeIds: [1] } })).statusCode, 400);

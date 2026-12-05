@@ -124,15 +124,16 @@ export async function processShokoRescan({ item, ledger, importRoot,
   };
   const pathLookup = readFile;
   const episodeLookup = findFileIds;
-  // Both fresh nominations must fit on one resumed decision, even when a
-  // provider read uses the whole soft time budget. Reserve the two existing
-  // read slots before starting either request and wait for both to settle.
-  const refreshMovedNominations = ({ sourcePath, episodeId }) => {
-    if (!canRead(2)) return null;
-    providerCalls += 2;
+  // Refresh the nomination pages together even when one read can consume
+  // the soft time budget. Reserve all provider slots before starting.
+  const refreshMovedNominations = ({ basenamePath, sourcePath, episodeId }) => {
+    const calls = sourcePath ? 3 : 2;
+    if (!canRead(calls)) return null;
+    providerCalls += calls;
     return Promise.allSettled([
       Promise.resolve().then(() => episodeLookup({ anidbId, episodeId })),
-      Promise.resolve().then(() => pathLookup({ sourcePath })),
+      Promise.resolve().then(() => pathLookup({ sourcePath: basenamePath })),
+      ...(sourcePath ? [Promise.resolve().then(() => pathLookup({ sourcePath }))] : []),
     ]);
   };
   readQueue = bounded(readQueue);
@@ -143,6 +144,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
   readUnrecognized = bounded(readUnrecognized);
   hydrateMetadata = bounded(hydrateMetadata);
   verifyPlex = bounded(verifyPlex);
+  const hasExactLookup = typeof findFileIds === 'function' || typeof readFileById === 'function';
   const delay = (state, reason, ms = 60_000) => {
     ledger.delayAttempt({ attemptId, nextDueMs: nowMs + ms, nowMs });
     ledger.recordObservation?.({attemptId, state, reason, nowMs});
@@ -174,7 +176,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const storageKey = `${video.dev}:${video.ino}:${video.size}`;
     for (let episodeIndex = offset; episodeIndex < video.episodeIds.length; episodeIndex++) {
       if (!canRead()) {
-        resume = { phase: 'plex', episodeIndex, fileId };
+        resume = { phase: 'plex', episodeIndex, fileId, ...(hasExactLookup ? { uniquenessChecked: true } : {}) };
         return;
       }
       let publicResult;
@@ -216,8 +218,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const prior = ledger.getFile(attemptId, video.name);
     const continuation = recovery.get(index) ?? (index === first ? sweep?.resume : null);
     recovery.delete(index);
+    // Older source-path decisions could reach Plex without checking all IDs.
     if (continuation?.phase === 'plex' && prior?.status === 'linked' &&
-        prior.fileId === continuation.fileId) {
+        prior.fileId === continuation.fileId && (!hasExactLookup || continuation.uniquenessChecked === true)) {
       await verifyPublic(video, prior.fileId, continuation.episodeIndex);
       if (resume) break files;
       continue;
@@ -248,6 +251,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
       ? path.posix.join(shokoMount.appRoot, ...relative.split(path.sep))
       : path.posix.join(shokoSourcePath, path.basename(importRoot),
         path.basename(child), ...insideChild.split(path.sep));
+    const sourceRoot = sourceUnderMount ? shokoMount.localRoot : path.dirname(importRoot);
     // Availability of another copy does not establish this attempt's ownership.
     // Check the publication journal before adopting or reusing any Shoko ID.
     if (![video.dev, video.ino, video.mtimeNs].every(value =>
@@ -330,8 +334,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
         ? movedResume.missCheckpoint.witnesses : null;
       const witnesses = Array.isArray(priorMisses) && priorMisses.length <= locations.length
         ? [...priorMisses] : [];
-      const snapshot = (batch, reads = new Map()) =>
-        Promise.all(batch.map(row => directoryWitness(shokoMount.localRoot, row.filePath, reads)));
+      const witnessFor = ({ filePath }, reads) =>
+        directoryWitness(filePath === local ? sourceRoot : shokoMount.localRoot, filePath, reads);
+      const snapshot = (batch, reads) => Promise.all(batch.map(row => witnessFor(row, reads)));
       const exclude = async ({ filePath }) => {
         try {
           const current = await lstat(filePath, { bigint: true });
@@ -374,32 +379,34 @@ export async function processShokoRescan({ item, ledger, importRoot,
       // An already-started file probe may consume the rest of the turn.
       // Keep its evidence so the next turn only has to refresh the names.
       if (firstUnchecked < locations.length && usedProbeBudget() && !canRead()) return pauseWitnesses();
-      confirmMissNamespaces = async ({ sourceRoot, sourceWitness }) => {
+      confirmMissNamespaces = async (sourceWitness) => {
         // The positive inode probe and source absence check can both wait
-        // on storage. Confirm the competing names after both have finished.
-        const replayStarted = performance.now();
-        const replayClock = now();
+        // on storage. Confirm all competing names in one fresh snapshot.
+        // The provider caps paths and directoryWitness caps depth. Keep a
+        // fixed number of directory walks in flight and share their reads.
         const replayReads = new Map();
-        if (!sourceWitness ||
-            await directoryWitness(sourceRoot, local, replayReads) !== sourceWitness) return pauseWitnesses();
-        for (let offset = 0; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
-          if (offset && Math.max(performance.now() - replayStarted, now() - replayClock) >= PROBE_MS) {
-            return pauseWitnesses();
+        if (sourceWitness !== undefined && (!sourceWitness ||
+            await directoryWitness(sourceRoot, local, replayReads) !== sourceWitness)) return pauseWitnesses();
+        const current = new Array(locations.length);
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(RECHECK_PATHS_PER_BATCH, locations.length) }, async () => {
+          while (next < locations.length) {
+            const offset = next++;
+            current[offset] = await witnessFor(locations[offset], replayReads);
           }
-          const batch = locations.slice(offset, offset + RECHECK_PATHS_PER_BATCH);
-          const current = await snapshot(batch, replayReads);
-          if (current.some((signature, i) => !signature || signature !== witnesses[offset + i])) {
-            batch.forEach(({ key }, i) => {
-              if (current[i] !== witnesses[offset + i]) probeProgress.delete(key);
-            });
-            return restartWitnesses();
-          }
+        }));
+        if (current.some((signature, i) => !signature || signature !== witnesses[i])) {
+          locations.forEach(({ key }, i) => {
+            if (current[i] !== witnesses[i]) probeProgress.delete(key);
+          });
+          return restartWitnesses();
         }
         return true;
       };
       return true;
     };
-    const movedResume = physicalResume?.phase === 'moved' && await sourceAbsent(local) ? physicalResume : null;
+    const movedResume = physicalResume?.phase === 'moved' &&
+      (physicalResume.includeSource || await sourceAbsent(local)) ? physicalResume : null;
     if (physicalResume?.phase === 'moved' && !movedResume) probeProgress.clear();
     let matches = [];
     // A resumed lookup still checks source absence on disk. Re-read the
@@ -416,34 +423,36 @@ export async function processShokoRescan({ item, ledger, importRoot,
       file.Locations.some((location) =>
         location?.AbsolutePath === sourcePath &&
         location.IsAccessible === true));
-    // A normal first-pass import can move the file before this delayed check.
-    // The old source path then vanishes. Look up only the same basename and
-    // require exact episode and physical identity. Shoko may reuse an older
-    // logical record, so its Created timestamp cannot prove file ownership.
+    // A source result can still advertise the old location after a move.
+    // Route source-linked results through the same exact-ID uniqueness check
+    // even when the filesystem still has the file at the source path.
     const occupiedSource = matches.some(file => Array.isArray(file?.Locations) &&
       file.Locations.some(location => location?.AbsolutePath === sourcePath &&
         location.IsAccessible === true));
-    if (exact.length === 0 && !occupiedSource) {
+    const includeSource = movedResume?.includeSource === true || hasExactLookup && exact.length === 1 &&
+      exactLink(exact[0], anidbId, video.episodeIds, true) === true;
+    if (includeSource || exact.length === 0 && !occupiedSource) {
+      const continueLookup = progress => continueRecovery({ phase: 'moved', progress, includeSource });
       const moved = await findMovedShokoFile({
         previous: movedResume?.progress, initialMatches: matches, priorFileId: prior?.fileId ?? null,
-        video, sourcePath, appRoot: shokoMount.appRoot, canRead, readFile, readFileById,
+        video, sourcePath, includeSource, appRoot: shokoMount.appRoot, canRead, readFile, readFileById,
         findFileIds: typeof findFileIds === 'function' ?
           () => findFileIds({ anidbId, episodeId: video.episodeIds[0] }) : null,
-        refreshNominations: ({ sourcePath }) =>
-          refreshMovedNominations({ sourcePath, episodeId: video.episodeIds[0] }),
+        refreshNominations: ({ basenamePath, includeSource }) => refreshMovedNominations({ basenamePath,
+          sourcePath: includeSource ? sourcePath : null, episodeId: video.episodeIds[0] }),
         exactLink: file => exactLink(file, anidbId, video.episodeIds, true), physicallyMatches,
       });
       if (moved.state === 'continuing') {
-        continueRecovery({ phase: 'moved', progress: moved.progress });
+        continueLookup(moved.progress);
         continue files;
       }
       if (moved.state === 'unavailable') {
         deferFile('held', 'shoko_provider_unavailable'); continue;
       }
       if (moved.state === 'ambiguous' ||
-          (moved.state === 'linked' && (!prior || prior.fileId === moved.fileId))) {
+          (moved.state === 'linked' && (includeSource || !prior || prior.fileId === moved.fileId))) {
         if (moved.state === 'linked' && !await checkMisses()) {
-          continueRecovery({ phase: 'moved', progress: moved.progress });
+          continueLookup(moved.progress);
           continue files;
         }
         const fileIds = moved.fileIds ?? [moved.fileId];
@@ -457,23 +466,25 @@ export async function processShokoRescan({ item, ledger, importRoot,
           fileIds.forEach((fileId, offset) => {
             if (!confirmed[offset]) probeProgress.delete(matchesHere.get(fileId)?.key);
           });
-          continueRecovery({ phase: 'moved', progress: moved.progress });
+          continueLookup(moved.progress);
           continue files;
         }
-        const sourceRoot = sourceUnderMount ? shokoMount.localRoot : path.dirname(importRoot);
-        const sourceWitness = confirmMissNamespaces
-          ? await directoryWitness(sourceRoot, local, new Map()) : null;
-        if (!await sourceAbsent(local)) {
+        const sourceWitness = confirmMissNamespaces && !includeSource
+          ? await directoryWitness(sourceRoot, local, new Map()) : undefined;
+        if (!includeSource && !await sourceAbsent(local)) {
           deferFile('awaiting_shoko', 'shoko_processing'); continue;
         }
-        if (confirmMissNamespaces && !await confirmMissNamespaces({ sourceRoot, sourceWitness })) {
-          continueRecovery({ phase: 'moved', progress: moved.progress });
+        if (confirmMissNamespaces && !await confirmMissNamespaces(sourceWitness)) {
+          continueLookup(moved.progress);
           continue files;
         }
         if (moved.state === 'ambiguous') {
           reviewHold('shoko_identity_ambiguous'); review = true; continue;
         }
         const { fileId } = moved;
+        if (prior && prior.fileId !== fileId) {
+          reviewHold('shoko_file_changed'); review = true; continue;
+        }
         if (!prior) {
           const observed = ledger.observeFile({ attemptId, fileName: video.name, fileId, nowMs });
           if (observed.state !== 'observed') return observed;
@@ -483,6 +494,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
         await verifyPublic(video, fileId);
         if (resume) break files;
         continue;
+      }
+      if (includeSource) {
+        deferFile('awaiting_shoko', 'published_file_unverified'); continue;
       }
     }
     if (exact.length !== 1 || !Array.isArray(exact[0].SeriesIDs)) {
