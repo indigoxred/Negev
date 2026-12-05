@@ -128,6 +128,31 @@ test('one exact missing target is reserved then submitted stopped once', async (
     assert.equal(calls.filter((call) => call.endpoint.endsWith('/add')).length, 1);
   }));
 
+test('registered submission rechecks the same descriptor and preserves its digest through dispatch', async () => {
+  const pinned = 'A'.repeat(32);
+  for (const [proof, reason] of [[null, 'provider_unavailable'], ['B'.repeat(32), 'file_plan_mismatch'], [pinned, null]]) {
+    await withLedgers(async ({ request, ledger }) => {
+      const calls = [];
+      const input = options({ request, ledger, readEvidence: async () => absent(),
+        prowlarrFetch: prowlarrFetch(), qbittorrentFetch: qbittorrentFetch(calls, 2) });
+      const plannedFiles = [{ ...input.plannedFiles[0], registeredEd2k: pinned }];
+      const result = await submitMissingCandidate({ ...input, plannedFiles, expectedHash: hash,
+        searchQuery: 'Example Side Story',
+        detail: { ...baseDetail, title: 'Example Side Story', total: 1, page: 1, nextPage: null,
+          episodes: [baseDetail.episodes[0]] },
+        readRegisteredIdentity: async () => proof });
+      if (reason) {
+        assert.equal(result.reason, reason);
+        assert.equal(calls.length, 0);
+      } else {
+        assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+        assert.deepEqual(ledger.getFilePlan(result.attemptId), plannedFiles);
+        assert.equal(calls.filter(call => call.endpoint.endsWith('/add')).length, 1);
+      }
+    }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] });
+  }
+});
+
 test('a first-time request refreshes its qBittorrent session after final evidence', async () =>
   withLedgers(async ({ request, ledger }) => {
     const calls = [];
