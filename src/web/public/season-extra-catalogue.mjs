@@ -18,6 +18,15 @@ const embeddedWorks = new Map([[17617, {
   catalogueOnly: new Set([284828, 291316]),
 }]]);
 
+export const MAX_INDIVIDUAL_EXTRAS = 20;
+export const MAX_STORY_GROUP_EXTRAS = 50;
+
+export function seasonExtraWorkKey(option) {
+  if (option.presentation === 'catalogue_only' || option.kind === 'movie') return null;
+  if (option.work) return `work:${option.anidbId}:${option.work.id}`;
+  return option.relation && option.relation !== 'same_title' ? `title:${option.anidbId}` : null;
+}
+
 // Match catalogue labels only. A story with a title such as “Opening the
 // Door” remains a Special, even when its first word resembles a credit.
 const clipLabel = /^(?:(?:creditless|clean|textless)[ ._-]+)?(?:opening|ending|ncop|nced|op|ed|trailer|teaser|pv)(?:[ ._-]*[0-9]{1,3}[a-z]?)?$/i;

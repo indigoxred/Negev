@@ -1097,7 +1097,7 @@ main {
   margin-bottom:14px
 }
 
-.title-detail .related-heading,.title-detail .related-list,.title-detail .related-trigger,.title-detail>.episode-tools {
+.title-detail .related-heading,.title-detail .related-list,.title-detail .related-works,.title-detail .related-trigger,.title-detail>.episode-tools {
   grid-column:1/-1
 }
 
@@ -1118,6 +1118,19 @@ main {
   color:var(--muted)
 }
 
+.related-works {
+  margin:0;
+  padding:0;
+  list-style:none
+}
+
+.related-works li {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:4px 10px
+}
+
 .related-card {
   align-self:start;
   display:flex;
@@ -1126,6 +1139,7 @@ main {
   min-width:0;
   padding:0;
   border:0;
+  border-radius:9px;
   background:none;
   text-align:left
 }

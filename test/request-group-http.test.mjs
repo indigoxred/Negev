@@ -32,7 +32,8 @@ const payload = {
   residualMode: 'auto', extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 200, episodeId: 2 }],
 };
 
-async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, seasonState } = {}) {
+async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, seasonState,
+  titles = catalogue, alreadyAvailable = [] } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-request-group-'));
   const dbPath = path.join(dir, 'negev.sqlite');
   const accounts = openAccountLedger(dbPath);
@@ -40,10 +41,10 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
   await accounts.bootstrapAdmin({ username: 'Owner', password });
   const today = () => '2026-12-03';
   const now = () => Date.parse(today());
-  const known = ({ anidbId }) => catalogue.has(anidbId);
-  const available = new Set(seasonState === 'airing' ? [1] : []);
+  const known = ({ anidbId }) => titles.has(anidbId);
+  const available = new Set([...alreadyAvailable, ...(seasonState === 'airing' ? [1] : [])]);
   const loadDetail = async ({ anidbId }) => {
-    const detail = catalogue.get(anidbId);
+    const detail = titles.get(anidbId);
     if (anidbId !== 100 || !seasonState) return detail;
     if (seasonState === 'airing') return { ...detail, endDate: null, episodeCount: 2 };
     const airDate = '2026-12-18';
@@ -94,6 +95,31 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
   const submit = (input = payload) =>
     app.inject({ method: 'POST', url: '/api/request-groups', headers, payload: input });
   return { app, headers, submit, accounts, requests, available, wakeups, now };
+}
+
+for (const mode of ['auto', 'manual']) {
+  test(`HTTP saves a whole linked mini-series in ${mode} mode and rejects an oversized partial selection`, async t => {
+    const episodes = Array.from({ length: 24 }, (_, i) => ({ ...episode(2001 + i), number: i + 1 }));
+    const titles = new Map(catalogue).set(200, { ...record(200, 'Web', episodes), episodeCount: 24 });
+    const { submit, requests, wakeups } = await fixture(t, { titles, alreadyAvailable: [1, 2001] });
+    const extras = episodes.map(({ id }) => ({ anidbId: 200, episodeId: id }));
+    const command = { ...payload, includeSeason: false, releaseMode: mode, residualMode: mode, extras };
+    const unsafe = await submit({ ...command, extras: extras.slice(1) });
+    assert.equal(unsafe.statusCode, 409, unsafe.body);
+    assert.equal(unsafe.json().reason, 'extra_selection_changed');
+    assert.equal(requests.listRequestGroups({ ownerUserId: 1 }).items.length, 0);
+
+    const saved = await submit(command);
+    assert.equal(saved.statusCode, 202, saved.body);
+    const { group } = saved.json();
+    assert.equal(group.parentRequestId, null);
+    assert.deepEqual(group.extras.map(row => row.episodeId), episodes.map(row => row.id));
+    assert.equal(group.extras[0].status, 'available');
+    assert.equal(group.extras[0].requestId, null);
+    assert.ok(group.extras.slice(1).every(row => row.mode === mode && row.requestId));
+    assert.equal(wakeups.length, mode === 'auto' ? 23 : 0);
+    assert.equal((await submit(command)).json().group.id, group.id);
+  });
 }
 
 for (const [seasonState, residualMode] of [['upcoming', 'manual'], ['airing', 'auto']]) {

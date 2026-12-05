@@ -1,9 +1,10 @@
+import { MAX_STORY_GROUP_EXTRAS } from '../public/season-extra-catalogue.mjs';
+
 const ownKeys = (value, keys) => value && typeof value === 'object' &&
   !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
 const id = value => Number.isSafeInteger(value) && value > 0;
 const modes = new Set(['auto', 'manual']);
 const requestError = reason => ({ state: 'held', reason });
-const MAX_EXTRAS = 20;
 
 function command(body) {
   if (!ownKeys(body, ['anidbId', 'includeSeason', 'extras', 'requestKey',
@@ -12,7 +13,7 @@ function command(body) {
       !modes.has(body.releaseMode) || !modes.has(body.residualMode) ||
       (body.releaseMode === 'auto' && body.residualMode !== 'auto') ||
       typeof body.requestKey !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.requestKey) ||
-      !Array.isArray(body.extras) || body.extras.length < 1 || body.extras.length > MAX_EXTRAS ||
+      !Array.isArray(body.extras) || body.extras.length < 1 || body.extras.length > MAX_STORY_GROUP_EXTRAS ||
       body.extras.some(item => !ownKeys(item, ['anidbId', 'episodeId']) ||
         !id(item.anidbId) || !id(item.episodeId))) return null;
   const extras = body.extras.slice().sort((left, right) =>

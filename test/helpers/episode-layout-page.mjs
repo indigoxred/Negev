@@ -105,6 +105,24 @@ export async function episodeLayoutServer(){
     await new Promise(resolve=>setTimeout(resolve,0));
     result.combinedReceipt=panel.querySelector('.season-extras-receipt')?.textContent;
    }
+   panel.replaceChildren(heading);
+   const miniSeries=Array.from({length:24},(_,index)=>({...extra,kind:'ona',
+    title:'A linked mini-series',episodeId:500+index,label:'Episode '+(index+1),
+    availability:index===0?'available':'unconfirmed'}));
+   const completeSeason={...seasonView,api:async(url,init)=>{
+    if(url==='/api/catalogue/1/extras')return {state:'extras',options:miniSeries};
+    result.wholeWorkCommand=JSON.parse(init.body);
+    return {state:'saved',group:{id:12,extras:[]}};
+   }};
+   createSeriesRequestController(completeSeason);
+   panel.querySelector('.season-extras-trigger').click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   const workCheckbox=panel.querySelector('.season-extra-work-select');
+   result.wholeWorkEnabled=Boolean(workCheckbox&&!workCheckbox.disabled);
+   workCheckbox?.click();
+   [...panel.querySelectorAll('button')].find(button=>button.textContent==='Request selected extras').click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   panel.querySelector('dialog').close();
    panel.replaceChildren();
    const movie={...view,data:{kind:'movie',total:2,restricted:false},pager:{nextPage:null,episodes:[
     {id:81,type:'Episode',number:1,title:'Feature'},{id:82,type:'Episode',number:2,title:'Alternate edition'}

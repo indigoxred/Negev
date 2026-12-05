@@ -11,6 +11,35 @@ const season = (guid, names, seeders) => ({
   ...release(guid, '[G] Example Complete Batch 1080p', [1, 2], seeders), names,
 });
 
+for (const predicted of [2022, 2021, null]) {
+  test(`a numbered SP pack requires exact Shoko evidence for its selected Special (${predicted})`, async t => {
+    const names = ['[G] Example - SP21 [1080p].mkv', '[G] Example - SP22 [1080p].mkv',
+      '[G] Example - SP22 [1080p].ass', '[G] Example - SP21 [1080p].ass'];
+    const f = await fixture(t, { completed: true, registered: true, requested: [],
+      requestedSpecials: [22], specials: [21, 22],
+      prediction: filename => ({ status: 200, release: {
+        ProviderName: 'Offline Importer', IsCorrupted: false, ID: `offline://42-${predicted}`,
+        OriginalFilename: filename, CrossReferences: predicted === null ? [] : [
+          { AnidbAnimeID: 42, AnidbEpisodeID: predicted, PercentageStart: 0, PercentageEnd: 100 }],
+      } }),
+      items: [{ ...release('numbered-specials', '[G] Example BD Specials [1080p]', [], 20), names }] });
+    const result = await f.run();
+    if (predicted !== 2022) {
+      assert.equal(result.state, 'held');
+      assert.deepEqual(f.added, []);
+      return;
+    }
+    assert.equal(result.state, 'stopped_observed', JSON.stringify({ result, previews: f.previews }));
+    assert.deepEqual(f.acquisitions.getFilePlan(result.attemptId).map(file => [file.name, ...file.episodeIds]),
+      [[names[1], 2022]]);
+    assert.equal(f.previews[0].files, 1);
+    const started = await f.runStart(result.attemptId);
+    assert.equal(started.state, 'start_unknown', JSON.stringify(started));
+    assert.deepEqual(f.startPriorities[0].filter(file => file.priority > 0).map(file => file.name),
+      [names[1], names[2]]);
+  });
+}
+
 for (const mode of ['auto', 'manual', 'changed prediction', 'changed at submit']) {
   test(`an exact standalone OVA can satisfy a Special in ${mode} mode`, async t => {
     let exact = true, savedChoice = false, postChoiceReads = 0;

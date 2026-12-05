@@ -488,8 +488,7 @@ export function createDetailController({
           ? 'AniDB has no exact film entry listed yet. You can save a request; Negev will wait for an exact film entry before any download.'
           : 'AniDB has no episodes listed yet. An airing-series request can watch for future episodes.',
         'muted'));
-      const related = createDetailRelated({ franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel,
-        openEmbeddedWork: workId => requestCapabilities?.openExtras?.(workId) });
+      const related = createDetailRelated({ franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel });
       const { family, relatedDetails, loadRelated, relatedHeading } = related;
       if (!pager) return;
       let filmChoiceSelect = null;

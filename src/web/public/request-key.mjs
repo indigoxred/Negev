@@ -1,10 +1,13 @@
+import { MAX_STORY_GROUP_EXTRAS } from './season-extra-catalogue.mjs';
+
+const groupSlot = new RegExp(`^group-[01]-(?:auto|manual)-(?:auto|manual)-[1-9]\\d*_[1-9]\\d*(?:\\.[1-9]\\d*_[1-9]\\d*){0,${MAX_STORY_GROUP_EXTRAS - 1}}$`);
 const slot = ({ userId, anidbId, selection = 'installment' }) => {
   if (![userId, anidbId].every((id) => Number.isSafeInteger(id) && id > 0)) {
     throw new TypeError('Invalid request key scope');
   }
   if (selection !== 'installment' &&
       !/^(?:episode|film-entry)-[1-9]\d*$/.test(selection) &&
-      !/^group-[01]-(?:auto|manual)-(?:auto|manual)-[1-9]\d*_[1-9]\d*(?:\.[1-9]\d*_[1-9]\d*){0,19}$/.test(selection)) {
+      !groupSlot.test(selection)) {
     throw new TypeError('Invalid request key selection');
   }
   return `negev-request-${userId}-${anidbId}-${selection}`;

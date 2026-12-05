@@ -5,7 +5,7 @@ import * as selection from '../src/web/public/season-request-selection.mjs';
 import { createDetailRelated } from '../src/web/public/detail-related.mjs';
 import { element } from './helpers/controller-dom.mjs';
 
-test('the related titles gallery shows one mini-series card for its exact embedded episodes', async () => {
+test('embedded works in Related titles are catalogue links without a request action or fake poster', async () => {
   const panel = element(), opened = [];
   const item = { anidbId: 17617, title: 'Frieren' };
   const family = franchise.createFranchiseExplorer({ anidbId: item.anidbId, title: item.title });
@@ -20,11 +20,13 @@ test('the related titles gallery shows one mini-series card for its exact embedd
   IntersectionObserver: observer, ResizeObserver: observer, location: {},
   getComputedStyle: () => ({ gridTemplateColumns: '160px 160px 160px' }) });
   const gallery = panel.querySelector('.related-list');
-  const cards = gallery.querySelectorAll('.related-card');
-  assert.equal(cards.length, 1);
-  assert.match(cards[0].textContent, /ONA.*Frieren Mini Anime · Magic Episodes/);
-  await cards[0].click();
-  assert.deepEqual(opened, ['frieren-magic-episodes']);
+  assert.equal(gallery.querySelectorAll('.related-card').length, 0);
+  const link = panel.querySelector('a.related-work-link');
+  assert.match(link.textContent, /Frieren Mini Anime · Magic Episodes/);
+  assert.equal(link.href, 'https://frieren-anime.jp/special/dchara/index.html');
+  assert.equal(link.querySelector('.poster-fallback'), null);
+  await link.click();
+  assert.deepEqual(opened, []);
 });
 
 test('related installment labels use the full season or film proof', () => {
