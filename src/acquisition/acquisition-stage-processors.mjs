@@ -306,6 +306,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           fallbackRequestGroupPack: acquisitions.fallbackRequestGroupPack.bind(acquisitions),
         } : {}),
         readPublicCoverage,
+        releaseUnlistedRequestReservations: acquisitions.releaseUnlistedRequestReservations?.bind(acquisitions),
         inspectCandidateTargets: acquisitions.inspectCandidateTargets?.bind(acquisitions),
         ...(recognitionRecoveries ? {
           readRecoveredTargets: (requestId) =>

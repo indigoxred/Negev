@@ -104,7 +104,7 @@ export function checkSelectedBonusInstallment({ detail, file, related, parentRel
   const special = detail?.episodes?.find(episode => episode.type === 'Special' &&
     file.episodeIds?.length === 1 && file.episodeIds[0] === episode.id);
   if (special) {
-    const marker = inspectStorySpecialName(file.name);
+    const marker = inspectStorySpecialName(file.name, detail?.title, ...requestedAliases);
     if (marker && (marker.state !== 'numbered' || marker.number !== special.number)) {
       return held('ambiguous_or_unrequested_video');
     }

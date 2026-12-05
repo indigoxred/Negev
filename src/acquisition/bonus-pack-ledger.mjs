@@ -30,6 +30,13 @@ function canonicalFiles(files) {
 const canonicalRow = (row) => ({ name: row.file_name, size: row.size,
   anidbId: row.anidb_id, episodeIds: [row.episode_id], kind: row.kind, evidence: row.evidence });
 
+export function hasAdvancedBonusClaims(db, attemptId, nowMs) {
+  return Boolean(db.prepare(
+    "SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? AND " +
+    "(status NOT IN ('selected','skipped') OR checked_ms>? OR progress_stage<>0 OR shoko_file_id IS NOT NULL) LIMIT 1",
+  ).get(attemptId, nowMs));
+}
+
 // Bonuses own independent claims; their lifecycle never changes requested main targets.
 export function createBonusPackLedger(db) {
   for (const table of ['requests', 'acquisition_attempts', 'acquisition_starts',
