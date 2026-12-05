@@ -14,7 +14,9 @@ for(const count of [6,12,24,60])for(const pattern of ['empty','last_missing','al
   const numbers=Array.from({length:count},(_,i)=>i+1);
   const owned=pattern==='empty'?[]:pattern==='last_missing'?numbers.slice(0,-1):numbers.filter(n=>n%2===0);
   const missing=numbers.filter(n=>!owned.includes(n));
-  const f=await fixture(t,{episodes:count,requested:numbers,owned,completed:true,registered:true,
+  // Large batches use the deployed pure-move path. Legacy-copy cap controls
+  // separately prove that a 51-file selection remains held before dispatch.
+  const f=await fixture(t,{episodes:count,requested:numbers,owned,completed:true,registered:true,pureMode:count>50,
     items:[release('batch','[G] Example Complete BD 1080p Batch',numbers)]});
   const result=await f.run();assert.equal(result.state,'stopped_observed',JSON.stringify({result,previews:f.previews}));
   assert.deepEqual(f.requests.getRequest(f.requestId).episodeIds,numbers.map(n=>1000+n),'saved full scope survives narrowing');
