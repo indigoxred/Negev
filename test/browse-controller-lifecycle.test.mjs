@@ -185,7 +185,7 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   t.after(() => { globalThis.IntersectionObserver = previousObserver; });
   const reads = [], preferenceReads = [];
-  let mode = 'all';
+  let weekReads = 0, mode = 'all';
   const f = createBrowseFixture({ location: { hash: '#/airing' },
     ensureTrackingPreferences: async ({ fresh }) => {
       preferenceReads.push(fresh);
@@ -195,7 +195,10 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
     markAdult: node => node, trackedCard: node => node,
     titleLabel: () => f.deps.element('strong'), posterImage: () => f.deps.element('img'),
     api: async (url, options) => {
-      if (url === '/api/airing') return { state: 'ready', week: '2026-W49', items: [] };
+      if (url === '/api/airing') {
+        weekReads++;
+        return { state: 'ready', week: '2026-W49', items: [] };
+      }
       reads.push([url, options]);
       const after = Number(new URL(url, 'http://fixture').searchParams.get('after'));
       return { state: 'ready', airingMode: mode, availableTags: [], nextAfter: after + 1,
@@ -217,6 +220,7 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   await turn();
   assert.equal(preferenceReads.at(-1), true);
   assert.equal(reads.length, 2);
+  assert.equal(weekReads, 1, 'Back keeps the weekly window intact when preferences match');
   assert.deepEqual(list.children, firstTwo);
   await list.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
   await turn();
@@ -227,5 +231,6 @@ test('Airing title Back retains the loaded window and cursor, while a new mode f
   await turn();
   assert.doesNotMatch(reads.at(-1)[0], /after=/);
   assert.equal(f.byId('airing-view-mode').value, 'custom');
+  assert.equal(weekReads, 2);
   assert.equal(list.children.length, 1);
 });

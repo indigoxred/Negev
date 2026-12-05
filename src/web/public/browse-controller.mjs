@@ -796,10 +796,16 @@ export function createBrowseController({
       const fallback = await previousWeek;
       if (current() && weekly === previousWeek && fallback) await refreshWeekly();
     };
-    refreshWeekly();
-    await loadAiringPreferences(session, seasonEpoch, userId, current, preferencesRecovered,
+    const retained = fromTitle && airingWindow?.session === session &&
+      airingWindow.userId === userId && airingWindow.route === route && state.airingPreferences &&
+      airingWindow.key === airingWindowKey(state.airingPreferences);
+    if (!retained) refreshWeekly();
+    const resumed = await loadAiringPreferences(session, seasonEpoch, userId, current, preferencesRecovered,
       { fromTitle, refreshPreferences, allowModeRefresh });
-    if (current()) await weekly;
+    if (!current()) return;
+    if (retained && !resumed) refreshWeekly();
+    if (retained && resumed) state.airingLoaded = true;
+    await weekly;
   }
 
   async function loadAiringPreferences(session, seasonEpoch, userId, current, onRecovered,
@@ -840,7 +846,9 @@ export function createBrowseController({
         if (saved.nextAfter !== null) appendBrowsePageMarker('airing', list, retry =>
           loadCurrentAiring(session, seasonEpoch, userId, saved.nextAfter, retry, saved.revision));
         restoreRoutePosition();
-      } else void loadCurrentAiring(session, seasonEpoch, userId, 0, null, undefined, { allowModeRefresh });
+        return true;
+      }
+      void loadCurrentAiring(session, seasonEpoch, userId, 0, null, undefined, { allowModeRefresh });
     }
     if (retrying) void onRecovered();
   }
