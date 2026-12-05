@@ -1537,7 +1537,13 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(browse, /<h1>Discover<\/h1>/);
       assert.doesNotMatch(browse, /id="discover-shelves"/);
       assert.match(browse, /The Garden of Words/);
-      const mobile = await inspectMobile(`${base}/#/discover`, join(dir, 'mobile'));
+      const inspectShell = (profile, width) => {
+        // Each viewport gets its own one-shot provider failures.
+        failedDiscoverContinuation = false;
+        failedAiringContinuation = false;
+        return inspectMobile(`${base}/#/discover`, join(dir, profile), width);
+      };
+      const mobile = await inspectShell('mobile');
       assert.equal(mobile.width, 390);
       for(const view of [mobile]) {
         assert.deepEqual(view.dropdowns,{accountInside:true,accountOutside:true,
@@ -1702,8 +1708,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         { title: 'FX Senshi Kurumi-chan', badge: '✓ Show has playable items' },
         { title: 'Psyren', badge: 'Scheduled episode' },
       ]);
-      const desktopRelated = await inspectMobile(`${base}/#/discover`,
-        join(dir, 'related-desktop'), 1200);
+      const desktopRelated = await inspectShell('related-desktop', 1200);
       assert.equal(desktopRelated.franchise.posterCards, 7);
       assert.match(desktopRelated.franchise.listed, /Available · 1\/1/,
         'a related film shows availability after the mounted row is observed');
@@ -1729,7 +1734,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.equal(desktopRelated.franchise.titleAlignment, true);
       assert.ok(desktopRelated.franchise.right <= 1200,
         'related anime stay within the desktop page width');
-      const tablet = await inspectMobile(`${base}/#/discover`, join(dir, 'tablet'), 709);
+      const tablet = await inspectShell('tablet', 709);
       assert.ok(tablet.accountTop < tablet.headerBottom,
         'Account control stays inside the tablet header');
       assert.equal(tablet.mobileNavVisible, true,
