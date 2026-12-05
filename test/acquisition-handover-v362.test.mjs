@@ -57,6 +57,30 @@ test('a disappeared sole release restores cancellation and releases the proven-u
 });
 
 
+for (const dispatch of ['unsent', 'unknown']) test(`vanished ordinary completed pack only releases unsent reservations (${dispatch})`, async t => {
+  let visible = true;
+  const worker = await fixture(t, { completed: true, registered: true, requested: [1, 2],
+    items: [release('old-season', '[G] Example Complete Batch 1080p', [1, 2])],
+    visibleCandidate: () => visible, readVersion: () => { throw new TypeError('controlled connection failure'); },
+  });
+  assert.equal((await worker.run()).state, 'held');
+  const attempt = worker.acquisitions.getAttempt(1);
+  assert.equal(attempt.status, 'reserved');
+  if (dispatch === 'unknown') {
+    assert.equal(worker.acquisitions.beginDispatch({ attemptId: 1, nowMs: NOW + 1 }).state, 'dispatch_unknown');
+  }
+  assert.deepEqual(worker.added, []);
+  visible = false;
+  worker.reopen();
+  for (let pass = 1; pass <= 3; pass++) {
+    worker.setClock(NOW + pass * 300_000);
+    assert.equal((await worker.run({ pass })).reason, 'no_release_candidates');
+  }
+  assert.equal(worker.acquisitions.getAttempt(1).status,
+    dispatch === 'unknown' ? 'dispatch_unknown' : 'released_pre_dispatch');
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, dispatch === 'unsent');
+});
+
 test('an incomplete search cannot release an unsent reservation, and a returning release gets one fresh attempt', async t => {
   let visible = true, connected = false;
   const worker = await fixture(t, { items: [release('returning', '[G] Example - 01 1080p')],
