@@ -178,7 +178,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) }, offlineLookup);
-  if (requiresRegistered && !mapped) return held('provider_unavailable');
+  if (requiresRegistered && (!mapped || mapped.state === 'held')) return held('provider_unavailable');
   if(readRelatedTitles){
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,

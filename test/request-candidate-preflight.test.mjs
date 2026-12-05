@@ -128,8 +128,35 @@ test('repeat checks for identical registered bytes share short-lived proof and r
   assert.equal(reads, 1);
   assert.equal(await inspect.readRegisteredIdentity({ ...input, file: { ...file, episodeIds: [1002] } }), null);
   now += 61_000;
-  assert.equal(await inspect.readRegisteredIdentity(input), null);
+  assert.deepEqual(await inspect.readRegisteredIdentity(input), { state: 'held', reason: 'provider_unavailable' });
   assert.equal(reads, 2);
+});
+
+test('a cold registration outage defers an alternate coordinate instead of rejecting the listing', async () => {
+  const oneOff = { ...request, episodeIds: [1001] };
+  const catalogue = { ...detail, title: 'Example: Side Story', format: 'OVA',
+    total: 1, episodes: [detail.episodes[0]] };
+  const file = { name: 'Franchise - 25 (OVA) [AABBCCDD].mkv', size: 1000, episodeIds: [1001] };
+  const row = { anidb_file_id: 70, anidb_id: 42, anidb_episode_id: 1001,
+    size: file.size, crc32: 'AABBCCDD', ed2k: 'A'.repeat(32) };
+  const inspect = createAniDbCorrespondence({ fetchImpl: async () => Response.json([row]) });
+  const listing = { ...candidate, title: 'Franchise - 25 (OVA) 1080p',
+    seeders: 10, evidence: 'unverified' };
+  const previewCandidate = input => previewRequestCandidate({ ...input,
+    readRequest: () => oneOff, loadDetail: async () => catalogue,
+    prepare: async () => ({ ...prepared, files: [{ name: file.name, size: file.size }] }),
+    readRegisteredIdentity: input => inspect.readRegisteredIdentity({ ...input,
+      verify: async () => ({ state: 'held', reason: 'provider_unavailable' }) }) });
+  const result = await previewCandidate({ requestId: 4, candidate: listing });
+  assert.deepEqual(result, { state: 'held', reason: 'provider_unavailable' });
+  let submits = 0;
+  const process = createAcquisitionRequestProcessor({
+    readRequest: () => oneOff, loadDetail: async () => catalogue, requireReleasePolicy: true,
+    discoverCandidates: async () => ({ state: 'candidates', requestId: 4, anidbId: 42, items: [listing] }),
+    previewCandidate, submitCandidate: async () => { submits++; },
+  });
+  assert.equal((await process({ requestId: 4 })).reason, 'release_preflight_unavailable');
+  assert.equal(submits, 0);
 });
 
 test('preflight exposes per-file correspondence without making it an acquisition gate', async () => {

@@ -151,6 +151,10 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     if (proofUntil > now()) return ed2k;
     registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
+    if (result?.state === 'held' &&
+        ['provider_unavailable', 'lookup_inconclusive'].includes(result.reason)) {
+      return { state: 'held', reason: 'provider_unavailable' };
+    }
     if (result?.state !== 'accepted' || result.fileId !== match.anidbFileId ||
         result.isCorrupted !== false || result.coverage?.length !== 1 ||
         result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return null;
