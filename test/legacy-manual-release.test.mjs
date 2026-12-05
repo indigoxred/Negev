@@ -53,7 +53,7 @@ function reserve(acquisitions, requestId, chosen, nowMs) {
   return attemptId;
 }
 
-async function oldRequest(source, scenario, { mode = 'manual', leftover, alreadyPlayable = false } = {}) {
+async function oldRequest(source, scenario, { mode = 'manual', leftover, alreadyPlayable = false, bonus = false } = {}) {
   const dbPath = path.join(source.root, `${scenario}.sqlite`);
   const requests = source.requests.openRequestLedger(dbPath);
   const acquisitions = source.acquisitions.openAcquisitionLedger(dbPath);
@@ -99,6 +99,12 @@ async function oldRequest(source, scenario, { mode = 'manual', leftover, already
         return {dbPath,requestId,originalId,leftoverId:result.attemptId,consumed};
       }
       leftoverId = reserve(acquisitions, requestId, { candidate: candidate(2), preview: preview(2) }, 1005);
+      if (bonus) {
+        const result = acquisitions.recordBonusPlan({ attemptId: leftoverId, hash: preview(2).torrentHash, nowMs: 1005,
+          files: [{ name: 'Extras/Bonus.mkv', size: 200, anidbId: 42, episodeIds: [2021],
+            kind: 'special', evidence: 'shoko_filename_prediction' }] });
+        assert.equal(result.state, 'planned');
+      }
       if (leftover !== 'reserved') {
         assert.equal(acquisitions.beginDispatch({ attemptId: leftoverId, nowMs: 1006 }).sendNow, true);
       }
@@ -286,5 +292,30 @@ test('cleanup preserves sent legacy attempts and a newer Manual reservation', as
     assert.deepEqual(acquisitions.getStart(attemptId), start);
     const result = acquisitions.beginDispatch({ attemptId, nowMs: now });
     assert.equal(result.sendNow, readyToSend);
+  });
+});
+
+test('v356 upgrade releases both claims for a proven-unsent Manual remainder with a bonus', async t => {
+  const source = await history(t, 'v0.0.356');
+  for (const mode of ['manual', 'auto']) await t.test(mode, async t => {
+    const { dbPath, requestId, originalId, leftoverId } = await oldRequest(source, mode, { leftover: 'reserved', bonus: true });
+    const { requests, acquisitions, db } = upgrade(t, dbPath);
+    const control = requests.getReleaseControl(requestId, now);
+    assert.equal(control.mode, 'manual');
+    assert.equal(acquisitions.getAttempt(originalId).status, 'torrent_observed');
+    assert.equal(acquisitions.getAttempt(leftoverId).status, 'released_pre_dispatch');
+    assert.equal(db.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(leftoverId).active, 0);
+    assert.equal(db.prepare('SELECT active FROM acquisition_bonus_files WHERE attempt_id=?').get(leftoverId).active, 0);
+    const release = picker(createReleaseSelection, requests, 2, now);
+    assert.equal(release.begin(requestId, mode, control.revision).state, 'updated');
+    assert.deepEqual(acquisitions.beginDispatch({ attemptId: leftoverId, nowMs: now }),
+      { state: 'held', reason: 'candidate_released' });
+  });
+  await t.test('uncertain dispatch keeps both claims', async t => {
+    const { dbPath, leftoverId } = await oldRequest(source, 'uncertain-bonus', { leftover: 'dispatch_unknown', bonus: true });
+    const { acquisitions, db } = upgrade(t, dbPath);
+    assert.equal(acquisitions.getAttempt(leftoverId).status, 'dispatch_unknown');
+    assert.equal(db.prepare('SELECT active FROM acquisition_target_claims WHERE attempt_id=?').get(leftoverId).active, 1);
+    assert.equal(db.prepare('SELECT active FROM acquisition_bonus_files WHERE attempt_id=?').get(leftoverId).active, 1);
   });
 });

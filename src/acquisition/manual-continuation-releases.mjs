@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { hasExternalAttemptHistory } from './account-deletion-releases.mjs';
 import { canonicalReleaseGuid, durableSelection } from './durable-release-candidate.mjs';
 import { requestOwnerActive } from './request-owner.mjs';
+import { hasAdvancedBonusClaims } from './bonus-pack-ledger.mjs';
 
 const validHash = hash => typeof hash === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(hash);
 
@@ -74,19 +75,18 @@ function findUnsentManualRemainders(db, requestId, control, nowMs, hasTable) {
     SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
     WHERE rt.request_id=? AND t.anidb_id=? AND t.anidb_id=c.anidb_id AND t.episode_id=c.episode_id
   ) AS requested FROM acquisition_target_claims c WHERE c.attempt_id=?`);
-  const bonus = db.prepare('SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? LIMIT 1');
   return later.filter(attempt => {
     const claims = claimScope.all(requestId, request.anidb_id, attempt.id);
     return (attempt.expected_hash === null || validHash(attempt.expected_hash)) &&
       claims.some(claim => claim.active) &&
       claims.every(claim => claim.requested && !selectedEpisodes.has(claim.episode_id)) &&
-      !bonus.get(attempt.id) && !hasExternalAttemptHistory(db, hasTable, attempt.id);
+      !hasAdvancedBonusClaims(db, attempt.id, nowMs) && !hasExternalAttemptHistory(db, hasTable, attempt.id);
   }).map(attempt => ({ attemptId: attempt.id, choiceAttemptId: original?.id ?? null }));
 }
 
 // Called in the acquisition startup write transaction. Release only an old
 // follow-on whose scope lies outside the exact retained Manual receipt.
-export function repairUnsentManualRemainders(db, readReleaseControl, nowMs) {
+export function repairUnsentManualRemainders(db, readReleaseControl, nowMs, deactivateBonuses) {
   if (!db.prepare('PRAGMA table_info(requests)').all().some(column => column.name === 'release_control')) return;
   const requestIds = db.prepare(`SELECT DISTINCT r.id FROM requests r JOIN acquisition_attempts a ON a.request_id=r.id
     WHERE r.cancelled_ms IS NULL AND a.status='reserved' AND a.torrent_hash IS NULL
@@ -105,6 +105,7 @@ export function repairUnsentManualRemainders(db, readReleaseControl, nowMs) {
     for (const { attemptId, choiceAttemptId } of findUnsentManualRemainders(db, id, control, nowMs, hasTable)) {
       release.run(attemptId, nowMs);
       deactivate.run(attemptId);
+      deactivateBonuses(attemptId, nowMs);
       receipt.run(attemptId, choiceAttemptId);
     }
   }

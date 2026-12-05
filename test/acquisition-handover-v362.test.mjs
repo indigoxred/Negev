@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisition-request-processor.mjs';
+import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+
+for (const [title, name, accepted] of [
+  ['Example', 'Example S00E21 [1920x1080].mkv', true],
+  ['Example', '1920x1080/Example S00E21.mkv', true],
+  ['Example', 'Example S00E21.mkv', true],
+  ['Takt Op. Destiny', 'Takt Op. Destiny S00E21.mkv', true],
+  ['Takt Op. Destiny', 'Takt Op. Destiny S00E21 [NCOP1].mkv', false],
+  ['Example', 'Example S00E21 [2x01].mkv', false],
+  ['Example', 'Example - NCOP1.mkv', true],
+]) test(`ordinary pack classifies Special or clip safely: ${name}`, async t => {
+  const worker = await fixture(t, { title, completed: true, registered: true, specials: [21], requested: [1, 2], items: [{
+    ...release('batch', `[G] ${title} Complete Batch 1080p`),
+    names: [`${title} S01E01.mkv`, `${title} S01E02.mkv`, name],
+  }] });
+  const outcome = await worker.run();
+  if (!accepted) {
+    assert.equal(outcome.state, 'held');
+    assert.deepEqual(worker.added, []);
+    assert.deepEqual(worker.started, []);
+    return;
+  }
+  assert.equal(outcome.state, 'stopped_observed', JSON.stringify({ outcome, previews: worker.previews }));
+  worker.reopen();
+  assert.equal((await worker.runStart(outcome.attemptId)).state, 'start_unknown');
+  assert.equal(worker.startPriorities[0].find(file => file.name === name).priority, 0);
+});
+
+test('a disappeared sole release restores cancellation and releases the proven-unsent target after reopen', async t => {
+  let visible = true;
+  const worker = await fixture(t, { items: [release('old', '[G] Example - 01 1080p')],
+    visibleCandidate: () => visible, readVersion: () => { throw new TypeError('synthetic connection failure'); },
+  });
+  const first = await worker.run();
+  assert.equal(first.state, 'held');
+  const reserved = worker.acquisitions.getAttempt(1);
+  assert.equal(reserved.status, 'reserved');
+  assert.equal(reserved.torrentHash, null);
+  assert.deepEqual(worker.added, []);
+  visible = false;
+  worker.reopen();
+  for (let pass = 1; pass <= 3; pass++) {
+    worker.setClock(NOW + pass * 300_000);
+    const result = await worker.run({ pass });
+    assert.equal(result.reason, 'no_release_candidates');
+  }
+  assert.equal(worker.acquisitions.getAttempt(1).status, 'released_pre_dispatch');
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, true);
+  assert.equal(worker.requests.cancelRequest({ requesterId: 1, requestId: worker.requestId, nowMs: NOW + 900_000 }).state, 'cancelled');
+  const another = worker.requests.submit({ requesterId: 2, requestKey: 'other', nowMs: NOW + 900_000,
+    intent: { state: 'ready', kind: 'series', anidbId: 42, title: 'Example', monitorFuture: false, episodeIds: [1001] } });
+  assert.equal(worker.acquisitions.reserve({ requestId: another.requestId, episodeIds: [1001], nowMs: NOW + 900_000,
+    candidate: { indexerId: 3, guid: 'other-release' } }).state, 'reserved');
+});
+
+
+test('an incomplete search cannot release an unsent reservation, and a returning release gets one fresh attempt', async t => {
+  let visible = true, connected = false;
+  const worker = await fixture(t, { items: [release('returning', '[G] Example - 01 1080p')],
+    visibleCandidate: () => visible, readVersion: () => {
+      if (!connected) throw new TypeError('synthetic connection failure');
+      return new Response('v5.3.0');
+    },
+  });
+  await worker.run();
+  assert.equal(worker.acquisitions.getAttempt(1).status, 'reserved');
+  visible = false;
+  worker.reopen();
+  let recoveryCalls = 0;
+  const incomplete = createAcquisitionRequestProcessor({
+    readRequest: id => worker.requests.getRequest(id),
+    readReleaseControl: worker.requests.getReleaseControl.bind(worker.requests),
+    discoverCandidates: async ({ requestId }) => ({ state: 'candidates', requestId,
+      anidbId: 42, items: [], searchIncomplete: true }),
+    previewCandidate: async () => { throw Error('unexpected inspection'); },
+    loadDetail: async () => worker.detail,
+    submitCandidate: async () => { throw Error('unexpected submit'); },
+    releaseUnlistedRequestReservations: input => {
+      recoveryCalls++;
+      return worker.acquisitions.releaseUnlistedRequestReservations(input);
+    }, now: () => NOW + 1,
+  });
+  await incomplete({ requestId: worker.requestId });
+  assert.equal(recoveryCalls, 0);
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, false);
+  worker.setClock(NOW + 300_000);
+  assert.equal((await worker.run({ pass: 2 })).reason, 'no_release_candidates');
+  assert.equal(worker.acquisitions.getAttempt(1).status, 'released_pre_dispatch');
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, true);
+  worker.reopen();
+  visible = connected = true;
+  worker.setClock(NOW + 600_000);
+  const result = await worker.run({ pass: 3 });
+  assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+  assert.notEqual(result.attemptId, 1);
+  assert.equal(worker.added.length, 1);
+  assert.equal(worker.requests.getRequest(worker.requestId).canCancel, false);
+});

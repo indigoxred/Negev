@@ -3,7 +3,7 @@ import { selectMissingFiles } from './select-missing-files.mjs';
 import { pendingRecognitionSql } from './recognition-release-sql.mjs';
 import { canonicalReleaseGuid } from './durable-release-candidate.mjs';
 import { MAX_ACQUISITION_VIDEOS, MAX_ACQUISITION_TARGETS } from './torrent-file-limits.mjs';
-import { createBonusPackLedger } from './bonus-pack-ledger.mjs';
+import { createBonusPackLedger, hasAdvancedBonusClaims } from './bonus-pack-ledger.mjs';
 import { createTorrentSelectionLedger } from './torrent-selection-ledger.mjs';
 import { createHash } from 'node:crypto';
 import { releaseReservationGate, readReleaseControl, sameReleaseFiles } from './release-control.mjs';
@@ -14,7 +14,8 @@ import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { requestAccessHold } from './request-owner.mjs';
 import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
   ORPHANED_PRESTART_REVIEW } from './orphaned-prestart-attempts.mjs';
-import { initializeAccountDeletionReleases, repairDeletedAccountReservations } from './account-deletion-releases.mjs';
+import { initializeAccountDeletionReleases, isUnsentAccountReservation,
+  repairDeletedAccountReservations } from './account-deletion-releases.mjs';
 import { initializeManualContinuationReleases, repairUnsentManualRemainders } from './manual-continuation-releases.mjs';
 import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, installRequestGroupSchema,
   getSelectedExtraTargets, hasSelectedPackExtras, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
@@ -122,6 +123,9 @@ export function openAcquisitionLedger(dbPath) {
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_unlisted_pack_releases (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       recorded_ms INTEGER NOT NULL CHECK(recorded_ms>=0)
+    ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS acquisition_unlisted_releases (
+      attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_releases(attempt_id) ON DELETE CASCADE
     ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_dispatch_refusals (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
@@ -256,7 +260,7 @@ export function openAcquisitionLedger(dbPath) {
       recordBonusPlanInTransaction: bonuses.recordBonusPlanInTransaction,
     });
     repairDeletedAccountReservations(db, transact);
-    transact(() => repairUnsentManualRemainders(db, readReleaseControl, Date.now()));
+    transact(() => repairUnsentManualRemainders(db, readReleaseControl, Date.now(), bonuses.deactivateBonuses));
   } catch(error) { db.close();throw error; }
   const requestRow = db.prepare('SELECT id,anidb_id,status FROM requests WHERE id=?');
   const selectedExtraReady = db.prepare(`SELECT 1 FROM requests r WHERE r.id=?
@@ -302,6 +306,7 @@ export function openAcquisitionLedger(dbPath) {
           EXISTS (SELECT 1 FROM acquisition_unsent_replacements u WHERE u.attempt_id=a.id) OR
           EXISTS (SELECT 1 FROM acquisition_account_deletion_releases d WHERE d.attempt_id=a.id) OR
           EXISTS (SELECT 1 FROM acquisition_manual_continuation_releases m WHERE m.attempt_id=a.id) OR
+          EXISTS (SELECT 1 FROM acquisition_unlisted_releases u WHERE u.attempt_id=a.id) OR
           EXISTS (SELECT 1 FROM acquisition_unlisted_pack_releases p
             WHERE p.attempt_id=a.id AND p.recorded_ms=released.released_ms)))) AND NOT EXISTS
       (SELECT 1 FROM acquisition_dispatch_refusals d JOIN acquisition_releases released
@@ -348,6 +353,8 @@ export function openAcquisitionLedger(dbPath) {
   const touchAttempt = db.prepare('UPDATE acquisition_attempts SET updated_ms=? WHERE id=?');
   const findRelease = db.prepare('SELECT released_ms FROM acquisition_releases WHERE attempt_id=?');
   const findUnsentReplacement = db.prepare('SELECT 1 FROM acquisition_unsent_replacements WHERE attempt_id=?');
+  const findUnlistedRelease = db.prepare('SELECT 1 FROM acquisition_unlisted_releases WHERE attempt_id=?');
+  const recordUnlistedRelease = db.prepare('INSERT INTO acquisition_unlisted_releases(attempt_id) VALUES (?)');
   const findUnlistedPackRelease = db.prepare('SELECT 1 FROM acquisition_unlisted_pack_releases WHERE attempt_id=?');
   const findManualContinuationRelease = db.prepare('SELECT 1 FROM acquisition_manual_continuation_releases WHERE attempt_id=?');
   const findAccountDeletionRelease = db.prepare('SELECT 1 FROM acquisition_account_deletion_releases WHERE attempt_id=?');
@@ -400,7 +407,7 @@ export function openAcquisitionLedger(dbPath) {
       const prior=candidateRow.get(candidate.indexerId,digest);
       if (!prior || prior.anidb_id !== anidbId || prior.status !== 'reserved' ||
           prior.torrent_hash !== null || !findRelease.get(prior.id)) return digest;
-      if (findUnsentReplacement.get(prior.id) || findUnlistedPackRelease.get(prior.id) ||
+      if (findUnsentReplacement.get(prior.id) || findUnlistedPackRelease.get(prior.id) || findUnlistedRelease.get(prior.id) ||
           findManualContinuationRelease.get(prior.id)) {
         digest = hashIdentity(['unsent-replacement-retry-v1', anidbId, guid, prior.id]);
       } else if (findAccountDeletionRelease.get(prior.id)) {
@@ -609,6 +616,36 @@ export function openAcquisitionLedger(dbPath) {
         if (control.mode !== 'auto' || control.phase !== 'consumed') return null;
         if (!releaseUnsentBoundPack({ requestId, candidates, nowMs, fallback })) return null;
         return getRequestGroupPack(db, requestId, nowMs);
+      });
+    },
+    releaseUnlistedRequestReservations({ requestId, searchedEpisodeIds, searchStartedMs, nowMs }) {
+      if (!validId(requestId) || !validTime(searchStartedMs) || !validTime(nowMs) || nowMs < searchStartedMs ||
+          !Array.isArray(searchedEpisodeIds) || !searchedEpisodeIds.length || searchedEpisodeIds.length > 10 ||
+          searchedEpisodeIds.some(id => !validId(id))) throw new TypeError('Invalid unlisted request recovery');
+      return transact(() => {
+        const request = requestRow.get(requestId);
+        if (request?.status !== 'held' || requestAccessHold(db, requestId, false)) return 0;
+        const control = readReleaseControl(db, requestId, nowMs);
+        if (control.mode !== 'auto' || control.phase !== 'consumed') return 0;
+        const attempts = db.prepare(`SELECT a.id,a.status,a.torrent_hash FROM acquisition_attempts a
+          WHERE a.request_id=? AND a.anidb_id=? AND a.status='reserved' AND a.updated_ms<=?
+            AND a.torrent_hash IS NULL
+            AND NOT EXISTS (SELECT 1 FROM acquisition_releases r WHERE r.attempt_id=a.id)
+            AND NOT EXISTS (SELECT 1 FROM request_group_extras e WHERE e.pack_attempt_id=a.id)
+            AND EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)`)
+          .all(requestId, request.anidb_id, searchStartedMs);
+        const scope = new Set(searchedEpisodeIds);
+        let released = 0;
+        for (const attempt of attempts) {
+          if (!activeAttemptEpisodes.all(attempt.id).every(row => scope.has(row.episode_id)) ||
+              !isUnsentAccountReservation(db, hasTable, attempt) || hasAdvancedBonusClaims(db, attempt.id, nowMs)) continue;
+          insertRelease.run(attempt.id, nowMs);
+          recordUnlistedRelease.run(attempt.id);
+          deactivateClaims.run(attempt.id);
+          bonuses.deactivateBonuses(attempt.id, nowMs);
+          released++;
+        }
+        return released;
       });
     },
     // A read-only preflight shortcut. An active claim blocks another release
