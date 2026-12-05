@@ -620,7 +620,7 @@ export function openAcquisitionLedger(dbPath) {
     },
     releaseUnlistedRequestReservations({ requestId, searchedEpisodeIds, searchStartedMs, nowMs }) {
       if (!validId(requestId) || !validTime(searchStartedMs) || !validTime(nowMs) || nowMs < searchStartedMs ||
-          !Array.isArray(searchedEpisodeIds) || !searchedEpisodeIds.length || searchedEpisodeIds.length > 10 ||
+          !Array.isArray(searchedEpisodeIds) || !searchedEpisodeIds.length || searchedEpisodeIds.length > 2_000 ||
           searchedEpisodeIds.some(id => !validId(id))) throw new TypeError('Invalid unlisted request recovery');
       return transact(() => {
         const request = requestRow.get(requestId);
