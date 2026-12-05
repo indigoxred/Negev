@@ -57,6 +57,13 @@ function snapshot(z) {
   } finally { db.close(); }
 }
 
+function latestLibraryProofMs(z) {
+  const db = new DatabaseSync(z.x.config.dbPath, { readOnly: true });
+  try {
+    return db.prepare('SELECT MAX(verified_ms) AS checkedMs FROM file_availability_proofs').get().checkedMs;
+  } finally { db.close(); }
+}
+
 async function seedFiles(z) {
   for (const fileId of [51, 52]) assert.equal((await z.s.refreshShokoFile(fileId)).state, 'recorded_file');
   z.clock(600);
@@ -156,6 +163,7 @@ for (const catchUp of ['exact refresh', 'inventory page']) test(
     await api.start();
     for (let i = 0; i < 4; i++) await z.s.tickTitleCheck();
     const before = snapshot(z);
+    const oldLibraryProof = latestLibraryProofMs(z);
     assert.equal(before.titleProofs.length, 1);
     assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
     z.clock(700);
@@ -177,6 +185,7 @@ for (const catchUp of ['exact refresh', 'inventory page']) test(
       for (const id of [51, 52]) await z.s.refreshShokoFile(id);
     }
     assert.deepEqual(snapshot(z).titleProofs, before.titleProofs);
+    assert.equal(latestLibraryProofMs(z), oldLibraryProof, 'Shoko corroboration alone cannot renew Plex evidence');
     assert.deepEqual(await api.counts(), { detail: 1, library: 1 });
     await z.reopen();
     assert.deepEqual(await (await client(z)).counts(), { detail: 1, library: 1 });
@@ -186,8 +195,11 @@ for (const catchUp of ['exact refresh', 'inventory page']) test(
     assert.equal(completed.generation, waiting.generation);
     assert.equal(completed.state, 'done');
     assert.equal(completed.recentAvailableCount, 1);
+    assert.equal(latestLibraryProofMs(z), 310_000, 'a successful exact Plex check renews playback evidence');
     z.clock(1_800_601);
-    assert.equal((await api.counts()).library, 0, 'corroboration did not extend playback evidence');
+    assert.equal((await api.counts()).library, 1, 'expiry of the previous proof does not erase the renewed proof');
+    z.clock(2_110_001);
+    assert.equal((await api.counts()).library, 0, 'the renewed proof still expires at the configured limit');
   } finally { await z.finish(); }
 });
 
