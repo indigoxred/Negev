@@ -328,10 +328,8 @@ export async function processShokoRescan({ item, ledger, importRoot,
         ? movedResume.missCheckpoint.witnesses : null;
       const witnessed = Array.isArray(priorMisses) && priorMisses.length <= locations.length;
       const witnesses = witnessed ? [...priorMisses] : [];
-      const snapshot = (batch) => {
-        const reads = new Map();
-        return Promise.all(batch.map(row => directoryWitness(shokoMount.localRoot, row.filePath, reads)));
-      };
+      const snapshot = (batch, reads = new Map()) =>
+        Promise.all(batch.map(row => directoryWitness(shokoMount.localRoot, row.filePath, reads)));
       const exclude = async ({ filePath }) => {
         try {
           const current = await lstat(filePath, { bigint: true });
@@ -353,13 +351,14 @@ export async function processShokoRescan({ item, ledger, importRoot,
         missCheckpoint = { key: checkpointKey, witnesses: [] };
         return false;
       };
+      const pauseWitnesses = () => {
+        missCheckpoint = { key: checkpointKey, witnesses };
+        return false;
+      };
       const firstUnchecked = witnesses.length;
       for (let offset = firstUnchecked; offset < locations.length; offset += RECHECK_PATHS_PER_BATCH) {
         if (offset !== firstUnchecked && (Math.max(performance.now() - checkStarted, now() - checkClock) >= PROBE_MS ||
-            !canRead())) {
-          missCheckpoint = { key: checkpointKey, witnesses };
-          return false;
-        }
+            !canRead())) return pauseWitnesses();
         const batch = locations.slice(offset, offset + RECHECK_PATHS_PER_BATCH);
         const before = witnessed ? await snapshot(batch) : null;
         const excluded = await Promise.all(batch.map(exclude));
@@ -378,12 +377,20 @@ export async function processShokoRescan({ item, ledger, importRoot,
         batch.forEach(({ key }, i) => { if (!excluded[i]) probeProgress.delete(key); });
         return restartWitnesses();
       }
-      // Confirm earlier negatives against the live namespace after the
-      // last batch, not against stale locations carried over from Shoko.
+      // An already-started file probe may consume the rest of the turn.
+      // Keep its evidence so the next turn only has to refresh the names.
+      if (witnessed && firstUnchecked < locations.length && !canRead()) return pauseWitnesses();
+      // Directory reads have their own small soft budget. In particular a
+      // slow final provider lookup must not prevent this filesystem fence.
+      const replayStarted = performance.now();
+      const replayClock = now();
+      const replayReads = new Map();
       for (let offset = 0; offset < firstUnchecked; offset += RECHECK_PATHS_PER_BATCH) {
-        if (!canRead()) return restartWitnesses();
+        if (offset && Math.max(performance.now() - replayStarted, now() - replayClock) >= PROBE_MS) {
+          return pauseWitnesses();
+        }
         const batch = locations.slice(offset, Math.min(firstUnchecked, offset + RECHECK_PATHS_PER_BATCH));
-        const current = await snapshot(batch);
+        const current = await snapshot(batch, replayReads);
         if (current.some((signature, i) => !signature || signature !== witnesses[offset + i])) {
           batch.forEach(({ key }, i) => {
             if (current[i] !== witnesses[offset + i]) probeProgress.delete(key);

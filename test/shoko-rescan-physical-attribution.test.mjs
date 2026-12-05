@@ -760,9 +760,13 @@ for (const knownId of [false, true]) {
   });
 }
 
-for (const addHardlink of [false, true]) {
-  test('bounded final Shoko recheck ' + (addHardlink ? 'rechecks a directory that gains a hardlink' :
-    'reaches later locations after restarting through two slow batches'), async () => {
+for (const [scenario, addHardlink, slowLast] of [
+  ['reaches later locations after restarting through two slow batches', false, false],
+  ['rechecks a directory that gains a hardlink', true, false],
+  ['continues after the last negative itself exhausts the turn', false, true],
+  ['rechecks a hardlink added after the last negative exhausted the turn', true, true],
+]) {
+  test('bounded final Shoko recheck ' + scenario, async () => {
     const x = await fixture({ count: 1 });
     let ledger = x.rescan;
     const originalLstat = fs.lstat;
@@ -784,10 +788,13 @@ for (const addHardlink of [false, true]) {
       let timeMs = 1_000_000;
       const lastLocation = path.join(x.root, dirs.at(-1), name);
       const secondSlowLocation = path.join(x.root, dirs[8], name);
-      let sawLast = false;
+      let lastProbes = 0;
       fs.lstat = async (file, ...args) => {
         if (file === firstMiss || file === secondSlowLocation) timeMs += 2_100;
-        if (file === lastLocation) sawLast = true;
+        if (file === lastLocation) {
+          lastProbes++;
+          if (slowLast) timeMs += 8_100;
+        }
         return originalLstat(file, ...args);
       };
       syncBuiltinESMExports();
@@ -818,12 +825,18 @@ for (const addHardlink of [false, true]) {
       };
       assert.equal((await tick()).reason, 'shoko_recovery_continuation');
       assert.equal((await tick()).reason, 'shoko_recovery_continuation');
-      assert.equal(sawLast, false);
+      assert.equal(lastProbes, 0);
       assert.equal(ledger.getFile(x.attemptId, video.name), null);
-      if (addHardlink) await link(published, firstMiss);
+      if (addHardlink && !slowLast) await link(published, firstMiss);
       assert.equal((await tick()).reason, 'shoko_recovery_continuation');
       let result = await tick();
-      assert.equal(sawLast, true);
+      if (slowLast) {
+        assert.equal(result.reason, 'shoko_recovery_continuation');
+        assert.equal(ledger.getFile(x.attemptId, video.name), null);
+        if (addHardlink) await link(published, firstMiss);
+        result = await tick();
+      }
+      assert.equal(lastProbes, 1);
       if (addHardlink) {
         assert.equal(result.reason, 'shoko_recovery_continuation');
         assert.equal(ledger.getFile(x.attemptId, video.name), null);
