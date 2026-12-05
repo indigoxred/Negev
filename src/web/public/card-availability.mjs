@@ -32,6 +32,9 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
   if (Number.isSafeInteger(coverage.declaredTotal) && coverage.declaredTotal > total) {
     return enrich({text: 'Episode list incomplete · '+verified+'/'+total+' listed playable',state:'partial'});
   }
+  if (coverage.legacyRoster === true && verified > 0) {
+    return enrich({text:`${verified} episode${verified===1?'':'s'} verified in Plex`,state:'available'});
+  }
   if((ongoing||upcoming>0||coverage.undated>0)&&aired>0){
     return enrich(verifiedAired===aired?{text:`All ${aired} aired episodes available`,state:'available'}:
       verifiedAired>0?{text:`Partial · ${verifiedAired}/${aired} aired available`,state:'partial'}:

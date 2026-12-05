@@ -22,8 +22,11 @@ const movieComponent = (detail, episode) => detail.kind === 'movie' && episode.t
 function releaseTiming(detail, episode, today) {
   const episodeDate = parsePartialDate(episode.airDate);
   if (episode.airDate && !episodeDate) return null;
-  const datedFilm = detail.kind === 'movie' && episode.type === 'Episode' && episodeDate;
+  const film = detail.kind === 'movie' && episode.type === 'Episode';
+  const datedFilm = film && episodeDate;
   const titleStart = parsePartialDate(detail.airDate, !datedFilm);
+  if (film && !datedFilm && (!titleStart || detail.complete !== true ||
+      detail.episodes.filter(entry => entry.type === 'Episode').length !== 1)) return null;
   let earliestSafeDay = titleStart?.last;
   // Use the exact edition date to resolve an enclosing title period. A date
   // outside that partial period provides contradictory catalogue evidence.
@@ -33,8 +36,7 @@ function releaseTiming(detail, episode, today) {
   }
   if (datedFilm) {
     const end = parsePartialDate(detail.endDate);
-    if (!titleStart || (detail.endDate != null && (!end || end.last < titleStart.first)) ||
-        episodeDate.last < titleStart.first) return null;
+    if (!titleStart || (detail.endDate != null && (!end || end.last < titleStart.first))) return null;
   }
   const scheduled = [episodeDate?.last, earliestSafeDay].filter(Boolean).sort().at(-1);
   return { datedFilm: Boolean(datedFilm), due: scheduled > today ? scheduled : null };
@@ -89,17 +91,21 @@ async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEp
       new Set(page.episodes.map(row => row.id)).size !== page.episodes.length) return null;
   const episodes = new Map(page.episodes.map(row => [row.id, row]));
   const missing = [...new Set(episodeIds)].filter(id => !episodes.has(id));
-  if (missing.length === 0 || page.complete === true) return { detail: page, episodes };
+  const hasEnoughEvidence = () => page.kind !== 'movie' || page.complete === true || episodeIds.every(id => {
+    const entry = episodes.get(id);
+    return entry?.type !== 'Episode' || Boolean(entry.airDate);
+  });
+  if (page.complete === true || missing.length === 0 && hasEnoughEvidence()) return { detail: page, episodes };
   // Exact reads save the whole-title walk for narrow selections. A missing
   // exact response can still be resolved through the bounded historical path.
-  if (readEpisode && missing.length <= 8) {
+  if (readEpisode && missing.length > 0 && missing.length <= 8) {
     for (const episodeId of missing) {
       const row = await readEpisode({ anidbId, episodeId });
       if (row === null || row === undefined) break;
       if (row.id !== episodeId) return null;
       episodes.set(episodeId, row);
     }
-    if (missing.every(id => episodes.has(id))) return { detail: page, episodes };
+    if (missing.every(id => episodes.has(id)) && hasEnoughEvidence()) return { detail: page, episodes };
   }
   const detail = await collectAniDbDetail({ anidbId,
     loadPage: args => args.page === 1 ? page : loadPage(args) });

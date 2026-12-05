@@ -15,6 +15,7 @@ export function cachedRegularCoverage({index,verifiedIds,asOf}) {
   if (index.kind === 'series' && Number.isSafeInteger(index.episodeCount) && index.episodeCount > episodes.length && index.episodeCount <= 10000) {
     separate.declaredTotal = index.episodeCount;
   }
+  if (index.legacyRoster === true) separate.legacyRoster = true;
   if (index.kind === 'movie') separate.filmAvailable = filmEditionAvailable(episodes, verifiedIds);
   return {...separate,...(['series','movie'].includes(index.kind)?{kind:index.kind}:{}),total:episodes.length,verified:episodes.filter(e=>verifiedIds.has(e.id)).length,aired:schedule.aired,verifiedAired:schedule.verifiedAired,upcoming:schedule.upcoming,undated:schedule.undated};
 }

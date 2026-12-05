@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,24 @@ import { catalogueAvailability } from '../src/web/public/card-availability.mjs';
 const regular = (id, number, title = '') => ({ id, number, title, type: 'Episode', airDate: '2025-01-01' });
 const record = { kind: 'series', episodes: [regular(101, 1), regular(103, 2),
   { id: 102, number: 1, type: 'Special', airDate: '2025-06-07' }] };
+
+test('a legacy roster keeps positive proof without implying the declared count was satisfied', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'negev-library-index-legacy-'));
+  const dbPath = join(root, 'library.sqlite');
+  const index = openLibraryEpisodeIndex(dbPath, { now: () => 1000 });
+  t.after(async () => { index.close(); await rm(root, { force: true, recursive: true }); });
+  const old = new DatabaseSync(dbPath);
+  try {
+    old.prepare('INSERT INTO library_episode_indexes VALUES (?,?,?)').run(21, 1000, JSON.stringify({
+      kind: 'series', totalEntries: 1, regularEpisodes: [regular(101, 1)], regularIds: [101], specialEpisodes: [],
+    }));
+  } finally { old.close(); }
+  const card = () => catalogueAvailability({ state: 'in_library', regularCoverage:
+    cachedRegularCoverage({ index: index.get(21), verifiedIds: new Set([101]), asOf: '2026-12-05' }) });
+  assert.equal(card().text, '1 episode verified in Plex');
+  assert.equal(index.put(21, { kind: 'series', episodeCount: 2, episodes: [regular(101, 1)] }), true);
+  assert.match(card().text, /Episode list incomplete/);
+});
 
 test('background catalogue indexing persists coverage for untouched library titles across restart', async t => {
   const root = await mkdtemp(join(tmpdir(), 'negev-library-index-'));

@@ -28,8 +28,12 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
   return {
     get(id) {
       const row = find.get(id);
-      return row && row.observed_ms <= now() && now() - row.observed_ms < 7 * day
-        ? JSON.parse(row.episodes_json) : null;
+      if (!row || row.observed_ms > now() || now() - row.observed_ms >= 7 * day) return null;
+      const index = JSON.parse(row.episodes_json);
+      // Older compact rows did not retain the declared count. Keep their
+      // positive evidence visible while the usual paced refresh replaces them.
+      return index.kind === 'series' && !('episodeCount' in index)
+        ? { ...index, legacyRoster: true } : index;
     },
     needsRefresh(id) {
       const row = find.get(id);
@@ -59,7 +63,7 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
         if (type === 'Credit' || type === 'Trailer') supplementalIds.push(id);
       }
       const index = { kind: record.kind,
-        ...(Number.isSafeInteger(record.episodeCount) ? { episodeCount: record.episodeCount } : {}),
+        episodeCount: Number.isSafeInteger(record.episodeCount) ? record.episodeCount : null,
         totalEntries: record.episodes.length, regularEpisodes, specialEpisodes,
         regularIds: regularEpisodes.map(episode => episode.id), supplementalIds };
       if (save.run(id, observedMs, JSON.stringify(index)).changes === 1) clearRetry.run(id);
