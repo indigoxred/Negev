@@ -802,6 +802,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       releaseTitle: selected.candidate.title,
       trustedTitle: selected.preview.identityTitle ?? detail.title,
       allowTitleMetadataVariation: selected.preview.shokoPreview === 'exact' }, offlineLookup);
+    if (registered && !freshPlan) return held('provider_unavailable');
     if (freshPlan?.reason === 'provider_unavailable') return freshPlan;
     if (freshPlan?.state !== 'planned_targets' ||
         JSON.stringify(freshPlan.episodeIds) !==
