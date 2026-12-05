@@ -262,7 +262,7 @@ export function openAcquisitionLedger(dbPath) {
     repairDeletedAccountReservations(db, transact);
     transact(() => repairUnsentManualRemainders(db, readReleaseControl, Date.now(), bonuses.deactivateBonuses));
   } catch(error) { db.close();throw error; }
-  const requestRow = db.prepare('SELECT id,anidb_id,status FROM requests WHERE id=?');
+  const requestRow = db.prepare('SELECT id,anidb_id,status FROM requests WHERE id=? AND cancelled_ms IS NULL');
   const selectedExtraReady = db.prepare(`SELECT 1 FROM requests r WHERE r.id=?
     AND ${selectedExtraReadySql(db, 'r')}`);
   const attemptForRequest = db.prepare(`SELECT 1 AS present
@@ -618,8 +618,9 @@ export function openAcquisitionLedger(dbPath) {
         return getRequestGroupPack(db, requestId, nowMs);
       });
     },
-    releaseUnlistedRequestReservations({ requestId, searchedEpisodeIds, searchStartedMs, nowMs }) {
-      if (!validId(requestId) || !validTime(searchStartedMs) || !validTime(nowMs) || nowMs < searchStartedMs ||
+    releaseUnlistedRequestReservations({ requestId, searchedEpisodeIds, searchStartedMs, emptyQuerySinceMs, nowMs }) {
+      if (!validId(requestId) || !validTime(searchStartedMs) || !validTime(emptyQuerySinceMs) ||
+          !validTime(nowMs) || nowMs < searchStartedMs || nowMs < emptyQuerySinceMs ||
           !Array.isArray(searchedEpisodeIds) || !searchedEpisodeIds.length || searchedEpisodeIds.length > 2_000 ||
           searchedEpisodeIds.some(id => !validId(id))) throw new TypeError('Invalid unlisted request recovery');
       return transact(() => {
@@ -629,11 +630,11 @@ export function openAcquisitionLedger(dbPath) {
         if (control.mode !== 'auto' || control.phase !== 'consumed') return 0;
         const attempts = db.prepare(`SELECT a.id,a.status,a.torrent_hash FROM acquisition_attempts a
           WHERE a.request_id=? AND a.anidb_id=? AND a.status='reserved' AND a.updated_ms<=?
-            AND a.torrent_hash IS NULL
+            AND a.updated_ms<? AND a.torrent_hash IS NULL
             AND NOT EXISTS (SELECT 1 FROM acquisition_releases r WHERE r.attempt_id=a.id)
             AND NOT EXISTS (SELECT 1 FROM request_group_extras e WHERE e.pack_attempt_id=a.id)
             AND EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)`)
-          .all(requestId, request.anidb_id, searchStartedMs);
+          .all(requestId, request.anidb_id, searchStartedMs, emptyQuerySinceMs);
         const scope = new Set(searchedEpisodeIds);
         let released = 0;
         for (const attempt of attempts) {
@@ -1501,6 +1502,7 @@ export function openAcquisitionLedger(dbPath) {
         if (nowMs < row.updated_ms) return held('time_before_last_transition');
         if (row.status === 'reserved' && !row.expected_hash) return held('torrent_not_prepared');
         if (row.status === 'reserved') {
+          if (requestRow.get(row.request_id)?.status !== 'held') return held('request_missing');
           const accessHold = requestAccessHold(db, row.request_id, restricted);
           if (accessHold) return held(accessHold);
           const consentHold = dispatchReleaseHold(row, nowMs);

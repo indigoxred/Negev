@@ -104,7 +104,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     return collectAniDbDetail({anidbId,loadPage});
   };
   const readRequest=id=>requests.getRequest(id);const inspected=[],previews=[];
-  const createDiscovery=()=>createRequestCandidateDiscovery({readRequest,loadDetail,releaseQueries,pause:async()=>{},
+  const createDiscovery=()=>createRequestCandidateDiscovery({readRequest,loadDetail,releaseQueries,now:()=>clock,pause:async()=>{},
     searchReleases:async()=>({state:'candidates',items:searchRows.filter(visibleCandidate).map(c=>({...c,evidence:'unverified'}))})});
   let discovery = createDiscovery();
   const discoverCandidates = input => discovery(input);

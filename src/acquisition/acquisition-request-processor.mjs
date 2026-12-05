@@ -249,14 +249,16 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     if (found.items.length === 0) {
       if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
-      if (!packGroup && !anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true) {
+      if (!packGroup && !anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true &&
+          Number.isSafeInteger(found.emptyQuerySinceMs) && found.emptyQuerySinceMs >= 0) {
         // A completed series search includes the broad title and season-pack
         // queries. An Airing search with over ten targets checks one exact
         // episode this turn and only that target may use the empty result.
         const searchedEpisodeIds = request.kind === 'movie' ||
           found.releaseState === 'completed' || missingIds.length <= 10
           ? missingIds : [searchTargetEpisodeId];
-        try { releaseUnlistedRequestReservations?.({ requestId, searchedEpisodeIds, searchStartedMs, nowMs: now() }); }
+        try { releaseUnlistedRequestReservations?.({ requestId, searchedEpisodeIds, searchStartedMs,
+          emptyQuerySinceMs: found.emptyQuerySinceMs, nowMs: now() }); }
         catch (error) { return heldAfter(error, 'request_unavailable'); }
       }
       return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
