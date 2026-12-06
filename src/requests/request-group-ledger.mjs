@@ -75,9 +75,13 @@ function unfinishedRequestSql(db) {
 
 // A verified pack copy fulfilled this exact child. A later submission can
 // request a missing copy again without reactivating the historical child.
-function fulfilledPackChildSql(db, requestAlias) {
-  return `EXISTS (SELECT 1 FROM request_group_extras fulfilled WHERE fulfilled.request_id=${requestAlias}.id
-    AND fulfilled.pack_attempt_id IS NOT NULL AND ${packBonusStatusSql(db, 'fulfilled', 'playable')})`;
+function fulfilledPackChildSql(db, requestAlias, targetId = null) {
+  const proof = `EXISTS (SELECT 1 FROM request_group_extras fulfilled
+    WHERE fulfilled.request_id=${requestAlias}.id AND fulfilled.anidb_id=${requestAlias}.anidb_id
+      AND fulfilled.episode_id=${targetId ?? 't.episode_id'} AND fulfilled.pack_attempt_id IS NOT NULL
+      AND ${packBonusStatusSql(db, 'fulfilled', 'playable')})`;
+  return targetId !== null ? proof : `(${requestAlias}.episode_key<>'' AND NOT EXISTS (SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
+    WHERE rt.request_id=${requestAlias}.id AND NOT ${proof}))`;
 }
 
 export function exactActiveGroupRequest(db, requesterId, { anidbId, kind, episodeKey, monitorFuture },
@@ -137,9 +141,9 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
     const row = db.prepare(`SELECT r.id FROM requests r WHERE r.requester_id=? AND r.anidb_id=? AND r.kind=?
       AND r.cancelled_ms IS NULL AND (r.watch_closed=0 OR r.monitor_future=0)
       AND ${unfinishedRequestSql(db)} AND NOT ${uncertainRequestOwnerSql(db, 'r')}
-      AND NOT ${fulfilledPackChildSql(db, 'r')}
       AND EXISTS (SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
-        WHERE rt.request_id=r.id AND t.anidb_id=r.anidb_id AND t.episode_id=?)
+        WHERE rt.request_id=r.id AND t.anidb_id=r.anidb_id AND t.episode_id=?
+          AND NOT ${fulfilledPackChildSql(db, 'r', 't.episode_id')})
       ORDER BY r.id LIMIT 1`).get(ownerUserId, anidbId, kind, episodeId);
     return row?.id ?? null;
   }
@@ -212,10 +216,7 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
             extra.existingOnly || (extra.request && extra.request.requestKey === undefined)
               ? exactOwnedRequest(ownerUserId, extra.anidbId, extra.targetKind, extra.episodeId) : null]));
           const workRequests = new Map();
-          // Shares a request only where there is no season pack that can bind an
-          // individual child. The independent request keeps the ordinary pack,
-          // partial-coverage, and Manual Pick paths for its exact episode IDs.
-          if (allowPack && !(anchor?.created && parent.intent.episodeIds.length)) {
+          if (allowPack) {
             const candidates = selected.filter(extra => extra.workKey && extra.request &&
               !extra.request.requestKey && !previousRequests.get(extra.key) &&
               extra.availability === 'missing' && extra.eligibleAfterMs === null);
@@ -297,9 +298,18 @@ function settledPackBonusSql(db, extraAlias) {
   return packBonusStatusSql(db, extraAlias, 'skipped');
 }
 
+const boundExtraSql = (db, alias) =>
+  `(${alias}.pack_attempt_id IS NOT NULL AND NOT ${settledPackBonusSql(db, alias)})`;
+
 export function linkedPackForChildSql(db, requestIdExpression) {
   return `EXISTS (SELECT 1 FROM request_group_extras ge WHERE ge.request_id=${requestIdExpression}
-    AND ge.pack_attempt_id IS NOT NULL AND NOT ${settledPackBonusSql(db, 'ge')})`;
+    AND ${boundExtraSql(db, 'ge')})`;
+}
+
+export function readPackOwnedEpisodeIds(db, requestId) {
+  return db.prepare(`SELECT DISTINCT ge.episode_id FROM request_group_extras ge
+    WHERE ge.request_id=? AND ${boundExtraSql(db, 'ge')} ORDER BY ge.episode_id`)
+    .all(requestId).map(row => row.episode_id);
 }
 export function hasLinkedPackForChild(db, requestId) {
   return db.prepare(`SELECT ${linkedPackForChildSql(db, '?')} AS linked`).get(requestId).linked === 1;
@@ -338,7 +348,8 @@ export function selectedExtraReadySql(db, requestAlias, nowParam = '?') {
     WHERE ge.request_id=${requestAlias}.id AND ge.pack_eligible=1 AND (
       ge.eligible_after_ms>${nowParam} OR
       (gg.pack_state='searching' AND ge.availability<>'pending_verification') OR
-      (ge.pack_attempt_id IS NOT NULL AND NOT ${settledPackBonusSql(db, 'ge')}) OR
+      (${boundExtraSql(db, 'ge')} AND NOT EXISTS (SELECT 1 FROM request_group_extras open
+        WHERE open.request_id=ge.request_id AND open.group_id=ge.group_id AND NOT ${boundExtraSql(db, 'open')})) OR
       (ge.mode='manual' AND json_extract(${requestAlias}.release_control,'$.mode')='manual'
         AND json_extract(${requestAlias}.release_control,'$.phase')='selecting')))`;
 }
@@ -440,8 +451,8 @@ export function bindSelectedGroupPack(db, { requestId, groupId, attemptId, bonus
     getBonus.get(attemptId, file.name, extra.anidbId, extra.episodeId)));
   if (!current) return linked.length === group.extras.length
     ? { state: 'pack_bound', coveredCount: linked.length } : held('selected_extra_group_changed');
-  const attach = db.prepare(`UPDATE request_group_extras SET pack_attempt_id=? WHERE group_id=? AND request_id=?`);
-  for (const extra of linked) attach.run(attemptId, groupId, extra.requestId);
+  const attach = db.prepare(`UPDATE request_group_extras SET pack_attempt_id=? WHERE group_id=? AND key=?`);
+  for (const extra of linked) attach.run(attemptId, groupId, extra.key);
   db.prepare("UPDATE request_groups SET pack_state=? WHERE id=?").run(linked.length ? 'bound' : 'fallback', groupId);
   return { state: 'pack_bound', coveredCount: linked.length };
 }

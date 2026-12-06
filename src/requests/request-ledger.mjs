@@ -9,7 +9,7 @@ import { createReleaseDateRecheck } from './release-date-recheck.mjs';
 import { cancellableReservations, cancellableReservationsByRequest,
   releaseCancelledReservations } from '../acquisition/unsent-reservation.mjs';
 import { createRequestGroupLedger, exactActiveGroupRequest, hasLinkedPackForChild, linkedPackForChildSql,
-  installRequestGroupSchema } from './request-group-ledger.mjs';
+  installRequestGroupSchema, readPackOwnedEpisodeIds } from './request-group-ledger.mjs';
 
 const REASON = 'awaiting_availability_evidence';
 const held = (reason) => ({ state: 'held', reason });
@@ -453,6 +453,7 @@ export function openRequestLedger(dbPath) {
         WHERE e.request_id=? AND e.anidb_id<>g.anidb_id AND e.kind IN ('ova','ona')
         GROUP BY e.group_id HAVING COUNT(*)=? LIMIT 1`).get(requestId, episodeIds.length)) {
         request.linkedExtraWork = true;
+        request.packOwnedEpisodeIds = readPackOwnedEpisodeIds(db, requestId);
       }
       return request;
     },

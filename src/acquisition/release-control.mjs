@@ -1,3 +1,4 @@
+import { readPackOwnedEpisodeIds } from '../requests/request-group-ledger.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { durableControl, canonicalReleaseGuid, rememberLegacyControl } from './durable-release-candidate.mjs';
 import { initializePreferredReleases, validReleasePreference } from './preferred-release.mjs';
@@ -79,6 +80,14 @@ export function sameReleaseFiles(left,right) {
   const a=normalize(left),b=normalize(right);
   return a!==null&&b!==null&&JSON.stringify(a)===JSON.stringify(b);
 }
+function hasStalePackScope(db, id, control) {
+  const previews = [control.selection?.preview, control.proposal?.registered?.preview,
+    control.proposal?.better?.preview].filter(preview => preview?.packOwnedEpisodeIds !== undefined);
+  if (!previews.length) return false;
+  const currentScope = JSON.stringify(readPackOwnedEpisodeIds(db, id));
+  return previews.some(preview => JSON.stringify(preview.packOwnedEpisodeIds) !== currentScope);
+}
+
 export function readReleaseControl(db, id, nowMs) {
   const raw = db.prepare('SELECT release_control FROM requests WHERE id=?').get(id)?.release_control;
   if (!raw) return {mode:'auto',phase:'consumed',revision:0};
@@ -89,6 +98,18 @@ export function readReleaseControl(db, id, nowMs) {
   if (clean !== raw) {
     db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control=?').run(clean,id,raw);
     return readReleaseControl(db,id,nowMs);
+  }
+  if (hasStalePackScope(db, id, control) &&
+      (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get() ||
+      !db.prepare(`SELECT 1 FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
+        WHERE a.request_id=? AND c.active=1 LIMIT 1`).get(id))) {
+    // A change in pack ownership invalidates this unsent choice. Manual
+    // mode requires a new choice and Auto resumes its ordinary search.
+    const next = { mode: control.mode, phase: control.mode === 'manual' ? 'selecting' : 'consumed',
+      revision: control.revision + 1, ...(control.preference === undefined ? {} : { preference: control.preference }) };
+    db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control=?')
+      .run(JSON.stringify(next), id, raw);
+    return readReleaseControl(db, id, nowMs);
   }
   if (control.mode === 'auto' && control.expiresMs <= nowMs &&
       ['proposal','selecting'].includes(control.phase)) {
@@ -123,7 +144,8 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
     return {state:'held',reason:'invalid_release_selection'};
   }
   const current=readReleaseControl(db,id,nowMs);
-  if (current.revision!==revision) return {state:'held',reason:'stale_release_selection'};
+  if (current.revision!==revision || hasStalePackScope(db, id, next))
+    return {state:'held',reason:'stale_release_selection'};
   const row=db.prepare('SELECT cancelled_ms,release_control FROM requests WHERE id=?').get(id);
   if (!row || row.cancelled_ms!==null) return {state:'held',reason:'request_missing'};
   // Changing a proven-unsent selection leaves its claim active until the next

@@ -15,6 +15,7 @@ import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
 import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
+import { selectMissingFiles } from './select-missing-files.mjs';
 import { canSearchRegisteredSingle, planRegisteredCandidate } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -191,6 +192,14 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   else if (relatedResult && relatedResult.state !== 'related_title_clear') return {...relatedResult,...(inspectedFiles?{inspectedFiles}:{})};
   if (plan.state !== 'planned_targets') return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
+  const packOwned = request.packOwnedEpisodeIds ?? [];
+  const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
+  if (partitioned) {
+    const remainder = selectMissingFiles(plan.plannedFiles, plan.episodeIds, packOwned);
+    if (remainder.state !== 'missing_files') return held('target_already_owned');
+    plan = { ...plan, episodeIds: remainder.episodeIds, plannedFiles: remainder.files,
+      excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
+  }
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));
@@ -300,7 +309,8 @@ export async function previewRequestCandidate({ requestId, candidate,
     ...(correspondence ? { correspondence } : {}),
     version: prepared.version, totalBytes: prepared.totalBytes,
     episodeIds: plan.episodeIds, files: plan.plannedFiles,
-    ...(plan.numberingEvidence === 'complete_absolute_sequence' ? {
+    ...(request.linkedExtraWork ? { packOwnedEpisodeIds: packOwned } : {}),
+    ...(partitioned || plan.numberingEvidence === 'complete_absolute_sequence' ? {
       mappingFiles: mainPrepared.files.filter(file => torrentFileKind(file.name) === 'video')
         .map(file => ({ name: file.name, size: file.size })),
     } : {}),

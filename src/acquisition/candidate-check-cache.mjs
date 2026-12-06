@@ -17,12 +17,13 @@ for (const reason of ['ambiguous_catalogue_number','ambiguous_movie_scope',
   'invalid_piece_list','unsupported_torrent_version']) deterministic.add(reason);
 const fields = ['state', 'reason', 'requestId', 'anidbId', 'searchQuery', 'identityTitle',
   'torrentHash', 'shokoPreview', 'shokoPreviewConflict', 'correspondence', 'version', 'totalBytes',
-  'episodeIds', 'files', 'mappingFiles', 'bonusFiles', 'skippedBonuses', 'subtitles', 'filesToExclude', 'registeredInAniDb', 'downloadStarted'];
+  'episodeIds', 'files', 'mappingFiles', 'packOwnedEpisodeIds', 'bonusFiles', 'skippedBonuses', 'subtitles', 'filesToExclude', 'registeredInAniDb', 'downloadStarted'];
 const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stringify([
   'candidate-check-v4-bonuses', request.id, request.anidbId, request.kind,
   [...request.episodeIds].sort((a, b) => a - b), candidate.indexerId,
   request.title, candidate.guid, candidate.title, candidate.size,
   candidate.sourceQuery, candidate.targetEpisodeId,
+  ...(request.linkedExtraWork ? [request.packOwnedEpisodeIds ?? []] : []),
   ...(candidate.broadSourceQuery === undefined ? [] : [candidate.broadSourceQuery]),
 ])).digest('hex');
 
