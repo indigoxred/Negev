@@ -188,3 +188,17 @@ test('only a finished installment can request an undated ordinary episode', () =
     assert.equal(request.disabled, releaseState === 'airing');
   }
 });
+
+test('selected extra authorization receives the exact subset at reservation and start', async () => {
+  const request = { id: 1, status: 'held', requesterId: 7, anidbId: 42,
+    kind: 'series', monitorFuture: false, episodeIds: [101, 221] };
+  const authorize = createAcquisitionAccess({ readRequest: () => request,
+    readAttempt: () => ({ requestId: 1, episodeIds: [101] }), readBonuses: () => [],
+    readUser: () => ({ id: 7, adultAllowed: false }), loadDetail: async () => detail,
+    checkSelectedExtras: ({ episodeIds }) => episodeIds?.includes(221) || !episodeIds
+      ? { state: 'held', reason: 'selected_extra_not_released' } : null,
+  });
+  assert.equal((await authorize({ requestId: 1, episodeIds: [101] })).state, 'authorized');
+  assert.equal((await authorize({ attemptId: 2 })).state, 'authorized');
+  assert.equal((await authorize({ requestId: 1 })).reason, 'selected_extra_not_released');
+});

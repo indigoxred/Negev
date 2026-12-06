@@ -117,7 +117,10 @@ for (const mode of ['auto', 'manual']) {
     assert.equal(group.extras[0].status, 'available');
     assert.equal(group.extras[0].requestId, null);
     assert.ok(group.extras.slice(1).every(row => row.mode === mode && row.requestId));
-    assert.equal(wakeups.length, mode === 'auto' ? 23 : 0);
+    const requestIds = [...new Set(group.extras.slice(1).map(row => row.requestId))];
+    assert.equal(requestIds.length, 1);
+    assert.deepEqual(requests.getRequest(requestIds[0]).episodeIds, episodes.slice(1).map(row => row.id));
+    assert.deepEqual(wakeups, mode === 'auto' ? requestIds : []);
     assert.equal((await submit(command)).json().group.id, group.id);
   });
 }

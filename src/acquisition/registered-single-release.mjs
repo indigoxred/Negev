@@ -5,6 +5,25 @@ import { isStandalonePackClip } from './pack-bonus-name.mjs';
 
 export const validRegisteredEd2k = value => typeof value === 'string' && /^[A-F0-9]{32}$/.test(value);
 
+export function canSearchRegisteredSingle(request) {
+  return !request.monitorFuture && (request.episodeIds.length === 1 ||
+    request.linkedExtraWork === true && request.episodeIds.length <= 50);
+}
+
+// The registry lookup is keyed by checksum and size. Trying a different
+// selected episode reuses that lookup, but only an exact episode reaches
+// independent Shoko verification.
+export async function planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity, targetEpisodeId }) {
+  const allowed = targetEpisodeId === undefined ? request.episodeIds :
+    request.episodeIds.filter(id => id === targetEpisodeId);
+  for (const episodeId of allowed) {
+    const result = await planRegisteredSingle({ request: { ...request, episodeIds: [episodeId] },
+      detail, prepared, readRegisteredIdentity });
+    if (result) return result;
+  }
+  return null;
+}
+
 export function canMatchRegisteredSingle(request, detail) {
   if (request.monitorFuture || request.episodeIds.length !== 1 ||
       !isCompleteAniDbDetail(detail, request.anidbId)) return false;

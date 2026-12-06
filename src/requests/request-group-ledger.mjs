@@ -162,12 +162,13 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
       const selected = extras.map(item => {
         const { key, anidbId: titleId, episodeId, title, label, kind, request = null,
           targetKind = request?.intent?.kind ?? (kind === 'movie' ? 'movie' : 'series'),
-          availability, mode = residualMode, eligibleAfterMs = null, existingOnly = false } = item ?? {};
+          availability, mode = residualMode, eligibleAfterMs = null, existingOnly = false, workKey = null } = item ?? {};
         if (!validKey(key) || !validId(titleId) || !validId(episodeId) || !validText(title, 300) ||
             !validText(label, 300) || !['special', 'ova', 'ona', 'movie'].includes(kind) ||
             !['series', 'movie'].includes(targetKind) || !validMode(mode) ||
             !['missing', 'upcoming', 'available', 'in_progress', 'pending_verification'].includes(availability) ||
             (eligibleAfterMs !== null && !validTime(eligibleAfterMs)) || typeof existingOnly !== 'boolean' ||
+            (workKey !== null && (!validText(workKey, 160) || targetKind !== 'series')) ||
             (request !== null && (existingOnly || request.intent?.anidbId !== titleId ||
               request.intent?.kind !== targetKind || request.intent?.monitorFuture !== false ||
               request.intent?.episodeIds?.length !== 1 || request.intent.episodeIds[0] !== episodeId)) ||
@@ -175,7 +176,7 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
           throw new TypeError('Invalid selected extra');
         }
         return { key, anidbId: titleId, episodeId, title, label, kind, targetKind, request,
-          availability, mode, eligibleAfterMs, existingOnly };
+          availability, mode, eligibleAfterMs, existingOnly, workKey };
       });
       if (new Set(selected.map(item => item.key)).size !== selected.length ||
           new Set(selected.map(item => `${item.anidbId}:${item.episodeId}`)).size !== selected.length) {
@@ -207,10 +208,34 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
               AND NOT ${uncertainRequestOwnerSql(db, 'r')}`).get(existingParentId, ownerUserId, anidbId)) {
             throw new GroupHeld('request_not_found');
           }
+          const previousRequests = new Map(selected.map(extra => [extra.key,
+            extra.existingOnly || (extra.request && extra.request.requestKey === undefined)
+              ? exactOwnedRequest(ownerUserId, extra.anidbId, extra.targetKind, extra.episodeId) : null]));
+          const workRequests = new Map();
+          // Shares a request only where there is no season pack that can bind an
+          // individual child. The independent request keeps the ordinary pack,
+          // partial-coverage, and Manual Pick paths for its exact episode IDs.
+          if (allowPack && !(anchor?.created && parent.intent.episodeIds.length)) {
+            const candidates = selected.filter(extra => extra.workKey && extra.request &&
+              !extra.request.requestKey && !previousRequests.get(extra.key) &&
+              extra.availability === 'missing' && extra.eligibleAfterMs === null);
+            const works = Map.groupBy(candidates, extra =>
+              JSON.stringify([extra.anidbId, extra.workKey, extra.mode]));
+            for (const [key, episodes] of works) {
+              if (episodes.length < 2) continue;
+              const { request, mode } = episodes[0];
+              const episodeIds = episodes.map(extra => extra.episodeId).sort((a, b) => a - b);
+              const intent = { ...request.intent, episodeIds };
+              const child = save({ ...request, intent,
+                commandKey: JSON.stringify([intent.anidbId, 'episodes', episodeIds]) }, `work:${key}`, mode);
+              if (!child.requestId) throw new GroupHeld(child.reason);
+              for (const extra of episodes) workRequests.set(extra.key, child);
+            }
+          }
           const members = selected.map(extra => {
-            const prior = (extra.existingOnly || (extra.request && extra.request.requestKey === undefined))
-              ? exactOwnedRequest(ownerUserId, extra.anidbId, extra.targetKind, extra.episodeId) : null;
-            const child = prior === null && extra.request ? save(extra.request, `extra:${extra.key}`, extra.mode) : null;
+            const prior = previousRequests.get(extra.key);
+            const child = workRequests.get(extra.key) ??
+              (prior === null && extra.request ? save(extra.request, `extra:${extra.key}`, extra.mode) : null);
             if (child && !child.requestId) throw new GroupHeld(child.reason);
             if (child) {
               const reason = requestAccessHold(db, child.requestId, extra.request.intent.restricted);
@@ -291,16 +316,18 @@ export function isSelectedPackAnchor(db, requestId) {
     LIMIT 1`).get(requestId));
 }
 
-export function getSelectedExtraTargets(db, { requestId, attemptId = null } = {}) {
-  if (!validId(requestId) || (attemptId !== null && !validId(attemptId))) {
+export function getSelectedExtraTargets(db, { requestId, attemptId = null, episodeIds = null } = {}) {
+  if (!validId(requestId) || (attemptId !== null && !validId(attemptId)) ||
+      (episodeIds !== null && (!Array.isArray(episodeIds) || !episodeIds.every(validId)))) {
     throw new TypeError('Invalid selected extra target scope');
   }
   return db.prepare(`SELECT DISTINCT ge.anidb_id AS anidbId,ge.episode_id AS episodeId
     FROM request_group_extras ge JOIN request_groups g ON g.id=ge.group_id
-    WHERE (ge.pack_eligible=1 AND ge.request_id=?1) OR (ge.pack_attempt_id=?2
+    WHERE (ge.pack_eligible=1 AND ge.request_id=?1 AND
+      (?3 IS NULL OR ge.episode_id IN (SELECT value FROM json_each(?3)))) OR (ge.pack_attempt_id=?2
       AND g.parent_request_id=?1 AND EXISTS (SELECT 1 FROM acquisition_attempts a
         WHERE a.id=?2 AND a.request_id=?1) AND NOT ${settledPackBonusSql(db, 'ge')})
-    ORDER BY ge.anidb_id,ge.episode_id`).all(requestId, attemptId)
+    ORDER BY ge.anidb_id,ge.episode_id`).all(requestId, attemptId, episodeIds === null ? null : JSON.stringify(episodeIds))
     .map(({ anidbId, episodeId }) => ({ anidbId, episodeId }));
 }
 

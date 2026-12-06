@@ -393,8 +393,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readBonuses: attemptId => acquisitions.getBonusPlan(attemptId),
       loadDetail: input => loadCurrentDetail(input),
       readEpisode: readCurrentEpisode,
-      checkSelectedExtras: async ({ requestId, attemptId }) => {
-        const targets = acquisitions.getSelectedExtraTargets?.({ requestId, attemptId });
+      checkSelectedExtras: async ({ requestId, attemptId, episodeIds }) => {
+        const targets = acquisitions.getSelectedExtraTargets?.({ requestId, attemptId, episodeIds });
         if (!targets?.length) return null;
         const release = await checkStoryExtraRelease({ targets, loadPage: loadCurrentDetail,
           readEpisode: readCurrentEpisode, today: today() });

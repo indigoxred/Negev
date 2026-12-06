@@ -445,8 +445,16 @@ export function openRequestLedger(dbPath) {
       const uncertain = row?.watch_closed === 1 && ownershipUncertain(requestId);
       const canCancel = row?.cancelled_ms === null && !uncertain && !hasLinkedPackForChild(db, requestId) &&
         canReleaseReservations(requestId);
-      return row ? presentRequest(row, findLinks.all(row.id).map(link => link.episode_id),
-        uncertain, canCancel) : null;
+      if (!row) return null;
+      const episodeIds = findLinks.all(row.id).map(link => link.episode_id);
+      const request = presentRequest(row, episodeIds, uncertain, canCancel);
+      if (episodeIds.length > 1 && db.prepare(`SELECT 1 FROM request_group_extras e
+        JOIN request_groups g ON g.id=e.group_id
+        WHERE e.request_id=? AND e.anidb_id<>g.anidb_id AND e.kind IN ('ova','ona')
+        GROUP BY e.group_id HAVING COUNT(*)=? LIMIT 1`).get(requestId, episodeIds.length)) {
+        request.linkedExtraWork = true;
+      }
+      return request;
     },
     getReleaseControl(id,nowMs=Date.now()) { return readReleaseControl(db,id,nowMs); },
     updateReleasePreference(id,revision,preference,nowMs=Date.now()) {
