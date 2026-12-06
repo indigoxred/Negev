@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openAccountLedger } from '../src/auth/account-ledger.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
@@ -94,7 +95,7 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
   const headers = { cookie, origin, 'x-negev-csrf': session.json().csrfToken };
   const submit = (input = payload) =>
     app.inject({ method: 'POST', url: '/api/request-groups', headers, payload: input });
-  return { app, headers, submit, accounts, requests, available, wakeups, now };
+  return { app, headers, submit, accounts, requests, available, wakeups, now, dbPath };
 }
 
 for (const mode of ['auto', 'manual']) {
@@ -117,7 +118,10 @@ for (const mode of ['auto', 'manual']) {
     assert.equal(group.extras[0].status, 'available');
     assert.equal(group.extras[0].requestId, null);
     assert.ok(group.extras.slice(1).every(row => row.mode === mode && row.requestId));
-    assert.equal(wakeups.length, mode === 'auto' ? 23 : 0);
+    const requestIds = [...new Set(group.extras.slice(1).map(row => row.requestId))];
+    assert.equal(requestIds.length, 1);
+    assert.deepEqual(requests.getRequest(requestIds[0]).episodeIds, episodes.slice(1).map(row => row.id));
+    assert.deepEqual(wakeups, mode === 'auto' ? requestIds : []);
     assert.equal((await submit(command)).json().group.id, group.id);
   });
 }
@@ -242,4 +246,22 @@ test('HTTP applies access on options and durable receipt reads', async t => {
   assert.equal(filtered.statusCode, 200, filtered.body);
   assert.deepEqual(filtered.json().group.extras, []);
   assert.equal((await app.inject({ url: `/api/request-groups/${groupId}` })).statusCode, 401);
+});
+
+test('uncovered linked OVA keeps a single independent work after season pack fallback', async t => {
+  const episodes = Array.from({length:5}, (_,index) => ({ ...episode(2001+index), number:index+1 }));
+  const titles = new Map(catalogue).set(200, { ...record(200,'OVA',episodes), episodeCount:5 });
+  const { submit, requests, now, dbPath } = await fixture(t,{titles});
+  const saved = await submit({ ...payload, extras: episodes.map(row => ({ anidbId:200, episodeId:row.id })) });
+  assert.equal(saved.statusCode,202,saved.body);
+  const group=saved.json().group;
+  assert.equal(group.packState,'searching');
+  const ledger = openAcquisitionLedger(dbPath);
+  try {
+    const fallback = ledger.fallbackRequestGroupPack({ requestId: group.parentRequestId, groupId: group.id, nowMs: now() });
+    assert.equal(fallback.state,'fallback');
+  } finally { ledger.close(); }
+  assert.equal(requests.getRequestGroup(1,group.id).packState,'fallback');
+  const exactChildIds=requests.getRequestGroup(1,group.id).extras.map(row=>row.requestId);
+  assert.equal(new Set(exactChildIds).size,1,'selected OVA still splits into independent requests');
 });

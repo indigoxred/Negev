@@ -425,3 +425,40 @@ test('a deliberate pre-start bonus exclusion releases its child and preserves th
       assert.equal(readChild().childAcquisitionStarted, true);
     } finally { db.close(); queue.close(); acquisitions.close(); requests.close(); }
   }));
+
+test('a partially covered OVA keeps one request and reserves only its uncovered episode', async () =>
+  withPath(async dbPath => {
+    const requests = openRequestLedger(dbPath);
+    const acquisitions = openAcquisitionLedger(dbPath);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      const workKey = 'title:43';
+      const saved = requests.submitGroup(group({ extras: [extra({ workKey }),
+        extra({ workKey, key: '43-302', episodeId: 302, request: { intent: intent(43, 302) } })] })).group;
+      const requestId = saved.extras[0].requestId;
+      assert.equal(saved.extras[1].requestId, requestId);
+      const choice = { mode: 'auto', phase: 'chosen', selection: {
+        candidate: { ...candidate, guid: 'linked-work-fallback' },
+        preview: { torrentHash: 'f'.repeat(40), episodeIds: [301, 302], packOwnedEpisodeIds: [],
+          files: [301, 302].map(episodeId => ({ name: episodeId + '.mkv', size: 5, episodeIds: [episodeId] })) },
+      } };
+      assert.equal(requests.updateReleaseControl(requestId, 0, choice, 1_100).state, 'updated');
+      const attemptId = reserveGroupPack(acquisitions, saved);
+      raw.exec('BEGIN IMMEDIATE');
+      const result = bindSelectedGroupPack(raw, { requestId: saved.parentRequestId, groupId: saved.id,
+        attemptId, bonusFiles: [selectedFile], expectedKeys: ['43-301', '43-302'], nowMs: 1_120 });
+      assert.deepEqual(result, { state: 'pack_bound', coveredCount: 1 });
+      raw.exec('COMMIT');
+      assert.deepEqual(requests.getRequestGroup(7, saved.id).extras.map(row => row.packAttemptId), [attemptId, null]);
+      assert.deepEqual(requests.getRequest(requestId).packOwnedEpisodeIds, [301]);
+      const control = requests.getReleaseControl(requestId, 1_125);
+      assert.equal(control.phase, 'consumed');
+      assert.equal(requests.updateReleaseControl(requestId, control.revision, choice, 1_125).reason,
+        'stale_release_selection');
+      const reserve = episodeIds => acquisitions.reserve({
+        requestId, episodeIds, candidate: { ...candidate, guid: 'linked-work-fallback' }, nowMs: 1_130,
+      });
+      assert.equal(reserve([301, 302]).reason, 'selected_extra_waiting');
+      assert.equal(reserve([302]).state, 'reserved');
+    } finally { raw.close(); acquisitions.close(); requests.close(); }
+  }));

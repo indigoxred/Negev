@@ -1779,3 +1779,25 @@ test('an import awaiting Plex does not hide a later missing episode candidate', 
     candidateFingerprint: first.nextCandidateFingerprint }), 12);
   assert.deepEqual(seen, ['candidate-1', 'candidate-2']);
 });
+
+test('a saved linked-work choice resumes its exact files after another pack file is released', async () => {
+  const files = [...preflight.files, { name: 'Example - 02.mkv', size: 1000, episodeIds: [1002] }];
+  const saved = { ...preflight, packOwnedEpisodeIds: [1002] };
+  const selected = candidate(1);
+  let submitted = 0;
+  const process = createAcquisitionRequestProcessor({
+    readRequest: () => ({ ...request, linkedExtraWork: true, packOwnedEpisodeIds: [] }),
+    readReleaseControl: () => ({ mode: 'manual', phase: 'chosen', selection: { candidate: selected, preview: saved } }),
+    loadDetail: async () => detail,
+    discoverCandidates: async () => assert.fail('Manual consent already exists'),
+    previewCandidate: async () => ({ ...preflight, episodeIds: [1001, 1002], files, packOwnedEpisodeIds: [] }),
+    submitCandidate: async ({ episodeIds, plannedFiles }) => {
+      assert.deepEqual(episodeIds, [1001]);
+      assert.deepEqual(plannedFiles, saved.files);
+      submitted++;
+      return { state: 'stopped_observed', attemptId: 5 };
+    },
+  });
+  assertAttempt(await process({ requestId: 4 }), 5);
+  assert.equal(submitted, 1);
+});

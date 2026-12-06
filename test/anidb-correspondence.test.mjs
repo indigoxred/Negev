@@ -139,3 +139,29 @@ test('bounded cache expires negatives and evicts old entries', async () => {
   await inspect(input);
   assert.equal(calls, 4);
 });
+
+test('registered identity retries a temporary catalogue outage without caching it as a miss', async () => {
+  let calls = 0;
+  const inspect = createAniDbCorrespondence({
+    fetchImpl: async () => ++calls === 1 ? new Response(null, { status: 503 }) : Response.json([row]),
+  });
+  const request = { anidbId: 42, file, verify: async () => ({
+    state: 'accepted', fileId: 99, isCorrupted: false, coverage: [{ start: 0, end: 100 }],
+  }) };
+  assert.deepEqual(await inspect.readRegisteredIdentity(request),
+    { state: 'held', reason: 'provider_unavailable' });
+  assert.equal(await inspect.readRegisteredIdentity(request), row.ed2k.toUpperCase());
+  assert.equal(calls, 2);
+});
+
+test('a missing registry record remains a cached definitive miss', async () => {
+  let calls = 0;
+  const inspect = createAniDbCorrespondence({ fetchImpl: async () => {
+    calls++;
+    return new Response(null, { status: 404 });
+  } });
+  const input = { anidbId: 42, file, verify: () => assert.fail('nothing to verify') };
+  assert.equal(await inspect.readRegisteredIdentity(input), null);
+  assert.equal(await inspect.readRegisteredIdentity(input), null);
+  assert.equal(calls, 1);
+});

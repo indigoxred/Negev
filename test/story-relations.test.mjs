@@ -42,3 +42,19 @@ test('an unknown title and response for a different parent cannot establish an e
   assert.deepEqual(result.items, []);
   assert.equal(result.incomplete, true);
 });
+
+test('only the reviewed Slime OVA treats a Sequel edge as a season extra', async () => {
+  const local = response([
+    relation(14526, 'Slime OAD', 'Sequel'),
+    relation(14979, 'Slime Season 2', 'Sequel'),
+    relation(15457, 'Slime Diaries', 'SideStory'),
+    relation(17500, 'Recap', 'Summary'),
+  ], 13871);
+  const archive = response([relation(14526, 'Slime OAD', 'Sequel')], 13871);
+  const read = createStoryRelationReader({ readLocal: async () => local, readArchive: async () => archive });
+  assert.deepEqual((await read({ anidbId: 13871 })).items, [
+    relation(14526, 'Slime OAD', 'SideStory'), relation(15457, 'Slime Diaries', 'SideStory'),
+  ]);
+  archive.items[0].relation = 'Alternative Setting';
+  assert.deepEqual((await read({ anidbId: 13871 })).items, [relation(15457, 'Slime Diaries', 'SideStory')]);
+});

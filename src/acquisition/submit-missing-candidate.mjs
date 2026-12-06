@@ -150,7 +150,12 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if (requiresRegistered && torrentChanged) {
     return held('preflight_torrent_changed');
   }
-  if (requiresRegistered && (plannedFiles.length !== 1 ||
+  if (episodeIds !== undefined && (!Array.isArray(episodeIds) || !episodeIds.length ||
+      new Set(episodeIds).size !== episodeIds.length || episodeIds.some(id => !request.episodeIds.includes(id)))) {
+    return held('file_plan_mismatch');
+  }
+  if (requiresRegistered && (episodeIds?.length !== 1 || plannedFiles.length !== 1 ||
+      request.episodeIds.length !== 1 && request.linkedExtraWork !== true ||
       !validRegisteredEd2k(plannedFiles[0].registeredEd2k) ||
       !exactFilePlan(prepared, plannedFiles, episodeIds, false))) return held('file_plan_mismatch');
   let related;
@@ -173,7 +178,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
   const mapped = requiresRegistered
-    ? await planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity })
+    ? await planRegisteredSingle({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity })
     : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
@@ -192,10 +197,6 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if (torrentChanged) return held('preflight_torrent_changed');
   const allowOptionalClips = !detail.episodes.some((episode) =>
     episode.type === 'Special' && request.episodeIds.includes(episode.id));
-  if (episodeIds !== undefined && (!Array.isArray(episodeIds) || !episodeIds.length ||
-      new Set(episodeIds).size !== episodeIds.length || episodeIds.some(id => !request.episodeIds.includes(id)))) {
-    return held('file_plan_mismatch');
-  }
   if (mapped.state !== 'planned_targets') return episodeIds !== undefined && mapped.reason === 'no_requested_video' ? held('file_plan_mismatch') : mapped;
   if ((episodeIds !== undefined || plannedFiles !== undefined) &&
       !exactFilePlan(mainPrepared, plannedFiles, episodeIds, allowOptionalClips,

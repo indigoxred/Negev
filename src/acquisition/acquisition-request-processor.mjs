@@ -16,7 +16,7 @@ import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
   planSingleLetterEpisode } from './single-letter-release.mjs';
 import { singleLetterTitle } from './trusted-release-queries.mjs';
-import { planRegisteredSingle, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredSingle, planRegisteredSingle, validRegisteredEd2k } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -211,9 +211,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (!request.episodeIds.length) return held('release_selection_pending');
     }
     let found, expiredFallback;
+    const packOwned = new Set(request.packOwnedEpisodeIds ?? []);
     const missingIds = request.episodeIds.filter((id) =>
-      !exactAvailable.has(id) && !uncertainOwned.has(id));
-    if (missingIds.length === 0) return held(pendingCoverage.size
+      !exactAvailable.has(id) && !uncertainOwned.has(id) && !packOwned.has(id));
+    if (missingIds.length === 0) return held(pendingCoverage.size || packOwned.size
       ? 'availability_check_pending' : 'availability_unverified');
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
@@ -311,8 +312,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
         }
         if (checked.reason === 'related_title_unavailable') return checked;
         if (checked.state === 'related_title_clear' ||
-            checked.reason === 'related_installment_mismatch' && request.episodeIds.length === 1 &&
-            !request.monitorFuture && typeof readRegisteredIdentity === 'function') safeTitles.push(item);
+            checked.reason === 'related_installment_mismatch' && canSearchRegisteredSingle(request) &&
+            typeof readRegisteredIdentity === 'function') safeTitles.push(item);
       }
       if (safeTitles.length === 0 && specialDetailUnavailable) return held('detail_unavailable');
     }
@@ -387,6 +388,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     // provider or absolute-numbering evidence failure. Revisit it once without
     // resetting persisted scan elapsed time or quality retry deadlines.
     const sweepTargets = [...request.episodeIds].sort((a, b) => a - b);
+    if (request.linkedExtraWork) sweepTargets.push([...packOwned].sort((a, b) => a - b));
     if (packExtras) sweepTargets.push(packGroup.groupId, ...packExtras.map(extra => extra.key).sort());
     const packFingerprint = createHash('sha256').update(JSON.stringify(
       [preferSeasonPack ? 'quality-policy-season-pack-v7' :
@@ -496,8 +498,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       // bounded preview budget for the missing target.
       if (candidate.targetEpisodeId !== undefined &&
           candidate.targetedEpisode === false &&
-          hasSingleEpisodeHint(candidate) && !(request.episodeIds.length === 1 &&
-            !request.monitorFuture && typeof readRegisteredIdentity === 'function')) continue;
+          hasSingleEpisodeHint(candidate) && !(canSearchRegisteredSingle(request) && typeof readRegisteredIdentity === 'function')) continue;
       const key = `${candidate.indexerId}:${candidate.guid}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -515,6 +516,18 @@ export function createAcquisitionRequestProcessor({ readRequest,
         if(preview?.state==='preflight'||['release_title_mismatch','shoko_preview_wrong_identity','invalid_metainfo'].includes(preview?.reason))
           closePreferredWaits?.(requestId,expiredFallback.preview.episodeIds,now());
         return held('release_preflight_unavailable');
+      }
+      // A parent may release an excluded episode after the exact residual
+      // was reserved. Recheck the descriptor but retain only the saved files.
+      if (pinned?.preview.packOwnedEpisodeIds?.length && preview?.state === 'preflight') {
+        const added = preview.episodeIds.filter(id => !pinned.preview.episodeIds.includes(id));
+        if (added.length && added.every(id => pinned.preview.packOwnedEpisodeIds.includes(id))) {
+          const remainder = selectMissingFiles(preview.files, preview.episodeIds, added);
+          if (remainder.state === 'missing_files') {
+            preview = { ...preview, episodeIds: remainder.episodeIds, files: remainder.files,
+              mappingFiles: preview.mappingFiles ?? preview.files };
+          }
+        }
       }
       if(pinned && (preview?.state!=='preflight' ||
         preview.torrentHash!==pinned.preview.torrentHash ||

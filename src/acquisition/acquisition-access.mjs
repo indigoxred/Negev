@@ -58,7 +58,7 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
           if (release?.state === 'held') return release;
         }
       }
-      const selectedExtras = await checkSelectedExtras({ requestId: request.id, attemptId });
+      const selectedExtras = await checkSelectedExtras({ requestId: request.id, attemptId, episodeIds: attempt?.episodeIds ?? episodeIds });
       if (selectedExtras?.state === 'held') return selectedExtras;
       restricted ||= selectedExtras?.restricted === true;
       const current = owner(), latestRequest = readRequest(request.id);

@@ -61,10 +61,10 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       ]);
     } finally { clearTimeout(timer); }
   };
-  const lookup = async (kind, hash, size, budget) => {
+  const lookup = async (kind, hash, size, budget, requireAvailable = false) => {
     const key = `${kind}:${hash.toUpperCase()}:${size}`;
     const cached = cache.get(key);
-    if (cached && now() < cached.until) {
+    if (cached && now() < cached.until && (!requireAvailable || cached.rows !== null)) {
       cache.delete(key); cache.set(key, cached); return cached.rows;
     }
     cache.delete(key);
@@ -79,6 +79,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       const response = await fetchImpl(url, { method: 'GET', redirect: 'error',
         headers: { Accept: 'application/json' }, signal });
       if (response.status !== 200) await cancelResponseBody(response);
+      if (response.status === 404) return [];
       if (response.status !== 200) return null;
       const rows = await readBoundedJson(response, 200_000);
       return Array.isArray(rows) && rows.length <= 200 ? rows : null;
@@ -139,7 +140,8 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     if (!crc32) return null;
     const start = performance.now();
     const rows = await lookup('crc32', crc32, file.size, {
-      calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) });
+      calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) }, true);
+    if (rows === null) return { state: 'held', reason: 'provider_unavailable' };
     const match = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
     if (!match || rows.length !== 1 || !hex(rows[0].ed2k, 32)) return null;
     const ed2k = rows[0].ed2k.toUpperCase();

@@ -108,7 +108,8 @@ export function createStoryExtrasService({
           ? { availability: 'available', eligibleAfterMs: null, request: null }
           : prepareStoryExtra({ option, detail, today: today(), nowMs: now(),
             releaseMode: residualMode });
-        return { ...option, ...intent, key: `x${option.anidbId}_${option.episodeId}` };
+        const linkedWork = option.anidbId !== anidbId && ['ova', 'ona'].includes(option.kind);
+        return { ...option, ...intent, workKey: linkedWork ? seasonExtraWorkKey(option) : null, key: `x${option.anidbId}_${option.episodeId}` };
       });
       let parent = null;
       let existingParentId = null;
@@ -143,9 +144,10 @@ export function createStoryExtrasService({
           wakeRequest(parentId);
           onNewParent({ requestId: parentId, ownerUserId, anidbId });
         }
-        for (const row of result.group.extras) {
-          if (row.requestId && row.mode === 'auto' && !(row.eligibleAfterMs > now())) wakeRequest(row.requestId);
-        }
+        const readyAutoRequests = new Set(result.group.extras
+          .filter(row => row.requestId && row.mode === 'auto' && !(row.eligibleAfterMs > now()))
+          .map(row => row.requestId));
+        for (const id of readyAutoRequests) wakeRequest(id);
       }
       return { state: 'submitted', group: receipt(result.group) };
     },

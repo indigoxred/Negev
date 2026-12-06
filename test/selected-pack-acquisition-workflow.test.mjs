@@ -537,3 +537,46 @@ test('an unsafe surplus file blocks a selected comprehensive pack before claimin
   assert.equal(f.acquisitions.inspectRequestAttempts(f.requestId).state, 'no_attempt');
   assert.deepEqual(f.added, []);
 });
+
+for (const mode of ['auto', 'manual']) {
+  for (const [selected, owned] of [[[1, 2, 3, 4, 5], []], [[1, 2, 3, 4, 5], [1]], [[2, 4], []]]) {
+    const ovaFile = number => 'Example - 0' + number + '.mkv';
+    test(`a linked OVA starts one pack in ${mode} for ${selected.join(',')} (already playable: ${owned.join(',') || 'none'})`, async t => {
+      const missing = selected.filter(number => !owned.includes(number));
+      const f = await fixture(t, { completed: true, episodes: 5, owned, registered: true, pureMode: true,
+        items: [{ ...release('whole-ova', '[G] Example Complete Batch 1080p', [1, 2, 3, 4, 5]), names: [1, 2, 3, 4, 5].map(ovaFile) }],
+        saveThrough({ requests, detail, available }) {
+          const result = requests.submitGroup({ ownerUserId: 1, requestKey: 'linked-ova',
+            commandKey: 'linked-ova-sample', anidbId: 41, nowMs: NOW, residualMode: mode,
+            extras: selected.map(number => {
+              const episodeId = 1000 + number;
+              const playable = available.has(episodeId);
+              return { key: 'extra_' + number, anidbId: detail.anidbId, episodeId, title: detail.title,
+                label: 'Episode ' + number, kind: 'ova', workKey: 'title:' + detail.anidbId,
+                availability: playable ? 'available' : 'missing',
+                ...(playable ? {} : { request: { intent: { state: 'ready', anidbId: detail.anidbId,
+                  episodeIds: [episodeId], title: detail.title, kind: 'series', monitorFuture: false, restricted: false } } }) };
+            }) });
+          const ids = new Set(result.group.extras.filter(row => row.requestId).map(row => row.requestId));
+          assert.equal(ids.size, 1);
+          return { requestId: [...ids][0] };
+        },
+      });
+      if (mode === 'manual') {
+        const found = await f.selection.search(f.requestId);
+        const choice = await f.selection.choose(f.requestId, found.items[0].token, f.selection.snapshot(f.requestId).revision);
+        assert.equal(choice.state, 'updated', JSON.stringify(choice));
+      }
+      f.reopen();
+      const result = await f.run();
+      assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+      assert.deepEqual(f.acquisitions.getFilePlan(result.attemptId).flatMap(row => row.episodeIds),
+        missing.map(number => 1000 + number));
+      await f.runStart(result.attemptId);
+      assert.deepEqual(f.added, ['whole-ova']);
+      assert.deepEqual(f.started, ['whole-ova']);
+      assert.deepEqual(f.startPriorities[0].filter(row => row.priority > 0).map(row => row.name),
+        missing.map(ovaFile));
+    });
+  }
+}

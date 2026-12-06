@@ -15,7 +15,8 @@ import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
 import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
-import { canMatchRegisteredSingle, planRegisteredSingle } from './registered-single-release.mjs';
+import { selectMissingFiles } from './select-missing-files.mjs';
+import { canSearchRegisteredSingle, planRegisteredCandidate } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -88,7 +89,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
-    canMatchRegisteredSingle(request, detail);
+    canSearchRegisteredSingle(request);
   if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered) return held('release_title_mismatch');
   let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];
   if (!sourceQuery) return held('query_too_long');
@@ -177,7 +178,8 @@ export async function previewRequestCandidate({ requestId, candidate,
   const registered = matchRegistered && !bonus.bonusFiles?.length &&
     (plan.state !== 'planned_targets' || !verifiedIdentity ||
       relatedResult && relatedResult.state !== 'related_title_clear')
-    ? await planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity }) : null;
+    ? await planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity,
+      targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId }) : null;
   if (registered?.state === 'held') return held(registered.reason);
   if (registered) {
     if (readRelatedTitles && checkRelatedInstallment({ anidbId: request.anidbId,
@@ -190,6 +192,14 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   else if (relatedResult && relatedResult.state !== 'related_title_clear') return {...relatedResult,...(inspectedFiles?{inspectedFiles}:{})};
   if (plan.state !== 'planned_targets') return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
+  const packOwned = request.packOwnedEpisodeIds ?? [];
+  const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
+  if (partitioned) {
+    const remainder = selectMissingFiles(plan.plannedFiles, plan.episodeIds, packOwned);
+    if (remainder.state !== 'missing_files') return held('target_already_owned');
+    plan = { ...plan, episodeIds: remainder.episodeIds, plannedFiles: remainder.files,
+      excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
+  }
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));
@@ -299,7 +309,8 @@ export async function previewRequestCandidate({ requestId, candidate,
     ...(correspondence ? { correspondence } : {}),
     version: prepared.version, totalBytes: prepared.totalBytes,
     episodeIds: plan.episodeIds, files: plan.plannedFiles,
-    ...(plan.numberingEvidence === 'complete_absolute_sequence' ? {
+    ...(request.linkedExtraWork ? { packOwnedEpisodeIds: packOwned } : {}),
+    ...(partitioned || plan.numberingEvidence === 'complete_absolute_sequence' ? {
       mappingFiles: mainPrepared.files.filter(file => torrentFileKind(file.name) === 'video')
         .map(file => ({ name: file.name, size: file.size })),
     } : {}),

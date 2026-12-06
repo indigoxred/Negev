@@ -126,6 +126,11 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
   };
   const inspect=async(id,token,knownCoverage)=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
+    const scope = () => JSON.stringify(requests.getRequest(id)?.packOwnedEpisodeIds ?? []);
+    const initialScope = scope();
+    const currentPreview = preview => preview?.packOwnedEpisodeIds === undefined ||
+      JSON.stringify(preview.packOwnedEpisodeIds) === scope();
+    if (!currentPreview(found.preview)) found.preview = null;
     if(!found.preview) {
       // Share only the in-flight read and successful identity evidence. A
       // temporary provider/busy result must not poison this receipt's retry.
@@ -136,6 +141,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
           if(checked?.state==='held'&&Array.isArray(checked.inspectedFiles)&&checked.inspectedFiles.length<=500) return {state:'inspection',requestId:id,reason:checked.reason,selectionStatus:'rejected',files:checked.inspectedFiles.map(f=>({name:f.name,size:f.size,type:f.type}))};
           return checked??held('torrent_preflight_unavailable');
         }
+        if (scope() !== initialScope || !currentPreview(checked)) return held('stale_release_selection');
         found.preview=checked;
       } catch (error) { return heldAfter(error, 'torrent_preflight_unavailable'); }
       finally {found.pending=null;}
@@ -146,14 +152,15 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
         const available=new Set(coverage.availableEpisodeIds??[]);
         const owned=new Set(coverage.uncertainEpisodeIds??[]);
         const availableIds=new Set([...(coverage.availableEpisodeIds??[]),...(coverage.uncertainEpisodeIds??[])]);
-        const wanted=requests.getRequest(id).episodeIds.filter(id=>!availableIds.has(id));
+        const wanted=requests.getRequest(id).episodeIds.filter(id=>
+          !availableIds.has(id) && !found.preview.packOwnedEpisodeIds?.includes(id));
         const covered=wanted.filter(id=>found.preview.episodeIds.includes(id));
         found.preview={...found.preview,coverage:{coveredEpisodeCount:covered.length,requestedEpisodeCount:wanted.length,
           completeRequested:wanted.length>0&&covered.length===wanted.length},selectionStatus:found.preview.episodeIds.every(x=>available.has(x))?'already_available':
           found.preview.episodeIds.some(x=>owned.has(x))?'owned_unverified':'eligible'};
       } catch {found.preview={...found.preview,selectionStatus:'unchecked'};}
     }
-    return found.preview;
+    return currentPreview(found.preview) ? found.preview : held('stale_release_selection');
   };
   const search=async(id,query,resultOffset=0,filters=DEFAULT_RELEASE_FILTERS)=>{
     if(filters!==null&&!validReleaseFilters(filters))return held('invalid_release_filters');
@@ -225,7 +232,8 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       const found=await search(id,undefined,0,null);
       if(found.state!=='candidates') return found;
       const coverage=await readPublicCoverage(request);
-      const available=new Set([...(coverage.availableEpisodeIds??[]),...(coverage.uncertainEpisodeIds??[])]);
+      const available=new Set([...(coverage.availableEpisodeIds??[]),...(coverage.uncertainEpisodeIds??[]),
+        ...(requests.getRequest(id)?.packOwnedEpisodeIds??[])]);
       const preferPack=found.releaseState==='completed'&&request.kind==='series'&&request.episodeIds.filter(x=>!available.has(x)).length>1;
       const inspected=[],transient=[];
       for(const c of found.items.filter(c=>c.eligible).sort((a,b)=>compareReleases(

@@ -19,7 +19,7 @@ import { initializeAccountDeletionReleases,
 import { initializeManualContinuationReleases, repairUnsentManualRemainders } from './manual-continuation-releases.mjs';
 import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, installRequestGroupSchema,
   getSelectedExtraTargets, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
-  reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
+  readPackOwnedEpisodeIds, reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 import { hasReservationPackBinding, initializeUnsentRequestCancellation,
   isProvablyUnsentReservation } from './unsent-reservation.mjs';
 import { validRegisteredEd2k } from './registered-single-release.mjs';
@@ -869,7 +869,10 @@ export function openAcquisitionLedger(dbPath) {
         const accessHold = requestAccessHold(db, requestId, restricted);
         if (accessHold) return held(accessHold);
         releaseExpiredRequestGroupPacks(db, nowMs);
-        if (!selectedExtraReady.get(requestId, nowMs)) return held('selected_extra_waiting');
+        if (!selectedExtraReady.get(requestId, nowMs) ||
+            readPackOwnedEpisodeIds(db, requestId).some(id => episodeIds.includes(id))) {
+          return held('selected_extra_waiting');
+        }
         // Exclusions based on another attempt are temporary observations, not
         // ownership proof. Recheck them under the same lock as new claims.
         if (activeEpisodeIds.some(id=>!requestedEpisode.get(requestId,request.anidb_id,id)||

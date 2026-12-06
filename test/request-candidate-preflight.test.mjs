@@ -940,3 +940,34 @@ test('hydration cannot change the chosen hash, file plan or episode consent', as
   assert.equal(submits,0);
  }
 });
+
+test('a whole linked OVA can use a registered individual release for its exact uncovered target', async () => {
+  const work = { ...request, linkedExtraWork: true };
+  const catalogue = { ...detail, title: 'Example: Side Story', format: 'OVA' };
+  const input = { requestId: 4, candidate: { ...candidate, title: 'Example - 25 (OVA)' },
+    readRequest: () => work, loadDetail: async () => catalogue,
+    prepare: async () => ({ ...prepared, files: [{ name: 'Example - 25 (OVA) [AABBCCDD].mkv', size: 1000 }] }),
+    readRegisteredIdentity: async ({ file }) => file.episodeIds[0] === 1002 ? 'A'.repeat(32) : null };
+  const checked = await previewRequestCandidate(input);
+  assert.equal(checked.state, 'preflight', JSON.stringify(checked));
+  assert.deepEqual(checked.episodeIds, [1002]);
+  assert.equal(checked.files[0].registeredEd2k, 'A'.repeat(32));
+  assert.equal((await previewRequestCandidate({ ...input,
+    readRequest: () => ({ ...work, linkedExtraWork: false }) })).state, 'held');
+});
+
+test('fallback preflight excludes the exact files already assigned to the parent pack', async () => {
+  const titles = ['Example - 01.mkv', 'Example - 02.mkv'];
+  const input = { requestId: 4, candidate: { ...candidate, title: 'Example Complete Batch' },
+    readRequest: () => ({ ...request, linkedExtraWork: true, packOwnedEpisodeIds: [1001] }),
+    loadDetail: async () => detail,
+    prepare: async () => ({ ...prepared, files: titles.map(name => ({ name, size: 500 })) }) };
+  const checked = await previewRequestCandidate(input);
+  assert.equal(checked.state, 'preflight', JSON.stringify(checked));
+  assert.deepEqual(checked.episodeIds, [1002]);
+  assert.deepEqual(checked.files.map(file => file.name), [titles[1]]);
+  assert.deepEqual(checked.filesToExclude.map(file => file.name), [titles[0]]);
+  const combined = await previewRequestCandidate({ ...input,
+    prepare: async () => ({ ...prepared, files: [{ name: 'Example - 01-02.mkv', size: 1000 }] }) });
+  assert.equal(combined.state, 'held');
+});

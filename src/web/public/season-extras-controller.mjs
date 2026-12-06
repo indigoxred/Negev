@@ -2,7 +2,11 @@ import { renderSeasonExtrasReceipt, seasonExtraKinds } from './season-extras-rec
 import { MAX_INDIVIDUAL_EXTRAS, MAX_STORY_GROUP_EXTRAS, seasonExtraWorkKey } from './season-extra-catalogue.mjs';
 
 function isFeaturedExtra(option) {
-  return ['ova', 'ona'].includes(option.kind) &&
+  // AniDB stores the Overtake mini-anime in thirteen exact parent Specials.
+  // A display rename cannot promote those episodes to the featured list.
+  const overtakeMiniAnime = option.anidbId === 17833 &&
+    option.episodeId >= 288144 && option.episodeId <= 288156;
+  return !overtakeMiniAnime && ['ova', 'ona'].includes(option.kind) &&
     !/\bmini[\s‐‑–-]*(?:anime|series)\b/iu.test(option.work?.title ?? option.title);
 }
 
