@@ -30,7 +30,11 @@ export function createStoryRelationReader({ readLocal, readArchive, aliasesForId
     const grouped = Map.groupBy(usable.flatMap(result => result.items), row => row.anidbId);
     const items = [];
     for (const [id, rows] of grouped) {
-      if (!rows.every(row => isSideStoryRelation(row.relation))) continue;
+      // Both providers put the five Slime OADs behind a Sequel edge. Only
+      // this exact reviewed pair gets the story-extra role.
+      const slimeOad = anidbId === 13871 && id === 14526;
+      if (!rows.every(row => isSideStoryRelation(row.relation) ||
+        slimeOad && row.relation.trim().toLowerCase() === 'sequel')) continue;
       const known = rows.find(verifiedTitle);
       if (!known) continue;
       const aliases = aliasesForId?.(id);
