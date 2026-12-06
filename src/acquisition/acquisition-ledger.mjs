@@ -1665,6 +1665,12 @@ export function openAcquisitionLedger(dbPath) {
       return row ? { status: row.status, torrentHash: row.torrent_hash,
         manifestDigest: row.manifest_digest } : null;
     },
+    readAttemptReleaseTitle(attemptId) {
+      if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');
+      const choice = db.prepare(`SELECT json_extract(selection_json,'$.candidate.title') AS title
+        FROM acquisition_release_choices WHERE attempt_id=?`).get(attemptId);
+      return typeof choice?.title === 'string' && choice.title.length <= 500 ? choice.title : undefined;
+    },
     getAttempt(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');
       const row = findAttempt.get(attemptId);

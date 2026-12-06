@@ -280,6 +280,25 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
 
 // Provisional filename-to-AniDB episode mapping. A successful plan permits
 // only a stopped candidate reservation; it never proves registered video bytes.
+export function hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles = [], files }) {
+  const names = [releaseTitle, ...files.map(file => path.posix.basename(file.name))]
+    .map(name => String(name ?? '').replace(/^\s*\[[^\]]+\]\s*/u, ''));
+  // A shared film title does not identify a separate OVA.
+  if (detail.kind === 'movie') {
+    const ova = /(?<![\p{L}\p{N}])(?:OVA|OAD|ONA)(?![\p{L}\p{N}])/iu;
+    return ![detail.title, ...trustedTitles].some(title => ova.test(title ?? '')) &&
+      names.some(name => ova.test(name));
+  }
+  // Only a year tied to the extra's format identifies that edition.
+  const editionYear = /\s\(((?:19|20)\d{2})\)$/u.exec(detail.title)?.[1];
+  if (!editionYear || !['OVA', 'ONA', 'Web'].includes(detail.format)) return false;
+  return names.some(name => {
+    const years = [...name.matchAll(/(?<![\p{L}\p{N}])(?:(19\d{2}|20\d{2})\)?[ ._-]+(?:OVA|OAD|ONA)|(?:OVA|OAD|ONA)[ ._-]+\(?(19\d{2}|20\d{2}))(?![\p{L}\p{N}])/giu)]
+      .map(match => match[1] ?? match[2]);
+    return years.some(year => year !== editionYear);
+  });
+}
+
 export function planTorrentTargets({ request, detail, prepared,
   releaseTitle, trustedTitle, allowTitleMetadataVariation = false,
   [confirmedStandaloneSpecial]: specialMatch,
@@ -304,6 +323,10 @@ export function planTorrentTargets({ request, detail, prepared,
   if ((trustedTitle !== undefined || releaseTitle !== undefined) &&
       !titleMatched) {
     return held('release_title_mismatch');
+  }
+  if (hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles: [trustedTitle],
+    files: prepared.files.filter(file => torrentFileKind(file?.name) === 'video') })) {
+    return held('related_installment_mismatch');
   }
   const regular = detail.episodes.filter((episode) => episode.type === 'Episode');
   const detailIds = new Set(detail.episodes.map((episode) => episode.id));
