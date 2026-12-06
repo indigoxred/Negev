@@ -110,16 +110,22 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   let selectedQuery = shortTarget?.query ?? trustedReleaseQueries(detail.title)[0];
   if (searchQuery !== undefined) {
-    if (shortTarget && searchQuery !== shortTarget.query) return held('untrusted_release_query');
+    if (typeof searchQuery !== 'string' || shortTarget && searchQuery !== shortTarget.query) {
+      return held('untrusted_release_query');
+    }
+    // Shoko and the archive can capitalize the same AniDB title differently.
+    // Keep the saved retrieval query verbatim for the exact candidate re-read.
+    const queryKey = searchQuery.toLocaleLowerCase('en');
+    const matchesQuery = query => query.toLocaleLowerCase('en') === queryKey;
     const trusted = trustedReleaseQueries(detail.title, aliases);
     const targeted = Array.isArray(episodeIds) && episodeIds.some((id) => {
       const episode = detail.episodes.find((entry) => entry.id === id &&
         entry.type === 'Episode');
       return episode && trustedTargetedQueries(detail.title,
-        aliases, episode.number).includes(searchQuery);
+        aliases, episode.number).some(matchesQuery);
     });
-    if (!trusted.includes(searchQuery) && !targeted &&
-        !trustedPackQueries(detail.title, aliases).includes(searchQuery)) {
+    if (!trusted.some(matchesQuery) && !targeted &&
+        !trustedPackQueries(detail.title, aliases).some(matchesQuery)) {
       return held('untrusted_release_query');
     }
     selectedQuery = searchQuery;
