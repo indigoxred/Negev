@@ -1,3 +1,4 @@
+import { hasReleaseEditionConflict } from './plan-torrent-targets.mjs';
 import { checkedPublicCoverage } from './checked-public-coverage.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { recoverTorrentSelection } from './recover-torrent-selection.mjs';
@@ -120,6 +121,12 @@ export async function startStoppedCandidate(options) {
       try{requestedAliases=await releaseQueries({anidbId:request.anidbId});}
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
+    }
+    const registered = plannedFiles.length === 1 && plannedFiles[0].registeredEd2k;
+    if (detail && !registered && !ledger.getStart?.(attemptId) &&
+        hasReleaseEditionConflict({ detail, releaseTitle: ledger.readAttemptReleaseTitle?.(attemptId),
+          trustedTitles: requestedAliases, files: plannedFiles })) {
+      return held('related_installment_mismatch');
     }
     const short = singleLetterTitle(requestedTitle) ?? singleLetterTitle(request.title);
     if (short && request.kind === 'series' && !ledger.getStart?.(attemptId)) {

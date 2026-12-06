@@ -971,3 +971,36 @@ test('fallback preflight excludes the exact files already assigned to the parent
     prepare: async () => ({ ...prepared, files: [{ name: 'Example - 01-02.mkv', size: 1000 }] }) });
   assert.equal(combined.state, 'held');
 });
+
+test('a dated linked OVA rejects an explicitly different OVA edition from the same franchise', async () => {
+  const input = { requestId: 4, candidate: { ...candidate,
+      title: 'Example (2013) - Twilight Crossing 2012 OVA [1080p]' },
+    readRequest: () => ({ ...request, linkedExtraWork: true }),
+    loadDetail: async () => ({ ...detail, title: 'Example (2014)', format: 'OVA' }),
+    prepare: async () => ({ ...prepared, files: [1,2].map(n => ({
+      name: 'Example - 0' + n + '.mkv', size: 500,
+    })) }) };
+  const rejected = await previewRequestCandidate(input);
+  assert.equal(rejected.state, 'held', JSON.stringify(rejected));
+  for (const label of ['2012_OVA_Complete', 'OVA_2012_Complete', '2014 OVA + 2012 OVA']) {
+    const verdict = await previewRequestCandidate({ ...input,
+      candidate: { ...input.candidate, title: 'Example (2013) - ' + label } });
+    assert.equal(verdict.state, 'held', JSON.stringify(verdict));
+  }
+  const accepted = await previewRequestCandidate({ ...input,
+    candidate: { ...input.candidate, title: 'Example (2013) - 2014 OVA Complete [1080p]' } });
+  assert.equal(accepted.state, 'preflight', JSON.stringify(accepted));
+});
+
+test('a film cannot be planned from a similarly named bonus OVA', async () => {
+  const film = { ...detail, title: 'Example der Film', format: 'Movie',
+    kind: 'movie', episodes: [detail.episodes[0]], total: 1 };
+  const inspect = suffix => previewRequestCandidate({ requestId: 4,
+    candidate: { ...candidate, title: 'Example der Film' + suffix + ' [BD 1080p]' },
+    readRequest: () => ({ ...request, kind: 'movie', episodeIds: [1001] }),
+    loadDetail: async () => film,
+    prepare: async () => ({ ...prepared,
+      files: [{ name: 'Example der Film' + suffix + ' [AABBCCDD].mkv', size: 1000 }] }) });
+  assert.equal((await inspect(' OVA')).state, 'held');
+  assert.equal((await inspect('')).state, 'preflight');
+});

@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v4-registered-single';
+const relatedGuardRevision = 'trusted-title-season-v5-ova-editions';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v3-registered-single';
+const titleIdentityRevision = 'literal-season-title-v4-ova-editions';
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
 const packSubsetRevision = 'trusted-special-directory-v3-registered-single';
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity',
@@ -51,7 +51,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       try {
         if (!row) return null;
         const result = JSON.parse(row.result_json);
-        if (result.state === 'preflight' && result._titleEvidenceRevision !== 1) return null;
+        if (result.state === 'preflight' && result._titleEvidenceRevision !== 2) return null;
         delete result._titleEvidenceRevision;
         if (result.state === 'preflight' &&
             result.filesToExclude?.some(file => torrentFileKind(file.name) === 'video') &&
@@ -84,7 +84,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         .map(key => [key, result[key]]));
       if (positive) {
         safe._mappingContextRevision = 1;
-        safe._titleEvidenceRevision = 1;
+        safe._titleEvidenceRevision = 2;
       }
       if (result.reason === 'related_installment_mismatch') safe._relatedGuardRevision = relatedGuardRevision;
       if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;

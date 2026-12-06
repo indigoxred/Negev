@@ -838,3 +838,17 @@ test('slow 18+ classification cannot age the final absence proof past the start 
  fetchImpl:async input=>{const endpoint=new URL(input).pathname;if(endpoint.endsWith('/start')){starts++;return new Response('');}if(endpoint.endsWith('/properties'))return Response.json({save_path:expected.savePath,download_path:''});return Response.json(endpoint.endsWith('/files')?files:[torrent]);}});
  assert.equal(result.reason,'availability_evidence_stale');assert.equal(starts,0);assert.equal(ledger.getStart(attemptId),null);
 }));
+
+test('a stopped candidate for an explicitly different OVA edition cannot start', async () => {
+  await withObservedTorrent(async ({ ledger, attemptId, readRequest }) => {
+    let sends=0;
+    const checked=await startStoppedCandidate({ ...options, ledger, attemptId, readRequest,
+      loadDetail: async () => ({ state:'details', anidbId:42, kind:'series', title:'Example (2014)', format:'OVA' }),
+      readRelatedTitles: async () => ({ state:'related_titles', anidbId:42, items:[] }),
+      fetchImpl: async () => { sends++; throw Error('provider must not be contacted'); },
+    });
+    assert.deepEqual(checked,{ state:'held',reason:'related_installment_mismatch' });
+    assert.equal(sends,0);
+    assert.equal(ledger.getStart(attemptId),null);
+  }, { plannedName:'Example 2012 OVA - 01.mkv' });
+});
