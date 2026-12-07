@@ -11,16 +11,17 @@ export async function readRelatedEvidence({ anidbId, readLocal, readArchive,
   const withAliases = (result) => {
     if (!aliasesForId || result.state !== 'related_titles') return result;
     if (!Array.isArray(result.items)) return { state: 'unavailable' };
-    const items = result.items.map((item) => {
-      let aliases;
-      try { aliases = aliasesForId(item.anidbId); } catch { return item; }
-      if (!Array.isArray(aliases)) return item;
-      return { ...item, aliases: [...new Set(aliases.filter((alias) =>
-        typeof alias === 'string' && alias !== item.title &&
-        alias.length >= 2 && alias.length <= 120 &&
-        !/[\x00-\x1f\x7f]/.test(alias)))].slice(0, 20) };
-    });
-    return { ...result, items };
+    try {
+      const items = result.items.map(item => {
+        const aliases = aliasesForId(item.anidbId);
+        if (!Array.isArray(aliases)) throw new TypeError('Invalid related-title aliases');
+        return { ...item, aliases: [...new Set(aliases.filter(alias =>
+          typeof alias === 'string' && alias !== item.title &&
+          alias.length >= 2 && alias.length <= 120 &&
+          !/[\x00-\x1f\x7f]/.test(alias)))].slice(0, 20) };
+      });
+      return { ...result, items };
+    } catch { return { state: 'unavailable' }; }
   };
   let local;
   try { local = await readLocal(); } catch { local = { state: 'unavailable' }; }

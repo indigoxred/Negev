@@ -53,3 +53,12 @@ test('an unusable optional alias cannot discard a resolved related title', async
     aliasesForId: () => [title, 'K', 'Usable alias', 'Usable alias'] });
   assert.deepEqual(result.items, [{ anidbId: 123, title, aliases: ['Usable alias'] }]);
 });
+
+test('a failed alias provider still holds acquisition evidence', async () => {
+  const local = { state: 'related_titles', anidbId: 461,
+    items: [{ anidbId: 123, title: 'Known related work' }] };
+  for (const aliasesForId of [() => null, () => { throw new Error('Provider unavailable'); }]) {
+    assert.deepEqual(await readRelatedEvidence({ anidbId: 461, readLocal: async () => local,
+      readArchive: async () => { throw new Error('unneeded'); }, aliasesForId }), { state: 'unavailable' });
+  }
+});
