@@ -1,3 +1,5 @@
+import { numberedSpecialWorks } from '../catalogue/numbered-special-works.mjs';
+
 // Only the current AniDB detail and same-ID title source may supply these
 // search terms. A browser-provided release query is never trusted directly.
 export function trustedReleaseQueries(title, aliases = []) {
@@ -86,12 +88,19 @@ export function trustedExtraRetrievalQueries(detail, request, aliases) {
   const base = title.replace(/\s+\((?:19|20)\d{2}\)$/, '').split(/[:：]/u, 1)[0].trim();
   const meaningfulName = special && typeof special.title === 'string' &&
     !/^(?:episode|special|ova|ona)\s*\w{0,5}$/iu.test(special.title.trim());
+  let work;
+  if (request.linkedExtraWork === true && detail.complete === true && episodeIds.length > 1) {
+    const works = numberedSpecialWorks(detail.episodes);
+    const first = works.get(episodeIds[0]);
+    if (first && episodeIds.every(id => works.get(id) === first)) work = first;
+  }
   const formatHints = ['OVA', 'OAD'].includes(detail.format) ? ['OVA', 'OAD'] :
     detail.format === 'ONA' || detail.format === 'Web' && request.linkedExtraWork === true ? ['ONA'] : [];
   const hints = special ? [
     ...(meaningfulName ? [`${base} ${special.title.trim()}`] : []),
     `${base} Special`, `${base} Picture Drama`, `${base} SP${String(special.number).padStart(2, '0')}`,
-  ] : formatHints.filter(format => !base.toUpperCase().match(/[A-Z]+/g)?.includes(format))
+  ] : work ? [`${base} ${work.title.split(/[:：]/u).at(-1).trim()}`, `${work.title} ${work.format}`] :
+    formatHints.filter(format => !base.toUpperCase().match(/[A-Z]+/g)?.includes(format))
     .map(format => `${base} ${format}`);
   return [...new Set(hints)].filter(query => base.length >= 2 && query.length <= 120 &&
     !/[\x00-\x1f\x7f]/.test(query));

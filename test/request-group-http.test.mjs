@@ -124,6 +124,35 @@ for (const mode of ['auto', 'manual']) {
     assert.deepEqual(wakeups, mode === 'auto' ? requestIds : []);
     assert.equal((await submit(command)).json().group.id, group.id);
   });
+
+  test(`HTTP groups one numbered catalogue OVA in ${mode} mode`, async t => {
+    const entries = [
+      { ...episode(1001, 'Special'), number: 6, title: 'Moonlight Stories OVA 1' },
+      { ...episode(1002, 'Special'), number: 10, title: 'Moonlight Stories OVA 2' },
+      { ...episode(1003, 'Special'), number: 11, title: 'Moonlight Stories OVA 3' },
+      { ...episode(1004, 'Special'), number: 12, title: 'Unrelated Holiday OVA 1' },
+      { ...episode(1005, 'Special'), number: 13, title: 'Unrelated Holiday OVA 3' },
+    ];
+    const titles = new Map(catalogue).set(100, record(100, 'TV', [episode(1), ...entries]));
+    const { app, headers, submit, requests } = await fixture(t, { titles, alreadyAvailable: [1001] });
+    const options = await app.inject({ url: '/api/catalogue/100/extras', headers });
+    assert.equal(options.statusCode, 200, options.body);
+    const specials = options.json().options.filter(row => row.anidbId === 100);
+    assert.deepEqual(specials.map(row => row.work?.title ?? null), [
+      'Moonlight Stories', 'Moonlight Stories', 'Moonlight Stories', null, null,
+    ]);
+    const result = await submit({ ...payload, includeSeason: false, releaseMode: mode, residualMode: mode,
+      extras: entries.map(row => ({ anidbId: 100, episodeId: row.id })) });
+    assert.equal(result.statusCode, 202, result.body);
+    const extras = result.json().group.extras;
+    assert.equal(extras[0].requestId, null);
+    assert.equal(new Set(extras.slice(1).map(row => row.requestId)).size, 3);
+    assert.equal(extras[1].requestId, extras[2].requestId);
+    const request = requests.getRequest(extras[1].requestId);
+    assert.deepEqual(request.episodeIds, [1002, 1003]);
+    assert.equal(request.linkedExtraWork, true);
+    assert.equal(requests.getReleaseControl(request.id).mode, mode);
+  });
 }
 
 for (const [seasonState, residualMode] of [['upcoming', 'manual'], ['airing', 'auto']]) {

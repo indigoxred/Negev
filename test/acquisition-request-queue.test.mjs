@@ -1236,6 +1236,30 @@ test('Auto-Pick delegation gets one immediate turn after an empty search and sur
  }finally{db.close();queue.close();}
 }));
 
+test('a new Auto-Pick selection is eligible during the previous search backoff', async () => fixture(async dbPath => {
+  const queue = openAcquisitionRequestQueue(dbPath);
+  const db = new DatabaseSync(dbPath);
+  try {
+    const claim = queue.claimNext({ nowMs: 100, priorityRequestId: 1 });
+    queue.recordResult({ requestId: 1, pass: claim.pass, state: 'held', reason: 'no_safe_release', checkedMs: 100 });
+    assert.ok(queue.getResult(1).nextDueMs > 101);
+    db.prepare('UPDATE acquisition_request_checks SET candidate_offset=3 WHERE request_id=1').run();
+    db.prepare('UPDATE requests SET release_control=? WHERE id=1').run(JSON.stringify({
+      mode: 'auto', phase: 'selecting', revision: 2, expiresMs: 300101,
+    }));
+
+    const retry = queue.claimNext({ nowMs: 101, priorityRequestId: 1 });
+    assert.equal(retry.requestId, 1);
+    assert.equal(retry.candidateOffset, undefined);
+    queue.recordResult({ requestId: 1, pass: retry.pass, state: 'held', reason: 'no_safe_release', checkedMs: 102 });
+    assert.equal(db.prepare('SELECT checked_release_revision AS revision FROM acquisition_request_checks WHERE request_id=1').get().revision, 2);
+    assert.notEqual(queue.claimNext({ nowMs: 103, priorityRequestId: 1 }).requestId, 1);
+  } finally {
+    db.close();
+    queue.close();
+  }
+}));
+
  test('v317 discovery upgrade revisits old misses once without resetting elapsed work or cancellation',async()=>fixture(async dbPath=>{
  let queue=openAcquisitionRequestQueue(dbPath);const db=new DatabaseSync(dbPath);
  try{
