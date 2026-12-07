@@ -41,7 +41,8 @@ test('one original pack can reserve all independently registered OVA files and e
     readRequest: () => ({ ...request, linkedExtraWork: true, packOwnedEpisodeIds: owned }),
     loadDetail: async () => ({ ...detail, title: 'Example: Side Story', format: 'OVA' }),
     prepare: async () => ({ ...prepared, totalBytes: 3000, files: names.map(name => ({ name, size: 1000 })) }),
-    readRegisteredIdentity: async ({ file }) => {
+    readRegisteredIdentity: async ({ file, checkingPack }) => {
+      assert.equal(checkingPack, true);
       const i = names.indexOf(file.name);
       if (i === 1 && failure) return { state: 'held', reason: 'provider_unavailable' };
       return i < 2 && file.episodeIds[0] === 1001 + i ? (i === 0 ? 'A' : 'B').repeat(32) : null;
