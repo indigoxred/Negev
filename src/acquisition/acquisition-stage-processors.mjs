@@ -432,15 +432,17 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (pureMode) {
         if (!await handoffMountReady()) return held('handoff_mount_unavailable');
         if (!await stagingMountReady()) return held('staging_root_unverified');
-        let target = null, checkedFiles = [];
+        let target = null, checkedFiles = [], publishUnknown = false;
         try {
           const attempt = acquisitions.getAttempt(attemptId);
           const request = requests.getRequest(attempt?.requestId);
           const move = pureMoves.getIntent(attemptId);
-          if (move && ['moving', 'prepared'].includes(move.status) && (!request || attempt.anidbId !== request.anidbId)) {
+          publishUnknown = move?.status === 'publish_unknown';
+          const canStillRename = move && ['moving', 'prepared', 'publish_unknown'].includes(move.status);
+          if (canStillRename && (!request || attempt.anidbId !== request.anidbId)) {
             return held('attempt_unavailable');
           }
-          if (move && ['moving', 'prepared'].includes(move.status)) {
+          if (canStillRename) {
             checkedFiles = move.manifest.files.filter(file => needsPublicationIdentity(file, true));
           }
           const episodeIds = [...new Set(move?.manifest?.files
@@ -452,11 +454,12 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         if (checkedFiles.some(file => !file.registeredEd2k && file.scope !== 'bonus') && !target) {
           return held('attempt_unavailable');
         }
-        const ed2kMode = await selectedEd2kMode(checkedFiles);
+        const ed2kMode = publishUnknown ? undefined : await selectedEd2kMode(checkedFiles);
         if (ed2kMode === null) return held('ed2k_boundary_mode_unverified');
         return processPurePublish({ attemptId, nowMs: now(), pureMoves,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
           ...(checkedFiles.length ? { readPacer: verificationPacer, ed2kMode, signal,
+            ...(publishUnknown ? { getEd2kMode: () => selectedEd2kMode(checkedFiles) } : {}),
             verifyMainIdentity: true, pendingPublicationDigests,
             readExtraIdentity: ({ file, ed2k }) => verifyPublicationBytes(file, ed2k,
               file.scope === 'bonus' ? file.anidbId : target.anidbId),

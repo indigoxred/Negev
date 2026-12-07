@@ -649,3 +649,33 @@ test('one clock serves starts and requests while legacy completion and publicati
   assert.deepEqual(calls.slice(-2), ['begin shutdown', 'close']);
   assert.deepEqual(timer.delays(), []);
 });
+
+test('pure publication stays on a single background lane and starts proceed during a long byte check', async () => {
+  const timer = clock();
+  const calls = [];
+  let releasePublish;
+  const hashing = new Promise(resolve => { releasePublish = resolve; });
+  const pipeline = {
+    backgroundPublish: true, initialize: async () => ({ state: 'reconciled' }),
+    tickCompletions: async () => { calls.push('completion'); return { state: 'idle' }; },
+    tickPublish: async () => { calls.push('publish'); await hashing; return { state: 'processed' }; },
+    tickStarts: async () => { calls.push('start'); return { state: 'idle' }; },
+    tickRequests: async () => { calls.push('request'); return { state: 'idle' }; },
+    close: async () => { calls.push('close'); },
+  };
+  const scheduler = createPipelineScheduler({ pipeline, setTimer: timer.setTimer, clearTimer: timer.clearTimer });
+  try {
+    await scheduler.start();
+    for (let turn = 0; turn < 6; turn++) await timer.advance();
+    assert.deepEqual(calls, ['completion', 'publish', 'start', 'request', 'completion']);
+    const closing = scheduler.stop();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(!calls.includes('close'));
+    releasePublish();
+    await closing;
+    assert.equal(calls.at(-1), 'close');
+  } finally {
+    releasePublish();
+    await scheduler.stop();
+  }
+});

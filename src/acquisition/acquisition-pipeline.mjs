@@ -76,7 +76,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   let closing;
   const running = { request: false, media: false, bonus: false,
     starts: false, completions: false, publishes: false };
-  const mediaLane = stage => pureMode ? 'media' : stage;
+  const mediaLane = stage => pureMode && stage !== 'publishes' ? 'media' : stage;
   const beginShutdown = () => {
     closed = true;
     mediaReads.abort();
@@ -167,8 +167,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     if(result?.reason==='queue_unavailable')mediaRecoveryNeeded[key]=true;
     return result;
   };
-  // Pure mode only renames selected files; the legacy hashing/copy path stays
-  // one attempt per turn. Preserve stage fairness even
+  // Legacy media stays at one attempt per turn. Preserve stage fairness even
   // when a backlog is large or a provider is failing.
   const runMediaBatch = async (worker, afterEach = () => {}) => {
     const beganMs = now();
@@ -194,6 +193,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   };
   return {
     backgroundLegacyMedia: !pureMode,
+    backgroundPublish: pureMode,
     initialize() {
       if(readinessGate && !closed){
         let ready;

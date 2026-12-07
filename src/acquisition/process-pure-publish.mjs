@@ -9,7 +9,7 @@ const heldAfter = heldReporter('acquisition/process-pure-publish');
 
 export async function processPurePublish({ attemptId, nowMs, pureMoves,
   stagingHostPath, holdingRoot, importRoot, target, shokoMount, readEpisode, readPacer, ed2kMode, signal,
-  readExtraIdentity, verifyMainIdentity, pendingPublicationDigests,
+  readExtraIdentity, verifyMainIdentity, pendingPublicationDigests, getEd2kMode,
   prepare = preparePureMove, publish = publishPureMove,
   observe = observePureMoveImport } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -43,7 +43,7 @@ export async function processPurePublish({ attemptId, nowMs, pureMoves,
   const input = { attemptId, ledger: pureMoves, holdingRoot, importRoot, nowMs,
     ...(readPacer ? { readPacer } : {}), ...(ed2kMode ? { ed2kMode } : {}), ...(signal ? { signal } : {}),
     ...(verifyMainIdentity ? { verifyMainIdentity } : {}), ...(readExtraIdentity ? { readExtraIdentity } : {}),
-    ...(pendingPublicationDigests ? { pendingPublicationDigests } : {}) };
+    ...(pendingPublicationDigests ? { pendingPublicationDigests } : {}), ...(getEd2kMode ? { getEd2kMode } : {}) };
   const result = await publish(input);
   if (!['published_tree_absent', 'published_tree_partial'].includes(result?.reason) ||
       row.status !== 'publish_unknown') return result;

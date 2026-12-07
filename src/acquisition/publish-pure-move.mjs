@@ -79,7 +79,7 @@ async function pathStatus(target) {
 // If a crash follows rename, the exact destination tree resolves the outcome.
 export async function publishPureMove({ attemptId, ledger, holdingRoot,
   importRoot, nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal,
-  readExtraIdentity, verifyMainIdentity = false, pendingPublicationDigests } = {}) {
+  readExtraIdentity, verifyMainIdentity = false, pendingPublicationDigests, getEd2kMode } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       typeof ledger?.getIntent !== 'function' ||
@@ -148,6 +148,9 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   const checkedFiles = manifest.files.filter(file => needsPublicationIdentity(file, verifyMainIdentity));
   if (checkedFiles.some(file => file.registeredEd2k === undefined) && typeof readExtraIdentity !== 'function') {
     return held('extra_identity_unavailable');
+  }
+  if (!ed2kMode && getEd2kMode && checkedFiles.some(file => file.size % ED2K_CHUNK_SIZE === 0)) {
+    ed2kMode = await getEd2kMode();
   }
   const witnesses = [];
   for (const file of checkedFiles) {

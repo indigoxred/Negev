@@ -284,3 +284,17 @@ test('a regular two-file pack is held atomically when the second inspected diges
     }, [{ name: 'Show/02.mkv', size: 3, episodeIds: [1002] }]);
   }
 });
+
+test('a publish intent with a private tree must repeat byte verification before it can rename', async () => {
+  await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    row.status = 'publish_unknown';
+    const base = { attemptId: 7, nowMs: 150, pureMoves: ledger, holdingRoot, importRoot,
+      stagingHostPath: path.dirname(row.manifest.stagingRoot), verifyMainIdentity: true };
+    const unconfigured = await processPurePublish(base);
+    assert.deepEqual(unconfigured, { state: 'held', reason: 'extra_identity_unavailable' });
+    const wrong = await processPurePublish({ ...base,
+      readExtraIdentity: async () => ({ state: 'rejected', reason: 'wrong_identity' }) });
+    assert.deepEqual(wrong, { state: 'held', reason: 'file_wrong_identity' });
+    await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
+  });
+});
