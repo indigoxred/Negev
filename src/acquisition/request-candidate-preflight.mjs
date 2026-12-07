@@ -7,7 +7,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { includesReleaseQuery, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedNamedSpecialQuery } from './trusted-release-queries.mjs';
+import { includesReleaseQuery, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedSpecialRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { checkRelatedInstallment, checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -108,7 +108,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       }
     } else if (!includesReleaseQuery(queries, candidate.sourceQuery) &&
         !includesReleaseQuery(trustedPackQueries(detail.title, aliases), candidate.sourceQuery) &&
-        candidate.sourceQuery.toLocaleLowerCase('en') !== trustedNamedSpecialQuery(detail, request.episodeIds)?.toLocaleLowerCase('en')) {
+        !includesReleaseQuery(trustedSpecialRetrievalQueries(detail, request.episodeIds), candidate.sourceQuery)) {
       return held('untrusted_release_query');
     }
     if (shortTarget && candidate.sourceQuery !== shortTarget.query) return held('untrusted_release_query');

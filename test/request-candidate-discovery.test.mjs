@@ -625,3 +625,33 @@ test('a named Special gets one additional anchored search without granting file 
       phrase ? [[phrase, undefined, 'unverified']] : []);
   }
 });
+
+test('the reviewed picture-drama release phrase belongs only to Odd Taxi S1', async () => {
+  const phrase = 'Odd Taxi Picture Drama';
+  for (const [anidbId, episodeId, type, expected] of [
+    [15989, 254601, 'Special', true],
+    [15989, 254958, 'Special', false],
+    [42, 254601, 'Special', false],
+    [15989, 254601, 'Episode', false],
+  ]) {
+    const queries = [];
+    const discover = createRequestCandidateDiscovery({
+      readRequest: () => ({ ...request, anidbId, episodeIds: [episodeId] }),
+      loadDetail: async () => ({ ...detail, anidbId, title: 'Odd Taxi',
+        episodes: [{ id: episodeId, number: 1, type, title: 'Flauntingly' }] }),
+      pause: async () => {},
+      searchReleases: async ({ query }) => {
+        queries.push(query);
+        return { state: 'candidates', items: query === phrase ? [
+          { guid: '1517566', indexerId: 1, evidence: 'unverified', title: '[MTBB] Odd Taxi - Picture Drama' },
+        ] : [] };
+      },
+    });
+    const result = await discover({ requestId: request.id, searchTargetEpisodeId: episodeId });
+    assert.ok(queries.includes('Odd Taxi'));
+    assert.equal(queries.includes(phrase), expected);
+    if (expected) assert.deepEqual(queries, ['Odd Taxi', 'Odd Taxi Flauntingly', phrase]);
+    assert.deepEqual(result.items.map(item => [item.guid, item.evidence, item.sourceQuery]),
+      expected ? [['1517566', 'unverified', phrase]] : []);
+  }
+});

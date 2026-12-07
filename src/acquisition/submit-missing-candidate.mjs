@@ -9,7 +9,7 @@ import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { includesReleaseQuery, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedNamedSpecialQuery } from './trusted-release-queries.mjs';
+import { includesReleaseQuery, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedSpecialRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
@@ -122,7 +122,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     });
     if (!includesReleaseQuery(trusted, searchQuery) && !targeted &&
         !includesReleaseQuery(trustedPackQueries(detail.title, aliases), searchQuery) &&
-        searchQuery.toLocaleLowerCase('en') !== trustedNamedSpecialQuery(detail, request.episodeIds)?.toLocaleLowerCase('en')) {
+        !includesReleaseQuery(trustedSpecialRetrievalQueries(detail, request.episodeIds), searchQuery)) {
       return held('untrusted_release_query');
     }
     selectedQuery = searchQuery;

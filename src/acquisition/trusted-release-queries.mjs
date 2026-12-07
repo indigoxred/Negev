@@ -133,11 +133,9 @@ const genericSpecialWords = new Set(['bd', 'dvd', 'blu', 'ray', 'bluray', 'bonus
 // A named Special can be buried below the indexer's broad series-title result
 // window. This is a retrieval phrase for a single saved catalogue target, never
 // a trusted identity title or evidence that a candidate covers that episode.
-export function trustedNamedSpecialQuery(detail, episodeIds) {
-  if (episodeIds.length !== 1) return null;
-  const episode = detail.episodes.find(item => item.id === episodeIds[0]);
+function namedSpecialQuery(detail, episode) {
   const name = episode?.title?.trim();
-  if (episode?.type !== 'Special' || !name || !/\p{L}{3}/u.test(name) ||
+  if (!name || !/\p{L}{3}/u.test(name) ||
       /[\x00-\x1f\x7f]/u.test(name)) return null;
   const words = name.toLowerCase().match(/[\p{L}\p{N}]+/gu);
   const generic = words.every(word => genericSpecialWords.has(word) || /^(?:s|sp|e|ep)?[0-9]+$/.test(word));
@@ -147,4 +145,17 @@ export function trustedNamedSpecialQuery(detail, episodeIds) {
   const anchor = prefix.length >= 6 ? prefix : title;
   const query = anchor + ' ' + name;
   return anchor.length >= 2 && query.length <= 120 ? query : null;
+}
+
+// The Odd Taxi Blu-ray and its release listings call AniDB Special 254601 a
+// picture drama. This alternate is limited to that exact work and episode.
+const reviewedSpecialQueries = new Map([['15989:254601', 'Odd Taxi Picture Drama']]);
+
+export function trustedSpecialRetrievalQueries(detail, episodeIds) {
+  if (episodeIds.length !== 1) return [];
+  const episode = detail.episodes.find(item => item.id === episodeIds[0]);
+  if (episode?.type !== 'Special') return [];
+  // At most two extra searches: one catalogue name and one reviewed alternate.
+  return [...new Set([namedSpecialQuery(detail, episode),
+    reviewedSpecialQueries.get(detail.anidbId + ':' + episode.id)].filter(Boolean))];
 }

@@ -1078,5 +1078,6 @@ test('a named Special search must belong to the saved episode and still needs ex
     candidate: { ...candidate, title: 'Odd Taxi Special', sourceQuery } });
   assert.equal((await run('Odd Taxi The Pen of Happiness')).reason, 'untrusted_release_query');
   assert.equal((await run('odd taxi flauntingly')).state, 'held');
-  assert.deepEqual(reads, ['odd taxi flauntingly']);
+  assert.equal((await run('Odd Taxi Picture Drama')).state, 'held');
+  assert.deepEqual(reads, ['odd taxi flauntingly', 'Odd Taxi Picture Drama']);
 });
