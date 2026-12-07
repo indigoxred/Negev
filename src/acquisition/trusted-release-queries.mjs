@@ -1,3 +1,11 @@
+// Shoko and the archive can capitalize the same title differently. Compare
+// membership only; callers keep the original spelling for the provider read.
+export function includesReleaseQuery(queries, selected) {
+  if (typeof selected !== 'string') return false;
+  const key = selected.toLocaleLowerCase('en');
+  return queries.some(query => query.toLocaleLowerCase('en') === key);
+}
+
 // Only the current AniDB detail and same-ID title source may supply these
 // search terms. A browser-provided release query is never trusted directly.
 export function trustedReleaseQueries(title, aliases = []) {
@@ -117,4 +125,26 @@ export function trustedTargetedQueries(title, aliases, episodeNumber) {
   const short = trustedSingleLetterTitle(title, aliases);
   return (short && !queries.length ? [short] : queries).map((query) => `${query}${suffix}`)
     .filter((query) => query.length <= 120).slice(0, 4);
+}
+
+const genericSpecialWords = new Set(['bd', 'dvd', 'blu', 'ray', 'bluray', 'bonus', 'extra',
+  'special', 'episode', 'ova', 'oad', 'ona', 'movie', 'sp', 's', 'e', 'vol', 'volume', 'part', 'disc']);
+
+// A named Special can be buried below the indexer's broad series-title result
+// window. This is a retrieval phrase for a single saved catalogue target, never
+// a trusted identity title or evidence that a candidate covers that episode.
+export function trustedNamedSpecialQuery(detail, episodeIds) {
+  if (episodeIds.length !== 1) return null;
+  const episode = detail.episodes.find(item => item.id === episodeIds[0]);
+  const name = episode?.title?.trim();
+  if (episode?.type !== 'Special' || !name || !/\p{L}{3}/u.test(name) ||
+      /[\x00-\x1f\x7f]/u.test(name)) return null;
+  const words = name.toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  const generic = words.every(word => genericSpecialWords.has(word) || /^(?:s|sp|e|ep)?[0-9]+$/.test(word));
+  if (generic) return null;
+  const title = detail.title.trim();
+  const prefix = title.split(/[:：]/u, 1)[0].trim();
+  const anchor = prefix.length >= 6 ? prefix : title;
+  const query = anchor + ' ' + name;
+  return anchor.length >= 2 && query.length <= 120 ? query : null;
 }

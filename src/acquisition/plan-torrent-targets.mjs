@@ -109,7 +109,7 @@ export function episodeNumbers(name) {
   if (plainRegular) matches.push({ type: 'Episode', digits: plainRegular[1] });
   if (plainPair) matches.push({ type: 'Episode', digits: plainPair[1], endDigits: plainPair[2] });
   if (plainSpecial) matches.push({ type: 'Special', digits: plainSpecial[1] });
-  for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)(?:v\d{1,2})?(?=\s|$)/gi)) {
+  for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)(?:_?v\d{1,2})?(?=\s|$)/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
   }
   for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)-(0*[1-9]\d*)(?=\s|$)/g)) {

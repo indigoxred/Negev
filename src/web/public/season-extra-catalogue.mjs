@@ -21,6 +21,12 @@ const embeddedWorks = new Map([[17617, {
 export const MAX_INDIVIDUAL_EXTRAS = 20;
 export const MAX_STORY_GROUP_EXTRAS = 50;
 
+export function isEmbeddedWorkSelection(anidbId, episodeIds) {
+  const entry = embeddedWorks.get(anidbId);
+  return entry !== undefined && episodeIds.length > 0 &&
+    episodeIds.every(id => entry.episodeIds.has(id));
+}
+
 export function seasonExtraWorkKey(option) {
   if (option.presentation === 'catalogue_only' || option.kind === 'movie') return null;
   if (option.work) return `work:${option.anidbId}:${option.work.id}`;

@@ -7,7 +7,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
+import { includesReleaseQuery, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedNamedSpecialQuery } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { checkRelatedInstallment, checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -102,20 +102,21 @@ export async function previewRequestCandidate({ requestId, candidate,
       const target = detail.episodes.find((episode) =>
         episode.id === candidate.targetEpisodeId && episode.type === 'Episode');
       if (!target || !request.episodeIds.includes(target.id) ||
-          !trustedTargetedQueries(detail.title, aliases,
-            target.number).includes(candidate.sourceQuery)) {
+          !includesReleaseQuery(trustedTargetedQueries(detail.title, aliases, target.number),
+            candidate.sourceQuery)) {
         return held('untrusted_release_query');
       }
-    } else if (!queries.includes(candidate.sourceQuery) &&
-        !trustedPackQueries(detail.title, aliases).includes(candidate.sourceQuery)) {
+    } else if (!includesReleaseQuery(queries, candidate.sourceQuery) &&
+        !includesReleaseQuery(trustedPackQueries(detail.title, aliases), candidate.sourceQuery) &&
+        candidate.sourceQuery.toLocaleLowerCase('en') !== trustedNamedSpecialQuery(detail, request.episodeIds)?.toLocaleLowerCase('en')) {
       return held('untrusted_release_query');
     }
     if (shortTarget && candidate.sourceQuery !== shortTarget.query) return held('untrusted_release_query');
     sourceQuery = candidate.sourceQuery;
   }
   const hasBroadMatch = candidate.broadSourceQuery !== undefined;
-  if (hasBroadMatch && (!queries.includes(candidate.broadSourceQuery) &&
-      !trustedPackQueries(detail.title, aliases).includes(candidate.broadSourceQuery))) {
+  if (hasBroadMatch && !includesReleaseQuery(queries, candidate.broadSourceQuery) &&
+      !includesReleaseQuery(trustedPackQueries(detail.title, aliases), candidate.broadSourceQuery)) {
     return held('untrusted_release_query');
   }
   // Use the broad query for both inspection and final submission. The exact

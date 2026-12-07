@@ -126,6 +126,50 @@ for (const mode of ['auto', 'manual']) {
   });
 }
 
+// These curated Specials belong to one work under the parent's AniDB ID.
+const frierenMagicIds = [273428, 273429, 273430, 273622, 273963, 274604, 275800, 276568,
+  277399, 277641, 278452, 279096, 294816, 296333, 297279, 298332, 299674, 300902,
+  318639, 318640, 318641, 318642, 318643, 318644];
+for (const mode of ['auto', 'manual']) {
+  for (const full of [true, false]) {
+    test(`HTTP preserves a ${full ? 'whole' : 'partial'} embedded Frieren selection in ${mode}`, async t => {
+      const unrelated = [900001, 900002];
+      const all = [...frierenMagicIds, ...unrelated];
+      const titles = new Map([[17617, record(17617, 'TV', [episode(1),
+        ...all.map((id, i) => ({ ...episode(id, 'Special'), number: i + 1 }))])]]);
+      const selected = full ? frierenMagicIds : [frierenMagicIds[1], frierenMagicIds[6], frierenMagicIds[9]];
+      const playable = full ? [] : selected.slice(0, 1);
+      const { submit, wakeups, requests, dbPath } = await fixture(t, { titles, alreadyAvailable: playable });
+      const command = { ...payload, anidbId: 17617, includeSeason: false, releaseMode: mode, residualMode: mode,
+        extras: [...selected, ...unrelated].map(episodeId => ({ anidbId: 17617, episodeId })) };
+      const saved = await submit(command);
+      assert.equal(saved.statusCode, 202, saved.body);
+      const { group } = saved.json();
+      const missing = selected.filter(id => !playable.includes(id));
+      const children = group.extras.filter(row => missing.includes(row.episodeId));
+      const childId = children[0].requestId;
+      assert.ok(childId && children.every(row => row.requestId === childId));
+      assert.equal(group.extras.filter(row => row.status === 'available' && !row.requestId).length, playable.length);
+      const unrelatedRequests = group.extras.slice(-2).map(row => row.requestId);
+      assert.equal(new Set([childId, ...unrelatedRequests]).size, 3);
+      const reopened = openRequestLedger(dbPath);
+      try {
+        const workRequest = reopened.getRequest(childId);
+        assert.deepEqual(workRequest.episodeIds, missing);
+        assert.equal(workRequest.linkedExtraWork, true);
+        assert.deepEqual(workRequest.packOwnedEpisodeIds, []);
+        for (const [index, id] of unrelatedRequests.entries()) {
+          assert.deepEqual(reopened.getRequest(id).episodeIds, [unrelated[index]]);
+          assert.equal(reopened.getRequest(id).linkedExtraWork, undefined);
+        }
+      } finally { reopened.close(); }
+      assert.deepEqual(wakeups, mode === 'auto' ? [childId, ...unrelatedRequests] : []);
+      assert.equal((await submit(command)).json().group.id, group.id);
+      assert.equal(requests.countRequests(), 3);
+    });
+  }
+}
+
 for (const [seasonState, residualMode] of [['upcoming', 'manual'], ['airing', 'auto']]) {
   test(`HTTP keeps the ${seasonState} watch Manual with a separate ${residualMode} extra`, async t => {
     const { app, headers, requests, submit, now } = await fixture(t, { seasonState });
