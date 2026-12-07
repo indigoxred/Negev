@@ -1,14 +1,14 @@
 import { numberedSpecialWorks } from '../catalogue/numbered-special-works.mjs';
 
+const withoutCatalogueYear = title => typeof title === 'string' ? title.replace(/\s+\((?:19|20)\d{2}\)$/, '') : null;
+
 // Only the current AniDB detail and same-ID title source may supply these
 // search terms. A browser-provided release query is never trusted directly.
 export function trustedReleaseQueries(title, aliases = []) {
   const queries = [];
   const seen = new Set();
-  const withoutCatalogueYear = typeof title === 'string'
-    ? title.replace(/\s+\((?:19|20)\d{2}\)$/, '') : null;
   const maxQueries = 4;
-  for (const value of [title, withoutCatalogueYear,
+  for (const value of [title, withoutCatalogueYear(title),
     ...(Array.isArray(aliases) ? aliases.slice(0, 10) : [])]) {
     if (typeof value !== 'string') continue;
     const full = value.trim();
@@ -150,6 +150,7 @@ export function trustedTargetedQueries(title, aliases, episodeNumber) {
 }
 
 export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
-  const targeted = trustedTargetedQueries(title, aliases, episodeNumber).find(query => query.length <= 116);
+  const targeted = trustedTargetedQueries(withoutCatalogueYear(title), aliases, episodeNumber)
+    .find(query => query.length <= 116);
   return targeted && !trustedSingleLetterTitle(title, aliases) ? `${targeted} DVD` : null;
 }

@@ -371,6 +371,11 @@ export function openAcquisitionRequestQueue(dbPath,
        json_extract(r.release_control,'$.phase') IN ('selecting','consumed') AND
        json_extract(r.release_control,'$.selection') IS NULL)) AND
     json_extract(r.release_control,'$.revision')>c.checked_release_revision) OR
+    (c.reason='candidate_claimed' AND
+      json_extract(r.release_control,'$.mode')='auto' AND
+      json_extract(r.release_control,'$.phase')='selecting' AND
+      json_extract(r.release_control,'$.selection') IS NULL AND
+      json_extract(r.release_control,'$.revision')>c.checked_release_revision) OR
     (c.reason='release_selection_pending' AND
       json_extract(r.release_control,'$.revision')>c.checked_release_revision AND
       (json_extract(r.release_control,'$.phase')='chosen' OR
