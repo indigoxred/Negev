@@ -137,13 +137,17 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       found.pending??=Promise.resolve().then(async () => {
         const request = requests.getRequest(id);
         let coverage = knownCoverage;
-        if (request?.linkedExtraWork && !coverage) {
+        const canUseResidual = request?.kind === 'series' && !request.monitorFuture &&
+          request.episodeIds.length > 1 && request.episodeIds.length <= 30;
+        if ((request?.linkedExtraWork || canUseResidual) && !coverage) {
           try { coverage = await readPublicCoverage(request); }
           catch { /* An optional positive only narrows the registered plan. */ }
         }
+        const available = coverage?.availableEpisodeIds;
         const preview = await previewCandidate({ requestId: id, candidate: found.candidate, includeFileListing: true,
-          ...(request?.linkedExtraWork && Array.isArray(coverage?.availableEpisodeIds) && coverage.availableEpisodeIds.length
-            ? { verifiedAvailableEpisodeIds: coverage.availableEpisodeIds } : {}) });
+          ...(Array.isArray(available) && available.length && (request?.linkedExtraWork ||
+            canUseResidual && request.episodeIds.length - available.length === 1)
+            ? { verifiedAvailableEpisodeIds: available } : {}) });
         return { preview, coverage };
       });
       try {
