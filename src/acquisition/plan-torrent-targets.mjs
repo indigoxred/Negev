@@ -124,6 +124,16 @@ export function episodeNumbers(name) {
   for (const match of stem.matchAll(/_(0*[1-9]\d{0,3})_(?=\[(?:DVD|BD|WEB|1080p|720p)\])/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
   }
+  // Some releases end with _EpNN_(CRC32). The checksum delimits the number.
+  // A bonus directory or label still needs its own independent mapping.
+  const checksumEpisode = /_ep(0*[1-9]\d{0,2})_\([a-f0-9]{8}\)$/iu.exec(stem);
+  if (checksumEpisode) {
+    const context = path.posix.join(path.posix.dirname(name), stem.slice(0, checksumEpisode.index));
+    const otherCoordinate = /(?<![\p{L}\p{N}])(?:ep?\d+|s\d+e\d+)(?![\p{L}\p{N}])/iu;
+    if (otherCoordinate.test(context)) return null;
+    const bonus = /(?<![\p{L}\p{N}])(?:s\d+|ovas?|oads?|onas?|specials?|extras?|credits?|trailers?|ncop\d*|nced\d*)(?![\p{L}\p{N}])/iu;
+    if (!bonus.test(context)) matches.push({ type: 'Episode', digits: checksumEpisode[1] });
+  }
   // Complete season packs also use a space before the source tag, e.g.
   // Show 01 [BD 1080p]. The source tag keeps a year in a title from becoming
   // episode evidence.
