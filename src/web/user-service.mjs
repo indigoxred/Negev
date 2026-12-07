@@ -271,6 +271,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       evidenceTrusted: () => plexObserver?.isScopeCurrent() === true,
       cachedAvailable: target => fileProofs?.getCurrent(target).state === 'available' });
     const metadata = createMetadataLimiter();
+    // Keep one Prowlarr metainfo preview at a time without taking Shoko's slot.
+    const releaseMetainfo = createMetadataLimiter();
     const catalogueFetch = createCatalogueFetch({ fetchImpl, now });
     const cataloguePosters = createPosterReader({ fetchImpl: catalogueFetch, now });
     const shokoPosters = createShokoPosterReader({ baseUrl: shokoBaseUrl,
@@ -697,7 +699,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         loadDetail: (input) => loadCurrentDetail(input), readEpisode: readCurrentEpisode,
         readRelatedTitles, readStoryRelations,
         releaseQueries,
-        prepare: (input) => metadata.run(() => prepareStoppedCandidate({
+        prepare: (input) => releaseMetainfo.run(() => prepareStoppedCandidate({
           baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
           indexerIds: prowlarr.indexerIds, ...input, fetchImpl,
         })),

@@ -144,7 +144,8 @@ export async function previewRequestCandidate({ requestId, candidate,
     }
   }
   if (prepared?.state !== 'prepared_stopped') {
-    return held(prepared?.reason ?? 'torrent_preflight_unavailable');
+    return held(prepared?.state === 'busy' ? 'metadata_reader_busy' :
+      prepared?.reason ?? 'torrent_preflight_unavailable');
   }
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
     files: [] })) {

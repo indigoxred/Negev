@@ -21,6 +21,13 @@ const prepared = { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) }
   files: [{ name: 'Example - 01.mkv', size: 1_000 }],
   form: new FormData() };
 
+test('a busy torrent metadata reader is retried without classifying the release', async () => {
+  const result = await previewRequestCandidate({ requestId: 4, candidate,
+    readRequest: () => request, loadDetail: async () => detail,
+    prepare: async () => ({ state: 'busy' }) });
+  assert.equal(result.reason, 'metadata_reader_busy');
+});
+
 test('an explicit edition conflict also blocks independently registered candidates', async () => {
   let registeredReads = 0;
   const result = await previewRequestCandidate({ requestId: 4,
