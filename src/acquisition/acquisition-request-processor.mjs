@@ -227,6 +227,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const searchStartedMs = now();
     try { found = pinned ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(missingIds.length === 1 && exactAvailable.size > 0 && exactAvailable.size === request.episodeIds.length - 1 &&
+        request.episodeIds.length <= 30 && !request.monitorFuture ? { refineResidual: true } : {}),
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
         { searchTargetEpisodeIds: missingIds } : {}) }); }
     catch (error) { found = heldAfter(error, 'release_search_unavailable'); }

@@ -9,7 +9,7 @@ import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
+import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -124,8 +124,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     const targeted = Array.isArray(episodeIds) && episodeIds.some((id) => {
       const episode = detail.episodes.find((entry) => entry.id === id &&
         entry.type === 'Episode');
-      return episode && trustedTargetedQueries(detail.title,
-        aliases, episode.number).some(matchesQuery);
+      return episode && (trustedTargetedQueries(detail.title, aliases, episode.number).some(matchesQuery) ||
+        trustedResidualEpisodeQuery(detail.title, aliases, episode.number)?.toLocaleLowerCase('en') === queryKey);
     });
     if (!trusted.some(matchesQuery) && !targeted &&
         ![...trustedPackQueries(detail.title, aliases),

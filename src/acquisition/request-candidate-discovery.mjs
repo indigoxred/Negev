@@ -2,10 +2,10 @@ import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries,
+import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
+import { assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -25,7 +25,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   }
   const queryCache = new Map();
   const discover = async ({ requestId, searchTargetEpisodeId = null,
-    searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null }) => {
+    searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
+    refineResidual = false }) => {
     if (filters !== null && (!interactive || !validReleaseFilters(filters))) return held('invalid_release_filters');
     if(!Number.isSafeInteger(resultOffset)||resultOffset<0||resultOffset>150||(!interactive&&resultOffset!==0))return held('invalid_request');
     if (typeof interactive !== 'boolean' || (query !== null && (!interactive ||
@@ -155,11 +156,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (queries.length === 0) return held('query_too_long');
     if (automaticPacks) queries=[...new Set([
       ...trustedPackQueries(detail.title, aliases), ...queries])].slice(0,16);
+    const refinement = refineResidual && automaticPacks && !request.monitorFuture &&
+      target?.type === 'Episode' && queries.length < 16 ?
+      trustedResidualEpisodeQuery(detail.title, aliases, target.number) : null;
+    if (refinement) {
+      targetByQuery.set(refinement, target);
+      queries = [...new Set([...queries, refinement])];
+    }
     const buckets = [];
+    const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
     let successful = 0;
     let oldestQueryMs = Infinity;
     const failedQueries = [];
+    let refinementFailed = false;
     function reportQuery(queryText, outcome, details) {
       if (request.preview || query) return;
       try {
@@ -189,7 +199,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         }
       }
       catch {
-        failedQueries.push(query);
+        if (query === refinement) refinementFailed = true;
+        else failedQueries.push(query);
         reportQuery(query, 'provider_unavailable', [searchLimit]);
         continue;
       }
@@ -197,7 +208,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           result.items.length > (interactive?200:50) || result.items.some((item) =>
             typeof item?.guid !== 'string' || !item.guid ||
             typeof item.title !== 'string' || !item.title || item.evidence !== 'unverified')) {
-        failedQueries.push(query);
+        if (query === refinement) refinementFailed = true;
+        else failedQueries.push(query);
         reportQuery(query, 'provider_unavailable', [searchLimit]);
         continue;
       }
@@ -206,6 +218,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
+      if (query === refinement) for (const item of result.items.filter(matchesQuery)) {
+        refinedKeys.add(`${item.indexerId}:${item.guid}`);
+      }
       for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
       queryCache.set(cacheKey, { result, anidbId: request.anidbId, queriedMs,
         until: cached ? saved.until :
@@ -282,7 +297,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
       // evict real title hits; every survivor still needs exact file checks.
-      items=[...bestByCandidate.values()].map(item=>{
+      const ordered=[...bestByCandidate.values()].map(item=>{
         const suffix=/-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(item.title);
         // Only remove a suffix that could itself supply the title match.
         // A hyphenated anime title is not automatically a release group.
@@ -292,9 +307,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         return {...item,titleHintMatch:matchesTrustedReleaseTitle(hintTitle,...identityTitles)};
       })
         .sort((a,b)=>Number(b.titleHintMatch)-Number(a.titleHintMatch)||
-          compareReleases(a,b,{preferSeasonPack:true})).slice(0,combinedLimit);
+          compareReleases(a,b,{preferSeasonPack:true}));
+      items = ordered.slice(0, combinedLimit);
+      if (refinedKeys.size) {
+        const added = ordered.slice(combinedLimit).filter(item => item.titleHintMatch && assessRelease(item).eligible &&
+          refinedKeys.has(`${item.indexerId}:${item.guid}`)).slice(0, 2);
+        if (added.length) items = [...items.slice(0, combinedLimit - added.length), ...added];
+      }
     }
-    if (items.length === 0 && failedQueries.length > 0) {
+    if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
       reportSearch('release_search_incomplete', 0);
       return held('release_search_incomplete');
     }

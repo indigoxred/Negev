@@ -7,7 +7,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
+import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -110,8 +110,8 @@ export async function previewRequestCandidate({ requestId, candidate,
       const target = detail.episodes.find((episode) =>
         episode.id === candidate.targetEpisodeId && episode.type === 'Episode');
       if (!target || !request.episodeIds.includes(target.id) ||
-          !trustedTargetedQueries(detail.title, aliases,
-            target.number).includes(candidate.sourceQuery)) {
+          ![...trustedTargetedQueries(detail.title, aliases, target.number),
+            trustedResidualEpisodeQuery(detail.title, aliases, target.number)].includes(candidate.sourceQuery)) {
         return held('untrusted_release_query');
       }
     } else if (!queries.includes(candidate.sourceQuery) &&

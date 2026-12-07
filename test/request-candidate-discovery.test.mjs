@@ -9,6 +9,57 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   complete: true, nextPage: null,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
+test('a single verified season remainder gets one bounded DVD pack search', async () => {
+  const queries = [];
+  const titles = Array.from({ length: 50 }, (_, i) => ({ indexerId: 9, guid: `wide-${i}`,
+    title: `Canonical Anime 1080p Batch [${i}]`, seeders: 100, evidence: 'unverified' }));
+  const discover = createRequestCandidateDiscovery({
+    readRequest: () => ({ ...request, episodeIds: [1001, 1002] }),
+    loadDetail: async () => ({ ...detail, total: 2, airDate: '2009-01-01', endDate: '2009-01-08', episodes: [
+      { ...detail.episodes[0], airDate: '2009-01-01' },
+      { id: 1002, number: 2, type: 'Episode', title: 'Second', airDate: '2009-01-08' }] }),
+    pause: async () => {}, searchReleases: async ({ query, targetEpisodeNumber }) => {
+      queries.push(query);
+      if (query !== 'Canonical Anime 01 DVD') return { state: 'candidates', items: titles };
+      assert.equal(targetEpisodeNumber, 1);
+      return { state: 'candidates', items: [{ indexerId: 9, guid: 'dvd', seeders: 1,
+        title: 'Canonical Anime Season 1 + OVA [DVD]', evidence: 'unverified' },
+        ...Array.from({ length: 49 }, (_, i) => ({ indexerId: 9, guid: `dead-${i}`,
+          title: `Canonical Anime DVD Batch ${i}`, seeders: 0, evidence: 'unverified' }))] };
+    },
+  });
+  const normal = await discover({ requestId: 12, searchTargetEpisodeId: 1001 });
+  assert.ok(normal.items.every(item => item.guid !== 'dvd'));
+  assert.ok(!queries.some(query => query.endsWith(' DVD')));
+  const refined = await discover({ requestId: 12, searchTargetEpisodeId: 1001, refineResidual: true });
+  assert.equal(refined.items.length, 50);
+  const candidate = refined.items.find(item => item.guid === 'dvd');
+  assert.equal(candidate?.sourceQuery, 'Canonical Anime 01 DVD');
+  assert.equal(candidate.targetEpisodeId, 1001);
+  assert.equal(candidate.evidence, 'unverified');
+  assert.equal(queries.filter(query => query.endsWith(' DVD')).length, 1);
+  assert.equal(refined.items.filter(item => item.guid.startsWith('wide-')).length, 49);
+});
+
+test('a failed optional DVD search keeps ordinary candidates and cannot prove an empty search', async () => {
+  const run = includeCandidate => createRequestCandidateDiscovery({
+    readRequest: () => ({ ...request, episodeIds: [1001, 1002] }),
+    loadDetail: async () => ({ ...detail, total: 2, airDate: '2009-01-01', endDate: '2009-01-08', episodes: [
+      { ...detail.episodes[0], airDate: '2009-01-01' },
+      { id: 1002, number: 2, type: 'Episode', title: 'Second', airDate: '2009-01-08' }] }),
+    pause: async () => {}, searchReleases: async ({ query }) => {
+      if (query.endsWith(' DVD')) throw new Error('Optional query failed');
+      return { state: 'candidates', items: includeCandidate ? [{ indexerId: 9,
+        guid: 'baseline', title: 'Canonical Anime 480p', seeders: 5, evidence: 'unverified' }] : [] };
+    },
+  })({ requestId: 12, searchTargetEpisodeId: 1001, refineResidual: true });
+  const result = await run(true);
+  assert.equal(result.state, 'candidates', JSON.stringify(result));
+  assert.deepEqual(result.items.map(item => item.guid), ['baseline']);
+  assert.notEqual(result.searchIncomplete, true);
+  assert.deepEqual(await run(false), { state: 'held', reason: 'release_search_incomplete' });
+});
+
 test('the named Special and generic format searches are shared by Auto and Manual discovery', async () => {
   const queries = [];
   const discover = createRequestCandidateDiscovery({ readRequest: () => request,
