@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { PREFLIGHT_PUBLISH_HOLDS, actOnReviewHold, reviveTransientHolds }
+import { PREFLIGHT_PUBLISH_HOLDS, actOnReviewHold, reviveTransientHolds, transientRetryDelayMs }
   from './stage-hold-policy.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -160,6 +160,9 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           state === 'held' && reason === 'service_stopping' ? checkedMs + UNCERTAIN_RETRY_MS :
           state === 'held' && PREFLIGHT_PUBLISH_HOLDS.includes(reason)
             ? checkedMs + MOUNT_RETRY_MS :
+          pureMode && state === 'held' && ['extra_identity_unavailable', 'attempt_unavailable',
+            'ed2k_boundary_mode_unverified'].includes(reason)
+            ? checkedMs + transientRetryDelayMs(run) :
           pureMode && state === 'held' && reason === 'publish_outcome_unknown' &&
             run <= 12 ? checkedMs + MOUNT_RETRY_MS :
           state === 'held' && RETRYABLE_HOLDS.has(reason) && run === 1

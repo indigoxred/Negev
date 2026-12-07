@@ -28,7 +28,7 @@ export function createPipelineScheduler({ pipeline,
       'tickStarts', 'tickRequests'] : baseStages;
   let running;
   let requestRunning;
-  const legacyMedia = new Map();
+  const backgroundMediaTasks = new Map();
   let initialization;
   let stopping;
   let started = false;
@@ -127,8 +127,8 @@ export function createPipelineScheduler({ pipeline,
     if (!extraTurn) stageIndex = (stageIndex + 1) % stages.length;
     priorityServed = extraTurn;
     activeStage = stage.slice(4).toLowerCase();
-    const backgroundMedia = pipeline.backgroundLegacyMedia === true &&
-      (stage === 'tickCompletions' || stage === 'tickPublish');
+    const backgroundMedia = stage === 'tickPublish' && pipeline.backgroundPublish === true ||
+      pipeline.backgroundLegacyMedia === true && (stage === 'tickCompletions' || stage === 'tickPublish');
     let workerFailed = false;
     try {
       if (stage === 'tickRequests' && requestRunning) {
@@ -142,12 +142,12 @@ export function createPipelineScheduler({ pipeline,
           .finally(() => { requestRunning = undefined; });
       } else if (backgroundMedia) {
         const name = activeStage;
-        if (!legacyMedia.has(name)) {
+        if (!backgroundMediaTasks.has(name)) {
           const task = Promise.resolve().then(() => pipeline[stage]())
             .then(result => recordFinished(name, result))
             .catch(() => recordFinished(name, { state: 'held', reason: 'worker_unavailable' }))
-            .finally(() => legacyMedia.delete(name));
-          legacyMedia.set(name, task);
+            .finally(() => backgroundMediaTasks.delete(name));
+          backgroundMediaTasks.set(name, task);
         }
       } else {
         lastResult = await pipeline[stage](priorityRequestId === null
@@ -264,7 +264,7 @@ export function createPipelineScheduler({ pipeline,
           if (initialization) await Promise.allSettled([initialization]);
           if (running) await Promise.allSettled([running]);
           if (requestRunning) await Promise.allSettled([requestRunning]);
-          await Promise.allSettled(legacyMedia.values());
+          await Promise.allSettled(backgroundMediaTasks.values());
           await pipeline.close();
           stopped = true;
         })();
@@ -273,7 +273,7 @@ export function createPipelineScheduler({ pipeline,
     },
     getLastResult() { return lastResult; },
     getStatus() {
-      const backgroundStage = legacyMedia.keys().next().value;
+      const backgroundStage = backgroundMediaTasks.keys().next().value;
       return { state: stopped ? 'stopped' : closed ? 'stopping' :
         activeStage || backgroundStage || requestRunning ? 'running' : recoveryState,
       activeStage: activeStage ?? backgroundStage ?? (requestRunning ? 'requests' : null), lastStage,

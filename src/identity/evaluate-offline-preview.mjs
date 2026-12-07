@@ -15,6 +15,11 @@ export function evaluateOfflinePreview(preview, expected) {
   if (preview?.status === 204) return held('offline_lookup_inconclusive');
   if (preview?.status !== 200) return held('provider_unavailable');
   const release = preview.release;
+  if (release?.ProviderName === 'Offline Importer' && release.ID === null &&
+      release.OriginalFilename === expected.filename && release.IsCorrupted === false &&
+      Array.isArray(release.CrossReferences) && release.CrossReferences.length === 0) {
+    return held('offline_lookup_inconclusive');
+  }
   if (release?.ProviderName !== 'Offline Importer' ||
       release.IsCorrupted !== false ||
       !Array.isArray(release.CrossReferences) ||

@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { isStandalonePackClip } from './pack-bonus-name.mjs';
+import { isPackBonusVideo, isStandalonePackClip } from './pack-bonus-name.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
+import { episodeNumbers } from './plan-torrent-targets.mjs';
 
 export const validRegisteredEd2k = value => typeof value === 'string' && /^[A-F0-9]{32}$/.test(value);
 
@@ -11,16 +12,22 @@ export function canSearchRegisteredSingle(request) {
     request.linkedExtraWork === true && request.episodeIds.length <= 50);
 }
 
+export function canSearchRegisteredPack(request, detail) {
+  return canSearchRegisteredSingle(request) || !request.monitorFuture && request.kind === 'series' &&
+    ['OVA', 'OAD', 'ONA'].includes(detail.format) && request.episodeIds.length <= 50;
+}
+
 // The registry lookup is keyed by checksum and size. Trying a different
 // selected episode reuses that lookup, but only an exact episode reaches
 // independent Shoko verification.
-export async function planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity, targetEpisodeId }) {
+export async function planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity, targetEpisodeId,
+  regularPack = false }) {
   const allowed = targetEpisodeId === undefined ? request.episodeIds :
     request.episodeIds.filter(id => id === targetEpisodeId);
   const videos = prepared?.files?.filter(file => torrentFileKind(file.name) === 'video') ?? [];
   if (videos.length > 1) {
     return planRegisteredPack({ request: { ...request, episodeIds: allowed }, detail, prepared,
-      readRegisteredIdentity });
+      readRegisteredIdentity, regularPack });
   }
   for (const episodeId of allowed) {
     const result = await planRegisteredSingle({ request: { ...request, episodeIds: [episodeId] },
@@ -33,24 +40,46 @@ export async function planRegisteredCandidate({ request, detail, prepared, readR
 // Check only manifest videos with advertised checksums. Resolve each file
 // against exact catalogue targets and reject an ambiguous claim before any I/O
 // with the downloader. The registry reader reuses its checksum/size lookup.
-async function planRegisteredPack({ request, detail, prepared, readRegisteredIdentity }) {
+async function planRegisteredPack({ request, detail, prepared, readRegisteredIdentity, regularPack }) {
   if (typeof readRegisteredIdentity !== 'function' || prepared.state !== 'prepared_stopped' ||
-      !canSearchRegisteredSingle(request) || !request.episodeIds.length ||
+      (!regularPack && !canSearchRegisteredPack(request, detail)) || !request.episodeIds.length ||
       !isCompleteAniDbDetail(detail, request.anidbId) || prepared.files.some(file =>
         !['video', 'subtitle', 'passive'].includes(torrentFileKind(file.name)))) return null;
   const targets = new Set(request.episodeIds);
   if (detail.episodes.filter(episode => targets.has(episode.id) &&
       ['Episode', 'Special'].includes(episode.type)).length !== targets.size) return null;
   const videos = prepared.files.filter(file => torrentFileKind(file.name) === 'video');
-  const candidates = videos.filter(file => !isOptionalClip(path.posix.basename(file.name)) &&
+  let candidates = videos.filter(file => !isOptionalClip(path.posix.basename(file.name)) &&
     !isStandalonePackClip(file.name) && Number.isSafeInteger(file.size) && file.size > 0 &&
     file.size <= 64 * 1024 ** 3 && /(?:\[[a-f0-9]{8}\]|\([a-f0-9]{8}\))/i.test(path.posix.basename(file.name)));
+  if (candidates.length > 30 && !regularPack && ['OVA', 'OAD', 'ONA'].includes(detail.format)) {
+    // Large franchise torrents may contain several works. Normal bounded
+    // matching can inspect just the marked extras; only exact registered
+    // files are selected and everything else remains excluded.
+    candidates = candidates.filter(file => isPackBonusVideo(file.name) ||
+      /(?:^|[ ._(-])(?:OVA|OAD|ONA)(?=$|[ ._()\d-])/i.test(path.posix.basename(file.name)
+        .replace(/^\s*\[[^\]\r\n]{1,120}\]\s*/u, '')));
+  }
   if (candidates.length < targets.size || candidates.length > 30) return null;
+  const regularEpisodes = detail.episodes.filter(episode => episode.type === 'Episode');
+  const regularTargets = new Map(regularEpisodes
+    .map(episode => [episode.number, episode.id]));
+  if (regularPack && (request.monitorFuture || request.kind !== 'series' ||
+      videos.length !== regularEpisodes.length || candidates.length !== videos.length ||
+      regularTargets.size !== regularEpisodes.length)) return null;
   const plannedFiles = [];
   const used = new Set();
+  const numbered = new Set();
   const deadline = createReadDeadline();
   for (const file of candidates) {
-    for (const id of targets) {
+    const parsed = regularPack ? episodeNumbers(file.name) : null;
+    const numberedId = parsed?.type === 'Episode' && parsed.numbers.length === 1 && regularTargets.get(parsed.numbers[0]);
+    if (regularPack) {
+      if (!numberedId || numbered.has(numberedId)) return null;
+      numbered.add(numberedId);
+      if (!targets.has(numberedId)) continue;
+    }
+    for (const id of regularPack ? [numberedId] : targets) {
       const result = await deadline.read(() => planRegisteredSingle({
         request: { ...request, episodeIds: [id] }, detail,
         prepared: { state: 'prepared_stopped', files: [file] }, readRegisteredIdentity,

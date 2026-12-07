@@ -635,7 +635,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         result: { created: true, requestId }, requesterId: ownerUserId, anidbId,
         readRequest: id => requests.getRequest(id), accounts }),
     });
+    const verifyRegistryIdentity = acquisition?.shokoProviderId ? async (expected, timeoutMs = 5_000) =>
+      evaluatePreview(await metadata.run(() => previewAniDbRelease({
+        baseUrl: shokoBaseUrl, apiKey: shokoApiKey, providerId: acquisition.shokoProviderId,
+        ed2k: expected.ed2k, size: expected.size, fetchImpl, timeoutMs,
+      })), expected) : undefined;
     const inspectCorrespondence = createAniDbCorrespondence({ fetchImpl, now,
+      verifyContradiction: verifyRegistryIdentity,
       readPreviouslyVerified: async ({ anidbId, torrentHash, file, signal }) => {
         const prior = acquisitions.findPreviouslyVerifiedFile({ anidbId, torrentHash, file });
         if (!prior) return null;
@@ -651,14 +657,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             stage: 'identity', candidate: { guid: input.file.name }, outcome,
             details: [input.anidbId, input.file.episodeIds[0], input.file.size] });
         },
-        verify: async expected =>
-        evaluatePreview(await metadata.run(() => previewAniDbRelease({
-          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, providerId: acquisition.shokoProviderId,
-          // Packed identity reads share the existing 30-second planning
-          // deadline. Allow a slow individual lookup to return exact proof.
-          ed2k: expected.ed2k, size: expected.size, fetchImpl,
-          timeoutMs: input.checkingPack ? 12_000 : 5_000,
-        })), expected) }) : undefined;
+        // Packed identity reads share the existing 30-second planning deadline.
+        verify: expected => verifyRegistryIdentity(expected, input.checkingPack ? 12_000 : 5_000) }) : undefined;
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
@@ -1612,7 +1612,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           observePublicTarget: (target) =>
             observeCurrentPublic(target, undefined, true),
           readPublicCoverage: readRequestCoverage,
-          discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity,
+          discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity, inspectCorrespondence,
           recordDecision: candidateChecks?.recordDecision,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,

@@ -917,3 +917,70 @@ for(const straddle of [false,true])test('real stopped pack omits a wholly exclud
   assert.equal(result.state,straddle?'held':'stopped_observed',JSON.stringify(result));assert.equal(adds,straddle?0:1);
   if(!straddle){assert.equal(liveFiles[0].priority,0);assert.ok(liveFiles.slice(1).every(f=>f.priority===1));assert.deepEqual(ledger.getAttempt(result.attemptId).episodeIds,[1003,1004,1005,1006]);}
 },{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:straddle?[1002,1003,1004,1005,1006]:[1003,1004,1005,1006]}));
+
+test('final submission vetoes contrary registry evidence before any torrent mutation', async () => {
+  await withLedgers(async ({ request, ledger }) => {
+    const calls = [];
+    const input = options({ request, ledger, readEvidence: async () => absent(),
+      prowlarrFetch: prowlarrFetch(), qbittorrentFetch: qbittorrentFetch(calls) });
+    const result = await submitMissingCandidate({ ...input, inspectCorrespondence: async evidence => {
+      assert.equal(evidence.torrentHash, hash);
+      assert.deepEqual(evidence.files, input.plannedFiles);
+      return { state: 'contradicted' };
+    } });
+    assert.equal(result.reason, 'file_wrong_identity');
+    assert.equal(calls.length, 0);
+  });
+});
+
+test('a shared-alias season pack reaches one stopped add with an independently rechecked digest on every file', async () => {
+  for (const completeProof of [false, true]) {
+    await withLedgers(async ({ request, ledger }) => {
+      const { encode } = await import('./helpers/stopped-pack.mjs');
+      const names = ['Example - 01 [AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv'];
+      const raw = { name: 'Example Season Pack', files: names.map(name => ({ length: 1000, path: [name] })),
+        'piece length': 16384, pieces: Buffer.alloc(20, 97) };
+      const metainfo = encode({ info: raw });
+      const packHash = createHash('sha1').update(encode(raw)).digest('hex');
+      const root = '/Downloads/negev/' + packHash;
+      const chosen = { ...candidate, title: '[Group] Example (2020) Season 1 | Shared Name', size: 2000 };
+      const selected = names.map((name, index) => ({ name, size: 1000, episodeIds: [1001 + index],
+        registeredEd2k: (index ? 'B' : 'A').repeat(32) }));
+      let adds = 0;
+      const input = options({ request, ledger, readEvidence: async () => ({
+        ...absent(), episodeIds: [1001, 1002],
+        importFence: { ...absent().importFence, episodeIds: [1001, 1002] },
+      }), prowlarrFetch: async url => new URL(url).pathname.endsWith('/search')
+        ? Response.json([{ ...chosen, protocol: 'torrent', downloadUrl: proxy }])
+        : new Response(metainfo, { headers: { 'content-type': 'application/x-bittorrent' } }),
+      qbittorrentFetch: async url => {
+        const endpoint = new URL(url).pathname;
+        if (endpoint.endsWith('/version')) return new Response('v5.3.0');
+        if (endpoint.endsWith('/info')) return Response.json(adds
+          ? [{ ...torrent, hash: packHash, save_path: root, amount_left: 2000 }] : []);
+        if (endpoint.endsWith('/add')) { adds++; return new Response('Ok.'); }
+        if (endpoint.endsWith('/files')) return Response.json(names.map((name, index) =>
+          ({ name, index, size: 1000, progress: 0, priority: 1 })));
+        if (endpoint.endsWith('/properties')) return Response.json({ save_path: root, download_path: '' });
+        throw new Error('Unexpected qBittorrent path ' + endpoint);
+      } });
+      const outcome = await submitMissingCandidate({ ...input, candidate: chosen,
+        detail: { ...baseDetail, page: 1, nextPage: null },
+        episodeIds: [1001, 1002], plannedFiles: selected, expectedHash: packHash,
+        releaseQueries: async () => ['Shared Name (2020)'],
+        readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+          items: [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] }),
+        readRegisteredIdentity: async ({ file }) => selected.find((value, index) =>
+          (completeProof || index === 0) && value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
+      });
+      if (completeProof) {
+        assert.equal(outcome.state, 'stopped_observed', JSON.stringify(outcome));
+        assert.equal(adds, 1);
+        assert.deepEqual(ledger.getFilePlan(outcome.attemptId), selected);
+      } else {
+        assert.equal(outcome.state, 'held', JSON.stringify(outcome));
+        assert.equal(adds, 0);
+      }
+    });
+  }
+});

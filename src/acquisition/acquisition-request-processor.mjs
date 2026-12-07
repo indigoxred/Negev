@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
-import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
+import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { correspondenceLevel, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesPreferredGroup } from './preferred-release.mjs';
@@ -16,7 +16,7 @@ import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
   planSingleLetterEpisode } from './single-letter-release.mjs';
 import { singleLetterTitle } from './trusted-release-queries.mjs';
-import { canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -296,6 +296,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       safeTitles = [];
       let specialTargets;
       let specialDetailUnavailable = false;
+      let shortPackDetail;
       for (const item of found.items) {
         // Reject a known different installment before spending a metainfo
         // read or a place in the bounded three-candidate preview. File names
@@ -319,8 +320,19 @@ export function createAcquisitionRequestProcessor({ readRequest,
           trace('title', item, checked.reason);
           return checked;
         }
+        const labelSuggestsShortPack = checked.reason === 'related_installment_mismatch' &&
+          request.kind === 'series' && !request.monitorFuture && request.episodeIds.length <= 50 &&
+          /\b(?:OVA|OAD|ONA)s?\b/i.test(item.title) && typeof readRegisteredIdentity === 'function';
+        if (labelSuggestsShortPack && shortPackDetail === undefined) {
+          shortPackDetail = await Promise.resolve().then(() => loadDetail({ anidbId: request.anidbId })).catch(() => null);
+          shortPackDetail ??= null;
+        }
         if (checked.state === 'related_title_clear' ||
-            checked.reason === 'related_installment_mismatch' && canSearchRegisteredSingle(request) &&
+            checked.reason === 'related_installment_mismatch' &&
+            (canSearchRegisteredSingle(request) || labelSuggestsShortPack &&
+              shortPackDetail?.anidbId === request.anidbId && canSearchRegisteredPack(request, shortPackDetail) ||
+              request.kind === 'series' && !request.monitorFuture &&
+              request.episodeIds.length <= 30 && canVerifySharedListingAliases(titleEvidence)) &&
             typeof readRegisteredIdentity === 'function') safeTitles.push(item);
         else trace('title', item, checked.reason);
       }
@@ -556,7 +568,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (transientInspectionFailure(preview)) {
         transientFailure = true;
         if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());
-      } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
+      } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','file_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
       const short = preview?.shokoPreview === 'exact' ? singleLetterTitle(preview.identityTitle) : null;
       const shortNumber = short ? singleLetterEpisodeNumber(candidate.title, short) : null;
       const verifiedShort = shortNumber !== null && preview?.files?.length === 1 &&
@@ -821,7 +833,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     const registered = selected.preview.files.some(file => validRegisteredEd2k(file.registeredEd2k));
     const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
-      prepared: { state: 'prepared_stopped', files: selected.preview.files }, readRegisteredIdentity })
+      prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
+      regularPack: !canSearchRegisteredPack(request, detail) })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
       await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
       // Excluded files still establish a complete absolute-numbered pack.

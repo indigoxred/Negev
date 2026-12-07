@@ -8,6 +8,7 @@ const REASONS = {
   related_installment_mismatch: 'The files belong to a different season or installment',
   file_wrong_identity: 'The files are for a different title',
   identity_unavailable: 'The files could not be identified',
+  extra_identity_unavailable: 'Waiting to verify the downloaded file’s identity',
   subtitle_unavailable: 'The required subtitles could not be confirmed',
   interrupted_before_publish: 'Negev stopped before the files were moved into the library',
   interrupted_before_intent: 'Negev stopped before the download was started',

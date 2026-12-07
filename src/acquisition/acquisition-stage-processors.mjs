@@ -13,6 +13,8 @@ import { processRecordedHandoff } from './process-recorded-handoff.mjs';
 import { processPureCompletedAttempt } from './process-pure-completed-attempt.mjs';
 import { processPurePublish } from './process-pure-publish.mjs';
 import { previewAniDbRelease } from '../identity/shoko-preview.mjs';
+import { evaluatePreview } from '../identity/evaluate-preview.mjs';
+import { needsPublicationIdentity } from './publish-pure-move.mjs';
 import { previewOfflineRelease } from '../identity/shoko-offline-preview.mjs';
 import { verifyHandoffMountRoots } from './handoff-mount-roots.mjs';
 import { ensureImportChild } from './ensure-import-child.mjs';
@@ -45,7 +47,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   handoffs, pureMoves = null, recognitionRecoveries = null,
   shokoRescans = null, pureMode = false,
   discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
-  readRegisteredIdentity, recordDecision,
+  readRegisteredIdentity, inspectCorrespondence, recordDecision,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
   publicSections, prowlarr,
   stagingHostPath, qbitStagingRoot, holdingRoot, importRoot, inspectMounts,
@@ -151,9 +153,19 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   const lookup = ({ ed2k, size }) => previewAniDbRelease({
     baseUrl: shoko.baseUrl, providerId: shoko.providerId,
     apiKey: shoko.apiKey, ed2k, size, fetchImpl: providerFetchImpl });
+  const pendingPublicationDigests = new Map();
   const offlineLookup = ({ filename }) => previewOfflineRelease({
     baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
     filename, fetchImpl: providerFetchImpl });
+  const verifyPublicationBytes = async (file, ed2k, animeId) => {
+    const expected = { ed2k, size: file.size, animeId, episodeIds: file.episodeIds };
+    const result = evaluatePreview(await lookup(expected), expected);
+    if (result.reason !== 'lookup_inconclusive' || !inspectCorrespondence?.readActualIdentity) return result;
+    // Shoko can answer 204 during a provider ban. The mirror can expose a
+    // definitive contradiction, but cannot prove coverage or corruption flags.
+    const actual = await inspectCorrespondence.readActualIdentity(expected);
+    return actual.state === 'rejected' ? actual : result;
+  };
   const readHandoffEpisode = ({ anidbId, episodeId }, fetchImpl = providerFetchImpl) =>
     readShokoEpisodeFiles({ baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
       anidbId, episodeId, purpose: 'handoff', fetchImpl });
@@ -355,7 +367,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           const ownership = await checkOwnership(request.anidbId);
           if (ownership) return ownership;
           return submitMissingCandidate({ request, ...selected, authorizeRequest: authorizeSend,
-            releaseQueries, readEvidence, readPublicCoverage, offlineLookup, readRegisteredIdentity,
+            releaseQueries, readEvidence, readPublicCoverage, offlineLookup, readRegisteredIdentity, inspectCorrespondence,
             readRelatedTitles: relatedTitleReader, readStoryRelations, loadDetail: input=>loadDetail(input),
             readVideoExtensions, readBonusOwnership: pureMode
               ? selectedBonusOwnership(selected.packGroup?.extras, request.anidbId) : undefined,
@@ -390,7 +402,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
         verifyStagingRoot, realpathImpl,
         readEvidence, readPublicCoverage, publicLibraryIds: publicLibraryIds(request.kind),
-        readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries, offlineLookup,
+        readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries, offlineLookup, inspectCorrespondence,
         readVideoExtensions, readBonusOwnership: selectedBonusOwnership(relatedExtras, request.anidbId),
         fetchImpl, renewQbittorrent, now });
     },
@@ -420,23 +432,38 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (pureMode) {
         if (!await handoffMountReady()) return held('handoff_mount_unavailable');
         if (!await stagingMountReady()) return held('staging_root_unverified');
-        let target = null, registered = [];
+        let target = null, checkedFiles = [], publishUnknown = false;
         try {
           const attempt = acquisitions.getAttempt(attemptId);
           const request = requests.getRequest(attempt?.requestId);
           const move = pureMoves.getIntent(attemptId);
-          registered = move?.manifest?.files?.filter(file => file.registeredEd2k) ?? [];
+          publishUnknown = move?.status === 'publish_unknown';
+          const canStillRename = move && ['moving', 'prepared', 'publish_unknown'].includes(move.status);
+          if (canStillRename && (!request || attempt.anidbId !== request.anidbId)) {
+            return held('attempt_unavailable');
+          }
+          if (canStillRename) {
+            checkedFiles = move.manifest.files.filter(file => needsPublicationIdentity(file, true));
+          }
           const episodeIds = [...new Set(move?.manifest?.files
             ?.filter(file=>file.scope!=='bonus').flatMap((file) => file.episodeIds ?? []) ?? [])];
           if (request?.anidbId && episodeIds.length > 0) {
             target = { anidbId: request.anidbId, episodeIds };
           }
-        } catch { /* Publication still proceeds; uncertain recovery stays held. */ }
-        const ed2kMode = await selectedEd2kMode(registered);
+        } catch (error) { return heldAfter(error, 'attempt_unavailable'); }
+        if (checkedFiles.some(file => !file.registeredEd2k && file.scope !== 'bonus') && !target) {
+          return held('attempt_unavailable');
+        }
+        const ed2kMode = publishUnknown ? undefined : await selectedEd2kMode(checkedFiles);
         if (ed2kMode === null) return held('ed2k_boundary_mode_unverified');
         return processPurePublish({ attemptId, nowMs: now(), pureMoves,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
-          ...(registered.length ? { readPacer: verificationPacer, ed2kMode, signal } : {}),
+          ...(checkedFiles.length ? { readPacer: verificationPacer, ed2kMode, signal,
+            ...(publishUnknown ? { getEd2kMode: () => selectedEd2kMode(checkedFiles) } : {}),
+            verifyMainIdentity: true, pendingPublicationDigests,
+            readExtraIdentity: ({ file, ed2k }) => verifyPublicationBytes(file, ed2k,
+              file.scope === 'bonus' ? file.anidbId : target.anidbId),
+          } : {}),
           readEpisode: readHandoffEpisode });
       }
       let handoff;

@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v6-optional-aliases';
+const relatedGuardRevision = 'trusted-title-season-v7-exact-shared-alias';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
 const packSubsetRevision = 'trusted-special-directory-v4-registered-pack';
-const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity',
+const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
   'unsafe_file_type', 'duplicate_episode', 'ambiguous_episode_numbering']);
@@ -74,7 +74,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       try {
         if (!row) return null;
         const result = JSON.parse(row.result_json);
-        if (result.state === 'preflight' && result._titleEvidenceRevision !== 3) return null;
+        if (result.state === 'preflight' && result._titleEvidenceRevision !== 4) return null;
         delete result._titleEvidenceRevision;
         if (result.state === 'preflight' &&
             result.filesToExclude?.some(file => torrentFileKind(file.name) === 'video') &&
@@ -107,7 +107,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         .map(key => [key, result[key]]));
       if (positive) {
         safe._mappingContextRevision = 1;
-        safe._titleEvidenceRevision = 3;
+        safe._titleEvidenceRevision = 4;
       }
       if (result.reason === 'related_installment_mismatch') safe._relatedGuardRevision = relatedGuardRevision;
       if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;

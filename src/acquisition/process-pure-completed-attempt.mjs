@@ -12,7 +12,8 @@ const heldAfter = heldReporter('acquisition/process-pure-completed-attempt');
 
 // A completed torrent is stopped before anything touches its files. The
 // exact selected qBittorrent manifest must equal the saved episode plan; the
-// file move has its own durable intent. Shoko performs the content hash later.
+// file move has its own durable intent. Publication verifies identity from
+// the private files before the watched import folder sees them.
 export async function processPureCompletedAttempt({ requests, acquisitions,
   pureMoves, attemptId, nowMs, stagingHostPath, qbitStagingRoot,
   holdingRoot, importRoot, qbittorrent, fetchImpl = fetch,
@@ -98,8 +99,8 @@ export async function processPureCompletedAttempt({ requests, acquisitions,
     return held('manifest_or_budget_mismatch');
   }
   // Release suitability is decided before acquisition. Missing language tags
-  // cannot establish missing audio or burned-in subtitles. Shoko owns content
-  // hashing/identification; this path checks ownership, completion and files.
+  // cannot establish missing audio or burned-in subtitles. This stage checks
+  // ownership, completion and the exact file plan; publication checks identity.
   const files = [...completed.files.map((file) => ({ name: file.name,
     size: file.size, episodeIds: [...planned.get(file.name).episodeIds],
     ...(planned.get(file.name).registeredEd2k ?
