@@ -6,7 +6,7 @@ import test from 'node:test';
 import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
 import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 import { processPurePublish } from '../src/acquisition/process-pure-publish.mjs';
-import { ed2kBuffer } from '../src/identity/ed2k.mjs';
+import { ED2K_CHUNK_SIZE, ed2kBuffer } from '../src/identity/ed2k.mjs';
 
 async function withPrepared(run, extraFiles = [], registeredEd2k) {
   // Match the canonical roots journalled by preparePureMove, including Windows
@@ -20,7 +20,8 @@ async function withPrepared(run, extraFiles = [], registeredEd2k) {
     mkdir(dir, { recursive: true })));
   await mkdir(path.join(stagingRoot, 'Show'));
   await writeFile(path.join(stagingRoot, 'Show/01.mkv'), 'abc');
-  for (const file of extraFiles) await writeFile(path.join(stagingRoot, file.name), 'def');
+  for (const file of extraFiles) await writeFile(path.join(stagingRoot, file.name),
+    file.size === ED2K_CHUNK_SIZE ? Buffer.alloc(file.size) : 'def');
   const prepared = await preparePureMove({ attemptId: 7, torrentHash: hash,
     stagingRoot, holdingRoot, importRoot,
     files: [{ name: 'Show/01.mkv', size: 3, episodeIds: [1001],
@@ -297,4 +298,16 @@ test('a publish intent with a private tree must repeat byte verification before 
     assert.deepEqual(wrong, { state: 'held', reason: 'file_wrong_identity' });
     await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
   });
+});
+
+test('a replay waits for boundary mode before touching any file in a mixed-size batch', async () => {
+  await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    row.status = 'publish_unknown';
+    const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 150,
+      verifyMainIdentity: true, getEd2kMode: async () => null,
+      readExtraIdentity: () => assert.fail('Cannot verify a file before the boundary check'),
+      readPacer: { afterBytes: () => assert.fail('Cannot hash a file before the boundary check') },
+    });
+    assert.deepEqual(result, { state: 'held', reason: 'ed2k_boundary_mode_unverified' });
+  }, [{ name: 'Show/02.mkv', size: ED2K_CHUNK_SIZE, episodeIds: [1002] }]);
 });

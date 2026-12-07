@@ -149,13 +149,13 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   if (checkedFiles.some(file => file.registeredEd2k === undefined) && typeof readExtraIdentity !== 'function') {
     return held('extra_identity_unavailable');
   }
-  if (!ed2kMode && getEd2kMode && checkedFiles.some(file => file.size % ED2K_CHUNK_SIZE === 0)) {
-    ed2kMode = await getEd2kMode();
+  if (!ed2kMode && checkedFiles.some(file => file.size % ED2K_CHUNK_SIZE === 0)) {
+    ed2kMode = await getEd2kMode?.();
+    if (!ed2kMode) return held('ed2k_boundary_mode_unverified');
   }
   const witnesses = [];
   for (const file of checkedFiles) {
     if (file.registeredEd2k !== undefined && !validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
-    if (file.size % ED2K_CHUNK_SIZE === 0 && !ed2kMode) return held('ed2k_boundary_mode_unverified');
     const pathname = path.join(manifest.holdingPath, ...file.name.split('/'));
     try {
       signal?.throwIfAborted();
