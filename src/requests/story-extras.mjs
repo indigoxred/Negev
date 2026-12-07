@@ -1,4 +1,5 @@
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
+import { numberedSpecialWorks } from '../catalogue/numbered-special-works.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { isSideStoryRelation } from '../catalogue/story-relations.mjs';
 import { filmComponent } from '../web/public/film-editions.mjs';
@@ -268,12 +269,17 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
       // AniDB can list a full film alongside the numbered entries of its
       // split edition. One component does not satisfy a selected film.
       const episodes = entries.filter(episode => !movieComponent(detail, episode));
+      const classifications = new Map(ownSeason ? episodes.map(episode =>
+        [episode.id, describeSeasonSpecial(detail.anidbId, episode)]) : []);
+      const numberedWorks = ownSeason && detail.kind === 'series' ? numberedSpecialWorks(episodes) : new Map();
       return Promise.all(episodes.map(async episode => {
         const available = await recentlyAvailable({ anidbId: detail.anidbId, episodeId: episode.id });
         const plan = available ? null : planStoryExtraRelease(detail, episode, currentDate);
+        const classification = classifications.get(episode.id);
+        const work = !classification?.work && !classification?.presentation && numberedWorks.get(episode.id);
         return { anidbId: detail.anidbId, episodeId: episode.id, kind,
           title: detail.title.trim(), label: storyLabel(detail, episode, ownSeason), relation,
-          ...(ownSeason ? describeSeasonSpecial(detail.anidbId, episode) : {}),
+          ...classification, ...(work ? { work } : {}),
           ...(!ownSeason && kind === 'special' ? { format: detail.format } : {}),
           restricted: detail.restricted,
           availability: available ? 'available' : plan.availability === 'upcoming' ? 'upcoming' : 'unconfirmed',

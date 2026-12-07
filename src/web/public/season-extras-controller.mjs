@@ -6,7 +6,9 @@ function isFeaturedExtra(option) {
   // A display rename cannot promote those episodes to the featured list.
   const overtakeMiniAnime = option.anidbId === 17833 &&
     option.episodeId >= 288144 && option.episodeId <= 288156;
-  return !overtakeMiniAnime && ['ova', 'ona'].includes(option.kind) &&
+  const linkedAnimation = ['ova', 'ona'].includes(option.kind) ||
+    ['OVA', 'OAD', 'ONA'].includes(option.work?.format);
+  return !overtakeMiniAnime && linkedAnimation &&
     !/\bmini[\s‐‑–-]*(?:anime|series)\b/iu.test(option.work?.title ?? option.title);
 }
 

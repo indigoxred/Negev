@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from
+import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
+  trustedExtraRetrievalQueries } from
   '../src/acquisition/trusted-release-queries.mjs';
 
 test('a numbered pack query is retrieval-only and preserves existing pack queries', () => {
@@ -11,6 +12,17 @@ test('a numbered pack query is retrieval-only and preserves existing pack querie
   assert.deepEqual(trustedIdentityTitles(title, aliases), [title, ...aliases]);
   assert.deepEqual(trustedPackQueries('Anime Part 2'), ['Anime Part 2 batch']);
   assert.deepEqual(trustedPackQueries('Anime 2023'), ['Anime 2023 batch']);
+});
+
+test('a catalogue OVA work adds bounded retrieval queries without establishing a release alias', () => {
+  const detail = { title: 'Night City: Later Season', kind: 'series', format: 'TV', complete: true,
+    episodes: [1, 2, 3].map(number => ({ id: number, type: 'Special', title: `Side Tales OVA ${number}` })) };
+  detail.episodes.push({ id: 4, type: 'Special', title: 'Other Special' });
+  const request = { linkedExtraWork: true, episodeIds: [2, 3] };
+  assert.deepEqual(trustedExtraRetrievalQueries(detail, request, []), ['Night City Side Tales', 'Side Tales OVA']);
+  assert.deepEqual(trustedIdentityTitles(detail.title), [detail.title]);
+  assert.deepEqual(trustedExtraRetrievalQueries(detail, { ...request, episodeIds: [3, 4] }, []), []);
+  assert.deepEqual(trustedExtraRetrievalQueries({ ...detail, complete: false }, request, []), []);
 });
 
 test('a long same-ID title keeps its distinctive main title for release search', () => {
