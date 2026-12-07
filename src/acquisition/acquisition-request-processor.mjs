@@ -835,7 +835,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
       shortTarget = singleLetterReleaseTarget(detail, selectedRequest, aliases, selected.candidate.title);
     }
     const registered = selected.preview.files.some(file => validRegisteredEd2k(file.registeredEd2k));
-    const regularPack = registered && !canSearchRegisteredPack(savedRequest, detail);
+    const usesSavedSeasonScope = registered && selected.preview.episodeIds.length === 1 &&
+      !canSearchRegisteredPack(savedRequest, detail) && detail.episodes.some(episode =>
+        episode.id === selected.preview.episodeIds[0] && episode.type === 'Episode');
+    const dispatchRequest = usesSavedSeasonScope ? savedRequest : request;
+    const regularPack = registered && !canSearchRegisteredPack(dispatchRequest, detail);
     const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
       prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
       regularPack })
@@ -863,7 +867,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     let outcome;
     try { outcome = await submitCandidate({
-      request: regularPack && selected.preview.episodeIds.length === 1 ? savedRequest : request,
+      request: dispatchRequest,
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,

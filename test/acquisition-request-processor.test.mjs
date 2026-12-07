@@ -224,6 +224,30 @@ for (const mode of ['manual', 'auto']) test(`a saved ${mode} residual keeps the 
   });
   assertAttempt(await process({ requestId: 4 }), 11);
 });
+
+test('a pinned registered Special retains its own proof path in a mixed request', async () => {
+  const special = { id: 2001, number: 1, type: 'Special' };
+  const selected = { ...candidate(2), title: 'Example Specials', seeders: 20 };
+  const file = { name: 'Example S01 [AABBCCDD].mkv', size: 1000,
+    episodeIds: [special.id], registeredEd2k: 'A'.repeat(32) };
+  const exact = { ...preflight, episodeIds: [special.id], files: [file], mappingFiles: [
+    { name: file.name, size: file.size }, { name: 'Example - 01 [AABBCCEE].mkv', size: 1000 },
+  ] };
+  const process = createAcquisitionRequestProcessor({
+    readRequest: () => ({ ...request, episodeIds: [1001, special.id] }),
+    readReleaseControl: () => ({ phase: 'chosen', revision: 2, mode: 'manual', selection: { candidate: selected, preview: exact } }),
+    consumeReleaseChoice: () => true, discoverCandidates: async () => assert.fail('unexpected search'),
+    previewCandidate: async () => exact,
+    loadDetail: async () => ({ ...detail, total: 3, episodes: [...detail.episodes, special] }),
+    readRegisteredIdentity: async ({ file: checked }) => checked.name === file.name ? file.registeredEd2k : null,
+    submitCandidate: async submission => {
+      assert.deepEqual(submission.request.episodeIds, [special.id]);
+      assert.deepEqual(submission.plannedFiles, [file]);
+      return { state: 'stopped_observed', attemptId: 11 };
+    },
+  });
+  assertAttempt(await process({ requestId: 4 }), 11);
+});
 test('an unanswered interactive choice blocks search without blocking other pipeline stages',async()=>{
   let calls=0;const process=createAcquisitionRequestProcessor({readRequest:()=>request,
     readReleaseControl:()=>({phase:'proposal',mode:'auto'}),
