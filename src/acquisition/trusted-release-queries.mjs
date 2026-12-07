@@ -148,3 +148,8 @@ export function trustedTargetedQueries(title, aliases, episodeNumber) {
   return (short && !queries.length ? [short] : queries).map((query) => `${query}${suffix}`)
     .filter((query) => query.length <= 120).slice(0, 4);
 }
+
+export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
+  const targeted = trustedTargetedQueries(title, aliases, episodeNumber).find(query => query.length <= 116);
+  return targeted && !trustedSingleLetterTitle(title, aliases) ? `${targeted} DVD` : null;
+}

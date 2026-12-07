@@ -1227,7 +1227,8 @@ test('an exact regular residual can use a mixed pack without claiming the other 
     { name: '[Group] Example Season 1 + OVA [DVD][AABBCCAB].mkv', size: 1400 },
   ];
   const run = (scope, proof, files = [chosen, ...others]) => previewRequestCandidate({
-    requestId: 4, candidate: { ...candidate, title: '[Group] Example Season 1 + OVA' },
+    requestId: 4, candidate: { ...candidate, title: '[Group] Example Season 1 + OVA',
+      targetEpisodeId: 1001, sourceQuery: 'Example 01 DVD' },
     readRequest: () => request, loadDetail: async () => detail,
     readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
       items: [{ anidbId: 43, title: 'Other Story', relation: 'Side Story' }] }),

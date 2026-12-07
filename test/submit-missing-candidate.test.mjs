@@ -979,6 +979,7 @@ for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`
       const outcome = await submitMissingCandidate({ ...input, candidate: chosen,
         detail: { ...baseDetail, page: 1, nextPage: null },
         episodeIds, plannedFiles: selected, expectedHash: packHash,
+        ...(residual ? { searchQuery: 'Example 01 DVD' } : {}),
         releaseQueries: async () => ['Shared Name (2020)'],
         readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
           items: scenario === 'shared alias' ? [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] :

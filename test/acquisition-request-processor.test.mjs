@@ -248,6 +248,27 @@ test('a pinned registered Special retains its own proof path in a mixed request'
   });
   assertAttempt(await process({ requestId: 4 }), 11);
 });
+
+test('Auto refines a search only when the rest of the season is verified playable', async () => {
+  const scopes = [];
+  let availableEpisodeIds = [1002];
+  const process = createAcquisitionRequestProcessor({ readRequest: () => request,
+    readPublicCoverage: async () => ({ targetCount: 2, verifiedTargets: availableEpisodeIds.length, availableEpisodeIds }),
+    discoverCandidates: async input => {
+      scopes.push(input);
+      return { state: 'candidates', requestId: 4, anidbId: 42, items: [] };
+    },
+    loadDetail: async () => detail,
+    previewCandidate: async () => assert.fail('no candidates to inspect'),
+    submitCandidate: async () => assert.fail('no candidates to submit'),
+  });
+  await process({ requestId: 4 });
+  availableEpisodeIds = [];
+  await process({ requestId: 4 });
+  assert.equal(scopes[0].searchTargetEpisodeId, 1001);
+  assert.equal(scopes[0].refineResidual, true);
+  assert.equal(scopes[1].refineResidual, undefined);
+});
 test('an unanswered interactive choice blocks search without blocking other pipeline stages',async()=>{
   let calls=0;const process=createAcquisitionRequestProcessor({readRequest:()=>request,
     readReleaseControl:()=>({phase:'proposal',mode:'auto'}),
