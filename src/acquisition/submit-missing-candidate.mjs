@@ -19,7 +19,7 @@ import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
-import { canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
 
 function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, excludedVideoNames = []) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS ||
@@ -103,7 +103,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Reconstruct a canonical query for legacy callers. Current preflights retain
   // their retrieval query, which must still be independently trusted below.
   const requiresRegistered = plannedFiles?.some(file => file.registeredEd2k !== undefined);
-  const regularPack = requiresRegistered && !canSearchRegisteredSingle(request);
+  const regularPack = requiresRegistered && !canSearchRegisteredPack(request, detail);
   let aliases = [];
   let shortTarget;
   if (regularPack || searchQuery !== undefined || !trustedReleaseQueries(detail.title).length) {
@@ -169,6 +169,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   if (requiresRegistered && (!episodeIds?.length || plannedFiles.length !== episodeIds.length ||
       plannedFiles.some(file => !validRegisteredEd2k(file.registeredEd2k) || file.episodeIds?.length !== 1))) {
+    return held('file_plan_mismatch');
+  }
+  if (requiresRegistered && !canSearchRegisteredSingle(request) &&
+      prepared.files.filter(file => torrentFileKind(file.name) === 'video').length < 2) {
     return held('file_plan_mismatch');
   }
   let related;

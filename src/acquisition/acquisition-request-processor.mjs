@@ -16,7 +16,7 @@ import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
   planSingleLetterEpisode } from './single-letter-release.mjs';
 import { singleLetterTitle } from './trusted-release-queries.mjs';
-import { canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -296,6 +296,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       safeTitles = [];
       let specialTargets;
       let specialDetailUnavailable = false;
+      let shortPackDetail;
       for (const item of found.items) {
         // Reject a known different installment before spending a metainfo
         // read or a place in the bounded three-candidate preview. File names
@@ -319,9 +320,18 @@ export function createAcquisitionRequestProcessor({ readRequest,
           trace('title', item, checked.reason);
           return checked;
         }
+        const labelSuggestsShortPack = checked.reason === 'related_installment_mismatch' &&
+          request.kind === 'series' && !request.monitorFuture && request.episodeIds.length <= 50 &&
+          /\b(?:OVA|OAD|ONA)s?\b/i.test(item.title) && typeof readRegisteredIdentity === 'function';
+        if (labelSuggestsShortPack && shortPackDetail === undefined) {
+          shortPackDetail = await Promise.resolve().then(() => loadDetail({ anidbId: request.anidbId })).catch(() => null);
+          shortPackDetail ??= null;
+        }
         if (checked.state === 'related_title_clear' ||
             checked.reason === 'related_installment_mismatch' &&
-            (canSearchRegisteredSingle(request) || request.kind === 'series' && !request.monitorFuture &&
+            (canSearchRegisteredSingle(request) || labelSuggestsShortPack &&
+              shortPackDetail?.anidbId === request.anidbId && canSearchRegisteredPack(request, shortPackDetail) ||
+              request.kind === 'series' && !request.monitorFuture &&
               request.episodeIds.length <= 30 && canVerifySharedListingAliases(titleEvidence)) &&
             typeof readRegisteredIdentity === 'function') safeTitles.push(item);
         else trace('title', item, checked.reason);
@@ -824,7 +834,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const registered = selected.preview.files.some(file => validRegisteredEd2k(file.registeredEd2k));
     const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
       prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
-      regularPack: !canSearchRegisteredSingle(request) })
+      regularPack: !canSearchRegisteredPack(request, detail) })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
       await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
       // Excluded files still establish a complete absolute-numbered pack.

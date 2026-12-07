@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { isStandalonePackClip } from './pack-bonus-name.mjs';
+import { isPackBonusVideo, isStandalonePackClip } from './pack-bonus-name.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import { episodeNumbers } from './plan-torrent-targets.mjs';
 
@@ -10,6 +10,11 @@ export const validRegisteredEd2k = value => typeof value === 'string' && /^[A-F0
 export function canSearchRegisteredSingle(request) {
   return !request.monitorFuture && (request.episodeIds.length === 1 ||
     request.linkedExtraWork === true && request.episodeIds.length <= 50);
+}
+
+export function canSearchRegisteredPack(request, detail) {
+  return canSearchRegisteredSingle(request) || !request.monitorFuture && request.kind === 'series' &&
+    ['OVA', 'OAD', 'ONA'].includes(detail.format) && request.episodeIds.length <= 50;
 }
 
 // The registry lookup is keyed by checksum and size. Trying a different
@@ -37,16 +42,24 @@ export async function planRegisteredCandidate({ request, detail, prepared, readR
 // with the downloader. The registry reader reuses its checksum/size lookup.
 async function planRegisteredPack({ request, detail, prepared, readRegisteredIdentity, regularPack }) {
   if (typeof readRegisteredIdentity !== 'function' || prepared.state !== 'prepared_stopped' ||
-      (!regularPack && !canSearchRegisteredSingle(request)) || !request.episodeIds.length ||
+      (!regularPack && !canSearchRegisteredPack(request, detail)) || !request.episodeIds.length ||
       !isCompleteAniDbDetail(detail, request.anidbId) || prepared.files.some(file =>
         !['video', 'subtitle', 'passive'].includes(torrentFileKind(file.name)))) return null;
   const targets = new Set(request.episodeIds);
   if (detail.episodes.filter(episode => targets.has(episode.id) &&
       ['Episode', 'Special'].includes(episode.type)).length !== targets.size) return null;
   const videos = prepared.files.filter(file => torrentFileKind(file.name) === 'video');
-  const candidates = videos.filter(file => !isOptionalClip(path.posix.basename(file.name)) &&
+  let candidates = videos.filter(file => !isOptionalClip(path.posix.basename(file.name)) &&
     !isStandalonePackClip(file.name) && Number.isSafeInteger(file.size) && file.size > 0 &&
     file.size <= 64 * 1024 ** 3 && /(?:\[[a-f0-9]{8}\]|\([a-f0-9]{8}\))/i.test(path.posix.basename(file.name)));
+  if (candidates.length > 30 && !regularPack && ['OVA', 'OAD', 'ONA'].includes(detail.format)) {
+    // Large franchise torrents may contain several works. Normal bounded
+    // matching can inspect just the marked extras; only exact registered
+    // files are selected and everything else remains excluded.
+    candidates = candidates.filter(file => isPackBonusVideo(file.name) ||
+      /(?:^|[ ._(-])(?:OVA|OAD|ONA)(?=$|[ ._()\d-])/i.test(path.posix.basename(file.name)
+        .replace(/^\s*\[[^\]\r\n]{1,120}\]\s*/u, '')));
+  }
   if (candidates.length < targets.size || candidates.length > 30) return null;
   const regularEpisodes = detail.episodes.filter(episode => episode.type === 'Episode');
   const regularTargets = new Map(regularEpisodes

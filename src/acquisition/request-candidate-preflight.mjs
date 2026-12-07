@@ -17,7 +17,7 @@ import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs
 import { basename } from 'node:path';
 import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
-import { canSearchRegisteredSingle, planRegisteredCandidate } from './registered-single-release.mjs';
+import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -93,7 +93,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
-    canSearchRegisteredSingle(request);
+    canSearchRegisteredPack(request, detail);
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
   if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
@@ -193,7 +193,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     relatedResult = await checkRelatedPackInstallment(relationEvidence,
     { detail, requestedEpisodeIds: request.episodeIds, plan, offlineLookup,
       offlineCache, maxElapsedMs: maxFilenamePreviewMs });
-    regularPack = canProbeRegularPack && !canSearchRegisteredSingle(request) &&
+    regularPack = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
       relatedResult.reason === 'related_installment_mismatch' && bonus.mainFiles.length === prepared.files.length &&
       canVerifySharedListingAliases(relationEvidence);
   }
@@ -201,7 +201,9 @@ export async function previewRequestCandidate({ requestId, candidate,
   const registeredScope = { ...request, episodeIds: request.episodeIds.filter(id =>
     !packOwned.includes(id) && !verifiedAvailableEpisodeIds.includes(id) &&
     (!registeredEpisodeIds || registeredEpisodeIds.includes(id))) };
-  const registered = (matchRegistered || regularPack) && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
+  const canUseRegisteredPlan = regularPack || matchRegistered && (canSearchRegisteredSingle(request) ||
+    prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
+  const registered = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
     (plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
