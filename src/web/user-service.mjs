@@ -588,6 +588,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       };
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       now,
+      recordDecision: candidateChecks?.recordDecision,
       readRequest: readSelectionRequest,
       loadDetail: (input) => loadCurrentDetail(input), readEpisode: readCurrentEpisode,
       releaseQueries,
@@ -641,7 +642,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       },
     });
     const readRegisteredIdentity = acquisition?.shokoProviderId ? input =>
-      inspectCorrespondence.readRegisteredIdentity({ ...input, verify: async expected =>
+      inspectCorrespondence.readRegisteredIdentity({ ...input,
+        report: outcome => {
+          if (input.checkingPack && outcome === 'registry_target_mismatch') return;
+          candidateChecks?.recordDecision({ requestId: input.requestId,
+            stage: 'identity', candidate: { guid: input.file.name }, outcome,
+            details: [input.anidbId, input.file.episodeIds[0], input.file.size] });
+        },
+        verify: async expected =>
         evaluatePreview(await metadata.run(() => previewAniDbRelease({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, providerId: acquisition.shokoProviderId,
           ed2k: expected.ed2k, size: expected.size, fetchImpl, timeoutMs: 5_000,
@@ -649,18 +657,30 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
-      offlineCache, includeFileListing = false, packExtras }) => {
+      offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const groupPack = request?.status === 'held' && !request.preview &&
         acquisitions.getRequestGroupPack?.(requestId, now());
       const selectedAnchor = request?.status === 'held' && !request.preview &&
         acquisitions.isSelectedPackAnchor?.(requestId);
       const scope = packExtras ?? groupPack?.extras ?? (selectedAnchor ? [] : undefined);
-      const saved = !scope && request?.status === 'held' && !request.preview && offlineCache instanceof Map
+      const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
+      const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
-      if (saved && (!includeFileListing || saved.state === 'preflight')) return { ...saved, cacheHit: true };
+      const reportInspection = (result, cacheHit) => {
+        if (!request || request.preview) return;
+        try {
+          candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
+            outcome: result.reason ?? result.state, details: [Number(cacheHit),
+              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0] });
+        } catch { /* Diagnostics cannot change inspection. */ }
+      };
+      if (saved && (!includeFileListing || saved.state === 'preflight')) {
+        reportInspection(saved, true);
+        return { ...saved, cacheHit: true };
+      }
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
-        offlineCache, inspectCorrespondence, readRegisteredIdentity,
+        offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
@@ -679,7 +699,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           indexerIds: prowlarr.indexerIds, ...input, fetchImpl,
         })),
       });
-      if (!scope && request && !request.preview && !includeFileListing) candidateChecks.put({ request, candidate, result });
+      if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
+      reportInspection(result, false);
       return result;
     } : undefined;
     const readRequestCoverage = async (request) => {
@@ -1587,6 +1608,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             observeCurrentPublic(target, undefined, true),
           readPublicCoverage: readRequestCoverage,
           discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity,
+          recordDecision: candidateChecks?.recordDecision,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,
           loadDetail: async ({ anidbId, request }) => {

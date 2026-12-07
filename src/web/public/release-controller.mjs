@@ -64,6 +64,10 @@ export function createReleaseController({
           if(state.user?.id===previewUserId)item.saved(result);
         });
         void releaseDialog.open({previewId:preview.previewId,title:preferredDisplayTitle(item),mode:'manual',
+          reopenPreview: () => {
+            releasePreviewSaved.delete(preview.previewId);
+            void show(index);
+          },
           next:index+1<jobs.length?()=>{void show(index+1);}:null});
       }catch(error){
         message(requestFailureMessage(error),true);

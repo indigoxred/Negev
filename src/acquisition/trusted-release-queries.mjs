@@ -76,6 +76,27 @@ export function trustedPackQueries(title, aliases = []) {
   return precise.length <= 120 && !queries.includes(precise) ? [precise, ...batches] : batches;
 }
 
+// These phrases retrieve candidates. They do not establish file identity.
+export function trustedExtraRetrievalQueries(detail, request, aliases) {
+  const [title] = trustedIdentityTitles(detail.title, aliases);
+  if (!title || detail.kind !== 'series') return [];
+  const { episodeIds } = request;
+  const special = episodeIds.length === 1 && detail.episodes.find(episode =>
+    episode.id === episodeIds[0] && episode.type === 'Special');
+  const base = title.replace(/\s+\((?:19|20)\d{2}\)$/, '').split(/[:：]/u, 1)[0].trim();
+  const meaningfulName = special && typeof special.title === 'string' &&
+    !/^(?:episode|special|ova|ona)\s*\w{0,5}$/iu.test(special.title.trim());
+  const formatHints = ['OVA', 'OAD'].includes(detail.format) ? ['OVA', 'OAD'] :
+    detail.format === 'ONA' || detail.format === 'Web' && request.linkedExtraWork === true ? ['ONA'] : [];
+  const hints = special ? [
+    ...(meaningfulName ? [`${base} ${special.title.trim()}`] : []),
+    `${base} Special`, `${base} Picture Drama`, `${base} SP${String(special.number).padStart(2, '0')}`,
+  ] : formatHints.filter(format => !base.toUpperCase().match(/[A-Z]+/g)?.includes(format))
+    .map(format => `${base} ${format}`);
+  return [...new Set(hints)].filter(query => base.length >= 2 && query.length <= 120 &&
+    !/[\x00-\x1f\x7f]/.test(query));
+}
+
 export function trustedIdentityTitles(title, aliases = []) {
   const source = [title, typeof title === 'string' ?
     title.replace(/\s+\((?:19|20)\d{2}\)$/, '') : null,

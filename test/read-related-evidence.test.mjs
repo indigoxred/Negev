@@ -44,3 +44,12 @@ test('adds cached AniDB aliases to a local relation for acquisition checks', asy
   assert.deepEqual(result.items[0].aliases,
     ['She and Her Cat: Everything Flows']);
 });
+
+test('an unusable optional alias cannot discard a resolved related title', async () => {
+  const title = 'A'.repeat(154);
+  const local = { state: 'related_titles', anidbId: 461, items: [{ anidbId: 123, title }] };
+  const result = await readRelatedEvidence({ anidbId: 461, readLocal: async () => local,
+    readArchive: async () => { throw new Error('unneeded'); },
+    aliasesForId: () => [title, 'K', 'Usable alias', 'Usable alias'] });
+  assert.deepEqual(result.items, [{ anidbId: 123, title, aliases: ['Usable alias'] }]);
+});

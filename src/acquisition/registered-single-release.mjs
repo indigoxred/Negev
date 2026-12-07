@@ -2,6 +2,7 @@ import path from 'node:path';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { isStandalonePackClip } from './pack-bonus-name.mjs';
+import { createReadDeadline } from './read-deadline.mjs';
 
 export const validRegisteredEd2k = value => typeof value === 'string' && /^[A-F0-9]{32}$/.test(value);
 
@@ -16,12 +17,59 @@ export function canSearchRegisteredSingle(request) {
 export async function planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity, targetEpisodeId }) {
   const allowed = targetEpisodeId === undefined ? request.episodeIds :
     request.episodeIds.filter(id => id === targetEpisodeId);
+  const videos = prepared?.files?.filter(file => torrentFileKind(file.name) === 'video') ?? [];
+  if (videos.length > 1) {
+    return planRegisteredPack({ request: { ...request, episodeIds: allowed }, detail, prepared,
+      readRegisteredIdentity });
+  }
   for (const episodeId of allowed) {
     const result = await planRegisteredSingle({ request: { ...request, episodeIds: [episodeId] },
       detail, prepared, readRegisteredIdentity });
     if (result) return result;
   }
   return null;
+}
+
+// Check only manifest videos with advertised checksums. Resolve each file
+// against exact catalogue targets and reject an ambiguous claim before any I/O
+// with the downloader. The registry reader reuses its checksum/size lookup.
+async function planRegisteredPack({ request, detail, prepared, readRegisteredIdentity }) {
+  if (typeof readRegisteredIdentity !== 'function' || prepared.state !== 'prepared_stopped' ||
+      !canSearchRegisteredSingle(request) || !request.episodeIds.length ||
+      !isCompleteAniDbDetail(detail, request.anidbId) || prepared.files.some(file =>
+        !['video', 'subtitle', 'passive'].includes(torrentFileKind(file.name)))) return null;
+  const targets = new Set(request.episodeIds);
+  if (detail.episodes.filter(episode => targets.has(episode.id) &&
+      ['Episode', 'Special'].includes(episode.type)).length !== targets.size) return null;
+  const videos = prepared.files.filter(file => torrentFileKind(file.name) === 'video');
+  const candidates = videos.filter(file => !isOptionalClip(path.posix.basename(file.name)) &&
+    !isStandalonePackClip(file.name) && Number.isSafeInteger(file.size) && file.size > 0 &&
+    file.size <= 64 * 1024 ** 3 && /(?:\[[a-f0-9]{8}\]|\([a-f0-9]{8}\))/i.test(path.posix.basename(file.name)));
+  if (candidates.length < targets.size || candidates.length > 30) return null;
+  const plannedFiles = [];
+  const used = new Set();
+  const deadline = createReadDeadline();
+  for (const file of candidates) {
+    for (const id of targets) {
+      const result = await deadline.read(() => planRegisteredSingle({
+        request: { ...request, episodeIds: [id] }, detail,
+        prepared: { state: 'prepared_stopped', files: [file] }, readRegisteredIdentity,
+        checkingPack: true }));
+      if (deadline.expired) return { state: 'held', reason: 'provider_unavailable' };
+      if (result?.state === 'held') return result;
+      if (!result) continue;
+      if (used.has(id) || plannedFiles.some(plan => plan.name === file.name)) {
+        return { state: 'held', reason: 'ambiguous_or_unrequested_video' };
+      }
+      used.add(id);
+      plannedFiles.push(result.plannedFiles[0]);
+      break;
+    }
+  }
+  if (used.size !== targets.size) return null;
+  const names = new Set(plannedFiles.map(file => file.name));
+  return { state: 'planned_targets', episodeIds: [...used].sort((a, b) => a - b), plannedFiles,
+    excludedVideoNames: videos.filter(file => !names.has(file.name)).map(file => file.name) };
 }
 
 export function canMatchRegisteredSingle(request, detail) {
@@ -31,7 +79,7 @@ export function canMatchRegisteredSingle(request, detail) {
   return target?.type === 'Special' || target?.type === 'Episode';
 }
 
-export async function planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity }) {
+export async function planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity, checkingPack = false }) {
   if (typeof readRegisteredIdentity !== 'function' || !canMatchRegisteredSingle(request, detail) ||
       prepared?.state !== 'prepared_stopped') return null;
   const videos = prepared.files.filter(file => torrentFileKind(file.name) === 'video');
@@ -43,6 +91,8 @@ export async function planRegisteredSingle({ request, detail, prepared, readRegi
   const episodeIds = [...request.episodeIds];
   let ed2k;
   try { ed2k = await readRegisteredIdentity({ anidbId: request.anidbId,
+    ...(!request.preview ? { requestId: request.id } : {}),
+    ...(checkingPack ? { checkingPack } : {}),
     file: { name, size, episodeIds } }); }
   catch { return { state: 'held', reason: 'provider_unavailable' }; }
   if (ed2k?.state === 'held' && ed2k.reason === 'provider_unavailable') return ed2k;

@@ -135,36 +135,43 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   };
   // The advertised CRC nominates a registry entry. Only the exact Shoko
   // release can establish complete, uncorrupted coverage for its ED2K digest.
-  inspect.readRegisteredIdentity = async ({ anidbId, file, verify }) => {
+  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report }) => {
+    function decided(outcome, value = null) {
+      try { report?.(outcome); } catch { /* Diagnostics are optional. */ }
+      return value;
+    }
     const crc32 = advertisedCrc(file.name);
-    if (!crc32) return null;
+    if (!crc32) return decided('registry_no_crc');
     const start = performance.now();
     const rows = await lookup('crc32', crc32, file.size, {
       calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) }, true);
-    if (rows === null) return { state: 'held', reason: 'provider_unavailable' };
+    if (rows === null) return decided('registry_provider_unavailable',
+      { state: 'held', reason: 'provider_unavailable' });
+    if (!rows.length) return decided('registry_no_row');
+    if (rows.length !== 1) return decided('registry_multiple_rows');
     const match = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
-    if (!match || rows.length !== 1 || !hex(rows[0].ed2k, 32)) return null;
+    if (!match || !hex(rows[0].ed2k, 32)) return decided('registry_target_mismatch');
     const ed2k = rows[0].ed2k.toUpperCase();
     // A worker can check the same metainfo in preflight, selection and
     // submission. Reuse only positive complete evidence for the exact bytes
     // and target, briefly. Publication still hashes the downloaded file.
     const key = JSON.stringify([match.anidbFileId, anidbId, file.episodeIds, file.size, ed2k]);
     const proofUntil = registeredProofs.get(key);
-    if (proofUntil > now()) return ed2k;
+    if (proofUntil > now()) return decided('registry_proven_cached', ed2k);
     registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
     if (result?.state === 'held' &&
         ['provider_unavailable', 'lookup_inconclusive'].includes(result.reason)) {
-      return { state: 'held', reason: 'provider_unavailable' };
+      return decided('registry_provider_unavailable', { state: 'held', reason: 'provider_unavailable' });
     }
     if (result?.state !== 'accepted' || result.fileId !== match.anidbFileId ||
         result.isCorrupted !== false || result.coverage?.length !== 1 ||
-        result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return null;
+        result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return decided('registry_shoko_rejected');
     registeredProofs.set(key, now() + 60_000);
     while (registeredProofs.size > maxCacheEntries) {
       registeredProofs.delete(registeredProofs.keys().next().value);
     }
-    return ed2k;
+    return decided('registry_proven', ed2k);
   };
   return inspect;
 }
