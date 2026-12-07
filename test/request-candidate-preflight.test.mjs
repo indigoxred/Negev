@@ -1174,14 +1174,15 @@ test('a shared listing alias can be resolved by exact registration of every regu
 
 test('standalone short work can use exact registered files from a larger franchise torrent', async () => {
   const chosen = ['Example - 13 (OVA) [AABBCCDD].mkv', 'Example - 14 (OVA) [AABBCCEE].mkv'];
+  const soundtrack = { name: 'CD/Original soundtrack/01.flac', size: 500 };
   const unrequested = Array.from({ length: 31 }, (_, i) => ({
     name: 'TV/Example - ' + (i + 1) + ' [000000AA].mkv', size: 1000,
   }));
   const run = (proof = true) => previewRequestCandidate({ requestId: 4,
     candidate: { ...candidate, title: 'Example: TV and OVA Collection' },
     readRequest: () => request, loadDetail: async () => ({ ...detail, format: 'OVA' }),
-    prepare: async () => ({ ...prepared, totalBytes: 33_000, files: [
-      ...unrequested, ...chosen.map(name => ({ name, size: 1000 })),
+    prepare: async () => ({ ...prepared, totalBytes: 33_500, files: [
+      ...unrequested, ...chosen.map(name => ({ name, size: 1000 })), soundtrack,
     ] }),
     readRegisteredIdentity: async ({ file }) => {
       assert.ok(chosen.includes(file.name), 'ambiguous ordinary series files are never nominated');
@@ -1191,6 +1192,6 @@ test('standalone short work can use exact registered files from a larger franchi
   const accepted = await run();
   assert.equal(accepted.state, 'preflight', JSON.stringify(accepted));
   assert.deepEqual(accepted.files.map(file => file.name), chosen);
-  assert.deepEqual(accepted.filesToExclude.map(file => file.name), unrequested.map(file => file.name));
+  assert.deepEqual(accepted.filesToExclude.map(file => file.name), [...unrequested, soundtrack].map(file => file.name));
   assert.equal((await run(false)).state, 'held');
 });

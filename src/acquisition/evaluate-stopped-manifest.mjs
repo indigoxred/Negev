@@ -7,6 +7,7 @@ const STOPPED_STATES = new Set(['stoppedDL', 'pausedDL']);
 const VIDEO = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.webm', '.ts']);
 const SUBTITLE = new Set(['.srt', '.ass', '.ssa', '.vtt']);
 const PASSIVE_EXCLUDED = new Set(['.txt', '.nfo', '.md5', '.jpg', '.jpeg', '.png', '.webp']);
+const soundtrackDirectory = /^(?:CD(?:[ _-]?\d{1,2})?|OST|Soundtracks?)$/i;
 const held = (reason) => ({ state: 'held', reason });
 
 function safeName(name) {
@@ -25,6 +26,7 @@ export function torrentFileKind(name) {
   if (VIDEO.has(extension)) return 'video';
   if (SUBTITLE.has(extension)) return 'subtitle';
   if (PASSIVE_EXCLUDED.has(extension)) return 'passive';
+  if (extension === '.flac' && name.split('/').slice(0, -1).some(part => soundtrackDirectory.test(part))) return 'passive';
   return null;
 }
 

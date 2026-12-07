@@ -17,6 +17,14 @@ test('accepts a complete selected video and ignores an excluded extra', () => {
   });
 });
 
+test('an excluded soundtrack never becomes a completed or publishable file', () => {
+  const audio = { ...video, index: 1, name: 'Show/CD/Disc One/01.flac', is_seed: false };
+  assert.equal(evaluateCompletion({ torrent, files: [video, audio], expected }).reason, 'unsafe_selected_file');
+  assert.deepEqual(evaluateCompletion({ torrent, files: [video, { ...audio, priority: 0 }], expected }), {
+    state: 'complete', files: [{ index: 0, name: video.name, size: video.size }], subtitles: [],
+  });
+});
+
 test('a completed selected subtitle accompanies the verified video', () => {
   const subtitle = { ...video, index: 1, name: 'Show/episode.en.srt', size: 1200 };
   assert.deepEqual(evaluateCompletion({ torrent, files: [video, subtitle], expected }), {
