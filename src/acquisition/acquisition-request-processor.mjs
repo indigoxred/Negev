@@ -189,6 +189,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
     }
     if (selectionPending) return held('release_selection_pending');
+    const savedRequest = request;
     // A chosen release can be satisfied independently of the full request.
     // Resume discovery for uncovered targets only if the request is Auto.
     if(pinned) {
@@ -533,7 +534,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
         preview = await previewCandidate({ requestId, candidate, offlineCache,
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
             ? { registeredEpisodeIds: pinned.preview.episodeIds } : {}),
-          ...(!pinned && request.linkedExtraWork && exactAvailable.size
+          ...(!pinned && exactAvailable.size && (request.linkedExtraWork ||
+            !request.monitorFuture && request.episodeIds.length <= 30 &&
+              request.episodeIds.length - exactAvailable.size === 1)
             ? { verifiedAvailableEpisodeIds: [...exactAvailable] } : {}),
           ...(candidateGroup ? { packExtras: candidateGroup.extras } : {}) });
       }
@@ -832,9 +835,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
       shortTarget = singleLetterReleaseTarget(detail, selectedRequest, aliases, selected.candidate.title);
     }
     const registered = selected.preview.files.some(file => validRegisteredEd2k(file.registeredEd2k));
+    const regularPack = registered && !canSearchRegisteredPack(savedRequest, detail);
     const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
       prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
-      regularPack: !canSearchRegisteredPack(request, detail) })
+      regularPack })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
       await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
       // Excluded files still establish a complete absolute-numbered pack.
@@ -858,7 +862,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       } : {}) };
     }
     let outcome;
-    try { outcome = await submitCandidate({ request,
+    try { outcome = await submitCandidate({
+      request: regularPack && selected.preview.episodeIds.length === 1 ? savedRequest : request,
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,

@@ -203,10 +203,16 @@ export async function previewRequestCandidate({ requestId, candidate,
   const registeredScope = { ...request, episodeIds: request.episodeIds.filter(id =>
     !packOwned.includes(id) && !verifiedAvailableEpisodeIds.includes(id) &&
     (!registeredEpisodeIds || registeredEpisodeIds.includes(id))) };
+  const regularResidual = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
+    verifiedIdentity && related?.state === 'related_titles' && registeredScope.episodeIds.length === 1 &&
+    detail.episodes.some(episode => episode.id === registeredScope.episodeIds[0] && episode.type === 'Episode') &&
+    (requireRegistered || plan.state !== 'planned_targets' ||
+      !plan.episodeIds.includes(registeredScope.episodeIds[0]));
+  regularPack ||= Boolean(regularResidual);
   const canUseRegisteredPlan = regularPack || matchRegistered && (canSearchRegisteredSingle(request) ||
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
   const registered = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
-    (requireRegistered || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
+    (requireRegistered || regularResidual || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
       targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId, regularPack }) : null;
@@ -218,11 +224,15 @@ export async function previewRequestCandidate({ requestId, candidate,
     if (hasReleaseEditionConflict({ detail, trustedTitles: aliases, files: registered.plannedFiles })) {
       return { ...held('related_installment_mismatch'), ...(inspectedFiles ? { inspectedFiles } : {}) };
     }
-    if (readRelatedTitles && checkRelatedInstallment({ anidbId: request.anidbId,
+    const registeredEvidence = { anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
-      fileNames: registered.plannedFiles.map(file => file.name) }).reason === 'related_title_unavailable') {
+      fileNames: registered.plannedFiles.map(file => file.name) };
+    const registeredRelation = readRelatedTitles && checkRelatedInstallment(registeredEvidence);
+    if (registeredRelation?.reason === 'related_title_unavailable') {
       return held('related_title_unavailable');
     }
+    if (regularResidual && registeredRelation.state !== 'related_title_clear' &&
+        !canVerifySharedListingAliases(registeredEvidence)) return held('related_installment_mismatch');
     plan = registered;
     bonus = { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] };
   }
@@ -359,7 +369,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     episodeIds: plan.episodeIds, files: plan.plannedFiles,
     ...(request.linkedExtraWork ? { packOwnedEpisodeIds: packOwned } : {}),
     ...(regularPack && registered || partitioned || plan.numberingEvidence === 'complete_absolute_sequence' ? {
-      mappingFiles: mainPrepared.files.filter(file => torrentFileKind(file.name) === 'video')
+      mappingFiles: (registered ? prepared.files : mainPrepared.files).filter(file => torrentFileKind(file.name) === 'video')
         .map(file => ({ name: file.name, size: file.size })),
     } : {}),
     ...(bonus.bonusFiles.length || bonus.skippedBonuses.length ?

@@ -65,21 +65,34 @@ async function planRegisteredPack({ request, detail, prepared, readRegisteredIde
   const regularTargets = new Map(regularEpisodes
     .map(episode => [episode.number, episode.id]));
   if (regularPack && (request.monitorFuture || request.kind !== 'series' ||
-      videos.length !== regularEpisodes.length || candidates.length !== videos.length ||
       regularTargets.size !== regularEpisodes.length)) return null;
+  const regularCoordinates = new Map(regularPack ? candidates.map(file => [file.name, episodeNumbers(file.name)]) : []);
+  const numberedIds = [...regularCoordinates.values()].map(parsed =>
+    parsed?.type === 'Episode' && parsed.numbers.length === 1 && regularTargets.get(parsed.numbers[0]));
+  const completeRegular = regularPack && candidates.length === videos.length &&
+    videos.length === regularEpisodes.length && numberedIds.every(Boolean) &&
+    new Set(numberedIds).size === regularEpisodes.length;
+  let residualId;
+  if (regularPack && !completeRegular) {
+    if (targets.size !== 1 || regularEpisodes.length < 2) return null;
+    [residualId] = targets;
+    if (!regularEpisodes.some(episode => episode.id === residualId)) return null;
+  }
   const plannedFiles = [];
   const used = new Set();
-  const numbered = new Set();
   const deadline = createReadDeadline();
   for (const file of candidates) {
-    const parsed = regularPack ? episodeNumbers(file.name) : null;
+    const parsed = regularCoordinates.get(file.name);
     const numberedId = parsed?.type === 'Episode' && parsed.numbers.length === 1 && regularTargets.get(parsed.numbers[0]);
-    if (regularPack) {
-      if (!numberedId || numbered.has(numberedId)) return null;
-      numbered.add(numberedId);
-      if (!targets.has(numberedId)) continue;
+    if (completeRegular && !targets.has(numberedId)) continue;
+    // In a mixed pack a filename can exclude a plausible match, but only
+    // exact registry and Shoko proof can select the remaining regular file.
+    if (residualId && parsed?.type !== 'Unnumbered' && numberedId !== residualId) continue;
+    if (residualId && parsed?.type === 'Unnumbered') {
+      const stem = path.posix.basename(file.name, path.posix.extname(file.name)).replace(/\[[^\]]*\]/g, ' ').trim();
+      if (isPackBonusVideo(file.name) || /(?:^|[\s._-])(?:OVAs?|OADs?|ONAs?|Specials?)$/iu.test(stem)) continue;
     }
-    for (const id of regularPack ? [numberedId] : targets) {
+    for (const id of completeRegular ? [numberedId] : targets) {
       const result = await deadline.read(() => planRegisteredSingle({
         request: { ...request, episodeIds: [id] }, detail,
         prepared: { state: 'prepared_stopped', files: [file] }, readRegisteredIdentity,

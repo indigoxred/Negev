@@ -934,50 +934,66 @@ test('final submission vetoes contrary registry evidence before any torrent muta
   });
 });
 
-for (const sharedAlias of [true, false]) test(`a registered season pack requires fresh proof on final stopped add (shared alias: ${sharedAlias})`, async () => {
+for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`a registered season pack requires fresh proof on final stopped add (${scenario})`, async () => {
   for (const completeProof of [false, true]) {
     await withLedgers(async ({ request, ledger }) => {
       const { encode } = await import('./helpers/stopped-pack.mjs');
-      const names = ['Example - 01 [AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv'];
+      const residual = scenario === 'mixed residual';
+      const names = residual ? ['Example 01v2 [DVD][AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv',
+        'Example - 02 [AABBCCFF].mkv', 'Other Story OVA [AABBCCAB].mkv'] :
+        ['Example - 01 [AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv'];
       const raw = { name: 'Example Season Pack', files: names.map(name => ({ length: 1000, path: [name] })),
         'piece length': 16384, pieces: Buffer.alloc(20, 97) };
       const metainfo = encode({ info: raw });
       const packHash = createHash('sha1').update(encode(raw)).digest('hex');
       const root = '/Downloads/negev/' + packHash;
-      const chosen = { ...candidate, title: '[Group] Example (2020) Season 1 | Shared Name', size: 2000 };
-      const selected = names.map((name, index) => ({ name, size: 1000, episodeIds: [1001 + index],
+      const chosen = { ...candidate, title: residual ? '[Group] Example Season 1 + OVA' :
+        '[Group] Example (2020) Season 1 | Shared Name', size: names.length * 1000 };
+      const selected = names.slice(0, residual ? 1 : 2).map((name, index) => ({ name, size: 1000, episodeIds: [1001 + index],
         registeredEd2k: (index ? 'B' : 'A').repeat(32) }));
+      const episodeIds = selected.flatMap(file => file.episodeIds);
+      const priorities = names.map(() => 1);
       let adds = 0;
       const input = options({ request, ledger, readEvidence: async () => ({
-        ...absent(), episodeIds: [1001, 1002],
-        importFence: { ...absent().importFence, episodeIds: [1001, 1002] },
+        ...absent(), episodeIds,
+        importFence: { ...absent().importFence, episodeIds },
       }), prowlarrFetch: async url => new URL(url).pathname.endsWith('/search')
         ? Response.json([{ ...chosen, protocol: 'torrent', downloadUrl: proxy }])
         : new Response(metainfo, { headers: { 'content-type': 'application/x-bittorrent' } }),
-      qbittorrentFetch: async url => {
+      qbittorrentFetch: async (url, init) => {
         const endpoint = new URL(url).pathname;
         if (endpoint.endsWith('/version')) return new Response('v5.3.0');
         if (endpoint.endsWith('/info')) return Response.json(adds
-          ? [{ ...torrent, hash: packHash, save_path: root, amount_left: 2000 }] : []);
+          ? [{ ...torrent, hash: packHash, save_path: root, amount_left: chosen.size }] : []);
         if (endpoint.endsWith('/add')) { adds++; return new Response('Ok.'); }
+        if (endpoint.endsWith('/filePrio')) {
+          const body = new URLSearchParams(init.body);
+          for (const index of body.get('id').split('|')) priorities[Number(index)] = Number(body.get('priority'));
+          return new Response('');
+        }
         if (endpoint.endsWith('/files')) return Response.json(names.map((name, index) =>
-          ({ name, index, size: 1000, progress: 0, priority: 1 })));
+          ({ name, index, size: 1000, progress: 0, priority: priorities[index] })));
         if (endpoint.endsWith('/properties')) return Response.json({ save_path: root, download_path: '' });
         throw new Error('Unexpected qBittorrent path ' + endpoint);
       } });
       const outcome = await submitMissingCandidate({ ...input, candidate: chosen,
         detail: { ...baseDetail, page: 1, nextPage: null },
-        episodeIds: [1001, 1002], plannedFiles: selected, expectedHash: packHash,
+        episodeIds, plannedFiles: selected, expectedHash: packHash,
         releaseQueries: async () => ['Shared Name (2020)'],
         readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
-          items: sharedAlias ? [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] : [] }),
+          items: scenario === 'shared alias' ? [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] :
+            residual ? [{ anidbId: 43, title: 'Other Story', relation: 'Side Story' }] : [] }),
         readRegisteredIdentity: async ({ file }) => selected.find((value, index) =>
-          (completeProof || index === 0) && value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
+          (completeProof || !residual && index === 0) && value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
       });
       if (completeProof) {
         assert.equal(outcome.state, 'stopped_observed', JSON.stringify(outcome));
         assert.equal(adds, 1);
         assert.deepEqual(ledger.getFilePlan(outcome.attemptId), selected);
+        if (residual) {
+          assert.deepEqual(ledger.getTorrentSelection(outcome.attemptId).excludedFileNames, names.slice(1).sort());
+          assert.deepEqual(priorities, [1, 0, 0, 0]);
+        }
       } else {
         assert.equal(outcome.state, 'held', JSON.stringify(outcome));
         assert.equal(adds, 0);

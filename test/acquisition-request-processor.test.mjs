@@ -191,6 +191,39 @@ test('a Manual regular season choice rechecks its exact registered manifest and 
   assert.equal((await process({ requestId: 4 })).reason, 'release_choice_changed');
   assert.equal(submissions, 1);
 });
+
+for (const mode of ['manual', 'auto']) test(`a saved ${mode} residual keeps the season scope for exact dispatch`, async () => {
+  const selected = { ...candidate(2), title: 'Example Season 1 + OVA', seeders: 20 };
+  const name = 'Example 01v2 [DVD][AABBCCDD].mkv';
+  const file = { name, size: 1000, episodeIds: [1001], registeredEd2k: 'A'.repeat(32) };
+  const exact = { ...preflight, files: [file], mappingFiles: [
+    { name, size: 1000 },
+    { name: 'Example - 02 [AABBCCEE].mkv', size: 1000 },
+    { name: 'Example - 02 [AABBCCFF].mkv', size: 1000 },
+    { name: 'Example OVA [AABBCCAB].mkv', size: 1000 },
+  ] };
+  const process = createAcquisitionRequestProcessor({ readRequest: () => request,
+    readReleaseControl: () => ({ phase: 'chosen', revision: 2, mode, selection: { candidate: selected, preview: exact } }),
+    readPublicCoverage: async () => ({ targetCount: 2, verifiedTargets: 1, availableEpisodeIds: [1002] }),
+    consumeReleaseChoice: () => true, discoverCandidates: async () => assert.fail('unexpected search'),
+    previewCandidate: async ({ registeredEpisodeIds }) => {
+      assert.deepEqual(registeredEpisodeIds, [1001]);
+      return exact;
+    },
+    loadDetail: async () => detail,
+    readRegisteredIdentity: async ({ file: checked }) => {
+      assert.equal(checked.name, name, 'unrelated files must not require provider proof');
+      return file.registeredEd2k;
+    },
+    submitCandidate: async submission => {
+      assert.deepEqual(submission.request.episodeIds, [1001, 1002]);
+      assert.deepEqual(submission.episodeIds, [1001]);
+      assert.deepEqual(submission.plannedFiles, [file]);
+      return { state: 'stopped_observed', attemptId: 11 };
+    },
+  });
+  assertAttempt(await process({ requestId: 4 }), 11);
+});
 test('an unanswered interactive choice blocks search without blocking other pipeline stages',async()=>{
   let calls=0;const process=createAcquisitionRequestProcessor({readRequest:()=>request,
     readReleaseControl:()=>({phase:'proposal',mode:'auto'}),

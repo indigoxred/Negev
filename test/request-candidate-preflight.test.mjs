@@ -1217,3 +1217,38 @@ test('standalone short work can use exact registered files from a larger franchi
   assert.deepEqual(accepted.filesToExclude.map(file => file.name), [...unrequested, soundtrack].map(file => file.name));
   assert.equal((await run(false)).state, 'held');
 });
+
+test('an exact regular residual can use a mixed pack without claiming the other files', async () => {
+  const chosen = { name: '[Group] Example 01v2 [DVD][AABBCCDD].mkv', size: 1000 };
+  const others = [
+    { name: '[Group] Example 02 [DVD][AABBCCEE].mkv', size: 1100 },
+    { name: '[Group] Example 02 alternate [DVD][AABBCCFF].mkv', size: 1200 },
+    { name: '[Group] Other Story OVA [DVD][AABBCCAA].mkv', size: 1300 },
+    { name: '[Group] Example Season 1 + OVA [DVD][AABBCCAB].mkv', size: 1400 },
+  ];
+  const run = (scope, proof, files = [chosen, ...others]) => previewRequestCandidate({
+    requestId: 4, candidate: { ...candidate, title: '[Group] Example Season 1 + OVA' },
+    readRequest: () => request, loadDetail: async () => detail,
+    readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+      items: [{ anidbId: 43, title: 'Other Story', relation: 'Side Story' }] }),
+    prepare: async () => ({ ...prepared, totalBytes: files.reduce((sum, file) => sum + file.size, 0), files }),
+    readRegisteredIdentity: async ({ file }) => {
+      assert.ok(!others.slice(2).some(extra => extra.name === file.name), 'excluded OVA files need no registry read');
+      return file.episodeIds[0] === 1001 && file.name.includes('01v2') ? proof : null;
+    },
+    ...scope,
+  });
+  const scope = { verifiedAvailableEpisodeIds: [1002] };
+  for (const result of [await run(scope, 'A'.repeat(32)),
+    await run({ registeredEpisodeIds: [1001] }, 'A'.repeat(32))]) {
+    assert.equal(result.state, 'preflight', JSON.stringify(result));
+    assert.deepEqual(result.files, [{ ...chosen, episodeIds: [1001], registeredEd2k: 'A'.repeat(32) }]);
+    assert.deepEqual(result.filesToExclude, others);
+  }
+  assert.equal((await run({}, 'A'.repeat(32))).state, 'held');
+  assert.equal((await run(scope, null)).state, 'held');
+  assert.equal((await run(scope, { state: 'held', reason: 'provider_unavailable' })).reason, 'provider_unavailable');
+  const duplicate = { ...chosen, name: '[Other] Example 01v2 [DVD][AABBCCBB].mkv' };
+  assert.equal((await run(scope, 'A'.repeat(32), [chosen, duplicate, ...others])).reason,
+    'ambiguous_or_unrequested_video');
+});

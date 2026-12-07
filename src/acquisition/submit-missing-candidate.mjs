@@ -183,7 +183,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if (regularPack) {
     const evidence = { anidbId: request.anidbId, requestedTitle: detail.title,
       requestedAliases: aliases, related, releaseTitle: candidate.title,
-      fileNames: prepared.files.filter(file => torrentFileKind(file.name) === 'video').map(file => file.name) };
+      fileNames: (episodeIds.length === 1 ? plannedFiles : prepared.files.filter(file =>
+        torrentFileKind(file.name) === 'video')).map(file => file.name) };
     const relation = checkRelatedInstallment(evidence);
     if (relation.reason === 'related_title_unavailable') return held(relation.reason);
     if (!canVerifySharedListingAliases(evidence) &&
