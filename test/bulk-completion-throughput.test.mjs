@@ -10,6 +10,7 @@ import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline
 import { createPipelineScheduler } from '../src/acquisition/acquisition-pipeline-scheduler.mjs';
 import { processPureCompletedAttempt } from '../src/acquisition/process-pure-completed-attempt.mjs';
 import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
+import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-bulk-completion-'));
@@ -62,9 +63,19 @@ async function fixture(t) {
       await scheduler.start();
     },
     stop() { return scheduler.stop(); },
-    async tick() {
+    async tick({ drainPublish = false } = {}) {
       const [id, timer] = timers.entries().next().value;
       timers.delete(id); clock += timer.ms; await timer.fn(); await new Promise(setImmediate);
+      if (drainPublish) {
+        // Let real asynchronous file I/O settle before advancing the synthetic
+        // clock another 15 seconds. The separate scheduler test holds this
+        // worker open to verify other lanes keep running during publication.
+        const timeout = AbortSignal.timeout(5000);
+        while (scheduler.getStatus().activeStage === 'publish') {
+          timeout.throwIfAborted();
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+      }
     },
   };
 }
@@ -102,12 +113,18 @@ test('twenty finished downloads prepare and publish through actual moves without
       stop: async () => ({ state: 'complete', files: [{ name: row.name, size: 3 }], subtitles: [] }) });
   }, async ({ attemptId }) => {
     const result = await publishPureMove({ attemptId, ledger: f.moves, holdingRoot,
-      importRoot, nowMs: f.now });
+      importRoot, nowMs: f.now, verifyMainIdentity: true,
+      readExtraIdentity: async ({ file, ed2k }) => {
+        assert.equal(ed2k, ed2kBuffer(Buffer.from('abc')));
+        return { state: 'accepted', isCorrupted: false,
+          coverage: file.episodeIds.map(episodeId => ({ episodeId, start: 0, end: 100 })) };
+      },
+    });
     if (result.state === 'published_observed') published.push(attemptId);
     return result;
   });
   await f.start();
-  for (let n = 0; n < 15 && published.length < 20; n++) await f.tick();
+  for (let n = 0; n < 15 && published.length < 20; n++) await f.tick({ drainPublish: true });
   assert.equal(published.length, 20);
   assert.equal(new Set(published).size, 20);
   assert.equal(f.now - 1000, 105_000);
