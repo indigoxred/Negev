@@ -7,9 +7,10 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
+import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
+  trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
@@ -18,7 +19,7 @@ import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
-import { planRegisteredSingle, validRegisteredEd2k } from './registered-single-release.mjs';
+import { planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
 
 function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, excludedVideoNames = []) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS ||
@@ -125,7 +126,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         aliases, episode.number).some(matchesQuery);
     });
     if (!trusted.some(matchesQuery) && !targeted &&
-        !trustedPackQueries(detail.title, aliases).some(matchesQuery)) {
+        ![...trustedPackQueries(detail.title, aliases),
+          ...trustedExtraRetrievalQueries(detail, request, aliases)].some(matchesQuery)) {
       return held('untrusted_release_query');
     }
     selectedQuery = searchQuery;
@@ -151,6 +153,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const prepared = await prepareStoppedCandidate({ ...prowlarr,
     query: selectedQuery, candidate, saveRoot: qbittorrent.saveRoot });
   if (prepared.state !== 'prepared_stopped') return inspectionResult(prepared);
+  if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
+    files: [] })) {
+    return held('related_installment_mismatch');
+  }
   const torrentChanged = expectedHash !== undefined &&
     prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase();
   if (requiresRegistered && torrentChanged) {
@@ -160,10 +166,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       new Set(episodeIds).size !== episodeIds.length || episodeIds.some(id => !request.episodeIds.includes(id)))) {
     return held('file_plan_mismatch');
   }
-  if (requiresRegistered && (episodeIds?.length !== 1 || plannedFiles.length !== 1 ||
+  if (requiresRegistered && (!episodeIds?.length || plannedFiles.length !== episodeIds.length ||
       request.episodeIds.length !== 1 && request.linkedExtraWork !== true ||
-      !validRegisteredEd2k(plannedFiles[0].registeredEd2k) ||
-      !exactFilePlan(prepared, plannedFiles, episodeIds, false))) return held('file_plan_mismatch');
+      plannedFiles.some(file => !validRegisteredEd2k(file.registeredEd2k) || file.episodeIds?.length !== 1))) {
+    return held('file_plan_mismatch');
+  }
   let related;
   if (readRelatedTitles) {
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
@@ -184,18 +191,21 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
   const mapped = requiresRegistered
-    ? await planRegisteredSingle({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity })
+    ? await planRegisteredCandidate({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity })
     : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) }, offlineLookup);
-  if (requiresRegistered && (!mapped || mapped.state === 'held')) return held('provider_unavailable');
+  if (requiresRegistered && !mapped) return held('provider_unavailable');
+  if (requiresRegistered && mapped.state === 'held') return inspectionResult(mapped);
+  if (requiresRegistered && hasReleaseEditionConflict({ detail, trustedTitles: aliases,
+    files: mapped.plannedFiles })) return held('related_installment_mismatch');
   if(readRelatedTitles){
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
       specialTargets: requestedSpecialTargets(detail, request.anidbId, request.episodeIds),
-      fileNames: mainPrepared.files.filter((file) =>
-        torrentFileKind(file.name) === 'video').map((file) => file.name) },
+      fileNames: (requiresRegistered ? mapped.plannedFiles : mainPrepared.files.filter((file) =>
+        torrentFileKind(file.name) === 'video')).map((file) => file.name) },
     { detail, requestedEpisodeIds: request.episodeIds, plan: mapped, offlineLookup });
     if (checked.state !== 'related_title_clear' &&
         !(requiresRegistered && checked.reason === 'related_installment_mismatch')) return inspectionResult(checked);

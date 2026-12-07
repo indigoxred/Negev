@@ -5,9 +5,10 @@ import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
-import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
+import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
+  trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { checkRelatedInstallment, checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -30,6 +31,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   readRelatedTitles, readStoryRelations,
   readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  verifiedAvailableEpisodeIds = [], registeredEpisodeIds,
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
@@ -83,6 +85,8 @@ export async function previewRequestCandidate({ requestId, candidate,
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
   const queries = trustedReleaseQueries(detail.title, aliases);
+  const packQueries = [...trustedPackQueries(detail.title, aliases),
+    ...trustedExtraRetrievalQueries(detail, request, aliases)];
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
@@ -107,7 +111,7 @@ export async function previewRequestCandidate({ requestId, candidate,
         return held('untrusted_release_query');
       }
     } else if (!queries.includes(candidate.sourceQuery) &&
-        !trustedPackQueries(detail.title, aliases).includes(candidate.sourceQuery)) {
+        !packQueries.includes(candidate.sourceQuery)) {
       return held('untrusted_release_query');
     }
     if (shortTarget && candidate.sourceQuery !== shortTarget.query) return held('untrusted_release_query');
@@ -115,7 +119,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   const hasBroadMatch = candidate.broadSourceQuery !== undefined;
   if (hasBroadMatch && (!queries.includes(candidate.broadSourceQuery) &&
-      !trustedPackQueries(detail.title, aliases).includes(candidate.broadSourceQuery))) {
+      !packQueries.includes(candidate.broadSourceQuery))) {
     return held('untrusted_release_query');
   }
   // Use the broad query for both inspection and final submission. The exact
@@ -126,7 +130,8 @@ export async function previewRequestCandidate({ requestId, candidate,
   try { prepared = await prepare({ query: sourceQuery, candidate }); }
   catch (error) { return heldAfter(error, 'torrent_preflight_unavailable'); }
   if (prepared?.state === 'held' && prepared.reason === 'candidate_changed') {
-    for (const query of queries.filter((value) => value !== sourceQuery)) {
+    for (const query of [...new Set([...queries,
+      ...trustedExtraRetrievalQueries(detail, request, aliases)])].filter(value => value !== sourceQuery)) {
       try { await pause(1_000); }
       catch (error) { return heldAfter(error, 'torrent_preflight_unavailable'); }
       try { prepared = await prepare({ query, candidate }); }
@@ -140,6 +145,10 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   if (prepared?.state !== 'prepared_stopped') {
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
+  }
+  if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
+    files: [] })) {
+    return held('related_installment_mismatch');
   }
   if (includeFileListing && Array.isArray(prepared.files) && prepared.files.length <= MAX_TORRENT_FILES) {
     inspectedFiles = prepared.files.map(file => ({name:file.name,size:file.size,type:torrentFileKind(file.name)}));
@@ -175,16 +184,23 @@ export async function previewRequestCandidate({ requestId, candidate,
       offlineCache, maxElapsedMs: maxFilenamePreviewMs });
     relatedResult = checked;
   }
-  const registered = matchRegistered && !bonus.bonusFiles?.length &&
+  const packOwned = request.packOwnedEpisodeIds ?? [];
+  const registeredScope = { ...request, episodeIds: request.episodeIds.filter(id =>
+    !packOwned.includes(id) && !verifiedAvailableEpisodeIds.includes(id) &&
+    (!registeredEpisodeIds || registeredEpisodeIds.includes(id))) };
+  const registered = matchRegistered && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
     (plan.state !== 'planned_targets' || !verifiedIdentity ||
       relatedResult && relatedResult.state !== 'related_title_clear')
-    ? await planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity,
+    ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
       targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId }) : null;
   if (registered?.state === 'held') return held(registered.reason);
   if (registered) {
+    if (hasReleaseEditionConflict({ detail, trustedTitles: aliases, files: registered.plannedFiles })) {
+      return { ...held('related_installment_mismatch'), ...(inspectedFiles ? { inspectedFiles } : {}) };
+    }
     if (readRelatedTitles && checkRelatedInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
-      fileNames: [registered.plannedFiles[0].name] }).reason === 'related_title_unavailable') {
+      fileNames: registered.plannedFiles.map(file => file.name) }).reason === 'related_title_unavailable') {
       return held('related_title_unavailable');
     }
     plan = registered;
@@ -192,7 +208,6 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   else if (relatedResult && relatedResult.state !== 'related_title_clear') return {...relatedResult,...(inspectedFiles?{inspectedFiles}:{})};
   if (plan.state !== 'planned_targets') return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
-  const packOwned = request.packOwnedEpisodeIds ?? [];
   const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
   if (partitioned) {
     const remainder = selectMissingFiles(plan.plannedFiles, plan.episodeIds, packOwned);

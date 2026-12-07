@@ -2,7 +2,7 @@ import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles,
+import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
@@ -15,7 +15,7 @@ const heldAfter = heldReporter('acquisition/request-candidate-discovery');
 // This joins a saved exact request to a current Shoko title before searching.
 // Neither a title nor a Prowlarr hit proves the release's AniDB file identity.
 export function createRequestCandidateDiscovery({ readRequest, loadDetail, readEpisode,
-  searchReleases, releaseQueries = async () => [],
+  searchReleases, releaseQueries = async () => [], recordDecision,
   now = Date.now,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   if (typeof readRequest !== 'function' || typeof loadDetail !== 'function' ||
@@ -114,10 +114,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       trustedTargetedQueries(detail.title, aliases, episode.number)[0]).filter(Boolean);
     const primaryAliases = target ? targeted.filter(query =>
       targetByQuery.get(query)?.id === target.id) : [];
-    const originalQueries = [...targeted, ...titleQueries];
+    const extras = shortTitle ? [] : trustedExtraRetrievalQueries(detail, request, aliases);
+    const originalQueries = [...new Set([...extras.slice(0, 3), ...targeted,
+      ...titleQueries, ...extras.slice(3)])];
     let queries = originalQueries.length <= 16 ? originalQueries :
       [...new Set([...canonicalTargets, ...titleQueries,
-        ...primaryAliases, ...targeted])].slice(0, 16);
+        ...extras, ...primaryAliases, ...targeted])].slice(0, 16);
     const interactiveTruncated=interactive&&!query&&queries.length>4;
     if(interactive) {
       if(query) {
@@ -158,6 +160,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let successful = 0;
     let oldestQueryMs = Infinity;
     const failedQueries = [];
+    function reportQuery(queryText, outcome, details) {
+      if (request.preview || query) return;
+      try {
+        recordDecision?.({ requestId, stage: 'query', candidate: { guid: queryText },
+          outcome, details });
+      } catch { /* Diagnostics cannot change a search outcome. */ }
+    }
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
@@ -179,14 +188,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             targetEpisodeNumber: queryTarget?.number ?? null });
         }
       }
-      catch { failedQueries.push(query); continue; }
+      catch {
+        failedQueries.push(query);
+        reportQuery(query, 'provider_unavailable', [searchLimit]);
+        continue;
+      }
       if (result?.state !== 'candidates' || !Array.isArray(result.items) ||
           result.items.length > (interactive?200:50) || result.items.some((item) =>
             typeof item?.guid !== 'string' || !item.guid ||
             typeof item.title !== 'string' || !item.title || item.evidence !== 'unverified')) {
         failedQueries.push(query);
+        reportQuery(query, 'provider_unavailable', [searchLimit]);
         continue;
       }
+      reportQuery(query, 'candidates', [searchLimit, result.items.length, Number(Boolean(cached))]);
       successful++;
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
       const matchesQuery = item => matches(item) && (!shortTitle ||
@@ -201,7 +216,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // decide whether a candidate can be submitted.
       buckets.push(result.items.filter(matchesQuery).map((item) => ({ ...item,
         ...(interactive&&filters!==null?{selectionPolicy:{allowUhd:true,allowEnglishDub:filters.audio==='english'}}:{}),
-        ...(!interactive ? {sourceQuery: query} : {}),
+        ...(!interactive || extras.includes(query) ? { sourceQuery: query } : {}),
         ...(queryTargets.some((episode) => hasTargetEpisodeHint(item, episode.number)) ?
           { targetedEpisode: true } : {}),
         ...(queryTarget ? {
@@ -209,7 +224,17 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             { targetedEpisode: false } : {}),
           targetEpisodeId: queryTarget.id } : {}) })));
     }
-    if (successful === 0) return held('release_search_unavailable');
+    function reportSearch(outcome, itemCount) {
+      if (request.preview) return;
+      try {
+        recordDecision?.({ requestId, stage: 'search', outcome,
+          details: [queries.length, successful, rawKeys.size, matchingKeys.size, itemCount] });
+      } catch { /* Diagnostics cannot change a search outcome. */ }
+    }
+    if (successful === 0) {
+      reportSearch('release_search_unavailable', 0);
+      return held('release_search_unavailable');
+    }
     // Aggregate before applying the cap: a later bucket can correct evidence
     // even when its copy would fall outside the first 50 visible releases.
     const bestByCandidate = new Map();
@@ -270,8 +295,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           compareReleases(a,b,{preferSeasonPack:true})).slice(0,combinedLimit);
     }
     if (items.length === 0 && failedQueries.length > 0) {
+      reportSearch('release_search_incomplete', 0);
       return held('release_search_incomplete');
     }
+    reportSearch(failedQueries.length ? 'release_search_incomplete' :
+      items.length ? 'candidates' : 'bounded_empty', items.length);
     // Prowlarr reports aggregate candidate rows, not a full inventory or
     // per-indexer success. This receipt only describes the bounded queries
     // that all returned valid responses and found no eligible candidates.

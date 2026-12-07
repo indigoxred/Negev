@@ -61,6 +61,26 @@ test('registered one-file publication requires its pinned bytes after prepare an
   }
 });
 
+test('a registered pack publishes every selected file together only after every digest matches', async () => {
+  for (const correctSecond of [false, true]) {
+    await withPrepared(async ({ prepared, ledger, holdingRoot, importRoot, row }) => {
+      row.manifest = JSON.parse(JSON.stringify(row.manifest));
+      const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100 });
+      const destination = path.join(importRoot, path.basename(prepared.holdingPath));
+      if (!correctSecond) {
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.equal(row.status, 'prepared');
+        await assert.rejects(stat(destination), { code: 'ENOENT' });
+        return;
+      }
+      assert.equal(result.state, 'published_observed');
+      assert.equal(await readFile(path.join(destination, 'Show/01.mkv'), 'utf8'), 'abc');
+      assert.equal(await readFile(path.join(destination, 'Show/02.mkv'), 'utf8'), 'def');
+    }, [{ name: 'Show/02.mkv', size: 3, episodeIds: [1002],
+      registeredEd2k: ed2kBuffer(Buffer.from(correctSecond ? 'def' : 'xyz')) }], ed2kBuffer(Buffer.from('abc')));
+  }
+});
+
 test('shutdown leaves verified-path media in private holding for the next turn', async () =>
   withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
     const controller = new AbortController();

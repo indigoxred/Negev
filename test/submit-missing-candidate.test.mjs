@@ -153,6 +153,55 @@ test('registered submission rechecks the same descriptor and preserves its diges
   }
 });
 
+test('a registered OVA pack reserves both exact files together and disables the unrelated season file', async () => {
+  await withLedgers(async ({ request, ledger }) => {
+    const { encode } = await import('./helpers/stopped-pack.mjs');
+    const names = ['Example OVA - 01 [AABBCCDD].mkv', 'Example OVA - 02 [AABBCCEE].mkv', 'Example - 03.mkv'];
+    const raw = { name: 'Example Pack', files: names.map(name => ({ length: 1000, path: [name] })),
+      'piece length': 16384, pieces: Buffer.alloc(20, 97) };
+    const metainfo = encode({ info: raw });
+    const packHash = createHash('sha1').update(encode(raw)).digest('hex');
+    const root = '/Downloads/negev/' + packHash;
+    const chosen = { ...candidate, title: 'Example TV and OVA', size: 3000 };
+    const liveFiles = names.map((name, index) => ({ name, index, size: 1000, progress: 0, priority: 1 }));
+    const selected = names.slice(0, 2).map((name, index) => ({
+      name, size: 1000, episodeIds: [1001 + index], registeredEd2k: (index ? 'B' : 'A').repeat(32),
+    }));
+    let adds = 0;
+    const input = options({ request, ledger, readEvidence: async () => ({
+      ...absent(), episodeIds: [1001, 1002],
+      importFence: { ...absent().importFence, episodeIds: [1001, 1002] },
+    }), prowlarrFetch: async url => new URL(url).pathname.endsWith('/search')
+      ? Response.json([{ ...chosen, protocol: 'torrent', downloadUrl: proxy }])
+      : new Response(metainfo, { headers: { 'content-type': 'application/x-bittorrent' } }),
+    qbittorrentFetch: async (url, init) => {
+      const endpoint = new URL(url).pathname;
+      if (endpoint.endsWith('/version')) return new Response('v5.3.0');
+      if (endpoint.endsWith('/info')) return Response.json(adds
+        ? [{ ...torrent, hash: packHash, save_path: root, amount_left: 3000 }] : []);
+      if (endpoint.endsWith('/add')) { adds++; return new Response('Ok.'); }
+      if (endpoint.endsWith('/files')) return Response.json(liveFiles);
+      if (endpoint.endsWith('/properties')) return Response.json({ save_path: root, download_path: '' });
+      if (endpoint.endsWith('/filePrio')) {
+        const form = new URLSearchParams(init.body);
+        for (const index of form.get('id').split('|')) liveFiles[Number(index)].priority = Number(form.get('priority'));
+        return new Response('');
+      }
+      throw new Error('Unexpected qBittorrent path ' + endpoint);
+    } });
+    const outcome = await submitMissingCandidate({ ...input, request: { ...request, linkedExtraWork: true },
+      candidate: chosen, detail: { ...baseDetail, format: 'OVA', page: 1, nextPage: null },
+      episodeIds: [1001, 1002], plannedFiles: selected, expectedHash: packHash,
+      readRegisteredIdentity: async ({ file }) => selected.find(value =>
+        value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
+    });
+    assert.equal(outcome.state, 'stopped_observed', JSON.stringify(outcome));
+    assert.equal(adds, 1);
+    assert.deepEqual(ledger.getFilePlan(outcome.attemptId), selected);
+    assert.deepEqual(liveFiles.map(file => file.priority), [1, 1, 0]);
+  });
+});
+
 test('a first-time request refreshes its qBittorrent session after final evidence', async () =>
   withLedgers(async ({ request, ledger }) => {
     const calls = [];

@@ -45,13 +45,14 @@ function canonicalFilePlan(plannedFiles) {
   }
   const names = new Set();
   const targets = new Set();
+  const registered = plannedFiles.some(file => file?.registeredEd2k !== undefined);
   const files = plannedFiles.map((file) => {
     if (typeof file?.name !== 'string' || file.name.length > 1000 ||
         torrentFileKind(file.name) !== 'video' ||
         !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 1024 ** 4 ||
         !Array.isArray(file.episodeIds) || file.episodeIds.length < 1 ||
         file.episodeIds.length > MAX_ACQUISITION_TARGETS || file.episodeIds.some((id) => !validId(id)) ||
-        (file.registeredEd2k !== undefined && (plannedFiles.length !== 1 ||
+        (registered && (
           file.episodeIds.length !== 1 || !validRegisteredEd2k(file.registeredEd2k)))) {
       throw new TypeError('Invalid acquisition file plan');
     }

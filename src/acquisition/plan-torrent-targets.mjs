@@ -109,7 +109,7 @@ export function episodeNumbers(name) {
   if (plainRegular) matches.push({ type: 'Episode', digits: plainRegular[1] });
   if (plainPair) matches.push({ type: 'Episode', digits: plainPair[1], endDigits: plainPair[2] });
   if (plainSpecial) matches.push({ type: 'Special', digits: plainSpecial[1] });
-  for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)(?:v\d{1,2})?(?=\s|$)/gi)) {
+  for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)(?:_?v\d{1,2})?(?=\s|$)/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
   }
   for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)-(0*[1-9]\d*)(?=\s|$)/g)) {
@@ -123,6 +123,13 @@ export function episodeNumbers(name) {
   // bare underscore number or a release year as an episode coordinate.
   for (const match of stem.matchAll(/_(0*[1-9]\d{0,3})_(?=\[(?:DVD|BD|WEB|1080p|720p)\])/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
+  }
+  const checksumEpisode = /_ep(0*[1-9]\d{0,2})_\([a-f0-9]{8}\)$/iu.exec(stem);
+  if (checksumEpisode) {
+    const context = path.posix.join(path.posix.dirname(name), stem.slice(0, checksumEpisode.index));
+    if (/(?<![\p{L}\p{N}])(?:ep?\d+|s\d+e\d+)(?![\p{L}\p{N}])/iu.test(context)) return null;
+    if (!/(?<![\p{L}\p{N}])(?:s\d+|ovas?|oads?|onas?|specials?|extras?|credits?|trailers?|ncop\d*|nced\d*)(?![\p{L}\p{N}])/iu.test(context))
+      matches.push({ type: 'Episode', digits: checksumEpisode[1] });
   }
   // Complete season packs also use a space before the source tag, e.g.
   // Show 01 [BD 1080p]. The source tag keeps a year in a title from becoming
@@ -159,7 +166,7 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
   const basename = path.posix.basename(stem);
   const seasonZero = /(?<![\p{L}\p{N}])s0{1,3}e(0*[1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(stem);
   const short = /(?:^|(?<=\s-\s))s(0*[1-9]\d{0,3})(?:v\d{1,2})?(?=\s|$)/i.exec(basename);
-  const labelled = /(?<![\p{L}\p{N}])(?:ova|oad|special)[ ._-]*0*([1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(basename);
+  const labelled = /(?<![\p{L}\p{N}])(?:ova|oad|special|sp)[ ._-]*0*([1-9]\d{0,3})(?:v\d{1,2})?(?![\p{L}\p{N}])/iu.exec(basename);
   const special = seasonZero ?? short ?? labelled;
   if (!special) return specialClipMarker.test(stem) ? { state: 'clip' } : null;
   const marker = seasonZero ? 'season-zero' : short ? 'short' : 'labelled';
@@ -184,7 +191,7 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
   const clipDirectory = directory.split('/').map(part =>
     trustedKeys.has(literalTitleTokens(part).join(' ')) ? '' : part).join('/');
   const clipContext = clipDirectory + before.slice(directory.length) + ' ' + stem.slice(offset + special[0].length);
-  const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
+  const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|sp|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
   // A season folder can describe the enclosing installment. An extra short
   // S-number in the filename itself still contradicts the exact coordinate.
   const conflictingShort = /(?<![\p{L}\p{N}])s\d+(?:v\d+)?(?![\p{L}\p{N}])/iu
@@ -254,18 +261,25 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
   if (!episode) return plan;
   const videos = input.prepared.files.filter(file => torrentFileKind(file.name) === 'video' &&
     !isStandalonePackClip(file.name));
-  if (videos.length !== 1) return plan;
-  const [file] = videos;
+  const numbered = videos.map(file => ({ file,
+    marker: inspectStorySpecialName(file.name, input.detail.title, input.trustedTitle) }))
+    .filter(({ marker }) => marker?.state === 'numbered' && marker.marker === 'labelled' &&
+      marker.number === episode.number);
+  if (numbered.length !== 1 && (numbered.length > 1 || videos.length !== 1)) return plan;
+  const { file, marker } = numbered[0] ?? { file: videos[0],
+    marker: inspectStorySpecialName(videos[0].name, input.detail.title, input.trustedTitle) };
   const filename = path.posix.basename(file.name);
   if (filename.length > 255) return plan;
-  const marker = inspectStorySpecialName(file.name, input.detail.title, input.trustedTitle);
-  if (marker?.state !== 'numbered' || marker.marker !== 'labelled' || marker.number !== episode.number) return plan;
-  const label = marker.title;
+  const generic = !marker && /^(.*?)[ ._-]+special(?:[ ._]+(?:DVD|BD|WEB|720p|1080p)|[ ._]*[[\(]|$)/iu
+    .exec(path.posix.basename(filename, path.posix.extname(filename)));
+  if (!generic && (marker?.state !== 'numbered' || marker.marker !== 'labelled' ||
+      marker.number !== episode.number)) return plan;
+  const label = generic?.[1] ?? marker.title;
   const labelNumber = episodeNumbers(`${label}.mkv`);
   const labelWords = literalTitleTokens(label.replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u, '')).join(' ');
   const exactTitle = [input.detail.title, input.trustedTitle].some(title => literalTitleTokens(title).join(' ') === labelWords);
   if (!matchesTrustedReleaseTitle(label, input.detail.title, input.trustedTitle) ||
-      (!exactTitle && labelNumber?.type !== 'Unnumbered')) return plan;
+      (generic ? !exactTitle : !exactTitle && labelNumber?.type !== 'Unnumbered')) return plan;
   let evidence = offlineCache?.get(filename);
   if (!evidence) {
     try { evidence = await offlineLookup({ filename }); }
@@ -291,7 +305,7 @@ export function hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles 
   }
   // Only a year tied to the extra's format identifies that edition.
   const editionYear = /\s\(((?:19|20)\d{2})\)$/u.exec(detail.title)?.[1];
-  if (!editionYear || !['OVA', 'ONA', 'Web'].includes(detail.format)) return false;
+  if (!editionYear || !['OVA', 'OAD', 'ONA', 'Web'].includes(detail.format)) return false;
   return names.some(name => {
     const years = [...name.matchAll(/(?<![\p{L}\p{N}])(?:(19\d{2}|20\d{2})\)?[ ._-]+(?:OVA|OAD|ONA)|(?:OVA|OAD|ONA)[ ._-]+\(?(19\d{2}|20\d{2}))(?![\p{L}\p{N}])/giu)]
       .map(match => match[1] ?? match[2]);

@@ -21,6 +21,120 @@ const prepared = { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) }
   files: [{ name: 'Example - 01.mkv', size: 1_000 }],
   form: new FormData() };
 
+test('an explicit edition conflict also blocks independently registered candidates', async () => {
+  let registeredReads = 0;
+  const result = await previewRequestCandidate({ requestId: 4,
+    candidate: { ...candidate, title: 'Example 2012 OVA' },
+    readRequest: () => ({ ...request, episodeIds: [1001] }),
+    loadDetail: async () => ({ ...detail, title: 'Example (2014)', format: 'OVA' }),
+    prepare: async () => ({ ...prepared, files: [{ name: 'Example 2012 OVA - 01 [AABBCCDD].mkv', size: 1000 }] }),
+    readRegisteredIdentity: async () => { registeredReads++; return 'A'.repeat(32); },
+  });
+  assert.equal(result.reason, 'related_installment_mismatch');
+  assert.equal(registeredReads, 0);
+});
+
+test('one original pack can reserve all independently registered OVA files and exclude the season', async () => {
+  const names = ['Example OVA - 01 [AABBCCDD].mkv', 'Example OVA - 02 [AABBCCEE].mkv', 'Season/Example - 01.mkv'];
+  const run = async (owned = [], failure = false) => previewRequestCandidate({ requestId: 4,
+    candidate: { ...candidate, title: 'Example TV and OVA' },
+    readRequest: () => ({ ...request, linkedExtraWork: true, packOwnedEpisodeIds: owned }),
+    loadDetail: async () => ({ ...detail, title: 'Example: Side Story', format: 'OVA' }),
+    prepare: async () => ({ ...prepared, totalBytes: 3000, files: names.map(name => ({ name, size: 1000 })) }),
+    readRegisteredIdentity: async ({ file }) => {
+      const i = names.indexOf(file.name);
+      if (i === 1 && failure) return { state: 'held', reason: 'provider_unavailable' };
+      return i < 2 && file.episodeIds[0] === 1001 + i ? (i === 0 ? 'A' : 'B').repeat(32) : null;
+    },
+  });
+  const result = await run();
+  assert.equal(result.state, 'preflight', JSON.stringify(result));
+  assert.deepEqual(result.files.map(({ name, episodeIds, registeredEd2k }) => [name, episodeIds[0], registeredEd2k]),
+    [[names[0], 1001, 'A'.repeat(32)], [names[1], 1002, 'B'.repeat(32)]]);
+  assert.deepEqual(result.filesToExclude.map(f => f.name), [names[2]]);
+  const remainder = await run([1001]);
+  assert.deepEqual(remainder.files.map(f => f.name), [names[1]]);
+  assert.deepEqual(remainder.filesToExclude.map(f => f.name), [names[0], names[2]]);
+  assert.equal((await run([], true)).reason, 'provider_unavailable');
+});
+
+test('a registered remainder pack can omit an episode already assigned or publicly playable', async () => {
+  const filenames = ['Example OVA 02 [AABBCCDD].mkv', 'Example OVA 03 [AABBCCEE].mkv'];
+  const episodeIds = [1001, 1002, 1003];
+  const inspect = (packOwnedEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds) =>
+    previewRequestCandidate({ requestId: 4, candidate: { ...candidate, title: 'Example OVA' },
+      readRequest: () => ({ ...request, episodeIds, packOwnedEpisodeIds, linkedExtraWork: true }),
+      loadDetail: async () => ({ ...detail, title: 'Example: Side Story', format: 'OVA', total: 3,
+        episodes: [...detail.episodes, { id: 1003, number: 3, type: 'Episode', title: 'Third' }] }),
+      prepare: async () => ({ ...prepared, files: filenames.map(name => ({ name, size: 1000 })) }),
+      readRegisteredIdentity: async ({ file }) =>
+        file.episodeIds[0] === 1002 + filenames.indexOf(file.name) ? 'A'.repeat(32) : null,
+      verifiedAvailableEpisodeIds, registeredEpisodeIds });
+  assert.equal((await inspect()).state, 'held');
+  for (const result of [await inspect([1001]), await inspect([], [1001]),
+    await inspect([], [], [1002, 1003])]) {
+    assert.equal(result.state, 'preflight', JSON.stringify(result));
+    assert.deepEqual(result.files.map(file => file.episodeIds[0]), [1002, 1003]);
+  }
+});
+
+test('a labelled SP in a season pack requires its own exact Shoko prediction', async () => {
+  const special = { id: 2001, number: 1, type: 'Special', title: 'Bonus episode' };
+  const filename = 'Example SP01.mkv';
+  const input = { requestId: 4, candidate: { ...candidate, title: 'Example Complete' },
+    readRequest: () => ({ ...request, episodeIds: [special.id] }),
+    loadDetail: async () => ({ ...detail, total: 3, episodes: [...detail.episodes, special] }),
+    prepare: async () => ({ ...prepared, files: ['Example - 01.mkv', 'Example - 02.mkv', filename]
+      .map(name => ({ name, size: 1000 })) }) };
+  const offline = episodeId => ({ status: 200, release: { ProviderName: 'Offline Importer',
+    ID: 'offline://42-' + episodeId, OriginalFilename: filename, IsCorrupted: false,
+    CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: episodeId, PercentageStart: 0, PercentageEnd: 100 }] } });
+  const result = await previewRequestCandidate({ ...input, offlineLookup: async () => offline(2001) });
+  assert.equal(result.state, 'preflight', JSON.stringify(result));
+  assert.deepEqual(result.files.map(file => file.name), [filename]);
+  assert.equal(result.filesToExclude.length, 2);
+  assert.equal((await previewRequestCandidate({ ...input,
+    offlineLookup: async () => offline(1001) })).reason, 'shoko_preview_wrong_identity');
+  assert.equal((await previewRequestCandidate({ ...input,
+    offlineLookup: async () => ({ status: 503 }) })).reason, 'provider_unavailable');
+});
+
+test('partial OVA filename success cannot turn a second file outage into a cached rejection', async () => {
+  const names = ['Example OVA 01.mkv', 'Example OVA 02.mkv'];
+  const result = await previewRequestCandidate({ requestId: 4,
+    candidate: { ...candidate, title: 'Example OVA' },
+    readRequest: () => ({ ...request, linkedExtraWork: true }),
+    loadDetail: async () => ({ ...detail, format: 'OVA' }),
+    readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }),
+    prepare: async () => ({ ...prepared, files: names.map(name => ({ name, size: 1000 })) }),
+    offlineLookup: async ({ filename }) => filename === names[1] ? { status: 503 } : ({
+      status: 200, release: { ProviderName: 'Offline Importer', ID: 'offline://42-1001',
+        OriginalFilename: filename, IsCorrupted: false,
+        CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: 1001, PercentageStart: 0, PercentageEnd: 100 }] },
+    }),
+  });
+  assert.equal(result.reason, 'provider_unavailable');
+});
+
+test('Manual Pick preserves the verified retrieval query for a candidate absent from the canonical window', async () => {
+  const special = { id: 2001, number: 1, type: 'Special', title: 'Picture Drama' };
+  const catalogue = { ...detail, total: 3, episodes: [...detail.episodes, special] };
+  const scope = { ...request, episodeIds: [2001] };
+  const loadDetail = async () => catalogue;
+  const wantedQuery = 'Example Picture Drama';
+  const discover = createRequestCandidateDiscovery({ readRequest: () => scope, loadDetail, pause: async () => {},
+    searchReleases: async ({ query }) => ({ state: 'candidates', items: query === wantedQuery
+      ? [{ ...candidate, title: 'Example Picture Drama', evidence: 'unverified' }] : [] }) });
+  const result = await discover({ requestId: 4, interactive: true });
+  assert.equal(result.items[0].sourceQuery, wantedQuery);
+  const verdict = await previewRequestCandidate({ requestId: 4, candidate: result.items[0],
+    readRequest: () => scope, loadDetail, prepare: async ({ query }) => {
+      assert.equal(query, wantedQuery);
+      return { ...prepared, files: [{ name: 'Example Picture Drama [AABBCCDD].mkv', size: 1000 }] };
+    }, readRegisteredIdentity: async () => 'A'.repeat(32) });
+  assert.equal(verdict.state, 'preflight', JSON.stringify(verdict));
+});
+
 test('one-off franchise numbering uses exact registered evidence across release labels', async () => {
   const oneOff = { ...request, episodeIds: [1001] };
   const catalogue = { ...detail, title: 'Example: Side Story', format: 'OVA',

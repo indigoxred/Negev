@@ -9,6 +9,25 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   complete: true, nextPage: null,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
+test('the named Special and generic format searches are shared by Auto and Manual discovery', async () => {
+  const queries = [];
+  const discover = createRequestCandidateDiscovery({ readRequest: () => request,
+    loadDetail: async () => ({ ...detail, title: 'Canonical Anime: Second Story',
+      episodes: [{ id: 1001, number: 2, type: 'Special', title: 'Afternoon in Town' }] }),
+    pause: async () => {}, searchReleases: async ({ query, targetEpisodeNumber }) => {
+      assert.equal(targetEpisodeNumber, null);
+      queries.push(query);
+      return { state: 'candidates', items: [] };
+    } });
+  for (const interactive of [false, true]) {
+    await discover({ requestId: 12, interactive });
+    assert.ok(queries.includes('Canonical Anime Afternoon in Town'));
+    assert.ok(queries.includes('Canonical Anime Picture Drama'));
+    assert.ok(queries.length <= 8);
+    queries.length = 0;
+  }
+});
+
 test('interactive search bounds queries and a custom phrase cannot become identity evidence',async()=>{
   const queries=[];
   const discover=createRequestCandidateDiscovery({readRequest:()=>request,loadDetail:async()=>detail,

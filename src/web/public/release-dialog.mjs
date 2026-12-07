@@ -61,6 +61,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     title,
     mode = 'manual',
     next = null,
+    reopenPreview = null,
     existing = false,
     preferenceOnly = false,
     reviewOnly = false,
@@ -82,6 +83,20 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       'muted',
     );
     status.setAttribute('role', 'status');
+    const reopen = reopenPreview && element('button', 'Reopen Manual Pick', 'quiet');
+    if (reopen) {
+      reopen.type = 'button';
+      reopen.hidden = true;
+      reopen.addEventListener('click', () => {
+        if (!current() || busy || requestId) return;
+        closeDialog(dialog);
+        reopenPreview();
+      });
+    }
+    const showError = (error) => {
+      if (reopen && !requestId && error.reason === 'release_preview_expired') reopen.hidden = false;
+      status.textContent = errorText(error);
+    };
     const actions = element('div', undefined, 'release-search-actions');
     const auto = element('button', 'Auto-Pick', mode === 'auto' ? 'primary' : 'quiet'),
       manual = element('button', 'Manual Pick', mode === 'manual' ? 'primary' : 'quiet');
@@ -158,7 +173,9 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     actions.append(query, searchButton);
     actions.hidden = mode === 'auto';
     const results = element('div', undefined, 'release-results');
-    dialog.append(header, modes, actions, preferLabel, preferenceEditor, status, results);
+    dialog.append(header, modes, actions, preferLabel, preferenceEditor, status);
+    if (reopen) dialog.append(reopen);
+    dialog.append(results);
     if (next) {
       const nextButton = element('button', 'Next selected installment', 'quiet');
       nextButton.addEventListener('click', () => {
@@ -674,7 +691,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                 const text = errorText(error);
                 if (!background && current() && rowEpoch === rowVersion) {
                   statusOwner = c.token;
-                  status.textContent = text;
+                  showError(error);
                 }
                 return text;
               },
@@ -697,7 +714,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       } catch (e) {
         if (current()) {
           statusOwner = null;
-          status.textContent = errorText(e);
+          showError(e);
         }
       } finally {
         buttons(false);
@@ -842,7 +859,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       if (mode === 'auto' && !canReselect()) await runAuto();
       else await search();
     } catch (e) {
-      if (current()) status.textContent = errorText(e);
+      if (current()) showError(e);
     }
   };
   return { open, close: closeActive };

@@ -122,8 +122,8 @@ export async function startStoppedCandidate(options) {
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
     }
-    const registered = plannedFiles.length === 1 && plannedFiles[0].registeredEd2k;
-    if (detail && !registered && !ledger.getStart?.(attemptId) &&
+    const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
+    if (detail && !ledger.getStart?.(attemptId) &&
         hasReleaseEditionConflict({ detail, releaseTitle: ledger.readAttemptReleaseTitle?.(attemptId),
           trustedTitles: requestedAliases, files: plannedFiles })) {
       return held('related_installment_mismatch');
@@ -152,7 +152,7 @@ export async function startStoppedCandidate(options) {
     }
     if (checked.state !== 'related_title_clear' &&
         !(checked.reason === 'related_installment_mismatch' &&
-          plannedFiles.length === 1 && plannedFiles[0].registeredEd2k)) return checked;
+          registered)) return checked;
     const selected = new Set(ledger.getSelectedExtraTargets?.({ requestId: request.id, attemptId })
       ?.map(target => `${target.anidbId}:${target.episodeId}`));
     const selectedFiles = bonusFiles.filter(file => selected.has(`${file.anidbId}:${file.episodeIds[0]}`));

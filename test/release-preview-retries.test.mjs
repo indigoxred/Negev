@@ -107,3 +107,29 @@ test('a newly created preview is closed when its initiating route has changed',a
  for(let i=0;i<15;i++){location.hash='#/title/42';await controller.openPreviewReleaseRequests([{title:'Title',body:{...x.input,requestKey:'navigated-'+i},saved(){}}]);}
  assert.equal(shown,0);assert.equal((await x.sessions.open({...x.input,requestKey:'new-dialog'})).state,'preview');assert.equal(x.requests.countRequests(),0);
 });
+
+test('reopening an expired preview sends the same scope without saving a choice', async () => {
+  const { createReleaseController } = await import('../src/web/public/release-controller.mjs');
+  const { createResponseEpoch } = await import('../src/web/public/response-epoch.mjs');
+  const state = { user: { id: 7 }, releaseSearch: true };
+  const location = { hash: '#/title/42' };
+  const opened = [];
+  const bodies = [];
+  const body = { anidbId: 42, episodeIds: [1001, 1002], requestKey: 'whole-extra' };
+  const controller = createReleaseController({ state, location, sessionResponses: createResponseEpoch(),
+    dialog: { open(options) { opened.push(options); } }, preferredDisplayTitle: item => item.title,
+    message() {}, api: async (url, options) => {
+      assert.equal(url, '/api/release-previews');
+      bodies.push(JSON.parse(options.body));
+      return { state: 'preview', previewId: 'draft-' + bodies.length };
+    } });
+  await controller.openPreviewReleaseRequests([{ title: 'Title', body, saved() { assert.fail('unexpected save'); } }]);
+  opened[0].reopenPreview();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(bodies, [body, body]);
+  assert.equal(opened[1].previewId, 'draft-2');
+  location.hash = '#/requests';
+  opened[1].reopenPreview();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(bodies.length, 2);
+});

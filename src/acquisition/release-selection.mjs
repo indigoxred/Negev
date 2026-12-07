@@ -134,9 +134,21 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(!found.preview) {
       // Share only the in-flight read and successful identity evidence. A
       // temporary provider/busy result must not poison this receipt's retry.
-      found.pending??=Promise.resolve().then(()=>previewCandidate({requestId:id,candidate:found.candidate,includeFileListing:true}));
+      found.pending??=Promise.resolve().then(async () => {
+        const request = requests.getRequest(id);
+        let coverage = knownCoverage;
+        if (request?.linkedExtraWork && !coverage) {
+          try { coverage = await readPublicCoverage(request); }
+          catch { /* An optional positive only narrows the registered plan. */ }
+        }
+        const preview = await previewCandidate({ requestId: id, candidate: found.candidate, includeFileListing: true,
+          ...(request?.linkedExtraWork && Array.isArray(coverage?.availableEpisodeIds) && coverage.availableEpisodeIds.length
+            ? { verifiedAvailableEpisodeIds: coverage.availableEpisodeIds } : {}) });
+        return { preview, coverage };
+      });
       try {
-        const checked=await found.pending;
+        const { preview: checked, coverage } = await found.pending;
+        knownCoverage ??= coverage;
         if(checked?.state!=='preflight'){
           if(checked?.state==='held'&&Array.isArray(checked.inspectedFiles)&&checked.inspectedFiles.length<=500) return {state:'inspection',requestId:id,reason:checked.reason,selectionStatus:'rejected',files:checked.inspectedFiles.map(f=>({name:f.name,size:f.size,type:f.type}))};
           return checked??held('torrent_preflight_unavailable');

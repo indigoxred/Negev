@@ -15,6 +15,7 @@ const validId = (id) => Number.isSafeInteger(id) && id > 0;
 const NONREGULAR = new Set(['Special', 'Credit', 'Trailer', 'Parody', 'Other']);
 const titleWords = value => value.normalize('NFKC').toLowerCase()
   .match(/[\p{L}\p{N}]+/gu) ?? [];
+const shortWorkFormats = new Set(['OVA', 'OAD', 'ONA', 'Web']);
 
 function completeDetail(detail, anidbId) {
   return detail?.state === 'details' && detail.anidbId === anidbId &&
@@ -154,6 +155,19 @@ export async function planPackBonuses({ request, detail, files, related,
   const skip = (file, reason) => skippedBonuses.push({ name: file.name, size: file.size, reason });
   const details = new Map();
   const bonusRelations = new Map();
+  const shortWorkNumbers = shortWorkFormats.has(detail?.format) ? new Set(
+    detail.episodes.filter(episode => episode.type === 'Episode' &&
+      request.episodeIds.includes(episode.id)).map(episode => episode.number)) : new Set();
+  const potentiallyRequired = (file) => {
+    if (!shortWorkNumbers.size) return false;
+    const filename = path.posix.basename(file.name);
+    if (!matchesTrustedReleaseTitle(filename, detail.title, ...requestedAliases)) return false;
+    const special = inspectStorySpecialName(file.name, detail.title, ...requestedAliases);
+    if (special?.state === 'clip' || special?.state === 'ambiguous') return false;
+    const number = special?.number ?? episodeNumbers(file.name)?.numbers[0] ??
+      Number(/(?:^|[ ._-])ep?(\d{1,4})(?=[ ._()-]|$)/iu.exec(filename)?.[1]);
+    return shortWorkNumbers.has(number);
+  };
   if (validId(request?.anidbId)) details.set(request.anidbId, detail);
   async function ownDetail(anidbId) {
     if (details.has(anidbId)) return details.get(anidbId);
@@ -167,7 +181,11 @@ export async function planPackBonuses({ request, detail, files, related,
   }
   for (const [index, file] of optional.entries()) {
     if (index >= 20) { skip(file, 'bonus_limit'); continue; }
-    if (stopped || Date.now() >= deadline) { skip(file, 'bonus_deadline'); continue; }
+    const required = potentiallyRequired(file);
+    if (stopped || Date.now() >= deadline) {
+      if (required) return { state: 'held', reason: 'provider_unavailable' };
+      skip(file, 'bonus_deadline'); continue;
+    }
     if (!validId(request?.anidbId) || typeof offlineLookup !== 'function') {
       skip(file, 'bonus_provider_unavailable'); continue;
     }
@@ -180,6 +198,9 @@ export async function planPackBonuses({ request, detail, files, related,
     const filename = path.posix.basename(file.name);
     if (filename.length > 255) { skip(file, 'invalid_bonus_file'); continue; }
     const preview = await read(() => offlineLookup({ filename }));
+    if (required && preview?.status !== 200 && preview?.status !== 204) {
+      return { state: 'held', reason: 'provider_unavailable' };
+    }
     if (preview === expired) { skip(file, 'bonus_deadline'); continue; }
     const ref = preview?.release?.CrossReferences?.[0];
     const anidbId = ref?.AnidbAnimeID, episodeId = ref?.AnidbEpisodeID;

@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v5-ova-editions';
+const relatedGuardRevision = 'trusted-title-season-v6-optional-aliases';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v4-ova-editions';
+const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
-const packSubsetRevision = 'trusted-special-directory-v3-registered-single';
+const packSubsetRevision = 'trusted-special-directory-v4-registered-pack';
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
@@ -45,13 +45,36 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   const invalidate = db.prepare(`DELETE FROM acquisition_candidate_checks WHERE anidb_id=?
     AND EXISTS (SELECT 1 FROM json_each(targets_json) WHERE value=?)`);
   db.prepare('DELETE FROM acquisition_candidate_checks WHERE expires_ms<=?').run(now());
+  db.exec(`CREATE TABLE IF NOT EXISTS acquisition_candidate_decisions (
+    id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL, stage TEXT NOT NULL,
+    candidate_key TEXT, outcome TEXT NOT NULL, details_json TEXT NOT NULL, checked_ms INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS acquisition_candidate_decisions_request
+    ON acquisition_candidate_decisions(request_id, stage, id DESC)`);
+  const insertDecision = db.prepare('INSERT INTO acquisition_candidate_decisions VALUES (NULL,?,?,?,?,?,?)');
+  const pruneRequestDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
+    (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage=? ORDER BY id DESC LIMIT -1 OFFSET 36)`);
+  const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
+    (SELECT id FROM acquisition_candidate_decisions ORDER BY id DESC LIMIT -1 OFFSET 1536)`);
   return {
+    recordDecision({ requestId, stage, candidate, outcome, details = [] }) {
+      if (!Number.isSafeInteger(requestId) || requestId < 1 ||
+          !['search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
+          !/^[a-z][a-z0-9_]{0,79}$/.test(outcome ?? '')) return;
+      const key = candidate ? createHash('sha256').update(JSON.stringify([
+        candidate.indexerId, candidate.guid
+      ])).digest('hex') : null;
+      const counts = details.slice(0, 5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
+      insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
+      pruneRequestDecisions.run(requestId, stage);
+      pruneDecisions.run();
+    },
     get(input) {
       const row = get.get(keyFor(input), now());
       try {
         if (!row) return null;
         const result = JSON.parse(row.result_json);
-        if (result.state === 'preflight' && result._titleEvidenceRevision !== 2) return null;
+        if (result.state === 'preflight' && result._titleEvidenceRevision !== 3) return null;
         delete result._titleEvidenceRevision;
         if (result.state === 'preflight' &&
             result.filesToExclude?.some(file => torrentFileKind(file.name) === 'video') &&
@@ -67,7 +90,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._previewIdentityRevision !== previewIdentityRevision) return null;
         if (result.state === 'held' && result.reason === 'video_budget_exceeded' &&
             result._packBudgetRevision !== packBudgetRevision) return null;
-        if (result.state === 'held' && result.reason === 'ambiguous_or_unrequested_video' &&
+        if (result.state === 'held' && ['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason) &&
             result._packSubsetRevision !== packSubsetRevision) return null;
         delete result._packBudgetRevision;
         delete result._relatedGuardRevision;
@@ -84,13 +107,13 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         .map(key => [key, result[key]]));
       if (positive) {
         safe._mappingContextRevision = 1;
-        safe._titleEvidenceRevision = 2;
+        safe._titleEvidenceRevision = 3;
       }
       if (result.reason === 'related_installment_mismatch') safe._relatedGuardRevision = relatedGuardRevision;
       if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;
       if (result.reason === 'shoko_preview_wrong_identity') safe._previewIdentityRevision = previewIdentityRevision;
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
-      if (result.reason === 'ambiguous_or_unrequested_video') safe._packSubsetRevision = packSubsetRevision;
+      if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;
       const checkedMs = now();

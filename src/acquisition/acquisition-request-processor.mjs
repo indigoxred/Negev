@@ -16,7 +16,7 @@ import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
   planSingleLetterEpisode } from './single-letter-release.mjs';
 import { singleLetterTitle } from './trusted-release-queries.mjs';
-import { canSearchRegisteredSingle, planRegisteredSingle, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -30,6 +30,7 @@ const validReason = (value) => typeof value === 'string' &&
 // this processor cannot authorize absence or start the resulting torrent.
 export function createAcquisitionRequestProcessor({ readRequest,
   discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup, readRegisteredIdentity,
+  recordDecision,
   readPublicCoverage, inspectCandidateTargets, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
@@ -63,6 +64,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
   return async ({ requestId, pass = 1, candidateOffset = 0,
     candidateFingerprint = null, scanStartedMs = null } = {}) => {
+    function trace(stage, candidate, outcome, details) {
+      try { recordDecision?.({ requestId, stage, candidate, outcome, details }); }
+      catch { /* Diagnostics cannot change the request outcome. */ }
+    }
     const strongerRequiredTier=(a,b)=>preferRegisteredCorrespondence
       ? compareReleaseRecognitionTier(a,b)<0
       : compareReleaseSuitability(a,b)<0;
@@ -310,10 +315,14 @@ export function createAcquisitionRequestProcessor({ readRequest,
           }
           checked = checkRelatedInstallment({ ...titleEvidence, specialTargets });
         }
-        if (checked.reason === 'related_title_unavailable') return checked;
+        if (checked.reason === 'related_title_unavailable') {
+          trace('title', item, checked.reason);
+          return checked;
+        }
         if (checked.state === 'related_title_clear' ||
             checked.reason === 'related_installment_mismatch' && canSearchRegisteredSingle(request) &&
             typeof readRegisteredIdentity === 'function') safeTitles.push(item);
+        else trace('title', item, checked.reason);
       }
       if (safeTitles.length === 0 && specialDetailUnavailable) return held('detail_unavailable');
     }
@@ -325,7 +334,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
           return audio==='english'?{...automatic,selectionPolicy:{allowEnglishDub:true}}:automatic;
         });
       }
-      safeTitles = safeTitles.filter((item) => assessRelease(item).eligible);
+      safeTitles = safeTitles.filter(item => {
+        const assessed = assessRelease(item);
+        if (!assessed.eligible) trace('policy', item, assessed.reason, [assessed.seeders]);
+        return assessed.eligible;
+      });
     }
     if (safeTitles.length === 0) {
       if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
@@ -506,6 +519,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
       const candidateGroup = packGroup ?? boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
+          ...(pinned && request.linkedExtraWork && pinned.preview.files?.every(file => validRegisteredEd2k(file.registeredEd2k))
+            ? { registeredEpisodeIds: pinned.preview.episodeIds } : {}),
+          ...(!pinned && request.linkedExtraWork && exactAvailable.size
+            ? { verifiedAvailableEpisodeIds: [...exactAvailable] } : {}),
           ...(candidateGroup ? { packExtras: candidateGroup.extras } : {}) });
       }
       catch { freshReads++; transientFailure = true;
@@ -803,7 +820,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       shortTarget = singleLetterReleaseTarget(detail, selectedRequest, aliases, selected.candidate.title);
     }
     const registered = selected.preview.files.some(file => validRegisteredEd2k(file.registeredEd2k));
-    const freshPlan = registered ? await planRegisteredSingle({ request: selectedRequest, detail,
+    const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
       prepared: { state: 'prepared_stopped', files: selected.preview.files }, readRegisteredIdentity })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
       await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
@@ -839,7 +856,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
       expectedHash: selected.preview.torrentHash.toLowerCase(),
       ...(selected.preview.searchQuery === undefined ? {} :
         { searchQuery: selected.preview.searchQuery }) }); }
-    catch (error) { return heldAfter(error, 'submit_unavailable'); }
+    catch (error) { outcome = heldAfter(error, 'submit_unavailable'); }
+    trace('submit', selected.candidate, outcome?.reason ?? outcome?.state ?? 'submit_unavailable',
+      [selected.preview.episodeIds.length, outcome?.attemptId ?? null]);
+    if (outcome?.reason === 'submit_unavailable' && outcome.state === 'held') return outcome;
     if (outcome?.state === 'stopped_observed' && validId(outcome.attemptId)) {
       if(requireReleasePolicy&&!pinned)qualityInspectionRetry.resolve(request,selected.candidate);
       closePreferredWaits?.(requestId,selected.preview.episodeIds,now());

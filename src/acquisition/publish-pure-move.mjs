@@ -140,10 +140,9 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
     return held('manifest_changed');
   }
   const registered = manifest.files.filter(file => file.registeredEd2k !== undefined);
-  let witness;
-  if (registered.length) {
-    const [file] = registered;
-    if (registered.length !== 1 || !validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
+  const witnesses = [];
+  for (const file of registered) {
+    if (!validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
     if (file.size % ED2K_CHUNK_SIZE === 0 && !ed2kMode) return held('ed2k_boundary_mode_unverified');
     const pathname = path.join(manifest.holdingPath, ...file.name.split('/'));
     try {
@@ -156,13 +155,13 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
       const hashed = await ed2kFile(pathname, { expectedStat: stat, pacer: readPacer, mode: ed2kMode,
         yieldCpu: () => yieldToEventLoop(undefined, { signal }) });
       if (hashed.ed2k !== file.registeredEd2k) return held('file_wrong_identity');
-      witness = { pathname, stat };
-      if (!await inspectPureMoveTree(manifest.holdingPath, manifest.files)) return held('manifest_changed');
+      witnesses.push({ pathname, stat });
     } catch (error) {
       return signal?.aborted ? held('service_stopping') : heldAfter(error, 'file_changed_or_unavailable');
     }
   }
-  if (witness && signal?.aborted) return held('service_stopping');
+  if (registered.length && !await inspectPureMoveTree(manifest.holdingPath, manifest.files)) return held('manifest_changed');
+  if (registered.length && signal?.aborted) return held('service_stopping');
   const begin = ledger.beginPublish({ attemptId, nowMs });
   if (begin?.state !== 'publish_unknown') return held('publish_outcome_unknown');
   try {
@@ -177,7 +176,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
     }
     for (const directory of directories) await chmod(directory, 0o755);
     await chmod(manifest.holdingPath, 0o755);
-    if (witness) {
+    for (const witness of witnesses) {
       const latest = await pathStatus(witness.pathname);
       if (!latest?.isFile() || latest.dev !== witness.stat.dev || latest.ino !== witness.stat.ino ||
           latest.size !== witness.stat.size || latest.mtimeNs !== witness.stat.mtimeNs ||

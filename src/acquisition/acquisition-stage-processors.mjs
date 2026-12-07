@@ -45,7 +45,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   handoffs, pureMoves = null, recognitionRecoveries = null,
   shokoRescans = null, pureMode = false,
   discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
-  readRegisteredIdentity,
+  readRegisteredIdentity, recordDecision,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
   publicSections, prowlarr,
   stagingHostPath, qbitStagingRoot, holdingRoot, importRoot, inspectMounts,
@@ -313,7 +313,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         const ownership = await checkOwnership(request?.anidbId);
         if (ownership) return ownership;
       }
-      const process = createAcquisitionRequestProcessor({ qualityInspectionRetry, now, today,
+      const process = createAcquisitionRequestProcessor({ qualityInspectionRetry, now, today, recordDecision,
         readRequest: (id) => requests.getRequest(id),
         readReleaseControl: requests.getReleaseControl?.bind(requests),
         selectAutoRelease,
