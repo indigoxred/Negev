@@ -165,3 +165,28 @@ test('a missing registry record remains a cached definitive miss', async () => {
   assert.equal(await inspect.readRegisteredIdentity(input), null);
   assert.equal(calls, 1);
 });
+
+test('a previously verified digest that now identifies another episode is a contradiction', async () => {
+  const inspect = createAniDbCorrespondence({
+    fetchImpl: async () => Response.json([{ ...row, anidb_episode_id: 9999 }]),
+    readPreviouslyVerified: async () => ({ size: file.size, ed2k: row.ed2k }),
+  });
+  assert.equal((await inspect(input)).state, 'contradicted');
+});
+
+test('actual digest identity keeps unknown, ambiguous, unavailable and wrong results distinct', async () => {
+  const expected = { animeId: 42, episodeIds: [1001], ed2k: row.ed2k.toUpperCase(), size: 1000 };
+  for (const [rows, state] of [
+    [[row], 'matching'],
+    [[{ ...row, anidb_episode_id: 2001 }], 'rejected'],
+    [[{ ...row, anidb_id: 43 }], 'rejected'],
+    [[row, { ...row, anidb_file_id: 100 }], 'ambiguous'],
+    [[], 'unknown'],
+    [null, 'unavailable'],
+  ]) {
+    const inspect = createAniDbCorrespondence({
+      fetchImpl: async () => rows === null ? new Response(null, { status: 503 }) : Response.json(rows),
+    });
+    assert.equal((await inspect.readActualIdentity(expected)).state, state);
+  }
+});

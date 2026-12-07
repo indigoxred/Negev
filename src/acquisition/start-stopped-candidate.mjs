@@ -32,7 +32,7 @@ export async function startStoppedCandidate(options) {
   ledger, attemptId, expected, hostPath, inspectMounts, realpathImpl, authorizeRequest,
   verifyStagingRoot, saveRoot,
   baseUrl, sessionId, readRequest, readEvidence, readPublicCoverage, publicLibraryIds,
-  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup,
+  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence,
   retireSatisfiedPack, legacyCopy = false,
   now = Date.now, fetchImpl = fetch, renewQbittorrent, timeoutMs = 10_000,
 } = options;
@@ -342,6 +342,12 @@ export async function startStoppedCandidate(options) {
         availableEpisodeIds:fresh.availableEpisodeIds,checkedMs,nowMs:now(),restricted:access.restricted});
       return saved.state==='selection_revised' ? held('file_selection_changed') : saved;
     }
+  }
+  if (inspectCorrespondence) {
+    const identity = await inspectCorrespondence({ anidbId: request.anidbId,
+      torrentHash: attempt.torrentHash, files: plannedFiles }).catch(() => null);
+    if (identity?.state === 'contradicted') return held('file_wrong_identity');
+    if (identity?.state === 'unavailable') return held('provider_unavailable');
   }
   const checked = await confirmMissingTargets({ request,
     episodeIds: attempt.episodeIds, readEvidence, publicLibraryIds,

@@ -234,3 +234,53 @@ for (const variant of ['empty leaf', 'split pack', 'watched sidecar', 'changed r
     }, extra);
   });
 }
+
+test('a contradicting byte identity holds an unregistered extra before publication', async () => {
+  await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100,
+      readExtraIdentity: async ({ file, ed2k }) => {
+        assert.deepEqual(file.episodeIds, [1001]);
+        assert.equal(ed2k, ed2kBuffer(Buffer.from('abc')));
+        return { state: 'rejected', reason: 'wrong_identity' };
+      },
+      verifyMainIdentity: true,
+    });
+    assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+    assert.equal(row.status, 'prepared');
+    await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
+  });
+});
+
+test('missing byte verification and an inconclusive provider both keep an extra in holding', async () => {
+  for (const readExtraIdentity of [undefined, async () => ({ state: 'held', reason: 'lookup_inconclusive' })]) {
+    await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+      const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100,
+        verifyMainIdentity: true, readExtraIdentity });
+      assert.deepEqual(result, { state: 'held', reason: 'extra_identity_unavailable' });
+      assert.equal(row.status, 'prepared');
+    });
+  }
+});
+
+test('a regular two-file pack is held atomically when the second inspected digest belongs elsewhere', async () => {
+  for (const correct of [false, true]) {
+    await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+      const seen = [];
+      const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100,
+        verifyMainIdentity: true, readExtraIdentity: async ({ file, ed2k }) => {
+          const [episodeId] = file.episodeIds;
+          seen.push(ed2k);
+          return episodeId === 1002 && !correct ? { state: 'rejected', reason: 'wrong_identity' } :
+            { state: 'accepted', isCorrupted: false, coverage: [{ episodeId, start: 0, end: 100 }] };
+        },
+      });
+      assert.deepEqual(new Set(seen), new Set(['abc', 'def'].map(value => ed2kBuffer(Buffer.from(value)))));
+      if (correct) assert.equal(result.state, 'published_observed');
+      else {
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.equal(row.status, 'prepared');
+        await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
+      }
+    }, [{ name: 'Show/02.mkv', size: 3, episodeIds: [1002] }]);
+  }
+});

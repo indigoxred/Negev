@@ -12,14 +12,14 @@ import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
-import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
+import { canVerifySharedListingAliases, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
 import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
-import { planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
 
 function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, excludedVideoNames = []) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS ||
@@ -58,7 +58,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
-  readRegisteredIdentity,
+  readRegisteredIdentity, inspectCorrespondence,
   allowRestrictedBonuses = false, packGroup, requireCompletePack = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
   renewQbittorrent, authorizeRequest,
@@ -68,7 +68,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     if (!beforeReservation || result?.state !== 'held') return result;
     if (transientInspectionFailure(result)) return { ...result, inspectionRetryable: true };
     if (['related_installment_mismatch', 'release_title_mismatch',
-      'shoko_preview_wrong_identity', 'invalid_metainfo', 'release_not_eligible',
+      'shoko_preview_wrong_identity', 'file_wrong_identity', 'invalid_metainfo', 'release_not_eligible',
       'ambiguous_or_unrequested_video'].includes(result.reason)) {
       return { ...result, inspectionRejected: true };
     }
@@ -102,9 +102,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   // Reconstruct a canonical query for legacy callers. Current preflights retain
   // their retrieval query, which must still be independently trusted below.
+  const requiresRegistered = plannedFiles?.some(file => file.registeredEd2k !== undefined);
+  const regularPack = requiresRegistered && !canSearchRegisteredSingle(request);
   let aliases = [];
   let shortTarget;
-  if (searchQuery !== undefined || !trustedReleaseQueries(detail.title).length) {
+  if (regularPack || searchQuery !== undefined || !trustedReleaseQueries(detail.title).length) {
     try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
     catch { return held('trusted_query_unavailable'); }
     shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate?.title);
@@ -140,7 +142,6 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
-  const requiresRegistered = plannedFiles?.some(file => file.registeredEd2k !== undefined);
   if (!requiresRegistered && (!identityQuery || !verifiedIdentity && !offlineLookup)) return held('release_title_mismatch');
   if (typeof qbittorrent.verifyStagingRoot === 'function') {
     let staging;
@@ -167,7 +168,6 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     return held('file_plan_mismatch');
   }
   if (requiresRegistered && (!episodeIds?.length || plannedFiles.length !== episodeIds.length ||
-      request.episodeIds.length !== 1 && request.linkedExtraWork !== true ||
       plannedFiles.some(file => !validRegisteredEd2k(file.registeredEd2k) || file.episodeIds?.length !== 1))) {
     return held('file_plan_mismatch');
   }
@@ -176,9 +176,14 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
     catch { return held('related_title_unavailable'); }
   }
+  if (regularPack && !canVerifySharedListingAliases({ anidbId: request.anidbId, requestedTitle: detail.title,
+    requestedAliases: aliases, related, releaseTitle: candidate.title,
+    fileNames: prepared.files.filter(file => torrentFileKind(file.name) === 'video').map(file => file.name) })) {
+    return held('related_installment_mismatch');
+  }
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
-  if (requiresRegistered && packGroup?.extras?.length) return held('file_plan_mismatch');
+  if (requiresRegistered && packGroup?.extras?.length && (!regularPack || requireCompletePack)) return held('file_plan_mismatch');
   const bonus = requiresRegistered ? { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] }
     : await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
     loadDetail,readStoryRelations,readRelatedTitles,releaseQueries,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
@@ -191,7 +196,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
   const mapped = requiresRegistered
-    ? await planRegisteredCandidate({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity })
+    ? await planRegisteredCandidate({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity, regularPack })
     : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
     releaseTitle: candidate.title, trustedTitle: identityQuery,
@@ -238,15 +243,23 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     file.registeredEd2k !== mappedByName.get(file.name)?.registeredEd2k)) {
     return held('file_plan_mismatch');
   }
+  if (!requiresRegistered && inspectCorrespondence) {
+    const identity = await inspectCorrespondence({ anidbId: request.anidbId,
+      torrentHash: prepared.expected.hash.toLowerCase(), files: selectedFiles }).catch(() => null);
+    if (identity?.state === 'contradicted') return inspectionResult(held('file_wrong_identity'));
+    if (identity?.state === 'unavailable') return held('provider_unavailable');
+  }
   const absolute = mapped.numberingEvidence === 'complete_absolute_sequence';
   const scope = absolute ? await verifyAbsoluteNumberingScope({ anidbId:request.anidbId,
     offset:mapped.absoluteOffset, related, readRelatedTitles, loadDetail }) : null;
   const verifySelectedIdentity = !requiresRegistered && shortTarget ? () =>
     verifySingleLetterEpisode(offlineLookup, request.anidbId, selectedFiles[0]) : undefined;
+  const sharedExtraName = (request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format)) &&
+    hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
   if (verifySelectedIdentity) {
     const unverified = await verifySelectedIdentity();
     if (unverified) return inspectionResult(unverified);
-  } else if (!requiresRegistered && (!verifiedIdentity || absolute && scope.state !== 'scope_confirmed')) {
+  } else if (!requiresRegistered && (sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed')) {
     if (typeof offlineLookup !== 'function') {
       return held(absolute && scope.reason === 'provider_unavailable' ? 'provider_unavailable' :
         absolute ? 'absolute_numbering_unverified' : 'release_title_mismatch');

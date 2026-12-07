@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
-import { checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
+import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { correspondenceLevel, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesPreferredGroup } from './preferred-release.mjs';
@@ -320,7 +320,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
           return checked;
         }
         if (checked.state === 'related_title_clear' ||
-            checked.reason === 'related_installment_mismatch' && canSearchRegisteredSingle(request) &&
+            checked.reason === 'related_installment_mismatch' &&
+            (canSearchRegisteredSingle(request) || request.kind === 'series' && !request.monitorFuture &&
+              request.episodeIds.length <= 30 && canVerifySharedListingAliases(titleEvidence)) &&
             typeof readRegisteredIdentity === 'function') safeTitles.push(item);
         else trace('title', item, checked.reason);
       }
@@ -556,7 +558,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (transientInspectionFailure(preview)) {
         transientFailure = true;
         if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());
-      } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
+      } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','file_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
       const short = preview?.shokoPreview === 'exact' ? singleLetterTitle(preview.identityTitle) : null;
       const shortNumber = short ? singleLetterEpisodeNumber(candidate.title, short) : null;
       const verifiedShort = shortNumber !== null && preview?.files?.length === 1 &&
@@ -821,7 +823,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     const registered = selected.preview.files.some(file => validRegisteredEd2k(file.registeredEd2k));
     const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
-      prepared: { state: 'prepared_stopped', files: selected.preview.files }, readRegisteredIdentity })
+      prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
+      regularPack: !canSearchRegisteredSingle(request) })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
       await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
       // Excluded files still establish a complete absolute-numbered pack.

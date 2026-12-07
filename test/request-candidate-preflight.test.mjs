@@ -1126,3 +1126,48 @@ test('a film cannot be planned from a similarly named bonus OVA', async () => {
   assert.equal((await inspect(' OVA')).state, 'held');
   assert.equal((await inspect('')).state, 'preflight');
 });
+
+test('an advertised exact file record for a different work blocks an otherwise matching extra', async () => {
+  const otherRelease = { anidb_id: 43, anidb_episode_id: 2001, anidb_file_id: 9,
+    crc32: 'AABBCCDD', ed2k: 'A'.repeat(32), size: 1000 };
+  const inspectCorrespondence = createAniDbCorrespondence({
+    fetchImpl: async () => Response.json([otherRelease]),
+    verifyContradiction: async (expected) => {
+      assert.equal(expected.animeId, 43);
+      assert.deepEqual(expected.episodeIds, [2001]);
+      return { state: 'accepted', fileId: 9, isCorrupted: false, coverage: [{ start: 0, end: 100 }] };
+    },
+  });
+  const result = await previewRequestCandidate({ requestId: 4, candidate,
+    readRequest: () => ({ ...request, episodeIds: [1001] }),
+    loadDetail: async () => detail,
+    prepare: async () => ({ ...prepared, files: [{ name: 'Example Later Work - 01 [AABBCCDD].mkv', size: 1000 }] }),
+    inspectCorrespondence });
+  assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+});
+
+test('a shared listing alias can be resolved by exact registration of every regular season file', async () => {
+  const files = ['Example - 01 [AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv']
+    .map(name => ({ name, size: 1000 }));
+  const run = (title, proof = true, verifiedAvailableEpisodeIds = []) => previewRequestCandidate({ requestId: 4,
+    candidate: { ...candidate, title }, readRequest: () => request, loadDetail: async () => detail,
+    releaseQueries: async () => ['Shared Name (2020)'],
+    readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
+      items: [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] }),
+    prepare: async () => ({ ...prepared, files, totalBytes: 2000 }),
+    verifiedAvailableEpisodeIds,
+    readRegisteredIdentity: async ({ file }) => proof && file.episodeIds[0] === 1001 + files.findIndex(f => f.name === file.name)
+      ? 'A'.repeat(32) : null,
+  });
+  const title = '[Group] Example (2020) Season 1 | Shared Name';
+  const result = await run(title);
+  assert.equal(result.state, 'preflight');
+  assert.ok(result.files.every(file => file.registeredEd2k === 'A'.repeat(32)));
+  assert.equal((await run(title, false)).reason, 'related_installment_mismatch');
+  assert.equal((await run('[Group] Example (2020) Season 1 | Shared Name OAD')).reason, 'related_installment_mismatch');
+  assert.equal((await run('[Group] Shared Name (2020)')).state, 'preflight');
+  const remainder = await run(title, true, [1001]);
+  assert.deepEqual(remainder.episodeIds, [1002]);
+  assert.deepEqual(remainder.filesToExclude, [files[0]]);
+  assert.deepEqual(remainder.mappingFiles, files);
+});

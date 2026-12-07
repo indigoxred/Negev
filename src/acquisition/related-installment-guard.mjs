@@ -97,6 +97,25 @@ export function checkRelatedInstallment(evidence = {}) {
   return checkRelatedFileCoordinates(evidence, new Map());
 }
 
+const editionSuffix = /(?:\s*\((?:19|20)\d{2}\)|\s*\[(?:19|20)\d{2}\]|\s+(?:19|20)\d{2})\s*$/u;
+const sharedNameKey = name => seasonTitleText(name).replace(editionSuffix, '')
+  .toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ');
+
+// A shared name lets the worker try exact registration. Specific relation
+// names, explicit editions and all file coordinates still hold independently.
+export function canVerifySharedListingAliases(evidence) {
+  return checkRelatedInstallment(evidence).reason === 'related_installment_mismatch' &&
+    checkRelatedFileCoordinates(evidence, new Map(), true, true).state === 'related_title_clear';
+}
+
+export function hasSharedRelatedReleaseName(requestedTitle, requestedAliases, related, releaseTitle) {
+  if (related?.state !== 'related_titles' || !Array.isArray(related.items)) return false;
+  const names = new Set([requestedTitle, ...requestedAliases].map(sharedNameKey));
+  return related.items.some(item => [item.title, ...(item.aliases ?? [])].some(name =>
+    typeof name === 'string' && names.has(sharedNameKey(name)) &&
+      matchesTrustedReleaseTitle(releaseTitle, name.replace(editionSuffix, ''))));
+}
+
 export function checkSelectedBonusInstallment({ detail, file, related, parentRelated, parentTitle,
   parentAliases = [], requestedAliases = [] }) {
   const anidbId = detail?.anidbId;
@@ -135,7 +154,8 @@ export function checkSelectedBonusInstallment({ detail, file, related, parentRel
 }
 
 function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases = [], related,
-  releaseTitle, fileNames, plannedFiles, specialTargets = new Map() }, excludedSpecials, compareSeasons = true) {
+  releaseTitle, fileNames, plannedFiles, specialTargets = new Map() }, excludedSpecials,
+  compareSeasons = true, registryProbe = false) {
   const titleOnly = fileNames === undefined && typeof releaseTitle === 'string' && releaseTitle.trim();
   if (!Number.isSafeInteger(anidbId) || anidbId < 1 ||
       typeof requestedTitle !== 'string' || !requestedTitle.trim() ||
@@ -200,11 +220,13 @@ function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases
     return held('related_installment_mismatch');
   }
   if (related.items.some((item) => {
-    const titles = [item.title, ...(item.aliases ?? [])]
+    const variants = [item.title, ...(item.aliases ?? [])]
       .flatMap(relatedTitleVariants);
-    return titles.every((title) =>
-      !matchesTrustedReleaseTitle(requestedTitle, title)) &&
-      names.some((name) => matchesTrustedReleaseTitle(name, ...titles));
+    const contrary = registryProbe ? variants.filter(variant => editionSuffix.test(variant) ||
+      !titles.some(title => sharedNameKey(title) === sharedNameKey(variant))) : variants;
+    return (registryProbe || variants.every((title) =>
+      !matchesTrustedReleaseTitle(requestedTitle, title))) &&
+      names.some((name) => matchesTrustedReleaseTitle(name, ...contrary));
   })) {
     return held('related_installment_mismatch');
   }

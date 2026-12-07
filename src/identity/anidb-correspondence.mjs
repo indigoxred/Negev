@@ -30,14 +30,23 @@ function correspondence(rows, { anidbId, file, kind, hash }) {
   return { anidbFileId: rows[0].anidb_file_id, episodeIds: found };
 }
 
+function contradictsFile(rows, anidbId, file, kind, hash) {
+  return Array.isArray(rows) && rows.length === 1 && rows.some(row =>
+    validId(row?.anidb_file_id) && validId(row.anidb_id) &&
+    validId(row.anidb_episode_id) && row.size === file.size &&
+    hex(row.ed2k, 32) && hex(row[kind], kind === 'crc32' ? 8 : 32) && row[kind].toUpperCase() === hash &&
+    (row.anidb_id !== anidbId || !file.episodeIds.includes(row.anidb_episode_id)));
+}
+
 // Optional read-only enrichment, shared for the service lifetime. Neither an
 // absent checksum nor an outage is a rejection or an acquisition prerequisite.
 // CRC+size is publisher-advertised correspondence, not proof of future bytes.
 export function createAniDbCorrespondence({ fetchImpl = fetch,
-  readPreviouslyVerified = async () => null, now = Date.now,
+  readPreviouslyVerified = async () => null, verifyContradiction, now = Date.now,
   maxCacheEntries = 512, maxLookups = 8, maxElapsedMs = 3_000,
   timeoutMs = 1_000 } = {}) {
   if ([fetchImpl, readPreviouslyVerified, now].some((fn) => typeof fn !== 'function') ||
+      verifyContradiction !== undefined && typeof verifyContradiction !== 'function' ||
       !Number.isInteger(maxCacheEntries) || maxCacheEntries < 1 || maxCacheEntries > 2048 ||
       !Number.isInteger(maxLookups) || maxLookups < 1 || maxLookups > 50 ||
       !Number.isInteger(maxElapsedMs) || maxElapsedMs < 1 || maxElapsedMs > 5_000 ||
@@ -105,12 +114,16 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     const start = performance.now();
     const budget = { calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) };
     const evidence = [];
+    let checkedContradiction = false;
     for (const file of files) {
       const prior = await bounded((signal) => readPreviouslyVerified({ anidbId,
         torrentHash, file, signal }), budget.remaining());
       let result;
       if (prior?.size === file.size && hex(prior.ed2k, 32)) {
         const rows = await lookup('ed2k', prior.ed2k.toLowerCase(), file.size, budget);
+        if (contradictsFile(rows, anidbId, file, 'ed2k', prior.ed2k.toUpperCase())) {
+          return { state: 'contradicted', files: [] };
+        }
         const exact = correspondence(rows, { anidbId, file, kind: 'ed2k', hash: prior.ed2k });
         if (exact) result = { state: 'previously_verified',
           basis: 'previously_downloaded_ed2k_and_size', ...exact };
@@ -118,6 +131,18 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       const crc32 = advertisedCrc(file.name);
       if (!result && crc32) {
         const rows = await lookup('crc32', crc32, file.size, budget);
+        if (!checkedContradiction && verifyContradiction && contradictsFile(rows, anidbId, file, 'crc32', crc32)) {
+          checkedContradiction = true;
+          const [other] = rows;
+          const proof = await verifyContradiction({ animeId: other.anidb_id, episodeIds: [other.anidb_episode_id],
+            ed2k: other.ed2k.toUpperCase(), size: file.size }).catch(() => null);
+          if (proof?.state === 'accepted' && proof.fileId === other.anidb_file_id &&
+              proof.isCorrupted === false && proof.coverage?.length === 1 &&
+              proof.coverage[0].start === 0 && proof.coverage[0].end === 100) {
+            return { state: 'contradicted', files: [] };
+          }
+          if (!proof || proof.state === 'held') return { state: 'unavailable', files: [] };
+        }
         const likely = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
         if (likely) result = { state: 'likely', basis: 'advertised_crc32_and_size',
           crc32, ...likely };
@@ -135,7 +160,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   };
   // The advertised CRC nominates a registry entry. Only the exact Shoko
   // release can establish complete, uncorrupted coverage for its ED2K digest.
-  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report }) => {
+  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report, checkingPack }) => {
     function decided(outcome, value = null) {
       try { report?.(outcome); } catch { /* Diagnostics are optional. */ }
       return value;
@@ -160,18 +185,33 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     if (proofUntil > now()) return decided('registry_proven_cached', ed2k);
     registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
-    if (result?.state === 'held' &&
-        ['provider_unavailable', 'lookup_inconclusive'].includes(result.reason)) {
+    if (result?.state === 'held') {
       return decided('registry_provider_unavailable', { state: 'held', reason: 'provider_unavailable' });
     }
     if (result?.state !== 'accepted' || result.fileId !== match.anidbFileId ||
         result.isCorrupted !== false || result.coverage?.length !== 1 ||
         result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return decided('registry_shoko_rejected');
-    registeredProofs.set(key, now() + 60_000);
+    // A bounded pack may need several turns. Each cached observation remains
+    // tied to the exact digest, and publication rechecks those actual bytes.
+    registeredProofs.set(key, now() + (checkingPack ? 30 * 60_000 : 60_000));
     while (registeredProofs.size > maxCacheEntries) {
       registeredProofs.delete(registeredProofs.keys().next().value);
     }
     return decided('registry_proven', ed2k);
+  };
+  inspect.readActualIdentity = async ({ animeId, episodeIds, ed2k, size }) => {
+    const started = performance.now();
+    const rows = await lookup('ed2k', ed2k, size, {
+      calls: 0, remaining: () => maxElapsedMs - (performance.now() - started),
+    }, true);
+    const file = { size, episodeIds };
+    if (correspondence(rows, { anidbId: animeId, file, kind: 'ed2k', hash: ed2k })) {
+      return { state: 'matching' };
+    }
+    if (contradictsFile(rows, animeId, file, 'ed2k', ed2k)) {
+      return { state: 'rejected', reason: 'wrong_identity' };
+    }
+    return { state: rows === null ? 'unavailable' : rows.length ? 'ambiguous' : 'unknown' };
   };
   return inspect;
 }

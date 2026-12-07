@@ -265,3 +265,23 @@ test('uncovered linked OVA keeps a single independent work after season pack fal
   const exactChildIds=requests.getRequestGroup(1,group.id).extras.map(row=>row.requestId);
   assert.equal(new Set(exactChildIds).size,1,'selected OVA still splits into independent requests');
 });
+
+for (const mode of ['auto', 'manual']) {
+  test(`HTTP keeps the selected embedded work together in ${mode} mode`, async t => {
+    const episodes = [273428, 273429, 273430].map((id, index) =>
+      ({ ...episode(id, 'Special'), number: index + 1 }));
+    const titles = new Map(catalogue).set(17617, record(17617, 'TV', [episode(1), ...episodes]));
+    const { submit, requests } = await fixture(t, { titles, alreadyAvailable: [273428] });
+    const saved = await submit({ anidbId: 17617, includeSeason: false,
+      releaseMode: mode, residualMode: mode, requestKey: 'embedded-selection',
+      extras: episodes.map(e => ({ anidbId: 17617, episodeId: e.id })) });
+    assert.equal(saved.statusCode, 202, saved.body);
+    const extras = saved.json().group.extras;
+    assert.equal(extras[0].requestId, null);
+    assert.equal(extras[1].requestId, extras[2].requestId);
+    const request = requests.getRequest(extras[1].requestId);
+    assert.equal(request.linkedExtraWork, true);
+    assert.deepEqual(request.episodeIds, [273429, 273430]);
+    assert.equal(requests.getReleaseControl(request.id).mode, mode);
+  });
+}
