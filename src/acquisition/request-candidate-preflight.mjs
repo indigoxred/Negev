@@ -94,6 +94,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
     canSearchRegisteredPack(request, detail);
+  const requireRegistered = registeredEpisodeIds?.length > 0;
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
   if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
@@ -194,8 +195,9 @@ export async function previewRequestCandidate({ requestId, candidate,
     { detail, requestedEpisodeIds: request.episodeIds, plan, offlineLookup,
       offlineCache, maxElapsedMs: maxFilenamePreviewMs });
     regularPack = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
-      relatedResult.reason === 'related_installment_mismatch' && bonus.mainFiles.length === prepared.files.length &&
-      canVerifySharedListingAliases(relationEvidence);
+      bonus.mainFiles.length === prepared.files.length &&
+      (relatedResult.reason === 'related_installment_mismatch' && canVerifySharedListingAliases(relationEvidence) ||
+        requireRegistered && verifiedIdentity && checkRelatedInstallment(relationEvidence).state === 'related_title_clear');
   }
   const packOwned = request.packOwnedEpisodeIds ?? [];
   const registeredScope = { ...request, episodeIds: request.episodeIds.filter(id =>
@@ -204,11 +206,14 @@ export async function previewRequestCandidate({ requestId, candidate,
   const canUseRegisteredPlan = regularPack || matchRegistered && (canSearchRegisteredSingle(request) ||
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
   const registered = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
-    (plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
+    (requireRegistered || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
       targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId, regularPack }) : null;
   if (registered?.state === 'held') return held(registered.reason);
+  if (requireRegistered && !registered) {
+    return held(!canUseRegisteredPlan && relatedResult?.reason ? relatedResult.reason : 'provider_unavailable');
+  }
   if (registered) {
     if (hasReleaseEditionConflict({ detail, trustedTitles: aliases, files: registered.plannedFiles })) {
       return { ...held('related_installment_mismatch'), ...(inspectedFiles ? { inspectedFiles } : {}) };

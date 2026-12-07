@@ -12,7 +12,7 @@ import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
-import { canVerifySharedListingAliases, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
+import { canVerifySharedListingAliases, checkRelatedInstallment, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { basename } from 'node:path';
 import { planPackBonuses, selectedPackCoverage } from './pack-bonus-plan.mjs';
@@ -180,10 +180,16 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
     catch { return held('related_title_unavailable'); }
   }
-  if (regularPack && !canVerifySharedListingAliases({ anidbId: request.anidbId, requestedTitle: detail.title,
-    requestedAliases: aliases, related, releaseTitle: candidate.title,
-    fileNames: prepared.files.filter(file => torrentFileKind(file.name) === 'video').map(file => file.name) })) {
-    return held('related_installment_mismatch');
+  if (regularPack) {
+    const evidence = { anidbId: request.anidbId, requestedTitle: detail.title,
+      requestedAliases: aliases, related, releaseTitle: candidate.title,
+      fileNames: prepared.files.filter(file => torrentFileKind(file.name) === 'video').map(file => file.name) };
+    const relation = checkRelatedInstallment(evidence);
+    if (relation.reason === 'related_title_unavailable') return held(relation.reason);
+    if (!canVerifySharedListingAliases(evidence) &&
+        !(verifiedIdentity && relation.state === 'related_title_clear')) {
+      return held('related_installment_mismatch');
+    }
   }
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
