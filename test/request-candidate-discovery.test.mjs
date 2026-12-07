@@ -15,7 +15,8 @@ test('a single verified season remainder gets one bounded DVD pack search', asyn
     title: `Canonical Anime 1080p Batch [${i}]`, seeders: 100, evidence: 'unverified' }));
   const discover = createRequestCandidateDiscovery({
     readRequest: () => ({ ...request, episodeIds: [1001, 1002] }),
-    loadDetail: async () => ({ ...detail, total: 2, airDate: '2009-01-01', endDate: '2009-01-08', episodes: [
+    loadDetail: async () => ({ ...detail, title: 'Canonical Anime (2009)', total: 2,
+      airDate: '2009-01-01', endDate: '2009-01-08', episodes: [
       { ...detail.episodes[0], airDate: '2009-01-01' },
       { id: 1002, number: 2, type: 'Episode', title: 'Second', airDate: '2009-01-08' }] }),
     pause: async () => {}, searchReleases: async ({ query, targetEpisodeNumber }) => {
@@ -38,6 +39,7 @@ test('a single verified season remainder gets one bounded DVD pack search', asyn
   assert.equal(candidate.targetEpisodeId, 1001);
   assert.equal(candidate.evidence, 'unverified');
   assert.equal(queries.filter(query => query.endsWith(' DVD')).length, 1);
+  assert.ok(!queries.includes('Canonical Anime (2009) 01 DVD'));
   assert.equal(refined.items.filter(item => item.guid.startsWith('wide-')).length, 49);
 });
 
