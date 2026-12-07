@@ -368,7 +368,7 @@ export function openAcquisitionRequestQueue(dbPath,
   const newChoice = `(c.reason IN ('no_safe_release','no_release_candidates') AND
     (json_extract(r.release_control,'$.phase')='chosen' OR
       (json_extract(r.release_control,'$.mode')='auto' AND
-       json_extract(r.release_control,'$.phase')='consumed' AND
+       json_extract(r.release_control,'$.phase') IN ('selecting','consumed') AND
        json_extract(r.release_control,'$.selection') IS NULL)) AND
     json_extract(r.release_control,'$.revision')>c.checked_release_revision) OR
     (c.reason='release_selection_pending' AND
