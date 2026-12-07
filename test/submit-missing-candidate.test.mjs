@@ -896,10 +896,11 @@ for(const straddle of [false,true])test('real stopped pack omits a wholly exclud
   const {encode}=await import('./helpers/stopped-pack.mjs');
   const episodes=Array.from({length:6},(_,i)=>({id:1001+i,number:i+1,type:'Episode'}));
   const videos=[{name:'Example - 01-02.mkv',size:20,episodeIds:[1001,1002]},...episodes.slice(2).map((e,i)=>({name:'Example - 0'+(i+3)+'.mkv',size:10,episodeIds:[e.id]}))];
-  const metainfo={name:'Example',files:videos.map(f=>({length:f.size,path:[f.name]})),'piece length':16384,pieces:Buffer.alloc(20,97)};
+  const payloadFiles = [...videos, { name: 'CD/Track 01.flac', size: 5 }];
+  const metainfo={name:'Example',files:payloadFiles.map(f=>({length:f.size,path:f.name.split('/')})),'piece length':16384,pieces:Buffer.alloc(20,97)};
   const torrentBytes=encode({info:metainfo}),packHash=createHash('sha1').update(encode(metainfo)).digest('hex'),path='/Downloads/negev/'+packHash;
-  const chosen={...candidate,title:'Example Season 1',size:60};let added=false,adds=0;
-  const liveFiles=videos.map((f,index)=>({index,name:f.name,size:f.size,priority:1,progress:0}));
+  const chosen={...candidate,title:'Example Season 1',size:65};let added=false,adds=0;
+  const liveFiles=payloadFiles.map((f,index)=>({index,name:f.name,size:f.size,priority:1,progress:0}));
   const ids=request.episodeIds;
   const input=options({request,ledger,readEvidence:async()=>({...absent(),episodeIds:ids,importFence:{...absent().importFence,episodeIds:ids}}),
     prowlarrFetch:async url=>new URL(url).pathname.endsWith('/search')?Response.json([{...chosen,protocol:'torrent',downloadUrl:proxy}]):new Response(torrentBytes,{headers:{'content-type':'application/x-bittorrent'}}),
@@ -908,14 +909,14 @@ for(const straddle of [false,true])test('real stopped pack omits a wholly exclud
       if(endpoint.endsWith('/version'))return new Response('v5.3.0');
       if(endpoint.endsWith('/add')){added=true;adds++;return new Response('Ok.');}
       if(endpoint.endsWith('/filePrio')){const p=new URLSearchParams(init.body);for(const i of p.get('id').split('|').map(Number))liveFiles[i].priority=Number(p.get('priority'));return new Response('');}
-      if(endpoint.endsWith('/info'))return Response.json(added?[{...torrent,hash:packHash,save_path:path,amount_left:60}]:[]);
+      if(endpoint.endsWith('/info'))return Response.json(added?[{...torrent,hash:packHash,save_path:path,amount_left:65}]:[]);
       if(endpoint.endsWith('/files'))return Response.json(liveFiles);
       if(endpoint.endsWith('/properties'))return Response.json({save_path:path,download_path:''});
       throw Error('unexpected '+endpoint);
     }});
   const result=await submitMissingCandidate({...input,candidate:chosen,detail:{...baseDetail,total:6,episodes},episodeIds:undefined,plannedFiles:undefined});
   assert.equal(result.state,straddle?'held':'stopped_observed',JSON.stringify(result));assert.equal(adds,straddle?0:1);
-  if(!straddle){assert.equal(liveFiles[0].priority,0);assert.ok(liveFiles.slice(1).every(f=>f.priority===1));assert.deepEqual(ledger.getAttempt(result.attemptId).episodeIds,[1003,1004,1005,1006]);}
+  if(!straddle){assert.equal(liveFiles[0].priority,0);assert.equal(liveFiles.at(-1).priority,0);assert.ok(liveFiles.slice(1,-1).every(f=>f.priority===1));assert.deepEqual(ledger.getAttempt(result.attemptId).episodeIds,[1003,1004,1005,1006]);}
 },{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:straddle?[1002,1003,1004,1005,1006]:[1003,1004,1005,1006]}));
 
 test('final submission vetoes contrary registry evidence before any torrent mutation', async () => {

@@ -140,10 +140,10 @@ test('legacy season-mismatch decisions are reconsidered without flushing other e
  }finally{cache.close();await rm(dir,{recursive:true,force:true});}
 });
 
-test('textual episode-title revisions recheck both cached title and season mismatches across restart',async()=>{
+test('updated evidence policies refresh old holds and preserve current holds across restart',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'negev-text-episode-cache-')),dbPath=path.join(dir,'state.sqlite');let cache=openCandidateCheckCache(dbPath,{now:()=>100});cache.close();
  const key=c=>createHash('sha256').update(JSON.stringify(['candidate-check-v4-bonuses',request.id,request.anidbId,request.kind,[...request.episodeIds],c.indexerId,request.title,c.guid,c.title,c.size,c.sourceQuery,c.targetEpisodeId])).digest('hex');
- const cases=[['title',{state:'held',reason:'release_title_mismatch'}],['season',{state:'held',reason:'related_installment_mismatch',_relatedGuardRevision:'trusted-title-season-v1'}]];
+ const cases=[['title',{state:'held',reason:'release_title_mismatch'}],['season',{state:'held',reason:'related_installment_mismatch',_relatedGuardRevision:'trusted-title-season-v1'}],['soundtrack',{state:'held',reason:'unsafe_or_unselected_file'}]];
  const db=new DatabaseSync(dbPath);for(const [guid,result]of cases){const c={...candidate,guid};db.prepare('INSERT INTO acquisition_candidate_checks VALUES(?,?,?,?,?,?)').run(key(c),42,'[1001]',JSON.stringify(result),100,21600100);}db.close();
  cache=openCandidateCheckCache(dbPath,{now:()=>101});try{
   for(const [guid,legacy]of cases){const c={...candidate,guid};assert.equal(cache.get({request,candidate:c}),null,'old '+legacy.reason+' must not hold the saved request');

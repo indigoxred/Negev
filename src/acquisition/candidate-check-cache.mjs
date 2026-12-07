@@ -7,6 +7,7 @@ const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
 const packSubsetRevision = 'trusted-special-directory-v4-registered-pack';
+const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
@@ -92,11 +93,14 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._packBudgetRevision !== packBudgetRevision) return null;
         if (result.state === 'held' && ['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason) &&
             result._packSubsetRevision !== packSubsetRevision) return null;
+        if (result.state === 'held' && result.reason === 'unsafe_or_unselected_file' &&
+            result._manifestPolicyRevision !== manifestPolicyRevision) return null;
         delete result._packBudgetRevision;
         delete result._relatedGuardRevision;
         delete result._titleIdentityRevision;
         delete result._previewIdentityRevision;
         delete result._packSubsetRevision;
+        delete result._manifestPolicyRevision;
         return result;
       } catch { return null; }
     },
@@ -114,6 +118,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (result.reason === 'shoko_preview_wrong_identity') safe._previewIdentityRevision = previewIdentityRevision;
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
       if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
+      if (result.reason === 'unsafe_or_unselected_file') safe._manifestPolicyRevision = manifestPolicyRevision;
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;
       const checkedMs = now();

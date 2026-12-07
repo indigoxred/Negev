@@ -83,6 +83,17 @@ test('can identify passive files that need exclusion while torrent stays stopped
   allowSelectedPassive: true }).reason, 'unsafe_file');
 });
 
+test('a FLAC soundtrack must be deselected before start and cannot hide an unsafe filename', () => {
+  const audio = { ...video, index: 1, name: 'Show/CD/Disc One/01.flac' };
+  const input = { torrent, files: [video, audio], expected, plannedFileNames: [video.name] };
+  assert.equal(evaluateStoppedManifest({ ...input, allowSelectedPassive: true }).state, 'manifest_needs_exclusions');
+  assert.equal(evaluateStoppedManifest(input).reason, 'unexpected_selected_file');
+  assert.equal(evaluateStoppedManifest({ ...input, files: [video, { ...audio, priority: 0 }] }).state, 'manifest_safe');
+  for (const name of ['CD/../escape.flac', 'CD/01.flac.exe', 'Show/episode.flac']) {
+    assert.equal(evaluateStoppedManifest({ ...input, files: [video, { ...audio, name, priority: 0 }] }).reason, 'unsafe_file');
+  }
+});
+
 test('only an explicitly named optional clip can be excluded before download', () => {
   const clip = { index: 1, name: 'Show/NCOP.mkv', size: 200,
     priority: 1, progress: 0 };
