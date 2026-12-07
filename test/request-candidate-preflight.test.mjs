@@ -1172,6 +1172,28 @@ test('a shared listing alias can be resolved by exact registration of every regu
   assert.deepEqual(remainder.mappingFiles, files);
 });
 
+test('a saved registered pack retains fresh digest proof when related metadata no longer collides', async () => {
+  const files = ['Example - 01 [AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv']
+    .map(name => ({ name, size: 1000 }));
+  const run = (proof, related = { state: 'related_titles', anidbId: 42, items: [] }, title = candidate.title) =>
+    previewRequestCandidate({ requestId: 4, candidate: { ...candidate, title },
+    readRequest: () => request, loadDetail: async () => detail,
+    prepare: async () => ({ ...prepared, files, totalBytes: 2000 }),
+    readRelatedTitles: async () => related,
+    registeredEpisodeIds: [1001, 1002],
+    readRegisteredIdentity: async ({ file }) => proof && file.episodeIds[0] === 1001 + files.findIndex(row => row.name === file.name)
+      ? 'A'.repeat(32) : null,
+  });
+  const result = await run(true);
+  assert.equal(result.state, 'preflight', JSON.stringify(result));
+  assert.ok(result.files.every(file => file.registeredEd2k === 'A'.repeat(32)));
+  assert.equal((await run(false)).reason, 'provider_unavailable');
+  assert.equal((await run(true, { state: 'unavailable' })).reason, 'related_title_unavailable');
+  assert.equal((await run(true, { state: 'related_titles', anidbId: 42,
+    items: [{ anidbId: 43, title: 'Other Story', relation: 'Side Story' }] },
+  'Example | Other Story')).reason, 'related_installment_mismatch');
+});
+
 test('standalone short work can use exact registered files from a larger franchise torrent', async () => {
   const chosen = ['Example - 13 (OVA) [AABBCCDD].mkv', 'Example - 14 (OVA) [AABBCCEE].mkv'];
   const soundtrack = { name: 'CD/Original soundtrack/01.flac', size: 500 };

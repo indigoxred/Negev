@@ -934,7 +934,7 @@ test('final submission vetoes contrary registry evidence before any torrent muta
   });
 });
 
-test('a shared-alias season pack reaches one stopped add with an independently rechecked digest on every file', async () => {
+for (const sharedAlias of [true, false]) test(`a registered season pack requires fresh proof on final stopped add (shared alias: ${sharedAlias})`, async () => {
   for (const completeProof of [false, true]) {
     await withLedgers(async ({ request, ledger }) => {
       const { encode } = await import('./helpers/stopped-pack.mjs');
@@ -970,7 +970,7 @@ test('a shared-alias season pack reaches one stopped add with an independently r
         episodeIds: [1001, 1002], plannedFiles: selected, expectedHash: packHash,
         releaseQueries: async () => ['Shared Name (2020)'],
         readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42,
-          items: [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] }),
+          items: sharedAlias ? [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] : [] }),
         readRegisteredIdentity: async ({ file }) => selected.find((value, index) =>
           (completeProof || index === 0) && value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
       });

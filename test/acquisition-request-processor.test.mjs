@@ -161,6 +161,36 @@ test('a persisted manual choice bypasses search, pins metainfo and uses the norm
   assert.equal((await process({requestId:4})).state,'stopped_observed');
   assert.equal(searches,0);assert.equal(submits,1);assert.equal(consumed,1);
 });
+
+test('a Manual regular season choice rechecks its exact registered manifest and rejects a changed digest', async () => {
+  const selected = { ...candidate(2), title: 'Example Season 1', seeders: 20 };
+  const exact = { ...preflight, episodeIds: [1001, 1002], files: [1001, 1002].map(id => ({
+    name: `Example - 0${id - 1000} [AABBCC0${id - 1000}].mkv`, size: 1000, episodeIds: [id], registeredEd2k: 'A'.repeat(32),
+  })) };
+  let registeredEpisodeIds, submissions = 0, changed = false;
+  const process = createAcquisitionRequestProcessor({ readRequest: () => request,
+    readReleaseControl: () => ({ phase: 'chosen', revision: 2, mode: 'manual', selection: { candidate: selected, preview: exact } }),
+    consumeReleaseChoice: () => true, discoverCandidates: async () => assert.fail('unexpected search'),
+    previewCandidate: async input => {
+      registeredEpisodeIds = input.registeredEpisodeIds;
+      return changed ? { ...exact, files: [{ ...exact.files[0], registeredEd2k: 'B'.repeat(32) }, exact.files[1]] } : exact;
+    },
+    loadDetail: async () => detail,
+    readRegisteredIdentity: async ({ file }) => exact.files.find(row => row.name === file.name &&
+      row.episodeIds[0] === file.episodeIds[0])?.registeredEd2k ?? null,
+    submitCandidate: async ({ plannedFiles }) => {
+      assert.deepEqual(plannedFiles, exact.files);
+      submissions++;
+      return { state: 'stopped_observed', attemptId: 11 };
+    },
+  });
+  const result = await process({ requestId: 4 });
+  assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+  assert.deepEqual(registeredEpisodeIds, [1001, 1002]);
+  changed = true;
+  assert.equal((await process({ requestId: 4 })).reason, 'release_choice_changed');
+  assert.equal(submissions, 1);
+});
 test('an unanswered interactive choice blocks search without blocking other pipeline stages',async()=>{
   let calls=0;const process=createAcquisitionRequestProcessor({readRequest:()=>request,
     readReleaseControl:()=>({phase:'proposal',mode:'auto'}),

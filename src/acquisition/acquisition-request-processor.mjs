@@ -531,7 +531,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       const candidateGroup = packGroup ?? boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
-          ...(pinned && request.linkedExtraWork && pinned.preview.files?.every(file => validRegisteredEd2k(file.registeredEd2k))
+          ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
             ? { registeredEpisodeIds: pinned.preview.episodeIds } : {}),
           ...(!pinned && request.linkedExtraWork && exactAvailable.size
             ? { verifiedAvailableEpisodeIds: [...exactAvailable] } : {}),
