@@ -21,6 +21,41 @@ const prepared = { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) }
   files: [{ name: 'Example - 01.mkv', size: 1_000 }],
   form: new FormData() };
 
+test('the revised first file in a Noragami OAD pack retains its exact episode and edition checks', async () => {
+  const title = 'Noragami Aragoto OAD';
+  const anime = 11860;
+  const ids = [167934, 174052];
+  const names = ['[Harunatsu] Noragami Aragoto OAD - 01_v2 [DVD 576p-AAC][B1F7BBCB].mkv',
+    '[Harunatsu] Noragami Aragoto OAD - 02 [DVD 576p-AAC][EDD8EEFB].mkv'];
+  const catalogue = { ...detail, title, anidbId: anime, format: 'OVA',
+    episodes: detail.episodes.map((row, index) => ({ ...row, id: ids[index] })) };
+  for (const wrongEpisode of [false, true]) {
+    const result = await previewRequestCandidate({ requestId: 4,
+      candidate: { ...candidate, title: '[Harunatsu] Noragami Aragoto OAD [DVD 576p-AAC]' },
+      readRequest: () => ({ ...request, title, anidbId: anime, episodeIds: ids, linkedExtraWork: true }),
+      loadDetail: async () => catalogue,
+      readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }),
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: anime, items: [] }),
+      offlineLookup: async ({ filename }) => {
+        const index = names.indexOf(filename);
+        assert.notEqual(index, -1);
+        const episodeId = wrongEpisode ? ids[1 - index] : ids[index];
+        return { status: 200, release: { ID: `offline://${anime}-${episodeId}`,
+          OriginalFilename: filename, ProviderName: 'Offline Importer', IsCorrupted: false,
+          CrossReferences: [{ AnidbAnimeID: anime, AnidbEpisodeID: episodeId,
+            PercentageStart: 0, PercentageEnd: 100 }] } };
+      },
+      prepare: async () => ({ ...prepared, files: names.map(name => ({ name, size: 500 })) }),
+    });
+    if (wrongEpisode) assert.equal(result.state, 'held');
+    else {
+      assert.equal(result.state, 'preflight', JSON.stringify(result));
+      assert.deepEqual(result.files.map(file => [file.name, ...file.episodeIds]),
+        names.map((name, index) => [name, ids[index]]));
+    }
+  }
+});
+
 test('one-off franchise numbering uses exact registered evidence across release labels', async () => {
   const oneOff = { ...request, episodeIds: [1001] };
   const catalogue = { ...detail, title: 'Example: Side Story', format: 'OVA',
@@ -237,6 +272,28 @@ test('an exact-episode result is rechecked with its original trusted query', asy
   assert.equal(result.state, 'preflight');
   assert.deepEqual(queried, ['Example 01']);
   assert.equal(result.searchQuery, 'Example 01');
+});
+
+test('same-ID title capitalization can change between discovery and preflight', async () => {
+  const listing = { ...candidate, title: 'Example - 01 WEB 1080p', evidence: 'unverified' };
+  const completed = { ...detail, airDate: '2016-04-05', endDate: '2016-06-28' };
+  for (const source of ['Example 01', 'Example', 'Example batch']) {
+    const discover = createRequestCandidateDiscovery({
+      readRequest: () => request, loadDetail: async () => completed, pause: async () => {},
+      searchReleases: async ({ query }) => ({ state: 'candidates', items:
+        query === source || source === 'Example' && query === 'Example 01' ? [listing] : [] }),
+    });
+    const found = await discover({ requestId: 4, searchTargetEpisodeId: 1001 });
+    const selected = found.items.find(item => item.guid === listing.guid);
+    assert.ok(selected);
+    if (source === 'Example') assert.equal(selected.broadSourceQuery, source);
+    const queried = [];
+    const result = await previewRequestCandidate({ requestId: 4, candidate: selected,
+      readRequest: () => request, loadDetail: async () => ({ ...completed, title: 'EXAMPLE' }),
+      prepare: async ({ query }) => { queried.push(query); return prepared; } });
+    assert.equal(result.state, 'preflight', JSON.stringify(result));
+    assert.deepEqual(queried, [source]);
+  }
 });
 
 test('a long same-ID main title keeps its exact search query through preflight', async () => {
@@ -1003,4 +1060,24 @@ test('a film cannot be planned from a similarly named bonus OVA', async () => {
       files: [{ name: 'Example der Film' + suffix + ' [AABBCCDD].mkv', size: 1000 }] }) });
   assert.equal((await inspect(' OVA')).state, 'held');
   assert.equal((await inspect('')).state, 'preflight');
+});
+
+test('a named Special search must belong to the saved episode and still needs exact file evidence', async () => {
+  const input = { requestId: 4,
+    readRequest: () => ({ ...request, anidbId: 15989, episodeIds: [254601] }),
+    loadDetail: async () => ({ ...detail, anidbId: 15989, title: 'Odd Taxi',
+      episodes: [{ id: 254601, number: 1, type: 'Special', title: 'Flauntingly' },
+        { id: 254958, number: 2, type: 'Special', title: 'The Pen of Happiness' }] }),
+  };
+  const reads = [];
+  const prepare = async ({ query }) => {
+    reads.push(query);
+    return { ...prepared, files: [{ name: 'Odd Taxi Special.mkv', size: 1000 }] };
+  };
+  const run = sourceQuery => previewRequestCandidate({ ...input, prepare,
+    candidate: { ...candidate, title: 'Odd Taxi Special', sourceQuery } });
+  assert.equal((await run('Odd Taxi The Pen of Happiness')).reason, 'untrusted_release_query');
+  assert.equal((await run('odd taxi flauntingly')).state, 'held');
+  assert.equal((await run('Odd Taxi Picture Drama')).state, 'held');
+  assert.deepEqual(reads, ['odd taxi flauntingly', 'Odd Taxi Picture Drama']);
 });

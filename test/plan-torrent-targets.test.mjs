@@ -13,6 +13,26 @@ test('a release group alone cannot match the requested anime title', () => {
     '[MTBB] Dead Leaves (WEB 720p)', 'Dead Leaves'), true);
 });
 
+test('a checksum-suffixed Ep coordinate selects the requested regular file from its own season pack', () => {
+  const prefix = '[Exiled-Destiny]_School_Rumble_2nd_Term_';
+  const coordinates = ['Ep14_(AC85C4FC)', 'Ep01_(285AEDDA)', 'Ep02_(F0E56A24)'];
+  const files = coordinates.map(name => ({ name: prefix + name + '.mkv', size: 1000 }));
+  const season = { ...detail, title: 'School Rumble 2nd Term', episodes: [
+    { id: 48528, number: 1, type: 'Episode' }, { id: 48537, number: 2, type: 'Episode' },
+    { id: 51728, number: 14, type: 'Episode' }] };
+  const inspect = (videos, releaseTitle = '[Exiled-Destiny] School Rumble 2nd Term') =>
+    planTorrentTargets({ request: { ...request, episodeIds: [48528] }, detail: season,
+      prepared: { state: 'prepared_stopped', files: videos }, releaseTitle, trustedTitle: season.title });
+  const result = inspect(files);
+  assert.deepEqual(result.plannedFiles, [{ ...files[1], episodeIds: [48528] }]);
+  assert.deepEqual(result.excludedVideoNames, [files[0].name, files[2].name]);
+  assert.equal(inspect(files, 'School Rumble 3rd Term').state, 'held');
+  for (const coordinate of ['Ep01-Ep02_(285AEDDA)', 'Ep01_05_(285AEDDA)', 'Ep01_(bad)',
+    'S03E07_Ep01_(285AEDDA)', 'OVA_Ep01_(285AEDDA)', 'Ep02_Ep01_(285AEDDA)']) {
+    assert.equal(inspect([{ name: prefix + coordinate + '.mkv', size: 1000 }]).state, 'held', coordinate);
+  }
+});
+
 const request = { id: 7, status: 'held', anidbId: 42, kind: 'series',
   episodeIds: [1001, 1002, 1003] };
 const detail = { state: 'details', complete: true, total: 3, anidbId: 42, kind: 'series',

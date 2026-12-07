@@ -108,8 +108,8 @@ export function createStoryExtrasService({
           ? { availability: 'available', eligibleAfterMs: null, request: null }
           : prepareStoryExtra({ option, detail, today: today(), nowMs: now(),
             releaseMode: residualMode });
-        const linkedWork = option.anidbId !== anidbId && ['ova', 'ona'].includes(option.kind);
-        return { ...option, ...intent, workKey: linkedWork ? seasonExtraWorkKey(option) : null, key: `x${option.anidbId}_${option.episodeId}` };
+        const groupedWork = option.work || (option.anidbId !== anidbId && ['ova', 'ona'].includes(option.kind));
+        return { ...option, ...intent, workKey: groupedWork ? seasonExtraWorkKey(option) : null, key: `x${option.anidbId}_${option.episodeId}` };
       });
       let parent = null;
       let existingParentId = null;

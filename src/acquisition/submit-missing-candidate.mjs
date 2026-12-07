@@ -9,7 +9,7 @@ import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries } from './trusted-release-queries.mjs';
+import { includesReleaseQuery, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedSpecialRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { checkRelatedPackInstallment, requestedSpecialTargets } from './related-installment-guard.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
@@ -113,19 +113,16 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     if (typeof searchQuery !== 'string' || shortTarget && searchQuery !== shortTarget.query) {
       return held('untrusted_release_query');
     }
-    // Shoko and the archive can capitalize the same AniDB title differently.
-    // Keep the saved retrieval query verbatim for the exact candidate re-read.
-    const queryKey = searchQuery.toLocaleLowerCase('en');
-    const matchesQuery = query => query.toLocaleLowerCase('en') === queryKey;
     const trusted = trustedReleaseQueries(detail.title, aliases);
     const targeted = Array.isArray(episodeIds) && episodeIds.some((id) => {
       const episode = detail.episodes.find((entry) => entry.id === id &&
         entry.type === 'Episode');
-      return episode && trustedTargetedQueries(detail.title,
-        aliases, episode.number).some(matchesQuery);
+      return episode && includesReleaseQuery(
+        trustedTargetedQueries(detail.title, aliases, episode.number), searchQuery);
     });
-    if (!trusted.some(matchesQuery) && !targeted &&
-        !trustedPackQueries(detail.title, aliases).some(matchesQuery)) {
+    if (!includesReleaseQuery(trusted, searchQuery) && !targeted &&
+        !includesReleaseQuery(trustedPackQueries(detail.title, aliases), searchQuery) &&
+        !includesReleaseQuery(trustedSpecialRetrievalQueries(detail, request.episodeIds), searchQuery)) {
       return held('untrusted_release_query');
     }
     selectedQuery = searchQuery;

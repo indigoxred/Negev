@@ -1,3 +1,4 @@
+import { createReadDeadline } from './read-deadline.mjs';
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 import { MAX_TORRENT_FILES, MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs
 
 const held = (reason) => ({ state: 'held', reason });
 const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
+const standaloneOvaNumbers = Symbol('standaloneOvaNumbers');
 const confirmedStandaloneSpecial = Symbol('confirmedStandaloneSpecial');
 
 export const hasExactRegularTarget = (detail, request) =>
@@ -109,7 +111,7 @@ export function episodeNumbers(name) {
   if (plainRegular) matches.push({ type: 'Episode', digits: plainRegular[1] });
   if (plainPair) matches.push({ type: 'Episode', digits: plainPair[1], endDigits: plainPair[2] });
   if (plainSpecial) matches.push({ type: 'Special', digits: plainSpecial[1] });
-  for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)(?:v\d{1,2})?(?=\s|$)/gi)) {
+  for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)(?:_?v\d{1,2})?(?=\s|$)/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
   }
   for (const match of stem.matchAll(/(?:^|\s)-\s+(0*[1-9]\d*)-(0*[1-9]\d*)(?=\s|$)/g)) {
@@ -123,6 +125,16 @@ export function episodeNumbers(name) {
   // bare underscore number or a release year as an episode coordinate.
   for (const match of stem.matchAll(/_(0*[1-9]\d{0,3})_(?=\[(?:DVD|BD|WEB|1080p|720p)\])/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
+  }
+  // Some releases end with _EpNN_(CRC32). The checksum delimits the number.
+  // A bonus directory or label still needs its own independent mapping.
+  const checksumEpisode = /_ep(0*[1-9]\d{0,2})_\([a-f0-9]{8}\)$/iu.exec(stem);
+  if (checksumEpisode) {
+    const context = path.posix.join(path.posix.dirname(name), stem.slice(0, checksumEpisode.index));
+    const otherCoordinate = /(?<![\p{L}\p{N}])(?:ep?\d+|s\d+e\d+)(?![\p{L}\p{N}])/iu;
+    if (otherCoordinate.test(context)) return null;
+    const bonus = /(?<![\p{L}\p{N}])(?:s\d+|ovas?|oads?|onas?|specials?|extras?|credits?|trailers?|ncop\d*|nced\d*)(?![\p{L}\p{N}])/iu;
+    if (!bonus.test(context)) matches.push({ type: 'Episode', digits: checksumEpisode[1] });
   }
   // Complete season packs also use a space before the source tag, e.g.
   // Show 01 [BD 1080p]. The source tag keeps a year in a title from becoming
@@ -245,10 +257,49 @@ function completePackNumbers(files, wantedNumbers, { allowAbsolute = false } = {
     numbers: sourceNumbers.map((number) => number - ordered[0] + 1) };
 }
 
+// A standalone OVA can have its actual work title before _EpNN_(CRC).
+// Never use this interpretation for bonus directories or mixed-work packs.
+async function inspectNumberedOvaPack(input, lookup, cache, fallback) {
+  const trusted = literalTitleTokens(input.trustedTitle);
+  if (!['ova', 'oad'].includes(trusted.at(-1)) || trusted.length < 2) return fallback;
+  const numbers = new Map();
+  const videos = input.prepared.files.filter(file => torrentFileKind(file.name) === 'video');
+  if (!videos.length || videos.length > 50) return fallback;
+  for (const { name } of videos) {
+    if (name !== path.posix.basename(name) || name.length > 255) return fallback;
+    const stem = path.posix.basename(name, path.posix.extname(name)).replace(/^\[[^\]\r\n]{1,120}\][ _]*/u, '');
+    const match = /^(.+)_ep(0*[1-9]\d{0,2})_\([a-f0-9]{8}\)$/iu.exec(stem);
+    if (!match || literalTitleTokens(match[1]).join(' ') !== trusted.join(' ')) return fallback;
+    numbers.set(name, { type: 'Episode', numbers: [Number(match[2])] });
+  }
+  const plan = planTorrentTargets({ ...input, [standaloneOvaNumbers]: numbers });
+  if (plan.state !== 'planned_targets') return plan;
+  const deadline = createReadDeadline();
+  for (const file of plan.plannedFiles) {
+    const filename = file.name;
+    let evidence = cache?.get(filename);
+    if (!evidence) {
+      try { evidence = await deadline.read(() => lookup({ filename })); }
+      catch { return held('provider_unavailable'); }
+      if (deadline.expired) return held('provider_unavailable');
+      cache?.set(filename, evidence);
+    }
+    const check = evaluateOfflinePreview(evidence, { animeId: input.request.anidbId, filename, episodeIds: file.episodeIds });
+    if (check.state !== 'accepted') return check.reason === 'provider_unavailable'
+      ? held('provider_unavailable') : check.state === 'rejected' ? held('shoko_preview_wrong_identity') : fallback;
+  }
+  return plan;
+}
+
 export async function planWithStandaloneSpecialPrediction(input, offlineLookup, offlineCache) {
   const plan = planTorrentTargets(input);
   if (plan.reason !== 'ambiguous_or_unrequested_video' || typeof offlineLookup !== 'function' ||
-      input.request.kind !== 'series' || input.request.episodeIds.length !== 1) return plan;
+      input.request.kind !== 'series') return plan;
+  if (['OVA', 'OAD'].includes(input.detail.format) && input.request.episodeIds.every(id =>
+      input.detail.episodes.some(episode => episode.id === id && episode.type === 'Episode'))) {
+    return inspectNumberedOvaPack(input, offlineLookup, offlineCache, plan);
+  }
+  if (input.request.episodeIds.length !== 1) return plan;
   const [episodeId] = input.request.episodeIds;
   const episode = input.detail.episodes.find(entry => entry.id === episodeId && entry.type === 'Special');
   if (!episode) return plan;
@@ -301,7 +352,7 @@ export function hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles 
 
 export function planTorrentTargets({ request, detail, prepared,
   releaseTitle, trustedTitle, allowTitleMetadataVariation = false,
-  [confirmedStandaloneSpecial]: specialMatch,
+  [confirmedStandaloneSpecial]: specialMatch, [standaloneOvaNumbers]: ovaNumbers,
   today = new Date().toISOString().slice(0, 10) } = {}) {
   if (!Number.isSafeInteger(request?.id) || request.id < 1 ||
       request.status !== 'held' ||
@@ -385,18 +436,19 @@ export function planTorrentTargets({ request, detail, prepared,
     isOptionalClip(file.name)).map((file) => file.name);
   const targetVideos = videos.filter((file) => !excludedVideoNames.includes(file.name));
 
+  const fileNumbers = name => ovaNumbers?.get(name) ?? episodeNumbers(name);
   const requestedRegularNumbers = new Set(detail.episodes.filter((episode) =>
     episode.type === 'Episode' && requested.has(episode.id))
     .map((episode) => episode.number));
   const sequenceNumbers = titleMatched && targetVideos.length === regular.length
     ? new Set(regular.map(episode => episode.number)) : requestedRegularNumbers;
   const needsSequence = targetVideos.some((file) => {
-    const episode = episodeNumbers(file.name);
+    const episode = fileNumbers(file.name);
     return episode === null || episode.type === 'Unnumbered';
   });
   const allowAbsolute = titleMatched && regular.length === sequenceNumbers.size &&
     targetVideos.every((file) => {
-      const parsed = episodeNumbers(file.name);
+      const parsed = fileNumbers(file.name);
       return parsed?.type === 'Episode' && parsed.numbers.length === 1 &&
         !sequenceNumbers.has(parsed.numbers[0]);
     });
@@ -424,7 +476,7 @@ export function planTorrentTargets({ request, detail, prepared,
     regular[0].id === request.episodeIds[0] && trustedUnnumberedTitle
     ? regular[0].id : null;
   for (const [index, file] of targetVideos.entries()) {
-    const episode = episodeNumbers(file.name);
+    const episode = fileNumbers(file.name);
     if (hasRequestedSpecial && titleMatched && episode?.type === 'Unnumbered' &&
         isStandalonePackClip(file.name)) {
       excludedVideoNames.push(file.name);

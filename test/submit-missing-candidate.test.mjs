@@ -868,3 +868,29 @@ for(const straddle of [false,true])test('real stopped pack omits a wholly exclud
   assert.equal(result.state,straddle?'held':'stopped_observed',JSON.stringify(result));assert.equal(adds,straddle?0:1);
   if(!straddle){assert.equal(liveFiles[0].priority,0);assert.ok(liveFiles.slice(1).every(f=>f.priority===1));assert.deepEqual(ledger.getAttempt(result.attemptId).episodeIds,[1003,1004,1005,1006]);}
 },{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:straddle?[1002,1003,1004,1005,1006]:[1003,1004,1005,1006]}));
+
+test('a named Special search is independently checked against the saved target before submission', async () =>
+  withLedgers(async ({ request, ledger }) => {
+    const calls = [];
+    const input = options({ request, ledger, readEvidence: async () => absent(),
+      prowlarrFetch: async () => { throw new Error('Unexpected indexer call'); },
+      qbittorrentFetch: async () => { throw new Error('Unexpected downloader call'); } });
+    const base = {
+      ...input, request: { ...request, episodeIds: [1001] },
+      candidate: { ...candidate, title: 'Example Special' },
+      detail: { ...baseDetail, total: 3, episodes: [
+        { id: 1003, number: 1, type: 'Episode', title: 'Regular episode' },
+        { id: 1001, number: 1, type: 'Special', title: 'Flauntingly' },
+        { id: 1002, number: 2, type: 'Special', title: 'The Pen of Happiness' },
+      ] },
+      qbittorrent: { ...input.qbittorrent, verifyStagingRoot: async () => {
+        calls.push('verified query'); return { state: 'unavailable' };
+      } },
+    };
+    assert.equal((await submitMissingCandidate({ ...base, searchQuery: 'Example The Pen of Happiness' })).reason,
+      'untrusted_release_query');
+    assert.deepEqual(calls, []);
+    assert.equal((await submitMissingCandidate({ ...base, searchQuery: 'example flauntingly' })).reason,
+      'staging_root_unverified');
+    assert.deepEqual(calls, ['verified query']);
+  }));

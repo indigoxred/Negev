@@ -3,7 +3,7 @@ import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles,
-  trustedSingleLetterTitle } from './trusted-release-queries.mjs';
+  trustedSingleLetterTitle, trustedSpecialRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -118,6 +118,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let queries = originalQueries.length <= 16 ? originalQueries :
       [...new Set([...canonicalTargets, ...titleQueries,
         ...primaryAliases, ...targeted])].slice(0, 16);
+    if (!interactive && !shortTitle) {
+      for (const phrase of trustedSpecialRetrievalQueries(detail, request.episodeIds)) {
+        if (!queries.includes(phrase)) queries.push(phrase);
+      }
+    }
     const interactiveTruncated=interactive&&!query&&queries.length>4;
     if(interactive) {
       if(query) {

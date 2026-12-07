@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { isEmbeddedWorkSelection } from '../web/public/season-extra-catalogue.mjs';
 import { activeRequestOwnerSql, requestAccessHold, uncertainRequestOwnerSql } from '../acquisition/request-owner.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
 import { initializeReleaseControl, readReleaseControl, updateReleaseControl, updateReleasePreference } from '../acquisition/release-control.mjs';
@@ -450,8 +451,10 @@ export function openRequestLedger(dbPath) {
       const request = presentRequest(row, episodeIds, uncertain, canCancel);
       if (episodeIds.length > 1 && db.prepare(`SELECT 1 FROM request_group_extras e
         JOIN request_groups g ON g.id=e.group_id
-        WHERE e.request_id=? AND e.anidb_id<>g.anidb_id AND e.kind IN ('ova','ona')
-        GROUP BY e.group_id HAVING COUNT(*)=? LIMIT 1`).get(requestId, episodeIds.length)) {
+        WHERE e.request_id=? AND ((e.anidb_id<>g.anidb_id AND e.kind IN ('ova','ona'))
+          OR (?=1 AND e.anidb_id=g.anidb_id AND e.kind='special'))
+        GROUP BY e.group_id HAVING COUNT(*)=? LIMIT 1`).get(requestId,
+          Number(isEmbeddedWorkSelection(row.anidb_id, episodeIds)), episodeIds.length)) {
         request.linkedExtraWork = true;
         request.packOwnedEpisodeIds = readPackOwnedEpisodeIds(db, requestId);
       }

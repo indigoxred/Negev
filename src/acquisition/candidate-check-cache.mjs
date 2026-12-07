@@ -3,10 +3,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v5-ova-editions';
-const packBudgetRevision = 'completed-pack-capacity-v1';
+const packBudgetRevision = 'completed-pack-capacity-v2-ova-lookup';
+const noRequestedVideoRevision = 'ova-lookup-v1';
 const titleIdentityRevision = 'literal-season-title-v4-ova-editions';
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
-const packSubsetRevision = 'trusted-special-directory-v3-registered-single';
+const packSubsetRevision = 'trusted-special-directory-v4-checksum-ep';
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
@@ -67,9 +68,12 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._previewIdentityRevision !== previewIdentityRevision) return null;
         if (result.state === 'held' && result.reason === 'video_budget_exceeded' &&
             result._packBudgetRevision !== packBudgetRevision) return null;
+        if (result.state === 'held' && result.reason === 'no_requested_video' &&
+            result._noRequestedVideoRevision !== noRequestedVideoRevision) return null;
         if (result.state === 'held' && result.reason === 'ambiguous_or_unrequested_video' &&
             result._packSubsetRevision !== packSubsetRevision) return null;
         delete result._packBudgetRevision;
+        delete result._noRequestedVideoRevision;
         delete result._relatedGuardRevision;
         delete result._titleIdentityRevision;
         delete result._previewIdentityRevision;
@@ -90,6 +94,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;
       if (result.reason === 'shoko_preview_wrong_identity') safe._previewIdentityRevision = previewIdentityRevision;
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
+      if (result.reason === 'no_requested_video') safe._noRequestedVideoRevision = noRequestedVideoRevision;
       if (result.reason === 'ambiguous_or_unrequested_video') safe._packSubsetRevision = packSubsetRevision;
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;

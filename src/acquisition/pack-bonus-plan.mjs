@@ -1,7 +1,7 @@
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import path from 'node:path';
-import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { isPackBonusVideo } from './pack-bonus-name.mjs';
+import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { isPackBonusVideo, isStandalonePackClip } from './pack-bonus-name.mjs';
 export { isPackBonusVideo } from './pack-bonus-name.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
@@ -152,6 +152,28 @@ export async function planPackBonuses({ request, detail, files, related,
   const selectedTargets = new Set();
   let selectedBytes=mainFiles.filter(f=>torrentFileKind(f.name)==='video').reduce((sum,f)=>sum+f.size,0);
   const skip = (file, reason) => skippedBonuses.push({ name: file.name, size: file.size, reason });
+  // A numbered file named after the OVA itself can be a regular requested
+  // episode. Its name can justify retrying Shoko, never selecting the file.
+  const requestedOvaFile = name => {
+    if (!['OVA', 'OAD'].includes(detail?.format) || isStandalonePackClip(name)) return false;
+    const stem = path.posix.basename(name, path.posix.extname(name)).replace(/^\s*\[[^\]]+\]\s*/u, '');
+    const match = /^(.+?[ ._-](?:OVA|OAD))[ ._-]+(\d{1,3})(?:v\d{1,2})?(?=$|[ ._-])/iu.exec(stem);
+    if (!match) return false;
+    const prefix = titleWords(match[1]).join(' ');
+    // An OVA release can use a reviewed same-edition alias with its year
+    // replaced by “OVA”. This only identifies which failed lookups to retry.
+    const yearSuffix = / \((?:19|20)\d{2}\)$/u.exec(detail.title)?.[0];
+    const work = prefix.replace(/ (?:ova|oad)$/u, '');
+    return [detail.title, ...requestedAliases].some(title => {
+      if (typeof title !== 'string') return false;
+      if (titleWords(title).join(' ') === prefix) return true;
+      return yearSuffix !== undefined && title.endsWith(yearSuffix) &&
+        titleWords(title.slice(0, -yearSuffix.length)).join(' ') === work;
+    }) &&
+      detail.episodes?.some(ep => ep.type === 'Episode' && ep.number === Number(match[2]) &&
+        request?.episodeIds?.includes(ep.id));
+  };
+  let requestedLookupUnavailable = false;
   const details = new Map();
   const bonusRelations = new Map();
   if (validId(request?.anidbId)) details.set(request.anidbId, detail);
@@ -167,7 +189,10 @@ export async function planPackBonuses({ request, detail, files, related,
   }
   for (const [index, file] of optional.entries()) {
     if (index >= 20) { skip(file, 'bonus_limit'); continue; }
-    if (stopped || Date.now() >= deadline) { skip(file, 'bonus_deadline'); continue; }
+    if (stopped || Date.now() >= deadline) {
+      requestedLookupUnavailable ||= requestedOvaFile(file.name);
+      skip(file, 'bonus_deadline'); continue;
+    }
     if (!validId(request?.anidbId) || typeof offlineLookup !== 'function') {
       skip(file, 'bonus_provider_unavailable'); continue;
     }
@@ -180,7 +205,13 @@ export async function planPackBonuses({ request, detail, files, related,
     const filename = path.posix.basename(file.name);
     if (filename.length > 255) { skip(file, 'invalid_bonus_file'); continue; }
     const preview = await read(() => offlineLookup({ filename }));
-    if (preview === expired) { skip(file, 'bonus_deadline'); continue; }
+    if (preview === expired) {
+      requestedLookupUnavailable ||= requestedOvaFile(file.name);
+      skip(file, 'bonus_deadline'); continue;
+    }
+    if (!preview || ![200, 204].includes(preview.status)) {
+      requestedLookupUnavailable ||= requestedOvaFile(file.name);
+    }
     const ref = preview?.release?.CrossReferences?.[0];
     const anidbId = ref?.AnidbAnimeID, episodeId = ref?.AnidbEpisodeID;
     if (!validId(anidbId) || !validId(episodeId) || evaluateOfflinePreview(preview, {
@@ -247,6 +278,10 @@ export async function planPackBonuses({ request, detail, files, related,
       episodeIds: [episodeId], kind, evidence: 'shoko_filename_prediction' });
   }
   for (const file of tentative.keys()) if (!proven.has(file)) mainFiles.push(file);
+  if (requestedLookupUnavailable && !mainFiles.some(file => torrentFileKind(file.name) === 'video' &&
+      !isOptionalClip(file.name) && !isStandalonePackClip(file.name))) {
+    return { state: 'held', reason: 'provider_unavailable' };
+  }
   const unprovenNames = new Set([...tentative.keys()].filter(file => !proven.has(file)).map(file => file.name));
   // Main identity may have been recovered from a bonus-looking name above.
   // Allocate optional slots only after the complete main/subtitle set is known.
