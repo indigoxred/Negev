@@ -21,6 +21,13 @@ const prepared = { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) }
   files: [{ name: 'Example - 01.mkv', size: 1_000 }],
   form: new FormData() };
 
+test('a busy torrent metadata reader is retried without classifying the release', async () => {
+  const result = await previewRequestCandidate({ requestId: 4, candidate,
+    readRequest: () => request, loadDetail: async () => detail,
+    prepare: async () => ({ state: 'busy' }) });
+  assert.equal(result.reason, 'metadata_reader_busy');
+});
+
 test('an explicit edition conflict also blocks independently registered candidates', async () => {
   let registeredReads = 0;
   const result = await previewRequestCandidate({ requestId: 4,
@@ -41,7 +48,8 @@ test('one original pack can reserve all independently registered OVA files and e
     readRequest: () => ({ ...request, linkedExtraWork: true, packOwnedEpisodeIds: owned }),
     loadDetail: async () => ({ ...detail, title: 'Example: Side Story', format: 'OVA' }),
     prepare: async () => ({ ...prepared, totalBytes: 3000, files: names.map(name => ({ name, size: 1000 })) }),
-    readRegisteredIdentity: async ({ file }) => {
+    readRegisteredIdentity: async ({ file, checkingPack }) => {
+      assert.equal(checkingPack, true);
       const i = names.indexOf(file.name);
       if (i === 1 && failure) return { state: 'held', reason: 'provider_unavailable' };
       return i < 2 && file.episodeIds[0] === 1001 + i ? (i === 0 ? 'A' : 'B').repeat(32) : null;

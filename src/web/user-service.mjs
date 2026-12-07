@@ -271,6 +271,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       evidenceTrusted: () => plexObserver?.isScopeCurrent() === true,
       cachedAvailable: target => fileProofs?.getCurrent(target).state === 'available' });
     const metadata = createMetadataLimiter();
+    // Keep one Prowlarr metainfo preview at a time without taking Shoko's slot.
+    const releaseMetainfo = createMetadataLimiter();
     const catalogueFetch = createCatalogueFetch({ fetchImpl, now });
     const cataloguePosters = createPosterReader({ fetchImpl: catalogueFetch, now });
     const shokoPosters = createShokoPosterReader({ baseUrl: shokoBaseUrl,
@@ -652,7 +654,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         verify: async expected =>
         evaluatePreview(await metadata.run(() => previewAniDbRelease({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, providerId: acquisition.shokoProviderId,
-          ed2k: expected.ed2k, size: expected.size, fetchImpl, timeoutMs: 5_000,
+          // Packed identity reads share the existing 30-second planning
+          // deadline. Allow a slow individual lookup to return exact proof.
+          ed2k: expected.ed2k, size: expected.size, fetchImpl,
+          timeoutMs: input.checkingPack ? 12_000 : 5_000,
         })), expected) }) : undefined;
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
@@ -694,7 +699,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         loadDetail: (input) => loadCurrentDetail(input), readEpisode: readCurrentEpisode,
         readRelatedTitles, readStoryRelations,
         releaseQueries,
-        prepare: (input) => metadata.run(() => prepareStoppedCandidate({
+        prepare: (input) => releaseMetainfo.run(() => prepareStoppedCandidate({
           baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
           indexerIds: prowlarr.indexerIds, ...input, fetchImpl,
         })),
