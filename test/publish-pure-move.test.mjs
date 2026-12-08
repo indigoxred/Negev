@@ -333,3 +333,26 @@ test('a replay waits for boundary mode before touching any file in a mixed-size 
     assert.deepEqual(result, { state: 'held', reason: 'ed2k_boundary_mode_unverified' });
   }, [{ name: 'Show/02.mkv', size: ED2K_CHUNK_SIZE, episodeIds: [1002] }]);
 });
+
+test('the registered byte check still guards a shortened physical file', async () => {
+  const name = 'Show/' + 'The Long English Title '.repeat(10) + ' - 02 [ABCD1234].mkv';
+  for (const correctBytes of [false, true]) {
+    const digest = ed2kBuffer(Buffer.from(correctBytes ? 'def' : 'wrong'));
+    await withPrepared(async ({ prepared, ledger, holdingRoot, importRoot, row }) => {
+      const mapped = prepared.files.find(file => file.name === name);
+      assert.match(mapped.publishedName, / - 02 \[ABCD1234\]/u);
+      assert.ok(Buffer.byteLength(path.posix.basename(mapped.publishedName), 'utf8') <= 230);
+      assert.equal(mapped.registeredEd2k, digest);
+      row.manifest = JSON.parse(JSON.stringify(row.manifest));
+      const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100 });
+      if (correctBytes) {
+        assert.equal(result.state, 'published_observed');
+        assert.equal(await readFile(path.join(importRoot, path.basename(prepared.holdingPath), mapped.publishedName), 'utf8'), 'def');
+      } else {
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.equal(row.status, 'prepared');
+        assert.equal(await readFile(path.join(prepared.holdingPath, mapped.publishedName), 'utf8'), 'def');
+      }
+    }, [{ name, size: 3, episodeIds: [1002], registeredEd2k: digest }]);
+  }
+});

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { validRegisteredEd2k } from './registered-single-release.mjs';
+import { validPublishedNames } from './published-file-name.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -37,12 +38,13 @@ function canonical(input) {
     names.add(file.name.toLowerCase());
     if (kind === 'video' && file.scope !== 'bonus') for (const id of file.episodeIds) episodes.add(id);
     files.push({ name: file.name, size: file.size,
+      ...(file.publishedName !== undefined ? { publishedName: file.publishedName } : {}),
       ...(file.registeredEd2k ? { registeredEd2k: file.registeredEd2k } : {}),
       ...(file.scope === 'bonus' ? { scope:'bonus',anidbId:file.anidbId,kind:file.kind } : {}),
       ...(kind === 'video' ? { episodeIds: [...file.episodeIds] } : {}),
       dev: file.dev, ino: file.ino, mtimeNs: file.mtimeNs });
   }
-  if (episodes.size < 1) return null;
+  if (episodes.size < 1 || !validPublishedNames(files)) return null;
   files.sort((a, b) => a.name.localeCompare(b.name, 'en'));
   const manifest = { attemptId: input.attemptId, torrentHash: input.torrentHash,
     stagingRoot: input.stagingRoot, holdingPath: input.holdingPath, files };

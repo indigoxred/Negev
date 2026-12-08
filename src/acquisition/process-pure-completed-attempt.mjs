@@ -16,7 +16,7 @@ const heldAfter = heldReporter('acquisition/process-pure-completed-attempt');
 // the private files before the watched import folder sees them.
 export async function processPureCompletedAttempt({ requests, acquisitions,
   pureMoves, attemptId, nowMs, stagingHostPath, qbitStagingRoot,
-  holdingRoot, importRoot, qbittorrent, fetchImpl = fetch,
+  holdingRoot, importRoot, publishedNameMaxBytes, qbittorrent, fetchImpl = fetch,
   renewQbittorrent,
   verifyStagingRoot, verifyHandoffMounts,
   stop = stopCompletedTorrent, prepare = preparePureMove } = {}) {
@@ -109,7 +109,7 @@ export async function processPureCompletedAttempt({ requests, acquisitions,
   ...completed.subtitles.map((file) => ({ name: file.name, size: file.size }))];
   const result = await prepare({ attemptId, torrentHash: attempt.torrentHash,
     stagingRoot: path.join(stagingHostPath, attempt.torrentHash),
-    holdingRoot, importRoot, files,
+    holdingRoot, importRoot, files, ...(publishedNameMaxBytes === undefined ? {} : { publishedNameMaxBytes }),
     recordIntent: (intent) => pureMoves.recordIntent({ ...intent, nowMs }) });
   if (result?.state !== 'prepared') return result ?? held('move_outcome_unknown');
   const saved = pureMoves.markPrepared({ attemptId, nowMs });

@@ -7,12 +7,14 @@ import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
 
-test('one saved torrent gets one durable move intent and publish transition', async () => {
+for (const publishedName of [undefined, 'Show/01 [negev-0123456789abcdef01234567].mkv'])
+test('one saved torrent gets one durable move intent and publish transition' +
+  (publishedName ? ' with a separate published name' : ''), async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-pure-ledger-'));
   const dbPath = path.join(root, 'state.sqlite');
   const hash = 'a'.repeat(40);
   const files = [{ name: 'Show/01.mkv', size: 3, episodeIds: [1001],
-    dev: '1', ino: '2', mtimeNs: '3' }];
+    dev: '1', ino: '2', mtimeNs: '3', ...(publishedName ? { publishedName } : {}) }];
   let attemptId;
   try {
     const requests = openRequestLedger(dbPath);
@@ -37,6 +39,10 @@ test('one saved torrent gets one durable move intent and publish transition', as
       files, nowMs: 205 };
     const ledger = openPureMoveLedger(dbPath);
     try {
+      for (const invalid of ['../01.mkv', 'other/01.mkv', 'Show/01.ass']) {
+        assert.throws(() => ledger.recordIntent({ ...input,
+          files: [{ ...files[0], publishedName: invalid }] }), /Invalid move intent/);
+      }
       assert.deepEqual(ledger.recordIntent(input), { state: 'recorded' });
       assert.deepEqual(ledger.recordIntent(input), { state: 'recorded' });
       assert.deepEqual(ledger.recordIntent({ ...input, files: [{ ...files[0], size: 4 }] }),
@@ -48,6 +54,7 @@ test('one saved torrent gets one durable move intent and publish transition', as
     const restarted = openPureMoveLedger(dbPath);
     try {
       assert.equal(restarted.getIntent(attemptId).status, 'prepared');
+      assert.deepEqual(restarted.getIntent(attemptId).manifest.files, files);
       assert.deepEqual(restarted.beginPublish({ attemptId, nowMs: 207 }),
         { state: 'publish_unknown', sendNow: true });
       assert.deepEqual(restarted.beginPublish({ attemptId, nowMs: 208 }),

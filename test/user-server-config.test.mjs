@@ -303,6 +303,15 @@ test('acquisition opt-in requires guarded providers and portable staging paths',
     NEGEV_STAGING_HOST_PATH: path.resolve('handoff', 'staging'),
     NEGEV_QBITTORRENT_STAGING_ROOT: '/NegevPure' };
   assert.equal(parseUserServerConfig(pureConfigured).acquisition.pureMode, true);
+  assert.equal(parseUserServerConfig(pureConfigured).acquisition.publishedNameMaxBytes, 230);
+  assert.equal(parseUserServerConfig({ ...pureConfigured,
+    NEGEV_PUBLISHED_NAME_MAX_BYTES: '220' }).acquisition.publishedNameMaxBytes, 220);
+  for (const limit of ['63', '248', '1e2', '220.0', '']) {
+    assert.throws(() => parseUserServerConfig({ ...pureConfigured,
+      NEGEV_PUBLISHED_NAME_MAX_BYTES: limit }), /NEGEV_PUBLISHED_NAME_MAX_BYTES/);
+  }
+  assert.throws(() => parseUserServerConfig({ ...configured,
+    NEGEV_PUBLISHED_NAME_MAX_BYTES: '220' }), /NEGEV_PUBLISHED_NAME_MAX_BYTES/);
   assert.throws(() => parseUserServerConfig({ ...pureConfigured,
     NEGEV_STAGING_HOST_PATH: configured.NEGEV_STAGING_HOST_PATH }), TypeError);
   assert.throws(() => parseUserServerConfig({ ...pureConfigured,

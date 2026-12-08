@@ -34,7 +34,7 @@ export async function processPurePublish({ attemptId, nowMs, pureMoves,
   if (row.status === 'moving') {
     const result = await prepare({ attemptId, torrentHash: manifest.torrentHash,
       stagingRoot: manifest.stagingRoot, holdingRoot, importRoot,
-      files: manifest.files,
+      files: manifest.files, resumeExisting: true,
       recordIntent: (intent) => pureMoves.recordIntent({ ...intent, nowMs }) });
     if (result?.state !== 'prepared') return result ?? held('move_outcome_unknown');
     const saved = pureMoves.markPrepared({ attemptId, nowMs });

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { validStagingSaveRoot } from '../acquisition/staging-save-path.mjs';
+import { DEFAULT_PUBLISHED_NAME_BYTES, validPublishedNameLimit } from '../acquisition/published-file-name.mjs';
 import { parsePlexWebUrl } from './public/plex-web-url.mjs';
 
 function baseUrl(value, label) {
@@ -372,7 +373,7 @@ export function parseUserServerConfig(env) {
   const prowlarr = prowlarrConfig(env, dataDir);
   const qbitSidecar = qbitSidecarConfig(env, dataDir, shokoImportFolderId);
   const acquisitionNames = ['NEGEV_STAGING_HOST_PATH', 'NEGEV_HOLDING_ROOT',
-    'NEGEV_PURE_MOVE',
+    'NEGEV_PURE_MOVE', 'NEGEV_PUBLISHED_NAME_MAX_BYTES',
     'NEGEV_QBITTORRENT_STAGING_ROOT', 'NEGEV_SHOKO_RELEASE_PROVIDER_ID',
     'NEGEV_ACQUISITION_IMPORT_PARENT', 'NEGEV_ACQUISITION_IMPORT_FOLDER_ID',
     'NEGEV_ACQUISITION_SHOKO_SOURCE_PATH',
@@ -409,6 +410,13 @@ export function parseUserServerConfig(env) {
     const shokoSourcePath = env.NEGEV_ACQUISITION_SHOKO_SOURCE_PATH;
     const qbitStagingRoot = env.NEGEV_QBITTORRENT_STAGING_ROOT;
     const pureMode = flag(env, 'NEGEV_PURE_MOVE', 'Invalid pure move flag');
+    const configuredNameLimit = env.NEGEV_PUBLISHED_NAME_MAX_BYTES;
+    const publishedNameMaxBytes = configuredNameLimit === undefined ? DEFAULT_PUBLISHED_NAME_BYTES :
+      Number(configuredNameLimit);
+    if (configuredNameLimit !== undefined && (!pureMode || !/^\d{2,3}$/.test(configuredNameLimit) ||
+        !validPublishedNameLimit(publishedNameMaxBytes))) {
+      throw new TypeError('NEGEV_PUBLISHED_NAME_MAX_BYTES needs pure move and a limit of 64 to 247 bytes');
+    }
     const shokoProviderId = env.NEGEV_SHOKO_RELEASE_PROVIDER_ID;
     const rawAllowedIds = env.NEGEV_ACQUISITION_ALLOWED_ANIDB_IDS;
     let allowedAnidbIds = null;
@@ -495,7 +503,7 @@ export function parseUserServerConfig(env) {
       importRoot: path.join(acquisitionImportParent, 'Negev'),
       shokoSourcePath, shokoSourceFolderId: acquisitionImportFolderId,
       shokoProviderId, allowedAnidbIds,
-      ...(pureMode ? { pureMode: true } : {}) };
+      ...(pureMode ? { pureMode: true, publishedNameMaxBytes } : {}) };
   } else if (acquisitionNames.some((name) => Object.hasOwn(env, name))) {
     throw new TypeError('Acquisition runtime is disabled');
   }

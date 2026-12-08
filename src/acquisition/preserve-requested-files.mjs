@@ -1,12 +1,12 @@
 import { lstat, mkdir, open, readdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { publishedFileName } from './published-file-name.mjs';
+import { subtitleAssociatedWithVideo } from './exclusive-subtitle-names.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 const held=reason=>({state:'held',reason});
 const same=(s,f)=>s?.isFile()&&!s.isSymbolicLink()&&s.size===BigInt(f.size)&&String(s.dev)===f.dev&&String(s.ino)===f.ino&&String(s.mtimeNs)===f.mtimeNs;
 const stat=async p=>{try{return await lstat(p,{bigint:true});}catch(e){if(e.code==='ENOENT')return null;throw e;}};
-const sidecarMatches=(video,subtitle)=>path.posix.dirname(video.name)===path.posix.dirname(subtitle.name)&&
-  path.posix.basename(subtitle.name).startsWith(path.posix.parse(video.name).name+'.');
 async function sync(dir){if(process.platform==='win32')return;const h=await open(dir,constants.O_RDONLY|(constants.O_DIRECTORY??0));try{await h.sync();}finally{await h.close();}}
 async function safePath(root,name,create=false){
  const parts=name.split('/');if(parts.some(p=>!p||p==='.'||p==='..')||/[\\\0\r\n]/.test(name)||path.posix.isAbsolute(name))throw Error('unsafe path');
@@ -32,7 +32,10 @@ async function validSubset(root,files){
 export async function preserveRequestedFiles({manifest,source,destination,fileId,recheck,renameFile}){
  const videos=manifest.files.filter(f=>Array.isArray(f.episodeIds));const main=videos.filter(f=>f.scope!=='bonus');
  if(main.length!==1)return held('recovery_ineligible');
- const files=manifest.files.filter(f=>f===main[0]||torrentFileKind(f.name)==='subtitle'&&sidecarMatches(main[0],f)&&!videos.some(v=>v.scope==='bonus'&&sidecarMatches(v,f)))
+ const files=manifest.files.filter(file => file===main[0] || torrentFileKind(file.name)==='subtitle' &&
+   subtitleAssociatedWithVideo(file.name,main[0].name) &&
+   !videos.some(video => video.scope==='bonus' && subtitleAssociatedWithVideo(file.name,video.name)))
+  .map(file => ({ ...file, name: publishedFileName(file) }))
   .sort((a,b)=>Number(Array.isArray(a.episodeIds))-Number(Array.isArray(b.episodeIds))||a.name.localeCompare(b.name));
  if(files.some(f=>!Number.isSafeInteger(f.size)||f.size<1||![f.dev,f.ino,f.mtimeNs].every(v=>typeof v==='string'&&/^\d+$/.test(v))))return held('published_tree_changed');
  try{

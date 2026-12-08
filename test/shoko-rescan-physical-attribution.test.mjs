@@ -540,7 +540,7 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
 }
 
 async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 12,
-  physicalFileCount = 1 } = {}) {
+  physicalFileCount = 1, publishedName } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-rescan-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -557,7 +557,7 @@ async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 
   const files = Array.from({ length: count }, (_, i) => ({
     name: `group/episode-${String(i + 1).padStart(2, '0')}.mkv`,
     size: 1000 + i, episodeIds: [1001 + i],
-    dev: '1', ino: String(i + 2), mtimeNs: '3',
+    dev: '1', ino: String(i + 2), mtimeNs: '3', ...(i === 0 && publishedName ? { publishedName } : {}),
   }));
   const { attemptId } = acquisition.reserve({ requestId: submitted.requestId,
     candidate, episodeIds: files.flatMap((file) => file.episodeIds),
@@ -980,3 +980,35 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses, slowDire
     }
   });
 }
+
+test('a shortened publication uses its physical basename while retaining its original rescan key', async () => {
+  const publishedName = 'group/episode-01 [negev-0123456789abcdef01234567].mkv';
+  const x = await fixture({ count: 1, publishedName });
+  try {
+    const [file] = x.files;
+    const basename = path.posix.basename(publishedName);
+    const anime = path.join(x.root, 'Anime');
+    await mkdir(anime);
+    await rename(path.join(x.root, 'original.mkv'), path.join(anime, basename));
+    const lookups = [];
+    const [item] = x.rescan.listDue({ nowMs: 1000000 });
+    assert.equal(item.manifest.files[0].publishedName, publishedName);
+    const result = await processShokoRescan({ item, ledger: x.rescan, nowMs: 1000000,
+      importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
+      readQueue: async () => ({ state: 'queue_idle_unverified' }),
+      readFile: async ({ sourcePath }) => {
+        lookups.push(sourcePath);
+        return sourcePath === '/' + basename ? [{ ID: 81, Size: file.size,
+          Locations: [{ AbsolutePath: '/pure/Anime/' + basename, IsAccessible: true }],
+          SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }],
+        }] : [];
+      },
+      rescan: async () => assert.fail('already linked'),
+      verifyPlex: async ({ fileId }) => ({ state: 'available', fileId }) });
+    assert.equal(result.state, 'linked', JSON.stringify(result));
+    assert.ok(lookups.includes('/' + basename));
+    assert.ok(lookups.some(value => value.startsWith('/pure/Import/') && value.endsWith(publishedName)));
+    assert.equal(x.rescan.getFile(x.attemptId, file.name).fileId, 81);
+    assert.equal(x.rescan.getFile(x.attemptId, publishedName), null);
+  } finally { await x.close(); }
+});

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { publishedFileName } from './published-file-name.mjs';
 
 const validId = value => Number.isSafeInteger(value) && value > 0;
 const validIds = ids => Array.isArray(ids) && ids.length <= 10 &&
@@ -12,7 +13,7 @@ const validPath = value => typeof value === 'string' && value.length <= 4096 &&
 export async function findMovedShokoFile({ previous, initialMatches, priorFileId,
   video, sourcePath, includeSource, appRoot, canRead, readFile, findFileIds, readFileById, refreshNominations,
   exactLink, physicallyMatches }) {
-  const basename = path.posix.basename(video.name);
+  const basename = path.posix.basename(publishedFileName(video));
   const candidate = (file, allowRename = false) => {
     if (!validId(file?.ID) || !validId(file.Size) || !Array.isArray(file.Locations) ||
         file.Locations.length > 20 || !Array.isArray(file.SeriesIDs)) return undefined;

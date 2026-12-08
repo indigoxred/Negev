@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { ed2kFile, ED2K_CHUNK_SIZE } from '../identity/ed2k.mjs';
 import { validRegisteredEd2k } from './registered-single-release.mjs';
+import { publishedFileName, validPublishedNames } from './published-file-name.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -24,8 +25,9 @@ async function syncDirectory(directory) {
 }
 
 async function findPureMoveTreeFiles(root, files) {
-  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_TORRENT_FILES) return null;
-  const expected = new Map(files.map((file) => [file.name, file]));
+  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_TORRENT_FILES ||
+      !validPublishedNames(files)) return null;
+  const expected = new Map(files.map((file) => [publishedFileName(file), file]));
   const expectedDirs = new Set();
   for (const name of expected.keys()) {
     const parts = name.split('/');
@@ -46,10 +48,10 @@ async function findPureMoveTreeFiles(root, files) {
         if (!await walk(target, name, depth + 1)) return false;
       } else if (stat.isFile()) {
         const file = expected.get(name);
-        if (!file || found.has(name) || stat.size !== BigInt(file.size) ||
+        if (!file || found.has(file.name) || stat.size !== BigInt(file.size) ||
             String(stat.dev) !== file.dev || String(stat.ino) !== file.ino ||
             String(stat.mtimeNs) !== file.mtimeNs) return false;
-        found.add(name);
+        found.add(file.name);
       } else return false;
     }
     return true;
@@ -156,7 +158,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   const witnesses = [];
   for (const file of checkedFiles) {
     if (file.registeredEd2k !== undefined && !validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
-    const pathname = path.join(manifest.holdingPath, ...file.name.split('/'));
+    const pathname = path.join(manifest.holdingPath, ...publishedFileName(file).split('/'));
     try {
       signal?.throwIfAborted();
       const stat = await pathStatus(pathname);
@@ -207,7 +209,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
     // by Shoko after publication, including releases with subdirectories.
     const directories = new Set();
     for (const file of manifest.files) {
-      const parts = file.name.split('/');
+      const parts = publishedFileName(file).split('/');
       for (let i = 1; i < parts.length; i++) {
         directories.add(path.join(manifest.holdingPath, ...parts.slice(0, i)));
       }

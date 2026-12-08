@@ -78,3 +78,32 @@ test('a changed mixed file, unrelated recovery destination or source symlink can
   assert.equal(await readFile(path.join(f.source,'Trailer.mkv'),'utf8'),'bonus');
  }
 });
+
+test('mixed preservation keeps the shortened main video with its unambiguous Subs sidecar', async t => {
+  const f = await mixedFixture(t);
+  const { rename } = await import('node:fs/promises');
+  const [main, subtitle, bonus] = f.manifest.files;
+  const physical = 'Film S01E01 [negev-0123456789abcdef01234567]';
+  main.publishedName = physical + '.mkv';
+  await rename(path.join(f.source, main.name), path.join(f.source, main.publishedName));
+  const before = subtitle.name;
+  await mkdir(path.join(f.source, 'Subs'));
+  subtitle.name = 'Subs/' + before;
+  subtitle.publishedName = 'Subs/' + physical + '.eng.srt';
+  await rename(path.join(f.source, before), path.join(f.source, subtitle.publishedName));
+  // This subtitle can refer to the main, or to the bonus with a longer stem.
+  // It must stay out of the main-only recovery even with a matching filename.
+  bonus.publishedName = bonus.name;
+  bonus.name = 'Film.Trailer.mkv';
+  const ambiguous = 'Subs/Film.Trailer.eng.srt';
+  await writeFile(path.join(f.source, ambiguous), 'ambiguous');
+  const stat = await lstat(path.join(f.source, ambiguous), { bigint: true });
+  f.manifest.files.push({ name: ambiguous, size: Number(stat.size),
+    dev: String(stat.dev), ino: String(stat.ino), mtimeNs: String(stat.mtimeNs) });
+  assert.equal((await preserveUnrecognizedTree(f)).state, 'preserved');
+  assert.equal(await readFile(path.join(f.destination, main.publishedName), 'utf8'), 'main');
+  assert.equal(await readFile(path.join(f.destination, subtitle.publishedName), 'utf8'), 'sub');
+  assert.equal(await readFile(path.join(f.source, ambiguous), 'utf8'), 'ambiguous');
+  assert.equal(await readFile(path.join(f.source, bonus.publishedName), 'utf8'), 'bonus');
+  assert.equal((await preserveUnrecognizedTree(f)).state, 'preserved');
+});

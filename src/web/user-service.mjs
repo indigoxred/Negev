@@ -1571,7 +1571,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         verifyStagingRoot, verifyShokoSource, realpathImpl,
         shokoProviderId, shokoSourcePath, allowedAnidbIds,
         ownershipGate, readPacer,
-        pureMode = false } = {}) {
+        pureMode = false, publishedNameMaxBytes } = {}) {
         if (stopping || acquisitionRuntime) {
           throw new Error('Acquisition workers unavailable');
         }
@@ -1606,7 +1606,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         acquisitionRuntime = openAcquisitionRuntime({ enabled: true,
           readinessGate:()=>recent && recent.getBaselineState()!=='ready'?{state:'held',reason:'recent_baseline_required'}:{state:'ready'},
           dbPath, requests, acquisitions, handoffs, pureMoves,
-          recognitionRecoveries, shokoRescans, pureMode,
+          recognitionRecoveries, shokoRescans, pureMode, publishedNameMaxBytes,
           qbBaseUrl, sessionGate,
           stagingHostPath, qbitStagingRoot, holdingRoot, importRoot,
           inspectMounts, verifyStagingRoot, verifyShokoSource,

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { publishedFileName } from './published-file-name.mjs';
 import { validMount } from '../availability/known-card-availability.mjs';
 import { observeShokoUnrecognized } from './observe-shoko-unrecognized.mjs';
 import { preserveUnrecognizedTree } from './preserve-unrecognized-tree.mjs';
@@ -42,7 +43,7 @@ export async function processRecognitionRecovery({ attemptId, recovery,
     return held('move_intent_conflict');
   }
   const name = `negev-${attemptId}-${manifest.torrentHash.slice(0, 16)}`;
-  const local = path.join(importRoot, name, ...video.name.split('/'));
+  const local = path.join(importRoot, name, ...publishedFileName(video).split('/'));
   const relative = path.relative(shokoMount.localRoot, local);
   const childRelative = path.relative(path.join(importRoot,name),local);
   if (!childRelative || childRelative === '..' || childRelative.startsWith(`..${path.sep}`) || path.isAbsolute(childRelative)) return held('published_file_outside_tree');
