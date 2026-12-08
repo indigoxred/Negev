@@ -946,8 +946,10 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
   const chosen = { ...candidate, title: 'Example - S01-S02+OVA', size: 5000, seeders: 10, evidence: 'unverified' };
   const related = async () => ({ state: 'related_titles', anidbId: 42,
     items: [{ anidbId: 43, title: 'Example Season 2', relation: 'Sequel' }] });
+  const bonusOptions = { readBonusOwnership: async () => ({ state: 'missing' }),
+    readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }) };
   const offline = wrong => async ({ filename }) => {
-    const id = filename.endsWith('E01.mkv') ? 1001 : 1002;
+    const id = filename.includes('S00') ? 1023 : filename.endsWith('E01.mkv') ? 1001 : 1002;
     const animeId = wrong ? 43 : 42;
     return { status: 200, release: { ProviderName: 'Offline Importer', IsCorrupted: false,
       OriginalFilename: filename, ID: `offline://${animeId}-${id}`,
@@ -976,11 +978,12 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
     throw new Error(endpoint);
   };
   await withLedgers(async ({ request, dbPath }) => {
-    const detail = { ...baseDetail, page: 1, nextPage: null,
-      episodes: baseDetail.episodes.map(episode => ({ ...episode, title: 'Episode' })) };
+    const detail = { ...baseDetail, page: 1, nextPage: null, total: 3,
+      episodes: [...baseDetail.episodes.map(episode => ({ ...episode, title: 'Episode' })),
+        { id: 1023, number: 1, type: 'Special', title: 'Story extra' }] };
     const preview = await previewRequestCandidate({ requestId: request.id, candidate: chosen,
       readRequest: () => request, loadDetail: async () => detail,
-      readRelatedTitles: related, offlineLookup: offline(false),
+      readRelatedTitles: related, offlineLookup: offline(false), ...bonusOptions,
       prepare: async () => ({ state: 'prepared_stopped', files: live, version: 'v1',
         expected: { hash: original.hash }, totalBytes: 5000 }) });
     assert.equal(preview.state, 'preflight', JSON.stringify(preview));
@@ -992,10 +995,13 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
           prowlarrFetch: prowlarr(descriptor), qbittorrentFetch: qbittorrent }),
         candidate: chosen, detail, searchQuery: preview.searchQuery, expectedHash: preview.torrentHash,
         plannedFiles: preview.files, episodeIds: preview.episodeIds, readRelatedTitles: related,
-        offlineLookup: offline(wrong), ...submission,
+        offlineLookup: offline(wrong), ...bonusOptions, ...submission,
       });
       assert.equal((await run(original, true)).reason, 'shoko_preview_wrong_identity');
       assert.equal((await run(changed, false)).reason, 'preflight_torrent_changed');
+      const staleBonus = { ...ledger, getRecordedBonusPlan: () => ({ state: 'planned',
+        files: [{ name: names[4], size: 1000, anidbId: 42, episodeIds: [1023], kind: 'special' }] }) };
+      assert.equal((await run(original, false, { ledger: staleBonus })).reason, 'bonus_plan_mismatch');
       assert.equal(added, 0);
       const processor = createAcquisitionRequestProcessor({ readRequest: () => ({ ...request, title: 'Example' }),
         loadDetail: async () => detail, readRelatedTitles: related, offlineLookup: offline(false),
