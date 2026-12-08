@@ -21,7 +21,8 @@ test('completed automatic discovery retrieves bounded pack buckets before episod
  assert.ok(calls.length<=16);assert.ok(calls.every(x=>x.limit<=50));assert.ok(found.items.length<=50);
 });
 test('pack retrieval queries remain same-ID hints with the existing length bound',()=>{
- assert.deepEqual(queries.trustedPackQueries?.('Canonical Title',['Official Alias']),['Canonical Title batch','Official Alias batch']);
+ assert.deepEqual(queries.trustedPackQueries?.('Canonical Title',['Official Alias']),['Canonical Title Season 1','Canonical Title S01',
+  'Official Alias Season 1','Official Alias S01','Canonical Title batch','Official Alias batch']);
  assert.deepEqual(queries.trustedPackQueries?.('x'.repeat(119)),[]);
 });
 test('episode zero is optional only in explicit standalone coordinates, not words, hashes or ordinary episodes',()=>{

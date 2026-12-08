@@ -157,11 +157,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (automaticPacks) queries=[...new Set([
       ...trustedPackQueries(detail.title, aliases), ...queries])].slice(0,16);
     const refinement = refineResidual && automaticPacks && !request.monitorFuture &&
-      target?.type === 'Episode' && queries.length < 16 ?
+      target?.type === 'Episode' ?
       trustedResidualEpisodeQuery(detail.title, aliases, target.number) : null;
     if (refinement) {
       targetByQuery.set(refinement, target);
-      queries = [...new Set([...queries, refinement])];
+      queries = [...queries.filter(query => query !== refinement).slice(0, 15), refinement];
     }
     const buckets = [];
     const refinedKeys = new Set();

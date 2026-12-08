@@ -124,6 +124,11 @@ export function episodeNumbers(name) {
   for (const match of stem.matchAll(/_(0*[1-9]\d{0,3})_(?=\[(?:DVD|BD|WEB|1080p|720p)\])/gi)) {
     matches.push({ type: 'Episode', digits: match[1] });
   }
+  // Some packs keep the title delimiter but replace both spaces with underscores.
+  // Require a media tag so a bare underscore number remains unnumbered.
+  for (const match of stem.matchAll(/_-_(0*[1-9]\d{0,2})(?:v\d{1,2})?_(?=\((?:\d{1,2}bit_)?(?:(?:DVD|BD|WEB)(?:(?:480|576|720|1080|2160)p)?|(?:720|1080)p)(?=[ ._)-]|$))/gi)) {
+    matches.push({ type: 'Episode', digits: match[1] });
+  }
   const checksumEpisode = /_ep(0*[1-9]\d{0,2})_\([a-f0-9]{8}\)$/iu.exec(stem);
   if (checksumEpisode) {
     const context = path.posix.join(path.posix.dirname(name), stem.slice(0, checksumEpisode.index));

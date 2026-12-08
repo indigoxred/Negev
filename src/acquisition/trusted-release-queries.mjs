@@ -72,6 +72,16 @@ export function trustedPackQueries(title, aliases = []) {
   // Spell it out for retrieval while preserving the original identity names.
   const canonical = queries[0] === title ? title : '';
   const numbered = /^(.+[^\s]) ([2-9]|[1-9]\d)$/u.exec(canonical);
+  const base = withoutCatalogueYear(canonical);
+  if (base && !/\d|\b(?:season|part|volume|episode|final)\b/iu.test(base)) {
+    // First-season labels are retrieval hints even when the catalogue has
+    // no season suffix. Keep these outside trustedIdentityTitles.
+    const names = [...new Set(trustedIdentityTitles(title, aliases)
+      .map(withoutCatalogueYear).filter(name => name && !/\d|\b(?:season|part|volume|episode|final)\b/iu.test(name)))];
+    const first = names.slice(0, 2).flatMap(name => [`${name} Season 1`, `${name} S01`])
+      .filter(query => query.length <= 120);
+    return [...first, ...batches];
+  }
   if (!numbered || !/\p{L}/u.test(numbered[1]) ||
       /\b(?:season|part|volume|episode)$/iu.test(numbered[1])) return batches;
   const precise = `${numbered[1]} Season ${numbered[2]}`;
