@@ -206,9 +206,11 @@ const tick=()=>new Promise(r=>setTimeout(r,20));const until=async fn=>{for(let i
  const hiddenUntouched=!inspected.includes('hidden9');
  rows()[3].scrollIntoView();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await until(()=>rows()[3].textContent.includes('AniDB episode'));
  const unknownGrey=rows()[2].querySelector('.registration-unknown')!==null&&!rows()[2].classList.contains('release-anidb-match');
+ const unknownExplained=rows()[2].textContent.includes('This release may stay pending if file identity cannot be verified.')&&
+   !rows()[1].textContent.includes('This release may stay pending');
  const mixedGrey=!rows()[3].classList.contains('release-anidb-match')&&rows()[3].querySelector('.registration-unknown')!==null;
  dialog.close();await tick();const before=inspected.length;await tick();await tick();const closedStops=inspected.length===before;
- document.querySelector('#result').textContent=JSON.stringify({likelyGreen,noDetailsNeeded,verified,unknownGrey,mixedGrey,hiddenUntouched,serial:maxInFlight===1,paced:inspectedAt.slice(1).every((t,i)=>t-inspectedAt[i]>=1000),readOnly:commands.every(x=>x==='inspect'),closedStops});
+ document.querySelector('#result').textContent=JSON.stringify({likelyGreen,noDetailsNeeded,verified,unknownGrey,unknownExplained,mixedGrey,hiddenUntouched,serial:maxInFlight===1,paced:inspectedAt.slice(1).every((t,i)=>t-inspectedAt[i]>=1000),readOnly:commands.every(x=>x==='inspect'),closedStops});
 })().catch(e=>document.querySelector('#result').textContent='ERROR '+e.message);
 </script>`;
   const file=join(dir,'test.html');writeFileSync(file,html);
@@ -221,7 +223,7 @@ const tick=()=>new Promise(r=>setTimeout(r,20));const until=async fn=>{for(let i
   let nextId=0;const pending=new Map();socket.addEventListener('message',e=>{const m=JSON.parse(e.data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);m.error?p.reject(Error(m.error.message)):p.resolve(m.result);});
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++nextId;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
   let result='pending';for(let i=0;i<250;i++){result=(await send('Runtime.evaluate',{expression:"document.querySelector('#result')?.textContent",returnByValue:true})).result.value;if(result&&result!=='pending')break;await wait(100);}
-  assert.ok(result&&result!=='pending'&&!result.startsWith('ERROR'),result);assert.deepEqual(JSON.parse(result),{likelyGreen:true,noDetailsNeeded:true,verified:true,unknownGrey:true,mixedGrey:true,hiddenUntouched:true,serial:true,paced:true,readOnly:true,closedStops:true});
+  assert.ok(result&&result!=='pending'&&!result.startsWith('ERROR'),result);assert.deepEqual(JSON.parse(result),{likelyGreen:true,noDetailsNeeded:true,verified:true,unknownGrey:true,unknownExplained:true,mixedGrey:true,hiddenUntouched:true,serial:true,paced:true,readOnly:true,closedStops:true});
  }finally{socket?.close();if(child){child.kill();await closed;}rmSync(dir,{recursive:true,force:true});}
 });
 

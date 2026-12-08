@@ -124,6 +124,10 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
           confirmed=preview.registration==='confirmed';
           likely=['confirmed','likely'].includes(preview.registration);
         }
+        if (!confirmed && !['already_available', 'owned_unverified'].includes(preview.selectionStatus)) {
+          body.append(element('p',
+            'Negev verifies downloaded files before adding them to Plex. This release may stay pending if file identity cannot be verified.', 'muted'));
+        }
         for(const file of preview.subtitles??[])body.append(sizedFile(file,'subtitle'));
         if(preview.bonusFiles?.length){
           body.append(element('p', extraCoverage ? 'Identified extra files' : 'Optional bonuses · separate from season coverage', 'muted'));

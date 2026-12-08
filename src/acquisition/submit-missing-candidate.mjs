@@ -8,6 +8,7 @@ import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
@@ -60,7 +61,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
   readRegisteredIdentity, inspectCorrespondence,
-  allowRestrictedBonuses = false, packGroup, requireCompletePack = false,
+  allowRestrictedBonuses = false, packGroup, requireCompletePack = false, requireSeasonPartition = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
   renewQbittorrent, authorizeRequest,
   firstTimePolicy = 'strict', legacyCopy = false, now = Date.now, prowlarr, qbittorrent }) {
@@ -143,7 +144,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
-  if (!requiresRegistered && (!identityQuery || !verifiedIdentity && !offlineLookup)) return held('release_title_mismatch');
+  const partitionTitleHint = !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
+    ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null;
+  if (!requiresRegistered && (!identityQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup)) {
+    return held('release_title_mismatch');
+  }
   if (typeof qbittorrent.verifyStagingRoot === 'function') {
     let staging;
     try { staging = await qbittorrent.verifyStagingRoot(); }
@@ -161,7 +166,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   const torrentChanged = expectedHash !== undefined &&
     prepared.expected.hash.toLowerCase() !== expectedHash.toLowerCase();
-  if (requiresRegistered && torrentChanged) {
+  if ((requiresRegistered || requireSeasonPartition) && torrentChanged) {
     return held('preflight_torrent_changed');
   }
   if (episodeIds !== undefined && (!Array.isArray(episodeIds) || !episodeIds.length ||
@@ -208,17 +213,22 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const mainPrepared={...prepared,files:bonus.mainFiles};
   // Re-derive the episode map from the fetched descriptor even when the
   // caller supplies a reviewed plan. Never trust submitted exclusions.
+  const planInput = { request: episodeIds === undefined ? request : { ...request, episodeIds },
+    detail, prepared: mainPrepared, releaseTitle: candidate.title, trustedTitle: identityQuery,
+    allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) };
+  const seasonPartition = !requiresRegistered && !shortTarget
+    ? await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null;
+  if (seasonPartition?.state === 'held') return inspectionResult(seasonPartition);
+  if ((requireSeasonPartition || partitionTitleHint) && !seasonPartition) return held('preflight_mapping_changed');
   const mapped = requiresRegistered
     ? await planRegisteredCandidate({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity, regularPack })
     : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
-    await planWithStandaloneSpecialPrediction({ request: episodeIds === undefined ? request : { ...request, episodeIds }, detail, prepared:mainPrepared,
-    releaseTitle: candidate.title, trustedTitle: identityQuery,
-    allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) }, offlineLookup);
+    seasonPartition ?? await planWithStandaloneSpecialPrediction(planInput, offlineLookup);
   if (requiresRegistered && !mapped) return held('provider_unavailable');
   if (requiresRegistered && mapped.state === 'held') return inspectionResult(mapped);
   if (requiresRegistered && hasReleaseEditionConflict({ detail, trustedTitles: aliases,
     files: mapped.plannedFiles })) return held('related_installment_mismatch');
-  if(readRelatedTitles){
+  if(readRelatedTitles && !seasonPartition){
     const checked = await checkRelatedPackInstallment({ anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
       specialTargets: requestedSpecialTargets(detail, request.anidbId, request.episodeIds),
@@ -283,7 +293,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if (verifySelectedIdentity) {
     const unverified = await verifySelectedIdentity();
     if (unverified) return inspectionResult(unverified);
-  } else if (!requiresRegistered && (sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed')) {
+  } else if (!requiresRegistered && !seasonPartition &&
+      (sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed')) {
     if (typeof offlineLookup !== 'function') {
       return held(absolute && scope.reason === 'provider_unavailable' ? 'provider_unavailable' :
         absolute ? 'absolute_numbering_unverified' : 'release_title_mismatch');

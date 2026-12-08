@@ -21,6 +21,71 @@ const prepared = { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) }
   files: [{ name: 'Example - 01.mkv', size: 1_000 }],
   form: new FormData() };
 
+const firstSeasonFiles = ['Season 1/Example S01E01.mkv', 'Season 1/Example S01E02.mkv'];
+const secondSeasonFiles = ['Season 2/Example S02E01.mkv', 'Season 2/Example S02E02.mkv'];
+const mixedSeasonFiles = [...firstSeasonFiles, ...secondSeasonFiles, 'Specials/Example S00E03.mkv'];
+
+function previewSeasonPartition({ season = 1, files = mixedSeasonFiles, picks = [1, 2],
+  releaseTitle = '[Group] Example - S01-S02+OVA [BD]', predict, withRelations = true } = {}) {
+  const animeId = season === 1 ? 42 : 43;
+  const title = season === 1 ? 'Example' : 'Example Season 2';
+  const episodes = detail.episodes.map(row => ({ ...row, id: season * 1000 + row.number }));
+  return previewRequestCandidate({ requestId: 4, candidate: { ...candidate, title: releaseTitle },
+    readRequest: () => ({ ...request, anidbId: animeId, episodeIds: picks.map(n => season * 1000 + n) }),
+    loadDetail: async () => ({ ...detail, anidbId: animeId, title, episodes }),
+    releaseQueries: async () => [],
+    ...(withRelations ? { readRelatedTitles: async () => ({ state: 'related_titles', anidbId: animeId,
+      items: [season === 1 ? { anidbId: 43, title: 'Example Season 2', relation: 'Sequel' } :
+        { anidbId: 42, title: 'Example', relation: 'Prequel' }] }) } : {}),
+    prepare: async () => ({ ...prepared, files: files.map(name => ({ name, size: 1000 })) }),
+    offlineLookup: async ({ filename }) => {
+      const [, s, e] = /(?:S(0[12]))?E(0[12])/iu.exec(filename) ?? [];
+      const source = s ? Number(s) : season;
+      const id = source * 1000 + Number(e);
+      if (predict) return predict({ filename, id });
+      const owner = source === 1 ? 42 : 43;
+      return { status: 200, release: { ProviderName: 'Offline Importer', IsCorrupted: false,
+        OriginalFilename: filename, ID: `offline://${owner}-${id}`,
+        CrossReferences: [{ AnidbAnimeID: owner, AnidbEpisodeID: id, PercentageStart: 0, PercentageEnd: 100 }] } };
+    } });
+}
+
+test('a mixed franchise descriptor plans only the independently corroborated season', async () => {
+  for (const season of [1, 2]) {
+    const result = await previewSeasonPartition({ season });
+    assert.equal(result.state, 'preflight', JSON.stringify(result));
+    const planned = season === 1 ? firstSeasonFiles : secondSeasonFiles;
+    assert.deepEqual(result.files.map(file => file.name), planned);
+    assert.deepEqual(result.episodeIds, [season * 1000 + 1, season * 1000 + 2]);
+    assert.deepEqual(result.filesToExclude.map(file => file.name),
+      mixedSeasonFiles.filter(name => !planned.includes(name)));
+  }
+});
+
+test('season partitions keep extras and requested subsets physically separate', async () => {
+  const files = ['Season 1/Example E01.mkv', 'Season 1/Example E02.mkv',
+    'Specials/Example S00E03.mkv', 'Specials/Example S00E03.ass'];
+  const result = await previewSeasonPartition({ files, picks: [2], releaseTitle: 'Example Season 1 [BD]' });
+  assert.equal(result.state, 'preflight', JSON.stringify(result));
+  assert.deepEqual(result.files.map(file => file.name), [files[1]]);
+  assert.deepEqual(result.filesToExclude.map(file => file.name), [files[0], files[2], files[3]]);
+});
+
+test('a season partition cannot clear ambiguous scope or missing independent evidence', async () => {
+  for (const input of [
+    { files: [...mixedSeasonFiles, 'Season 1/Example S02E01.mkv'] },
+    { files: [...mixedSeasonFiles, 'Season 1/[Other] Example S01E01.mkv'] },
+    { files: [...mixedSeasonFiles, 'Example - 01.mkv'] },
+    { files: [...mixedSeasonFiles, 'Season 1/Example S01E01-E02.mkv'] },
+    { files: [...mixedSeasonFiles, 'readme.exe'] },
+    { withRelations: false },
+    { predict: () => ({ status: 204 }) },
+    { releaseTitle: 'Example Season 2 [BD]' },
+  ]) {
+    assert.equal((await previewSeasonPartition(input)).state, 'held', JSON.stringify(input));
+  }
+});
+
 test('a busy torrent metadata reader is retried without classifying the release', async () => {
   const result = await previewRequestCandidate({ requestId: 4, candidate,
     readRequest: () => request, loadDetail: async () => detail,

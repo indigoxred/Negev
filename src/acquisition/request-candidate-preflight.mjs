@@ -6,6 +6,7 @@ import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
@@ -92,12 +93,14 @@ export async function previewRequestCandidate({ requestId, candidate,
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
+  const partitionTitleHint = !firstQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
+    ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null;
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
     canSearchRegisteredPack(request, detail);
   const requireRegistered = registeredEpisodeIds?.length > 0;
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
-  if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
+  if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
       !canProbeRegularPack) return held('release_title_mismatch');
   let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];
   if (!sourceQuery) return held('query_too_long');
@@ -158,7 +161,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   if (includeFileListing && Array.isArray(prepared.files) && prepared.files.length <= MAX_TORRENT_FILES) {
     inspectedFiles = prepared.files.map(file => ({name:file.name,size:file.size,type:torrentFileKind(file.name)}));
   }
-  if ((!firstQuery || !verifiedIdentity && !offlineLookup) && !matchRegistered && !canProbeRegularPack) {
+  if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !matchRegistered && !canProbeRegularPack) {
     return held('release_title_mismatch');
   }
   let extensions;
@@ -178,13 +181,24 @@ export async function previewRequestCandidate({ requestId, candidate,
     allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
   const mainPrepared = { ...prepared, files: bonus.mainFiles ?? [] };
   if (offlineLookup) offlineCache ??= new Map();
-  let plan = bonus.state === 'held' ? bonus : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
-    await planWithStandaloneSpecialPrediction({ request, detail, prepared: mainPrepared,
+  const planInput = { request, detail, prepared: mainPrepared,
     releaseTitle: candidate.title, trustedTitle: firstQuery,
-    allowTitleMetadataVariation: !verifiedIdentity }, offlineLookup, offlineCache);
+    allowTitleMetadataVariation: !verifiedIdentity };
+  const seasonPartition = bonus.state !== 'held' && !shortTarget && !requireRegistered
+    ? await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases,
+      offlineLookup, offlineCache, maxElapsedMs: maxFilenamePreviewMs }) : null;
+  const partitionHold = seasonPartition?.state === 'held'
+    ? { ...seasonPartition, ...(inspectedFiles ? { inspectedFiles } : {}) } : null;
+  const plannedPartition = seasonPartition?.state === 'planned_targets' ? seasonPartition : null;
+  if (partitionTitleHint && !seasonPartition) return held('release_title_mismatch');
+  if (partitionHold && ((!matchRegistered && !canProbeRegularPack) ||
+      !['provider_unavailable', 'metadata_reader_busy', 'offline_lookup_inconclusive',
+        'related_installment_mismatch'].includes(partitionHold.reason))) return partitionHold;
+  let plan = bonus.state === 'held' ? bonus : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
+    plannedPartition ?? await planWithStandaloneSpecialPrediction(planInput, offlineLookup, offlineCache);
   let relatedResult;
   let regularPack = false;
-  if (readRelatedTitles && bonus.state !== 'held' &&
+  if (readRelatedTitles && !plannedPartition && bonus.state !== 'held' &&
       mainPrepared.files.some(file => torrentFileKind(file.name) === 'video')) {
     const relationEvidence = { anidbId: request.anidbId,
       requestedTitle: detail.title, requestedAliases: aliases, related, releaseTitle: candidate.title,
@@ -225,6 +239,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   // A registry outage can defer a registry-backed mapping. A viable ordinary
   // plan still gets its own independent title and episode checks below.
   const registered = registrationUnavailable ? null : registration;
+  if (partitionHold && !registered) return partitionHold;
   if (requireRegistered && !registered) {
     return held(!canUseRegisteredPlan && relatedResult?.reason ? relatedResult.reason : 'provider_unavailable');
   }
@@ -369,13 +384,14 @@ export async function previewRequestCandidate({ requestId, candidate,
   return { state: 'preflight', requestId, anidbId: request.anidbId,
     // Hydration can replace the canonical display title before submission.
     // Retain the independently checked identity and exact retrieval query.
-    searchQuery, ...(registered ? {} : { identityTitle: firstQuery }),
+    searchQuery, ...(registered ? {} : { identityTitle: firstQuery ?? partitionTitleHint }),
     torrentHash: prepared.expected.hash.toLowerCase(),
     ...(shokoPreview ? { shokoPreview } : {}),
     ...(shokoPreviewConflict ? { shokoPreviewConflict } : {}),
     ...(correspondence ? { correspondence } : {}),
     version: prepared.version, totalBytes: prepared.totalBytes,
     episodeIds: plan.episodeIds, files: plan.plannedFiles,
+    ...(plannedPartition ? { seasonPartition: true } : {}),
     ...(request.linkedExtraWork ? { packOwnedEpisodeIds: packOwned } : {}),
     ...(regularPack && registered || partitioned || plan.numberingEvidence !== undefined ? {
       mappingFiles: (registered ? prepared.files : mainPrepared.files).filter(file => torrentFileKind(file.name) === 'video')

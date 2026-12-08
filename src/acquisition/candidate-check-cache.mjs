@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v7-exact-shared-alias';
+const relatedGuardRevision = 'trusted-title-season-v8-explicit-partition';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
 const titleEvidenceRevision = 5;
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
-const packSubsetRevision = 'trusted-special-directory-v5-compact-episode';
+const packSubsetRevision = 'trusted-special-directory-v6-season-partition';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
 const mappingContextRevision = 2;
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',
@@ -20,7 +20,7 @@ for (const reason of ['ambiguous_catalogue_number','ambiguous_movie_scope',
   'invalid_piece_list','unsupported_torrent_version']) deterministic.add(reason);
 const fields = ['state', 'reason', 'requestId', 'anidbId', 'searchQuery', 'identityTitle',
   'torrentHash', 'shokoPreview', 'shokoPreviewConflict', 'correspondence', 'version', 'totalBytes',
-  'episodeIds', 'files', 'mappingFiles', 'packOwnedEpisodeIds', 'bonusFiles', 'skippedBonuses', 'subtitles', 'filesToExclude', 'registeredInAniDb', 'downloadStarted'];
+  'episodeIds', 'files', 'mappingFiles', 'seasonPartition', 'packOwnedEpisodeIds', 'bonusFiles', 'skippedBonuses', 'subtitles', 'filesToExclude', 'registeredInAniDb', 'downloadStarted'];
 const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stringify([
   'candidate-check-v4-bonuses', request.id, request.anidbId, request.kind,
   [...request.episodeIds].sort((a, b) => a - b), candidate.indexerId,
