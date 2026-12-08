@@ -3,6 +3,7 @@ import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { publishedFileName } from './published-file-name.mjs';
 import { probePureMovedFile } from './observe-pure-move-import.mjs';
 import { findMovedShokoFile } from './find-moved-shoko-file.mjs';
 import { localPath, validMount } from '../availability/known-card-availability.mjs';
@@ -234,7 +235,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const child = path.join(importRoot,
       `negev-${attemptId}-${manifest.torrentHash.slice(0, 16)}`);
     const local = path.join(child,
-      ...video.name.split('/'));
+      ...publishedFileName(video).split('/'));
     const insideChild = path.relative(child, local);
     if (!insideChild || insideChild === '..' ||
         insideChild.startsWith(`..${path.sep}`) ||

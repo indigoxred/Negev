@@ -30,6 +30,7 @@ export async function startAcquisitionRuntime({ config, service, sessionGate,
     importRoot: a.importRoot,
     shokoSourcePath: a.shokoSourcePath,
     ...(a.pureMode ? { pureMode: true } : {}),
+    ...(a.publishedNameMaxBytes === undefined ? {} : { publishedNameMaxBytes: a.publishedNameMaxBytes }),
     verifyShokoSource,
     verifyStagingRoot: async () => {
       const source = await verifyShokoSource();

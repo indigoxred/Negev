@@ -30,14 +30,16 @@ test('exact Negev-published pending file is attributable to another target', () 
   });
 });
 
-test('published pure move for another episode is not a pending Hotaru import', () => {
+for (const publishedName of [undefined, 'Space.Mercenary.S01E07 [negev-0123456789abcdef01234567].mkv'])
+test('published pure move for another episode is not a pending Hotaru import' +
+  (publishedName ? ' with a shortened basename' : ''), () => {
   const hash = 'a'.repeat(40);
   const name = 'negev-45-aaaaaaaaaaaaaaaa';
-  const path = `Negev/${name}/Space.Mercenary.S01E07.mkv`;
+  const path = `Negev/${name}/${publishedName ?? 'Space.Mercenary.S01E07.mkv'}`;
   const manifest = { attemptId: 45, torrentHash: hash,
     holdingPath: `/pure/holding/${name}`,
     files: [{ name: 'Space.Mercenary.S01E07.mkv', size: 1000,
-      episodeIds: [7007] }] };
+      episodeIds: [7007], ...(publishedName ? { publishedName } : {}) }] };
   const pure = { status: 'published_observed', manifest };
   const input = { diskFiles: [{ relativePath: path, size: 1000 }],
     shokoPage: { Total: 1, List: [{ ID: 91, Size: 1000, SeriesIDs: [],

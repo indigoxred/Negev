@@ -141,6 +141,7 @@ All settings are environment variables. On/off settings take `1` or `0`, and uns
 | `NEGEV_ACQUISITION_SHOKO_SOURCE_PATH` | | That Source as Shoko sees it |
 | `NEGEV_SHOKO_RELEASE_PROVIDER_ID` | | Shoko release-provider UUID |
 | `NEGEV_PURE_MOVE` | off | Move prepared files into the Source instead of copying them |
+| `NEGEV_PUBLISHED_NAME_MAX_BYTES` | `230` | Pure move only. Limit a newly published basename, including its extension, to 64–247 UTF-8 bytes. The original torrent name stays in the journal. |
 | Ownership guard | | One of: `NEGEV_ACQUISITION_ALLOWED_ANIDB_IDS` (comma list), `NEGEV_SONARR_OWNERSHIP_URL` with `secrets/sonarr.token`, or `NEGEV_ANIME_SOLE_OWNER=1` |
 
 **Acquisition mounts.** The mode determines staging access inside Negev:

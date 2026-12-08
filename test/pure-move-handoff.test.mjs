@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
+import { planPublishedNames } from '../src/acquisition/published-file-name.mjs';
 import { torrentFileKind } from '../src/acquisition/evaluate-stopped-manifest.mjs';
 import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 
@@ -46,7 +47,7 @@ test('Linux-valid colon names survive interrupted preparation and publication un
       } });
     assert.deepEqual(first, { state: 'held', reason: 'move_outcome_unknown' });
     const second = await preparePureMove({ ...roots, attemptId: 7, torrentHash: 'a'.repeat(40),
-      files, recordIntent });
+      files: manifest.files, recordIntent, resumeExisting: true });
     assert.equal(second.state, 'prepared');
     const row = { status: 'prepared', manifest };
     const ledger = { getIntent: () => row,
@@ -149,7 +150,7 @@ test('restart finishes an interrupted multi-file move without a copy or duplicat
     });
     assert.deepEqual(first, { state: 'held', reason: 'move_outcome_unknown' });
     const second = await preparePureMove({ ...roots, attemptId: 7,
-      torrentHash: 'a'.repeat(40), files, recordIntent });
+      torrentHash: 'a'.repeat(40), files: saved.files, recordIntent, resumeExisting: true });
     assert.equal(second.state, 'prepared');
     assert.equal((await readFile(path.join(second.holdingPath, 'Show/01.mkv'))).toString(), 'abc');
     assert.equal((await readFile(path.join(second.holdingPath, 'Show/02.mkv'))).toString(), 'def');
@@ -270,4 +271,111 @@ test('a separately scoped bonus keeps its own identity through the journalled mo
 test('a bonus cannot enter a move without its separate catalogue scope',async()=>withRoots(async roots=>{
  const result=await preparePureMove({...roots,attemptId:7,torrentHash:'a'.repeat(40),files:[{...file,scope:'bonus',anidbId:0,kind:'ova'}],recordIntent:async()=>({state:'recorded'})});
  assert.equal(result.reason,'invalid_move_manifest');
+}));
+
+test('shortens only published basenames and keeps the original manifest and sidecar association', async () =>
+  withRoots(async roots => {
+    const title = '海と星の物語'.repeat(12);
+    const first = title + ' - S01E01 [89ABCDEF]';
+    const second = title + ' - S01E02 [789ABCDE]';
+    const inputs = [
+      { name: 'Show/' + first + '.mkv', size: 3, episodeIds: [1001] },
+      { name: 'Show/' + second + '.mkv', size: 3, episodeIds: [1002] },
+      { name: 'Show/subs/' + first + '.ja.forced.ass', size: 3 },
+      { name: 'Show/short.ass', size: 3 },
+    ];
+    await mkdir(path.join(roots.stagingRoot, 'Show', 'subs'), { recursive: true });
+    for (const { name } of inputs) await writeFile(path.join(roots.stagingRoot, name), 'abc');
+    let saved;
+    const original = await stat(path.join(roots.stagingRoot, inputs[0].name));
+    let moves = 0;
+    const recordIntent = async manifest => {
+      if (saved) assert.deepEqual(manifest, saved);
+      else saved = manifest;
+      return { state: 'recorded' };
+    };
+    const options = { ...roots, attemptId: 7, torrentHash: 'a'.repeat(40), files: inputs, recordIntent };
+    const interrupted = await preparePureMove({ ...options, renameFile: async (from, to) => {
+      if (++moves === 2) throw Error('restart');
+      return rename(from, to);
+    } });
+    assert.equal(interrupted.reason, 'move_outcome_unknown');
+    assert.deepEqual(saved.files.map(item => item.name), inputs.map(item => item.name));
+    const [a, b, subtitle, unchanged] = saved.files;
+    assert.notEqual(a.publishedName, b.publishedName);
+    assert.notEqual(a.publishedName, a.name);
+    assert.match(a.publishedName, /S01E01/);
+    assert.match(a.publishedName, /89ABCDEF/);
+    assert.match(a.publishedName, /海と星/);
+    assert.equal(path.posix.parse(subtitle.publishedName).base,
+      path.posix.parse(a.publishedName).name + '.ja.forced.ass');
+    assert.equal(unchanged.publishedName, undefined);
+    for (const item of [a, b, subtitle]) {
+      const basename = path.posix.basename(item.publishedName);
+      assert.ok(Buffer.byteLength(basename, 'utf8') <= 230);
+      assert.doesNotMatch(basename, /\uFFFD/u);
+    }
+    assert.deepEqual(await readdir(roots.importRoot), []);
+    const prepared = await preparePureMove({ ...options, files: saved.files,
+      resumeExisting: true, publishedNameMaxBytes: 175 });
+    assert.equal(prepared.state, 'prepared');
+    const row = { status: 'prepared', manifest: saved };
+    const ledger = { getIntent: () => row,
+      beginPublish: () => { row.status = 'publish_unknown'; return { state: 'publish_unknown' }; },
+      markPublished: () => { row.status = 'published_observed'; return { state: 'published_observed' }; } };
+    const published = await publishPureMove({ attemptId: 7, ledger, holdingRoot: roots.holdingRoot,
+      importRoot: roots.importRoot, nowMs: 100 });
+    assert.equal(published.state, 'published_observed');
+    for (const item of saved.files) {
+      const base = path.join(roots.importRoot, 'negev-7-aaaaaaaaaaaaaaaa');
+      assert.equal(await readFile(path.join(base, item.publishedName ?? item.name), 'utf8'), 'abc');
+    }
+    const actual = await stat(path.join(roots.importRoot, 'negev-7-aaaaaaaaaaaaaaaa', a.publishedName));
+    assert.equal(actual.ino, original.ino);
+  }));
+
+test('a shortened member cannot shadow another member’s directory', async () => withRoots(async roots => {
+  const first = { name: 'Show/' + 'Long Title '.repeat(21) + '- S01E01 [0123ABCD].mkv',
+    size: 3, episodeIds: [1001] };
+  const [mapped] = planPublishedNames([first], 230);
+  const directory = mapped.publishedName.toUpperCase();
+  const second = { name: directory + '/Episode S01E02.mkv', size: 3, episodeIds: [1002] };
+  const files = [first, second];
+  for (const item of files) {
+    const local = path.join(roots.stagingRoot, item.name);
+    await mkdir(path.dirname(local), { recursive: true });
+    await writeFile(local, 'abc');
+  }
+  const result = await preparePureMove({ ...roots, attemptId: 7, torrentHash: 'a'.repeat(40), files,
+    recordIntent: () => assert.fail('must hold before journaling') });
+  assert.deepEqual(result, { state: 'held', reason: 'published_name_unverified' });
+  assert.deepEqual(await readdir(roots.holdingRoot), []);
+  assert.equal(await readFile(path.join(roots.stagingRoot, first.name), 'utf8'), 'abc');
+  assert.equal(await readFile(path.join(roots.stagingRoot, second.name), 'utf8'), 'abc');
+}));
+
+test('shortening retains an explicit late season or Special marker', () => {
+  const title = 'The Very Long Production Title '.repeat(7).trimEnd();
+  for (const marker of ['Season 2', '2nd Season', 'SP01', 'OVA02']) {
+    const name = title + ' ' + marker + ' [ABCD1234].mkv';
+    const [file] = planPublishedNames([{ name, size: 3, episodeIds: [1001] }], 175);
+    assert.ok(file.publishedName.includes(marker), marker);
+    assert.match(file.publishedName, /\[ABCD1234\]/u);
+  }
+});
+
+test('a fresh handoff never adopts a same-sized file already in holding', async () => withRoots(async roots => {
+  const name = 'Show/' + 'Long Title '.repeat(21) + '- S01E01 [0123ABCD].mkv';
+  const input = { name, size: 3, episodeIds: [1001] };
+  const [file] = planPublishedNames([input], 230);
+  const local = path.join(roots.holdingRoot, 'negev-7-aaaaaaaaaaaaaaaa', file.publishedName);
+  await mkdir(path.dirname(local), { recursive: true });
+  await mkdir(path.join(roots.stagingRoot, 'Show'));
+  await writeFile(local, 'abc');
+  let recorded = false;
+  const result = await preparePureMove({ ...roots, attemptId: 7, torrentHash: 'a'.repeat(40), files: [input],
+    recordIntent: () => { recorded = true; return { state: 'recorded' }; } });
+  assert.deepEqual(result, { state: 'held', reason: 'source_changed' });
+  assert.equal(recorded, false);
+  assert.equal(await readFile(local, 'utf8'), 'abc');
 }));

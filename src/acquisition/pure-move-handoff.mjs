@@ -4,6 +4,8 @@ import { lstat, mkdir, open, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { validRegisteredEd2k } from './registered-single-release.mjs';
+import { DEFAULT_PUBLISHED_NAME_BYTES, planPublishedNames, publishedFileName,
+  validPublishedNameLimit, validPublishedNames } from './published-file-name.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -52,16 +54,18 @@ async function safeHoldingParents(holdingPath, parts, expectedDev) {
 // The caller must already have stopped and re-observed the owned qBittorrent
 // torrent. A repeated call can finish a move interrupted between files.
 export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
-  holdingRoot, importRoot, files, recordIntent, renameFile = rename } = {}) {
+  holdingRoot, importRoot, files, recordIntent, renameFile = rename,
+  publishedNameMaxBytes = DEFAULT_PUBLISHED_NAME_BYTES, resumeExisting = false } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       typeof torrentHash !== 'string' || !HASH.test(torrentHash) ||
       [stagingRoot, holdingRoot, importRoot].some((root) =>
         typeof root !== 'string' || !path.isAbsolute(root)) ||
-      typeof recordIntent !== 'function' || typeof renameFile !== 'function') {
+      typeof recordIntent !== 'function' || typeof renameFile !== 'function' ||
+      !validPublishedNameLimit(publishedNameMaxBytes) || typeof resumeExisting !== 'boolean') {
     throw new TypeError('Invalid pure move configuration');
   }
   if (!Array.isArray(files) || files.length < 1 || files.length > MAX_TORRENT_FILES ||
-      files.some((file) => !validName(file?.name) ||
+      files.some((file) => !validName(file?.name) || !resumeExisting && file.publishedName !== undefined ||
         !['video', 'subtitle'].includes(torrentFileKind(file.name)) ||
         !Number.isSafeInteger(file.size) || file.size < 1 ||
         (file.registeredEd2k !== undefined && (!validRegisteredEd2k(file.registeredEd2k) ||
@@ -75,6 +79,9 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
       !files.some((file) => torrentFileKind(file.name) === 'video')) {
     return held('invalid_move_manifest');
   }
+  const plan = resumeExisting ? (validPublishedNames(files) ? files : null) :
+    planPublishedNames(files, publishedNameMaxBytes);
+  if (!plan) return held('published_name_unverified');
   let roots, holdingDev;
   try {
     const input = [stagingRoot, holdingRoot, importRoot];
@@ -88,8 +95,9 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
   } catch (error) { return heldAfter(error, 'unsafe_move_roots'); }
   const holdingPath = path.join(roots[1], `negev-${attemptId}-${torrentHash.slice(0, 16).toLowerCase()}`);
   const manifest = [];
-  for (const file of files) {
+  for (const file of plan) {
     const parts = file.name.split('/');
+    const publishedParts = publishedFileName(file).split('/');
     if (!await safeHoldingParents(holdingPath, parts, holdingDev)) {
       return held('unsafe_holding_path');
     }
@@ -103,14 +111,15 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
         }
       }
       const source = await existing(cursor);
-      const destination = await existing(path.join(holdingPath, ...parts));
-      const found = source ?? destination;
+      const destination = await existing(path.join(holdingPath, ...publishedParts));
+      const found = source ?? (resumeExisting ? destination : null);
       if (!found || !found.isFile() || found.isSymbolicLink() ||
           found.size !== BigInt(file.size) || (source && destination)) {
         return held('source_changed');
       }
       if (source && !within(roots[0], await realpath(cursor))) return held('unsafe_source');
       manifest.push({ name: file.name, size: file.size,
+        ...(file.publishedName !== undefined ? { publishedName: file.publishedName } : {}),
         ...(file.registeredEd2k ? { registeredEd2k: file.registeredEd2k } : {}),
         ...(file.scope === 'bonus' ? { scope:'bonus', anidbId:file.anidbId, kind:file.kind } : {}),
         ...(torrentFileKind(file.name) === 'video'
@@ -130,7 +139,7 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
     for (const file of manifest) {
       const parts = file.name.split('/');
       const source = path.join(roots[0], ...parts);
-      const destination = path.join(holdingPath, ...parts);
+      const destination = path.join(holdingPath, ...publishedFileName(file).split('/'));
       if (!await safeHoldingParents(holdingPath, parts, holdingDev)) {
         return held('unsafe_holding_path');
       }

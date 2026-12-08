@@ -1,6 +1,7 @@
 import { MAX_TORRENT_FILES, MAX_ACQUISITION_TARGETS } from '../acquisition/torrent-file-limits.mjs';
 import { evaluateHandoffEvidence } from
   '../acquisition/handoff-evidence.mjs';
+import { publishedFileName, validPublishedNames } from '../acquisition/published-file-name.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -91,9 +92,9 @@ export function partitionOwnedPendingImports({ diskFiles, shokoPage,
           manifest.files.length > MAX_TORRENT_FILES ||
           manifest.files.some((file) => !relative(file?.name) ||
             !validId(file.size)) ||
-          new Set(manifest.files.map((file) => file.name)).size !==
-            manifest.files.length) return held('pending_handoff_unverified');
-      expected = manifest.files;
+          new Set(manifest.files.map((file) => file.name)).size !== manifest.files.length ||
+          !validPublishedNames(manifest.files)) return held('pending_handoff_unverified');
+      expected = manifest.files.map(file => ({ ...file, name: publishedFileName(file) }));
       videos = expected.filter((file) => Array.isArray(file.episodeIds));
       if (videos.length === 0 || videos.some((video) =>
         video.episodeIds.length === 0 ||

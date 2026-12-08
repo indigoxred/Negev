@@ -45,7 +45,7 @@ const heldAfter = heldReporter('acquisition/acquisition-stage-processors');
 export function createAcquisitionStageProcessors({ requests, acquisitions,
   qualityInspectionRetry = openQualityInspectionRetry(),
   handoffs, pureMoves = null, recognitionRecoveries = null,
-  shokoRescans = null, pureMode = false,
+  shokoRescans = null, pureMode = false, publishedNameMaxBytes,
   discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
   readRegisteredIdentity, inspectCorrespondence, recordDecision,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
@@ -412,7 +412,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (!await handoffMountReady()) return held('handoff_mount_unavailable');
       if (pureMode) return processPureCompletedAttempt({ attemptId, requests,
         acquisitions, pureMoves, stagingHostPath, qbitStagingRoot,
-        holdingRoot, importRoot, qbittorrent, fetchImpl, renewQbittorrent,
+        holdingRoot, importRoot, publishedNameMaxBytes, qbittorrent, fetchImpl, renewQbittorrent,
         verifyStagingRoot, verifyHandoffMounts,
         nowMs: now() });
       let planned;
