@@ -117,7 +117,7 @@ import { prepareStoppedCandidate } from '../acquisition/prepare-stopped-candidat
 import { probeTargetPresence } from '../acquisition/probe-target-presence.mjs';
 import { collectTargetScopedUncertain } from
   '../acquisition/collect-target-scoped-uncertain.mjs';
-import { verifyCachedPositiveCoverage } from
+import { readAcquisitionAvailability, verifyCachedPositiveCoverage } from
   '../acquisition/verify-cached-positive-coverage.mjs';
 import { refreshFirstTimeMetadata } from
   '../acquisition/refresh-first-time-metadata.mjs';
@@ -331,6 +331,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (plexObserver) void plexObserver.ensureScope();
     let recentImportUntilMs = 0;
     const acquisitionCoverageCache = new Map();
+    const acquisitionCoverage = {
+      cache: acquisitionCoverageCache,
+      readRevision: target => JSON.stringify([plexObserver.getScopeGeneration(),
+        inventory.getObservedFileIds(target).map(fileId => [fileId, inventory.getFile(fileId)?.observedMs]),
+        directAvailability.getObservation(target)?.observedMs]),
+      isWitnessCurrent: input => directAvailability.isWitnessCurrent(input),
+    };
+    const readAcquisitionDisplay = (target, nowMs) => plexObserver?.isScopeCurrent() === true
+      ? readAcquisitionAvailability({ ...acquisitionCoverage, target, nowMs }) : null;
     const enqueueChangedFile = ({ before, after, affectedPairs, observedMs,
       priority = 'reconcile' }) => {
       if (priority === 'event' && after?.state === 'linked' &&
@@ -717,13 +726,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         titleIds: titleChecks?.getRecentAvailableIds({anidbId,nowMs:checkedMs})??[],
         fileIds: fileProofs?.getRecentAvailableIds({anidbId})??[] });
       return verifyCachedPositiveCoverage({ request, cached,
-        cache: acquisitionCoverageCache, now,
+        ...acquisitionCoverage, now,
         readWitnessVersion:()=>directAvailability.getWitnessVersion(),
-        isWitnessCurrent:input=>directAvailability.isWitnessCurrent(input),
         ownedEpisodeIds:episodeIds.filter(episodeId=>inventory.getObservedFileIds({anidbId,episodeId}).length>0),
-        readRevision:target=>JSON.stringify([plexObserver.getScopeGeneration(),
-          inventory.getObservedFileIds(target).map(fileId=>[fileId,inventory.getFile(fileId)?.observedMs]),
-          directAvailability.getObservation(target)?.observedMs]),
         readShoko:target=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'availability',fetchImpl}),
         readPublic:(target,shoko)=>plexObserver.observeTarget(target,shoko,{includeProof:true}) });
     };
@@ -1160,7 +1165,20 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           detail.kind === 'series' && detail.complete === true
             ? detail.episodes.filter((episode) => episode.type === 'Episode') : null);
         // A proof may expire or be withdrawn while metadata pages are read.
-        const verifiedIds = publicAvailableIdsForTitle(detail.anidbId, now());
+        const checkedAvailabilityMs = now();
+        const verifiedIds = publicAvailableIdsForTitle(detail.anidbId, checkedAvailabilityMs);
+        const acquisitionProofs = new Map();
+        const knownEpisodes = new Set([
+          ...scheduledEpisodes.map(episode => episode.id),
+          ...(regularEpisodes ?? cachedRegularEpisodes ?? []).map(episode => episode.id),
+        ]);
+        for (const episodeId of knownEpisodes) {
+          if (verifiedIds.has(episodeId)) continue;
+          const proof = readAcquisitionDisplay({ anidbId: detail.anidbId, episodeId, kind: detail.kind }, checkedAvailabilityMs);
+          if (!proof) continue;
+          verifiedIds.add(episodeId);
+          acquisitionProofs.set(episodeId, proof);
+        }
         if (regularEpisodes) {
           releaseState = requestReleaseState({ ...detail, complete: true, episodes: regularEpisodes }, scheduleAsOf);
           monitoringKnown = true;
@@ -1198,14 +1216,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           return { ...episode, ...episodeDisplayAvailability({
             direct: directStatus.state,
             directPresentation: directStatus.presentation,
-            title, file }) };
+            title, file: acquisitionProofs.get(episode.id) ?? file }) };
         }) };
       },
       readCachedPublicTarget: target => {
         const file = fileProofs?.getCurrent(target);
         if (file?.state==='available') return file;
         return publicAvailableIdsForTitle(target.anidbId,now()).has(target.episodeId)
-          ? {state:'available'} : {state:'unknown'};
+          ? {state:'available'} : readAcquisitionDisplay(target, now()) ?? {state:'unknown'};
       },
       listTitleChecks: titleChecks ? () => titleChecks.listWork(now()).map(item => ({
         ...item, title: titleSource?.getTitle(item.anidbId) ??
