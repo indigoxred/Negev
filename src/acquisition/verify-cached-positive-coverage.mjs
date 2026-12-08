@@ -3,6 +3,18 @@
 const sweepsByCache = new WeakMap();
 const SWEEP_LIMIT_MS = 15 * 60_000;
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
+const targetKey = ({ anidbId, kind, episodeId }) => `${anidbId}:${kind}:${episodeId}`;
+
+export function readAcquisitionAvailability({ target, cache, nowMs, readRevision, isWitnessCurrent }) {
+  const saved = cache.get(targetKey(target));
+  if (saved?.state !== 'available' || !saved.proof || saved.until <= nowMs) return null;
+  try {
+    if (saved.revision !== readRevision(target) ||
+        !isWitnessCurrent({ target, proof: saved.proof, version: saved.witnessVersion })) return null;
+  } catch { return null; }
+  return { state: 'available',
+    ...(saved.proof.presentation === 'alternate_card' ? { presentation: 'alternate_card' } : {}) };
+}
 
 // Cached positives select which exact targets to inspect; they are not proof
 // that a previously imported file still exists after a stopped-service reset.
@@ -48,8 +60,8 @@ export async function verifyCachedPositiveCoverage({ request, cached,
   const expired=now()>=sweep.until;
   const confirmed = new Set(), uncertain = new Set();
   const pending = [];
-  const keyFor = (id) => request.anidbId + ':' + request.kind + ':' + id;
   const targetFor = (id) => ({ anidbId: request.anidbId, kind: request.kind, episodeId: id });
+  const keyFor = (id) => targetKey(targetFor(id));
   for (const id of protectedIds) {
     const target = targetFor(id), saved = cache.get(keyFor(id));
     let revision;
@@ -118,8 +130,9 @@ export async function verifyCachedPositiveCoverage({ request, cached,
       } catch { state = 'uncertain'; }
       finally { clearTimeout(timer); }
       sweep.visited.set(id,revision);
+      const checkedMs = now();
       cache.delete(keyFor(id));
-      cache.set(keyFor(id), { state, revision, checkedMs: now(), until: now() +
+      cache.set(keyFor(id), { state, revision, checkedMs, until: checkedMs +
         (state === 'available' ? 300_000 : state === 'absent' ? 10_000 : 5_000),
         ...(state==='available' && isWitnessCurrent ? {proof,witnessVersion} : {}) });
       while (cache.size > 2_048) cache.delete(cache.keys().next().value);

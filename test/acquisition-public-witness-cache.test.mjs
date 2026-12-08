@@ -12,8 +12,41 @@ import {createRequestCompletionReader} from '../src/requests/request-completion-
 import {openDirectAvailabilityQueue} from '../src/availability/direct-availability-queue.mjs';
 import {openPlexCardIndex} from '../src/availability/plex-card-index.mjs';
 import {openShokoInventoryLedger} from '../src/availability/shoko-inventory-worker.mjs';
-import {verifyCachedPositiveCoverage} from '../src/acquisition/verify-cached-positive-coverage.mjs';
+import {readAcquisitionAvailability, verifyCachedPositiveCoverage} from '../src/acquisition/verify-cached-positive-coverage.mjs';
 import {recentPublicCoverage} from '../src/availability/recent-public-coverage.mjs';
+
+test('a verified acquisition result is readable for display until its evidence changes', async () => {
+  const target = { anidbId: 42, episodeId: 1001, kind: 'series' };
+  const proof = { fileId: 9, libraryId: 102, ratingKey: 500, partId: 600, presentation: 'alternate_card' };
+  const cache = new Map();
+  let clock = 1_000, scope = 1, witnessCurrent = true, reads = 0;
+  const readRevision = () => scope;
+  const isWitnessCurrent = ({ target: observed, proof: observedProof, version }) =>
+    witnessCurrent && observed.episodeId === target.episodeId && observedProof === proof && version === 15;
+  await verifyCachedPositiveCoverage({
+    request: { id: 1, ...target, episodeIds: [target.episodeId] },
+    cached: { verifiedTargets: 0, targetCount: 1, availableEpisodeIds: [] },
+    ownedEpisodeIds: [target.episodeId], cache, now: () => clock, readRevision,
+    readWitnessVersion: () => 15, isWitnessCurrent,
+    readShoko: async () => { reads++; return { state: 'ok', complete: true, files: [{ fileId: 9 }] }; },
+    readPublic: async () => ({ state: 'available', proof }),
+  });
+  const read = (entry = target) => readAcquisitionAvailability({
+    target: entry, cache, nowMs: clock, readRevision, isWitnessCurrent,
+  });
+  assert.deepEqual(read(), { state: 'available', presentation: 'alternate_card' });
+  assert.equal(read({ ...target, kind: 'movie' }), null);
+  assert.equal(read({ ...target, episodeId: 1002 }), null);
+  witnessCurrent = false;
+  assert.equal(read(), null);
+  witnessCurrent = true;
+  scope++;
+  assert.equal(read(), null);
+  scope--;
+  clock += 300_000;
+  assert.equal(read(), null);
+  assert.equal(reads, 1, 'display reuse must not read Shoko again');
+});
 
 for(const retainedProof of [true,false])test(`withdrawn Plex witness cannot complete a new request: retained proof ${retainedProof}`,async()=>{
  const root=await mkdtemp(path.join(tmpdir(),'negev-public-cache-')),file=path.join(root,'state.sqlite');

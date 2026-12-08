@@ -263,6 +263,27 @@ test('missing byte verification and an inconclusive provider both keep an extra 
   }
 });
 
+test('a regular episode stays private until delayed exact identity arrives, then publishes on retry', async () => {
+  await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    let registered = false;
+    const input = { attemptId: 7, ledger, holdingRoot, importRoot, verifyMainIdentity: true,
+      readExtraIdentity: async ({ ed2k }) => {
+        assert.equal(ed2k, ed2kBuffer(Buffer.from('abc')));
+        return registered ? { state: 'accepted', isCorrupted: false,
+          coverage: [{ episodeId: 1001, start: 0, end: 100 }] }
+          : { state: 'held', reason: 'lookup_inconclusive' };
+      } };
+    const publishedPath = path.join(importRoot, path.basename(row.manifest.holdingPath));
+    assert.deepEqual(await publishPureMove({ ...input, nowMs: 100 }),
+      { state: 'held', reason: 'extra_identity_unavailable' });
+    await assert.rejects(stat(publishedPath), { code: 'ENOENT' });
+    registered = true;
+    assert.equal((await publishPureMove({ ...input, nowMs: 30 * 60_000 + 100 })).state,
+      'published_observed');
+    assert.equal((await stat(publishedPath)).isDirectory(), true);
+  });
+});
+
 test('a regular two-file pack is held atomically when the second inspected digest belongs elsewhere', async () => {
   for (const correct of [false, true]) {
     await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
