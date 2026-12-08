@@ -6,7 +6,7 @@ import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
-import { mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
+import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
@@ -176,9 +176,11 @@ export async function previewRequestCandidate({ requestId, candidate,
   }
   const shortExtra = request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format);
   const sharedExtraName = shortExtra && hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
+  const mixedCoordinates = hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
   let bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
     offlineLookup, loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: readBonusOwnership,
-    allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases, packExtras });
+    allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases,
+    packExtras: packExtras ?? (mixedCoordinates ? [] : undefined), omitUnselectedSeasonZero: mixedCoordinates });
   const mainPrepared = { ...prepared, files: bonus.mainFiles ?? [] };
   if (offlineLookup) offlineCache ??= new Map();
   const planInput = { request, detail, prepared: mainPrepared,

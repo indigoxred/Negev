@@ -56,13 +56,25 @@ function fileCoordinate(name) {
   return { season, episode, seasons };
 }
 
+function canPartitionSeries(request, detail) {
+  return request.kind === 'series' && !request.monitorFuture &&
+    isCompleteAniDbDetail(detail, request.anidbId) &&
+    !['OVA', 'OAD', 'ONA', 'Web', 'Special', 'TV Special'].includes(detail.format);
+}
+
+export function hasSeasonPartitionCoordinates({ request, detail, files }) {
+  if (!canPartitionSeries(request, detail)) return false;
+  const seasons = new Set(files.filter(file => torrentFileKind(file?.name) === 'video')
+    .flatMap(file => [...fileCoordinate(file.name).seasons]));
+  return seasons.size > 1 && [...seasons].some(season => season > 0);
+}
+
 // A partition only authorizes provisional selection. The original descriptor
 // is still submitted and every selected byte still goes through publication.
 export async function planSeasonPartition({ input, allFiles, related, aliases,
   offlineLookup, offlineCache, maxElapsedMs } = {}) {
   const { request, detail, prepared, releaseTitle } = input;
-  if (request.kind !== 'series' || request.monitorFuture || !isCompleteAniDbDetail(detail, request.anidbId) ||
-      ['OVA', 'OAD', 'ONA', 'Web', 'Special', 'TV Special'].includes(detail.format)) return null;
+  if (!canPartitionSeries(request, detail)) return null;
   const videos = prepared.files.filter(file => torrentFileKind(file.name) === 'video');
   const rows = videos.map(file => ({ file, ...fileCoordinate(file.name) }));
   const present = new Set(rows.flatMap(row => [...row.seasons]));

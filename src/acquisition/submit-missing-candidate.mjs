@@ -8,7 +8,7 @@ import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
-import { mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
+import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
@@ -202,10 +202,12 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   if (packGroup?.shared && !requiresRegistered || requiresRegistered && packGroup?.extras?.length &&
       !packGroup.shared && (!regularPack || requireCompletePack)) return held('file_plan_mismatch');
+  const mixedCoordinates = !requiresRegistered && hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
+  const extraSelection = requiresRegistered ? undefined : packGroup?.extras ?? (mixedCoordinates ? [] : undefined);
   const bonus = requiresRegistered ? { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] }
     : await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
     loadDetail,readStoryRelations,readRelatedTitles,releaseQueries,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
-    requestedAliases:aliases,packExtras:packGroup?.extras});
+    requestedAliases:aliases,packExtras:extraSelection,omitUnselectedSeasonZero:mixedCoordinates});
   if (bonus.state === 'held') return inspectionResult(bonus);
   if (requireCompletePack && selectedPackCoverage(packGroup.extras, bonus.bonusFiles).missingKeys.length) {
     return held('release_preflight_unavailable');
@@ -401,6 +403,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
   let selectedBonuses = ledger.getRecordedBonusPlan?.(reserved.attemptId);
+  if (extraSelection && selectedBonuses?.files?.length) {
+    const permitted = new Set(extraSelection.map(extra => `${extra.anidbId}:${extra.episodeId}`));
+    if (selectedBonuses.files.some(file => file.episodeIds.length !== 1 ||
+        !permitted.has(`${file.anidbId}:${file.episodeIds[0]}`))) return held('bonus_plan_mismatch');
+  }
   if (sharedPlan && !selectedBonuses && typeof ledger.recordTorrentSelection === 'function') {
     const extras = sharedGroup.extras.filter(extra => sharedPlan.files.some(file => file.episodeIds[0] === extra.episodeId));
     const selected = ledger.recordTorrentSelection({ attemptId: reserved.attemptId,

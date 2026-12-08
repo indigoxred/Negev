@@ -44,7 +44,7 @@ function bonusKind(detail, episode, sameSeries, storyScope) {
 // downloaded bytes. Callers retain all original manifest/path safety gates.
 export async function planPackBonuses({ request, detail, files, related,
   offlineLookup, loadDetail, readOwnership, readStoryRelations, readRelatedTitles, releaseQueries, allowRestricted = false,
-  videoExtensions, requestedAliases = [], packExtras } = {}) {
+  videoExtensions, requestedAliases = [], packExtras, omitUnselectedSeasonZero = false } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Invalid pack files');
   const mainFiles = [], optional = [], bonusFiles = [], skippedBonuses = [];
   if (detail?.episodes?.some(e=>e.type!=='Episode' && request?.episodeIds?.includes(e.id))) {
@@ -118,6 +118,13 @@ export async function planPackBonuses({ request, detail, files, related,
         ...(catalogueShort ? { specialTargets: catalogueSpecials } : {}),
         related, fileNames: [file.name],
       });
+      // A separate S00 episode needs no provider read when the explicit
+      // selection excludes it and the existing edition guard found no conflict.
+      if (omitUnselectedSeasonZero && !selectedCrossTitle && special.marker === 'season-zero' &&
+          !selectedSpecials?.has(special.number) && conflict?.state !== 'held') {
+        skippedBonuses.push({ name: file.name, size: file.size, reason: 'bonus_unselected' });
+        continue;
+      }
       // A filename that contradicts the parent may belong to a separately
       // named and independently linked bonus, but cannot prove parent scope.
       const relatedTitleIds = conflict?.reason === 'related_installment_mismatch' && markedBonus

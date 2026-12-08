@@ -26,24 +26,29 @@ const secondSeasonFiles = ['Season 2/Example S02E01.mkv', 'Season 2/Example S02E
 const mixedSeasonFiles = [...firstSeasonFiles, ...secondSeasonFiles, 'Specials/Example S00E03.mkv'];
 
 function previewSeasonPartition({ season = 1, files = mixedSeasonFiles, picks = [1, 2],
-  releaseTitle = '[Group] Example - S01-S02+OVA [BD]', predict, withRelations = true } = {}) {
+  releaseTitle = '[Group] Example - S01-S02+OVA [BD]', predict, withRelations = true,
+  withBonusOwnership = false, packExtras, conflictingSpecial = false } = {}) {
   const animeId = season === 1 ? 42 : 43;
   const title = season === 1 ? 'Example' : 'Example Season 2';
   const episodes = detail.episodes.map(row => ({ ...row, id: season * 1000 + row.number }));
+  if (withBonusOwnership) episodes.push({ id: 1023, number: 3, type: 'Special', title: 'Story extra' });
   return previewRequestCandidate({ requestId: 4, candidate: { ...candidate, title: releaseTitle },
     readRequest: () => ({ ...request, anidbId: animeId, episodeIds: picks.map(n => season * 1000 + n) }),
-    loadDetail: async () => ({ ...detail, anidbId: animeId, title, episodes }),
+    loadDetail: async () => ({ ...detail, anidbId: animeId, total: episodes.length, title, episodes }),
     releaseQueries: async () => [],
+    ...(withBonusOwnership ? { readBonusOwnership: async () => ({ state: 'missing' }),
+      readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }) } : {}),
+    packExtras,
     ...(withRelations ? { readRelatedTitles: async () => ({ state: 'related_titles', anidbId: animeId,
       items: [season === 1 ? { anidbId: 43, title: 'Example Season 2', relation: 'Sequel' } :
         { anidbId: 42, title: 'Example', relation: 'Prequel' }] }) } : {}),
     prepare: async () => ({ ...prepared, files: files.map(name => ({ name, size: 1000 })) }),
     offlineLookup: async ({ filename }) => {
-      const [, s, e] = /(?:S(0[12]))?E(0[12])/iu.exec(filename) ?? [];
+      const [, s, e] = /(?:S(0[012]))?E(0[123])/iu.exec(filename) ?? [];
       const source = s ? Number(s) : season;
-      const id = source * 1000 + Number(e);
+      const id = source === 0 ? 1023 : source * 1000 + Number(e);
       if (predict) return predict({ filename, id });
-      const owner = source === 1 ? 42 : 43;
+      const owner = source === 2 || source === 0 && conflictingSpecial ? 43 : 42;
       return { status: 200, release: { ProviderName: 'Offline Importer', IsCorrupted: false,
         OriginalFilename: filename, ID: `offline://${owner}-${id}`,
         CrossReferences: [{ AnidbAnimeID: owner, AnidbEpisodeID: id, PercentageStart: 0, PercentageEnd: 100 }] } };
@@ -60,6 +65,21 @@ test('a mixed franchise descriptor plans only the independently corroborated sea
     assert.deepEqual(result.filesToExclude.map(file => file.name),
       mixedSeasonFiles.filter(name => !planned.includes(name)));
   }
+});
+
+test('mixed franchise coverage excludes even exact optional bonuses without explicit selection', async () => {
+  const names = [...mixedSeasonFiles, 'Specials/Example S00E03.ass'];
+  const ordinary = await previewSeasonPartition({ files: names, withBonusOwnership: true });
+  assert.equal(ordinary.state, 'preflight', JSON.stringify(ordinary));
+  assert.deepEqual(ordinary.bonusFiles ?? [], []);
+  assert.deepEqual(ordinary.filesToExclude.map(file => file.name), names.slice(2));
+  const chosen = await previewSeasonPartition({ files: names, withBonusOwnership: true,
+    packExtras: [{ key: '42:1023', anidbId: 42, episodeId: 1023, kind: 'special' }] });
+  assert.equal(chosen.state, 'preflight', JSON.stringify(chosen));
+  assert.deepEqual(chosen.bonusFiles.map(file => file.episodeIds), [[1023]]);
+  assert.deepEqual(chosen.filesToExclude.map(file => file.name), secondSeasonFiles);
+  assert.equal((await previewSeasonPartition({ files: names, withBonusOwnership: true,
+    conflictingSpecial: true })).state, 'preflight');
 });
 
 test('season partitions keep extras and requested subsets physically separate', async () => {
