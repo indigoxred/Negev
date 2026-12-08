@@ -17,7 +17,7 @@ import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
 import { initializeAccountDeletionReleases,
   repairDeletedAccountReservations } from './account-deletion-releases.mjs';
 import { initializeManualContinuationReleases, repairUnsentManualRemainders } from './manual-continuation-releases.mjs';
-import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, installRequestGroupSchema,
+import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, getSharedExtraPack, hasSharedPackBinding, installRequestGroupSchema,
   getSelectedExtraTargets, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
   readPackOwnedEpisodeIds, reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 import { hasReservationPackBinding, initializeUnsentRequestCancellation,
@@ -554,7 +554,8 @@ export function openAcquisitionLedger(dbPath) {
   function releaseUnsentBoundPack({ requestId, candidates, nowMs, fallback }) {
     const attemptIds = db.prepare(`SELECT DISTINCT e.pack_attempt_id AS id
       FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
-      WHERE g.parent_request_id=? AND g.pack_state='bound' AND e.pack_attempt_id IS NOT NULL`)
+      JOIN acquisition_attempts a ON a.id=e.pack_attempt_id AND a.request_id=?
+      WHERE g.pack_state='bound'`)
       .all(requestId);
     if (attemptIds.length !== 1) return null;
     const attemptId = attemptIds[0].id;
@@ -566,7 +567,7 @@ export function openAcquisitionLedger(dbPath) {
         !activeAttemptEpisodes.all(attemptId).length ||
         candidates?.some(candidate => candidate.indexerId === row.indexer_id &&
           digestForCandidate(candidate, row.anidb_id) === row.candidate_digest)) return null;
-    const group = getBoundRequestGroupPack(db, requestId, attemptId);
+    const group = getBoundRequestGroupPack(db, requestId, attemptId, { includeEmpty: true });
     if (!group || !reopenBoundRequestGroupPack(db, { requestId, groupId: group.groupId, attemptId, nowMs, fallback })) return null;
     insertRelease.run(attemptId, nowMs);
     deactivateClaims.run(attemptId);
@@ -589,6 +590,8 @@ export function openAcquisitionLedger(dbPath) {
     ...bonuses,
     ...selections,
     getRequestGroupPack(requestId, nowMs) { return getRequestGroupPack(db, requestId, nowMs); },
+    getSharedExtraPack(requestId, nowMs) { return getSharedExtraPack(db, requestId, nowMs); },
+    hasSharedPackBinding(attemptId) { return hasSharedPackBinding(db, attemptId); },
     getSelectedExtraTargets(input) { return getSelectedExtraTargets(db, input); },
     isSelectedPackAnchor(requestId) { return isSelectedPackAnchor(db, requestId); },
     getBoundRequestGroupPack(requestId, candidate) {

@@ -62,7 +62,7 @@ test('registered one-file publication requires its pinned bytes after prepare an
   }
 });
 
-test('a registered pack publishes every selected file together only after every digest matches', async () => {
+for (const scope of [undefined, 'bonus']) test(`a registered pack requires every digest (${scope ?? 'main'})`, async () => {
   for (const correctSecond of [false, true]) {
     await withPrepared(async ({ prepared, ledger, holdingRoot, importRoot, row }) => {
       row.manifest = JSON.parse(JSON.stringify(row.manifest));
@@ -78,6 +78,7 @@ test('a registered pack publishes every selected file together only after every 
       assert.equal(await readFile(path.join(destination, 'Show/01.mkv'), 'utf8'), 'abc');
       assert.equal(await readFile(path.join(destination, 'Show/02.mkv'), 'utf8'), 'def');
     }, [{ name: 'Show/02.mkv', size: 3, episodeIds: [1002],
+      ...(scope ? { scope, anidbId: 42, kind: 'special' } : {}),
       registeredEd2k: ed2kBuffer(Buffer.from(correctSecond ? 'def' : 'xyz')) }], ed2kBuffer(Buffer.from('abc')));
   }
 });

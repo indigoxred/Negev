@@ -87,7 +87,7 @@ export function createTorrentSelectionLedger(db, transact, { recordBonusPlanInTr
     db.prepare('INSERT INTO acquisition_torrent_selections VALUES (?,?,?,?,?)')
       .run(attemptId, hash.toLowerCase(), manifestJson, JSON.stringify(excludedFileNames), nowMs);
     const binding = bindSelectedGroupPack(db, { requestId: groupPack.requestId, groupId: groupPack.groupId,
-      attemptId, bonusFiles: bonus.files, expectedKeys: groupPack.expectedKeys, nowMs });
+      attemptId, bonusFiles: bonus.files, expectedKeys: groupPack.expectedKeys, nowMs, shared: groupPack.shared });
     if (binding.state !== 'pack_bound') throw new UnboundGroupPack(binding);
     return { state: 'selection_recorded', excludedFileNames, bonusFiles: bonus.files };
   }

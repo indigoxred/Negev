@@ -182,7 +182,9 @@ export async function startStoppedCandidate(options) {
   }
   if(bonusFiles.length){
     const supported=extensions?bonusFiles.filter(file=>acceptsShokoVideo(file.name,extensions)):bonusFiles;
-    const refreshed=await refreshBonusOwnership({files:supported,readOwnership:readBonusOwnership});
+    const refreshed=await refreshBonusOwnership({files:supported,readOwnership:readBonusOwnership,
+      requireKnown:ledger.hasSharedPackBinding?.(attemptId)===true});
+    if(refreshed.state==='held')return refreshed;
     const kept=new Set(refreshed.files.map(file=>file.name));
     const exclude=bonusFiles.filter(file=>!kept.has(file.name));
     if(exclude.length){

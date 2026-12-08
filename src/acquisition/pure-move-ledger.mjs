@@ -29,7 +29,7 @@ function canonical(input) {
     if ((file.scope !== undefined && (file.scope !== 'bonus' || kind !== 'video' || !validId(file.anidbId) || !['ova','movie','special','extra'].includes(file.kind))) || !['video', 'subtitle'].includes(kind) || names.has(file.name.toLowerCase()) ||
         !Number.isSafeInteger(file.size) || file.size < 1 ||
         (file.registeredEd2k !== undefined && (!validRegisteredEd2k(file.registeredEd2k) ||
-          kind !== 'video' || file.scope !== undefined || file.episodeIds?.length !== 1)) ||
+          kind !== 'video' || file.episodeIds?.length !== 1)) ||
         !digits(file.dev) || !digits(file.ino) || !digits(file.mtimeNs) ||
         (kind === 'video' && (!Array.isArray(file.episodeIds) ||
           file.episodeIds.length < 1 || file.episodeIds.some((id) =>
@@ -129,13 +129,20 @@ export function openPureMoveLedger(dbPath) {
             start.get(input.attemptId)?.torrent_hash !== input.torrentHash ||
             input.nowMs < a.updated_ms) return held('start_intent_missing');
         const selectedBonuses = evidence.manifest.files.filter(file=>file.scope==='bonus');
-        const savedBonuses = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_bonus_files'").get()
-          ? db.prepare('SELECT file_name,size,anidb_id,episode_id,kind FROM acquisition_bonus_files WHERE attempt_id=? AND excluded_before_start=0').all(input.attemptId) : [];
-        if(savedBonuses.length!==selectedBonuses.length || selectedBonuses.some(file=>!savedBonuses.some(saved=>saved.file_name===file.name && saved.size===file.size && saved.anidb_id===file.anidbId && saved.kind===file.kind && file.episodeIds.length===1 && saved.episode_id===file.episodeIds[0])))return held('bonus_plan_mismatch');
+        const columns = db.prepare('PRAGMA table_info(acquisition_bonus_files)').all();
+        const bonusDigest = columns.some(column => column.name === 'registered_ed2k') ? 'registered_ed2k' : 'NULL';
+        const savedBonuses = columns.length ? db.prepare(`SELECT file_name,size,anidb_id,episode_id,kind,
+          ${bonusDigest} AS pinned_digest FROM acquisition_bonus_files WHERE attempt_id=? AND excluded_before_start=0`)
+          .all(input.attemptId) : [];
+        if (savedBonuses.length !== selectedBonuses.length || selectedBonuses.some(file => !savedBonuses.some(saved =>
+          saved.file_name === file.name && saved.size === file.size && saved.anidb_id === file.anidbId &&
+          saved.kind === file.kind && file.episodeIds.length === 1 && saved.episode_id === file.episodeIds[0] &&
+          saved.pinned_digest === (file.registeredEd2k ?? null)))) return held('bonus_plan_mismatch');
         const expected = claims.all(input.attemptId).map((row) => row.episode_id);
         const registered = registeredPlan.all(input.attemptId);
-        if (evidence.manifest.files.filter(file => file.registeredEd2k).length !== registered.length ||
-            registered.some(plan => !evidence.manifest.files.some(file =>
+        const pinnedMain = evidence.manifest.files.filter(file => file.scope !== 'bonus' && file.registeredEd2k);
+        if (pinnedMain.length !== registered.length ||
+            registered.some(plan => !pinnedMain.some(file =>
               file.name === plan.file_name && file.registeredEd2k === plan.registered_ed2k))) {
           return held('file_plan_mismatch');
         }

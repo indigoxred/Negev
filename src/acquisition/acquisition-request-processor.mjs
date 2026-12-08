@@ -540,7 +540,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
             !request.monitorFuture && request.episodeIds.length <= 30 &&
               request.episodeIds.length - exactAvailable.size === 1)
             ? { verifiedAvailableEpisodeIds: [...exactAvailable] } : {}),
-          ...(candidateGroup ? { packExtras: candidateGroup.extras } : {}) });
+          ...(candidateGroup && !candidateGroup.shared ? { packExtras: candidateGroup.extras } : {}) });
       }
       catch { freshReads++; transientFailure = true;
         if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());
