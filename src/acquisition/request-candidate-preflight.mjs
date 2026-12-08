@@ -93,11 +93,11 @@ export async function previewRequestCandidate({ requestId, candidate,
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
-  const partitionTitleHint = !firstQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
+  const requireRegistered = registeredEpisodeIds?.length > 0;
+  const partitionTitleHint = !firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null;
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
     canSearchRegisteredPack(request, detail);
-  const requireRegistered = registeredEpisodeIds?.length > 0;
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
   if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
