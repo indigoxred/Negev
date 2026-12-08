@@ -145,7 +145,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
   const partitionTitleHint = !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
-    ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null;
+    ? mixedSeasonTitleHint(candidate?.title, [detail.title, ...aliases]) : null;
   if (!requiresRegistered && (!identityQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup)) {
     return held('release_title_mismatch');
   }

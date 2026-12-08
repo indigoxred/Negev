@@ -12,6 +12,7 @@ import { createReadDeadline } from './read-deadline.mjs';
 const held = reason => ({ state: 'held', reason });
 
 function seasonRange(releaseTitle) {
+  if (typeof releaseTitle !== 'string') return null;
   const spans = [...releaseTitle.matchAll(/(?:^|[ ._-])(?:s|season[ ._-]+)(\d{1,3})\s*(?:[-–+]|\bto\b)\s*(?:s|season[ ._-]+)(\d{1,3})(?![\p{L}\p{N}])/giu)];
   const span = spans[0];
   if (spans.length !== 1 || Number(span[1]) < 1 || Number(span[2]) > 99 ||
