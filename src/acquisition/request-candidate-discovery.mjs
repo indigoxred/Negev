@@ -88,7 +88,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const automaticPacks = !interactive && completed && !shortTitle && request.episodeIds.length > 1;
     // Indexers can return current TV episodes mentioning an OVA before the
     // exact standalone listing. Reuse the bounded pack window for this search.
-    const standaloneStory = !interactive && request.kind === 'series' && request.episodeIds.length === 1 &&
+    const standaloneStory = !interactive && !request.monitorFuture &&
+      request.kind === 'series' && request.episodeIds.length === 1 &&
       ['OVA', 'Web'].includes(detail.format);
     const extendedWindow = automaticPacks || standaloneStory;
     const searchLimit = interactive ? 200 : extendedWindow ? 50 : 25;

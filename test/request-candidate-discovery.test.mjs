@@ -15,16 +15,17 @@ test('Auto can retrieve older standalone story releases behind noisy season resu
     evidence: 'unverified' }));
   releases.push({ indexerId: 7, guid: 'exact-story', title: 'Canonical Anime: Snow Day OVA [BD 1080p]',
     seeders: 9, evidence: 'unverified' });
-  for (const format of ['OVA', 'Web', 'TV']) {
+  for (const [format, monitorFuture, isStory] of [
+    ['OVA', false, true], ['Web', false, true], ['TV', false, false], ['Web', true, false],
+  ]) {
     const limits = [];
-    const discover = createRequestCandidateDiscovery({ readRequest: () => request,
+    const discover = createRequestCandidateDiscovery({ readRequest: () => ({ ...request, monitorFuture }),
       loadDetail: async () => ({ ...detail, title: 'Canonical Anime: Snow Day', format }),
       pause: async () => {}, searchReleases: async ({ limit = 25 }) => {
         limits.push(limit);
         return { state: 'candidates', items: releases.slice(0, limit) };
       } });
     const result = await discover({ requestId: 12, searchTargetEpisodeId: 1001 });
-    const isStory = format !== 'TV';
     assert.equal(result.items.some(item => item.guid === 'exact-story' && item.evidence === 'unverified'), isStory, format);
     assert.ok(limits.length > 0 && limits.length <= 16 && limits.every(limit => limit === (isStory ? 50 : 25)));
   }
