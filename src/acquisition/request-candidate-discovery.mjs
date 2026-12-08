@@ -86,6 +86,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const completedSeries=interactive&&completed&&!shortTitle;
     const packsOnly=filters!==null&&(filters.packsOnly??(request.episodeIds.length>1));
     const automaticPacks = !interactive && completed && !shortTitle && request.episodeIds.length > 1;
+    // Indexers can return current TV episodes mentioning an OVA before the
+    // exact standalone listing. Reuse the bounded pack window for this search.
+    const standaloneStory = !interactive && !request.monitorFuture &&
+      request.kind === 'series' && request.episodeIds.length === 1 &&
+      ['OVA', 'Web'].includes(detail.format);
+    const extendedWindow = automaticPacks || standaloneStory;
+    const searchLimit = interactive ? 200 : extendedWindow ? 50 : 25;
     const matches=item=>(filters===null||matchesReleaseFilters(item,filters))&&
       !(completedSeries&&packsOnly&&hasSingleEpisodeHint(item));
     const targets = exact ? detail.episodes : (releaseState !== 'completed' || shortTitle) && searchTargetEpisodeIds
@@ -180,7 +187,6 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
-      const searchLimit = interactive ? 200 : automaticPacks ? 50 : 25;
       const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit]);
       const saved = queryCache.get(cacheKey);
       const cached = saved && saved.until > now();
@@ -194,7 +200,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           if (index > 0) await pause(1_000);
           queriedMs = now();
           result = await searchReleases({ query,
-            ...(interactive||automaticPacks?{limit:searchLimit}:{}),
+            ...(interactive || extendedWindow ? { limit: searchLimit } : {}),
             targetEpisodeNumber: queryTarget?.number ?? null });
         }
       }
