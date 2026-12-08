@@ -847,9 +847,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       regularPack })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
       await planWithStandaloneSpecialPrediction({ request: selectedRequest, detail,
-      // Excluded files still establish a complete absolute-numbered pack.
-      // Revalidating only the selected suffix loses its independently checked
-      // numbering context. Final submission re-reads the actual metainfo.
+      // An inferred sequence needs the full pack even when only a few files
+      // were selected. Final submission re-reads the actual metainfo.
       prepared: { state: 'prepared_stopped',
         files: selected.preview.mappingFiles ?? selected.preview.files },
       releaseTitle: selected.candidate.title,

@@ -368,7 +368,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     version: prepared.version, totalBytes: prepared.totalBytes,
     episodeIds: plan.episodeIds, files: plan.plannedFiles,
     ...(request.linkedExtraWork ? { packOwnedEpisodeIds: packOwned } : {}),
-    ...(regularPack && registered || partitioned || plan.numberingEvidence === 'complete_absolute_sequence' ? {
+    ...(regularPack && registered || partitioned || plan.numberingEvidence !== undefined ? {
       mappingFiles: (registered ? prepared.files : mainPrepared.files).filter(file => torrentFileKind(file.name) === 'video')
         .map(file => ({ name: file.name, size: file.size })),
     } : {}),
