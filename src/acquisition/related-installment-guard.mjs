@@ -100,6 +100,18 @@ export function checkRelatedInstallment(evidence = {}) {
 const editionSuffix = /(?:\s*\((?:19|20)\d{2}\)|\s*\[(?:19|20)\d{2}\]|\s+(?:19|20)\d{2})\s*$/u;
 const sharedNameKey = name => seasonTitleText(name).replace(editionSuffix, '')
   .toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ');
+const exactTitleWords = name => seasonTitleText(name).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+// An indirect catalogue title has to lead the actual release label or file
+// basename. An arbitrary bracket tag, directory, or subtitle is insufficient.
+function namesInstallment(label, key) {
+  const labelText = seasonTitleText(label).replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u, '');
+  const words = [...labelText.matchAll(/[\p{L}\p{N}]+/gu)];
+  if (!key.length || !key.every((word, index) => words[index]?.[0].toLowerCase() === word)) return false;
+  const last = words[key.length - 1];
+  const rest = labelText.slice(last.index + last[0].length);
+  return /^[\s._–—-]*(?:$|[[(|]|(?:s\d{1,3}(?:e\d{1,4})?|e?\d{1,4})(?:v\d{1,2})?(?=$|[\s._[(-]))/iu.test(rest);
+}
 
 // A shared name lets the worker try exact registration. Specific relation
 // names, explicit editions and all file coordinates still hold independently.
@@ -150,19 +162,23 @@ export function checkSelectedBonusInstallment({ detail, file, related, parentRel
   // These are the parent's edges. Their labels can contradict the file, but
   // their sequel/prequel direction says nothing about the extra's season.
   return checkRelatedFileCoordinates({ ...evidence,
-    related: { ...parentRelated, anidbId, items: siblings } }, new Map(), false);
+    related: { ...parentRelated, anidbId, items: siblings, indirectInstallments: [] } }, new Map(), false);
 }
 
 function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases = [], related,
   releaseTitle, fileNames, plannedFiles, specialTargets = new Map() }, excludedSpecials,
   compareSeasons = true, registryProbe = false) {
   const titleOnly = fileNames === undefined && typeof releaseTitle === 'string' && releaseTitle.trim();
+  const indirectInstallments = related?.indirectInstallments ?? [];
   if (!Number.isSafeInteger(anidbId) || anidbId < 1 ||
       typeof requestedTitle !== 'string' || !requestedTitle.trim() ||
       !Array.isArray(requestedAliases) || requestedAliases.length > 50 ||
       requestedAliases.some(title => typeof title !== 'string' || title.length > 500) ||
       related?.state !== 'related_titles' || related.anidbId !== anidbId ||
       !Array.isArray(related.items) || related.items.length > 50 ||
+      !Array.isArray(indirectInstallments) || indirectInstallments.length > 16 ||
+      indirectInstallments.some(item => !Number.isSafeInteger(item?.anidbId) || item.anidbId < 1 ||
+        item.anidbId === anidbId || typeof item.title !== 'string' || !item.title.trim()) ||
       (!titleOnly && (!Array.isArray(fileNames) || fileNames.length < 1 ||
         fileNames.length > MAX_ACQUISITION_VIDEOS ||
         fileNames.some((name) => typeof name !== 'string' || !name.trim()))) ||
@@ -229,6 +245,17 @@ function checkRelatedFileCoordinates({ anidbId, requestedTitle, requestedAliases
       names.some((name) => matchesTrustedReleaseTitle(name, ...contrary));
   })) {
     return held('related_installment_mismatch');
+  }
+  if (indirectInstallments.length) {
+    const labels = [...(releaseTitle === undefined ? [] : [releaseTitle]),
+      ...(fileNames ?? []).map(name => path.posix.basename(name, path.posix.extname(name)))];
+    const ownTitles = titles.map(exactTitleWords);
+    const otherTitles = indirectInstallments.map(item => exactTitleWords(item.title))
+      .filter(other => !ownTitles.some(own => own.join(' ') === other.join(' ')));
+    if (otherTitles.some(other => labels.some(label => namesInstallment(label, other) &&
+      !ownTitles.some(own => own.length > other.length && namesInstallment(label, own))))) {
+      return held('related_installment_mismatch');
+    }
   }
   return { state: 'related_title_clear' };
 }

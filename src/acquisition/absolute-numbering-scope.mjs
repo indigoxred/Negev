@@ -15,7 +15,8 @@ export async function verifyAbsoluteNumberingScope({ anidbId, offset,
   const seen = new Set([anidbId]); let current = anidbId, total = 0;
   for (let depth = 0; depth <= 4; depth++) {
     let relations;
-    try { relations = depth === 0 && related ? related : await readRelatedTitles({ anidbId: current }); }
+    try { relations = depth === 0 && related ? related :
+      await readRelatedTitles({ anidbId: current, includeIndirect: false }); }
     catch { return unknown('provider_unavailable'); }
     if (providerUnavailable(relations)) return unknown('provider_unavailable');
     if (relations?.state !== 'related_titles' || relations.anidbId !== current ||
