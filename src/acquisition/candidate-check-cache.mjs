@@ -8,6 +8,7 @@ const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions'
 const previewIdentityRevision = 'absolute-scope-v1-provider-failure';
 const packSubsetRevision = 'trusted-special-directory-v4-registered-pack';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
+const mappingContextRevision = 2;
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
@@ -79,7 +80,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         delete result._titleEvidenceRevision;
         if (result.state === 'preflight' &&
             result.filesToExclude?.some(file => torrentFileKind(file.name) === 'video') &&
-            result._mappingContextRevision !== 1) return null;
+            result._mappingContextRevision !== mappingContextRevision) return null;
         delete result._mappingContextRevision;
         // Old parsing decisions must not hold saved requests for six hours.
         // Keep unrelated negatives and positive evidence reusable.
@@ -110,7 +111,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const safe = Object.fromEntries(fields.filter(key => result[key] !== undefined)
         .map(key => [key, result[key]]));
       if (positive) {
-        safe._mappingContextRevision = 1;
+        safe._mappingContextRevision = mappingContextRevision;
         safe._titleEvidenceRevision = 4;
       }
       if (result.reason === 'related_installment_mismatch') safe._relatedGuardRevision = relatedGuardRevision;

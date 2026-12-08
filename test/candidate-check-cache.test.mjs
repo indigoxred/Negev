@@ -31,13 +31,16 @@ test('legacy subset previews are refreshed without discarding unrelated cached e
     cache.put({ request, candidate, result: { state: 'preflight', episodeIds: [1001],
       filesToExclude: [{ name: 'Example - 25.mkv', size: 100 }] } });
     cache.put({ request, candidate: other, result: { state: 'held', reason: 'invalid_metainfo' } });
-    for (const row of raw.prepare('SELECT cache_key,result_json FROM acquisition_candidate_checks').all()) {
-      const result = JSON.parse(row.result_json);
-      delete result._mappingContextRevision;
-      raw.prepare('UPDATE acquisition_candidate_checks SET result_json=? WHERE cache_key=?').run(JSON.stringify(result), row.cache_key);
+    for (const revision of [1, undefined]) {
+      for (const row of raw.prepare('SELECT cache_key,result_json FROM acquisition_candidate_checks').all()) {
+        const result = JSON.parse(row.result_json);
+        if (result.state !== 'preflight') continue;
+        result._mappingContextRevision = revision;
+        raw.prepare('UPDATE acquisition_candidate_checks SET result_json=? WHERE cache_key=?').run(JSON.stringify(result), row.cache_key);
+      }
+      assert.equal(cache.get({ request, candidate }), null);
+      assert.equal(cache.get({ request, candidate: other }).reason, 'invalid_metainfo');
     }
-    assert.equal(cache.get({ request, candidate }), null);
-    assert.equal(cache.get({ request, candidate: other }).reason, 'invalid_metainfo');
   } finally { raw.close(); cache.close(); await rm(dir, { recursive: true, force: true }); }
 });
 

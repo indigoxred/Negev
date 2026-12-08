@@ -481,8 +481,9 @@ export function planTorrentTargets({ request, detail, prepared,
     plannedFiles.map(file => file.name));
   return { state: 'planned_targets',
     episodeIds: [...targets].sort((a, b) => a - b), plannedFiles,
-    ...(packSequence?.sourceNumbers ? { numberingEvidence:'complete_absolute_sequence',
-      absoluteOffset:Math.min(...packSequence.sourceNumbers)-1 } : {}),
+    ...(packSequence?.sourceNumbers ? { numberingEvidence: 'complete_absolute_sequence',
+      absoluteOffset: Math.min(...packSequence.sourceNumbers) - 1 } :
+      packSequence?.state === 'mapped' ? { numberingEvidence: 'complete_regular_sequence' } : {}),
     ...(excludedVideoNames.length ? { excludedVideoNames } : {}),
     ...(excludedSubtitleNames.length ? { excludedSubtitleNames } : {}) };
 }
