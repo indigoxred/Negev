@@ -211,12 +211,20 @@ export async function previewRequestCandidate({ requestId, candidate,
   regularPack ||= Boolean(regularResidual);
   const canUseRegisteredPlan = regularPack || matchRegistered && (canSearchRegisteredSingle(request) ||
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
-  const registered = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
+  const registration = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
     (requireRegistered || regularResidual || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
       targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId, regularPack }) : null;
-  if (registered?.state === 'held') return held(registered.reason);
+  const registrationUnavailable = registration?.state === 'held' && registration.reason === 'provider_unavailable';
+  if (registration?.state === 'held' && (!registrationUnavailable || requireRegistered ||
+      regularResidual || plan.state !== 'planned_targets' ||
+      relatedResult && relatedResult.state !== 'related_title_clear')) {
+    return held(registration.reason);
+  }
+  // A registry outage can defer a registry-backed mapping. A viable ordinary
+  // plan still gets its own independent title and episode checks below.
+  const registered = registrationUnavailable ? null : registration;
   if (requireRegistered && !registered) {
     return held(!canUseRegisteredPlan && relatedResult?.reason ? relatedResult.reason : 'provider_unavailable');
   }
@@ -324,7 +332,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       ? 'exact' : 'uncertain';
   }
   if (sharedExtraName && !registered && shokoPreview !== 'exact') {
-    return held(filenameProviderUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
+    return held(filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
   }
   if (plan.numberingEvidence === 'complete_absolute_sequence' && shokoPreview !== 'exact') {
     const scope = await verifyAbsoluteNumberingScope({ anidbId:request.anidbId,
@@ -338,7 +346,8 @@ export async function previewRequestCandidate({ requestId, candidate,
     }
   }
   if (!registered && !verifiedIdentity && shokoPreview !== 'exact') {
-    return held(filenameBudgetExpired ? 'metadata_reader_busy' : filenameProviderUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
+    return held(filenameBudgetExpired ? 'metadata_reader_busy' :
+      filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
   }
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(prepared.expected?.hash) ||
       !Number.isSafeInteger(prepared.totalBytes) || prepared.totalBytes < 1 ||

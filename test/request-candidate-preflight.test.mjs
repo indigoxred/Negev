@@ -1253,3 +1253,49 @@ test('an exact regular residual can use a mixed pack without claiming the other 
   assert.equal((await run(scope, 'A'.repeat(32), [chosen, duplicate, ...others])).reason,
     'ambiguous_or_unrequested_video');
 });
+
+test('an optional registry outage cannot veto an independently verified short-work preflight', async () => {
+  const title = 'Example (2020)';
+  const filename = 'Example (2020) - 01 [AABBCCDD].mkv';
+  const inputs = {
+    requestId: 4, candidate: { ...candidate, title: '[G] Example (2020) - 01 1080p' },
+    readRequest: () => ({ ...request, episodeIds: [1001] }),
+    loadDetail: async () => ({
+      ...detail, title, format: 'OVA', airDate: '2020-01-01', endDate: '2020-01-01',
+    }),
+    readRelatedTitles: async () => ({
+      state: 'related_titles', anidbId: 42,
+      items: [{ anidbId: 43, title: 'Example (2021)', relation: 'SideStory' }],
+    }),
+    prepare: async () => ({ ...prepared, files: [{ name: filename, size: 1000 }] }),
+  };
+  const filenameProof = episodeId => async ({ filename: original }) => ({
+    status: 200, release: { ProviderName: 'Offline Importer', IsCorrupted: false,
+      ID: 'offline://42-' + episodeId, OriginalFilename: original,
+      CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: episodeId, PercentageStart: 0, PercentageEnd: 100 }] },
+  });
+  const baseline = await previewRequestCandidate({ ...inputs, offlineLookup: filenameProof(1001) });
+  assert.equal(baseline.state, 'preflight', JSON.stringify(baseline));
+  let registryReads = 0;
+  const readRegisteredIdentity = async () => {
+    registryReads++;
+    return { state: 'held', reason: 'provider_unavailable' };
+  };
+  const verified = await previewRequestCandidate({ ...inputs, readRegisteredIdentity, offlineLookup: filenameProof(1001) });
+  assert.equal(registryReads, 1);
+  assert.deepEqual(verified, baseline);
+  const contradicted = await previewRequestCandidate({ ...inputs, readRegisteredIdentity, offlineLookup: filenameProof(1002) });
+  assert.equal(contradicted.reason, 'shoko_preview_wrong_identity');
+  const inconclusive = await previewRequestCandidate({ ...inputs, readRegisteredIdentity, offlineLookup: async () => ({ status: 204 }) });
+  assert.equal(inconclusive.reason, 'provider_unavailable');
+  const pinned = await previewRequestCandidate({ ...inputs, readRegisteredIdentity,
+    registeredEpisodeIds: [1001], offlineLookup: filenameProof(1001) });
+  assert.equal(pinned.reason, 'provider_unavailable');
+  for (const [state, reason] of [
+    ['contradicted', 'file_wrong_identity'], ['unavailable', 'provider_unavailable'],
+  ]) {
+    const checked = await previewRequestCandidate({ ...inputs, readRegisteredIdentity,
+      offlineLookup: filenameProof(1001), inspectCorrespondence: async () => ({ state }) });
+    assert.equal(checked.reason, reason);
+  }
+});
