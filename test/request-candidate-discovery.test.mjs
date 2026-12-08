@@ -9,6 +9,27 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   complete: true, nextPage: null,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
+test('Auto can retrieve older standalone story releases behind noisy season results', async () => {
+  const releases = Array.from({ length: 31 }, (_, i) => ({ indexerId: 7, guid: `noise-${i}`,
+    title: `Canonical Anime S07E${String(i + 1).padStart(2, '0')} [BD 1080p]`, seeders: 1,
+    evidence: 'unverified' }));
+  releases.push({ indexerId: 7, guid: 'exact-story', title: 'Canonical Anime: Snow Day OVA [BD 1080p]',
+    seeders: 9, evidence: 'unverified' });
+  for (const format of ['OVA', 'Web', 'TV']) {
+    const limits = [];
+    const discover = createRequestCandidateDiscovery({ readRequest: () => request,
+      loadDetail: async () => ({ ...detail, title: 'Canonical Anime: Snow Day', format }),
+      pause: async () => {}, searchReleases: async ({ limit = 25 }) => {
+        limits.push(limit);
+        return { state: 'candidates', items: releases.slice(0, limit) };
+      } });
+    const result = await discover({ requestId: 12, searchTargetEpisodeId: 1001 });
+    const isStory = format !== 'TV';
+    assert.equal(result.items.some(item => item.guid === 'exact-story' && item.evidence === 'unverified'), isStory, format);
+    assert.ok(limits.length > 0 && limits.length <= 16 && limits.every(limit => limit === (isStory ? 50 : 25)));
+  }
+});
+
 test('a single verified season remainder gets one bounded DVD pack search', async () => {
   const queries = [];
   const titles = Array.from({ length: 50 }, (_, i) => ({ indexerId: 9, guid: `wide-${i}`,
