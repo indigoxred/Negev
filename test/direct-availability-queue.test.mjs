@@ -476,6 +476,7 @@ test('a fresh Shoko event runs before older inventory backfill without starving 
 test('a recent Shoko event retries ahead of backfill when Plex indexes after the first check', async () => {
   await fixture(async (ctx) => {
     ctx.queue.enqueue({ anidbId: 42, episodeId: 1001, observedMs: 100 });
+    ctx.queue.enqueue({ anidbId: 42, episodeId: 1002, observedMs: 101 });
     ctx.queue.enqueue({ anidbId: 43, episodeId: 2001,
       observedMs: 102, priority: 'event' });
     const first = ctx.queue.claimNext({ nowMs: 103 });
@@ -492,6 +493,8 @@ test('a recent Shoko event retries ahead of backfill when Plex indexes after the
         ratingKey: 500, partId: 600 } });
     assert.deepEqual(ctx.queue.getStatus({ anidbId: 43, episodeId: 2001,
       nowMs: verifiedMs }), { state: 'available', verifiedAtMs: verifiedMs });
+    assert.deepEqual(ctx.queue.claimNext({ nowMs: verifiedMs }).target,
+      { anidbId: 42, episodeId: 1002 });
   });
 });
 

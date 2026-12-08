@@ -111,9 +111,10 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       CREATE INDEX IF NOT EXISTS direct_availability_interactive_due
       ON direct_availability_targets(due_ms,anidb_id,episode_id,interactive_until_ms,observed_ms,version,priority)
       WHERE interactive_until_ms>0;
-      CREATE INDEX IF NOT EXISTS direct_availability_new_arrivals
+      CREATE INDEX IF NOT EXISTS direct_availability_priority_observations
       ON direct_availability_targets(observed_ms DESC,anidb_id,episode_id,due_ms,version,priority)
-      WHERE state='pending' AND priority=1 AND interactive_until_ms=0;
+      WHERE state IN ('pending','unknown') AND priority=1 AND interactive_until_ms=0;
+      DROP INDEX IF EXISTS direct_availability_new_arrivals;
       DROP INDEX IF EXISTS direct_availability_pending_arrivals;
       DROP INDEX IF EXISTS direct_availability_priority_due`);
   } catch (error) { db.close(); throw error; }
@@ -134,7 +135,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     WHERE anidb_id=? AND episode_id=? AND observed_ms<=?`);
   const due = db.prepare(directAvailabilityQueries.due);
   const unprovedDue = db.prepare(directAvailabilityQueries.unprovedDue);
-  const newestPending = db.prepare(directAvailabilityQueries.newestPending);
+  const newestPriority = db.prepare(directAvailabilityQueries.newestPriority);
   const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
   const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry
     FROM direct_availability_fairness JOIN direct_availability_retry_turn USING(id) WHERE id=1`);
@@ -273,12 +274,12 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       let begun = false;
       try {
         db.exec('BEGIN IMMEDIATE'); begun = true;
-        // Live interactive work keeps precedence and alternation with arrivals
-        // is unchanged. Give unproved work every other ordinary turn, in
-        // original due order, so renewals cannot dominate pending work or retries.
+        // An arrival's short Plex retry shares its priority with new arrivals.
+        // Interactive work keeps precedence. Give unproved work every other
+        // ordinary turn in due order, so renewals cannot dominate it.
         const { preferNew, preferRetry } = fairness.get();
         const fast = interactiveDue.get(nowMs, nowMs) ??
-          (preferNew ? newestPending.get(nowMs) : null);
+          (preferNew ? newestPriority.get(nowMs) : null);
         const row = fast ?? (preferRetry ? unprovedDue.get(nowMs) : null) ?? due.get(nowMs);
         if (!row) { db.exec('COMMIT'); begun = false; return { state: 'idle' }; }
         const changeId = latestChange.get().id;
