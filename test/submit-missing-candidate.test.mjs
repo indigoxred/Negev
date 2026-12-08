@@ -934,6 +934,83 @@ test('final submission vetoes contrary registry evidence before any torrent muta
   });
 });
 
+test('a mixed-season preflight is re-derived after reopening the ledger', async () => {
+  const { encode } = await import('./helpers/stopped-pack.mjs');
+  const names = ['Season 1/Example S01E01.mkv', 'Season 1/Example S01E02.mkv',
+    'Season 2/Example S02E01.mkv', 'Season 2/Example S02E02.mkv', 'Specials/Example S00E01.mkv'];
+  const metainfo = { name: 'Example', files: names.map(name => ({ length: 1000, path: name.split('/') })),
+    'piece length': 16384, pieces: Buffer.alloc(20, 97) };
+  const make = info => ({ bytes: encode({ info }), hash: createHash('sha1').update(encode(info)).digest('hex') });
+  const original = make(metainfo);
+  const changed = make({ ...metainfo, pieces: Buffer.alloc(20, 98) });
+  const chosen = { ...candidate, title: 'Example - S01-S02+OVA', size: 5000, seeders: 10, evidence: 'unverified' };
+  const related = async () => ({ state: 'related_titles', anidbId: 42,
+    items: [{ anidbId: 43, title: 'Example Season 2', relation: 'Sequel' }] });
+  const offline = wrong => async ({ filename }) => {
+    const id = filename.endsWith('E01.mkv') ? 1001 : 1002;
+    const animeId = wrong ? 43 : 42;
+    return { status: 200, release: { ProviderName: 'Offline Importer', IsCorrupted: false,
+      OriginalFilename: filename, ID: `offline://${animeId}-${id}`,
+      CrossReferences: [{ AnidbAnimeID: animeId, AnidbEpisodeID: id, PercentageStart: 0, PercentageEnd: 100 }] } };
+  };
+  const prowlarr = descriptor => async url => new URL(url).pathname.endsWith('/search')
+    ? Response.json([{ ...chosen, protocol: 'torrent', downloadUrl: proxy }])
+    : new Response(descriptor.bytes, { headers: { 'content-type': 'application/x-bittorrent' } });
+  const torrentRoot = '/Downloads/negev/' + original.hash;
+  const live = names.map((name, index) => ({ index, name, size: 1000, priority: 1, progress: 0 }));
+  let added = 0;
+  const qbittorrent = async (url, init) => {
+    const endpoint = new URL(url).pathname;
+    if (endpoint.endsWith('/version')) return new Response('v5.3.0');
+    if (endpoint.endsWith('/add')) { added++; return new Response('Ok.'); }
+    if (endpoint.endsWith('/filePrio')) {
+      const form = new URLSearchParams(init.body);
+      for (const id of form.get('id').split('|').map(Number)) live[id].priority = Number(form.get('priority'));
+      return new Response('');
+    }
+    if (endpoint.endsWith('/info')) return Response.json(added ? [
+      { ...torrent, hash: original.hash, save_path: torrentRoot, amount_left: 5000 },
+    ] : []);
+    if (endpoint.endsWith('/files')) return Response.json(live);
+    if (endpoint.endsWith('/properties')) return Response.json({ save_path: torrentRoot, download_path: '' });
+    throw new Error(endpoint);
+  };
+  await withLedgers(async ({ request, dbPath }) => {
+    const detail = { ...baseDetail, page: 1, nextPage: null,
+      episodes: baseDetail.episodes.map(episode => ({ ...episode, title: 'Episode' })) };
+    const preview = await previewRequestCandidate({ requestId: request.id, candidate: chosen,
+      readRequest: () => request, loadDetail: async () => detail,
+      readRelatedTitles: related, offlineLookup: offline(false),
+      prepare: async () => ({ state: 'prepared_stopped', files: live, version: 'v1',
+        expected: { hash: original.hash }, totalBytes: 5000 }) });
+    assert.equal(preview.state, 'preflight', JSON.stringify(preview));
+    const ledger = openAcquisitionLedger(dbPath);
+    try {
+      const run = (descriptor, wrong, submission = {}) => submitMissingCandidate({
+        ...options({ request, ledger, readEvidence: async () => ({ ...absent(), episodeIds: [1001, 1002],
+          importFence: { ...absent().importFence, episodeIds: [1001, 1002] } }),
+          prowlarrFetch: prowlarr(descriptor), qbittorrentFetch: qbittorrent }),
+        candidate: chosen, detail, searchQuery: preview.searchQuery, expectedHash: preview.torrentHash,
+        plannedFiles: preview.files, episodeIds: preview.episodeIds, readRelatedTitles: related,
+        offlineLookup: offline(wrong), ...submission,
+      });
+      assert.equal((await run(original, true)).reason, 'shoko_preview_wrong_identity');
+      assert.equal((await run(changed, false)).reason, 'preflight_torrent_changed');
+      assert.equal(added, 0);
+      const processor = createAcquisitionRequestProcessor({ readRequest: () => ({ ...request, title: 'Example' }),
+        loadDetail: async () => detail, readRelatedTitles: related, offlineLookup: offline(false),
+        discoverCandidates: async () => ({ state: 'candidates', requestId: request.id, anidbId: 42, items: [chosen] }),
+        previewCandidate: async () => preview,
+        submitCandidate: submission => run(original, false, submission),
+      });
+      const result = await processor({ requestId: request.id });
+      assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+      assert.equal(added, 1);
+      assert.deepEqual(live.map(file => file.priority), [1, 1, 0, 0, 0]);
+    } finally { ledger.close(); }
+  });
+});
+
 for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`a registered season pack requires fresh proof on final stopped add (${scenario})`, async () => {
   for (const completeProof of [false, true]) {
     await withLedgers(async ({ request, ledger }) => {

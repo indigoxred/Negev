@@ -54,6 +54,14 @@ const titleSeason = title => {
   return seasons.size === 1 ? [...seasons][0] : null;
 };
 
+export function catalogueSeasonForPartition(title, aliases, related) {
+  const numbers = new Set([title, ...aliases].map(titleSeason).filter(Boolean));
+  if (numbers.size > 1) return null;
+  if (numbers.size === 1) return [...numbers][0];
+  const types = related.items.map(item => item.relation?.toLowerCase());
+  return types.includes('sequel') && !types.includes('prequel') ? 1 : null;
+}
+
 // Only fresh, complete catalogue detail can disambiguate a short S-number.
 // An unselected or multiply labelled Special cannot clear a season guard.
 export function requestedSpecialTargets(detail, anidbId, episodeIds) {

@@ -8,7 +8,7 @@ import { isStandalonePackClip } from './pack-bonus-name.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
-const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
+export const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
 const confirmedStandaloneSpecial = Symbol('confirmedStandaloneSpecial');
 
 export const hasExactRegularTarget = (detail, request) =>

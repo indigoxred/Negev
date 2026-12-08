@@ -17,6 +17,7 @@ import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterRelease
   planSingleLetterEpisode } from './single-letter-release.mjs';
 import { singleLetterTitle } from './trusted-release-queries.mjs';
 import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canInspectMixedSeasonListing } from './season-partition.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -331,6 +332,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
           shortPackDetail ??= null;
         }
         if (checked.state === 'related_title_clear' ||
+            checked.reason === 'related_installment_mismatch' && request.kind === 'series' && !request.monitorFuture &&
+              typeof offlineLookup === 'function' && canInspectMixedSeasonListing(titleEvidence) ||
             checked.reason === 'related_installment_mismatch' &&
             (canSearchRegisteredSingle(request) || labelSuggestsShortPack &&
               shortPackDetail?.anidbId === request.anidbId && canSearchRegisteredPack(request, shortPackDetail) ||
@@ -842,7 +845,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
         episode.id === selected.preview.episodeIds[0] && episode.type === 'Episode');
     const dispatchRequest = usesSavedSeasonScope ? savedRequest : request;
     const regularPack = registered && !canSearchRegisteredPack(dispatchRequest, detail);
-    const freshPlan = registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
+    // A partition requires the original descriptor and fresh independent
+    // installment evidence. The submission boundary re-derives it from both.
+    const recheckAtSubmission = !registered && selected.preview.seasonPartition === true &&
+      selected.preview.shokoPreview === 'exact' && Array.isArray(selected.preview.mappingFiles);
+    const freshPlan = recheckAtSubmission ? null : registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
       prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
       regularPack })
       : shortTarget ? planSingleLetterEpisode(shortTarget, selected.preview.files) :
@@ -856,11 +863,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
       allowTitleMetadataVariation: selected.preview.shokoPreview === 'exact' }, offlineLookup);
     if (registered && !freshPlan) return held('provider_unavailable');
     if (freshPlan?.reason === 'provider_unavailable') return freshPlan;
-    if (freshPlan?.state !== 'planned_targets' ||
+    if (!recheckAtSubmission && (freshPlan?.state !== 'planned_targets' ||
         JSON.stringify(freshPlan.episodeIds) !==
           JSON.stringify(selected.preview.episodeIds) ||
         JSON.stringify(freshPlan.plannedFiles) !==
-          JSON.stringify(selected.preview.files)) {
+          JSON.stringify(selected.preview.files))) {
       return { ...held('preflight_mapping_changed'), ...(!pinned ? {
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor,
@@ -872,6 +879,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,
+      ...(recheckAtSubmission ? { requireSeasonPartition: true } : {}),
       unsentReplacements:selected.preview.unsentReplacements??[],
       ...(selected.packGroup ? { packGroup: selected.packGroup,
         requireCompletePack: comprehensivePhase } : {}),
