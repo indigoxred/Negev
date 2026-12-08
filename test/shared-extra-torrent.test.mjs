@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+
+const files = ['[G] Example - 01 [DC0184CB].mkv', '[G] Example - SP02 [D4555A22].mkv',
+  '[G] Example - SP05 [AB1877B0].mkv', '[G] Example - ED01 [A7779D35].mkv'];
+const ids = [2005, 2002];
+const registered = async ({ file }) => file.episodeIds.length === 1 && file.size === 1000
+  ? file.episodeIds[0] === ids[0] && file.name.endsWith(files[2]) ? 'A'.repeat(32)
+  : file.episodeIds[0] === ids[1] && file.name.endsWith(files[1]) ? 'B'.repeat(32) : null : null;
+
+async function setup(t, { shared = true, readVersion, visibleCandidate, changedPrediction = false,
+  makeSiblingManual = false, isOfflineUnavailable = () => false, onGroupBonusRead, third = false } = {}) {
+  let group;
+  const workflow = await fixture(t, { completed:true, pureMode:true, requested:[],
+    specials:third?[5,2,8]:[5,2], prediction: filename => {
+      if (filename.includes('D4555A22') && isOfflineUnavailable()) return {status:503};
+      const episodeId=filename.includes('D4555A22')&&!changedPrediction?ids[1]:ids[0];
+      return {status:200,release:{ID:'offline://42-'+episodeId,ProviderName:'Offline Importer',OriginalFilename:filename,
+        IsCorrupted:false,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:episodeId,PercentageStart:0,PercentageEnd:100}]}};
+    }, registered:true, readRegisteredIdentity:registered, readVersion, visibleCandidate, onGroupBonusRead,
+    items:[{ ...release('one-descriptor','[G] Example BD Specials [1080p]',[],20), names:files }],
+    saveThrough:({ requests }) => {
+      const result=requests.submitGroup({ ownerUserId:1, requestKey:'two-stories',
+        commandKey:'same-account-distinct-specials', anidbId:42, nowMs:NOW,
+        extras:(third?[...ids,2008]:shared?ids:[ids[0]]).map(episodeId=>({
+          key:'x'+episodeId, anidbId:42, episodeId, title:'Example', label:'Story '+episodeId,
+          kind:'special', availability:'missing', mode: makeSiblingManual && episodeId===ids[1]?'manual':'auto',
+          request:{intent:{state:'ready',anidbId:42,title:'Example',kind:'series',monitorFuture:false,episodeIds:[episodeId]}}
+        })) });
+      assert.equal(result.state,'submitted',JSON.stringify(result));
+      group=result.group;
+      if (!shared) {
+        const unrelated=requests.submitGroup({ ownerUserId:2, requestKey:'someone-elses-story',
+          commandKey:'independent-other-account', anidbId:42, nowMs:NOW, extras:[{
+            key:'cross-account',anidbId:42,episodeId:ids[1],title:'Example',label:'Private request',
+            kind:'special',availability:'missing',request:{intent:{state:'ready',anidbId:42,title:'Example',
+              kind:'series',monitorFuture:false,episodeIds:[ids[1]]}}
+          }] });
+        assert.equal(unrelated.state,'submitted');
+      }
+      return {requestId:group.extras[0].requestId,group};
+    }
+  });
+  return {workflow, group};
+}
+
+async function dispatch(workflow, requestId) {
+  let outcome;
+  for(let pass=1;pass<=5;pass++) {
+    outcome=await workflow.run({ requestId, pass });
+    if(outcome.state==='stopped_observed'||outcome.reason==='candidate_hash_in_use')break;
+  }
+  return outcome;
+}
+
+test('a shared registered descriptor serves two separate Auto requests in one stopped transfer', async t => {
+  const {workflow:f,group}=await setup(t);
+  const [first,second]=group.extras.map(row=>row.requestId);
+  assert.notEqual(first,second);
+  const one=await dispatch(f,first);
+  assert.equal(one.state,'stopped_observed',JSON.stringify({one,previews:f.previews}));
+  f.reopen();
+  assert.deepEqual(f.requests.getRequest(first).episodeIds,[ids[0]]);
+  assert.deepEqual(f.requests.getRequest(second).episodeIds,[ids[1]]);
+  assert.deepEqual(f.acquisitions.getBonusPlan(one.attemptId).map(row=>row.episodeIds),[[ids[1]]]);
+  assert.equal(f.acquisitions.getBonusPlan(one.attemptId)[0].registeredEd2k,'B'.repeat(32));
+  await dispatch(f,second);
+  assert.deepEqual(f.added,['one-descriptor']);
+  assert.equal((await f.runStart(one.attemptId)).state,'start_unknown');
+  assert.deepEqual(f.startPriorities[0].map(file=>file.priority),[0,1,1,0]);
+  f.reopen();
+  await f.runStart(one.attemptId);
+  assert.deepEqual(f.started,['one-descriptor']);
+});
+
+test('the shared journal resumes before its first send across a database reopen', async t => {
+  let unavailable = true;
+  const {workflow:f, group}=await setup(t,{readVersion:()=>unavailable?new Response(null,{status:503}):new Response('v5.3.0')});
+  const [first,second]=group.extras.map(row=>row.requestId);
+  const held=await f.run({requestId:first});
+  assert.equal(held.state,'held');
+  assert.deepEqual(f.added,[]);
+  assert.equal(f.requests.getRequest(second).canCancel,false);
+  f.reopen();
+  unavailable=false;
+  const result=await dispatch(f,first);
+  assert.equal(result.state,'stopped_observed',JSON.stringify({result,previews:f.previews}));
+  assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId).map(row=>row.episodeIds),[[ids[1]]]);
+  assert.deepEqual(f.added,['one-descriptor']);
+});
+
+test('a disappeared shared listing releases an unsent claim and restores independent fallback', async t => {
+  let visible = true;
+  const {workflow:f,group}=await setup(t,{readVersion:()=>new Response(null,{status:503}),visibleCandidate:()=>visible});
+  const [first,second]=group.extras.map(row=>row.requestId);
+  assert.equal((await f.run({requestId:first})).state,'held');
+  assert.equal(f.requests.getRequest(second).canCancel,false);
+  f.reopen();
+  visible=false;
+  f.setClock(NOW+60_000);
+  assert.equal((await f.run({requestId:first})).reason,'no_release_candidates');
+  assert.equal(f.requests.getRequest(second).canCancel,true);
+  assert.deepEqual(f.added,[]);
+});
+
+test('unsent recovery also releases an absent descriptor after its final sibling was excluded', async t => {
+  let visible=true;
+  const {workflow:f,group}=await setup(t,{readVersion:()=>new Response(null,{status:503}),visibleCandidate:()=>visible});
+  const requestId=group.extras[0].requestId;
+  assert.equal((await f.run({requestId})).state,'held');
+  const db=new DatabaseSync(f.dbPath,{readOnly:true});
+  try {
+    const attemptId=db.prepare('SELECT id FROM acquisition_attempts WHERE request_id=?').get(requestId).id;
+    assert.equal(f.acquisitions.excludeUnstartedBonuses({attemptId,nowMs:NOW+1,
+      names:f.acquisitions.getBonusPlan(attemptId).map(file=>file.name)}).state,'excluded');
+    f.reopen();
+    visible=false;
+    f.setClock(NOW+60_000);
+    assert.equal((await f.run({requestId})).reason,'no_release_candidates');
+    assert.ok(db.prepare('SELECT 1 FROM acquisition_releases WHERE attempt_id=?').get(attemptId));
+    assert.deepEqual(f.added,[]);
+  } finally {db.close();}
+});
+
+for (const scenario of ['Manual choice','conflicting prediction']) {
+  test(`a sibling with a ${scenario} keeps its own fallback outside a shared transfer`, async t => {
+    const {workflow:f,group}=await setup(t,{makeSiblingManual:scenario==='Manual choice',
+      changedPrediction:scenario==='conflicting prediction'});
+    const [first,second]=group.extras.map(row=>row.requestId);
+    const result=await dispatch(f,first);
+    assert.equal(result.state,'stopped_observed');
+    assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId),[]);
+    assert.equal(f.requests.getRequest(second).canCancel,true);
+    assert.deepEqual(f.added,['one-descriptor']);
+  });
+}
+
+test('a proven pair shares the descriptor while an absent third file remains independent', async t => {
+  const {workflow:f,group}=await setup(t,{third:true});
+  const [first,second,third]=group.extras.map(row=>row.requestId);
+  const result=await dispatch(f,first);
+  assert.equal(result.state,'stopped_observed');
+  assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId).map(row=>row.episodeIds),[[ids[1]]]);
+  assert.equal(f.requests.getRequest(second).canCancel,false);
+  assert.equal(f.requests.getRequest(third).canCancel,true);
+});
+
+test('an unavailable sibling prediction cannot spend the only shared descriptor', async t => {
+  let unavailable=true;
+  const {workflow:f,group}=await setup(t,{isOfflineUnavailable:()=>unavailable});
+  const requestId=group.extras[0].requestId;
+  assert.equal((await f.run({requestId})).state,'held');
+  assert.deepEqual(f.added,[]);
+  unavailable=false;
+  f.reopen();
+  const result=await dispatch(f,requestId);
+  assert.equal(result.state,'stopped_observed');
+  assert.equal(f.acquisitions.getBonusPlan(result.attemptId).length,1);
+  assert.deepEqual(f.added,['one-descriptor']);
+});
+
+test('a sibling ownership outage before start keeps its bound files for retry', async t => {
+  let unavailable=false;
+  const {workflow:f,group}=await setup(t,{onGroupBonusRead:({episodeId})=>{
+    if(unavailable&&episodeId===ids[1])throw Error('temporary Shoko failure');
+  }});
+  const result=await dispatch(f,group.extras[0].requestId);
+  assert.equal(result.state,'stopped_observed');
+  unavailable=true;
+  assert.equal((await f.runStart(result.attemptId)).reason,'provider_unavailable');
+  assert.equal(f.acquisitions.getBonusPlan(result.attemptId).length,1);
+  assert.deepEqual(f.started,[]);
+  unavailable=false;
+  f.reopen();
+  assert.equal((await f.runStart(result.attemptId)).state,'start_unknown');
+  assert.deepEqual(f.startPriorities[0].map(file=>file.priority),[0,1,1,0]);
+});
+
+test('a separate account cannot join a transfer for the same title and descriptor', async t => {
+  const {workflow:f,group}=await setup(t,{shared:false});
+  const result=await dispatch(f,group.extras[0].requestId);
+  assert.equal(result.state,'stopped_observed');
+  assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId),[]);
+  assert.deepEqual(f.added,['one-descriptor']);
+});
+
+test('concurrent eligible workers on the same descriptor issue a single add', async t => {
+  const {workflow:f,group}=await setup(t);
+  const results=await Promise.all(group.extras.map(row=>f.run({requestId:row.requestId})));
+  assert.equal(results.filter(result=>result.state==='stopped_observed').length,1,JSON.stringify(results));
+  assert.deepEqual(f.added,['one-descriptor']);
+  const [successful]=results.filter(result=>result.state==='stopped_observed');
+  assert.equal(f.acquisitions.getBonusPlan(successful.attemptId).length,1);
+});

@@ -65,7 +65,7 @@ export async function preparePureMove({ attemptId, torrentHash, stagingRoot,
         !['video', 'subtitle'].includes(torrentFileKind(file.name)) ||
         !Number.isSafeInteger(file.size) || file.size < 1 ||
         (file.registeredEd2k !== undefined && (!validRegisteredEd2k(file.registeredEd2k) ||
-          torrentFileKind(file.name) !== 'video' || file.scope !== undefined || file.episodeIds?.length !== 1)) ||
+          torrentFileKind(file.name) !== 'video' || file.episodeIds?.length !== 1)) ||
         (file.scope !== undefined && (file.scope !== 'bonus' || torrentFileKind(file.name) !== 'video' ||
           !Number.isSafeInteger(file.anidbId) || file.anidbId < 1 || !['special','ova','movie','extra'].includes(file.kind))) ||
         (torrentFileKind(file.name) === 'video' &&

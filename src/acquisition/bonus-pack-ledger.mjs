@@ -1,5 +1,6 @@
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
+import { validRegisteredEd2k } from './registered-single-release.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -16,7 +17,8 @@ function canonicalFiles(files) {
         torrentFileKind(file.name) !== 'video' || !validId(file.size) || file.size > 1024 ** 4 ||
         !validId(file.anidbId) || !Array.isArray(file.episodeIds) ||
         file.episodeIds.length !== 1 || !validId(file.episodeIds[0]) ||
-        !kinds.has(file.kind) || file.evidence !== 'shoko_filename_prediction') {
+        !kinds.has(file.kind) || file.evidence !== 'shoko_filename_prediction' ||
+        (file.registeredEd2k !== undefined && !validRegisteredEd2k(file.registeredEd2k))) {
       throw new TypeError('Invalid bonus file');
     }
     const name = file.name.toLowerCase();
@@ -24,11 +26,13 @@ function canonicalFiles(files) {
     if (names.has(name) || targets.has(target)) throw new TypeError('Duplicate bonus file or target');
     names.add(name); targets.add(target);
     return { name: file.name, size: file.size, anidbId: file.anidbId,
-      episodeIds: [file.episodeIds[0]], kind: file.kind, evidence: file.evidence };
+      episodeIds: [file.episodeIds[0]], kind: file.kind, evidence: file.evidence,
+      ...(file.registeredEd2k ? { registeredEd2k: file.registeredEd2k } : {}) };
   }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 const canonicalRow = (row) => ({ name: row.file_name, size: row.size,
-  anidbId: row.anidb_id, episodeIds: [row.episode_id], kind: row.kind, evidence: row.evidence });
+  anidbId: row.anidb_id, episodeIds: [row.episode_id], kind: row.kind, evidence: row.evidence,
+  ...(row.registered_ed2k ? { registeredEd2k: row.registered_ed2k } : {}) });
 
 export function advancedBonusClaimsSql(attemptIdExpression, nowParameter) {
   return `EXISTS (SELECT 1 FROM acquisition_bonus_files b WHERE b.attempt_id=${attemptIdExpression}
@@ -56,6 +60,7 @@ export function createBonusPackLedger(db) {
     episode_id INTEGER NOT NULL CHECK(episode_id>0),
     kind TEXT NOT NULL CHECK(kind IN ('ova','movie','extra','special')),
     evidence TEXT NOT NULL CHECK(evidence='shoko_filename_prediction'),
+    registered_ed2k TEXT CHECK(length(registered_ed2k)=32 AND registered_ed2k NOT GLOB '*[^A-F0-9]*'),
     status TEXT NOT NULL CHECK(status IN ('selected','published','identified','playable','attention','skipped')),
     active INTEGER NOT NULL CHECK(active IN (0,1)),
     shoko_file_id INTEGER CHECK(shoko_file_id>0),
@@ -83,6 +88,10 @@ export function createBonusPackLedger(db) {
   }
   if(!db.prepare('PRAGMA table_info(acquisition_bonus_files)').all().some(c=>c.name==='claim_released_ms')) {
     db.exec('ALTER TABLE acquisition_bonus_files ADD COLUMN claim_released_ms INTEGER CHECK(claim_released_ms>=0)');
+  }
+  if (!db.prepare('PRAGMA table_info(acquisition_bonus_files)').all().some(c => c.name === 'registered_ed2k')) {
+    db.exec(`ALTER TABLE acquisition_bonus_files ADD COLUMN registered_ed2k TEXT
+      CHECK(length(registered_ed2k)=32 AND registered_ed2k NOT GLOB '*[^A-F0-9]*')`);
   }
   const transaction = (run) => {
     db.exec('BEGIN IMMEDIATE');
@@ -170,9 +179,9 @@ export function createBonusPackLedger(db) {
             .get(file.anidbId, file.episodeIds[0]);
         if (busy) { skipped.push({ name: file.name, reason: 'target_busy' }); continue; }
         db.prepare(`INSERT INTO acquisition_bonus_files
-          (attempt_id,file_name,size,anidb_id,episode_id,kind,evidence,status,active,next_check_ms,checked_ms,created_ms)
-          VALUES (?,?,?,?,?,?,?,'selected',1,?,?,?)`).run(attemptId, file.name, file.size,
-            file.anidbId, file.episodeIds[0], file.kind, file.evidence, nowMs, nowMs, nowMs);
+          (attempt_id,file_name,size,anidb_id,episode_id,kind,evidence,registered_ed2k,status,active,next_check_ms,checked_ms,created_ms)
+          VALUES (?,?,?,?,?,?,?,?,'selected',1,?,?,?)`).run(attemptId, file.name, file.size,
+            file.anidbId, file.episodeIds[0], file.kind, file.evidence, file.registeredEd2k ?? null, nowMs, nowMs, nowMs);
         selected.push(file);
       }
       const result = { state: 'planned', files: selected, skipped };

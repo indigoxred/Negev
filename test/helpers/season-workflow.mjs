@@ -36,7 +36,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,visibleCandidate=()=>true,readVersion=()=>new Response('v5.3.0')}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0')}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -61,7 +61,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     key: 'related-extra', label: groupRelatedExtra.title, kind: groupRelatedExtra.kind ?? 'ova', availability: 'missing',
     request: { intent: { ...intent, title: groupRelatedExtra.title, anidbId: groupRelatedExtra.anidbId,
       kind: relatedKind, episodeIds: [groupRelatedExtra.episodeId], monitorFuture: false } } }] : [];
-  const group = (groupSpecials || groupRelatedExtra) && requests.submitGroup({ ownerUserId: 1, requestKey: 'desired-extras',
+  let group = (groupSpecials || groupRelatedExtra) && requests.submitGroup({ ownerUserId: 1, requestKey: 'desired-extras',
     commandKey: 'selected-fixture-extras', anidbId: 42, nowMs: clock,
     parent: { intent, releaseMode: groupParentMode }, residualMode: groupResidualMode, extras: [...(groupSpecials ?? []).map(number => ({
       key: '42-'+(2000+number), anidbId: 42, episodeId: 2000+number, title,
@@ -73,6 +73,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     authorizeRequester:()=>({active:true,adultAllowed:true}),loadDetail:async()=>detail,
     recentlyAvailable:({episodeId})=>available.has(episodeId),now:()=>100,today:()=> '2026-11-23'})({requesterId:1,anidbId:42,scope:'installment',requestKey:'desired'}) :
     requests.submit({requesterId:1,requestKey:'desired',nowMs:100,intent});
+  group ??= saved.group;
   const records=items.map(c=>{
     const names=c.names??['Example - 01.mkv'];const size=names.length*1000;
     const info={name:names.length===1?names[0]:'Pack','piece length':16384,pieces:Buffer.alloc(Math.ceil(size/16384)*20,97),
@@ -121,7 +122,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,readEpisode,releaseQueries,readRelatedTitles,readStoryRelations,
     legacyCopy: input.includeFileListing === true && !pureMode && !group,
     ...(group && !input.packExtras ? { packExtras: acquisitions.getRequestGroupPack(input.requestId,clock)?.extras } : {}),
-    offlineLookup, ...(group ? { readVideoExtensions: async () => ({state:'extensions',values:['.mkv']}),
+    offlineLookup, readRegisteredIdentity, ...(group ? { readVideoExtensions: async () => ({state:'extensions',values:['.mkv']}),
       readBonusOwnership: async () => ({state:'missing'}) } : {}),
     inspectCorrespondence:async({files})=>({files:files.map(f=>({...f,state:registered?'likely':'unknown'}))}),
     prepare:input=>prepareStoppedCandidate({baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3],fetchImpl:prowlarrFetch,...input})});previews.push({state:checked.state,reason:checked.reason,shokoPreview:checked.shokoPreview,files:checked.files?.length});return checked;};
@@ -146,7 +147,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     throw Error('Unexpected qBittorrent endpoint '+url.pathname);
   };
   let qualityInspectionRetry=openQualityInspectionRetry(dbPath);cleanups.push(()=>qualityInspectionRetry.close());
-  const createStages=()=>createAcquisitionStageProcessors({qualityInspectionRetry,providerFetchImpl:prowlarrFetch,readVideoExtensions:async()=>({state:"extensions",values:[".mkv"]}),requests,acquisitions,handoffs:{getHandoff:()=>null},discoverCandidates,previewCandidate,loadDetail,releaseQueries,readRelatedTitles,readStoryRelations,ownershipGate,readSelectedBonusRelease,authorizeRequest,
+  const createStages=()=>createAcquisitionStageProcessors({qualityInspectionRetry,providerFetchImpl:prowlarrFetch,readVideoExtensions:async()=>({state:"extensions",values:[".mkv"]}),requests,acquisitions,handoffs:{getHandoff:()=>null},discoverCandidates,previewCandidate,loadDetail,releaseQueries,readRelatedTitles,readStoryRelations,ownershipGate,readSelectedBonusRelease,authorizeRequest,readRegisteredIdentity,
     ...(group || pureMode ? {pureMode:true,pureMoves:{getIntent:()=>null,recordIntent:()=>{},markPrepared:()=>{}}} : {}),
     readPublicCoverage:coverageReader??(async request=>({verifiedTargets:request.episodeIds.filter(id=>available.has(id)).length,targetCount:request.episodeIds.length,availableEpisodeIds:request.episodeIds.filter(id=>available.has(id)),uncertainEpisodeIds:[]})),
     readEvidence:async({anidbId,episodeIds})=>({anidbId,episodeIds,observedAtMs:clock-1,importFence:{state:'settled',anidbId,episodeIds,beforeObservedAtMs:clock-2,afterObservedAtMs:clock-1},shoko:{state:'ok',complete:true,files:[]},plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]}}),

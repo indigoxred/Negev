@@ -21,13 +21,13 @@ export function canSearchRegisteredPack(request, detail) {
 // selected episode reuses that lookup, but only an exact episode reaches
 // independent Shoko verification.
 export async function planRegisteredCandidate({ request, detail, prepared, readRegisteredIdentity, targetEpisodeId,
-  regularPack = false }) {
+  regularPack = false, allowPartial = false }) {
   const allowed = targetEpisodeId === undefined ? request.episodeIds :
     request.episodeIds.filter(id => id === targetEpisodeId);
   const videos = prepared?.files?.filter(file => torrentFileKind(file.name) === 'video') ?? [];
   if (videos.length > 1) {
     return planRegisteredPack({ request: { ...request, episodeIds: allowed }, detail, prepared,
-      readRegisteredIdentity, regularPack });
+      readRegisteredIdentity, regularPack, allowPartial });
   }
   for (const episodeId of allowed) {
     const result = await planRegisteredSingle({ request: { ...request, episodeIds: [episodeId] },
@@ -40,7 +40,7 @@ export async function planRegisteredCandidate({ request, detail, prepared, readR
 // Check only manifest videos with advertised checksums. Resolve each file
 // against exact catalogue targets and reject an ambiguous claim before any I/O
 // with the downloader. The registry reader reuses its checksum/size lookup.
-async function planRegisteredPack({ request, detail, prepared, readRegisteredIdentity, regularPack }) {
+async function planRegisteredPack({ request, detail, prepared, readRegisteredIdentity, regularPack, allowPartial }) {
   if (typeof readRegisteredIdentity !== 'function' || prepared.state !== 'prepared_stopped' ||
       (!regularPack && !canSearchRegisteredPack(request, detail)) || !request.episodeIds.length ||
       !isCompleteAniDbDetail(detail, request.anidbId) || prepared.files.some(file =>
@@ -60,7 +60,7 @@ async function planRegisteredPack({ request, detail, prepared, readRegisteredIde
       /(?:^|[ ._(-])(?:OVA|OAD|ONA)(?=$|[ ._()\d-])/i.test(path.posix.basename(file.name)
         .replace(/^\s*\[[^\]\r\n]{1,120}\]\s*/u, '')));
   }
-  if (candidates.length < targets.size || candidates.length > 30) return null;
+  if (candidates.length < (allowPartial ? 2 : targets.size) || candidates.length > 30) return null;
   const regularEpisodes = detail.episodes.filter(episode => episode.type === 'Episode');
   const regularTargets = new Map(regularEpisodes
     .map(episode => [episode.number, episode.id]));
@@ -108,7 +108,7 @@ async function planRegisteredPack({ request, detail, prepared, readRegisteredIde
       break;
     }
   }
-  if (used.size !== targets.size) return null;
+  if (allowPartial ? used.size < 2 : used.size !== targets.size) return null;
   const names = new Set(plannedFiles.map(file => file.name));
   return { state: 'planned_targets', episodeIds: [...used].sort((a, b) => a - b), plannedFiles,
     excludedVideoNames: videos.filter(file => !names.has(file.name)).map(file => file.name) };

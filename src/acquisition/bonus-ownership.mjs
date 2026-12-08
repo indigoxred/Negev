@@ -10,13 +10,14 @@ export function createBonusOwnershipReader({readEpisode}={}) {
 }
 
 // One aggregate deadline: optional provider work must never pin main dispatch.
-export async function refreshBonusOwnership({files,readOwnership,budgetMs=10000}) {
+export async function refreshBonusOwnership({files,readOwnership,budgetMs=10000,requireKnown=false}) {
  if(!Array.isArray(files)||files.length>20||!Number.isSafeInteger(budgetMs)||budgetMs<1||budgetMs>10000)throw new TypeError('Invalid bonus refresh');
  const selected=[],skipped=[],deadline=Date.now()+budgetMs,expired=Symbol('expired');let exhausted=false;
  for(const file of files){
-  if(exhausted||typeof readOwnership!=='function'){skipped.push(file);continue;}
-  const remaining=deadline-Date.now();if(remaining<=0){exhausted=true;skipped.push(file);continue;}
+  if(exhausted||typeof readOwnership!=='function'){if(requireKnown)return {state:'held',reason:'provider_unavailable'};skipped.push(file);continue;}
+  const remaining=deadline-Date.now();if(remaining<=0){if(requireKnown)return {state:'held',reason:'provider_unavailable'};exhausted=true;skipped.push(file);continue;}
   let timer,result;try{result=await Promise.race([Promise.resolve().then(()=>readOwnership({anidbId:file.anidbId,episodeId:file.episodeIds[0]})).catch(()=>null),new Promise(resolve=>{timer=setTimeout(()=>resolve(expired),remaining)})]);}finally{clearTimeout(timer)}
+  if(requireKnown&&(Date.now()>=deadline||!['missing','owned'].includes(result?.state)))return {state:'held',reason:'provider_unavailable'};
   if(result===expired||Date.now()>=deadline){exhausted=true;skipped.push(file);}else if(result?.state==='missing')selected.push(file);else skipped.push(file);
  }
  return {files:selected,skipped};
