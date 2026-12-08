@@ -517,3 +517,21 @@ test('metadata variation allows only an opted-in provisional target plan', () =>
   assert.equal(plan.state, 'planned_targets');
   assert.deepEqual(plan.plannedFiles.map((file) => file.episodeIds), [[1001], [1002]]);
 });
+
+test('reads explicit episode coordinates delimited by underscores before media tags', () => {
+  const names = [1, 2, 3].map(n => `[Group]Show_-_0${n}_(10bit_BD1080p_x265).mkv`);
+  assert.deepEqual(targetPlanning.episodeNumbers(names[0]), { type: 'Episode', numbers: [1] });
+  const plan = files => planTorrentTargets({ request, detail,
+    prepared: { state: 'prepared_stopped', files: files.map(name => ({ name, size: 1000 })) },
+    releaseTitle: '[Group] Show (BD1080p)', trustedTitle: 'Show' });
+  assert.deepEqual(plan(names).episodeIds, [1001, 1002, 1003]);
+  assert.equal(plan([...names, '[Group]Show_-_04_(10bit_BD1080p_x265).mkv']).state, 'held');
+  assert.equal(plan([names[0], names[1], '[Group]Show_-_03_E02_(BD1080p).mkv']).state, 'held');
+  assert.equal(targetPlanning.episodeNumbers('Show_E02_-_03_(BD1080p).mkv'), null);
+  for (const unrelated of ['BDifferent installment', 'WEBster', '1080personal']) {
+    assert.deepEqual(targetPlanning.episodeNumbers(`[Group]Show_-_03_(${unrelated}).mkv`),
+      { type: 'Unnumbered', numbers: [] });
+  }
+  assert.deepEqual(targetPlanning.episodeNumbers('[Group]Show_01_(2020).mkv'),
+    { type: 'Unnumbered', numbers: [] });
+});

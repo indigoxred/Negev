@@ -51,7 +51,7 @@ test('old subset-pack rejection is reconsidered without flushing unrelated evide
  cache.put({request,candidate:positive,result:{state:'preflight',episodeIds:[1001]}});
  cache.put({request,candidate:other,result:{state:'held',reason:'invalid_metainfo'}});cache.close();
  const key=createHash('sha256').update(JSON.stringify(['candidate-check-v4-bonuses',request.id,request.anidbId,request.kind,[...request.episodeIds],candidate.indexerId,request.title,candidate.guid,candidate.title,candidate.size,candidate.sourceQuery,candidate.targetEpisodeId])).digest('hex');
- const db=new DatabaseSync(dbPath);db.prepare('INSERT INTO acquisition_candidate_checks VALUES(?,?,?,?,?,?)').run(key,42,'[1001]',JSON.stringify({state:'held',reason:'ambiguous_or_unrequested_video'}),100,21600100);db.close();
+ const db=new DatabaseSync(dbPath);db.prepare('INSERT INTO acquisition_candidate_checks VALUES(?,?,?,?,?,?)').run(key,42,'[1001]',JSON.stringify({state:'held',reason:'ambiguous_or_unrequested_video',_packSubsetRevision:'trusted-special-directory-v4-registered-pack'}),100,21600100);db.close();
  cache=openCandidateCheckCache(dbPath,{now:()=>101});try{
  assert.equal(cache.get({request,candidate}),null);assert.equal(cache.get({request,candidate:positive}).state,'preflight');assert.equal(cache.get({request,candidate:other}).reason,'invalid_metainfo');
  const result={state:'held',reason:'ambiguous_or_unrequested_video'};cache.put({request,candidate,result});cache.close();cache=openCandidateCheckCache(dbPath,{now:()=>102});assert.deepEqual(cache.get({request,candidate}),result);

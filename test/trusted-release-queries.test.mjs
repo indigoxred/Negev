@@ -88,3 +88,16 @@ test('a long title below the provider limit gets a spare bounded retrieval prefi
   assert.ok(trustedTargetedQueries(title, [alias], 8).includes('Mezametara Saikyou Soubi 08'));
   assert.ok(!trustedIdentityTitles(title, [alias]).includes('Mezametara Saikyou Soubi'));
 });
+
+test('a completed unnumbered title can find packs listed only by a first-season label', () => {
+  const title = 'Example Book of Friends';
+  const aliases = ['Official Alternate Title'];
+  assert.deepEqual(trustedPackQueries(title, aliases), [
+    'Example Book of Friends Season 1', 'Example Book of Friends S01',
+    'Official Alternate Title Season 1', 'Official Alternate Title S01',
+    'Example Book of Friends batch', 'Official Alternate Title batch',
+  ]);
+  assert.deepEqual(trustedIdentityTitles(title, aliases), [title, ...aliases]);
+  assert.deepEqual(trustedPackQueries('Example Season 2'), ['Example Season 2 batch']);
+  assert.deepEqual(trustedPackQueries('Example First Season'), ['Example First Season batch']);
+});
