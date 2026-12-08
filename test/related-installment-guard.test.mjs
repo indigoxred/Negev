@@ -36,6 +36,51 @@ test('holds a separately listed sequel before stopped submission', () => {
   { state: 'held', reason: 'related_installment_mismatch' });
 });
 
+test('holds an explicitly named indirect installment without treating it as a direct season edge', () => {
+  const input = { anidbId: 20, requestedTitle: 'Night Friends',
+    related: { state: 'related_titles', anidbId: 20, items: [], indirectInstallments: [
+      { anidbId: 27, title: 'Night Friends Seventh' },
+      { anidbId: 10, title: 'Night Friends' },
+    ] } };
+  const named = '[Group] Night Friends Seventh - 10.mkv';
+  assert.equal(checkRelatedInstallment({ ...input, releaseTitle: named }).reason,
+    'related_installment_mismatch');
+  assert.equal(checkRelatedInstallment({ ...input, releaseTitle: 'Night Friends Batch',
+    fileNames: [named] }).reason, 'related_installment_mismatch');
+  assert.equal(checkRelatedInstallment({ ...input, releaseTitle: 'Night Friends S02 Batch' }).state,
+    'related_title_clear');
+  assert.equal(checkRelatedInstallment({ ...input,
+    requestedAliases: ['Night Friends Seventh'], releaseTitle: named }).state,
+    'related_title_clear');
+});
+
+test('an indirect title in a tag or folder does not contradict the named installment', () => {
+  const input = { anidbId: 20, requestedTitle: 'Night Friends',
+    related: { state: 'related_titles', anidbId: 20, items: [], indirectInstallments: [
+      { anidbId: 28, title: 'Final' },
+    ] } };
+  for (const file of ['Night Friends - 07 [Final].mkv', 'Night Friends/Final/Night Friends - 07.mkv']) {
+    assert.equal(checkRelatedInstallment({ ...input, fileNames: [file] }).state, 'related_title_clear');
+  }
+  assert.equal(checkRelatedInstallment({ ...input,
+    fileNames: ['[G] Final - 07 [BD].mkv'] }).reason, 'related_installment_mismatch');
+});
+
+test('a later installment cannot hide a file explicitly titled as a distant prequel', () => {
+  const input = { anidbId: 27, requestedTitle: 'Night Friends Seventh',
+    releaseTitle: 'Night Friends Seventh - 07',
+    related: { state: 'related_titles', anidbId: 27, items: [], indirectInstallments: [
+      { anidbId: 20, title: 'Night Friends' },
+    ] } };
+  assert.equal(checkRelatedInstallment({ ...input,
+    fileNames: ['Night Friends Seventh - 07.mkv'] }).state, 'related_title_clear');
+  assert.equal(checkRelatedInstallment({ ...input,
+    fileNames: ['Night Friends - 07.mkv'] }).reason, 'related_installment_mismatch');
+  assert.equal(checkRelatedInstallment({ ...input, requestedTitle: 'Night Friends 7',
+    releaseTitle: 'Night Friends 7 - 07',
+    fileNames: ['Night Friends 7 - 07.mkv'] }).state, 'related_title_clear');
+});
+
 test('a selected catalogue Special uses only its exact S21 coordinate in both release and file names', () => {
   const title = 'Yokohama Kaidashi Kikou';
   const input = { anidbId: 424, requestedTitle: title, related,

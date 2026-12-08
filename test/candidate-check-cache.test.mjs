@@ -200,8 +200,7 @@ test('legacy positive title evidence refreshes after restart without clearing un
  cache.close();
  const raw=new DatabaseSync(file);
  const row=raw.prepare("SELECT cache_key,result_json FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='preflight'").get();
- const legacy=JSON.parse(row.result_json);delete legacy._titleEvidenceRevision;
- delete legacy.identityTitle;delete legacy.searchQuery;
+ const legacy={...JSON.parse(row.result_json),_titleEvidenceRevision:4};
  raw.prepare('UPDATE acquisition_candidate_checks SET result_json=? WHERE cache_key=?').run(JSON.stringify(legacy),row.cache_key);
  const negative=raw.prepare("SELECT * FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='held'").get();
  raw.close();cache=openCandidateCheckCache(file,{now:()=>101});

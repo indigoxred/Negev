@@ -111,7 +111,7 @@ import { openCandidateCheckCache } from '../acquisition/candidate-check-cache.mj
 import { readPreviouslyVerifiedFile } from '../identity/previously-verified-file.mjs';
 import { readShokoVideoExtensions } from '../acquisition/shoko-video-extensions.mjs';
 import { previewOfflineRelease } from '../identity/shoko-offline-preview.mjs';
-import { readRelatedEvidence } from '../acquisition/read-related-evidence.mjs';
+import { createIndirectInstallmentReader, readRelatedEvidence } from '../acquisition/read-related-evidence.mjs';
 import { createArchiveRelationReader } from '../acquisition/independent-archive-relations.mjs';
 import { prepareStoppedCandidate } from '../acquisition/prepare-stopped-candidate.mjs';
 import { probeTargetPresence } from '../acquisition/probe-target-presence.mjs';
@@ -613,12 +613,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     // Shoko may not know an unowned season yet, while the AniDB archive does.
     const readArchiveRelations = createArchiveRelationReader({ titleSource,
       fetchImpl, readArchive: readArchiveRelatedTitles });
-    const readRelatedTitles = ({ anidbId }) => readRelatedEvidence({ anidbId,
-      aliasesForId: (relatedId) => titleSource?.releaseQueries(relatedId) ?? [],
-      readLocal: () => metadata.run(() => readAniDbRelatedTitles({
-        baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl })),
-      readArchive: () => readArchiveRelations({ anidbId }),
-    });
+    const readIndirectInstallments = createIndirectInstallmentReader({ readArchive: readArchiveRelations, now });
+    const readRelatedTitles = async ({ anidbId, includeIndirect = true }) => {
+      const direct = await readRelatedEvidence({ anidbId,
+        aliasesForId: (relatedId) => titleSource?.releaseQueries(relatedId) ?? [],
+        readLocal: () => metadata.run(() => readAniDbRelatedTitles({
+          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl })),
+        readArchive: () => readArchiveRelations({ anidbId }),
+      });
+      return includeIndirect ? readIndirectInstallments(direct) : direct;
+    };
     const readStoryRelations = createStoryRelationReader({
       readLocal: ({ anidbId }) => metadata.run(() => readAniDbRelatedTitles({
         baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl, timeoutMs: 4_000,

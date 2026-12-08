@@ -250,7 +250,7 @@ export async function planPackBonuses({ request, detail, files, related,
     if (selected) {
       if (!bonusRelations.has(anidbId)) {
         const ownRelated = sameSeries && related ? related : readRelatedTitles
-          ? await read(() => readRelatedTitles({ anidbId })) : { state: 'related_titles', anidbId, items: [] };
+          ? await read(() => readRelatedTitles({ anidbId, includeIndirect: false })) : { state: 'related_titles', anidbId, items: [] };
         const ownAliases = sameSeries ? requestedAliases : releaseQueries
           ? await read(() => releaseQueries({ anidbId })) : [];
         bonusRelations.set(anidbId, { related: ownRelated, requestedAliases: ownAliases });

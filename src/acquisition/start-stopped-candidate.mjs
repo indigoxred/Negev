@@ -166,7 +166,8 @@ export async function startStoppedCandidate(options) {
           let catalogue, relations, aliases;
           try {
             catalogue = await collectAniDbDetail({ anidbId, loadPage: input => budget.read(() => loadDetail(input)) });
-            relations = anidbId === request.anidbId ? related : await budget.read(() => readRelatedTitles({ anidbId }));
+            relations = anidbId === request.anidbId ? related :
+              await budget.read(() => readRelatedTitles({ anidbId, includeIndirect: false }));
             aliases = anidbId === request.anidbId ? requestedAliases : releaseQueries
               ? await budget.read(() => releaseQueries({ anidbId })) : [];
           } catch (error) { return heldAfter(error, 'related_title_unavailable'); }
