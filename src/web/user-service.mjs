@@ -676,11 +676,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
       offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
-      const groupPack = request?.status === 'held' && !request.preview &&
-        acquisitions.getRequestGroupPack?.(requestId, now());
       const selectedAnchor = request?.status === 'held' && !request.preview &&
         acquisitions.isSelectedPackAnchor?.(requestId);
-      const scope = packExtras ?? groupPack?.extras ?? (selectedAnchor ? [] : undefined);
+      const scope = packExtras ?? (selectedAnchor ? [] : undefined);
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;

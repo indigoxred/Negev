@@ -201,10 +201,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   }
   let extensions;
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
-  if (packGroup?.shared && !requiresRegistered || requiresRegistered && packGroup?.extras?.length &&
+  if (packGroup?.shared && !packGroup.season && !requiresRegistered || requiresRegistered && packGroup?.extras?.length &&
       !packGroup.shared && (!regularPack || requireCompletePack)) return held('file_plan_mismatch');
   const mixedCoordinates = !requiresRegistered && hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
-  const extraSelection = requiresRegistered ? undefined : packGroup?.extras ?? (mixedCoordinates ? [] : undefined);
+  const extraSelection = requiresRegistered ? undefined :
+    (packGroup?.shared ? [] : packGroup?.extras) ?? (mixedCoordinates ? [] : undefined);
   const bonus = requiresRegistered ? { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] }
     : await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
     loadDetail,readStoryRelations,readRelatedTitles,releaseQueries,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
@@ -424,7 +425,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
   let selectedBonuses = ledger.getRecordedBonusPlan?.(reserved.attemptId);
-  if (extraSelection && selectedBonuses?.files?.length) {
+  if (extraSelection && !packGroup?.shared && selectedBonuses?.files?.length) {
     const permitted = new Set(extraSelection.map(extra => `${extra.anidbId}:${extra.episodeId}`));
     if (selectedBonuses.files.some(file => file.episodeIds.length !== 1 ||
         !permitted.has(`${file.anidbId}:${file.episodeIds[0]}`))) return held('bonus_plan_mismatch');

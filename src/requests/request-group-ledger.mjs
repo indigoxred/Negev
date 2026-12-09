@@ -330,7 +330,8 @@ export function hasSelectedPackExtras(db, attemptId) {
 
 export function hasSharedPackBinding(db, attemptId) {
   return Boolean(db.prepare(`SELECT 1 FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
-    WHERE e.pack_attempt_id=? AND g.parent_request_id IS NULL AND g.pack_state='bound' LIMIT 1`).get(attemptId));
+    WHERE e.pack_attempt_id=? AND (g.parent_request_id IS NULL OR g.independent=1)
+      AND g.pack_state='bound' LIMIT 1`).get(attemptId));
 }
 
 export function isSelectedPackAnchor(db, requestId) {
@@ -493,7 +494,8 @@ export function getBoundRequestGroupPack(db, requestId, attemptId, { includeEmpt
     WHERE e.group_id=? AND e.pack_attempt_id=? AND b.excluded_before_start=0 AND b.status<>'skipped'
     ORDER BY e.position`).all(group.id, attemptId);
   return extras.length || includeEmpty ? packReceipt(group, extras, { requestId, attemptId, deadlineMs: null,
-    ...(group.parent_request_id === null ? { shared: true } : {}) }) : null;
+    ...(group.parent_request_id === null || group.independent === 1
+      ? { shared: true, season: group.parent_request_id !== null } : {}) }) : null;
 }
 
 // The acquisition ledger calls this only while atomically releasing a

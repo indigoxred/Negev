@@ -624,3 +624,40 @@ test('an independently confirmed season and Special use one compatible stopped t
   assert.deepEqual(f.startPriorities[0].map(row => row.priority), [1, 1, 1, 0]);
   assert.deepEqual(f.added, ['both-independent-choices']);
 });
+
+test('a bound independent season and Special preserve their exact manifest across a pre-send restart', async t => {
+  let ready = false;
+  let ownershipReady = true;
+  const f = await fixture(t, { completed: true, pureMode: true, registered: true, legacySeasonPacks: false,
+    requested: [1, 2], specials: [21, 22], groupSpecials: [21], groupParentMode: 'manual', groupResidualMode: 'manual',
+    items: [season('shared-restart', [...regular, ...wanted], 12)],
+    readVersion: () => ready ? new Response('v5.3.0') : new Response(null, { status: 503 }),
+    onGroupBonusRead: () => { if (!ownershipReady) throw Error('temporary provider failure'); } });
+  const [parent, extra] = [f.group.parentRequestId, f.group.extras[0].requestId];
+  for (const id of [parent, extra]) {
+    const releases = await f.selection.search(id);
+    assert.equal((await f.selection.choose(id, releases.items[0].token, f.selection.snapshot(id).revision)).state, 'updated');
+  }
+  assert.equal((await f.run({ requestId: parent })).state, 'held');
+  assert.equal(f.acquisitions.getBonusPlan(1).length, 1);
+  assert.deepEqual(f.added, []);
+  f.reopen();
+  ready = true;
+  ownershipReady = false;
+  assert.equal((await f.run({ requestId: parent })).reason, 'provider_unavailable');
+  assert.deepEqual(f.added, []);
+  ownershipReady = true;
+  const resumed = await f.run({ requestId: parent });
+  assert.equal(resumed.state, 'stopped_observed', JSON.stringify(resumed));
+  assert.equal(resumed.attemptId, 1);
+  assert.deepEqual(f.acquisitions.getBonusPlan(1).map(file => file.episodeIds), [[2021]]);
+  assert.deepEqual(f.added, ['shared-restart']);
+  f.reopen();
+  ownershipReady = false;
+  assert.equal((await f.runStart(1)).reason, 'provider_unavailable');
+  assert.equal(f.acquisitions.getBonusPlan(1).length, 1);
+  assert.deepEqual(f.started, []);
+  ownershipReady = true;
+  assert.equal((await f.runStart(1)).state, 'start_unknown');
+  assert.deepEqual(f.startPriorities[0].map(file => file.priority), [1, 1, 1, 0]);
+});
