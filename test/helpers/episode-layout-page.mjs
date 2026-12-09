@@ -89,7 +89,7 @@ export async function episodeLayoutServer(){
       const command=JSON.parse(init.body);
       (result.seasonCommands??=[]).push({url,...command});
       if(url==='/api/requests/seasons')return {items:[{anidbId:1,status:503,result:{reason:'provider_unavailable'}}]};
-      return {state:'saved',group:{id:11,parentRequestId:80,extras:[{...extra,requestId:41,status:'waiting_for_pack'}]}};
+      return {state:'saved',group:{id:11,parentRequestId:80,extras:[{...extra,requestId:41,status:'queued'}]}};
      }};
     createSeriesRequestController(combined);
     panel.querySelector('.season-request-trigger').click();

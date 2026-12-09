@@ -43,7 +43,7 @@ for(const width of [360,375,709,1200])test('visible episode rows fit '+width+'px
    seasons:[{anidbId:1,releaseMode:'auto_review',requestKey:'ui-fixture'}]},
   {url:'/api/request-groups',anidbId:1,includeSeason:true,
    extras:[{anidbId:2,episodeId:311}],requestKey:'ui-fixture',releaseMode:'auto',residualMode:'auto'}]);
-  assert.match(result.combinedReceipt,/Season request #80.*Looking for a pack with the season/);
+  assert.match(result.combinedReceipt,/Season request #80.*Queued for a separate release/);
   assert.equal(result.wholeWorkEnabled,true);
   assert.deepEqual(result.wholeWorkCommand,{anidbId:1,includeSeason:false,
    extras:Array.from({length:24},(_,index)=>({anidbId:2,episodeId:500+index})),
