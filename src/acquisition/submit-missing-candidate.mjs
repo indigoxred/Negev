@@ -8,7 +8,7 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
@@ -311,17 +311,22 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     verifySingleLetterEpisode(offlineLookup, request.anidbId, selectedFiles[0]) : undefined;
   const sharedExtraName = (request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format)) &&
     hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
+  const seasonalProofFiles = requiresRegistered || seasonPartition ? [] :
+    shortWorkSeasonCoordinateFiles(detail, selectedFiles);
+  const allFilenameProof = sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed';
   if (verifySelectedIdentity) {
     const unverified = await verifySelectedIdentity();
     if (unverified) return inspectionResult(unverified);
   } else if (!requiresRegistered && !seasonPartition &&
-      (sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed')) {
+      (allFilenameProof || seasonalProofFiles.length)) {
     if (typeof offlineLookup !== 'function') {
       return held(absolute && scope.reason === 'provider_unavailable' ? 'provider_unavailable' :
-        absolute ? 'absolute_numbering_unverified' : 'release_title_mismatch');
+        absolute ? 'absolute_numbering_unverified' :
+          seasonalProofFiles.length ? 'related_installment_mismatch' : 'release_title_mismatch');
     }
-    const budget = selectedFiles.length > 50 ? createReadDeadline() : null;
-    for (const file of selectedFiles) {
+    const proofFiles = allFilenameProof ? selectedFiles : seasonalProofFiles;
+    const budget = proofFiles.length > 50 ? createReadDeadline() : null;
+    for (const file of proofFiles) {
       if (file.episodeIds.length !== 1) return held('release_title_mismatch');
       const filename = basename(file.name);
       let preview;
@@ -334,7 +339,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       if (evaluated.state !== 'accepted') {
         if (absolute && scope.reason === 'provider_unavailable' &&
             evaluated.state !== 'rejected') return held('provider_unavailable');
-        return held(absolute ? 'absolute_numbering_unverified' : 'release_title_mismatch');
+        return held(absolute ? 'absolute_numbering_unverified' :
+          seasonalProofFiles.length ? 'related_installment_mismatch' : 'release_title_mismatch');
       }
     }
   }

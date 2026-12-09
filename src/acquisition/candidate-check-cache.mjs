@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v8-explicit-partition';
+const relatedGuardRevision = 'trusted-title-season-v9-short-work-coordinates';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
-const titleEvidenceRevision = 5;
+const titleEvidenceRevision = 6;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v6-season-partition';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';

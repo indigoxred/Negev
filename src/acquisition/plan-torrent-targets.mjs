@@ -299,6 +299,18 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
 
 // Provisional filename-to-AniDB episode mapping. A successful plan permits
 // only a stopped candidate reservation; it never proves registered video bytes.
+// A franchise alias and a regular season coordinate can name an entirely
+// different work. Short works can still use those coordinates when the file
+// carries the full work title or independent evidence verifies its identity.
+export function shortWorkSeasonCoordinateFiles(detail, files) {
+  if (!['OVA', 'OAD', 'ONA', 'Web', 'Special', 'TV Special'].includes(detail.format)) return [];
+  const regularCoordinate = /(?<![\p{L}\p{N}])s0*[1-9]\d{0,2}[ ._-]*e\d{1,4}(?:v\d{1,2})?(?![\p{L}\p{N}])/iu;
+  return files.filter(file => {
+    const name = path.posix.basename(file.name);
+    return regularCoordinate.test(name) && !matchesTrustedReleaseTitle(name, detail.title);
+  });
+}
+
 export function hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles = [], files }) {
   const names = [releaseTitle, ...files.map(file => path.posix.basename(file.name))]
     .map(name => String(name ?? '').replace(/^\s*\[[^\]]+\]\s*/u, ''));
