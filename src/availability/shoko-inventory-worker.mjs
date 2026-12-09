@@ -1,3 +1,4 @@
+import { validSplitComponents } from './split-episode-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -537,6 +538,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
             !providerRevisions.every(revision => contradicted.some(part => part.fileId === revision?.fileId) &&
               typeof revision.updated === 'string' && Number.isFinite(Date.parse(revision.updated)))) return false;
         if (historicalTitle === undefined) {
+          if (parts[0]?.splitEpisode) return validSplitComponents({...parts[0],parts});
           return parts.every(validPart) &&
             parts.every(part => ['libraryId', 'ratingKey', 'mediaId'].every(key => part[key] === parts[0][key]));
         }
@@ -574,7 +576,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
           if (historicalTitle) {
             proofChanged = parts.some(part => witnessRevisions.filePublishedAfter(part.fileId, expectedVersion));
           } else if (changedFileId === undefined) {
-            proofChanged = witnessRevisions.multipartChanged(target, parts[0], expectedVersion);
+            proofChanged = (parts[0].splitEpisode?parts:[parts[0]]).some(part=>witnessRevisions.multipartChanged(target,part,expectedVersion));
           } else {
             proofChanged = witnessRevisions.filePublishedAfter(changedFileId, expectedVersion) ||
               witnessRevisions.multipartWithdrawn(target, parts[0], expectedVersion);
@@ -600,7 +602,9 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
               for (const { fileId } of contradicted) witnessRevisions.changeCoverage(target, fileId);
             } else {
               invalidateFileProof.invalidateEpisodeParts({ ...target, parts: contradicted });
-              witnessRevisions.withdrawMultipart(target, parts[0]);
+              if (parts[0].splitEpisode) {
+                for (const part of parts) witnessRevisions.withdrawMultipart(target,part);
+              } else witnessRevisions.withdrawMultipart(target, parts[0]);
             }
             applied.push(witness);
           }

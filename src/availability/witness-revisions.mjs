@@ -95,7 +95,9 @@ export function createWitnessRevisions(db) {
         publishFile.run(part.fileId, version);
         if (part.partId != null) publishPart.run(...partKey(part), version);
       }
-      if (parts.length > 1) publishMultipart.run(...mediaKey(target, parts[0]), version);
+      if (parts[0]?.splitEpisode) {
+        for (const part of parts) publishMultipart.run(...mediaKey(target, part),version);
+      } else if (parts.length > 1) publishMultipart.run(...mediaKey(target, parts[0]), version);
     },
     withdrawMultipart: (target, part) => withdrawMultipart.run(...mediaKey(target, part), advance.get().version),
     changeFile:id=>change('file',id,0),

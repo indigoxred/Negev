@@ -1,3 +1,4 @@
+import { validSplitComponents } from './split-episode-proof.mjs';
 // A coverage verdict requires every ordered part of one physical Media and
 // a unique, valid range for each part. Other versions supply no evidence.
 export function* multipartCoverageGroups({ target, files, provenParts }) {
@@ -45,6 +46,8 @@ export function includesProvenFile(result, fileId, storageKey) {
   if(result.multipart!==true)return result.fileId===fileId &&
     (storageKey===undefined || result.proof?.fileId===fileId && result.proof.storageKey===storageKey);
   const parts=result.proof?.parts;
+  if(result.proof?.splitEpisode===true)return storageKey===undefined && validSplitComponents(result.proof) &&
+    parts.some(part=>part.fileId===fileId);
   if(!Array.isArray(parts)||parts.length<2||parts.length>8)return false;
   const first=parts[0];
   if([first.libraryId,first.ratingKey,first.mediaId].some(id=>!Number.isSafeInteger(id)||id<1))return false;

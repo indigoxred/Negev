@@ -16,7 +16,9 @@ export function prepareCurrentFileProofRead(db, sql) {
           COALESCE(json_extract(j.value,'$.metadataVersion'),0)<>${MULTIPART_METADATA_VERSION} OR NOT EXISTS (
           SELECT 1 FROM shoko_inventory_files f
           JOIN shoko_inventory_pairs e ON e.file_id=f.file_id
-          JOIN plex_card_observations c ON c.library_id=a.library_id AND c.rating_key=a.rating_key
+          JOIN plex_card_observations c ON c.library_id=a.library_id
+            AND c.rating_key=CASE WHEN json_extract(j.value,'$.splitEpisode')=1
+              THEN json_extract(j.value,'$.ratingKey') ELSE a.rating_key END
           JOIN plex_part_candidates p ON p.library_id=c.library_id AND p.rating_key=c.rating_key
           WHERE f.file_id=json_extract(j.value,'$.fileId') AND f.state='linked'
             AND f.updated=json_extract(j.value,'$.sourceUpdated')

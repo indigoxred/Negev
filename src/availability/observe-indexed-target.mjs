@@ -81,7 +81,11 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
   try {
     let missingCard = false;
     let uncertainCard = false;
+    const readCards = new Map();
+    let reuseReads = false;
     const readKnownCard = async (input) => {
+      const key = `${input.libraryId}:${input.ratingKey}`;
+      if (reuseReads && readCards.has(key)) return readCards.get(key);
       const expectedRevision = typeof cardIndex.getCardRevision === 'function'
         ? cardIndex.getCardRevision(input) : undefined;
       let result;
@@ -104,6 +108,7 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
           result.parts.some((part) => part?.libraryId !== input.libraryId)) {
         uncertainCard = true;
       }
+      readCards.set(key,result);
       return result;
     };
     const checkCards = async (knownCards) => {
@@ -128,8 +133,12 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
         ? { ...outcome, cardRevision: revision } : outcome;
     };
     let result = await checkCards(cards);
-    if (keyedCardsUsed && cards.length < 10 &&
-        (['card_identity_unverified', 'card_discovery_incomplete'].includes(result.reason) ||
+    const splitCandidate = result.proof?.splitEpisode === true;
+    if (keyedCardsUsed && (splitCandidate || cards.length < 10) &&
+        (splitCandidate || ['card_identity_unverified', 'card_discovery_incomplete'].includes(result.reason) ||
+          (result.reason === 'partial_episode' && target.kind === 'series' &&
+            shoko.files.length > 1 && shoko.files.length <= 8 &&
+            shoko.files.every(file => Number.isSafeInteger(file.anidbFileId) && file.anidbFileId > 0)) ||
           (result.reason === 'observer_incomplete' && missingCard && !uncertainCard))) {
       // A keyed hit can be a stale or differently identified card while a
       // second playable copy has only a size hint. Try only new size hits,
@@ -142,7 +151,7 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
           sizes: [...new Set(shoko.files.map((file) => file.size))],
           libraryIds: publicLibraryIds, kind });
         if (selected?.state !== 'candidates' || !Array.isArray(selected.cards)) {
-          return result;
+          return splitCandidate ? unknown('card_discovery_incomplete') : result;
         }
         for (const card of selected.cards) {
           const key = `${card.libraryId}:${card.ratingKey}`;
@@ -150,9 +159,12 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
           seen.add(key);
           fallback.push({ ...card, kind });
         }
-        if (fallback.length + cards.length > 10) return result;
+        if (fallback.length + cards.length > 10) return splitCandidate ? unknown('card_discovery_incomplete') : result;
       }
-      if (fallback.length > 0) result = await checkCards(fallback);
+      if (fallback.length > 0) {
+        reuseReads = splitCandidate || result.reason === 'partial_episode';
+        result = await checkCards(reuseReads ? [...cards,...fallback] : fallback);
+      }
     }
     return result.state === 'available' && !includeProof
       ? { state: 'available', fileId: result.fileId,

@@ -8,6 +8,8 @@ const positive = (value) => {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) ? parsed : null;
 };
+const falseFlag = value => value === false || value === 0 || value === '0';
+const trueFlag = value => value === true || value === 1 || value === '1';
 const validPath = (value) => typeof value === 'string' && value.length <= 4096 &&
   path.posix.isAbsolute(value) && path.posix.normalize(value) === value &&
   !/[\0\r\n\\]/.test(value);
@@ -30,6 +32,7 @@ export function parsePlexCardParts({ item, containerLibraryId,
   const seenMedia = new Set();
   const itemGuid = typeof item.guid === 'string' && item.guid.length <= 512
     ? item.guid : null;
+  const parentShowKey = positive(item.grandparentRatingKey);
   const showGuid = typeof item.grandparentGuid === 'string' &&
     item.grandparentGuid.length <= 512 ? item.grandparentGuid : null;
   const externalGuids = Array.isArray(item.Guid) && item.Guid.length <= 50 &&
@@ -55,6 +58,10 @@ export function parsePlexCardParts({ item, containerLibraryId,
       parts.push({ partId, plexPath: part.file, size,
         ...(media.Part.length > 1 && mediaId !== null
           ? { mediaId, partIndex, partCount: media.Part.length } : {}),
+        ...(expectedType === 'episode' && item.Media.length === 1 && media.Part.length === 1 && mediaId !== null
+          ? { singleMediaId: mediaId, ...(parentShowKey === null ? {} : {parentShowKey}) } : {}),
+        ...((falseFlag(part.exists) || falseFlag(part.accessible)) ? { inaccessible: true } : {}),
+        ...(trueFlag(part.exists) && trueFlag(part.accessible) ? { confirmedAccessible:true } : {}),
         libraryId: positive(libraryId), cardType: expectedType,
         itemGuid, showGuid, externalGuids });
     }
@@ -65,19 +72,20 @@ export function parsePlexCardParts({ item, containerLibraryId,
 // Read one known Plex rating key. A missing record is not proof that a Shoko
 // file is absent; the caller must discover keys from scoped Plex evidence.
 export async function readPlexItemParts({ baseUrl, token, ratingKey, expectedType,
-  libraryId, fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
+  libraryId, checkFiles = false, fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Plex URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
       base.search || base.hash || base.pathname !== '/' ||
       typeof token !== 'string' || !token || /[\r\n]/.test(token) ||
       positive(ratingKey) === null || positive(libraryId) === null ||
-      !['episode', 'movie'].includes(expectedType) ||
+      !['episode', 'movie'].includes(expectedType) || typeof checkFiles !== 'boolean' ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof fetchImpl !== 'function') throw new TypeError('Invalid Plex item observation');
   let body;
   try {
     const url = new URL(`/library/metadata/${ratingKey}`, base);
+    if (checkFiles) url.searchParams.set('checkFiles', '1');
     const response = await fetchImpl(url, { method: 'GET', redirect: 'manual',
       headers: { 'X-Plex-Token': token, Accept: 'application/json',
         'X-Plex-Client-Identifier': 'negev-availability-observer' },
