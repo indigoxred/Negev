@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+import { fixture, release, seedLegacyBoundPack, NOW } from './helpers/season-workflow.mjs';
 
 const regular = ['Example S01E01.mkv', 'Example S01E02.mkv'];
 const wanted = ['Example S00E21.mkv', 'Example S00E22.mkv'];
@@ -215,20 +215,11 @@ for (const bound of [false, true]) {
     if (bound) {
       // Seed the exact journal an older release left before its first add.
       const { candidate, preview } = f.requests.getReleaseControl(parent, NOW).selection;
-      const { torrentHash: hash, files: plannedFiles, episodeIds } = preview;
-      const reserved = f.acquisitions.reserve({ requestId: parent, candidate, episodeIds,
-        preparedHash: hash, plannedFiles, nowMs: NOW });
-      assert.equal(reserved.state, 'reserved', JSON.stringify(reserved));
-      const { attemptId } = reserved;
-      assert.equal(f.acquisitions.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: NOW }).state, 'prepared');
-      assert.equal(f.acquisitions.recordFilePlan({ attemptId, hash, plannedFiles, nowMs: NOW }).state, 'planned');
       const files = f.records[0].metadata.files;
       const file = files.find(row => row.name === wanted[0]);
       const bonusFiles = [{ ...file, anidbId: 42, episodeIds: [2021], kind: 'special', evidence: 'shoko_filename_prediction' }];
-      const selection = f.acquisitions.recordTorrentSelection({ attemptId, hash, files, nowMs: NOW,
-        groupPack: { requestId: parent, groupId: f.group.id, bonusFiles, requiredExtras: [],
-          expectedKeys: [f.group.extras[0].key], excludableVideoNames: wanted } });
-      assert.equal(selection.state, 'selection_recorded', JSON.stringify(selection));
+      seedLegacyBoundPack(f, { candidate, hash: preview.torrentHash, files,
+        plannedFiles: preview.files, bonusFiles, excludableVideoNames: wanted });
       assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
     }
     f.reopen(true);

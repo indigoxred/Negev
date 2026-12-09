@@ -167,3 +167,19 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
 }
 
 
+
+export function seedLegacyBoundPack(workflow, { candidate, hash, files, plannedFiles, bonusFiles, excludableVideoNames }) {
+  const { acquisitions, group } = workflow;
+  const requestId = group.parentRequestId;
+  const reserved = acquisitions.reserve({ requestId, candidate, episodeIds: plannedFiles.flatMap(file => file.episodeIds),
+    preparedHash: hash, plannedFiles, nowMs: NOW });
+  assert.equal(reserved.state, 'reserved', JSON.stringify(reserved));
+  const { attemptId } = reserved;
+  assert.equal(acquisitions.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: NOW }).state, 'prepared');
+  assert.equal(acquisitions.recordFilePlan({ attemptId, hash, plannedFiles, nowMs: NOW }).state, 'planned');
+  const selection = acquisitions.recordTorrentSelection({ attemptId, hash, files, nowMs: NOW,
+    groupPack: { requestId, groupId: group.id, bonusFiles, requiredExtras: [],
+      expectedKeys: group.extras.map(extra => extra.key), excludableVideoNames } });
+  assert.equal(selection.state, 'selection_recorded', JSON.stringify(selection));
+  return attemptId;
+}
