@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { combinedMultipartProof, includesProvenFile, multipartCoverageGroups } from './multipart-availability.mjs';
+import { combinedSplitEpisodeProof } from './split-episode-proof.mjs';
 import { evaluateExactAvailability } from './exact-availability.mjs';
 import { provePhysicalPlexPart } from './physical-plex-part.mjs';
 
@@ -147,7 +148,7 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
         if (registeredEpisodeParts.includes(part) &&
             !(Number.isSafeInteger(file.anidbFileId) &&
               file.anidbFileId > 0)) continue;
-        if (!publicIds.has(part.libraryId) || part.size !== file.size) continue;
+        if (!publicIds.has(part.libraryId) || part.size !== file.size || part.inaccessible === true) continue;
         const mapping = mounts.find((entry) => localPath(part.plexPath, entry));
         const plexPath = mapping && localPath(part.plexPath, mapping);
         if (!plexPath) { unmapped = true; continue; }
@@ -170,6 +171,10 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
             storageKey: witness.storageKey,
             ...(part.cardType==='movie' && part.partCount>1
               ? {tmdbMovieId:shoko.tmdbMovieIds[0]} : {}),
+            ...(part.cardType === 'episode' && part.singleMediaId !== undefined ? {
+              singleMediaId: part.singleMediaId, itemGuid: part.itemGuid, showGuid: part.showGuid,
+              parentShowKey: part.parentShowKey
+            } : {}),
             ...(part.mediaId !== undefined ? { mediaId: part.mediaId,
               partIndex: part.partIndex, partCount: part.partCount } : {}),
             ...(part.cardType === 'episode' && part.itemGuid !== episodeGuid &&
@@ -202,6 +207,9 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
       result.fileId !== target.fileId) {
     result = combinedMultipartProof({ target, files, provenParts }) ?? result;
   }
+  if (result.state === 'held' && result.reason === 'partial_episode') {
+    result = combinedSplitEpisodeProof({ target, shoko, provenParts }) ?? result;
+  }
   // A registered playable file is positive proof even if a sibling could
   // not be parsed. A partial Shoko response cannot support a negative claim.
   if (shoko.complete === false && result.state !== 'available') {
@@ -228,7 +236,8 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
       (target.storageKey === undefined || part.storageKey === target.storageKey) &&
       Number.isSafeInteger(part.ratingKey) && part.ratingKey > 0 &&
       Number.isSafeInteger(part.partId) && part.partId > 0);
-    const witnessed = proof ? { ...result, proof } : result;
+    const { singleMediaId, itemGuid, showGuid, parentShowKey, ...scalar } = proof ?? {};
+    const witnessed = proof ? { ...result, proof: scalar } : result;
     return target.fileId === undefined || includesProvenFile(witnessed,target.fileId,target.storageKey)
       ? witnessed : unknown('requested_file_unverified');
   }

@@ -1,3 +1,4 @@
+import { validSplitComponents } from './split-episode-proof.mjs';
 import { directAvailabilityQueries } from './direct-availability-queries.mjs';
 import { currentMultipartMetadata, MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,7 +10,8 @@ const validProof = (proof) => validId(proof?.fileId) &&
   validId(proof.libraryId) && validId(proof.ratingKey) &&
   validId(proof.partId) &&
   [undefined, 'alternate_card'].includes(proof.presentation) &&
-  (proof.parts === undefined || (Array.isArray(proof.parts) && proof.parts.length>=2 && proof.parts.length<=8 &&
+  (proof.splitEpisode === true ? validSplitComponents(proof) && proof.parts.every(part=>part.metadataVersion===MULTIPART_METADATA_VERSION) :
+    proof.parts === undefined || (Array.isArray(proof.parts) && proof.parts.length>=2 && proof.parts.length<=8 &&
     proof.parts.every((part,i)=>part?.metadataVersion===MULTIPART_METADATA_VERSION && [part?.fileId,part?.libraryId,part?.ratingKey,part?.partId,part?.mediaId].every(validId) &&
       part.libraryId===proof.libraryId && part.ratingKey===proof.ratingKey && part.mediaId===proof.mediaId &&
       part.partIndex===i && part.partCount===proof.parts.length) &&

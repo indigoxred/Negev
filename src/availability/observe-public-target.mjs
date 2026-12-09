@@ -56,7 +56,7 @@ export async function observePublicTarget({ target, publicLibraryIds, knownCards
     plex: { state: 'ok', complete: true, parts }, publicLibraryIds,
     shokoMount, plexMount, plexMounts, onMetadataContradiction,
     ...(proveImpl ? { proveImpl } : {}) });
-  if (result.state === 'available') return result;
+  if (result.state === 'available' && (!result.proof?.splitEpisode || !incomplete)) return result;
   if (result.reason === 'source_generation_changed') return result;
   if (incomplete) return unknown('observer_incomplete');
   if (result.reason === 'card_identity_unverified') return result;

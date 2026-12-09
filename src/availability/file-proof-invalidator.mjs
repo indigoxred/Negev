@@ -25,6 +25,8 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   let filesStatement;
   let cardStatement;
   let prioritizeCardFiles;
+  let splitCardPriority;
+  let deleteSplitCardProofs;
   let rebaseMultipart;
   let reusedTarget;
   let replacementProof;
@@ -109,6 +111,19 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         json_extract(w.value,'$.libraryId')=json_extract(c.value,'$.libraryId') AND
         json_extract(w.value,'$.ratingKey')=json_extract(c.value,'$.ratingKey') AND
         json_extract(w.value,'$.partId')=json_extract(c.value,'$.partId')))`;
+  const splitCardMatch = (library, rating) => `components_json IS NOT NULL AND EXISTS (
+    SELECT 1 FROM json_each(components_json) w WHERE
+      json_extract(w.value,'$.splitEpisode')=1 AND json_extract(w.value,'$.libraryId')=${library}
+      AND json_extract(w.value,'$.ratingKey')=${rating})`;
+  const hasComponents = () => db.prepare('PRAGMA table_info(file_availability_proofs)').all()
+    .some(column=>column.name==='components_json');
+  const prioritizeSplitCard = (libraryId,ratingKey) => {
+    if (!hasComponents() || !db.prepare('PRAGMA table_info(file_backfill_priority)').all().some(column=>column.name==='rank')) return;
+    splitCardPriority ??= db.prepare(`INSERT INTO file_backfill_priority(file_id,rank)
+      SELECT DISTINCT file_id,1 FROM file_availability_proofs WHERE ${splitCardMatch('?1','?2')}
+      ON CONFLICT(file_id) DO UPDATE SET rank=1 WHERE rank=0`);
+    splitCardPriority.run(libraryId,ratingKey);
+  };
   return {
     readSavedMultipart({ anidbId, episodeId }) {
       const witnesses = new Map();
@@ -129,7 +144,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
           const historical = table === 'title_check_positive_proofs' && historicalTitleMultipart(parts);
           if (!historical && (!Array.isArray(parts) ||
               !parts.every(part => part?.metadataVersion === MULTIPART_METADATA_VERSION) ||
-              !includesProvenFile({ state: 'available', multipart: true, proof: { parts } }, parts[0]?.fileId))) continue;
+              !includesProvenFile({ state: 'available', multipart: true, proof: { ...parts[0], parts } }, parts[0]?.fileId))) continue;
           const first = parts[0];
           const key = JSON.stringify([first.libraryId, first.ratingKey, first.mediaId,
             parts.map(part => [part.fileId, part.partId])]);
@@ -250,7 +265,10 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         }
       }
       prioritizeCardFiles?.run(libraryId, ratingKey);
-      return removeProofs(cardStatement, libraryId, ratingKey);
+      prioritizeSplitCard(libraryId,ratingKey);
+      if (hasComponents()) deleteSplitCardProofs ??= db.prepare(`DELETE FROM file_availability_proofs
+        WHERE ${splitCardMatch('?1','?2')} RETURNING anidb_id,episode_id,verified_ms`);
+      return removeProofs(deleteSplitCardProofs,libraryId,ratingKey) + removeProofs(cardStatement, libraryId, ratingKey);
     },
     reconcileCardParts(libraryId, ratingKey, partIds, previousSignature, signature) {
       let removed = [];
@@ -269,14 +287,16 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
             WHERE proof_library_id=? AND proof_rating_key=? AND state='available'
               AND proof_part_id IN (SELECT value FROM json_each(?))`).run(libraryId, ratingKey, ids);
         }
+        prioritizeSplitCard(libraryId,ratingKey);
         const file = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
         if (file.some(c => c.name === 'part_id')) {
           const multipart = file.some(c => c.name === 'components_json');
-          const idsQuery = 'SELECT value FROM json_each(?)';
-          removed = db.prepare(`DELETE FROM file_availability_proofs WHERE library_id=? AND rating_key=?
-            AND (part_id IN (${idsQuery}) ${multipart
-              ? `OR EXISTS(SELECT 1 FROM json_each(components_json) w WHERE json_extract(w.value,'$.partId') IN (${idsQuery}))`
-              : ''}) RETURNING anidb_id,episode_id,verified_ms`).all(libraryId, ratingKey, ids, ...(multipart ? [ids] : []));
+          removed = db.prepare(`DELETE FROM file_availability_proofs WHERE
+            (library_id=?1 AND rating_key=?2 AND part_id IN (SELECT value FROM json_each(?3))) ${multipart
+              ? `OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) w
+                WHERE json_extract(w.value,'$.libraryId')=?1 AND json_extract(w.value,'$.ratingKey')=?2
+                AND json_extract(w.value,'$.partId') IN (SELECT value FROM json_each(?3))))`
+              : ''} RETURNING anidb_id,episode_id,verified_ms`).all(libraryId, ratingKey, ids);
         }
       }
       if (signature !== previousSignature &&
@@ -284,10 +304,12 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         // The remaining complete Media keep their original verification
         // time and exact Part identities when another Media on the card changes.
         db.prepare(`UPDATE file_availability_proofs SET components_json=(
-          SELECT json_group_array(json(CASE WHEN json_extract(w.value,'$.cardSignature')=?
-            THEN json_set(w.value,'$.cardSignature',?) ELSE w.value END))
+          SELECT json_group_array(json(CASE WHEN json_extract(w.value,'$.cardSignature')=?1 AND
+              json_extract(w.value,'$.libraryId')=?3 AND json_extract(w.value,'$.ratingKey')=?4
+            THEN json_set(w.value,'$.cardSignature',?2) ELSE w.value END))
           FROM json_each(components_json) w)
-          WHERE library_id=? AND rating_key=? AND json_valid(components_json)`)
+          WHERE json_valid(components_json) AND ((library_id=?3 AND rating_key=?4)
+            OR ${splitCardMatch('?3','?4')})`)
           .run(previousSignature, signature, libraryId, ratingKey);
       }
       requeueReusedTargets(removed);

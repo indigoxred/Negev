@@ -183,7 +183,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       if (outcome?.state === 'busy') {
         return metadataBusy();
       }
-      if (outcome?.reason === 'observer_incomplete') {
+      if (['observer_incomplete','source_generation_changed'].includes(outcome?.reason)) {
         return sourceReadFailed();
       }
       if (outcome?.reason === 'read_budget_exhausted') {

@@ -17,20 +17,23 @@ const partSignature = part => [
   part.showGuid ?? null, [...(part.externalGuids ?? [])].sort(),
   part.candidateKey ?? null, part.mediaId ?? null,
   part.partIndex ?? null, part.partCount ?? null,
+  ...(part.singleMediaId || part.inaccessible ? [part.singleMediaId ?? null, part.inaccessible === true, part.parentShowKey ?? null] : []),
 ];
 const cardSignature = (kind, parts) => JSON.stringify([kind,
   [...parts].sort((a, b) => a.partId - b.partId).map(partSignature)]);
 
 const samePartMetadata = (before, after) =>
-  JSON.stringify(before.filter((_, i) => i !== 2 && i !== 6)) ===
-  JSON.stringify(after.filter((_, i) => i !== 2 && i !== 6));
+  JSON.stringify(before.slice(0,10).filter((_, i) => i !== 2 && i !== 6)) ===
+    JSON.stringify(after.slice(0,10).filter((_, i) => i !== 2 && i !== 6)) &&
+  (before[10] == null || before[10] === after[10]) && Boolean(before[11]) === Boolean(after[11]) &&
+  (before[12] == null || before[12] === after[12]);
 
 function compareExactParts(kind, parts, previousSignature) {
   let previous;
   try {
     const [oldKind, rows] = JSON.parse(previousSignature);
     if (oldKind !== kind || !Array.isArray(rows) ||
-        rows.some(row => !Array.isArray(row) || row.length !== 10 || !validId(row[0]))) return null;
+        rows.some(row => !Array.isArray(row) || ![10,13].includes(row.length) || !validId(row[0]))) return null;
     previous = new Map(rows.map(row => [row[0], row]));
   } catch { return null; }
   const current = new Map(parts.map(part => [part.partId, partSignature(part)]));
@@ -279,7 +282,17 @@ export function openPlexCardIndex(dbPath) {
         ORDER BY p.library_id,p.rating_key LIMIT 11`));
     return identityQueries.get(libraryCount);
   };
+  let splitCard;
   return {
+    hasSplitProofCard({ libraryId, ratingKey }) {
+      if (!db.prepare('PRAGMA table_info(file_availability_proofs)').all().some(column=>column.name==='components_json')) return false;
+      splitCard ??= db.prepare(`SELECT 1 FROM file_availability_proofs f
+        WHERE f.library_id=?1 AND f.components_json IS NOT NULL AND EXISTS (
+          SELECT 1 FROM json_each(f.components_json) p WHERE
+          json_extract(p.value,'$.splitEpisode')=1 AND json_extract(p.value,'$.ratingKey')=?2)
+        LIMIT 1`);
+      return Boolean(splitCard.get(libraryId,ratingKey));
+    },
     getWitnessVersion: () => witnessRevisions.version(),
     getCardRevision({ libraryId, ratingKey, includeLegacy = false } = {}) {
       if (!validId(libraryId) || !validId(ratingKey)) {
@@ -361,6 +374,15 @@ export function openPlexCardIndex(dbPath) {
         }
         let exact = old && expectedRevision && Number.isSafeInteger(exactVersion)
           ? compareExactParts(kind, parts, old.identity_signature) : null;
+        if (!exact && old?.identity_signature && !Number.isSafeInteger(exactVersion)) {
+          // Index-only enrichment with a singleton Media ID preserves an
+          // existing proof when the old complete Part identity is unchanged.
+          const enriched = cardSignature(kind,parts);
+          const legacySignature = JSON.stringify([kind,[...parts].sort((a,b)=>a.partId-b.partId).map(part=>partSignature(part).slice(0,10))]);
+          if (enriched !== legacySignature && old.identity_signature === legacySignature && !parts.some(part=>part.inaccessible)) {
+            exact = { changed: [], merged: parts };
+          }
+        }
         const legacy = old && expectedRevision?.identitySignature === null;
         if (legacy && Number.isSafeInteger(exactVersion) && old.kind === kind) {
           // Old size-only rows can gain an exact signature if their complete

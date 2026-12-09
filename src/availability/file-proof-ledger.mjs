@@ -172,10 +172,10 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         const components = compositeComponents(proof,revision,checkedMs);
         if (proof.parts !== undefined && !components) { db.exec('ROLLBACK'); return held(); }
         const target = { anidbId, episodeId };
-        if (components && witnessRevisions.multipartWithdrawn(target, components[0], proof.observationVersion ?? 0)) {
+        if (components && components.some(part=>witnessRevisions.multipartWithdrawn(target,part,proof.observationVersion ?? 0))) {
           db.exec('ROLLBACK'); return { state: 'held', reason: 'source_generation_changed' };
         }
-        if (components && components.some(part=>!sourceStillCurrent.get(part.libraryId,part.ratingKey,part.fileId,part.sourceUpdated,part.sourceObservedMs,anidbId,episodeId,card.observedMs,card.identitySignature,part.partId,part.storageKey))) {
+        if (components && components.some(part=>!sourceStillCurrent.get(part.libraryId,part.ratingKey,part.fileId,part.sourceUpdated,part.sourceObservedMs,anidbId,episodeId,part.cardObservedMs,part.cardSignature,part.partId,part.storageKey))) {
           db.exec('ROLLBACK'); return {state:'held',reason:'source_generation_changed'};
         }
         const currentSource = sourceStillCurrent.get(proof.libraryId,

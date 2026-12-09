@@ -1,3 +1,4 @@
+import { validSplitComponents } from './split-episode-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
 import { currentMultipartMetadata, MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
@@ -170,6 +171,9 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     const parts = proof?.parts ?? (proof ? [proof] : []);
     if (!Array.isArray(parts) || parts.length < 1 || parts.length > 8 ||
       parts.some(p => ![p?.fileId,p?.libraryId,p?.ratingKey,p?.partId].every(validId))) return null;
+    if (proof?.splitEpisode === true) {
+      return validSplitComponents(proof) && parts.every(part=>part.metadataVersion===MULTIPART_METADATA_VERSION) ? parts : null;
+    }
     if (proof.parts !== undefined && (parts.length < 2 || parts.some((p,i) =>
       p.libraryId !== proof.libraryId || p.ratingKey !== proof.ratingKey ||
       p.metadataVersion!==MULTIPART_METADATA_VERSION || !validId(p.mediaId) || p.mediaId !== proof.mediaId || p.partIndex !== i ||
