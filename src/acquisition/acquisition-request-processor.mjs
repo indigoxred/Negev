@@ -36,7 +36,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
-  readRequestGroupPack, readBoundRequestGroupPack, fallbackRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
+  readBoundRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
   recoverUnlistedRequestGroupPack, releaseUnlistedRequestReservations,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
@@ -54,7 +54,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       (readRelatedTitles !== undefined &&
         typeof readRelatedTitles !== 'function') ||
       [readReleaseControl,selectAutoRelease,consumeReleaseChoice,readChosenAttempt,checkPreferredRelease,getPreferredFallback,closePreferredWaits,
-        readRequestGroupPack,readBoundRequestGroupPack,fallbackRequestGroupPack,isSelectedPackAnchor,settleAvailableRequestGroupPack,
+        readBoundRequestGroupPack,isSelectedPackAnchor,settleAvailableRequestGroupPack,
         recoverUnlistedRequestGroupPack,releaseUnlistedRequestReservations].some(fn=>fn!==undefined&&typeof fn!=='function') ||
       typeof preferRegisteredCorrespondence!=='boolean' ||
       typeof preferShokoPreview !== 'boolean' ||
@@ -100,21 +100,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
       control = readReleaseControl(requestId, now());
     }
     const selectionPending = ['selecting', 'proposal'].includes(control?.phase);
-    let packGroup, anchorWithoutExtras;
+    let anchorWithoutExtras;
     try {
-      packGroup = readRequestGroupPack?.(requestId, now());
-      if (!packGroup && isSelectedPackAnchor?.(requestId)) anchorWithoutExtras = { packState: 'fallback', extras: [] };
-    }
-    catch (error) { return heldAfter(error, 'request_unavailable'); }
-    if (selectionPending && !packGroup) return held('release_selection_pending');
-    let packExtras = packGroup?.extras?.length ? packGroup.extras : null;
-    function releaseExtras() {
-      if (!packGroup || !fallbackRequestGroupPack) return null;
-      try {
-        const result = fallbackRequestGroupPack({ requestId, groupId: packGroup.groupId, nowMs: now() });
-        return result?.state === 'held' ? result : null;
-      } catch (error) { return heldAfter(error, 'request_unavailable'); }
-    }
+      if (isSelectedPackAnchor?.(requestId)) anchorWithoutExtras = { packState: 'fallback', extras: [] };
+    } catch (error) { return heldAfter(error, 'request_unavailable'); }
+    if (selectionPending && !anchorWithoutExtras) return held('release_selection_pending');
     let pinned=control?.phase==='chosen'?control.selection:null;
     let legacyChoiceDisposition;
     if(pinned&&readChosenAttempt) {
@@ -180,13 +170,13 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
       if (coverage.verifiedTargets === request.episodeIds.length) {
         let settled;
-        if ((packGroup || anchorWithoutExtras) && exactAvailable.size === request.episodeIds.length) {
+        if (anchorWithoutExtras && exactAvailable.size === request.episodeIds.length) {
           try { settled = settleAvailableRequestGroupPack?.({ requestId, availableEpisodeIds: [...exactAvailable], checkedMs, nowMs: now() }); }
           catch (error) { return heldAfter(error, 'request_unavailable'); }
         }
         if (selectionPending && !settled) return held('release_selection_pending');
         if(pinned) consumeReleaseChoice?.(requestId,control.revision);
-        return (settled ? null : releaseExtras()) ?? { ...held('request_fully_available'), nextCandidateOffset: 0 };
+        return { ...held('request_fully_available'), nextCandidateOffset: 0 };
       }
     }
     if (selectionPending) return held('release_selection_pending');
@@ -258,22 +248,16 @@ export function createAcquisitionRequestProcessor({ readRequest,
             typeof candidate.targetedEpisode !== 'boolean'))) {
       return held('release_search_unavailable');
     }
-    function recoverUnlistedPack(fallback) {
-      if (packGroup || !anchorWithoutExtras || pinned || expiredFallback || found.searchIncomplete === true) return null;
+    function recoverUnlistedPack() {
+      if (!anchorWithoutExtras || pinned || expiredFallback || found.searchIncomplete === true) return null;
       try {
-        const recovered = recoverUnlistedRequestGroupPack?.({ requestId, candidates: found.items, nowMs: now(), fallback });
-        if (recovered) {
-          packGroup = recovered;
-          packExtras = recovered.extras.length ? recovered.extras : null;
-          candidateOffset = 0;
-          candidateFingerprint = null;
-        }
+        recoverUnlistedRequestGroupPack?.({ requestId, candidates: found.items, nowMs: now(), fallback: true });
         return null;
       } catch (error) { return heldAfter(error, 'request_unavailable'); }
     }
     if (found.items.length === 0) {
-      if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
-      if (!packGroup && !anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true &&
+      if (anchorWithoutExtras && found.searchIncomplete === true) return held('release_search_incomplete');
+      if (!anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true &&
           Number.isSafeInteger(found.emptyQuerySinceMs) && found.emptyQuerySinceMs >= 0) {
         // A completed series search includes the broad title and season-pack
         // queries. An Airing search with over ten targets checks one exact
@@ -285,7 +269,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
           emptyQuerySinceMs: found.emptyQuerySinceMs, nowMs: now() }); }
         catch (error) { return heldAfter(error, 'request_unavailable'); }
       }
-      return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
+      return recoverUnlistedPack() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
     }
     const preferSeasonPack = requireReleasePolicy && request.kind === 'series' && found.standaloneEpisodesOnly !== true &&
       missingIds.length > 1 && found.releaseState === 'completed';
@@ -359,13 +343,13 @@ export function createAcquisitionRequestProcessor({ readRequest,
       });
     }
     if (safeTitles.length === 0) {
-      if ((packExtras || anchorWithoutExtras) && found.searchIncomplete === true) return held('release_search_incomplete');
-      return recoverUnlistedPack(true) ?? releaseExtras() ?? { ...held('no_safe_release'), nextCandidateOffset: 0 };
+      if (anchorWithoutExtras && found.searchIncomplete === true) return held('release_search_incomplete');
+      return recoverUnlistedPack() ?? { ...held('no_safe_release'), nextCandidateOffset: 0 };
     }
-    const recoveryHold = recoverUnlistedPack(false);
+    const recoveryHold = recoverUnlistedPack();
     if (recoveryHold) return recoveryHold;
     const boundChoices = new Map();
-    if (!packGroup && readBoundRequestGroupPack) {
+    if (readBoundRequestGroupPack) {
       try {
         for (const candidate of safeTitles) {
           const group = readBoundRequestGroupPack(requestId, candidate);
@@ -420,7 +404,6 @@ export function createAcquisitionRequestProcessor({ readRequest,
     // resetting persisted scan elapsed time or quality retry deadlines.
     const sweepTargets = [...request.episodeIds].sort((a, b) => a - b);
     if (request.linkedExtraWork) sweepTargets.push([...packOwned].sort((a, b) => a - b));
-    if (packExtras) sweepTargets.push(packGroup.groupId, ...packExtras.map(extra => extra.key).sort());
     const packFingerprint = createHash('sha256').update(JSON.stringify(
       [preferSeasonPack ? 'quality-policy-season-pack-v7' :
         requireReleasePolicy ? 'quality-policy-v9' :
@@ -436,16 +419,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
         ['quality-policy-uncertain-pack-v7',
           ...sweepTargets]))
         .digest('hex') : null;
-    const comprehensiveFingerprint = packExtras && !pinned
-      ? createHash('sha256').update(JSON.stringify(['selected-extras-v1', ...sweepTargets])).digest('hex')
-      : null;
     const saved = typeof candidateFingerprint === 'string' &&
       candidateFingerprint.length <= 3_400 ? candidateFingerprint.split(':') : [];
-    const comprehensivePhase = comprehensiveFingerprint !== null &&
-      ![packFingerprint, fallbackFingerprint, uncertainPackFingerprint].includes(saved[0]);
-    const primaryFingerprint = comprehensivePhase ? comprehensiveFingerprint : packFingerprint;
     const knownPhase = saved.length === 2 &&
-      (saved[0] === primaryFingerprint || saved[0] === fallbackFingerprint ||
+      (saved[0] === packFingerprint || saved[0] === fallbackFingerprint ||
         saved[0] === uncertainPackFingerprint);
     const savedGroups = knownPhase ?
       saved[1].split('|') : [];
@@ -464,9 +441,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
       saved[0] === uncertainPackFingerprint &&
       validSavedOrder;
     const fingerprint = fallbackPhase ? fallbackFingerprint :
-      uncertainPackPhase ? uncertainPackFingerprint : primaryFingerprint;
+      uncertainPackPhase ? uncertainPackFingerprint : packFingerprint;
     const sameTarget = validSavedOrder &&
-      (saved[0] === primaryFingerprint || fallbackPhase || uncertainPackPhase);
+      (saved[0] === packFingerprint || fallbackPhase || uncertainPackPhase);
     const consumed = sameTarget ? savedOrder.slice(0, candidateOffset)
       .filter((id) => currentById.has(id)) : [];
     const remaining = sameTarget ? savedOrder.slice(candidateOffset)
@@ -522,7 +499,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (freshReads >= maxPreflights) break;
       const candidate = ordered[index];
       nextIndex = index + 1;
-      if (preferSeasonPack && !fallbackPhase && !comprehensivePhase &&
+      if (preferSeasonPack && !fallbackPhase &&
           hasSingleEpisodeHint(candidate)) continue;
       // A fuzzy result from an exact-episode query can explicitly name a
       // different episode. It should not consume a metainfo read or the
@@ -534,7 +511,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (seen.has(key)) continue;
       seen.add(key);
       let preview;
-      const candidateGroup = packGroup ?? boundChoices.get(candidate) ?? anchorWithoutExtras;
+      const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
@@ -685,7 +662,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
           exclusiveSubtitleNames(subtitles, excluded, [...retained]));
         if (exceedsLegacyBatchLimit(preview.episodeIds, preview.files, activeSubtitles)) {
           if (pinned) {
-            if (control.mode === 'auto' && !packGroup &&
+            if (control.mode === 'auto' &&
                 retryOverBudgetAuto?.(requestId, control.revision, now())?.state === 'updated') {
               return held('release_preflight_unavailable');
             }
@@ -701,9 +678,6 @@ export function createAcquisitionRequestProcessor({ readRequest,
           missingIds.some((id) => !activeEpisodeIds.includes(id) && !preview.episodeIds.includes(id))) {
         continue;
       }
-      if (comprehensivePhase && !resumingReservation &&
-          (missingIds.some(id => !activeEpisodeIds.includes(id) && !preview.episodeIds.includes(id)) ||
-            !packExtras.every(extra => preview.extraCoverage?.coveredKeys?.includes(extra.key)))) continue;
       if(!pinned&&control?.preference&&checkPreferredRelease){
         const durableAlternative=getPreferredFallback?.(requestId,preview.episodeIds,now(),true);
         if(durableAlternative&&strongerRequiredTier(durableAlternative.candidate,candidate)){
@@ -751,7 +725,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       // the stronger preview fell on the previous worker turn. The next
       // bounded uncertain-pack phase revisits those candidates and validates
       // them again before any submission.
-      if (preferSeasonPack && preferShokoPreview && !uncertainPackPhase && !comprehensivePhase &&
+      if (preferSeasonPack && preferShokoPreview && !uncertainPackPhase &&
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)!=='unknown' : preview.shokoPreview === 'exact') && consumed.some((id) => {
             const prior = currentById.get(id);
             if (!prior) return false;
@@ -760,7 +734,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       selected = { candidate, preview, packGroup: candidateGroup };
       break;
     }
-    if (!selected && uncertainSelection && (!preferSeasonPack || fallbackPhase || comprehensivePhase)) {
+    if (!selected && uncertainSelection && (!preferSeasonPack || fallbackPhase)) {
       selected = uncertainSelection;
       nextIndex = uncertainSelection.index + 1;
     }
@@ -768,16 +742,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
       retryAtMs:transientFailure||nextIndex<ordered.length||missingIds.some(id=>!deferredEpisodes.has(id))?
         Math.min(groupWait.retryAtMs,now()+60_000):groupWait.retryAtMs,
       nextCandidateOffset:nextIndex<ordered.length?nextIndex:0,nextCandidateFingerprint:cursor};
-    if (!selected && comprehensivePhase && !transientFailure) {
-      const exhausted = nextIndex >= ordered.length;
-      if (exhausted && found.searchIncomplete === true) return held('release_search_incomplete');
-      return { ...held(exhausted ? 'season_pack_scan_complete' : 'season_pack_search_pending'),
-        nextCandidateOffset: nextIndex,
-        nextCandidateFingerprint: exhausted ? `${packFingerprint}:${primaryIds.join(',')}|${tailIds.join(',')}` : cursor };
-    }
     // A finished pack sweep must reach its next normal phase once the
     // bounded provider retry is spent; otherwise its failed pack is a permanent hold.
-    const packRetrySpent = preferSeasonPack && !fallbackPhase && !comprehensivePhase &&
+    const packRetrySpent = preferSeasonPack && !fallbackPhase &&
       nextIndex >= ordered.length && !qualityInspectionRetry.pending(request,now());
     if (!selected && transientFailure && !packRetrySpent) return { ...held('release_preflight_unavailable'),
       // Durable failure hints protect a later downgrade. Finish this bounded
@@ -796,11 +763,6 @@ export function createAcquisitionRequestProcessor({ readRequest,
         nextCandidateFingerprint: exhausted ? nextPhaseCursor : cursor };
     }
     if (!selected) {
-      if (packExtras && nextIndex >= ordered.length) {
-        if (found.searchIncomplete === true) return held('release_search_incomplete');
-        const fallback = releaseExtras();
-        if (fallback) return fallback;
-      }
       return { ...held(exceedsLegacyLimit ? 'legacy_batch_limit_exceeded' : 'no_safe_release'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
@@ -881,8 +843,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       plannedFiles: selected.preview.files,
       ...(recheckAtSubmission ? { requireSeasonPartition: true } : {}),
       unsentReplacements:selected.preview.unsentReplacements??[],
-      ...(selected.packGroup ? { packGroup: selected.packGroup,
-        requireCompletePack: comprehensivePhase } : {}),
+      ...(selected.packGroup ? { packGroup: selected.packGroup } : {}),
       ...(selected.preview.activeEpisodeIds?.length ? { activeEpisodeIds: selected.preview.activeEpisodeIds } : {}),
       expectedHash: selected.preview.torrentHash.toLowerCase(),
       ...(selected.preview.searchQuery === undefined ? {} :

@@ -53,7 +53,6 @@ export function createStoryExtrasService({
             row.packAttemptId && row.packStatus !== 'skipped') status = 'in_progress';
         else if (row.availability === 'pending_verification') status = 'awaiting_release_details';
         else if (row.availability === 'available' || !requestId) status = 'pending_verification';
-        else if (row.packEligible && parentRequestId && packState === 'searching') status = 'waiting_for_pack';
         else if (mode === 'manual' && requests.getReleaseControl(requestId, now()).phase === 'selecting') {
           status = 'manual_required';
         } else status = row.availability === 'in_progress' ? 'in_progress' : 'queued';

@@ -11,7 +11,6 @@ function extraStatus(extra) {
     upcoming: 'Waiting for release',
     waiting_release: 'Waiting for release',
     awaiting_release_details: 'Waiting for release details',
-    waiting_for_pack: 'Looking for a pack with the season',
     pending_verification: 'Verifying in the Library',
     in_progress: 'Acquisition in progress',
     manual_required: 'Waiting for Manual Pick',

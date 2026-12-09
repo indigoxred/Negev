@@ -45,7 +45,7 @@ const heldAfter = heldReporter('acquisition/acquisition-stage-processors');
 export function createAcquisitionStageProcessors({ requests, acquisitions,
   qualityInspectionRetry = openQualityInspectionRetry(),
   handoffs, pureMoves = null, recognitionRecoveries = null,
-  shokoRescans = null, pureMode = false, publishedNameMaxBytes, legacySeasonPacks = false,
+  shokoRescans = null, pureMode = false, publishedNameMaxBytes,
   discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
   readRegisteredIdentity, inspectCorrespondence, recordDecision,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
@@ -352,15 +352,10 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           return {torrentHash:attempt?.torrentHash,files:plan};
         },
         preferRegisteredCorrespondence: true,
-        ...(pureMode && acquisitions.getRequestGroupPack ? {
-          ...(legacySeasonPacks ? {
-            readRequestGroupPack: acquisitions.getRequestGroupPack.bind(acquisitions),
-            fallbackRequestGroupPack: acquisitions.fallbackRequestGroupPack.bind(acquisitions),
-          } : {}),
+        ...(pureMode ? {
           readBoundRequestGroupPack: acquisitions.getBoundRequestGroupPack?.bind(acquisitions),
           isSelectedPackAnchor: acquisitions.isSelectedPackAnchor?.bind(acquisitions),
-          recoverUnlistedRequestGroupPack: acquisitions.recoverUnlistedRequestGroupPack && (input =>
-            acquisitions.recoverUnlistedRequestGroupPack({ ...input, fallback: !legacySeasonPacks || input.fallback })),
+          recoverUnlistedRequestGroupPack: acquisitions.recoverUnlistedRequestGroupPack?.bind(acquisitions),
           settleAvailableRequestGroupPack: acquisitions.settleAvailableRequestGroupPack?.bind(acquisitions),
         } : {}),
         readPublicCoverage,
