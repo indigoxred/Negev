@@ -5,7 +5,7 @@ import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
-import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
+import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
@@ -229,6 +229,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
   const registration = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
     (requireRegistered || regularResidual || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
+      shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles ?? []).length > 0 ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
       targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId, regularPack }) : null;
@@ -292,6 +293,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       return held('shoko_video_format_unsupported');
     }
   }
+  const seasonalProofNeeded = new Set(shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles).map(file => file.name));
   let shokoPreview, shokoPreviewConflict, filenameBudgetExpired = false, filenameProviderUnavailable = false;
   if (offlineLookup && !registered) {
     const verdicts = [], predictionOffsets = [];
@@ -332,7 +334,10 @@ export async function previewRequestCandidate({ requestId, candidate,
         predictionOffsets.push(predicted.number-expected.number);
         verdicts.push('conflicting');
       } else {
-        if(verdict.state==='accepted')predictionOffsets.push(0);
+        if (verdict.state === 'accepted') {
+          predictionOffsets.push(0);
+          seasonalProofNeeded.delete(file.name);
+        }
         verdicts.push(verdict.state==='accepted'?'exact':'uncertain');
       }
     }
@@ -347,6 +352,10 @@ export async function previewRequestCandidate({ requestId, candidate,
     }
     shokoPreview = verdicts.every((value) => value === 'exact')
       ? 'exact' : 'uncertain';
+  }
+  if (!registered && seasonalProofNeeded.size) {
+    return held(filenameBudgetExpired ? 'metadata_reader_busy' :
+      filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'related_installment_mismatch');
   }
   if (sharedExtraName && !registered && shokoPreview !== 'exact') {
     return held(filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');

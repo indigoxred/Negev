@@ -1384,3 +1384,27 @@ test('an optional registry outage cannot veto an independently verified short-wo
     assert.equal(checked.reason, reason);
   }
 });
+
+for (const format of ['OVA', 'OAD', 'ONA']) {
+  test(`a ${format} cannot accept a regular season file on the franchise alias alone`, async () => {
+    const work = { ...detail, title: 'Example: Snowy Day', format, total: 1, episodes: detail.episodes.slice(0, 1) };
+    const base = { requestId: 4, readRequest: () => ({ ...request, episodeIds: [1001] }),
+      loadDetail: async () => work, releaseQueries: async () => ['Example'],
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42, items: [] }) };
+    const preview = (name, releaseTitle, lookup = async () => ({ status: 204 })) =>
+      previewRequestCandidate({ ...base, candidate: { ...candidate, title: releaseTitle },
+        prepare: async () => ({ ...prepared, files: [{ name, size: 1000 }] }), offlineLookup: lookup });
+    const foreign = await preview('Example.S07E01.Another.Story.mkv', 'Example S07E01 Another Story');
+    assert.equal(foreign.reason, 'related_installment_mismatch', JSON.stringify(foreign));
+    const titleProof = await preview('Example.Snowy.Day.S01E01.mkv', 'Example Snowy Day S01E01');
+    assert.equal(titleProof.state, 'preflight', JSON.stringify(titleProof));
+    const namedExtra = await preview('Example Snowy Day - 01.mkv', 'Example Snowy Day - 01');
+    assert.equal(namedExtra.state, 'preflight', JSON.stringify(namedExtra));
+    const verifiedCoordinate = await preview('Example.S02E01.mkv', 'Example S02E01', async ({ filename }) => ({
+      status: 200, release: { ID: 'offline://42-1001', ProviderName: 'Offline Importer',
+        IsCorrupted: false, OriginalFilename: filename,
+        CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: 1001, PercentageStart: 0, PercentageEnd: 100 }] },
+    }));
+    assert.equal(verifiedCoordinate.state, 'preflight', JSON.stringify(verifiedCoordinate));
+  });
+}

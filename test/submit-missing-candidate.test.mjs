@@ -1085,3 +1085,30 @@ for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`
     });
   }
 });
+
+test('a saved OVA preview cannot send a regular season episode on the franchise alias alone', async () =>
+  withLedgers(async ({ request, ledger }) => {
+    const name = 'Example.S07E01.Another.Story.mkv';
+    const metainfo = Buffer.from(`d6:lengthi1000e4:name${name.length}:${name}12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae`);
+    const expectedHash = createHash('sha1').update(metainfo).digest('hex');
+    const selected = { ...candidate, title: 'Example S07E01 Another Story' };
+    const calls = [];
+    const result = await submitMissingCandidate({ ...options({
+      request, ledger, readEvidence: async () => absent(),
+      prowlarrFetch: async url => new URL(url).pathname.endsWith('/search')
+        ? Response.json([{ ...selected, protocol: 'torrent', downloadUrl: proxy }])
+        : new Response(Buffer.concat([Buffer.from('d4:info'), metainfo, Buffer.from('e')]), {
+            headers: { 'content-type': 'application/x-bittorrent' },
+          }),
+      qbittorrentFetch: qbittorrentFetch(calls),
+    }), candidate: selected, expectedHash, searchQuery: 'Example',
+      detail: { ...baseDetail, title: 'Example: Snowy Day', format: 'OVA' },
+      releaseQueries: async () => ['Example'],
+      plannedFiles: [{ name, size: 1000, episodeIds: [1001] }],
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42, items: [] }),
+      offlineLookup: async () => ({ status: 204 }),
+    });
+    assert.equal(result.reason, 'related_installment_mismatch', JSON.stringify(result));
+    assert.equal(ledger.inspectRequestAttempts(request.id).state, 'no_attempt');
+    assert.deepEqual(calls, []);
+  }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));
