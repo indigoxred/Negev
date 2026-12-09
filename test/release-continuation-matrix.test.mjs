@@ -6,11 +6,6 @@ const episodes = [1, 2];
 const regular = ['Example S01E01.mkv', 'Example S01E02.mkv'];
 const s21 = 'Example S00E21.mkv';
 const s22 = 'Example S00E22.mkv';
-const s23 = 'Example S00E23.mkv';
-const film = { anidbId: 8090, episodeId: 3001, title: 'The Sacred Star of Milos', kind: 'movie' };
-const ova = { anidbId: 8001, episodeId: 3002, title: 'Side Story OVA', kind: 'ova' };
-const filmFile = film.title + '.mkv';
-const ovaFile = ova.title + '.mkv';
 const pack = (guid, names, seeders = 20) =>
   ({ ...release(guid, '[G] Example Complete Batch 1080p', episodes, seeders), names });
 const airing = n => release('episode-' + n, '[G] Example - 0' + n + ' 1080p', [n]);
@@ -28,30 +23,12 @@ const scenarios = [
     requested: [], requestedSpecials: [21], keep: [s21] },
   { name: 'exact regular episode and S21 in a mixed pack', files: [...regular, s21, s22], specials: [21, 22],
     requested: [1], requestedSpecials: [21], keep: [regular[0], s21] },
-  { name: 'comprehensive pack with two selected specials', files: [...regular, s21, s22],
-    groupSpecials: [21, 22], keep: [...regular, s21, s22] },
-  { name: 'comprehensive pack excludes safe surplus', files: [...regular, s21, s22, s23, 'Example - NCOP1.mkv'],
-    groupSpecials: [21, 22], specials: [21, 22, 23], keep: [...regular, s21, s22] },
-  { name: 'partial pack releases the uncovered extra to separate fallback', files: [...regular, s21],
-    groupSpecials: [21, 22], keep: [...regular, s21], fallback: [2022] },
-  { name: 'season-only pack releases both extras separately', files: regular,
-    groupSpecials: [21, 22], keep: regular, fallback: [2021, 2022] },
-  { name: 'separate Auto fallback handles S21 while the pack covers S22', files: [...regular, s22],
-    groupSpecials: [21, 22], keep: [...regular, s22], fallback: [2021], extrasAuto: true },
-  { name: 'linked film keeps its own identity within the pack', files: [...regular, filmFile],
-    related: film, keep: [...regular, filmFile] },
-  { name: 'linked OVA keeps its own identity within the pack', files: [...regular, ovaFile],
-    related: ova, keep: [...regular, ovaFile] },
-  { name: 'higher seeded season-only listing competes with comprehensive pack', files: [...regular, s21],
-    groupSpecials: [21, 22], keep: [...regular, s21], fallback: [2022],
-    alternative: pack('comprehensive', [...regular, s21, s22], 10),
-    autoKeep: [...regular, s21, s22] },
-  { name: 'pre-send downloader failure resumes after restart', files: [...regular, s21],
-    groupSpecials: [21], keep: [...regular, s21], restartBeforeSend: true },
-  { name: 'unsafe surplus blocks an otherwise comprehensive pack', files: [...regular, s21, 'setup.exe'],
-    groupSpecials: [21], blocked: true },
-  { name: 'downloader ignoring exclusions cannot start the pack', files: [...regular, s21, s22],
-    groupSpecials: [21], specials: [21, 22], keep: [...regular, s21], ignorePriorities: true },
+  { name: 'ordinary season and Special files resume after a pre-send failure', files: [...regular, s21],
+    specials: [21], keep: regular, restartBeforeSend: true },
+  { name: 'unsafe surplus blocks an ordinary mixed pack', files: [...regular, s21, 'setup.exe'],
+    specials: [21], blocked: true },
+  { name: 'downloader ignoring exclusions cannot start the ordinary mixed pack', files: [...regular, s21, s22],
+    specials: [21, 22], keep: regular, ignorePriorities: true },
   { name: 'airing subset preserves selected file and requires continuation consent', airing: true },
   { name: 'airing subset waits for a late listing before authorized Auto continuation', airing: true, explicitAuto: true },
 ];
@@ -85,17 +62,15 @@ for (const mode of ['auto', 'manual']) for (const scenario of scenarios) {
     const requested = scenario.large ? list(scenario.large) : scenario.requested ?? episodes;
     const names = scenario.large ? requested.map(n => 'Example - ' + String(n).padStart(2, '0') + '.mkv') : scenario.files;
     const primary = scenario.airing ? airing(1) : pack('primary', names);
-    const alternative = scenario.airing ? airing(2) : scenario.alternative;
+    const alternative = scenario.airing ? airing(2) : null;
     const items = [primary, ...(alternative ? [alternative] : [])];
     let ready = !scenario.restartBeforeSend;
     let nextEpisodeVisible = !scenario.airing;
-    const residualMode = scenario.extrasAuto ? 'auto' : mode;
     const f = await fixture(t, {
       completed: !scenario.airing, registered: true, episodes: scenario.large ?? 2, requested,
-      pureMode: Boolean(scenario.large),
-      owned: scenario.owned ?? [], specials: scenario.specials ?? scenario.groupSpecials ?? [],
-      requestedSpecials: scenario.requestedSpecials ?? [], groupSpecials: scenario.groupSpecials,
-      groupRelatedExtra: scenario.related, groupParentMode: mode, groupResidualMode: residualMode,
+      pureMode: Boolean(scenario.large || scenario.restartBeforeSend || scenario.ignorePriorities),
+      owned: scenario.owned ?? [], specials: scenario.specials ?? [],
+      requestedSpecials: scenario.requestedSpecials ?? [],
       ignorePriorities: scenario.ignorePriorities, items,
       readVersion: () => ready ? new Response('v5.3.0') : new Response(null, { status: 503 }),
       visibleCandidate: candidate => nextEpisodeVisible || candidate.guid === primary.guid,
@@ -123,33 +98,18 @@ for (const mode of ['auto', 'manual']) for (const scenario of scenarios) {
       assert.deepEqual(f.started, []);
       return;
     }
-    const winner = mode === 'auto' && scenario.autoKeep ? alternative : primary;
-    const keep = mode === 'auto' && scenario.autoKeep ? scenario.autoKeep :
-      scenario.airing ? primary.names : scenario.keep ?? names;
-    assert.deepEqual(f.added, [winner.guid]);
+    const keep = scenario.airing ? primary.names : scenario.keep ?? names;
+    assert.deepEqual(f.added, [primary.guid]);
     const selected = f.acquisitions.getFilePlan(observed.attemptId);
     const bonus = f.acquisitions.getBonusPlan(observed.attemptId);
     assert.deepEqual([...selected, ...bonus].map(file => file.name).sort(), [...keep].sort());
     f.reopen();
     assert.equal((await f.runStart(observed.attemptId)).state, 'start_unknown');
     await f.runStart(observed.attemptId);
-    assert.deepEqual(f.started, [winner.guid]);
+    assert.deepEqual(f.started, [primary.guid]);
     assert.deepEqual(f.startPriorities[0].filter(file => file.priority > 0 && file.name.endsWith('.mkv'))
       .map(file => file.name).sort(), [...keep].sort());
 
-    if (f.group) {
-      const expectedFallback = mode === 'auto' && scenario.autoKeep ? [] : scenario.fallback ?? [];
-      const receipt = f.requests.getRequestGroup(1, f.group.id);
-      for (const extra of receipt.extras) {
-        const retry = f.acquisitions.reserve({ requestId: extra.requestId, episodeIds: [extra.episodeId],
-          candidate: { indexerId: 3, guid: 'separate-' + extra.episodeId }, nowMs: NOW });
-        if (expectedFallback.includes(extra.episodeId)) {
-          const control = f.requests.getReleaseControl(extra.requestId, NOW);
-          assert.equal(control.mode, residualMode);
-          assert.equal(retry.reason ?? retry.state, residualMode === 'manual' ? 'selected_extra_waiting' : 'reserved');
-        } else assert.equal(retry.reason, 'selected_extra_waiting');
-      }
-    }
     if (scenario.airing) {
       f.available.add(1001);
       if (scenario.explicitAuto) {

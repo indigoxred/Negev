@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { fixture, NOW, release } from './helpers/season-workflow.mjs';
+import { fixture, NOW, release, seedLegacyBoundPack } from './helpers/season-workflow.mjs';
 import { checkSelectedExtraOwnership } from '../src/web/story-extras-service.mjs';
+
+function seedPendingLegacyPack(workflow, extras) {
+  const { hash, files } = workflow.records[0].metadata;
+  const plannedFiles = files.slice(0, 2).map((file, index) => ({ ...file, episodeIds: [1001 + index] }));
+  const bonusFiles = extras.map((extra, index) => ({ ...files[index + 2], ...extra,
+    episodeIds: [extra.episodeId], evidence: 'shoko_filename_prediction' }));
+  seedLegacyBoundPack(workflow, { candidate: { indexerId: 3, guid: workflow.records[0].guid }, hash, files,
+    plannedFiles, bonusFiles, excludableVideoNames: bonusFiles.map(file => file.name) });
+  workflow.reopen(true);
+}
 
 test('a related OVA newly owned by Sonarr is excluded from a stopped pack before the season starts', async t => {
   let owner = 'eligible';
@@ -13,6 +23,7 @@ test('a related OVA newly owned by Sonarr is excluded from a stopped pack before
     ownershipGate: { refresh: async () => ({ state: 'ready' }), status: id => id === 43 ? owner : 'eligible' },
     items: [{ ...release('season-and-ova', '[G] Example Complete Batch 1080p', [1, 2]),
       names: ['Example S01E01.mkv', 'Example S01E02.mkv', file] }] });
+  seedPendingLegacyPack(fixtureRun, [{ ...ova, kind: 'ova' }]);
   const stopped = await fixtureRun.run();
   assert.equal(stopped.state, 'stopped_observed', JSON.stringify(stopped));
   assert.deepEqual(fixtureRun.acquisitions.getBonusPlan(stopped.attemptId).map(row => row.name), [file]);
@@ -36,6 +47,7 @@ test('postponing one selected Special preserves the season and the other Special
     },
     items: [{ ...release('season-and-specials', '[G] Example Complete Batch 1080p', [1, 2]),
       names: ['Example S01E01.mkv', 'Example S01E02.mkv', 'Example S00E21.mkv', 'Example S00E22.mkv'] }] });
+  seedPendingLegacyPack(fixtureRun, [2021, 2022].map(episodeId => ({ anidbId: 42, episodeId, kind: 'special' })));
   const stopped = await fixtureRun.run();
   assert.equal(stopped.state, 'stopped_observed', JSON.stringify(stopped));
   postponed = true;
@@ -74,6 +86,7 @@ for (const stage of ['add', 'start']) {
       },
       items: [{ ...release('season-and-ova', '[G] Example Complete Batch 1080p', [1, 2]),
         names: ['Example S01E01.mkv', 'Example S01E02.mkv', file] }] });
+    seedPendingLegacyPack(fixtureRun, [{ ...ova, kind: 'ova' }]);
     const stopped = await fixtureRun.run();
     if (stage === 'add') {
       assert.equal(stopped.reason, 'title_sonarr_owned');
@@ -97,7 +110,7 @@ for (const stage of ['add', 'start']) {
   });
 }
 
-test('an advancing clock records a grouped stopped add after the final authorization', async t => {
+test('an advancing clock records a resumed legacy add after the final authorization', async t => {
   let fixtureRun;
   fixtureRun = await fixture(t, { completed: true, registered: true,
     requested: [1, 2], specials: [21], groupSpecials: [21],
@@ -108,6 +121,7 @@ test('an advancing clock records a grouped stopped add after the final authoriza
     },
     items: [{ ...release('season-and-extra', '[G] Example Complete Batch 1080p', [1, 2]),
       names: ['Example S01E01.mkv', 'Example S01E02.mkv', 'Example S00E21.mkv'] }] });
+  seedPendingLegacyPack(fixtureRun, [{ anidbId: 42, episodeId: 2021, kind: 'special' }]);
   const stopped = await fixtureRun.run();
   assert.equal(stopped.state, 'stopped_observed', JSON.stringify(stopped));
   assert.deepEqual(fixtureRun.added, ['season-and-extra']);
