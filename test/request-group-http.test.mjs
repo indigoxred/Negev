@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
+import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
 import { openAccountLedger } from '../src/auth/account-ledger.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
@@ -33,7 +33,7 @@ const payload = {
   residualMode: 'auto', extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 200, episodeId: 2 }],
 };
 
-async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, seasonState,
+async function fixture(t, { pauseOnRelated, owned = null, seasonState,
   titles = catalogue, alreadyAvailable = [] } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-request-group-'));
   const dbPath = path.join(dir, 'negev.sqlite');
@@ -70,7 +70,7 @@ async function fixture(t, { pauseOnRelated, owned = null, supportsPack = true, s
   const wakeups = [];
   const storyExtras = createStoryExtrasService({ requests, readExtras, confirmKnownTitle: known,
     prepareRequest, ensurePublicScope: () => {}, recentlyAvailable,
-    getAcquisitionReady: () => true, supportsPack: () => supportsPack, allowedAnidbIds: null,
+    getAcquisitionReady: () => true, allowedAnidbIds: null,
     ownershipGate: owned === null ? null : {
       refresh: async () => ({ state: 'ready' }), status: id => id === owned ? 'owned' : 'eligible',
     },
@@ -181,8 +181,8 @@ for (const [seasonState, residualMode] of [['upcoming', 'manual'], ['airing', 'a
   });
 }
 
-test('HTTP saves exact season and extra requests in one group, then replays without a duplicate', async t => {
-  const { app, headers, requests, submit, available, wakeups, now } = await fixture(t);
+test('HTTP queues the season and the exact extras independently and replays without duplicates', async t => {
+  const { app, headers, requests, submit, available, wakeups, now, dbPath } = await fixture(t);
   const options = await app.inject({ url: '/api/catalogue/100/extras', headers });
   assert.equal(options.statusCode, 200, options.body);
   assert.deepEqual(options.json().options.map(row => row.episodeId), [21, 22, 2, 3, 4]);
@@ -190,8 +190,14 @@ test('HTTP saves exact season and extra requests in one group, then replays with
   const first = await submit();
   assert.equal(first.statusCode, 202, first.body);
   const { group } = first.json();
-  assert.equal(group.packState, 'searching');
-  assert.equal(group.extras[0].status, 'waiting_for_pack');
+  assert.deepEqual(group.extras.map(extra => extra.status), ['queued', 'queued']);
+  const queue = openAcquisitionRequestQueue(dbPath);
+
+  const extra = (() => {
+    try { return queue.claimNext({ nowMs: now(), priorityRequestId: group.extras[0].requestId }); }
+    finally { queue.close(); }
+  })();
+  assert.equal(extra.requestId, group.extras[0].requestId);
   assert.equal(group.extras.length, 2);
   assert.equal(requests.countRequests(), 3);
   assert.deepEqual(requests.getRequest(group.parentRequestId).episodeIds, [1]);
@@ -240,8 +246,8 @@ test('HTTP ownership gate can hold a related item before the group or its season
   assert.equal(requests.countRequests(), 0);
 });
 
-test('copy-mode groups queue explicit Auto residuals without waiting for an unsupported pack decision', async t => {
-  const { requests, submit, now } = await fixture(t, { supportsPack: false });
+test('an older client can still request separate Auto extras alongside a Manual season', async t => {
+  const { requests, submit, now } = await fixture(t);
   const result = await submit({ ...payload, releaseMode: 'manual', residualMode: 'auto' });
   assert.equal(result.statusCode, 202, result.body);
   const { group } = result.json();
@@ -277,23 +283,22 @@ test('HTTP applies access on options and durable receipt reads', async t => {
   assert.equal((await app.inject({ url: `/api/request-groups/${groupId}` })).statusCode, 401);
 });
 
-test('uncovered linked OVA keeps a single independent work after season pack fallback', async t => {
-  const episodes = Array.from({length:5}, (_,index) => ({ ...episode(2001+index), number:index+1 }));
-  const titles = new Map(catalogue).set(200, { ...record(200,'OVA',episodes), episodeCount:5 });
-  const { submit, requests, now, dbPath } = await fixture(t,{titles});
-  const saved = await submit({ ...payload, extras: episodes.map(row => ({ anidbId:200, episodeId:row.id })) });
-  assert.equal(saved.statusCode,202,saved.body);
-  const group=saved.json().group;
-  assert.equal(group.packState,'searching');
-  const ledger = openAcquisitionLedger(dbPath);
-  try {
-    const fallback = ledger.fallbackRequestGroupPack({ requestId: group.parentRequestId, groupId: group.id, nowMs: now() });
-    assert.equal(fallback.state,'fallback');
-  } finally { ledger.close(); }
-  assert.equal(requests.getRequestGroup(1,group.id).packState,'fallback');
-  const exactChildIds=requests.getRequestGroup(1,group.id).extras.map(row=>row.requestId);
-  assert.equal(new Set(exactChildIds).size,1,'selected OVA still splits into independent requests');
-});
+for (const selected of [[2001, 2002, 2003, 2004], [2002, 2004]]) {
+  test(`HTTP submits the selected ${selected.length} OVA episodes on one independent request`, async t => {
+    const episodes = [2001, 2002, 2003, 2004].map((id, index) => ({ ...episode(id), number: index + 1 }));
+    const titles = new Map(catalogue).set(200, { ...record(200, 'OVA', episodes), episodeCount: 4 });
+    const { submit, requests } = await fixture(t, { titles });
+    const saved = await submit({ ...payload, extras: selected.map(episodeId => ({ anidbId: 200, episodeId })) });
+    assert.equal(saved.statusCode, 202, saved.body);
+    const { group } = saved.json();
+    assert.ok(group.parentRequestId);
+    assert.ok(group.extras.every(extra => extra.status === 'queued'));
+    const requestIds = [...new Set(group.extras.map(extra => extra.requestId))];
+    assert.equal(requestIds.length, 1);
+    assert.notEqual(requestIds[0], group.parentRequestId);
+    assert.deepEqual(requests.getRequest(requestIds[0]).episodeIds, selected);
+  });
+}
 
 for (const mode of ['auto', 'manual']) {
   test(`HTTP keeps the selected embedded work together in ${mode} mode`, async t => {

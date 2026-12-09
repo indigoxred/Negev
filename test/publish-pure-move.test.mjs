@@ -54,7 +54,7 @@ test('registered one-file publication requires its pinned bytes after prepare an
       if (correctBytes) {
         assert.equal(result.state, 'published_observed');
       } else {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'registered_digest_mismatch' });
         assert.equal(row.status, 'prepared');
         await assert.rejects(stat(path.join(importRoot, path.basename(prepared.holdingPath))), { code: 'ENOENT' });
       }
@@ -69,7 +69,7 @@ for (const scope of [undefined, 'bonus']) test(`a registered pack requires every
       const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100 });
       const destination = path.join(importRoot, path.basename(prepared.holdingPath));
       if (!correctSecond) {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'registered_digest_mismatch' });
         assert.equal(row.status, 'prepared');
         await assert.rejects(stat(destination), { code: 'ENOENT' });
         return;
@@ -247,7 +247,7 @@ test('a contradicting byte identity holds an unregistered extra before publicati
       },
       verifyMainIdentity: true,
     });
-    assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+    assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'wrong_identity' });
     assert.equal(row.status, 'prepared');
     await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
   });
@@ -258,7 +258,8 @@ test('missing byte verification and an inconclusive provider both keep an extra 
     await withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
       const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100,
         verifyMainIdentity: true, readExtraIdentity });
-      assert.deepEqual(result, { state: 'held', reason: 'extra_identity_unavailable' });
+      assert.deepEqual(result, { state: 'held', reason: 'extra_identity_unavailable',
+        detailReason: readExtraIdentity ? 'lookup_inconclusive' : 'identity_reader_unavailable' });
       assert.equal(row.status, 'prepared');
     });
   }
@@ -276,7 +277,7 @@ test('a regular episode stays private until delayed exact identity arrives, then
       } };
     const publishedPath = path.join(importRoot, path.basename(row.manifest.holdingPath));
     assert.deepEqual(await publishPureMove({ ...input, nowMs: 100 }),
-      { state: 'held', reason: 'extra_identity_unavailable' });
+      { state: 'held', reason: 'extra_identity_unavailable', detailReason: 'lookup_inconclusive' });
     await assert.rejects(stat(publishedPath), { code: 'ENOENT' });
     registered = true;
     assert.equal((await publishPureMove({ ...input, nowMs: 30 * 60_000 + 100 })).state,
@@ -300,7 +301,7 @@ test('a regular two-file pack is held atomically when the second inspected diges
       assert.deepEqual(new Set(seen), new Set(['abc', 'def'].map(value => ed2kBuffer(Buffer.from(value)))));
       if (correct) assert.equal(result.state, 'published_observed');
       else {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'wrong_identity' });
         assert.equal(row.status, 'prepared');
         await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
       }
@@ -314,10 +315,10 @@ test('a publish intent with a private tree must repeat byte verification before 
     const base = { attemptId: 7, nowMs: 150, pureMoves: ledger, holdingRoot, importRoot,
       stagingHostPath: path.dirname(row.manifest.stagingRoot), verifyMainIdentity: true };
     const unconfigured = await processPurePublish(base);
-    assert.deepEqual(unconfigured, { state: 'held', reason: 'extra_identity_unavailable' });
+    assert.deepEqual(unconfigured, { state: 'held', reason: 'extra_identity_unavailable', detailReason: 'identity_reader_unavailable' });
     const wrong = await processPurePublish({ ...base,
       readExtraIdentity: async () => ({ state: 'rejected', reason: 'wrong_identity' }) });
-    assert.deepEqual(wrong, { state: 'held', reason: 'file_wrong_identity' });
+    assert.deepEqual(wrong, { state: 'held', reason: 'file_wrong_identity', detailReason: 'wrong_identity' });
     await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
   });
 });
@@ -349,7 +350,7 @@ test('the registered byte check still guards a shortened physical file', async (
         assert.equal(result.state, 'published_observed');
         assert.equal(await readFile(path.join(importRoot, path.basename(prepared.holdingPath), mapped.publishedName), 'utf8'), 'def');
       } else {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'registered_digest_mismatch' });
         assert.equal(row.status, 'prepared');
         assert.equal(await readFile(path.join(prepared.holdingPath, mapped.publishedName), 'utf8'), 'def');
       }

@@ -11,9 +11,9 @@ const registered = async ({ file }) => file.episodeIds.length === 1 && file.size
   : file.episodeIds[0] === ids[1] && file.name.endsWith(files[1]) ? 'B'.repeat(32) : null : null;
 
 async function setup(t, { shared = true, readVersion, visibleCandidate, changedPrediction = false,
-  makeSiblingManual = false, isOfflineUnavailable = () => false, onGroupBonusRead, third = false } = {}) {
+  makeSiblingManual = false, bothManual = false, separateReceipts = false, isOfflineUnavailable = () => false, onGroupBonusRead, third = false } = {}) {
   let group;
-  const workflow = await fixture(t, { completed:true, pureMode:true, requested:[],
+  const workflow = await fixture(t, { completed:true, pureMode:true, requested:[], legacySeasonPacks:false,
     specials:third?[5,2,8]:[5,2], prediction: filename => {
       if (filename.includes('D4555A22') && isOfflineUnavailable()) return {status:503};
       const episodeId=filename.includes('D4555A22')&&!changedPrediction?ids[1]:ids[0];
@@ -22,11 +22,23 @@ async function setup(t, { shared = true, readVersion, visibleCandidate, changedP
     }, registered:true, readRegisteredIdentity:registered, readVersion, visibleCandidate, onGroupBonusRead,
     items:[{ ...release('one-descriptor','[G] Example BD Specials [1080p]',[],20), names:files }],
     saveThrough:({ requests }) => {
+      if (separateReceipts) {
+        const groups = ids.map(episodeId => requests.submitGroup({
+          ownerUserId: 1, requestKey: 'special-' + episodeId, commandKey: 'exact-' + episodeId,
+          anidbId: 42, nowMs: NOW, residualMode: 'manual',
+          extras: [{ key: 'x' + episodeId, anidbId: 42, episodeId, title: 'Example',
+            label: 'Story ' + episodeId, kind: 'special', availability: 'missing',
+            request: { intent: { state: 'ready', anidbId: 42, title: 'Example',
+              kind: 'series', monitorFuture: false, episodeIds: [episodeId] } } }],
+        }).group);
+        group = { extras: groups.flatMap(receipt => receipt.extras) };
+        return { requestId: group.extras[0].requestId, group };
+      }
       const result=requests.submitGroup({ ownerUserId:1, requestKey:'two-stories',
         commandKey:'same-account-distinct-specials', anidbId:42, nowMs:NOW,
         extras:(third?[...ids,2008]:shared?ids:[ids[0]]).map(episodeId=>({
           key:'x'+episodeId, anidbId:42, episodeId, title:'Example', label:'Story '+episodeId,
-          kind:'special', availability:'missing', mode: makeSiblingManual && episodeId===ids[1]?'manual':'auto',
+          kind:'special', availability:'missing', mode: bothManual || makeSiblingManual && episodeId===ids[1] ? 'manual' : 'auto',
           request:{intent:{state:'ready',anidbId:42,title:'Example',kind:'series',monitorFuture:false,episodeIds:[episodeId]}}
         })) });
       assert.equal(result.state,'submitted',JSON.stringify(result));
@@ -193,4 +205,105 @@ test('concurrent eligible workers on the same descriptor issue a single add', as
   assert.deepEqual(f.added,['one-descriptor']);
   const [successful]=results.filter(result=>result.state==='stopped_observed');
   assert.equal(f.acquisitions.getBonusPlan(successful.attemptId).length,1);
+});
+
+for (const separateReceipts of [false, true]) test(`independently saved Manual choices share a registered descriptor, separate actions ${separateReceipts}`, async t => {
+  const { workflow, group } = await setup(t, { bothManual: true, separateReceipts });
+  const [first, second] = group.extras.map(row => row.requestId);
+  await chooseSharedManual(workflow, [first, second]);
+  workflow.reopen();
+  const result = await dispatch(workflow, first);
+  assert.equal(result.state, 'stopped_observed');
+  assert.deepEqual(workflow.acquisitions.getBonusPlan(result.attemptId).map(row => row.episodeIds), [[ids[1]]]);
+  await dispatch(workflow, second);
+  assert.deepEqual(workflow.added, ['one-descriptor']);
+  workflow.reopen();
+  assert.equal((await workflow.runStart(result.attemptId)).state, 'start_unknown');
+  assert.deepEqual(workflow.startPriorities[0].map(row => row.priority), [0, 1, 1, 0]);
+});
+
+async function chooseSharedManual(workflow, ids) {
+  for (const requestId of ids) {
+    const releases = await workflow.selection.search(requestId);
+    const picked = releases.items[0];
+    assert.ok(picked?.token);
+    const choice = await workflow.selection.choose(requestId, picked.token,
+      workflow.selection.snapshot(requestId).revision);
+    assert.equal(choice.state, 'updated', JSON.stringify(choice));
+  }
+}
+
+test('cancelling a separate Manual request before binding keeps its file out of the shared torrent', async t => {
+  const { workflow, group } = await setup(t, { bothManual: true, separateReceipts: true });
+  const [first, second] = group.extras.map(row => row.requestId);
+  await chooseSharedManual(workflow, [first, second]);
+  assert.equal(workflow.requests.cancelRequest({ requesterId: 1, requestId: second, nowMs: NOW }).state, 'cancelled');
+  workflow.reopen();
+  const result = await dispatch(workflow, first);
+  assert.equal(result.state, 'stopped_observed');
+  assert.deepEqual(workflow.acquisitions.getBonusPlan(result.attemptId), []);
+  assert.equal((await workflow.runStart(result.attemptId)).state, 'start_unknown');
+  assert.deepEqual(workflow.startPriorities[0].map(row => row.priority), [0, 0, 1, 0]);
+  assert.deepEqual(workflow.added, ['one-descriptor']);
+});
+
+test('concurrent Manual choices from separate picker saves issue one stopped add', async t => {
+  const { workflow, group } = await setup(t, { bothManual: true, separateReceipts: true });
+  const requestIds = group.extras.map(row => row.requestId);
+  await chooseSharedManual(workflow, requestIds);
+  const results = await Promise.all(requestIds.map(requestId => workflow.run({ requestId })));
+  const winners = results.filter(result => result.state === 'stopped_observed');
+  assert.equal(winners.length, 1, JSON.stringify(results));
+  assert.equal(workflow.acquisitions.getBonusPlan(winners[0].attemptId).length, 1);
+  assert.deepEqual(workflow.added, ['one-descriptor']);
+});
+
+test('bound Manual consent survives reads and cannot change before the shared transfer is sent', async t => {
+  const { workflow, group } = await setup(t, { bothManual: true, separateReceipts: true,
+    readVersion: () => new Response(null, { status: 503 }) });
+  const [first, second] = group.extras.map(row => row.requestId);
+  await chooseSharedManual(workflow, [first, second]);
+  const choice = workflow.requests.getReleaseControl(second, NOW);
+  assert.equal((await workflow.run({ requestId: first })).state, 'held');
+  assert.deepEqual(workflow.added, []);
+  workflow.reopen();
+  assert.deepEqual(workflow.requests.getReleaseControl(second, NOW), choice);
+  assert.equal(workflow.requests.updateReleaseControl(second, choice.revision,
+    { mode: 'auto', phase: 'consumed' }, NOW).reason, 'release_already_processing');
+});
+
+test('cancelling a bound but provably unsent Manual child leaves the other request actionable', async t => {
+  let ready = false;
+  const { workflow, group } = await setup(t, { bothManual: true, separateReceipts: true,
+    readVersion: () => ready ? new Response('v5.3.0') : new Response(null, { status: 503 }) });
+  const [first, second] = group.extras.map(row => row.requestId);
+  await chooseSharedManual(workflow, [first, second]);
+  assert.equal((await workflow.run({ requestId: first })).state, 'held');
+  assert.deepEqual(workflow.added, []);
+  workflow.reopen();
+  assert.equal(workflow.requests.getRequest(second).canCancel, true);
+  assert.equal(workflow.requests.cancelRequest({ requesterId: 1, requestId: second, nowMs: NOW }).state, 'cancelled');
+  assert.equal(workflow.requests.getReleaseControl(first, NOW).phase, 'chosen');
+  ready = true;
+  const result = await dispatch(workflow, first);
+  assert.equal(result.state, 'stopped_observed');
+  assert.deepEqual(workflow.acquisitions.getBonusPlan(result.attemptId), []);
+  assert.deepEqual(workflow.added, ['one-descriptor']);
+});
+
+test('a later Manual choice cannot expand an already dispatched manifest', async t => {
+  const { workflow, group } = await setup(t, { bothManual: true, separateReceipts: true });
+  const [first, second] = group.extras.map(row => row.requestId);
+  await chooseSharedManual(workflow, [first]);
+  const sent = await dispatch(workflow, first);
+  assert.equal(sent.state, 'stopped_observed');
+  await chooseSharedManual(workflow, [second]);
+  workflow.reopen();
+  const retry = await dispatch(workflow, second);
+  assert.equal(retry.reason, 'candidate_hash_in_use', JSON.stringify(retry));
+  assert.equal(workflow.requests.getRequest(second).canCancel, true);
+  assert.deepEqual(workflow.acquisitions.getBonusPlan(sent.attemptId), []);
+  assert.deepEqual(workflow.added, ['one-descriptor']);
+  assert.equal((await workflow.runStart(sent.attemptId)).state, 'start_unknown');
+  assert.deepEqual(workflow.startPriorities[0].map(row => row.priority), [0, 0, 1, 0]);
 });

@@ -580,3 +580,47 @@ for (const mode of ['auto', 'manual']) {
     });
   }
 }
+
+test('an independently queued season completes while its exact Special remains unresolved', async t => {
+  const f = await fixture(t, { completed: true, pureMode: true, registered: true, legacySeasonPacks: false,
+    requested: [1, 2], specials: [21], groupSpecials: [21], groupParentMode: 'manual',
+    items: [season('season-without-the-special', regular, 12)] });
+  const extra = f.group.extras[0].requestId;
+  assert.notEqual(f.group.parentRequestId, extra);
+  const releases = await f.selection.search(f.group.parentRequestId);
+  const choice = await f.selection.choose(f.group.parentRequestId, releases.items[0].token,
+    f.selection.snapshot(f.group.parentRequestId).revision);
+  assert.equal(choice.state, 'updated');
+  const acquired = await f.run({ requestId: f.group.parentRequestId });
+  assert.equal(acquired.state, 'stopped_observed', JSON.stringify({ acquired, previews: f.previews }));
+  assert.deepEqual(f.acquisitions.getFilePlan(acquired.attemptId).map(file => file.episodeIds), [[1001], [1002]]);
+  assert.deepEqual(f.acquisitions.getBonusPlan(acquired.attemptId), []);
+  assert.equal(f.requests.getRequest(extra).canCancel, true);
+  f.available.add(1001);
+  f.available.add(1002);
+  f.reopen();
+  assert.equal((await f.run({ requestId: f.group.parentRequestId })).reason, 'request_fully_available');
+  assert.notEqual((await f.run({ requestId: extra })).reason, 'request_fully_available');
+  assert.deepEqual(f.requests.getRequest(extra).episodeIds, [2021]);
+  assert.deepEqual(f.added, ['season-without-the-special']);
+});
+
+test('an independently confirmed season and Special use one compatible stopped transfer', async t => {
+  const f = await fixture(t, { completed: true, pureMode: true, registered: true, legacySeasonPacks: false,
+    requested: [1, 2], specials: [21, 22], groupSpecials: [21], groupParentMode: 'manual', groupResidualMode: 'manual',
+    items: [season('both-independent-choices', [...regular, ...wanted], 12)] });
+  const requestIds = [f.group.parentRequestId, f.group.extras[0].requestId];
+  for (const requestId of requestIds) {
+    const candidates = await f.selection.search(requestId);
+    assert.ok(candidates.items[0]?.token, JSON.stringify(candidates));
+    assert.equal((await f.selection.choose(requestId, candidates.items[0].token,
+      f.selection.snapshot(requestId).revision)).state, 'updated');
+  }
+  f.reopen();
+  const result = await f.run({ requestId: requestIds[0] });
+  assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+  assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId).map(row => row.episodeIds), [[2021]]);
+  assert.equal((await f.runStart(result.attemptId)).state, 'start_unknown');
+  assert.deepEqual(f.startPriorities[0].map(row => row.priority), [1, 1, 1, 0]);
+  assert.deepEqual(f.added, ['both-independent-choices']);
+});

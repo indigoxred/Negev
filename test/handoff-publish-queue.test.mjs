@@ -247,3 +247,16 @@ test('two queue connections cannot claim the same prepared handoff', async () =>
       assert.equal(second.attemptId, ctx.ids[1]);
     } finally { other.close(); }
   }));
+
+test('a publication hold retains the exact verification failure across reopen', async () =>
+  fixture(async ctx => {
+    const worker = createHandoffPublishWorker({ queue: ctx.queue, now: () => 1_000,
+      processAttempt: async () => ({ state: 'held', reason: 'identity_unavailable',
+        detailReason: 'lookup_inconclusive' }) });
+    await worker.runOnce();
+    ctx.reopen();
+    const result = ctx.queue.getResult(ctx.ids[0]);
+    assert.equal(result.reason, 'identity_unavailable');
+    assert.equal(result.detailReason, 'lookup_inconclusive');
+    assert.equal(result.nextDueMs, 1_801_000);
+  }));

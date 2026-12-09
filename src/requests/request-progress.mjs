@@ -235,11 +235,13 @@ export function openRequestProgress(dbPath, { now = Date.now,
           WHERE request_id=? AND state='held'`);
         connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
+      const requestCheck = activeRequestCheck?.get(requestId)?.reason;
       return { state, targetCount: item.target_count,
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired, publicAvailability: 'unverified',
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
-          ['no_safe_release','no_release_candidates'].includes(activeRequestCheck?.get(requestId)?.reason)?{waitingForRelease:true}:{}),
+          ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true}:{}),
+        ...(state === 'saved' && requestCheck === 'candidate_hash_in_use' ? { releaseConflict: true } : {}),
         ...(transfer ? { transfer } : {}),
         ...(connectionRetrying ? { connectionRetrying } : {}),
         ...(completionRetrying ? { completionRetrying } : {}),

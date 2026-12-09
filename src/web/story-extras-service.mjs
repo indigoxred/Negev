@@ -28,7 +28,7 @@ export async function checkSelectedExtraOwnership(ids, { allowedAnidbIds, owners
 
 export function createStoryExtrasService({
   requests, readExtras, confirmKnownTitle, prepareRequest, ensurePublicScope, recentlyAvailable,
-  getAcquisitionReady, supportsPack, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
+  getAcquisitionReady, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
 }) {
   const receipt = group => {
     if (!group) return null;
@@ -136,7 +136,7 @@ export function createStoryExtrasService({
       if (denied) return { state: 'held', denied };
       const result = requests.submitGroup({ ownerUserId, anidbId, requestKey, commandKey,
         parent, existingParentId, parentMode: parent?.releaseMode ?? releaseMode, extras: ready, residualMode,
-        allowPack: supportsPack(), nowMs: now() });
+        allowPack: false, nowMs: now() });
       if (result.state !== 'submitted') return result;
       if (result.created === true) {
         const parentId = result.group.parentRequestId;

@@ -1,3 +1,4 @@
+import { matchesSharedChoice } from '../requests/request-group-ledger.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
@@ -59,7 +60,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
 export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
-  readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership,
+  readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership, readSharedBonusOwnership,
   readRegisteredIdentity, inspectCorrespondence,
   allowRestrictedBonuses = false, packGroup, requireCompletePack = false, requireSeasonPartition = false,
   readEvidence, readPublicCoverage, publicLibraryIds, ledger,
@@ -268,11 +269,31 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     file.registeredEd2k !== mappedByName.get(file.name)?.registeredEd2k)) {
     return held('file_plan_mismatch');
   }
-  let sharedGroup, sharedPlan;
-  if (!legacyCopy && !packGroup && expectedHash && requiresRegistered && selectedFiles.length === 1 &&
-      typeof ledger.getSharedExtraPack === 'function' && typeof readBonusOwnership === 'function') {
-    sharedGroup = ledger.getSharedExtraPack(request.id, now());
-    if (sharedGroup) {
+  let sharedGroup, sharedPlan, sharedOwnership;
+  if (!legacyCopy && expectedHash && typeof ledger.getSharedExtraPack === 'function' &&
+      typeof readBonusOwnership === 'function' && (!packGroup || packGroup.packState === 'fallback')) {
+    sharedGroup = ledger.getSharedExtraPack(request.id, now(), prepared.expected.hash.toLowerCase());
+    sharedOwnership = readSharedBonusOwnership?.(sharedGroup?.extras) ?? readBonusOwnership;
+    if (sharedGroup?.season && sharedGroup.extras.every(extra => extra.choice)) {
+      const combined = await planPackBonuses({ request, detail, files: prepared.files, related, offlineLookup,
+        loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: sharedOwnership,
+        allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases,
+        packExtras: sharedGroup.extras, omitUnselectedSeasonZero: mixedCoordinates }).catch(() => null);
+      if (combined && combined.state !== 'held') {
+        const files = combined.bonusFiles.flatMap(file => {
+          const choice = sharedGroup.extras.find(extra => extra.anidbId === file.anidbId &&
+            file.episodeIds.length === 1 && file.episodeIds[0] === extra.episodeId)?.choice;
+          if (!choice) return [];
+          const pinned = choice.file.registeredEd2k;
+          const exact = pinned && !file.registeredEd2k ? { ...file, registeredEd2k: pinned } : file;
+          return matchesSharedChoice(choice, exact) ? [exact] : [];
+        });
+        if (files.length) sharedPlan = { files, excludedVideoNames: [
+          ...(mapped.excludedVideoNames ?? []), ...combined.skippedBonuses.map(file => file.name),
+          ...combined.bonusFiles.map(file => file.name),
+        ] };
+      }
+    } else if (sharedGroup && requiresRegistered && selectedFiles.length === 1) {
       sharedPlan = await planSharedRegisteredExtras({ group: sharedGroup, request, detail, prepared,
         primary: selectedFiles[0], related, aliases, extensions, offlineLookup, readRegisteredIdentity })
         .catch(() => held('provider_unavailable'));
@@ -358,7 +379,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       if (existing.length) return held('candidate_hash_in_use');
     } catch { return held('provider_unavailable'); }
     if (sharedPlan) {
-      const fresh = await refreshBonusOwnership({ files: sharedPlan.files, readOwnership: readBonusOwnership,
+      const fresh = await refreshBonusOwnership({ files: sharedPlan.files, readOwnership: sharedOwnership,
         requireKnown: true });
       if (fresh.state === 'held') return fresh;
       sharedPlan = fresh.files.length ? { files: fresh.files, excludedVideoNames: [...sharedPlan.excludedVideoNames,
@@ -369,7 +390,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
   const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
-    preparedHash:prepared.expected.hash,plannedFiles,unsentReplacements,
+    preparedHash:prepared.expected.hash,plannedFiles,unsentReplacements,claimPreparedTorrent:true,
     readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, beforeReserve, authorizeRequest });
   if (!['reserved', 'existing'].includes(reserved.state)) return reserved;
   // Once the stopped torrent is recorded, start/completion workers own it.

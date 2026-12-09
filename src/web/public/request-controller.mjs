@@ -473,6 +473,11 @@ export function createRequestController({ api, byId, element, message, posterIma
   function requestItemPresentation(item) {
     if (item.archived) return {stage:'Archived request',
       detail:'The account was removed. Existing download records are kept.', group:'archived'};
+    if (requestNeedsReleaseChoice(item) && item.progress?.releaseConflict === true) {
+      return { stage: 'Choose another release',
+        detail: 'The selected release is already in use. Open Manual Pick to choose another release.',
+        group: 'attention' };
+    }
     if(requestNeedsReleaseChoice(item)&&item.releaseSelection?.reselectionRequired) {
       return {stage:'Choose remaining episodes',
         detail:'An older Manual Pick needs a new choice. Open Manual Pick and select only the remaining episodes.',

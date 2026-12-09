@@ -45,7 +45,7 @@ const heldAfter = heldReporter('acquisition/acquisition-stage-processors');
 export function createAcquisitionStageProcessors({ requests, acquisitions,
   qualityInspectionRetry = openQualityInspectionRetry(),
   handoffs, pureMoves = null, recognitionRecoveries = null,
-  shokoRescans = null, pureMode = false, publishedNameMaxBytes,
+  shokoRescans = null, pureMode = false, publishedNameMaxBytes, legacySeasonPacks = false,
   discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
   readRegisteredIdentity, inspectCorrespondence, recordDecision,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
@@ -164,7 +164,14 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     // Shoko can answer 204 during a provider ban. The mirror can expose a
     // definitive contradiction, but cannot prove coverage or corruption flags.
     const actual = await inspectCorrespondence.readActualIdentity(expected);
-    return actual.state === 'rejected' ? actual : result;
+    if (actual.state === 'rejected') return actual;
+    const reason = {
+      matching: 'registry_match_without_full_proof',
+      ambiguous: 'registry_match_ambiguous',
+      unknown: 'registry_no_matching_digest',
+      unavailable: 'registry_provider_unavailable',
+    }[actual.state];
+    return reason ? { ...result, reason } : result;
   };
   const readHandoffEpisode = ({ anidbId, episodeId }, fetchImpl = providerFetchImpl) =>
     readShokoEpisodeFiles({ baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
@@ -346,12 +353,15 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         },
         preferRegisteredCorrespondence: true,
         ...(pureMode && acquisitions.getRequestGroupPack ? {
-          readRequestGroupPack: acquisitions.getRequestGroupPack.bind(acquisitions),
+          ...(legacySeasonPacks ? {
+            readRequestGroupPack: acquisitions.getRequestGroupPack.bind(acquisitions),
+            fallbackRequestGroupPack: acquisitions.fallbackRequestGroupPack.bind(acquisitions),
+          } : {}),
           readBoundRequestGroupPack: acquisitions.getBoundRequestGroupPack?.bind(acquisitions),
           isSelectedPackAnchor: acquisitions.isSelectedPackAnchor?.bind(acquisitions),
-          recoverUnlistedRequestGroupPack: acquisitions.recoverUnlistedRequestGroupPack?.bind(acquisitions),
+          recoverUnlistedRequestGroupPack: acquisitions.recoverUnlistedRequestGroupPack && (input =>
+            acquisitions.recoverUnlistedRequestGroupPack({ ...input, fallback: !legacySeasonPacks || input.fallback })),
           settleAvailableRequestGroupPack: acquisitions.settleAvailableRequestGroupPack?.bind(acquisitions),
-          fallbackRequestGroupPack: acquisitions.fallbackRequestGroupPack.bind(acquisitions),
         } : {}),
         readPublicCoverage,
         releaseUnlistedRequestReservations: acquisitions.releaseUnlistedRequestReservations?.bind(acquisitions),
@@ -371,6 +381,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
             readRelatedTitles: relatedTitleReader, readStoryRelations, loadDetail: input=>loadDetail(input),
             readVideoExtensions, readBonusOwnership: pureMode
               ? selectedBonusOwnership(selected.packGroup?.extras, request.anidbId) : undefined,
+            readSharedBonusOwnership: extras => selectedBonusOwnership(extras, request.anidbId),
             allowRestrictedBonuses: canAcquireRestrictedBonuses(request)===true,
             ledger: acquisitions, firstTimePolicy, legacyCopy: !pureMode,
             renewQbittorrent,

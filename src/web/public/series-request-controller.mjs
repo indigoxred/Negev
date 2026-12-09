@@ -151,7 +151,7 @@ export function createSeriesRequestController(detailView) {
       const count = `${selectedExtras.length} selected extra${selectedExtras.length === 1 ? '' : 's'}`;
       extrasCount.textContent = extrasOnly ? count : `${preferredDisplayTitle(anchor)} + ${count}`;
       extrasPlan.textContent = extrasOnly ? 'Request the selected extras on their own.' :
-        'Look for a pack covering the season and selected extras. Handle any uncovered extras separately.';
+        'Save separate requests for the season and each selected extra.';
     }
     closePopup.disabled=saving;
     const selectable = [...rows.values()].filter((row) =>
@@ -373,7 +373,7 @@ export function createSeriesRequestController(detailView) {
     const responseIsCurrent = () => sessionResponses.isCurrent(requestSession) &&
       state.user?.id === requesterId && state.showAdult === showAdult && isCurrentDetail();
     const includeSeason = !extrasOnly;
-    const residualMode = mode === 'manual' && !extras.wantsFallback() ? 'manual' : 'auto';
+    const residualMode = mode;
     const selection = extras.requestSelection(selectedExtras);
     if (!selection.valid) return;
     const targets = selection.targets.map(({ anidbId, episodeId }) => ({ anidbId, episodeId }));
@@ -408,11 +408,15 @@ export function createSeriesRequestController(detailView) {
       refreshTrackingAfterRequest();
       loadRequests();
       if (mode === 'manual') {
-        manualJobs = group.parentRequestId && group.parentNeedsReleaseChoice !== false ? [{ requestId: group.parentRequestId,
-          title: anchor.title, englishTitle: anchor.englishTitle }] :
-          [...new Map((group.extras ?? []).filter(extra => extra.mode === 'manual' &&
-            Number.isSafeInteger(extra.requestId) && !['available', 'upcoming'].includes(extra.status))
-            .map(extra => [extra.requestId, { requestId: extra.requestId, title: extra.title }])).values()];
+        const extraJobs = new Map((group.extras ?? [])
+          .filter(extra => extra.mode === 'manual' && Number.isSafeInteger(extra.requestId) &&
+            extra.status === 'manual_required')
+          .map(extra => [extra.requestId, { requestId: extra.requestId, title: extra.title }]));
+        if (group.parentRequestId && group.parentNeedsReleaseChoice !== false) {
+          manualJobs.push({ requestId: group.parentRequestId,
+            title: anchor.title, englishTitle: anchor.englishTitle });
+        }
+        manualJobs.push(...extraJobs.values());
       }
     } catch (error) {
       if (!responseIsCurrent()) return;

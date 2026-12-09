@@ -462,3 +462,33 @@ test('a partially covered OVA keeps one request and reserves only its uncovered 
       assert.equal(reserve([302]).state, 'reserved');
     } finally { raw.close(); acquisitions.close(); requests.close(); }
   }));
+
+test('upgrading a saved Manual season releases its queued Auto extra without replacing either request', async () =>
+  withPath(async dbPath => {
+    const legacy = openRequestLedger(dbPath);
+    let saved, seasonChoice;
+    try {
+      saved = legacy.submitGroup(group({ parentMode: 'manual' })).group;
+      assert.equal(saved.packState, 'searching');
+      const choice = { mode: 'manual', phase: 'chosen', selection: {
+        candidate: { ...candidate, guid: 'exact-season', title: 'Season pack' },
+        preview: { torrentHash: '1'.repeat(40), episodeIds: [201],
+          files: [{ name: 'Season - 01.mkv', size: 1000, episodeIds: [201] }] } } };
+      assert.equal(legacy.updateReleaseControl(saved.parentRequestId, 1, choice, 1_001).state, 'updated');
+      seasonChoice = legacy.getReleaseControl(saved.parentRequestId, 1_002);
+    } finally { legacy.close(); }
+    for (let restart = 0; restart < 2; restart++) {
+      const requests = openRequestLedger(dbPath, { independentExtraRequests: true });
+      const acquisition = openAcquisitionLedger(dbPath);
+      const queue = openAcquisitionRequestQueue(dbPath);
+      try {
+        const childId = saved.extras[0].requestId;
+        const extra = queue.claimNext({ nowMs: 1_002 + restart, priorityRequestId: childId });
+        if (restart === 0) assert.equal(extra.requestId, childId);
+        assert.equal(requests.countRequests(), 2);
+        assert.deepEqual(requests.getReleaseControl(saved.parentRequestId, 1_004), seasonChoice);
+        assert.equal(requests.getRequestGroup(7, saved.id).extras[0].requestId, childId);
+        assert.deepEqual(requests.getRequest(childId).episodeIds, [301]);
+      } finally { queue.close(); acquisition.close(); requests.close(); }
+    }
+  }));

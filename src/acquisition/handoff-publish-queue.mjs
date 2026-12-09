@@ -55,6 +55,10 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
         UPDATE ${checksTable} SET last_reason=reason,reason_run=version
           WHERE state='held' AND reason IS NOT NULL`);
     }
+    if (!db.prepare(`PRAGMA table_info(${checksTable})`).all()
+      .some(column => column.name === 'detail_reason')) {
+      db.exec(`ALTER TABLE ${checksTable} ADD COLUMN detail_reason TEXT`);
+    }
     if (pureMode) {
       // A same-filesystem move can fail after its durable intent, for example
       // when qBittorrent's staging directory is not writable by Negev. The
@@ -89,13 +93,13 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     VALUES (?,1,NULL,NULL,NULL,NULL) ON CONFLICT(attempt_id) DO UPDATE SET
     version=version+1,last_reason=CASE WHEN reason IN (${preflightList})
       THEN last_reason ELSE COALESCE(reason,last_reason) END,
-    state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL`);
+    state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,detail_reason=NULL`);
   const check = db.prepare(`SELECT attempt_id AS attemptId,version,state,reason,
-    checked_ms AS checkedMs,next_due_ms AS nextDueMs
+    checked_ms AS checkedMs,next_due_ms AS nextDueMs,detail_reason AS detailReason
     FROM ${checksTable} WHERE attempt_id=?`);
   const handoff = db.prepare(`SELECT status FROM ${handoffTable} WHERE attempt_id=?`);
   const save = db.prepare(`UPDATE ${checksTable} SET
-    state=?,reason=?,checked_ms=?,next_due_ms=?,reason_run=?
+    state=?,reason=?,checked_ms=?,next_due_ms=?,reason_run=?,detail_reason=?
     WHERE attempt_id=? AND version=? AND state IS NULL`);
   const prior = db.prepare(`SELECT last_reason AS lastReason,reason_run AS run
     FROM ${checksTable} WHERE attempt_id=? AND version=? AND state IS NULL`);
@@ -110,7 +114,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
   const unresolved = db.prepare(`SELECT attempt_id AS attemptId,version
     FROM ${checksTable} WHERE attempt_id>? AND state IS NULL
     ORDER BY attempt_id LIMIT ?`);
-  const reviewNeeded = db.prepare(`SELECT attempt_id AS attemptId,reason,
+  const reviewNeeded = db.prepare(`SELECT attempt_id AS attemptId,reason,detail_reason AS detailReason,
     checked_ms AS checkedMs FROM ${checksTable}
     WHERE state='held' AND next_due_ms IS NULL AND attempt_id>?
     ORDER BY attempt_id LIMIT ?`);
@@ -145,10 +149,11 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           version: check.get(row.attemptId).version };
       });
     },
-    recordResult({ attemptId, version, state, reason = null, checkedMs }) {
+    recordResult({ attemptId, version, state, reason = null, detailReason = null, checkedMs }) {
       if (!validId(attemptId) || !validId(version) || !validTime(checkedMs) ||
           !['held', 'publish_unknown', 'published_observed'].includes(state) ||
-          (state === 'held' ? !validReason(reason) : reason !== null)) {
+          (state === 'held' ? !validReason(reason) : reason !== null) ||
+          (detailReason !== null && (state !== 'held' || !validReason(detailReason)))) {
         throw new TypeError('Invalid publish result');
       }
       if (!validTime(checkedMs + RETRY_MS)) throw new TypeError('Invalid publish clock');
@@ -174,20 +179,26 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
               'prepared', 'publish_unknown'].includes(status))) {
           return held('outcome_changed');
         }
-        return save.run(state, reason, checkedMs, due, run, attemptId, version).changes === 1
+        return save.run(state, reason, checkedMs, due, run, detailReason, attemptId, version).changes === 1
           ? { state: 'recorded' } : held('stale_claim');
       });
     },
     getResult(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid publish attempt');
-      return check.get(attemptId) ?? null;
+      const row = check.get(attemptId);
+      if (!row) return null;
+      if (row.detailReason === null) delete row.detailReason;
+      return row;
     },
     listReviewNeeded({ afterAttemptId = 0, limit = 20 } = {}) {
       if (!Number.isSafeInteger(afterAttemptId) || afterAttemptId < 0 ||
           !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
         throw new TypeError('Invalid publish review page');
       }
-      return reviewNeeded.all(afterAttemptId, limit).map((row) => ({ ...row }));
+      return reviewNeeded.all(afterAttemptId, limit).map(row => {
+        if (row.detailReason === null) delete row.detailReason;
+        return { ...row };
+      });
     },
     reconcileUnresolved({ nowMs = Date.now(), limit = 20 } = {}) {
       if (!validTime(nowMs) || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
@@ -211,7 +222,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
               state === 'publish_unknown' ? nowMs : null;
             if ((due !== null && !validTime(due)) ||
                 save.run(state, reason, nowMs, due,
-                  reasonRun(row.attemptId, row.version, state, reason),
+                  reasonRun(row.attemptId, row.version, state, reason), null,
                   row.attemptId, row.version).changes !== 1) {
               remaining.push(row.attemptId); continue;
             }
@@ -253,7 +264,8 @@ export function createHandoffPublishWorker({ queue, processAttempt,
           ? result.reason : state === 'held' ? 'worker_unavailable' : null;
         try {
           const saved = queue.recordResult({ attemptId: receipt.attemptId,
-            version: receipt.version, state, reason, checkedMs: now() });
+            version: receipt.version, state, reason, checkedMs: now(),
+            ...(state === 'held' && validReason(result?.detailReason) ? { detailReason: result.detailReason } : {}) });
           if (saved.state !== 'recorded') return held('queue_unavailable');
         } catch (error) { return heldAfter(error, 'queue_unavailable'); }
         return { state: 'processed', attemptId: receipt.attemptId,

@@ -1,4 +1,4 @@
-import { readPackOwnedEpisodeIds } from '../requests/request-group-ledger.mjs';
+import { hasBoundSharedChoiceForChild, readPackOwnedEpisodeIds } from '../requests/request-group-ledger.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { durableControl, canonicalReleaseGuid, rememberLegacyControl } from './durable-release-candidate.mjs';
 import { initializePreferredReleases, validReleasePreference } from './preferred-release.mjs';
@@ -99,7 +99,7 @@ export function readReleaseControl(db, id, nowMs) {
     db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control=?').run(clean,id,raw);
     return readReleaseControl(db,id,nowMs);
   }
-  if (hasStalePackScope(db, id, control) &&
+  if (hasStalePackScope(db, id, control) && !hasBoundSharedChoiceForChild(db, id) &&
       (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get() ||
       !db.prepare(`SELECT 1 FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
         WHERE a.request_id=? AND c.active=1 LIMIT 1`).get(id))) {
@@ -144,6 +144,9 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
     return {state:'held',reason:'invalid_release_selection'};
   }
   const current=readReleaseControl(db,id,nowMs);
+  if (current.revision === revision && current.mode === 'manual' && hasBoundSharedChoiceForChild(db, id)) {
+    return { state: 'held', reason: 'release_already_processing' };
+  }
   if (current.revision!==revision || hasStalePackScope(db, id, next))
     return {state:'held',reason:'stale_release_selection'};
   const row=db.prepare('SELECT cancelled_ms,release_control FROM requests WHERE id=?').get(id);

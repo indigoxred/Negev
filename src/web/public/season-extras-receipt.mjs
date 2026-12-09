@@ -41,7 +41,7 @@ export function renderSeasonExtrasReceipt(element, group, title) {
       (group.parentFutureMode === 'auto' ? 'Auto-Pick.' : 'Manual Pick.')));
   }
   if (Number.isSafeInteger(group.parentRequestId) && ['auto', 'manual'].includes(group.residualMode)) {
-    receipt.append(element('p', 'Extras needing separate releases use ' +
+    receipt.append(element('p', 'Extra requests use ' +
       (group.residualMode === 'auto' ? 'Auto-Pick.' : 'Manual Pick.')));
   }
   const list = element('ul', undefined, 'season-extras-receipt-items');

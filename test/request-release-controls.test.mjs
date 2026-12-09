@@ -52,3 +52,11 @@ test('legacy subset disposition offers a guarded Manual reselection without mask
 for(const transferState of ['queued','active'])test('explicit legacy reselection remains actionable while an older subset is '+transferState,()=>{
  const item={...waiting,kind:'series',releaseSelection:{mode:'manual',phase:'chosen',reselectionRequired:true},progress:{...waiting.progress,transfer:{transferState}}};assert.equal(requestNeedsReleaseChoice(item),true);assert.equal(present(item).stage,'Choose remaining episodes');assert.equal(requestNeedsReleaseChoice({...item,status:'cancelled'}),false);assert.equal(requestNeedsReleaseChoice({...item,progress:{...item.progress,oneTimeAcquisitionComplete:true}}),false);
 });
+
+test('a Manual release blocked by an existing torrent offers another choice', () => {
+  const item = { ...waiting, kind: 'series', releaseSelection: { mode: 'manual', phase: 'chosen' },
+    progress: { ...waiting.progress, releaseConflict: true } };
+  assert.equal(requestNeedsReleaseChoice(item), true);
+  assert.equal(present(item).stage, 'Choose another release');
+  assert.equal(requestNeedsReleaseChoice({ ...item, status: 'cancelled' }), false);
+});

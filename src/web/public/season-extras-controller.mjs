@@ -40,17 +40,13 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   retry.type = 'button';
   retry.hidden = true;
   const optionsList = element('div', undefined, 'season-extra-options');
-  const fallback = element('label', undefined, 'season-extra-fallback');
-  const useAuto = element('input');
-  useAuto.type = 'checkbox';
-  fallback.append(useAuto, element('span', 'Auto-pick separate releases for extras my manual choice leaves uncovered'));
   const confirm = element('button', 'Save and choose release', 'primary');
   confirm.type = 'button';
   const manualReview = element('div', undefined, 'season-extra-manual-review');
   manualReview.hidden = true;
   const futureMode = element('p', 'Future season episodes use Manual Pick.', 'muted season-extra-future-mode');
   futureMode.hidden = true;
-  manualReview.append(futureMode, fallback, confirm);
+  manualReview.append(futureMode, confirm);
   const receiptSlot = element('div');
   chooser.append(status, retry, optionsList);
 
@@ -86,9 +82,7 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   }
 
   function setManualReview(active) {
-    if (!active) useAuto.checked = false;
     manualReview.hidden = !active;
-    fallback.hidden = !includeSeason;
   }
 
   function updateInputs() {
@@ -117,7 +111,6 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
             : 'Choose episodes';
     }
     confirm.disabled = blocked || choices.length === 0 || !selection.valid;
-    useAuto.disabled = blocked;
     retry.disabled = blocked || choices.length > 0;
     if (!read || !rows.length) return;
     status.textContent = selection.targets.length > MAX_STORY_GROUP_EXTRAS
@@ -282,5 +275,5 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   }
 
   return { chooser, manualReview, confirm, receiptSlot, selected, setScope,
-    requestSelection, setManualReview, wantsFallback: () => useAuto.checked, savedReceipt, clearReceipt };
+    requestSelection, setManualReview, savedReceipt, clearReceipt };
 }
