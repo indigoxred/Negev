@@ -617,6 +617,9 @@ test('an independently confirmed season and Special use one compatible stopped t
       f.selection.snapshot(requestId).revision)).state, 'updated');
   }
   f.reopen();
+  const childFirst = await f.run({ requestId: requestIds[1] });
+  assert.equal(childFirst.reason, 'compatible_transfer_pending', JSON.stringify(childFirst));
+  assert.deepEqual(f.added, []);
   const result = await f.run({ requestId: requestIds[0] });
   assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
   assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId).map(row => row.episodeIds), [[2021]]);
@@ -660,4 +663,49 @@ test('a bound independent season and Special preserve their exact manifest acros
   ownershipReady = true;
   assert.equal((await f.runStart(1)).state, 'start_unknown');
   assert.deepEqual(f.startPriorities[0].map(file => file.priority), [1, 1, 1, 0]);
+});
+
+for (const bound of [false, true]) {
+  test(`a legacy Manual mixed choice survives upgrading an ${bound ? 'unsent bound' : 'unbound'} receipt`, async t => {
+    let ready = false;
+    const f = await fixture(t, { completed: true, pureMode: true, registered: true,
+      requested: [1, 2], specials: [21, 22], groupSpecials: [21], groupParentMode: 'manual', groupResidualMode: 'auto',
+      items: [season('legacy-mixed', [...regular, ...wanted], 12)],
+      readVersion: () => ready ? new Response('v5.3.0') : new Response(null, { status: 503 }) });
+    const parent = f.group.parentRequestId;
+    const extra = f.group.extras[0].requestId;
+    const releases = await f.selection.search(parent);
+    assert.equal((await f.selection.choose(parent, releases.items[0].token, f.selection.snapshot(parent).revision)).state, 'updated');
+    if (bound) {
+      assert.equal((await f.run({ requestId: parent })).reason, 'provider_unavailable');
+      assert.equal(f.requests.getRequestGroup(1, f.group.id).packState, 'bound');
+    }
+    f.reopen(true);
+    ready = true;
+    const resumed = await f.run({ requestId: parent });
+    assert.equal(resumed.state, 'stopped_observed', JSON.stringify(resumed));
+    assert.equal(resumed.attemptId, 1);
+    assert.equal(f.requests.getRequest(extra).canCancel, !bound);
+    assert.equal((await f.runStart(resumed.attemptId)).state, 'start_unknown');
+    assert.deepEqual(f.startPriorities[0].map(file => file.priority), bound ? [1, 1, 1, 0] : [1, 1, 0, 0]);
+    assert.deepEqual(f.added, ['legacy-mixed']);
+  });
+}
+
+test('an unreachable compatible season does not keep its Special waiting indefinitely', async t => {
+  const f = await fixture(t, { completed: true, pureMode: true, registered: true, legacySeasonPacks: false,
+    requested: [1, 2], specials: [21], groupSpecials: [21], groupParentMode: 'manual', groupResidualMode: 'manual',
+    items: [season('finite-share-window', [...regular, wanted[0]], 12)] });
+  const [parent, extra] = [f.group.parentRequestId, f.group.extras[0].requestId];
+  for (const id of [parent, extra]) {
+    const releases = await f.selection.search(id);
+    assert.equal((await f.selection.choose(id, releases.items[0].token, f.selection.snapshot(id).revision)).state, 'updated');
+  }
+  assert.equal((await f.run({ requestId: extra })).reason, 'compatible_transfer_pending');
+  f.reopen();
+  f.setClock(NOW + 120_000);
+  const result = await f.run({ requestId: extra });
+  assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+  assert.deepEqual(f.acquisitions.getFilePlan(result.attemptId).map(file => file.episodeIds), [[2021]]);
+  assert.deepEqual(f.acquisitions.getBonusPlan(result.attemptId), []);
 });

@@ -456,6 +456,28 @@ export function getSharedExtraPack(db, requestId, nowMs, attemptId = null, torre
     { requestId, packState: 'searching', shared: true, season });
 }
 
+// Prefer the season as carrier when both exact Manual choices already exist.
+// The window only arbitrates a common hash and never waits for an extras search.
+export function awaitsCompatibleSeasonTransfer(db, { requestId, torrentHash, nowMs }) {
+  const child = db.prepare(`SELECT g.parent_request_id, p.release_control AS parent, r.release_control AS child
+    FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
+    JOIN requests p ON p.id=g.parent_request_id JOIN requests r ON r.id=e.request_id
+    WHERE e.request_id=? AND g.independent=1 AND g.pack_state='fallback'
+      AND e.kind='special' AND e.anidb_id=g.anidb_id AND e.pack_attempt_id IS NULL
+      AND r.requester_id=g.owner_user_id AND p.requester_id=g.owner_user_id
+      AND p.status='held' AND p.cancelled_ms IS NULL AND p.watch_closed=0
+      AND ${activeRequestOwnerSql(db, 'p.id')} LIMIT 1`).get(requestId);
+  if (!child) return false;
+  const choices = [JSON.parse(child.parent), JSON.parse(child.child)];
+  if (choices.some(choice => !choice || choice.mode !== 'manual' || choice.phase !== 'chosen' ||
+      choice.selection?.preview?.torrentHash !== torrentHash)) return false;
+  const times = choices.map(choice => choice.chosenAtMs).filter(validTime);
+  const lastChoice = Math.max(...times);
+  if (lastChoice > nowMs || nowMs - lastChoice >= 120_000) return false;
+  return getSharedExtraPack(db, child.parent_request_id, nowMs, null, torrentHash)?.extras
+    .some(extra => extra.requestId === requestId) === true;
+}
+
 export function getRequestGroupPack(db, requestId, nowMs) {
   if (!validId(requestId) || !validTime(nowMs)) throw new TypeError('Invalid request group pack scope');
   const group = db.prepare(`SELECT g.*, json_extract(p.release_control,'$.mode') AS actual_mode

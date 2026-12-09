@@ -17,7 +17,7 @@ import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
 import { initializeAccountDeletionReleases,
   repairDeletedAccountReservations } from './account-deletion-releases.mjs';
 import { initializeManualContinuationReleases, repairUnsentManualRemainders } from './manual-continuation-releases.mjs';
-import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, getSharedExtraPack, hasSharedPackBinding, installRequestGroupSchema,
+import { awaitsCompatibleSeasonTransfer, fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, getSharedExtraPack, hasSharedPackBinding, installRequestGroupSchema,
   getSelectedExtraTargets, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
   readPackOwnedEpisodeIds, reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 import { hasReservationPackBinding, initializeUnsentRequestCancellation,
@@ -980,6 +980,9 @@ export function openAcquisitionLedger(dbPath) {
         const normalizedHash = claimPreparedTorrent && validHash(preparedHash) ? preparedHash.toLowerCase() : null;
         if (normalizedHash && busyHash.get(normalizedHash, 0, request.anidb_id, JSON.stringify([...currentUnsent]))) {
           return held('candidate_hash_in_use');
+        }
+        if (normalizedHash && awaitsCompatibleSeasonTransfer(db, { requestId, torrentHash: normalizedHash, nowMs })) {
+          return held('compatible_transfer_pending');
         }
         const id = Number(insertAttempt.run(allocateDurableId(db, 'acquisition_attempts'), requestId, request.anidb_id, candidate.indexerId,
           digest, evidencePolicy, nowMs, nowMs).lastInsertRowid);
