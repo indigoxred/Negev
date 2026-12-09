@@ -248,7 +248,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
   let stopPromise;
   try {
     accounts = openAccountLedger(dbPath, { now });
-    requests = openRequestLedger(dbPath);
+    requests = openRequestLedger(dbPath, { independentExtraRequests: true });
     pendingTitles = openPendingTitleLedger(dbPath);
     acquisitions = openAcquisitionLedger(dbPath);
     if (prowlarr) candidateChecks = openCandidateCheckCache(dbPath, { now });
@@ -635,7 +635,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const storyExtras = createStoryExtrasService({ requests, confirmKnownTitle, prepareRequest, now, today,
       allowedAnidbIds: acquisitionAllowedAnidbIds, ownershipGate: acquisitionOwnershipGate,
       getAcquisitionReady: () => Boolean(acquisitionRuntime),
-      supportsPack: () => Boolean(pureMoves),
       ensurePublicScope: () => plexObserver?.ensureScope(),
       recentlyAvailable: recentlyAvailableExtra,
       readExtras: createStoryExtrasReader({ today, recentlyAvailable: recentlyAvailableExtra,
@@ -677,11 +676,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
       offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
-      const groupPack = request?.status === 'held' && !request.preview &&
-        acquisitions.getRequestGroupPack?.(requestId, now());
       const selectedAnchor = request?.status === 'held' && !request.preview &&
         acquisitions.isSelectedPackAnchor?.(requestId);
-      const scope = packExtras ?? groupPack?.extras ?? (selectedAnchor ? [] : undefined);
+      const scope = packExtras ?? (selectedAnchor ? [] : undefined);
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;

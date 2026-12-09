@@ -1,3 +1,4 @@
+import { matchesSharedChoice } from '../requests/request-group-ledger.mjs';
 import { posix as path } from 'node:path';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
@@ -26,7 +27,7 @@ export async function planSharedRegisteredExtras({ group, request, detail, prepa
   const budget = createReadDeadline(5_000);
   for (const extra of group.extras) {
     const mapped = joint.plannedFiles.find(file => file.episodeIds[0] === extra.episodeId);
-    if (!mapped || !acceptsShokoVideo(mapped.name, extensions)) continue;
+    if (!mapped || !matchesSharedChoice(extra.choice, mapped) || !acceptsShokoVideo(mapped.name, extensions)) continue;
     const file = { name: mapped.name, size: mapped.size, episodeIds: mapped.episodeIds,
       anidbId: request.anidbId, kind: 'special', evidence: 'shoko_filename_prediction',
       registeredEd2k: mapped.registeredEd2k };

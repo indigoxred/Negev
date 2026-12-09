@@ -33,7 +33,8 @@ function fixture({ entries, data, releaseSearch = true, save, read } = {}) {
     return { state: 'saved', group: { id: 7, parentRequestId: body.includeSeason ? 90 : null,
       packState: 'pending', extras: body.extras.map(entry => ({
         ...options.find(choice => choice.episodeId === entry.episodeId), requestId: 91,
-        status: entry.episodeId === 401 ? 'waiting_release' : 'pending',
+        mode: body.releaseMode, status: entry.episodeId === 401 ? 'upcoming' :
+          body.releaseMode === 'manual' ? 'manual_required' : 'queued',
       })) } };
   } });
   return { ...x, reads, posts, option: id => x.find(`.season-extra-option[data-episode-id="${id}"]`)?.children[0],
@@ -98,7 +99,7 @@ test('a single-season Auto request saves only the explicitly selected exact extr
   await choose(x.option(201));
   await choose(x.option(501));
   assert.match(x.find('.season-extra-selection').textContent, /2 selected extras/);
-  assert.match(x.find('.season-extra-selection').textContent, /pack.*separately/);
+  assert.match(x.find('.season-extra-selection').textContent, /separate requests for the season and each selected extra/);
   assert.equal(x.find('.season-request-row[data-anidb-id="44"]').children[0].disabled, true);
   await x.button('Auto-Pick').click();
   await settle();
@@ -246,22 +247,20 @@ for (const watched of [false, true]) test(`an ${watched ? 'already watched' : 'a
   assert.deepEqual(x.posts[0].body.extras, [{ anidbId: 45, episodeId: 501 }]);
 });
 
-for (const fallback of [false, true]) test(`Manual extras ${fallback ? 'offers Auto only for explicitly selected remainder' : 'preserves manual selection of the remainder by default'}`, async () => {
+test('Manual Pick opens the season and extra as independent release choices', async () => {
   const x = fixture();
   await x.chooseSeason();
   await x.showOptions();
   await choose(x.option(201));
   await x.button('Manual Pick').click();
-  assert.deepEqual(x.posts, [], 'manual fallback is reviewed before saving');
-  const allowAuto = x.find('.season-extra-fallback').children[0];
-  assert.equal(allowAuto.checked, false);
-  if (fallback) await choose(allowAuto);
+  assert.deepEqual(x.posts, []);
+  assert.ok(!x.find('.season-extra-fallback'));
   await x.button('Save and choose release').click();
   await settle();
   assert.equal(x.posts[0].body.releaseMode, 'manual');
-  assert.equal(x.posts[0].body.residualMode, fallback ? 'auto' : 'manual');
+  assert.equal(x.posts[0].body.residualMode, 'manual');
   assert.deepEqual(x.opened.map(job => [job.mode, job.jobs.map(request => request.requestId)]),
-    [['manual', [90]]]);
+    [['manual', [90, 91]]]);
 });
 
 test('a pending group key can survive reload without colliding with a season or changed extras', () => {

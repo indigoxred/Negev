@@ -82,6 +82,22 @@ export function cancellableReservations(db, requestId, nowMs) {
   return cancellableReservationsByRequest(db, [requestId], nowMs).get(requestId);
 }
 
+export function cancellableSharedReservation(db, requestId, requesterId, nowMs) {
+  if (!hasTable(db, 'acquisition_bonus_files')) return null;
+  const rows = db.prepare(`SELECT DISTINCT a.*,g.id AS group_id,g.parent_request_id,g.independent,
+    e.mode,b.status AS bonus_status
+    FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
+    JOIN acquisition_attempts a ON a.id=e.pack_attempt_id JOIN requests carrier ON carrier.id=a.request_id
+    LEFT JOIN acquisition_bonus_files b ON b.attempt_id=a.id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
+    WHERE e.request_id=? AND g.owner_user_id=? AND carrier.requester_id=g.owner_user_id AND
+      g.pack_state='bound' AND (b.status IS NULL OR b.status<>'skipped') LIMIT 2`).all(requestId, requesterId);
+  if (rows.length !== 1) return null;
+  const [row] = rows;
+  if (row.mode !== 'manual' || (row.parent_request_id !== null && row.independent !== 1) ||
+      row.bonus_status !== 'selected' || !isProvablyUnsentReservation(db, row, nowMs)) return null;
+  return { requestId: row.request_id, attemptId: row.id, groupId: row.group_id };
+}
+
 // Caller holds the same write transaction that proved all reservations unsent.
 export function releaseCancelledReservations(db, requestId, plan, nowMs) {
   if (!plan.length) return;

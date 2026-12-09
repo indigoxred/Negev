@@ -365,7 +365,7 @@ export function openAcquisitionRequestQueue(dbPath,
   // A saved choice is new evidence, unlike an unchanged periodic search.
   // Remember the revision at claim time so a choice saved during an active
   // search is not swallowed by that search's eventual empty result.
-  const newChoice = `(c.reason IN ('no_safe_release','no_release_candidates') AND
+  const newChoice = `(c.reason IN ('no_safe_release','no_release_candidates','candidate_hash_in_use') AND
     (json_extract(r.release_control,'$.phase')='chosen' OR
       (json_extract(r.release_control,'$.mode')='auto' AND
        json_extract(r.release_control,'$.phase') IN ('selecting','consumed') AND

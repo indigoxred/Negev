@@ -17,7 +17,7 @@ import { orphanedPrestartAttemptsSql, ORPHANED_PRESTART_REASON,
 import { initializeAccountDeletionReleases,
   repairDeletedAccountReservations } from './account-deletion-releases.mjs';
 import { initializeManualContinuationReleases, repairUnsentManualRemainders } from './manual-continuation-releases.mjs';
-import { fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, getSharedExtraPack, hasSharedPackBinding, installRequestGroupSchema,
+import { awaitsCompatibleSeasonTransfer, fallbackRequestGroupPack, getBoundRequestGroupPack, getRequestGroupPack, getSharedExtraPack, hasSharedPackBinding, installRequestGroupSchema,
   getSelectedExtraTargets, isSelectedPackAnchor, releaseExpiredRequestGroupPacks,
   readPackOwnedEpisodeIds, reopenBoundRequestGroupPack, selectedExtraReadySql } from '../requests/request-group-ledger.mjs';
 import { hasReservationPackBinding, initializeUnsentRequestCancellation,
@@ -331,6 +331,7 @@ export function openAcquisitionLedger(dbPath) {
         ON released.attempt_id=d.attempt_id WHERE d.attempt_id=a.id) AND
       (r.reason IS NULL OR r.reason NOT IN ('file_wrong_identity','policy_reset')
         OR (r.reason='file_wrong_identity' AND a.anidb_id=?))
+    AND a.id NOT IN (SELECT value FROM json_each(?))
     LIMIT 1`);
   const insertAttempt = db.prepare(`INSERT INTO acquisition_attempts
     (id,request_id,anidb_id,indexer_id,candidate_digest,status,evidence_policy,created_ms,updated_ms)
@@ -590,7 +591,7 @@ export function openAcquisitionLedger(dbPath) {
     ...bonuses,
     ...selections,
     getRequestGroupPack(requestId, nowMs) { return getRequestGroupPack(db, requestId, nowMs); },
-    getSharedExtraPack(requestId, nowMs) { return getSharedExtraPack(db, requestId, nowMs); },
+    getSharedExtraPack(requestId, nowMs, torrentHash) { return getSharedExtraPack(db, requestId, nowMs, null, torrentHash); },
     hasSharedPackBinding(attemptId) { return hasSharedPackBinding(db, attemptId); },
     getSelectedExtraTargets(input) { return getSelectedExtraTargets(db, input); },
     isSelectedPackAnchor(requestId) { return isSelectedPackAnchor(db, requestId); },
@@ -851,7 +852,7 @@ export function openAcquisitionLedger(dbPath) {
       } catch { return false; }
     },
     reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
-      evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence }) {
+      evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence, claimPreparedTorrent = false }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -938,6 +939,12 @@ export function openAcquisitionLedger(dbPath) {
               existing.evidence_policy !== evidencePolicy ||
               JSON.stringify(attemptEpisodes.all(existing.id).map(row => row.episode_id)) !==
               JSON.stringify([...episodeIds].sort((a, b) => a - b))) return held('candidate_claimed');
+          if (claimPreparedTorrent && existing.status === 'reserved' && existing.expected_hash === null && validHash(preparedHash)) {
+            if (nowMs < existing.updated_ms) return held('time_before_last_transition');
+            const hash = preparedHash.toLowerCase();
+            if (busyHash.get(hash, existing.id, request.anidb_id, '[]')) return held('candidate_hash_in_use');
+            prepare.run(hash, nowMs, existing.id);
+          }
           // An explicit re-selection needs the current exact reservation
           // gate before it can renew a receipt for the same unsent attempt.
           if (isProvablyUnsentReservation(db, existing, nowMs) &&
@@ -968,12 +975,22 @@ export function openAcquisitionLedger(dbPath) {
                 !sameReleaseFiles(plan.filter(file=>overlap.some(p=>p.name===file.name)),overlap))return held('file_plan_conflict');
           }
         }
+        // The downloader observation and this write can be separated by
+        // another request. Reserve the exact hash with its targets.
+        const normalizedHash = claimPreparedTorrent && validHash(preparedHash) ? preparedHash.toLowerCase() : null;
+        if (normalizedHash && busyHash.get(normalizedHash, 0, request.anidb_id, JSON.stringify([...currentUnsent]))) {
+          return held('candidate_hash_in_use');
+        }
+        if (normalizedHash && awaitsCompatibleSeasonTransfer(db, { requestId, torrentHash: normalizedHash, nowMs })) {
+          return held('compatible_transfer_pending');
+        }
         const id = Number(insertAttempt.run(allocateDurableId(db, 'acquisition_attempts'), requestId, request.anidb_id, candidate.indexerId,
           digest, evidencePolicy, nowMs, nowMs).lastInsertRowid);
         for(const oldId of conflicts){
           insertRelease.run(oldId,nowMs);deactivateClaims.run(oldId);bonuses.deactivateBonuses(oldId,nowMs);
           db.prepare('INSERT INTO acquisition_unsent_replacements VALUES (?,?,?,?)').run(oldId,id,preparedHash.toLowerCase(),nowMs);
         }
+        if (normalizedHash) prepare.run(normalizedHash, nowMs, id);
         for (const episodeId of episodeIds) claimTarget.run(id, request.anidb_id, episodeId);
         rememberReleaseChoice(id,requestId,nowMs);
         return { state: 'reserved', attemptId: id };
@@ -1438,7 +1455,7 @@ export function openAcquisitionLedger(dbPath) {
         }
         const normalizedHash = hash.toLowerCase();
         if (row.expected_hash && row.expected_hash !== normalizedHash) return held('torrent_conflict');
-        if (busyHash.get(normalizedHash, attemptId, row.anidb_id)) return held('torrent_claimed');
+        if (busyHash.get(normalizedHash, attemptId, row.anidb_id, '[]')) return held('torrent_claimed');
         if (row.status === 'reserved' && !row.expected_hash) {
           prepare.run(normalizedHash, nowMs, attemptId);
           return { state: 'prepared', expectedHash: normalizedHash };

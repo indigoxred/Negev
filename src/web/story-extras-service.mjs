@@ -28,7 +28,7 @@ export async function checkSelectedExtraOwnership(ids, { allowedAnidbIds, owners
 
 export function createStoryExtrasService({
   requests, readExtras, confirmKnownTitle, prepareRequest, ensurePublicScope, recentlyAvailable,
-  getAcquisitionReady, supportsPack, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
+  getAcquisitionReady, allowedAnidbIds, ownershipGate, wakeRequest, onNewParent, now, today,
 }) {
   const receipt = group => {
     if (!group) return null;
@@ -53,7 +53,6 @@ export function createStoryExtrasService({
             row.packAttemptId && row.packStatus !== 'skipped') status = 'in_progress';
         else if (row.availability === 'pending_verification') status = 'awaiting_release_details';
         else if (row.availability === 'available' || !requestId) status = 'pending_verification';
-        else if (row.packEligible && parentRequestId && packState === 'searching') status = 'waiting_for_pack';
         else if (mode === 'manual' && requests.getReleaseControl(requestId, now()).phase === 'selecting') {
           status = 'manual_required';
         } else status = row.availability === 'in_progress' ? 'in_progress' : 'queued';
@@ -136,7 +135,7 @@ export function createStoryExtrasService({
       if (denied) return { state: 'held', denied };
       const result = requests.submitGroup({ ownerUserId, anidbId, requestKey, commandKey,
         parent, existingParentId, parentMode: parent?.releaseMode ?? releaseMode, extras: ready, residualMode,
-        allowPack: supportsPack(), nowMs: now() });
+        allowPack: false, nowMs: now() });
       if (result.state !== 'submitted') return result;
       if (result.created === true) {
         const parentId = result.group.parentRequestId;

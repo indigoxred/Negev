@@ -36,7 +36,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0')}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -62,7 +62,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     request: { intent: { ...intent, title: groupRelatedExtra.title, anidbId: groupRelatedExtra.anidbId,
       kind: relatedKind, episodeIds: [groupRelatedExtra.episodeId], monitorFuture: false } } }] : [];
   let group = (groupSpecials || groupRelatedExtra) && requests.submitGroup({ ownerUserId: 1, requestKey: 'desired-extras',
-    commandKey: 'selected-fixture-extras', anidbId: 42, nowMs: clock,
+    commandKey: 'selected-fixture-extras', anidbId: 42, nowMs: clock, allowPack: legacySeasonPacks,
     parent: { intent, releaseMode: groupParentMode }, residualMode: groupResidualMode, extras: [...(groupSpecials ?? []).map(number => ({
       key: '42-'+(2000+number), anidbId: 42, episodeId: 2000+number, title,
       label: 'Special '+number, kind: 'special', availability: 'missing',
@@ -159,7 +159,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     readPublicCoverage: async request => ({ availableEpisodeIds: request.episodeIds.filter(id => available.has(id)), uncertainEpisodeIds: [] }) });
   let stages=createStages(), selection=createSelection();
   return {restart:()=>{qualityInspectionRetry.close();qualityInspectionRetry=openQualityInspectionRetry(dbPath);stages=createStages()},
-    reopen:()=>{qualityInspectionRetry.close();acquisitions.close();requests.close();requests=openRequestLedger(dbPath);acquisitions=openAcquisitionLedger(dbPath);qualityInspectionRetry=openQualityInspectionRetry(dbPath);discovery=createDiscovery();stages=createStages();selection=createSelection()},
+    reopen:(upgrade=false)=>{if(upgrade) legacySeasonPacks=false;qualityInspectionRetry.close();acquisitions.close();requests.close();requests=openRequestLedger(dbPath,{independentExtraRequests:upgrade});acquisitions=openAcquisitionLedger(dbPath);qualityInspectionRetry=openQualityInspectionRetry(dbPath);discovery=createDiscovery();stages=createStages();selection=createSelection()},
     get requests(){return requests},get acquisitions(){return acquisitions},available,added,started,startPriorities,inspected,previews,records,detail,root,dbPath,qbitFetch,metadataPages,setClock:value=>{clock=value},cleanup:fn=>cleanups.push(fn),finishDownload:()=>{phase='uploading'},requestId:saved.requestId,group,
     runStart:(attemptId,fetchImpl=qbitFetch)=>stages.processStart({attemptId,qbittorrent:{baseUrl:"http://qb:8080/",sessionId:"syntheticSID"},fetchImpl}),
     get selection(){return selection},
@@ -167,3 +167,19 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
 }
 
 
+
+export function seedLegacyBoundPack(workflow, { candidate, hash, files, plannedFiles, bonusFiles, excludableVideoNames }) {
+  const { acquisitions, group } = workflow;
+  const requestId = group.parentRequestId;
+  const reserved = acquisitions.reserve({ requestId, candidate, episodeIds: plannedFiles.flatMap(file => file.episodeIds),
+    preparedHash: hash, plannedFiles, nowMs: NOW });
+  assert.equal(reserved.state, 'reserved', JSON.stringify(reserved));
+  const { attemptId } = reserved;
+  assert.equal(acquisitions.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: NOW }).state, 'prepared');
+  assert.equal(acquisitions.recordFilePlan({ attemptId, hash, plannedFiles, nowMs: NOW }).state, 'planned');
+  const selection = acquisitions.recordTorrentSelection({ attemptId, hash, files, nowMs: NOW,
+    groupPack: { requestId, groupId: group.id, bonusFiles, requiredExtras: [],
+      expectedKeys: group.extras.map(extra => extra.key), excludableVideoNames } });
+  assert.equal(selection.state, 'selection_recorded', JSON.stringify(selection));
+  return attemptId;
+}

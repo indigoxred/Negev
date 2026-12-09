@@ -5,7 +5,7 @@ import { createReleaseSelection } from '../src/acquisition/release-selection.mjs
 import { checkDirectStoryRelease } from '../src/requests/story-extras.mjs';
 import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
 import { requestCanAutoPickFutureEpisodes } from '../src/web/public/request-progress-text.mjs';
-import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+import { fixture, release, seedLegacyBoundPack, NOW } from './helpers/season-workflow.mjs';
 
 const TODAY = '2026-11-23';
 const AFTER = '2026-11-25';
@@ -344,11 +344,14 @@ test('History batches cancellation evidence for twenty reserved requests', async
 for (const alreadySkipped of [false, true]) test(`cancelling a proven-unsent selected pack detaches the child (already skipped: ${alreadySkipped})`, async t => {
   const worker = await fixture(t, { completed: true, registered: true,
     requested: [1, 2], specials: [21], groupSpecials: [21],
-    readVersion: () => { throw new TypeError('synthetic connection failure'); },
     items: [{ ...release('season', '[G] Example Complete Batch 1080p', [1, 2]),
       names: ['Example S01E01.mkv', 'Example S01E02.mkv', 'Example S00E21.mkv'] }] });
-  assert.equal((await worker.run()).reason, 'provider_unavailable');
-  worker.reopen();
+  const { files, hash } = worker.records[0].metadata;
+  const plannedFiles = files.slice(0, 2).map((file, index) => ({ ...file, episodeIds: [1001 + index] }));
+  const bonusFiles = [{ ...files[2], anidbId: 42, episodeIds: [2021], kind: 'special', evidence: 'shoko_filename_prediction' }];
+  seedLegacyBoundPack(worker, { candidate: { indexerId: 3, guid: 'season' }, hash, files, plannedFiles,
+    bonusFiles, excludableVideoNames: [files[2].name] });
+  worker.reopen(true);
   const bound = worker.requests.getRequestGroup(1, worker.group.id);
   assert.equal(bound.packState, 'bound');
   assert.equal(bound.extras[0].packAttemptId, 1);

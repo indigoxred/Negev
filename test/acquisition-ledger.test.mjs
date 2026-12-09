@@ -1041,3 +1041,22 @@ test('a retained reservation cannot begin dispatch for a cancelled request', asy
       assert.equal(ledger.getAttempt(attemptId).status, 'reserved');
     } finally { ledger.close(); }
   }));
+
+test('a second verified candidate cannot leave a stranded claim on an occupied torrent hash', async () =>
+  withLedger(async ({ dbPath, firstId, secondId }) => {
+    const one = openAcquisitionLedger(dbPath);
+    const two = openAcquisitionLedger(dbPath);
+    const hash = 'a'.repeat(40);
+    const request = (requestId, episodeId, guid, preparedHash) => ({
+      requestId, candidate: { indexerId: 7, guid }, episodeIds: [episodeId], preparedHash, claimPreparedTorrent: true,
+      plannedFiles: [{ name: episodeId + '.mkv', size: 1000, episodeIds: [episodeId] }],
+      evidencePolicy: 'first_time_permissive', nowMs: 200,
+    });
+    try {
+      assert.equal(one.reserve(request(firstId, 1001, 'first-same-hash', hash)).state, 'reserved');
+      assert.deepEqual(two.reserve(request(secondId, 1003, 'second-same-hash', hash)),
+        { state: 'held', reason: 'candidate_hash_in_use' });
+      assert.deepEqual(two.inspectRequestAttempts(secondId), { state: 'no_attempt' });
+      assert.equal(two.reserve(request(secondId, 1003, 'second-alternative', 'b'.repeat(40))).state, 'reserved');
+    } finally { one.close(); two.close(); }
+  }));

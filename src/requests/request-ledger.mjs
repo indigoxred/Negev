@@ -6,7 +6,7 @@ import { checkPreferredRelease, getPreferredFallback, closePreferredWaits, getPr
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { hasStatedRegularEpisodes } from '../catalogue/stated-episode-count.mjs';
 import { createReleaseDateRecheck } from './release-date-recheck.mjs';
-import { cancellableReservations, cancellableReservationsByRequest,
+import { cancellableReservations, cancellableReservationsByRequest, cancellableSharedReservation,
   releaseCancelledReservations } from '../acquisition/unsent-reservation.mjs';
 import { createRequestGroupLedger, exactActiveGroupRequest, hasLinkedPackForChild, linkedPackForChildSql,
   installRequestGroupSchema, readPackOwnedEpisodeIds } from './request-group-ledger.mjs';
@@ -42,7 +42,7 @@ function canonicalIntent(intent) {
 
 // Request history and acquisition targets are distinct. This ledger never
 // dispatches a torrent, deletes a request or asserts that media is available.
-export function openRequestLedger(dbPath) {
+export function openRequestLedger(dbPath, { independentExtraRequests = false } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:') {
     throw new TypeError('A durable request database path is required');
   }
@@ -113,6 +113,11 @@ export function openRequestLedger(dbPath) {
     db.exec('INSERT INTO airing_poll_cursor(id,after_id) VALUES (1,0) ON CONFLICT(id) DO NOTHING');
     db.exec('PRAGMA foreign_keys=ON');
     installRequestGroupSchema(db);
+    if (independentExtraRequests) {
+      // Each selected item already has its own request and release control.
+      // Leave all bound transfers and their original selection receipts intact.
+      db.exec("UPDATE request_groups SET pack_state='fallback' WHERE pack_state='searching'");
+    }
   } catch (error) { db.close(); throw error; }
 
   const findRequest = db.prepare(`SELECT id,anidb_id,kind,episode_key,monitor_future,command_key,cancelled_ms,eligible_after_ms
@@ -300,9 +305,12 @@ export function openRequestLedger(dbPath) {
         const row = cancelRow.get(requestId);
         if (!row || row.requester_id !== requesterId || ownershipUncertain(requestId)) return held('request_not_found');
         if (row.cancelled_ms !== null) return { state: 'cancelled', requestId };
-        if (hasLinkedPackForChild(db, requestId)) return held('acquisition_started');
+        const linked = hasLinkedPackForChild(db, requestId);
+        const shared = linked && cancellableSharedReservation(db, requestId, requesterId, nowMs);
+        if (linked && !shared) return held('acquisition_started');
         const reservations = cancellableReservations(db, requestId, nowMs);
         if (reservations === null) return held('acquisition_started');
+        if (shared) releaseCancelledReservations(db, shared.requestId, [shared], nowMs);
         releaseCancelledReservations(db, requestId, reservations, nowMs);
         cancel.run(nowMs, requestId, requesterId);
         return { state: 'cancelled', requestId };
@@ -320,10 +328,12 @@ export function openRequestLedger(dbPath) {
       const rows = listPageRows({ view, scope, requesterId, beforeId, limit });
       const visible = rows.slice(0, limit);
       if (visible.length === 0) return { items: [], nextBeforeId: null };
-      const plans = cancellableReservationsByRequest(db,
-        visible.filter(row => row.can_cancel).map(row => row.id), Number.MAX_SAFE_INTEGER);
+      const cancellable = new Set(visible.filter(row => row.can_cancel ||
+        (!row.uncertain && row.cancelled_ms === null &&
+          cancellableSharedReservation(db, row.id, row.requester_id, Number.MAX_SAFE_INTEGER))).map(row => row.id));
+      const plans = cancellableReservationsByRequest(db, [...cancellable], Number.MAX_SAFE_INTEGER);
       const items = visible.map(row => presentRequest(row, JSON.parse(row.episode_ids),
-        Boolean(row.uncertain), Boolean(row.can_cancel) && plans.get(row.id) !== null));
+        Boolean(row.uncertain), cancellable.has(row.id) && plans.get(row.id) !== null));
       return { items, nextBeforeId: rows.length > limit ? items.at(-1).id : null };
     },
     getAiringCursor() { return readAiringCursor.get().after_id; },
@@ -443,7 +453,8 @@ export function openRequestLedger(dbPath) {
       if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new TypeError('Invalid request ID');
       const row = get.get(requestId);
       const uncertain = row?.watch_closed === 1 && ownershipUncertain(requestId);
-      const canCancel = row?.cancelled_ms === null && !uncertain && !hasLinkedPackForChild(db, requestId) &&
+      const canCancel = row?.cancelled_ms === null && !uncertain &&
+        (!hasLinkedPackForChild(db, requestId) || Boolean(cancellableSharedReservation(db, requestId, row.requester_id, Number.MAX_SAFE_INTEGER))) &&
         canReleaseReservations(requestId);
       if (!row) return null;
       const episodeIds = findLinks.all(row.id).map(link => link.episode_id);

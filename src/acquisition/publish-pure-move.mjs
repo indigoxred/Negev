@@ -8,7 +8,8 @@ import { validRegisteredEd2k } from './registered-single-release.mjs';
 import { publishedFileName, validPublishedNames } from './published-file-name.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
-const held = (reason) => ({ state: 'held', reason });
+const held = (reason, detailReason) => ({ state: 'held', reason,
+  ...(detailReason ? { detailReason } : {}) });
 const heldAfter = heldReporter('acquisition/publish-pure-move');
 
 function within(parent, candidate) {
@@ -149,7 +150,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   }
   const checkedFiles = manifest.files.filter(file => needsPublicationIdentity(file, verifyMainIdentity));
   if (checkedFiles.some(file => file.registeredEd2k === undefined) && typeof readExtraIdentity !== 'function') {
-    return held('extra_identity_unavailable');
+    return held('extra_identity_unavailable', 'identity_reader_unavailable');
   }
   if (!ed2kMode && checkedFiles.some(file => file.size % ED2K_CHUNK_SIZE === 0)) {
     ed2kMode = await getEd2kMode?.();
@@ -180,19 +181,24 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
         }
       }
       if (file.registeredEd2k !== undefined) {
-        if (ed2k !== file.registeredEd2k) return held('file_wrong_identity');
+        if (ed2k !== file.registeredEd2k) return held('file_wrong_identity', 'registered_digest_mismatch');
       } else {
         const identity = await Promise.resolve().then(() =>
-          readExtraIdentity({ file, ed2k })).catch(() => null);
-        if (identity?.state === 'rejected' || identity?.state === 'accepted' &&
-            (identity.isCorrupted === true || identity.coverage?.some(part => part.start !== 0 || part.end !== 100))) {
-          return held('file_wrong_identity');
+          readExtraIdentity({ file, ed2k })).catch(() => ({ reason: 'provider_unavailable' }));
+        if (identity?.state === 'rejected') return held('file_wrong_identity', identity.reason ?? 'wrong_identity');
+        if (identity?.state === 'accepted') {
+          if (identity.isCorrupted === true) return held('file_wrong_identity', 'registered_file_corrupt');
+          if (identity.coverage?.some(part => part.start !== 0 || part.end !== 100)) {
+            return held('file_wrong_identity', 'partial_episode_coverage');
+          }
         }
         if (identity?.state !== 'accepted' || identity.isCorrupted !== false ||
             !Array.isArray(identity.coverage) || identity.coverage.length !== file.episodeIds.length ||
             new Set(identity.coverage.map(part => part.episodeId)).size !== file.episodeIds.length ||
             identity.coverage.some(part => !file.episodeIds.includes(part.episodeId))) {
-          return held('extra_identity_unavailable');
+          return held('extra_identity_unavailable', identity?.reason && identity.state !== 'accepted'
+            ? identity.reason : identity?.state !== 'accepted' ? 'identity_result_unavailable'
+              : identity.isCorrupted !== false ? 'corruption_status_unverified' : 'invalid_episode_coverage');
         }
       }
       witnesses.push({ pathname, stat });
