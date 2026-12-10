@@ -1936,7 +1936,8 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(alternateFilm, /Choose one film entry/);
       assert.match(alternateFilm, /Playable in Plex; episode card not linked to this episode/);
       assert.match(alternateFilm, /Request selected film entry/);
-      assert.match(alternateFilm, /<button class="primary" disabled="">Already available<\/button>/);
+      assert.match(alternateFilm, /<button class="primary">Request film<\/button>/,
+        'an already playable entry leaves the chooser enabled for a missing alternate');
       assert.match(alternateFilm, /Choose the film version or part/);
       const specialOnlySeries = await dump(`${base}/#/title/9`,
         join(dir, 'special-only-series'));
