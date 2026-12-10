@@ -684,6 +684,10 @@ main {
   font-weight:500
 }
 
+.detail-description-toggle + .detail-description-toggle {
+  margin-inline-start:12px
+}
+
 .detail-tags {
   display:flex;
   gap:6px;

@@ -1,6 +1,23 @@
 import { detailAliasText, displayTitlePunctuation } from './title-preference.mjs';
 import { nextAirDateLabel } from './episode-schedule.mjs';
 
+function synopsisText(text) {
+  const tags = /\[\/spoiler\s*\]|\[spoiler(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\]]*))?\s*\]/gi;
+  let plain = '', full = '', depth = 0, offset = 0;
+  for (const tag of text.matchAll(tags)) {
+    const part = text.slice(offset, tag.index);
+    full += part;
+    if (!depth) plain += part;
+    if (tag[0].startsWith('[/')) depth = Math.max(0, depth - 1);
+    else depth++;
+    offset = tag.index + tag[0].length;
+  }
+  const tail = text.slice(offset);
+  full += tail;
+  if (!depth) plain += tail;
+  return { plain: plain.trim(), full: full.trim() };
+}
+
 export function createDetailDisplay({ onTitleRendered,isCurrentDetail, state, panel, titleLabel, item, setPendingTitleKind, earlyRequest, displaySummary, element, titleBlock }) {
   let displayReleaseStatus = null;
   let nextAirData = null;
@@ -38,26 +55,55 @@ export function createDetailDisplay({ onTitleRendered,isCurrentDetail, state, pa
       alias.dataset.titleAlias = display.englishTitle;
       titleBlock.append(alias);
     }
-    const synopsis = typeof display.description === 'string'
+    const rawSynopsis = typeof display.description === 'string'
       ? displayTitlePunctuation(display.description.trim()) : '';
-    const description = element('p', synopsis ||
-      'No synopsis is available for this title yet.', 'detail-description');
+    const { plain, full } = synopsisText(rawSynopsis);
+    const hasSpoilers = full !== plain;
+    const description = element('p', plain || (hasSpoilers ? '' :
+      'No synopsis is available for this title yet.'), 'detail-description');
+    description.id = 'detail-synopsis';
+    description.hidden = hasSpoilers && !plain;
     main.append(description);
-    if (synopsis) {
-      if (synopsis.length > 280) {
-        description.classList.add('is-collapsed');
-        const toggle = element('button', 'Read full synopsis',
-          'detail-description-toggle');
-        toggle.type = 'button';
-        toggle.setAttribute('aria-expanded', 'false');
-        toggle.addEventListener('click', () => {
-          const expanded = !description.classList.toggle('is-collapsed');
-          toggle.setAttribute('aria-expanded', String(expanded));
-          toggle.textContent = expanded ? 'Show less' : 'Read full synopsis';
-        });
-        main.append(toggle);
+    let synopsisToggle;
+    const setSynopsisExpanded = expanded => {
+      description.classList.toggle('is-collapsed', !expanded);
+      if (synopsisToggle) {
+        synopsisToggle.setAttribute('aria-expanded', String(expanded));
+        synopsisToggle.textContent = expanded ? 'Show less' : 'Read full synopsis';
       }
+    };
+    let synopsisExpanded = false;
+    if (plain.length > 280) {
+      synopsisToggle = element('button', undefined, 'detail-description-toggle');
+      synopsisToggle.type = 'button';
+      synopsisToggle.setAttribute('aria-controls', description.id);
+      setSynopsisExpanded(false);
+      synopsisToggle.addEventListener('click', () => {
+        synopsisExpanded = !synopsisExpanded;
+        setSynopsisExpanded(synopsisExpanded);
+      });
+      main.append(synopsisToggle);
     }
+    if (hasSpoilers) {
+      const spoilerToggle = element('button', 'Show spoilers', 'detail-description-toggle');
+      spoilerToggle.type = 'button';
+      spoilerToggle.setAttribute('aria-controls', description.id);
+      spoilerToggle.setAttribute('aria-expanded', 'false');
+      let revealed = false;
+      spoilerToggle.addEventListener('click', () => {
+        revealed = !revealed;
+        description.textContent = revealed ? full : plain;
+        description.hidden = !revealed && !plain;
+        if (synopsisToggle) {
+          synopsisExpanded = revealed;
+          setSynopsisExpanded(synopsisExpanded);
+        }
+        spoilerToggle.textContent = revealed ? 'Hide spoilers' : 'Show spoilers';
+        spoilerToggle.setAttribute('aria-expanded', String(revealed));
+      });
+      main.append(spoilerToggle);
+    }
+
     const quickFacts = element('dl', undefined, 'detail-quickfacts');
     for (const [label, value] of [
       ['Season', display.season], ['Studio', display.studio],

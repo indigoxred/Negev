@@ -5,7 +5,7 @@ import { createResponseEpoch } from '../src/web/public/response-epoch.mjs';
 
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 class Node {
-  constructor(tag, text, cls) { Object.assign(this, { tag, textContent: text, cls, children: [], dataset: {}, listeners: {} }); const classes = new Set((cls ?? '').split(' ')); this.classList = { add: value => classes.add(value), contains: value => classes.has(value), toggle(value) { if (classes.has(value)) { classes.delete(value); return false; } classes.add(value); return true; } }; }
+  constructor(tag, text, cls) { Object.assign(this, { tag, textContent: text, cls, children: [], dataset: {}, listeners: {} }); const classes = new Set((cls ?? '').split(' ')); this.classList = { add: value => classes.add(value), contains: value => classes.has(value), toggle(value, force = !classes.has(value)) { if (!force) { classes.delete(value); return false; } classes.add(value); return true; } }; }
   append(...children) { for (const child of children) { child.parentNode = this; this.children.push(child); } }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   querySelector(selector) { return this.children.flatMap(child => [child, ...child.descendants()]).find(node => selector.startsWith('.') && node.classList.contains(selector.slice(1))) ?? null; }
@@ -77,6 +77,30 @@ test('detail metadata renders facts and lets the synopsis expand without waiting
   assert.equal(toggle.textContent, 'Show less');
   x.controller.invalidate();
   x.reads.get('/api/catalogue/1').resolve({});
+  await pending;
+});
+
+
+test('marked Madoka synopsis stays out of rendered text until explicitly revealed', async () => {
+  const x = fixture(), pending = x.controller.showDetail({ anidbId: 8778, title: 'Madoka Magica' });
+  x.reads.get('/api/catalogue/8778/display').resolve({ state: 'display', restricted: false,
+    description: 'Beginnings — [spoiler]First marked scene.[/spoiler] Eternal — ' +
+      '[spoiler="Spoilers for Mahou Shoujo Madoka Magica series"]Second marked scene.[/spoiler] ' +
+      'Rebellion — ' + 'A magical girl begins a new adventure. '.repeat(9) });
+  await new Promise(resolve => setImmediate(resolve));
+  const description = x.nodes.find(node => node.cls === 'detail-description');
+  const full = x.nodes.find(node => node.textContent === 'Read full synopsis');
+  const spoilers = x.nodes.find(node => node.textContent === 'Show spoilers');
+  assert.match(description.textContent, /Beginnings.*Eternal.*Rebellion/);
+  assert.doesNotMatch(description.textContent, /\[\/?spoiler|marked scene/i);
+  full.listeners.click();
+  assert.doesNotMatch(description.textContent, /marked scene/);
+  spoilers.listeners.click();
+  assert.match(description.textContent, /First marked scene.*Second marked scene/);
+  spoilers.listeners.click();
+  assert.doesNotMatch(description.textContent, /marked scene/);
+  x.controller.invalidate();
+  x.reads.get('/api/catalogue/8778').resolve({});
   await pending;
 });
 
