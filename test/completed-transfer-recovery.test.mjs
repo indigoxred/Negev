@@ -15,11 +15,12 @@ import { processShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs'
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 import { collectTargetScopedUncertain } from '../src/acquisition/collect-target-scoped-uncertain.mjs';
 
-for (const [replacement, firstAcquisition, accepts] of [
+for (const [replacement, firstAcquisition, accepts, priorHistory] of [
   [false,false,true], [false,true,true], [true,false,true], [true,true,false],
+  [false,true,false,'released'], [false,true,false,'bonus'], [false,true,false,'available'],
 ]) {
   test(`another member ${replacement ? 'replaces a withdrawn episode with a different hash' :
-    'starts only the previously excluded file from a completed pack mirror'} (first acquisition policy: ${firstAcquisition})`, async t => {
+    'starts only the previously excluded file from a completed pack mirror'} (first acquisition policy: ${firstAcquisition}, history: ${priorHistory ?? 'none'})`, async t => {
     const x = await stoppedPack(t, {selected:[1], priorityFailure:'none'});
     const qbit = multiTorrentQbit({saveRoot:x.saveRoot, allowRestartAfterRemoval:true});
     qbit.register({hash:x.hash,bytes:x.bytes,files:x.prepared.files});
@@ -69,10 +70,13 @@ for (const [replacement, firstAcquisition, accepts] of [
         shoko:{state:'ok',complete:true,files:[]},
         plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]},
         importFence:{state:'settled',anidbId:42,episodeIds,beforeObservedAtMs:x.state.clock,afterObservedAtMs:x.state.clock}});
+      let publicPositive = false;
       const submit = () => submitMissingCandidate({request,candidate,detail,episodeIds:[episodeId],
         plannedFiles:[{...x.prepared.files[replacement?0:1],episodeIds:[episodeId]}],expectedHash:hash,
         ledger:x.ledger,readEvidence:evidence,publicLibraryIds:[102],authorizeRequest:x.authorizeRequest,
         firstTimePolicy:firstAcquisition?'single_uncertain_attempt':'strict',
+        readPublicCoverage: async () => ({targetCount:1,verifiedTargets:Number(publicPositive),
+          availableEpisodeIds:publicPositive?[episodeId]:[]}),
         now:()=>x.state.clock,
         prowlarr:{baseUrl:'http://prowlarr.invalid/',apiKey:'synthetic',indexerIds:[9],releaseQueries:['Example'],
           fetchImpl:async url=>new URL(url).pathname.includes('/download')
@@ -106,6 +110,28 @@ for (const [replacement, firstAcquisition, accepts] of [
       qbit.observed.delete(x.hash);
       x.reopen();
       x.state.clock += 1000;
+      if (priorHistory === 'available') publicPositive = true;
+      if (['released', 'bonus'].includes(priorHistory)) {
+        const olderRequest = x.requests.submit({requesterId:3,requestKey:'older-member',nowMs:x.state.clock,
+          intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[episodeId]}}).requestId;
+        const older = x.ledger.reserve({requestId:olderRequest,candidate:{...candidate,guid:'other-history'},
+          episodeIds:[episodeId],nowMs:x.state.clock,restricted:false});
+        assert.equal(older.state,'reserved',JSON.stringify(older));
+        assert.equal(x.ledger.releaseReserved({attemptId:older.attemptId,nowMs:x.state.clock}).state,'released_pre_dispatch');
+        if (priorHistory === 'bonus') {
+          const history = new DatabaseSync(x.dbPath);
+          try {
+            // An old uploaded bonus can be playable in its journal while its
+            // main claim has been released and its public copy has withdrawn.
+            history.prepare('DELETE FROM acquisition_target_claims WHERE attempt_id=?').run(older.attemptId);
+            history.prepare(`INSERT INTO acquisition_bonus_files
+              (attempt_id,file_name,size,anidb_id,episode_id,kind,evidence,status,active,shoko_file_id,
+              next_check_ms,checked_ms,created_ms) VALUES (?, ?, 100,42,?,'extra',
+              'shoko_filename_prediction','playable',0,72,0,0,0)`)
+              .run(older.attemptId,'older-extra.mkv',episodeId);
+          } finally { history.close(); }
+        }
+      }
       const second = await submit();
       if (!accepts) {
         assert.equal(second.state,'held',JSON.stringify(second));

@@ -303,6 +303,9 @@ export function openAcquisitionLedger(dbPath) {
     WHERE claim.anidb_id=? AND claim.episode_id=?
       AND released.attempt_id IS NULL AND retired.attempt_id IS NULL
       AND (recovery.attempt_id IS NULL OR recovery.status<>'released')`);
+  const anyTargetHistory = db.prepare(`WITH target(aid,eid) AS (VALUES (?,?))
+    SELECT 1 FROM acquisition_target_claims c,target WHERE c.anidb_id=target.aid AND c.episode_id=target.eid
+    UNION ALL SELECT 1 FROM acquisition_bonus_files b,target WHERE b.anidb_id=target.aid AND b.episode_id=target.eid LIMIT 1`);
   const replacementAlreadyUsed = db.prepare(`SELECT 1
     FROM recognition_recoveries recovery
     JOIN acquisition_target_claims original ON
@@ -1018,12 +1021,15 @@ export function openAcquisitionLedger(dbPath) {
         // A proven exclusion in a completed pack does not consume the first
         // acquisition budget of another target. A history for those targets
         // still requires strict availability evidence.
-        const neverAttempted = evidencePolicy === 'first_time_permissive' &&
-          episodeIds.every(id => historicalTarget.all(request.anidb_id, id).length === 0);
-        if (freshDownloaderAbsence && (evidencePolicy === 'strict' || neverAttempted) &&
+        if (freshDownloaderAbsence &&
             (!existing || existing.request_id !== requestId) && Array.isArray(plannedFiles)) {
           completedPredecessors = findCompletedHashPredecessors({ preparedHash: preparedNormalized,
             request, episodeIds, plannedFiles, existing, absentTorrentObservedMs }) ?? [];
+          if (completedPredecessors.length && episodeIds.some(id => availableEpisodeIds.includes(id))) {
+            return held('target_already_available');
+          }
+          if (completedPredecessors.length && evidencePolicy === 'first_time_permissive' &&
+              episodeIds.some(id => anyTargetHistory.get(request.anidb_id, id))) completedPredecessors = [];
           if (completedPredecessors.length && existing) {
             digest = createHash('sha256').update(JSON.stringify(['completed-hash-subset-v1', requestId, digest])).digest('hex');
             existing = candidateRow.get(candidate.indexerId, digest);
