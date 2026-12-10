@@ -94,11 +94,14 @@ async function readChosenPaths(hostPath, hash, receipt, capturePartial=false) {
     const observed=canonical ?? partial;
     if(observed){
       const row=receipt.after.find(file=>file[1]===name);
-      // qBittorrent can materialize a sparse file for an already verified
-      // cross-file boundary piece when its prior zero priority is lifted.
-      if(!row || row[3]<=0 || (row[3]>=1 && torrentFileKind(name)==='video') ||
-          BigInt(observed[4])>BigInt(row[2]) ||
-          BigInt(observed[5])*512n>BigInt(Math.ceil(receipt.pieceSize*2/4096)*4096+8192)) return null;
+      if(!row || (row[3]>=1 && torrentFileKind(name)==='video')) return null;
+      const size=BigInt(observed[4]), expected=BigInt(row[2]);
+      const blocks=BigInt(observed[5]);
+      // Enabling a file can create a logical-size placeholder even before
+      // qBittorrent has any piece data. Require zero disk allocation in that case.
+      const emptyPlaceholder=blocks===0n && (size===0n || (process.platform==='linux' && size===expected));
+      if(row[3]===0 ? !emptyPlaceholder :
+          size>expected || blocks*512n>BigInt(Math.ceil(receipt.pieceSize*2/4096)*4096+8192)) return null;
       if(!receipt.pathEvidence && (!capturePartial || !Number.isSafeInteger(receipt.enableIntentMs) ||
           BigInt(observed[3])<BigInt(Math.max(0,receipt.enableIntentMs-1000))*1_000_000n)) return null;
     }

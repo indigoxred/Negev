@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { stoppedPack } from './helpers/stopped-pack.mjs';
@@ -14,7 +14,7 @@ import { createStartWorker, openStartQueue } from '../src/acquisition/start-queu
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 
 for(const mode of ['ordinary','interrupted priority update','cancel before mutation','foreign entry',
-  'reserved restart same candidate','ongoing same candidate','late selected path','sparse partial','sparse enable restart','late positive restart']) {
+  'reserved restart same candidate','ongoing same candidate','late selected path','sparse partial','sparse enable restart','zero placeholder restart','zero progress with bytes','late positive restart']) {
   test('same retained pack stops, moves only its selections and protects the original ('+mode+')', async t => {
     const f=await stoppedPack(t,{selected:[1],count:3,priorityFailure:'none'});
     const qbit=multiTorrentQbit({saveRoot:f.saveRoot,allowRestartAfterRemoval:true});
@@ -25,6 +25,8 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
     await Promise.all([stagingRoot,holdingRoot,importRoot].map(directory=>mkdir(directory,{recursive:true})));
     const moves=openPureMoveLedger(f.dbPath), rescans=openShokoRescanLedger(f.dbPath);
     try {
+    const zeroPlaceholder=mode==='zero placeholder restart';
+    const zeroProgress=zeroPlaceholder || mode==='zero progress with bytes';
     let prioritized=false, offline=false, reusing=false;
     let starts=0;
     const priorityWrites=[];
@@ -33,7 +35,7 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
       const endpoint=new URL(url).pathname.split('/').at(-1);
       if(['info','files','properties'].includes(endpoint) && offline) throw Error('qBittorrent unavailable');
       if(reusing && endpoint==='start'){
-        assert.equal(transfer().torrent.state,'stoppedUP');
+        assert.equal(transfer().torrent.state,zeroProgress?'stoppedDL':'stoppedUP');
         assert.notEqual(mode,'foreign entry');
         qbit.starts.push(f.hash);
         starts++;
@@ -53,6 +55,21 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
         const body=new URLSearchParams(init.body);
         const [ids,priority]=[body.get('id'),body.get('priority')];
         priorityWrites.push([ids,priority]);
+        if(zeroProgress && ids==='1' && priority==='1'){
+          const name=path.join(stagingRoot,f.prepared.files[1].name+'.!qB');
+          transfer().torrent.state='stoppedDL';
+          if(zeroPlaceholder){
+            const file=await open(name,'wx');
+            try {
+              // Linux reports the real zero allocation for this sparse shape.
+              if(process.platform==='linux') await file.truncate(f.prepared.files[1].size);
+            } finally { await file.close(); }
+            assert.equal((await stat(name,{bigint:true})).blocks,0n);
+            offline=true;
+            throw Error('placeholder created before lost enable response');
+          }
+          await writeFile(name,Buffer.alloc(100,0x44),{flag:'wx'});
+        }
         if(['sparse partial','sparse enable restart'].includes(mode) && ids==='1' && priority==='1'){
           const suffix=mode==='sparse enable restart'?'.!qB':'';
           await writeFile(path.join(stagingRoot,f.prepared.files[1].name+suffix),Buffer.alloc(100));
@@ -80,7 +97,7 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
       downloader.files[index].progress=1;
       downloader.files[0].is_seed=true;
       Object.assign(downloader.torrent,{state:'uploading',progress:1,amount_left:0,downloaded:(index+1)*100});
-      if(mode==='sparse enable restart' && index===1) await unlink(path.join(stagingRoot,file.name+'.!qB'));
+      if((mode==='sparse enable restart' || zeroPlaceholder) && index===1) await unlink(path.join(stagingRoot,file.name+'.!qB'));
       await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size,index));
       f.state.clock+=100;
       const completed=await processPureCompletedAttempt({
@@ -133,7 +150,7 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
         saveRoot:f.saveRoot,verifyStagingRoot:f.verifyStagingRoot,fetchImpl:fetch}});
     let requestId=create(2,mode==='ongoing same candidate'?[1,2]:[1]);
     reusing=true;
-    transfer().files[1].progress=0.01; // The first piece straddles A and B.
+    transfer().files[1].progress=zeroProgress?0:0.01; // A boundary can already cover a piece of B.
     if(mode==='foreign entry'){
       transfer().torrent.category='managedElsewhere';
       assert.equal((await submit(requestId)).reason,'candidate_hash_in_use');
@@ -155,7 +172,13 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
       f.reopen();
     }
     const outcome=await submit(requestId);
-    if(['interrupted priority update','sparse enable restart'].includes(mode)){
+    if(mode==='zero progress with bytes'){
+      assert.equal(outcome.reason,'retained_pack_changed');
+      assert.equal(starts,0);
+      assert.deepEqual(qbit.adds,[f.hash]);
+      return;
+    }
+    if(['interrupted priority update','sparse enable restart','zero placeholder restart'].includes(mode)){
       assert.equal(outcome.reason,'provider_unavailable',JSON.stringify(outcome));
       assert.equal(f.requests.cancelRequest({requesterId:2,requestId,nowMs:f.state.clock}).reason,'acquisition_started');
       f.useAttempt(original+1);
@@ -210,7 +233,7 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
     assert.equal(started.state,'start_unknown',JSON.stringify(started));
     assert.equal((await f.start({fetchImpl:fetch,stagingHostPath,readEvidence})).sendNow,false);
     assert.equal(starts,1);
-    if(mode==='sparse enable restart') assert.equal(f.ledger.getRetainedPack(replacement).pathEvidence[0][1][0],'.!qB');
+    if(mode==='sparse enable restart' || zeroPlaceholder) assert.equal(f.ledger.getRetainedPack(replacement).pathEvidence[0][1][0],'.!qB');
     assert.deepEqual(priorityWrites,mode==='late positive restart' ? [['0','0'],['1','1'],['1','0'],['2','1']] :
       [['0','0'],['1','1']]);
     assert.deepEqual(transfer().files.map(file=>file.priority),selectedIndex===1?[0,1,0]:[0,0,1]);
