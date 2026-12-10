@@ -132,6 +132,70 @@ function upgrade(t, dbPath) {
   return { requests, acquisitions, db };
 }
 
+test('switching saved Manual episodes releases only superseded reservations with no possible Add', async t => {
+  const historical = await history(t, 'v0.0.399');
+  for (const scenario of ['upgraded after replacement', 'replace after upgrade', 'ambiguous Add', 'same episode']) {
+    await t.test(scenario, async () => {
+      const dbPath = path.join(historical.root, scenario + '.sqlite');
+      let requests = historical.requests.openRequestLedger(dbPath);
+      let acquisition = historical.acquisitions.openAcquisitionLedger(dbPath);
+      const { requestId } = requests.submit({ requesterId: 1, requestKey: 'original',
+        intent: { state: 'ready', anidbId: 42, kind: 'series', title: 'Example',
+          episodeIds: [1001, 1002], monitorFuture: false }, nowMs: 1000 });
+      const choose = async (makePicker, episode) => {
+        const release = picker(makePicker, requests, episode, 1008);
+        const current = requests.getReleaseControl(requestId, 1008);
+        const editing = release.begin(requestId, 'manual', current.revision);
+        if (editing.state !== 'updated') return editing;
+        return release.choose(requestId, (await release.search(requestId)).items[0].token, editing.control.revision);
+      };
+      const reopen = () => {
+        acquisition.close();
+        requests.close();
+        requests = openRequestLedger(dbPath);
+        acquisition = openAcquisitionLedger(dbPath);
+      };
+      try {
+        const initial = await choose(historical.selection.createReleaseSelection, 1);
+        assert.equal(initial.state, 'updated');
+        const originalId = reserve(acquisition, requestId, initial.control.selection, 1008);
+        if (scenario === 'ambiguous Add') {
+          assert.equal(acquisition.beginDispatch({ attemptId: originalId, nowMs: 1008 }).sendNow, true);
+        }
+        if (scenario === 'upgraded after replacement') {
+          assert.equal((await choose(historical.selection.createReleaseSelection, 2)).state, 'updated');
+          assert.equal(acquisition.getAttempt(originalId).status, 'reserved');
+        }
+        reopen();
+        if (scenario !== 'upgraded after replacement') {
+          const outcome = await choose(createReleaseSelection, scenario === 'same episode' ? 1 : 2);
+          if (scenario === 'ambiguous Add') {
+            assert.equal(outcome.reason, 'release_already_processing');
+            assert.equal(acquisition.getAttempt(originalId).status, 'dispatch_unknown');
+            return;
+          }
+          assert.equal(outcome.state, 'updated');
+        }
+        if (scenario === 'same episode') {
+          assert.equal(acquisition.getAttempt(originalId).status, 'reserved');
+          return;
+        }
+        assert.equal(acquisition.getAttempt(originalId).status, 'released_pre_dispatch');
+        reopen();
+        assert.equal(acquisition.getAttempt(originalId).status, 'released_pre_dispatch');
+        assert.equal(acquisition.beginDispatch({ attemptId: originalId, nowMs: 1020 }).sendNow, undefined);
+        const member = requests.submit({ requesterId: 2, requestKey: 'other-member',
+          intent: { state: 'ready', anidbId: 42, kind: 'series', title: 'Example',
+            episodeIds: [1001], monitorFuture: false }, nowMs: 1021 });
+        const recoveredId = reserve(acquisition, member.requestId,
+          { candidate: candidate(1), preview: preview(1) }, 1022);
+        assert.notEqual(recoveredId, originalId);
+        assert.equal(acquisition.beginDispatch({ attemptId: recoveredId, nowMs: 1023 }).sendNow, true);
+      } finally { acquisition.close(); requests.close(); }
+    });
+  }
+});
+
 test('v347 upgrade distinguishes a consumed filtered Manual choice from a consumed Auto choice', async t => {
   const source = await history(t, 'v0.0.347');
   for (const mode of ['manual', 'auto']) await t.test(mode, async t => {

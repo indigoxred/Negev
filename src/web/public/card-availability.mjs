@@ -17,12 +17,15 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
     return {text:'In library',state:'unknown'};
   }
   const {total,verified,aired,verifiedAired,upcoming}=coverage;
+  const alternate=Number.isSafeInteger(coverage.alternateVerified)&&coverage.alternateVerified>0&&
+    coverage.alternateVerified<=10000;
   if ((coverage.kind??kind)==='movie') {
     if (coverage.filmAvailable === true ||
         coverage.filmAvailable === undefined && total === 1 && verified === 1) {
       return {text:'Film available',state:'available'};
     }
     if (verified>0) return {text:`${verified} film entr${verified===1?'y':'ies'} available`,state:'partial'};
+    if (alternate) return {text:'Alternate entry available · Main film unverified',state:'partial'};
     return {text:'No verified film match',state:'unknown'};
   }
   const ongoing=['ongoing','airing','releasing','currentlyairing'].includes(String(releaseStatus).replace(/[^a-z]/gi,'').toLowerCase());
@@ -32,6 +35,7 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
   if (coverage.legacyRoster === true && verified > 0) {
     return {text:`${verified} episode${verified===1?'':'s'} verified in Plex`,state:'available'};
   }
+  if (alternate && verified===0) return {text:'Alternate entry available · Regular episodes unverified',state:'partial'};
   if((ongoing||upcoming>0||coverage.undated>0)&&aired>0){
     return verifiedAired===aired?{text:`All ${aired} aired episodes available`,state:'available'}:
       verifiedAired>0?{text:`Partial · ${verifiedAired}/${aired} aired available`,state:'partial'}:

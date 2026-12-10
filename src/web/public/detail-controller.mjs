@@ -3,6 +3,7 @@ import { createDetailEpisodeControls } from './detail-episodes.mjs';
 import { createDetailRelated } from './detail-related.mjs';
 import { createDetailDisplay } from './detail-display.mjs';
 import { createSeriesRequestController } from './series-request-controller.mjs';
+import { createAlternateEditionRequests } from './detail-alternate-editions.mjs';
 import { makeReleaseActions } from './release-dialog.mjs';
 import { createEpisodePager } from './episode-pages.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
@@ -399,6 +400,31 @@ export function createDetailController({
         state.detailHydrationQueued.delete(item.anidbId);
       }
       const pager = data.state === 'detail_pending' ? null : createEpisodePager(data);
+      let availabilityRevision = 0;
+      let refreshEpisodeRows = () => {};
+      const isEvidenceCurrent = revision => isCurrentDetail() && availabilityRevision === revision;
+      const matchingEvidencePage = (updated, page) => updated?.state === 'details' &&
+        updated.anidbId === data.anidbId && updated.kind === data.kind &&
+        updated.total === data.total && updated.restricted === data.restricted &&
+        updated.page === page && Array.isArray(updated.episodes);
+      const applyEpisodeEvidence = (aggregate, current = aggregate) => {
+        const updates = new Map([...aggregate.episodes, ...current.episodes].map(entry => [entry.id, entry]));
+        for (const target of pager.episodes) {
+          const entry = updates.get(target.id);
+          if (entry?.type !== target.type || entry.number !== target.number) continue;
+          target.availability = entry.availability;
+          target.availabilityNote = entry.availabilityNote;
+          target.airDate = entry.airDate;
+          target.requestReleaseDate = entry.requestReleaseDate;
+          target.requestEligible = entry.requestEligible;
+          delete target.availabilityRefreshFailed;
+        }
+        data.regularSeason = aggregate.regularSeason;
+        data.regularSchedule = aggregate.regularSchedule;
+        data.savedRegularSeason = aggregate.savedRegularSeason;
+        data.savedRegularSchedule = aggregate.savedRegularSchedule;
+        data.libraryPresence = aggregate.libraryPresence;
+      };
       trackingHelp.hidden=data.releaseState!=='airing';
       const notReleased = data.releaseState === 'upcoming';
       if (pager) {
@@ -454,28 +480,26 @@ export function createDetailController({
         panel.append(summary, evidence);
         if (data.kind === 'series' && pager.nextPage !== null &&
             !data.regularSeason) {
+          const revision = availabilityRevision;
           const refreshFullSeason = async (attempt) => {
-            if (!isCurrentDetail() || pager.nextPage === null) return;
+            if (!isEvidenceCurrent(revision) || pager.nextPage === null) return;
             try {
               const updated = await api(`/api/catalogue/${item.anidbId}`);
-              if (!isCurrentDetail()) return;
-              if (updated.state === 'details' &&
-                  updated.anidbId === data.anidbId &&
-                  updated.kind === data.kind && updated.total === data.total &&
-                  updated.restricted === data.restricted &&
+              if (!isEvidenceCurrent(revision)) return;
+              if (matchingEvidencePage(updated, 1) &&
                   Number.isSafeInteger(updated.regularSeason?.total) &&
                   Number.isSafeInteger(updated.regularSeason?.verified) &&
                   updated.regularSeason.total > 0 &&
                   updated.regularSeason.verified >= 0 &&
                   updated.regularSeason.verified <= updated.regularSeason.total) {
-                data.regularSeason = updated.regularSeason;
-                data.regularSchedule = updated.regularSchedule;
+                applyEpisodeEvidence(updated);
+                refreshEpisodeRows();
                 refreshAvailabilitySummary();
                 refreshRequestAction();
                 return;
               }
             } catch { /* Keep the page proof while the catalogue is busy. */ }
-            if (attempt < 2 && isCurrentDetail()) {
+            if (attempt < 2 && isEvidenceCurrent(revision)) {
               setTimeout(() => { void refreshFullSeason(attempt + 1); },
                 attempt === 0 ? 2_000 : 3_000);
             }
@@ -506,36 +530,25 @@ export function createDetailController({
         pager.nextPage !== null;
       let checkingCompleteSeries = Boolean(likelyCompleteSeries);
       let loadNextEpisodePage = null;
-      const refreshEpisodeEvidence = async episode => {
+      const refreshEpisodeEvidence = async (episode, revision) => {
         const page = pager.pageFor(episode.id);
         try {
           const path=`/api/catalogue/${item.anidbId}`;
           const first=api(path);
           const [current,aggregate] = await Promise.all([page===1?first:api(`${path}?page=${page}`),first]);
-          if (!isCurrentDetail() || current.state!=='details' || current.anidbId!==item.anidbId ||
-              current.page!==page || current.total!==data.total || current.restricted!==data.restricted ||
-              !current.episodes?.some(entry => entry.id === episode.id &&
+          if (!isEvidenceCurrent(revision) || !matchingEvidencePage(current, page) ||
+              !current.episodes.some(entry => entry.id === episode.id &&
                 entry.type === episode.type && entry.number === episode.number) ||
-              aggregate.state !== 'details' || aggregate.anidbId !== item.anidbId ||
-              aggregate.page !== 1 || aggregate.total !== data.total || aggregate.restricted !== data.restricted) return false;
-          const updates = new Map(current.episodes.map(entry=>[entry.id,entry]));
-          for (const target of pager.episodes) {
-            const entry=updates.get(target.id);
-            if (entry?.type!==target.type || entry.number!==target.number) continue;
-            target.availability=entry.availability;
-            target.availabilityNote=entry.availabilityNote;
-            delete target.availabilityRefreshFailed;
-          }
-          data.regularSeason = aggregate.regularSeason;
-          data.regularSchedule = aggregate.regularSchedule;
-          data.savedRegularSeason = aggregate.savedRegularSeason;
-          data.savedRegularSchedule = aggregate.savedRegularSchedule;
-          data.libraryPresence = aggregate.libraryPresence;
+              !matchingEvidencePage(aggregate, 1)) return false;
+          applyEpisodeEvidence(aggregate, current);
+          refreshEpisodeRows();
           return true;
         } catch { return false; }
       };
       createDetailEpisodeControls({
         api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, relatedHeading, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
+        beginExplicitEvidence: () => ++availabilityRevision, isEvidenceCurrent,
+        set refreshEpisodeRows(value) { refreshEpisodeRows = value; },
         get filmChoiceSelect() { return filmChoiceSelect; }, set filmChoiceSelect(value) { filmChoiceSelect = value; },
         get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; },
         get refreshSelectedRequestAction() { return refreshSelectedRequestAction; }, set refreshSelectedRequestAction(value) { refreshSelectedRequestAction = value; },
@@ -549,11 +562,10 @@ export function createDetailController({
       if (data.restricted) panel.insertBefore(element('p', '18+ title', 'badge partial'), relatedHeading);
       const mainFilmEntries = data.kind === 'movie'
         ? pager.episodes.filter(episode => episode.type === 'Episode') : [];
-      const futureMainFilm = mainFilmEntries.length === 1 &&
-        /^\d{4}-\d{2}-\d{2}$/.test(mainFilmEntries[0].airDate ?? '') &&
-        mainFilmEntries[0].airDate > data.scheduleAsOf;
-      if (data.kind === 'movie' && (pager.episodes.length === 0 || pager.nextPage === null &&
-          (notReleased && mainFilmEntries.length === 0 || futureMainFilm))) {
+      const futureMainFilm = pager.nextPage === null && mainFilmEntries.length > 0 &&
+        mainFilmEntries.every(episode => /^\d{4}-\d{2}-\d{2}$/.test(episode.airDate ?? '') &&
+          episode.airDate > data.scheduleAsOf);
+      if (data.kind === 'movie' && (notReleased || pager.episodes.length === 0 || futureMainFilm)) {
         const pendingFilmAction = requestAccess ? earlyRequest ?? pendingTitleAction({ ...item,
           adult: data.restricted }) : null;
         activePendingAction = pendingFilmAction;
@@ -571,7 +583,7 @@ export function createDetailController({
         return;
       }
       if (data.kind === 'series') {
-        requestCapabilities = createSeriesRequestController({
+        const seriesRequests = createSeriesRequestController({
           data, pager, item, notReleased, panel, detailActionRow, relatedHeading, loadRelated, family, relatedDetails, isCurrentDetail, element, document, state, makeReleaseActions, titleLabel, preferredDisplayTitle, requestKeys, sessionResponses, api, refreshTrackingAfterRequest, loadRequests, openPreviewReleaseRequests, openSavedReleaseRequests,
           get openSeasonDialog() { return related.openSeasonDialog; }, set openSeasonDialog(value) { related.openSeasonDialog = value; },
           get syncSeasonLookup() { return related.syncSeasonLookup; }, set syncSeasonLookup(value) { related.syncSeasonLookup = value; },
@@ -583,6 +595,13 @@ export function createDetailController({
           get lastRelatedFailure() { return related.lastRelatedFailure; }, set lastRelatedFailure(value) { related.lastRelatedFailure = value; },
           get expandForOpenPopup() { return related.expandForOpenPopup; }, set expandForOpenPopup(value) { related.expandForOpenPopup = value; }
         });
+        const editions=createAlternateEditionRequests({data,state,element,isCurrentDetail,requestKeys,api,
+          openPreviewReleaseRequests,loadRequests});
+        if (editions) panel.insertBefore(editions.element,relatedHeading);
+        requestCapabilities={refreshCapabilities(){
+          seriesRequests.refreshCapabilities();
+          editions?.refresh();
+        }};
         return;
       }
       requestCapabilities = createInstallmentRequestControls({

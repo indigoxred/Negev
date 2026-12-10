@@ -92,7 +92,8 @@ test('film interest stays available as catalogue metadata gains a trailer and a 
   const headers = await signedIn(app);
   const trailer = { id:201, number:1, type:'Trailer', title:'Trailer', airDate:'2026-12-01' };
   const main = { id:101, number:1, type:'Episode', title:'Main film', airDate:'2026-12-06' };
-  const snapshots = [[], [trailer], [trailer, main]];
+  const snapshots = [[], [trailer], [trailer, main],
+    [trailer, main, { ...main, id: 102, number: 2, title: 'Alternate cut' }]];
   for (let index=0; index<snapshots.length; index++) {
     catalogue.episodes=snapshots[index];
     catalogue.total=catalogue.episodes.length;
@@ -106,6 +107,44 @@ test('film interest stays available as catalogue metadata gains a trailer and a 
     assert.equal(pending.cancel({ requesterId:owner.id, intentId:saved.json().intentId, nowMs:now() }).state,
       'cancelled');
   }
+});
+
+test('a member can request the missing film in an otherwise playable collection once', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'negev-film-collection-'));
+  const requests = openRequestLedger(path.join(root, 'state.sqlite'));
+  const now = () => Date.UTC(2026, 11, 5);
+  const catalogue = { state: 'details', anidbId: 4158, title: 'Film collection', kind: 'movie',
+    page: 1, complete: true, nextPage: null, total: 2, episodeCount: 2, restricted: false,
+    airDate: '2026-12-01', episodes: [
+      { id: 101, type: 'Episode', number: 1, title: 'Original', airDate: '2026-12-01' },
+      { id: 102, type: 'Episode', number: 2, title: 'Follow-up', airDate: '2026-12-02' },
+    ],
+  };
+  const loadDetail = async () => catalogue;
+  const member = { ...owner, role: 'member' };
+  const submitRequest = createHeldRequestSubmitter({ loadDetail, ledger: requests,
+    now, today: () => '2026-12-05', confirmKnownTitle: () => true,
+    authorizeRequester: () => ({ active: true, adultAllowed: true }),
+    recentlyAvailable: ({ episodeId }) => episodeId === 101,
+  });
+  const app = await buildUserApp({ accounts: accounts(member), sessionKey: randomBytes(32),
+    publicOrigin: origin, secureCookies: false, now, loadDetail, submitRequest,
+    readRequest: id => requests.getRequest(id), confirmKnownTitle: () => true });
+  t.after(async () => { await app.close(); requests.close(); await rm(root, { recursive: true, force: true }); });
+  const headers = await signedIn(app);
+  const save = (episodeId, requestKey) => app.inject({ method: 'POST', url: '/api/requests', headers,
+    payload: { anidbId: 4158, scope: 'episodes', episodeIds: [episodeId], requestKey } });
+  const owned = await save(101, 'film-owned');
+  assert.equal(owned.statusCode, 409, owned.body);
+  assert.equal(owned.json().reason, 'already_available');
+  const first = await save(102, 'film-upper');
+  const second = await save(102, 'film-lower');
+  assert.equal(first.statusCode, 202, first.body);
+  assert.equal(second.statusCode, 202, second.body);
+  const { requestId } = first.json();
+  assert.equal(second.json().requestId, requestId);
+  assert.equal(second.json().created, false);
+  assert.equal(requests.countRequests(), 1);
 });
 
 test('cold installment saves a preparation without client-supplied title or target',

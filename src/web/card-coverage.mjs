@@ -17,5 +17,12 @@ export function cachedRegularCoverage({index,verifiedIds,asOf}) {
   }
   if (index.legacyRoster === true) separate.legacyRoster = true;
   if (index.kind === 'movie') separate.filmAvailable = filmEditionAvailable(episodes, verifiedIds);
+  const alternateIds=index.alternateIds;
+  if (Array.isArray(alternateIds) && alternateIds.length<=10000 &&
+      new Set(alternateIds).size===alternateIds.length &&
+      alternateIds.every(id=>Number.isSafeInteger(id) && id>0 && !ids.has(id))) {
+    const verified=alternateIds.filter(id=>verifiedIds.has(id)).length;
+    if (verified>0) separate.alternateVerified=verified;
+  }
   return {...separate,...(['series','movie'].includes(index.kind)?{kind:index.kind}:{}),total:episodes.length,verified:episodes.filter(e=>verifiedIds.has(e.id)).length,aired:schedule.aired,verifiedAired:schedule.verifiedAired,upcoming:schedule.upcoming,undated:schedule.undated};
 }

@@ -44,6 +44,35 @@ test('legacy subset previews are refreshed without discarding unrelated cached e
   } finally { raw.close(); cache.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('v399 preview decisions are refreshed for season identity and optional clip changes', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'negev-v399-preview-'));
+  const file = path.join(dir, 'state.sqlite');
+  const cache = openCandidateCheckCache(file, { now: () => 101 });
+  const raw = new DatabaseSync(file);
+  try {
+    const cases = [
+      ['old-season-ok', { state: 'preflight', episodeIds: [1001], _titleEvidenceRevision: 6 }],
+      ['old-scope-mismatch', { state: 'held', reason: 'related_installment_mismatch',
+        _relatedGuardRevision: 'trusted-title-season-v9-short-work-coordinates' }],
+      ['old-tagged-clip', { state: 'held', reason: 'ambiguous_or_unrequested_video',
+        _packSubsetRevision: 'trusted-special-directory-v6-season-partition' }],
+    ];
+    const keyFor = c => createHash('sha256').update(JSON.stringify([
+      'candidate-check-v4-bonuses', request.id, request.anidbId, request.kind, request.episodeIds,
+      c.indexerId, request.title, c.guid, c.title, c.size, c.sourceQuery, c.targetEpisodeId,
+    ])).digest('hex');
+    const insert = raw.prepare('INSERT INTO acquisition_candidate_checks VALUES(?,?,?,?,?,?)');
+    for (const [guid, old] of cases) {
+      const checked = { request, candidate: { ...candidate, guid } };
+      insert.run(keyFor(checked.candidate), 42, '[1001]', JSON.stringify(old), 100, 21600100);
+      assert.equal(cache.get(checked), null, guid);
+      const fresh = { state: 'held', reason: 'invalid_metainfo' };
+      cache.put({ ...checked, result: fresh });
+      assert.deepEqual(cache.get(checked), fresh);
+    }
+  } finally { raw.close(); cache.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test('old subset-pack rejection is reconsidered without flushing unrelated evidence', async () => {
  const dir=await mkdtemp(path.join(tmpdir(),'negev-subset-pack-cache-')),dbPath=path.join(dir,'db.sqlite');
  let cache=openCandidateCheckCache(dbPath,{now:()=>100});

@@ -783,6 +783,37 @@ test('final submission rejects season-one metadata against trusted season-two al
   assert.equal(qbitCalls.length,0);
 }));
 
+for (const proof of ['unknown', 'positive']) test(`Add revalidates an older short-work receipt against bare season shorthand: ${proof}`, async () =>
+  withLedgers(async ({ request, ledger }) => {
+    const chosen = { ...candidate, title: 'Example S07 - 01' };
+    const calls = [];
+    const input = options({ request, ledger, readEvidence: async () => absent(),
+      prowlarrFetch: async url => new URL(url).pathname.endsWith('/search')
+        ? Response.json([{ ...chosen, protocol: 'torrent', downloadUrl: proxy }])
+        : new Response(bytes, { headers: { 'content-type': 'application/x-bittorrent' } }),
+      qbittorrentFetch: qbittorrentFetch(calls, 2),
+    });
+    const detail = { ...baseDetail, title: 'Example Snowy Day', format: 'OVA',
+      total: 1, episodes: baseDetail.episodes.slice(0, 1) };
+    const result = await submitMissingCandidate({ ...input, candidate: chosen, detail,
+      expectedHash: hash, searchQuery: 'Example', releaseQueries: async () => ['Example'],
+      readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42, items: [] }),
+      offlineLookup: async ({ filename }) => proof === 'unknown' ? { status: 204 } :
+        { status: 200, release: { ID: 'offline://42-1001', ProviderName: 'Offline Importer',
+          OriginalFilename: filename, IsCorrupted: false, CrossReferences: [
+            { AnidbAnimeID: 42, AnidbEpisodeID: 1001, PercentageStart: 0, PercentageEnd: 100 },
+          ] } },
+    });
+    if (proof === 'unknown') {
+      assert.equal(result.reason, 'related_installment_mismatch', JSON.stringify(result));
+      assert.equal(ledger.inspectRequestAttempts(request.id).state, 'no_attempt');
+      assert.equal(calls.length, 0);
+    } else {
+      assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+      assert.equal(calls.filter(call => call.endpoint.endsWith('/add')).length, 1);
+    }
+  }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));
+
 for(const [title,alias]of [['Example Season 2','Example Second Season'],['Example Final Season','Example Season 4']])test(`final submission accepts trusted textual season title: ${title}`,async()=>withLedgers(async({request,ledger})=>{
  const encode=v=>Buffer.isBuffer(v)?Buffer.concat([Buffer.from(v.length+':'),v]):typeof v==='string'?encode(Buffer.from(v)):typeof v==='number'?Buffer.from('i'+v+'e'):Buffer.concat([Buffer.from('d'),...Object.keys(v).sort().flatMap(k=>[encode(k),encode(v[k])]),Buffer.from('e')]);
  const stem=title.includes('Final')?title:alias,filename=stem+' - 01.mkv';const metainfo={length:1000,name:filename,'piece length':16384,pieces:Buffer.alloc(20,1)},infoBytes=encode(metainfo),localHash=createHash('sha1').update(infoBytes).digest('hex'),torrentBytes=encode({info:metainfo}),localPath=`/Downloads/negev/${localHash}`;

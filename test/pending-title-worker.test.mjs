@@ -18,6 +18,48 @@ async function withLedger(run) {
 const item = { requesterId: 4, anidbId: 4158,
   title: 'Pale Cocoon', requestKey: 'cold-key', nowMs: 1_000 };
 
+test('a pending whole film retains its intent across release and catalogue part arrival',
+  async () => withLedger(async ({ ledger, dbPath }) => {
+    const requests = openRequestLedger(dbPath);
+    let day = '2026-12-01';
+    let nowMs = item.nowMs;
+    let entries = [{ id: 5001, type: 'Episode', number: 1,
+      title: 'Part 1 of 2: Arrival', airDate: '2026-12-03' }];
+    const submitRequest = createHeldRequestSubmitter({ confirmKnownTitle: async () => true,
+      loadDetail: async ({ anidbId }) => ({ state: 'details', anidbId, title: item.title,
+        kind: 'movie', airDate: '2026-12-03', restricted: false,
+        episodes: entries, page: 1, nextPage: null, total: entries.length, complete: true }),
+      authorizeRequester: async () => ({ active: true, adultAllowed: true }),
+      recentlyAvailable: async ({ episodeId }) => episodeId === 5001 && day !== '2026-12-01',
+      now: () => nowMs, today: () => day, ledger: requests });
+    try {
+      ledger.enqueue(item);
+      const worker = createPendingTitleWorker({ ledger, now: () => nowMs,
+        authorize: async () => true, submitRequest });
+      const future = await worker.runOnce();
+      assert.equal(future.reason, 'release_state_unknown');
+      assert.equal(requests.countRequests(), 0);
+      day = '2026-12-04';
+      nowMs = future.nextDueMs;
+      const missingPart = await worker.runOnce();
+      assert.equal(missingPart.state, 'pending');
+      assert.equal(missingPart.reason, 'detail_pending');
+      assert.equal(requests.countRequests(), 0);
+      entries = [...entries, { id: 5002, type: 'Episode', number: 2,
+        title: 'Part 2 of 2: Departure', airDate: '2026-12-03' }];
+      nowMs = missingPart.nextDueMs;
+      const reopened = openPendingTitleLedger(dbPath);
+      try {
+        const resumed = createPendingTitleWorker({ ledger: reopened, now: () => nowMs,
+          authorize: async () => true, submitRequest });
+        const saved = await resumed.runOnce();
+        assert.equal(saved.state, 'resolved');
+        assert.deepEqual(requests.getRequest(saved.requestId).episodeIds, [5001, 5002]);
+        assert.equal(requests.countRequests(), 1);
+      } finally { reopened.close(); }
+    } finally { requests.close(); }
+  }));
+
 test('manual selection intent survives preparation and reaches the normal submitter after restart',async()=>withLedger(async({ledger,dbPath})=>{
   ledger.enqueue({...item,releaseMode:'manual'});
   const reopened=openPendingTitleLedger(dbPath);let input;

@@ -304,6 +304,55 @@ for (const previousWeekly of ['loading', 'retry']) {
   });
 }
 
+for (const preference of ['preferEnglish', 'showChinese', 'showAdult']) {
+  test(`Airing Back recovers Retry and pagination when ${preference} changes during the retained refresh`, async t => {
+    const oldObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+    t.after(() => { globalThis.IntersectionObserver = oldObserver; });
+    const turn = () => new Promise(resolve => setImmediate(resolve));
+    const delayed = Promise.withResolvers();
+    const reads = [];
+    const ready = (id, nextAfter) => ({ state: 'ready', airingMode: 'all',
+      items: [{ anidbId: id, title: 'Ongoing ' + id }], availableTags: [],
+      catalogueRevision: 'a'.repeat(64), nextAfter });
+    const f = createBrowseFixture({ location: { hash: '#/airing' },
+      ensureTrackingPreferences: async () => ({ mode: 'all', trackedAnidbIds: [] }),
+      renderTrackedTitles() {}, restoreRoutePosition() {}, markAdult: node => node,
+      trackedCard: node => node, titleLabel: item => f.deps.element('strong', item.title),
+      posterImage: () => f.deps.element('img'),
+      api: async url => {
+        if (url === '/api/airing') return { state: 'ready', week: '2026-W49', items: [] };
+        const after = Number(new URL(url, 'http://fixture').searchParams.get('after') ?? 0);
+        reads.push(after);
+        return [ready(1, 12), ready(2, 24), delayed.promise,
+          { state: 'unavailable' }, ready(3, 12), ready(4, null)][reads.length - 1];
+      },
+    });
+    f.byId('airing-form').querySelector = () => f.deps.element();
+    await f.controller.loadAiring();
+    await turn();
+    const list = f.byId('airing-season-list');
+    list.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
+    await turn();
+    await f.controller.loadAiring({ fromTitle: true });
+    assert.match(f.byId('airing-season-state').textContent, /Refreshing saved ongoing titles/);
+    f.deps.state[preference] = !f.deps.state[preference];
+    delayed.resolve(ready(10, 12));
+    await turn();
+    const notice = f.byId('airing-season-state');
+    const retry = notice.children.find(node => node.tag === 'button');
+    assert.equal(retry?.textContent, 'Retry ongoing titles');
+    assert.deepEqual(reads, [0, 12, 0, 0], 'starts the changed preference scope at the first page');
+    retry.listeners.get('click')();
+    await turn();
+    assert.equal(list.children[0].querySelector('.poster-copy').children[0].textContent, 'Ongoing 3');
+    list.nextSibling.children.find(node => node.tag === 'button').listeners.get('click')();
+    await turn();
+    assert.equal(list.children[1].querySelector('.poster-copy').children[0].textContent, 'Ongoing 4');
+    assert.deepEqual(reads, [0, 12, 0, 0, 0, 12]);
+  });
+}
+
 test('one Library entry keeps its foreground refresh across duplicate navigation events', async () => {
   const reads = [];
   const page = Promise.withResolvers();

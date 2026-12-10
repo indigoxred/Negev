@@ -2,6 +2,7 @@ import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './request-release-state.mjs';
+import { regularEpisodeCanRelease } from './regular-episode-release.mjs';
 import { checkDatedFilmRelease, planStoryExtraRelease, readLargeExactEpisode } from './story-extras.mjs';
 export { requestReleaseState } from './request-release-state.mjs';
 
@@ -14,17 +15,17 @@ const heldAfter = heldReporter('requests/submit-held-request');
 export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
   (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, readEpisode, ledger, now, today, recentlyAvailable = () => false,
-  authorizeRequester }) {
+  authorizeRequester, projectEdition = detail => detail }) {
   if (typeof confirmKnownTitle !== 'function' ||
       typeof loadDetail !== 'function' || typeof ledger?.submit !== 'function' ||
       typeof ledger?.findSubmission !== 'function' ||
       typeof now !== 'function' || typeof today !== 'function' ||
       typeof recentlyAvailable !== 'function' ||
-      typeof authorizeRequester !== 'function') {
+      typeof authorizeRequester !== 'function' || typeof projectEdition !== 'function') {
     throw new TypeError('Invalid held-request configuration');
   }
   return async ({ requesterId, anidbId, scope, episodeIds, requestKey, releaseMode = 'auto', authorizeCommit,
-    allowManualWatchOnly = false }) => {
+    allowManualWatchOnly = false, expectedKind }) => {
     if (authorizeCommit !== undefined && typeof authorizeCommit !== 'function') return held('invalid_request');
     if (!['auto','manual','auto_review'].includes(releaseMode)) return held('invalid_request');
     if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
@@ -61,17 +62,20 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       catch { return held('detail_unavailable'); }
       if (!selection) return held('detail_unavailable');
       narrowDate = today();
-      if (selection.episodes[0].airDate > narrowDate || parsePartialDate(first.airDate)?.first > narrowDate) {
+      if (!regularEpisodeCanRelease(first, selection.episodes[0], narrowDate)) {
         return held('episode_not_aired');
       }
       narrow = { state: 'ready', anidbId, kind: 'series', monitorFuture: false,
         episodeIds: [...episodeIds] };
     }
-    const detail = narrow ? first : await collectAniDbDetail({ anidbId,
+    const collected = narrow ? first : await collectAniDbDetail({ anidbId,
       loadPage: input => input.page === 1 && first ? first : loadDetail(input) });
+    const detail=narrow ? collected : projectEdition(collected,{scope,episodeIds});
     if (detail.state !== 'details') {
+      if (expectedKind === 'series') return held('season_details_unavailable');
       return held(detail.state === 'detail_pending' ? 'detail_pending' : 'detail_unavailable');
     }
+    if (expectedKind === 'series' && detail.kind !== 'series') return held('invalid_season_selection');
     if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
     let policy;
     try { policy = await authorizeRequester({ requesterId, anidbId,
@@ -92,20 +96,25 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     }
     const currentDate = today();
     if (narrow && (currentDate !== narrowDate || !parsePartialDate(currentDate, true))) return held('detail_unavailable');
-    const selectedFilm = detail.kind === 'movie' && (scope === 'episodes'
-      ? episodeIds.length === 1 && detail.episodes.find(episode => episode.id === episodeIds[0])
-      : detail.episodes.filter(episode => episode.type === 'Episode').length === 1 &&
-        detail.episodes.find(episode => episode.type === 'Episode'));
-    const filmRelease = checkDatedFilmRelease(detail, selectedFilm, currentDate);
+    const filmChecks = detail.kind === 'movie' ? detail.episodes.filter(episode =>
+      episode.type === 'Episode' && (scope === 'installment' || episodeIds.includes(episode.id)))
+      .map(episode => checkDatedFilmRelease(detail, episode, currentDate)) : [];
+    const filmRelease = filmChecks.find(check => check?.state === 'held');
     if (filmRelease?.state === 'held') {
       return scope === 'installment' && filmRelease.reason === 'selected_extra_not_released'
         ? held('release_state_unknown') : filmRelease;
     }
-    const releaseState = filmRelease?.state === 'authorized' ? 'completed' : requestReleaseState(detail, currentDate);
+    const releaseState = filmChecks.length && filmChecks.every(check => check?.state === 'authorized')
+      ? 'completed' : requestReleaseState(detail, currentDate);
     if (!['airing', 'upcoming', 'completed'].includes(releaseState)) return held('release_state_unknown');
     const intent = narrow ?? planRequest({ detail, releaseState,
       scope, episodeIds, today: currentDate });
     if (intent.state !== 'ready') return intent;
+    if (!narrow && detail.kind === 'series') {
+      const selected = new Set(intent.episodeIds);
+      if (detail.episodes.some(episode => episode.type === 'Episode' && selected.has(episode.id) &&
+          !regularEpisodeCanRelease(detail, episode, currentDate))) return held('episode_not_aired');
+    }
     const currentAvailability = await Promise.all(intent.episodeIds.map((episodeId) =>
       recentlyAvailable({ anidbId, episodeId })));
     const missingIds = intent.episodeIds.filter((_, index) =>
@@ -125,18 +134,29 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
         }
       }
     }
-    if (releaseMode === 'manual' && missingIds.length === 0 &&
-        (!allowManualWatchOnly || !intent.monitorFuture)) return held('release_selection_requires_targets');
+    const announcedEpisodeIds = intent.monitorFuture ? detail.episodes.filter(episode =>
+      episode.type === 'Episode' && parsePartialDate(episode.airDate, true)?.first > currentDate)
+      .map(episode => episode.id) : [];
     // Interactive authorization is synchronous here: no provider await may
     // separate the initiating-session check from the durable write.
     if (authorizeCommit) {
       const denied = authorizeCommit({ restricted: detail.restricted });
       if (denied) return denied;
     }
+    if (intent.monitorFuture) {
+      const completed = ledger.findCompletedWatch?.({ requesterId, anidbId,
+        episodeIds: [...intent.episodeIds, ...announcedEpisodeIds] });
+      if (completed) return completed;
+    }
+    if (releaseMode === 'manual' && missingIds.length === 0 &&
+        (!allowManualWatchOnly || !intent.monitorFuture)) return held('release_selection_requires_targets');
     return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
       reuseActiveEpisode: scope === 'episodes' && detail.kind === 'series' &&
         episodeIds.length === 1 && releaseMode === 'auto',
       ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
-      intent: { ...intent, episodeIds: missingIds, title, restricted: detail.restricted }, nowMs: now() });
+      intent: { ...intent,
+        episodeIds: detail.kind === 'movie' && intent.episodeIds.length > 1 ? intent.episodeIds : missingIds,
+        title, restricted: detail.restricted,
+        ...(announcedEpisodeIds.length ? { announcedEpisodeIds } : {}) }, nowMs: now() });
   };
 }

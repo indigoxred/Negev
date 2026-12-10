@@ -70,6 +70,10 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       verified_ms=excluded.verified_ms,
       presentation=excluded.presentation,components_json=excluded.components_json
     WHERE excluded.verified_ms>=file_availability_proofs.verified_ms`);
+  const editionEvidence = prepareCurrentFileProofRead(db,`SELECT episode_id AS episodeId,file_id AS fileId,
+    library_id AS libraryId,rating_key AS ratingKey,part_id AS partId,components_json AS parts
+    FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>? AND verified_ms<=?
+    ORDER BY episode_id,verified_ms DESC LIMIT 129`);
   const current = prepareCurrentFileProofRead(db, `SELECT verified_ms AS verifiedMs,presentation
     FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
       AND verified_ms<=?
@@ -172,7 +176,8 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         const components = compositeComponents(proof,revision,checkedMs);
         if (proof.parts !== undefined && !components) { db.exec('ROLLBACK'); return held(); }
         const target = { anidbId, episodeId };
-        if (components && components.some(part=>witnessRevisions.multipartWithdrawn(target,part,proof.observationVersion ?? 0))) {
+        if (components && (witnessRevisions.splitCandidatesChanged(components,proof.observationVersion ?? 0) ||
+            components.some(part=>witnessRevisions.multipartWithdrawn(target,part,proof.observationVersion ?? 0)))) {
           db.exec('ROLLBACK'); return { state: 'held', reason: 'source_generation_changed' };
         }
         if (components && components.some(part=>!sourceStillCurrent.get(part.libraryId,part.ratingKey,part.fileId,part.sourceUpdated,part.sourceObservedMs,anidbId,episodeId,part.cardObservedMs,part.cardSignature,part.partId,part.storageKey))) {
@@ -193,6 +198,12 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         db.exec('COMMIT');
         return { state: saved.changes === 1 ? 'recorded' : 'stale' };
       } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+    getEditionEvidence(anidbId) {
+      if (!validId(anidbId) || !evidenceTrusted()) return [];
+      const nowMs=now();
+      const rows=editionEvidence.all(anidbId,nowMs-positiveLifetimeMs,nowMs);
+      return rows.length>128 ? [] : rows.map(row=>({...row,parts:row.parts===null ? null : JSON.parse(row.parts)}));
     },
     getCurrent({ anidbId, episodeId, fileId } = {}) {
       if (!validId(anidbId) || !validId(episodeId) || (fileId !== undefined && !validId(fileId))) {

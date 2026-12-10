@@ -6,26 +6,28 @@ import { fixture, release, NOW } from './helpers/season-workflow.mjs';
 const files = ['[G] Example - 01 [DC0184CB].mkv', '[G] Example - SP02 [D4555A22].mkv',
   '[G] Example - SP05 [AB1877B0].mkv', '[G] Example - ED01 [A7779D35].mkv'];
 const ids = [2005, 2002];
+const thirdFile = '[G] Example - SP08 [AB1877B3].mkv';
 const registered = async ({ file }) => file.episodeIds.length === 1 && file.size === 1000
   ? file.episodeIds[0] === ids[0] && file.name.endsWith(files[2]) ? 'A'.repeat(32)
-  : file.episodeIds[0] === ids[1] && file.name.endsWith(files[1]) ? 'B'.repeat(32) : null : null;
+  : file.episodeIds[0] === ids[1] && file.name.endsWith(files[1]) ? 'B'.repeat(32) :
+    file.episodeIds[0] === 2008 && file.name.endsWith(thirdFile) ? 'C'.repeat(32) : null : null;
 
 async function setup(t, { shared = true, readVersion, visibleCandidate, changedPrediction = false,
-  makeSiblingManual = false, bothManual = false, separateReceipts = false, isOfflineUnavailable = () => false, onGroupBonusRead, third = false } = {}) {
+  makeSiblingManual = false, bothManual = false, separateReceipts = false, separateAuto = false, isOfflineUnavailable = () => false, onGroupBonusRead, third = false } = {}) {
   let group;
   const workflow = await fixture(t, { completed:true, pureMode:true, requested:[], legacySeasonPacks:false,
     specials:third?[5,2,8]:[5,2], prediction: filename => {
       if (filename.includes('D4555A22') && isOfflineUnavailable()) return {status:503};
-      const episodeId=filename.includes('D4555A22')&&!changedPrediction?ids[1]:ids[0];
+      const episodeId=filename === thirdFile ? 2008 : filename.includes('D4555A22')&&!changedPrediction?ids[1]:ids[0];
       return {status:200,release:{ID:'offline://42-'+episodeId,ProviderName:'Offline Importer',OriginalFilename:filename,
         IsCorrupted:false,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:episodeId,PercentageStart:0,PercentageEnd:100}]}};
     }, registered:true, readRegisteredIdentity:registered, readVersion, visibleCandidate, onGroupBonusRead,
-    items:[{ ...release('one-descriptor','[G] Example BD Specials [1080p]',[],20), names:files }],
+    items:[{ ...release('one-descriptor','[G] Example BD Specials [1080p]',[],20), names:separateAuto ? [...files,thirdFile] : files }],
     saveThrough:({ requests }) => {
-      if (separateReceipts) {
-        const groups = ids.map(episodeId => requests.submitGroup({
+      if (separateReceipts || separateAuto) {
+        const groups = (separateAuto ? [...ids,2008] : ids).map(episodeId => requests.submitGroup({
           ownerUserId: 1, requestKey: 'special-' + episodeId, commandKey: 'exact-' + episodeId,
-          anidbId: 42, nowMs: NOW, residualMode: 'manual',
+          anidbId: 42, nowMs: NOW, residualMode: separateAuto ? 'auto' : 'manual',
           extras: [{ key: 'x' + episodeId, anidbId: 42, episodeId, title: 'Example',
             label: 'Story ' + episodeId, kind: 'special', availability: 'missing',
             request: { intent: { state: 'ready', anidbId: 42, title: 'Example',
@@ -307,3 +309,70 @@ test('a later Manual choice cannot expand an already dispatched manifest', async
   assert.equal((await workflow.runStart(sent.attemptId)).state, 'start_unknown');
   assert.deepEqual(workflow.startPriorities[0].map(row => row.priority), [0, 0, 1, 0]);
 });
+
+for (const [memberIndex, stage] of [
+  [0, 'unsent'], [1, 'unsent'], [0, 'uncertain'], [1, 'uncertain'], [0, 'started'], [1, 'started'],
+]) test(`an independently saved ${memberIndex === 0 ? 'carrier' : 'Auto sibling'} may cancel only while unsent (${stage})`, async t => {
+  let downloaderAvailable = stage === 'started';
+  const { workflow, group } = await setup(t, { separateAuto: true, third: true,
+    readVersion: () => downloaderAvailable ? new Response('v5.3.0') : new Response(null, { status: 503 }) });
+  const ids = group.extras.map(extra => extra.requestId);
+  const carrier = ids[0], cancelling = ids[memberIndex];
+  const resultBeforeCancel = await workflow.run({ requestId: carrier });
+  assert.equal(resultBeforeCancel.state, stage === 'started' ? 'stopped_observed' : 'held');
+  assert.deepEqual(workflow.added, stage === 'started' ? ['one-descriptor'] : []);
+  const db = new DatabaseSync(workflow.dbPath, { readOnly: true });
+  try {
+    const attempt = db.prepare('SELECT id FROM acquisition_attempts WHERE request_id=?').get(carrier).id;
+    assert.equal(db.prepare('SELECT COUNT(DISTINCT group_id) count FROM request_group_extras WHERE pack_attempt_id=?')
+      .get(attempt).count, 2);
+    if (stage === 'uncertain') assert.equal(workflow.acquisitions.beginDispatch({ attemptId: attempt, nowMs: NOW + 1 }).sendNow, true);
+    if (stage === 'started') assert.equal((await workflow.runStart(attempt)).state, 'start_unknown');
+    workflow.reopen();
+    assert.equal(workflow.requests.getRequest(cancelling).canCancel, stage === 'unsent');
+    const result = workflow.requests.cancelRequest({ requesterId: 1, requestId: cancelling, nowMs: NOW + 2 });
+    if (stage !== 'unsent') {
+      assert.equal(result.reason, 'acquisition_started');
+      assert.equal(workflow.acquisitions.getAttempt(attempt).status,
+        stage === 'uncertain' ? 'dispatch_unknown' : 'torrent_observed');
+      assert.deepEqual(workflow.added, stage === 'uncertain' ? [] : ['one-descriptor']);
+    } else {
+      assert.equal(result.state, 'cancelled');
+      assert.equal(db.prepare('SELECT COUNT(*) count FROM request_group_extras WHERE pack_attempt_id=?')
+        .get(attempt).count, 0);
+      const surviving = ids.filter(id => id !== cancelling);
+      for (const id of surviving) assert.equal(workflow.requests.getRequest(id).canCancel, true);
+      assert.deepEqual(workflow.added, []);
+      downloaderAvailable = true;
+      workflow.setClock(NOW + 1_000);
+      workflow.reopen();
+      const resumed = await dispatch(workflow, surviving[0]);
+      assert.equal(resumed.state, 'stopped_observed', JSON.stringify(resumed));
+      assert.deepEqual(db.prepare('SELECT request_id FROM request_group_extras WHERE pack_attempt_id=?')
+        .all(resumed.attemptId).map(row => row.request_id), [surviving[1]]);
+      assert.deepEqual(workflow.added, ['one-descriptor']);
+      assert.equal((await workflow.runStart(resumed.attemptId)).state, 'start_unknown');
+      assert.deepEqual(workflow.startPriorities[0].map(file => file.priority),
+        memberIndex === 0 ? [0, 1, 0, 0, 1] : [0, 0, 1, 0, 1]);
+    }
+  } finally { db.close(); }
+});
+for (const carrierIndex of [0, 2]) {
+  test('separate same-owner Auto receipts share exact selections before Add (carrier ' + carrierIndex + ')', async t => {
+    const { workflow: f, group } = await setup(t, { separateAuto: true, third: true });
+    const carrier = group.extras[carrierIndex].requestId;
+    const outcome = await dispatch(f, carrier);
+    assert.equal(outcome.state, 'stopped_observed', JSON.stringify(outcome));
+    const linked = group.extras.filter(extra => extra.requestId !== carrier);
+    const journal = f.acquisitions.getTorrentSelection(outcome.attemptId);
+    assert.deepEqual(journal.excludedFileNames, [files[0],files[3]].sort());
+    const db = new DatabaseSync(f.dbPath, { readOnly: true });
+    try {
+      assert.deepEqual(db.prepare('SELECT request_id FROM request_group_extras WHERE pack_attempt_id=? ORDER BY request_id')
+        .all(outcome.attemptId).map(row=>row.request_id), linked.map(row=>row.requestId).sort((a,b)=>a-b));
+    } finally { db.close(); }
+    f.reopen();
+    assert.equal((await f.runStart(outcome.attemptId)).state, 'start_unknown');
+    assert.deepEqual(f.added, ['one-descriptor']);
+  });
+}

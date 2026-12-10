@@ -71,8 +71,8 @@ test('film entry selection stays reachable without release search and saves the 
 test('film chooser keeps warnings visible and does not submit a playable part',async()=>{
  let saves=0;
  const x=filmFixture({entries:[88,99],api:async()=>{saves++;},configure(view){
-   Object.assign(view.pager.episodes[0],{ title:'Part 1 of 2',availability:'available' });
-   view.pager.episodes[1].title='Part 2 of 2';
+   Object.assign(view.pager.episodes[0],{ title:'Original cut',availability:'available' });
+   view.pager.episodes[1].title='Director’s cut';
  }});
  await x.button('Request film').click();
  const popup=x.panel.querySelector('dialog');
@@ -83,6 +83,24 @@ test('film chooser keeps warnings visible and does not submit a playable part',a
  await x.button('Save automatic request').click();
  assert.match(popup.textContent,/already playable in Plex/);
  assert.equal(saves,0);
+});
+
+test('a whole split film keeps its whole-installment request after the first part plays', async () => {
+  let sent;
+  const x = filmFixture({
+    entries: [88, 99],
+    api: async (url, options) => {
+      sent = JSON.parse(options.body);
+      return { state: 'held', requestId: 1, created: true };
+    },
+    configure(view) {
+      Object.assign(view.pager.episodes[0], { title: 'Part 1 of 2', availability: 'available' });
+      view.pager.episodes[1].title = 'Part 2 of 2';
+    },
+  });
+  await x.button('Request film').click();
+  await x.button('Confirm request').click();
+  assert.deepEqual(sent, { anidbId: 42, scope: 'installment', requestKey: 'key' });
 });
 
 test('a closed or trailer-only film never opens an unusable request dialog',async()=>{

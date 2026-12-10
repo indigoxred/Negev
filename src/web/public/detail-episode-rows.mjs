@@ -19,6 +19,7 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
   let checking = false;
   let requesting = null;
   const canRequest = episode => episode.availability !== 'available' &&
+    episode.requestEligible !== false &&
     (episode.type === 'Special' || (!scheduleLabel(episode).startsWith('Upcoming') && requestEligible(episode)));
 
   function renderRow({ episode, note, request, verify }) {
@@ -114,5 +115,5 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     rows.push(entry);
   }
 
-  return { sections: [regular, extras, other], append, finishPage };
+  return { sections: [regular, extras, other], append, finishPage, refresh };
 }

@@ -147,6 +147,42 @@ test('reusing an independently complete detail restores the Library denominator 
   assert.equal(availability.text, 'Partial · 1/2 episodes');
 });
 
+test('a delayed smaller archive cannot supersede a complete current roster across restart',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'negev-library-archive-conflict-'));
+  const dbPath=join(root,'library.sqlite');
+  let clock=1000,index=openLibraryEpisodeIndex(dbPath,{now:()=>clock});
+  t.after(async()=>{index.close();await rm(root,{recursive:true,force:true});});
+  const short={kind:'series',episodeCount:1,episodes:[regular(101,1)]};
+  const detail={...record,anidbId:42,state:'details',episodeCount:2,total:3,
+    page:1,nextPage:null,complete:true,releaseDateSource:'shoko'};
+  assert.equal(index.put(43,detail),true,'store a pre-upgrade two-episode archive without an authority marker');
+  assert.equal(index.put(43,short),false,'a smaller snapshot cannot remove a recorded episode before current confirmation');
+  assert.deepEqual(index.get(43).regularIds,[101,103]);
+  assert.equal(index.put(42,short),true);
+  clock+=24*60*60_000;
+  let unblock,started;
+  const waiting=new Promise(resolve=>{unblock=resolve;});
+  const reading=new Promise(resolve=>{started=resolve;});
+  const refresh=createLibraryEpisodeIndexRefresh({index,
+    list:()=>({items:[{anidbId:42}],nextAfterAnidbId:null}),
+    read:async()=>{started();await waiting;return short;}});
+  const run=refresh();
+  await reading;
+  const recorded=index.reuseCompleteDetail(detail);
+  clock++;
+  unblock();
+  await run;
+  assert.equal(recorded,true,'current exact catalogue roster supersedes the archived subset');
+  index.close();
+  index=openLibraryEpisodeIndex(dbPath,{now:()=>clock});
+  assert.deepEqual(index.get(42).regularIds,[101,103]);
+  const coverage=cachedRegularCoverage({index:index.get(42),verifiedIds:new Set([101]),asOf:'2026-12-10'});
+  assert.equal(catalogueAvailability({state:'in_library',regularCoverage:coverage}).text,'Partial · 1/2 episodes');
+  assert.equal(index.reuseCompleteDetail({...detail,episodeCount:1,total:1,episodes:short.episodes}),true,
+    'a subsequent complete current read can confirm a real catalogue revision');
+  assert.deepEqual(index.get(42).regularIds,[101]);
+});
+
 for (const failure of ['invalid roster', 'invalid JSON', 'oversize body', 'body error']) {
   test(`Library refresh handles an AniMap 200 with ${failure} across restart`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'negev-library-invalid-archive-'));

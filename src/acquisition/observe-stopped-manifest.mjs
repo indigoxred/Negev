@@ -1,6 +1,6 @@
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
-import { evaluateStoppedManifest } from './evaluate-stopped-manifest.mjs';
+import { evaluateStoppedManifest, torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
@@ -78,7 +78,7 @@ export async function observeStoppedManifest({
     if (!Array.isArray(expectedFiles) || expectedFiles.length < 1 ||
         expectedFiles.length > MAX_TORRENT_FILES || expectedFiles.some((file) =>
           typeof file?.name !== 'string' || !file.name ||
-          !Number.isSafeInteger(file.size) || file.size < 1)) {
+          !validTorrentFileSize(torrentFileKind(file.name), file.size))) {
       throw new TypeError('Invalid expected torrent files');
     }
     const signature = (items) => items.map((file) =>

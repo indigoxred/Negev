@@ -376,6 +376,30 @@ test('a one-video movie uses its one requested AniDB episode identity', () => {
   });
 });
 
+test('split films select one exact edition and can later acquire the remaining part', () => {
+  const filmRequest = { ...request, kind: 'movie', episodeIds: [5001, 5002] };
+  const filmDetail = { ...detail, kind: 'movie', title: 'Feature Film', total: 4, episodes: [
+    { id: 5001, number: 1, type: 'Episode', title: 'Extended Cut - Part 1 of 2' },
+    { id: 5002, number: 2, type: 'Episode', title: 'Extended Cut - Part 2 of 2' },
+    { id: 5003, number: 3, type: 'Episode', title: 'Theatrical Cut - Part 1 of 2' },
+    { id: 5004, number: 4, type: 'Episode', title: 'Theatrical Cut - Part 2 of 2' },
+  ] };
+  const part = number => ({ name: `[Group] Feature Film - Extended Cut - Part ${number} of 2.mkv`, size: 2000 });
+  const plan = (files, episodeIds = filmRequest.episodeIds) => planTorrentTargets({
+    request: { ...filmRequest, episodeIds }, detail: filmDetail,
+    releaseTitle: '[Group] Feature Film', prepared: { ...pack, files },
+  });
+  assert.deepEqual(plan([part(1), part(2)]).plannedFiles, [
+    { ...part(1), episodeIds: [5001] }, { ...part(2), episodeIds: [5002] },
+  ]);
+  assert.deepEqual(plan([part(2)]).episodeIds, [5002]);
+  assert.deepEqual(plan([part(1), part(2)], [5002]).excludedVideoNames, [part(1).name]);
+  assert.equal(plan([part(1), { ...part(2), name: part(2).name.replace('Extended Cut', 'Theatrical Cut') }]).state,
+    'held');
+  assert.equal(plan([part(1), part(2)], [5001, 5004]).state, 'held');
+  assert.equal(plan([{ name: 'Feature Film.mkv', size: 2000 }], [5002]).state, 'held');
+});
+
 test('a one-episode series can provisionally plan an unnumbered single video', () => {
   const oneRequest = { ...request, episodeIds: [1001] };
   const oneDetail = { ...detail, total: 1,

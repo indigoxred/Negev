@@ -6,6 +6,7 @@ import { cachedRegularCoverage } from '../src/web/card-coverage.mjs';
 import { filmEntryRequestState, installmentRequestState, summarizeFilmAvailability, titleAvailabilitySummary } from '../src/web/public/season-availability-presentation.mjs';
 import { seasonRequestStatus } from '../src/web/public/season-request-selection.mjs';
 import { requestReleaseState } from '../src/requests/request-release-state.mjs';
+import { catalogueAvailability } from '../src/web/public/card-availability.mjs';
 
 const entries = (names, available = names.map((_, i) => i+1)) => names.map((title,i)=>({
   type:'Episode', id:i+1, number:i+1, title,
@@ -38,6 +39,21 @@ test('film pickers refuse owned, absent and closed selections', () => {
   assert.equal(filmEntryRequestState({...input,selectedId:1}),'already_available');
   assert.equal(filmEntryRequestState({...input,selectedId:2}),'requestable');
   assert.equal(filmEntryRequestState({...input,selectedId:2,requestsOpen:false}),'requests_closed');
+});
+
+test('one playable film does not block an unrelated unowned film in the same title', () => {
+  const episodes = entries(['To the Sea', 'Hiiragi Mix'], [1]);
+  assert.equal(summarizeFilmAvailability({ kind: 'movie', episodes, nextPage: null }).available, true);
+  assert.equal(filmEntryRequestState({ episodes, nextPage: null, selectedId: 1 }), 'already_available');
+  assert.equal(filmEntryRequestState({ episodes, nextPage: null, selectedId: 2 }), 'requestable');
+  assert.equal(filmEntryRequestState({ episodes, nextPage: null, selectedId: 0 }), 'entry_unavailable');
+});
+
+test('version names after a part coordinate do not combine two cuts', () => {
+  const names = ['Part 1 of 2: Extended Cut', 'Part 2 of 2: Theatrical Cut'];
+  assert.deepEqual(film(entries(names)), { direct: false, detail: false, card: false });
+  assert.deepEqual(film(entries([...names, 'Part 2 of 2: Extended Cut'])),
+    { direct: true, detail: true, card: true });
 });
 
 test('historical end determines finished state even before all pages arrive', () => {
@@ -73,4 +89,22 @@ test('an incomplete declared series roster cannot close the request controls', (
     kind:'series',episodeCount:2,regularEpisodes:episodes,regularIds:[1],
   }});
   assert.deepEqual({verified:projected.verified,listed:projected.total,declared:projected.declaredTotal},{verified:1,listed:1,declared:2});
+});
+
+test('an exact alternate entry is visible without claiming the canonical film or season',()=>{
+  for (const kind of ['movie','series']) {
+    const episodes=[{...entries(['Canonical'])[0],availability:'unknown'},
+      {id:2,type:'Other',number:1,title:'Alternate entry',availability:'available'}];
+    const summary=titleAvailabilitySummary({kind,episodes,nextPage:null,episodeCount:1});
+    assert.match(summary.text,/Alternate entry playable in Plex/);
+    assert.equal(summary.state,'partial');
+    assert.equal(installmentRequestState({kind,episodes,nextPage:null,episodeCount:1}),'requestable');
+    const card=cachedRegularCoverage({asOf:'2026-12-05',verifiedIds:new Set([2]),index:{
+      kind,episodeCount:1,regularEpisodes:[episodes[0]],regularIds:[1],alternateIds:[2],
+    }});
+    assert.equal(card.verified,0);
+    assert.equal(card.alternateVerified,1);
+    assert.equal(card.filmAvailable,kind==='movie'?false:undefined);
+    assert.match(catalogueAvailability({state:'in_library',regularCoverage:card}).text,/Alternate entry available/);
+  }
 });

@@ -3,9 +3,10 @@ import { MAX_TORRENT_FILES, MAX_ACQUISITION_VIDEOS } from './torrent-file-limits
 import path from 'node:path';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { isOptionalClip, torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 import { isStandalonePackClip } from './pack-bonus-name.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
+import { completeFilmComponentGroups, filmComponent } from '../web/public/film-editions.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 export const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
@@ -193,8 +194,14 @@ export function inspectStorySpecialName(name, ...trustedTitles) {
     .replace(/(?<![\p{L}\p{N}])([1-9]\d{2,4})[x×]([1-9]\d{2,4})(?![\p{L}\p{N}])/giu,
       (match, width, height) => +width >= 320 && +width <= 16_384 &&
         +height >= 200 && +height <= 16_384 ? ' ' : match);
-  const clipDirectory = directory.split('/').map(part =>
-    trustedKeys.has(literalTitleTokens(part).join(' ')) ? '' : part).join('/');
+  const clipDirectory = directory.split('/').map(part => {
+    const group = /^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u.exec(part)?.[0] ?? '';
+    const title = part.slice(group.length)
+      .replace(/(?:\s*\[(?:\d{3,4}p|BD|Blu-?ray|WEB(?:-DL)?|x26[45]|HEVC|AV1|FLAC|AAC)\])+\s*$/iu, '');
+    // Remove only an exact known title; retain the group and any marker-like suffix.
+    if (trustedKeys.has(literalTitleTokens(part).join(' '))) return '';
+    return trustedKeys.has(literalTitleTokens(title).join(' ')) ? group : part;
+  }).join('/');
   const clipContext = clipDirectory + before.slice(directory.length) + ' ' + stem.slice(offset + special[0].length);
   const conflictingCoordinate = /(?<![\p{L}\p{N}])(?:s\d+[ ._-]*e\d+|e\d+|\d+x\d+|(?:ova|oad|special|sp|ep|episode)[ ._-]*\d+)(?:v\d+)?(?![\p{L}\p{N}])/iu;
   // A season folder can describe the enclosing installment. An extra short
@@ -302,12 +309,20 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
 // A franchise alias and a regular season coordinate can name an entirely
 // different work. Short works can still use those coordinates when the file
 // carries the full work title or independent evidence verifies its identity.
-export function shortWorkSeasonCoordinateFiles(detail, files) {
+export function shortWorkSeasonCoordinateFiles(detail, files, releaseTitle = '') {
   if (!['OVA', 'OAD', 'ONA', 'Web', 'Special', 'TV Special'].includes(detail.format)) return [];
   const regularCoordinate = /(?<![\p{L}\p{N}])s0*[1-9]\d{0,2}[ ._-]*e\d{1,4}(?:v\d{1,2})?(?![\p{L}\p{N}])/iu;
+  const seasonLabel = /(?<![\p{L}\p{N}])(?:season[ ._-]+0*[1-9]\d{0,2}|0*[1-9]\d{0,2}(?:st|nd|rd|th)[ ._-]+season)(?![\p{L}\p{N}])/iu;
+  const abbreviatedSeason = /(?<![\p{L}\p{N}])s0*[1-9]\d{0,2}(?![\p{L}\p{N}])/iu;
+  const needsIdentity = (name, enclosing) => (regularCoordinate.test(name) || seasonLabel.test(name) ||
+    enclosing && abbreviatedSeason.test(name)) &&
+    !matchesTrustedReleaseTitle(name, detail.title);
   return files.filter(file => {
-    const name = path.posix.basename(file.name);
-    return regularCoordinate.test(name) && !matchesTrustedReleaseTitle(name, detail.title);
+    const locations = file.name.split('/');
+    const basename = locations.pop();
+    // A bare S-number in the file itself can identify a Special.
+    return needsIdentity(basename, false) ||
+      [releaseTitle, ...locations].some(name => needsIdentity(name, true));
   });
 }
 
@@ -328,6 +343,46 @@ export function hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles 
       .map(match => match[1] ?? match[2]);
     return years.some(year => year !== editionYear);
   });
+}
+
+function planFilmParts({ regular, requested, videos, files, titles, titleMatched }) {
+  if (!titleMatched) return held('release_title_mismatch');
+  const editionIds = completeFilmComponentGroups(regular)
+    .find(ids => [...requested].every(id => ids.includes(id)));
+  if (!editionIds) return held('ambiguous_movie_scope');
+  const parts = new Map(regular.filter(episode => editionIds.includes(episode.id))
+    .map(episode => {
+      const { edition, family, total, number } = filmComponent(episode);
+      return [number, { episodeId: episode.id, edition, family, total }];
+    }));
+  const normalizedTitles = titles.filter(title => typeof title === 'string')
+    .map(title => title.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en'));
+  const plannedFiles = [];
+  const excludedVideoNames = [];
+  const seenParts = new Set();
+  for (const file of videos) {
+    const stem = path.posix.basename(file.name, path.posix.extname(file.name))
+      .replace(/^(?:\s*\[[^\]\r\n]{1,120}\]\s*)+/u, '')
+      .replace(/(?:\s*\[(?:\d{3,4}p|[a-f\d]{8})\])+\s*$/iu, '');
+    const actual = filmComponent({ title: stem });
+    const part = actual && parts.get(actual.number);
+    const matchesEdition = part && (part.edition === actual.edition ||
+      normalizedTitles.some(title => part.edition
+        ? [`${title} - ${part.edition}`, `${title} · ${part.edition}`].includes(actual.edition)
+        : title === actual.edition));
+    if (!matchesEdition || actual.family !== part.family || actual.total !== part.total ||
+        seenParts.has(part.episodeId)) return held('ambiguous_movie_scope');
+    seenParts.add(part.episodeId);
+    if (requested.has(part.episodeId)) {
+      plannedFiles.push({ name: file.name, size: file.size, episodeIds: [part.episodeId] });
+    } else excludedVideoNames.push(file.name);
+  }
+  if (!plannedFiles.length) return held('no_requested_video');
+  const excludedSubtitleNames = exclusiveSubtitleNames(files, excludedVideoNames,
+    plannedFiles.map(file => file.name));
+  return { state: 'planned_targets', episodeIds: plannedFiles.map(file => file.episodeIds[0]).sort((a, b) => a - b),
+    plannedFiles, ...(excludedVideoNames.length ? { excludedVideoNames } : {}),
+    ...(excludedSubtitleNames.length ? { excludedSubtitleNames } : {}) };
 }
 
 export function planTorrentTargets({ request, detail, prepared,
@@ -370,8 +425,7 @@ export function planTorrentTargets({ request, detail, prepared,
   let totalBytes = 0;
   for (const file of prepared.files) {
     const kind = torrentFileKind(file?.name);
-    if (!['video', 'subtitle', 'passive'].includes(kind) ||
-        !Number.isSafeInteger(file.size) || file.size < 1 ||
+    if (!kind || !validTorrentFileSize(kind, file.size) ||
         names.has(file.name.toLowerCase())) return held('unsafe_or_unselected_file');
     names.add(file.name.toLowerCase());
     if (kind === 'video') {
@@ -403,6 +457,10 @@ export function planTorrentTargets({ request, detail, prepared,
     return held('large_pack_requires_completed_series');
   }
   if (request.kind === 'movie') {
+    if (regular.some(episode => requested.has(episode.id) && filmComponent(episode))) {
+      return planFilmParts({ regular, requested, videos, files: prepared.files,
+        titles: [trustedTitle, detail.title], titleMatched });
+    }
     if (videos.length !== 1 || request.episodeIds.length !== 1 ||
         !regular.some((episode) => episode.id === request.episodeIds[0])) {
       return held('ambiguous_movie_scope');

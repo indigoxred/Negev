@@ -106,6 +106,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Reconstruct a canonical query for legacy callers. Current preflights retain
   // their retrieval query, which must still be independently trusted below.
   const requiresRegistered = plannedFiles?.some(file => file.registeredEd2k !== undefined);
+  if (detail.episodes.some(episode=>request.episodeIds.includes(episode.id) && episode.editionAlias===true) &&
+      (!plannedFiles?.length || plannedFiles.some(file=>!validRegisteredEd2k(file.registeredEd2k)))) {
+    return held('file_identity_unverified');
+  }
   const regularPack = requiresRegistered && !canSearchRegisteredPack(request, detail);
   let aliases = [];
   let shortTarget;
@@ -312,7 +316,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const sharedExtraName = (request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format)) &&
     hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
   const seasonalProofFiles = requiresRegistered || seasonPartition ? [] :
-    shortWorkSeasonCoordinateFiles(detail, selectedFiles);
+    shortWorkSeasonCoordinateFiles(detail, selectedFiles, candidate.title);
   const allFilenameProof = sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed';
   if (verifySelectedIdentity) {
     const unverified = await verifySelectedIdentity();
@@ -358,6 +362,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         headers: { Cookie: qbittorrentSessionCookie(sid),
           Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
     };
+    let observedAtMs;
     try {
       response = await observeHash();
       if (response.status === 403 && renewQbittorrent) {
@@ -381,6 +386,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         return held('provider_unavailable');
       }
       if (existing.length) return held('candidate_hash_in_use');
+      observedAtMs = now();
     } catch { return held('provider_unavailable'); }
     if (sharedPlan) {
       const fresh = await refreshBonusOwnership({ files: sharedPlan.files, readOwnership: sharedOwnership,
@@ -389,7 +395,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       sharedPlan = fresh.files.length ? { files: fresh.files, excludedVideoNames: [...sharedPlan.excludedVideoNames,
         ...fresh.skipped.map(file => file.name)] } : null;
     }
-    return { state: 'ready' };
+    return { state: 'ready', absentTorrentHash: prepared.expected.hash.toLowerCase(), observedAtMs };
   };
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;

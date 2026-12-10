@@ -9,9 +9,16 @@ const coreJournals = ['acquisition_attempts', 'acquisition_releases', 'acquisiti
   'acquisition_starts', 'acquisition_dispatch_refusals', 'acquisition_bonus_files',
   'request_groups', 'request_group_extras'];
 const releaseReceipts = ['acquisition_unlisted_releases', 'acquisition_unsent_replacements',
-  'acquisition_unlisted_pack_releases', 'acquisition_manual_continuation_releases'];
+  'acquisition_unlisted_pack_releases', 'acquisition_manual_continuation_releases',
+  'acquisition_request_cancellation_releases'];
 const installedTables = db => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()
   .map(row => row.name));
+
+const packGroupCountSql = `(SELECT COUNT(DISTINCT e.group_id) FROM request_group_extras e
+  WHERE e.pack_attempt_id=a.id)`;
+const allPackGroupsReopenableSql = db => `${packGroupCountSql} = (SELECT COUNT(*) FROM (
+  ${boundRequestGroupPackSql(db, 'a.request_id', 'a.id', 'g.id')}
+))`;
 
 function unsentReservationSql(db, tables, nowParameter) {
   if (!coreJournals.every(table => tables.has(table))) return null;
@@ -62,14 +69,13 @@ export function cancellableReservationsByRequest(db, requestIds, nowMs) {
       (EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)
         OR EXISTS (SELECT 1 FROM acquisition_bonus_files b WHERE b.attempt_id=a.id AND b.active=1)) AS has_active_claim,
       (${boundRequestGroupPackSql(db, 'a.request_id', 'a.id', 'g.id')}) AS reopenable_group,
-      (SELECT COUNT(DISTINCT e.group_id) FROM request_group_extras e WHERE e.pack_attempt_id=a.id) AS pack_groups
+      (${allPackGroupsReopenableSql(db)}) AS pack_groups_reopenable
     FROM acquisition_attempts a WHERE ${requestScope}`).all(ids, nowMs);
   for (const attempt of attempts) {
     const plan = plans.get(attempt.request_id);
     if (!plan) continue;
     if (attempt.unsent && attempt.released && attempt.release_receipt && !attempt.has_active_claim) continue;
-    if (!attempt.unsent || attempt.released || attempt.pack_groups > 1 ||
-        (attempt.pack_groups === 1 && attempt.reopenable_group === null)) {
+    if (!attempt.unsent || attempt.released || !attempt.pack_groups_reopenable) {
       plans.set(attempt.request_id, null);
       continue;
     }
@@ -85,15 +91,26 @@ export function cancellableReservations(db, requestId, nowMs) {
 export function cancellableSharedReservation(db, requestId, requesterId, nowMs) {
   if (!hasTable(db, 'acquisition_bonus_files')) return null;
   const rows = db.prepare(`SELECT DISTINCT a.*,g.id AS group_id,g.parent_request_id,g.independent,
-    e.mode,b.status AS bonus_status
+    e.mode,b.status AS bonus_status,
+    (g.parent_request_id IS NULL AND g.pack_anchor=0 AND EXISTS (
+      SELECT 1 FROM request_groups original WHERE original.id<>g.id
+        AND original.owner_user_id=g.owner_user_id AND original.anidb_id=g.anidb_id
+        AND ((original.independent=1 AND original.parent_request_id=carrier.id)
+          OR (original.parent_request_id IS NULL AND original.pack_anchor=0 AND EXISTS (
+            SELECT 1 FROM request_group_extras carrier_extra WHERE
+              carrier_extra.group_id=original.id AND carrier_extra.request_id=carrier.id
+          )))
+    )) AS separate_receipt
     FROM request_group_extras e JOIN request_groups g ON g.id=e.group_id
     JOIN acquisition_attempts a ON a.id=e.pack_attempt_id JOIN requests carrier ON carrier.id=a.request_id
     LEFT JOIN acquisition_bonus_files b ON b.attempt_id=a.id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
     WHERE e.request_id=? AND g.owner_user_id=? AND carrier.requester_id=g.owner_user_id AND
-      g.pack_state='bound' AND (b.status IS NULL OR b.status<>'skipped') LIMIT 2`).all(requestId, requesterId);
+      g.pack_state='bound' AND (b.status IS NULL OR b.status<>'skipped')
+      AND ${allPackGroupsReopenableSql(db)} LIMIT 2`).all(requestId, requesterId);
   if (rows.length !== 1) return null;
   const [row] = rows;
-  if (row.mode !== 'manual' || (row.parent_request_id !== null && row.independent !== 1) ||
+  const canDetachBeforeSend = row.mode === 'manual' || (row.mode === 'auto' && row.separate_receipt === 1);
+  if (!canDetachBeforeSend || (row.parent_request_id !== null && row.independent !== 1) ||
       row.bonus_status !== 'selected' || !isProvablyUnsentReservation(db, row, nowMs)) return null;
   return { requestId: row.request_id, attemptId: row.id, groupId: row.group_id };
 }

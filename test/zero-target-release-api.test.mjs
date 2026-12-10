@@ -75,6 +75,7 @@ for (const scenario of ['caught-up', 'pre-premiere', 'catch-up']) test(
     now:()=>nowMs,today});
   const origin='http://localhost:3000';
   const app=await buildUserApp({accounts,submitRequest:submit,readRequest:id=>ledger.getRequest(id),
+    readRequestKind:()=>detail().kind,
     releaseSelection:{},sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false});
   try {
     const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Owner',password:'long-owner-passphrase'}});

@@ -37,6 +37,29 @@ test('an exact request and targets survive restart in a held state', async () =>
   } finally { second.close(); }
 }));
 
+test('same-owner film controls reuse the exact unfinished edition after restart', async () => withPath(async (dbPath) => {
+  let ledger = openRequestLedger(dbPath);
+  const film = { ...intent, kind: 'movie', episodeIds: [1001], monitorFuture: false };
+  try {
+    const upper = ledger.submit({ requesterId: 7, requestKey: 'upper', commandKey: '[1234,"installment",null]',
+      intent: film, nowMs: 1_000, releaseMode: 'manual' });
+    ledger.close();
+    ledger = openRequestLedger(dbPath);
+    const lower = ledger.submit({ requesterId: 7, requestKey: 'lower', commandKey: '[1234,"episodes",[1001]]',
+      intent: film, nowMs: 1_001 });
+    assert.equal(lower.requestId, upper.requestId);
+    assert.equal(lower.created, false);
+    assert.equal(ledger.getReleaseControl(upper.requestId).mode, 'manual');
+    assert.equal(ledger.findSubmission({ requesterId: 7, requestKey: 'lower',
+      commandKey: '[1234,"episodes",[1001]]' }).requestId, upper.requestId);
+    assert.equal(ledger.submit({ requesterId: 8, requestKey: 'other-owner',
+      intent: film, nowMs: 1_002 }).created, true);
+    assert.equal(ledger.submit({ requesterId: 7, requestKey: 'different-edition',
+      intent: { ...film, episodeIds: [1002] }, nowMs: 1_003 }).created, true);
+    assert.equal(ledger.countRequests(), 3);
+  } finally { ledger.close(); }
+}));
+
 test('an owner can cancel an untouched request without deleting history or shared targets', async () => withPath(async (dbPath) => {
   const ledger = openRequestLedger(dbPath);
   try {
@@ -263,7 +286,7 @@ test('a new submission key returns the existing active watch without creating an
   } finally { ledger.close(); }
 }));
 
-test('a cancelled or closed watch permits a later request for the same user', async () => withPath(async (dbPath) => {
+test('a cancelled watch can be replaced and a completed watch only reopens for new scope', async () => withPath(async (dbPath) => {
   const ledger = openRequestLedger(dbPath);
   try {
     const first = ledger.submit({ requesterId: 7, requestKey: 'first', intent, nowMs: 1_000 });
@@ -275,8 +298,13 @@ test('a cancelled or closed watch permits a later request for the same user', as
     const db = new DatabaseSync(dbPath);
     db.prepare('UPDATE requests SET watch_closed=1 WHERE id=?').run(second.requestId);
     db.close();
-    const third = ledger.submit({ requesterId: 7, requestKey: 'third', intent, nowMs: 4_000 });
+    const duplicate = ledger.submit({ requesterId: 7, requestKey: 'duplicate', intent, nowMs: 4_000 });
+    assert.equal(duplicate.requestId, second.requestId);
+    assert.equal(duplicate.reason, 'watch_already_completed');
+    const third = ledger.submit({ requesterId: 7, requestKey: 'third', nowMs: 4_001,
+      intent: { ...intent, announcedEpisodeIds: [9001] } });
     assert.notEqual(third.requestId, second.requestId);
+    assert.equal(ledger.getRequest(third.requestId).episodeIds.includes(9001), false);
   } finally { ledger.close(); }
 }));
 

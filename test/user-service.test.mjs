@@ -37,8 +37,13 @@ test('opening an authorized Shoko-only detail renews dependent route access afte
       if (title) return Response.json({ ID: Number(title[1]), Title: 'Observed title', Type: 'TV',
         Restricted: title[1] === '43', AirDate: '2026-01-02', EndDate: '2026-12-04', EpisodeCount: 148 });
       const entries = /\/Series\/AniDB\/(42|43)\/Episode$/.exec(url.pathname);
-      if (entries) return Response.json({ Total: 148, List: [{ ID: 421, AnimeID: Number(entries[1]),
-        EpisodeNumber: 1, Type: 'Episode', Title: 'First', AirDate: '2026-01-02' }] });
+      if (entries) {
+        return Response.json({ Total: 148, List: url.searchParams.get('page') === '2'
+          ? [{ ID: 422, AnimeID: Number(entries[1]), EpisodeNumber: 2, Type: 'Episode',
+            Title: 'Date contradicts title end', AirDate: '2026-12-05' }]
+          : [{ ID: 421, AnimeID: Number(entries[1]), EpisodeNumber: 1, Type: 'Episode',
+            Title: 'First', AirDate: '2026-01-02' }] });
+      }
       const display = /\/api\/anidb\/(42|43)$/.exec(url.pathname);
       if (display) return Response.json({ anidb_id: Number(display[1]), title: 'Observed title',
         restricted: display[1] === '43', type: 'TV Series', tags: [] });
@@ -54,8 +59,14 @@ test('opening an authorized Shoko-only detail renews dependent route access afte
   const detail = await get('42');
   assert.equal(detail.statusCode, 200, detail.body);
   assert.equal(detail.json().releaseState, 'completed');
+  assert.deepEqual(detail.json().episodes.map(episode => [episode.id, episode.requestEligible]),
+    [[421, true]]);
   assert.equal(detail.json().monitorFuture, null,
     'the first page alone does not establish whether the saved request will monitor future episodes');
+  const conflicting = await get('42?page=2');
+  assert.equal(conflicting.statusCode, 200, conflicting.body);
+  assert.deepEqual(conflicting.json().episodes.map(episode => [episode.id, episode.requestEligible]),
+    [[422, false]]);
   assert.equal((await get('42/display')).statusCode, 200);
   time += 16 * 60_000;
   assert.equal((await get('42/display')).statusCode, 404);
@@ -688,6 +699,7 @@ test('a newly searched title can use exact public AniDB episodes before Shoko ca
     assert.deepEqual(detail.json().episodes.map((episode) => episode.id),
       [316607, 316608]);
     assert.equal(detail.json().monitorFuture, false);
+    assert.equal(shokoDetailReads, 0, 'display stays on the fast archive path');
     const requested = await service.app.inject({ method: 'POST',
       url: '/api/requests', headers: auth(cookie, csrf),
       payload: { anidbId: 19586, scope: 'installment', requestKey: 'new-anime' } });
@@ -695,7 +707,7 @@ test('a newly searched title can use exact public AniDB episodes before Shoko ca
     const saved = await service.app.inject({ method: 'GET',
       url: `/api/requests/${requested.json().requestId}`, headers: { cookie } });
     assert.deepEqual(saved.json().episodeIds, [316607, 316608]);
-    assert.equal(shokoDetailReads, 0);
+    assert.equal(shokoDetailReads, 1, 'only an explicit Shoko miss permits the archive save');
   } finally { await service.close(); await rm(dir, { recursive: true, force: true }); }
 });
 

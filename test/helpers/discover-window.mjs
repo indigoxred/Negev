@@ -101,7 +101,8 @@ export async function runNavigationBrowser(browser, profile, url, {
 }
 
 export async function checkDiscoverWindow(browser, check, {
-  hash = '#/discover', viewport = '1140,480',
+  hash = '#/discover', viewport = '1140,480', initiallyAvailable = false,
+  returnedPresence,
 } = {}) {
   const checkScript = `(async () => {
     const mark = stage => { document.documentElement.dataset.discoverWindowStage = stage; };
@@ -140,7 +141,8 @@ export async function checkDiscoverWindow(browser, check, {
       origin.focus({ preventScroll: true });
       origin.scrollIntoView({ block: 'center', behavior: 'instant' });
       await settle('opening title 45 after deep scroll');
-      const before = { cards: cards().length, y: scrollY, href };
+      const before = { cards: cards().length, y: scrollY, href,
+        presence: origin.querySelector('.presence')?.textContent ?? null };
       origin.click();
       await until(() => location.hash === href && document.activeElement.id === 'main-content'
         && document.querySelector('#detail h1'), 'rendering title 45');
@@ -151,8 +153,10 @@ export async function checkDiscoverWindow(browser, check, {
   const seasonalItems = Array.from({ length: 90 }, (_, i) => ({
     anidbId: i + 1, title: 'Navigation fixture ' + (i + 1),
     adult: false, type: 'Movie', releaseStatus: 'FINISHED',
+    ...(initiallyAvailable && i === 44 ? { libraryPresence: { state: 'in_library', verifiedEpisodeCount: 1 } } : {}),
   }));
-  const fixture = await navigationPageServer({ seasonalItems, checkScript });
+  const fixture = await navigationPageServer({ seasonalItems, checkScript,
+    readCataloguePresence: returnedPresence && (() => returnedPresence) });
   const profile = await mkdtemp(path.join(tmpdir(), 'negev-navigation-'));
   const url = new URL(fixture.url);
   url.hash = hash;

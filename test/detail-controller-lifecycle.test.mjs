@@ -12,6 +12,7 @@ class Node {
   descendants() { return this.children.flatMap(child => [child, ...child.descendants()]); }
   closest() { return null; }
   replaceWith(node) { const parent = this.parentNode; if (parent) { parent.children[parent.children.indexOf(this)] = node; node.parentNode = parent; } }
+  remove() { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; }
   insertBefore(node, before) { const index = this.children.indexOf(before); node.parentNode = this; this.children.splice(index < 0 ? this.children.length : index, 0, node); }
   querySelectorAll() { return []; }
   contains(node) { return this.children.includes(node); }
@@ -77,6 +78,99 @@ test('detail metadata renders facts and lets the synopsis expand without waiting
   x.controller.invalidate();
   x.reads.get('/api/catalogue/1').resolve({});
   await pending;
+});
+
+const seriesPage = (episodes, overrides = {}) => ({ state: 'details', anidbId: 1,
+  title: 'Title', kind: 'series', restricted: false, requestsOpen: true,
+  releaseState: 'released', scheduleAsOf: '2026-12-10', episodeCount: 1,
+  episodes, page: 1, total: episodes.length, nextPage: null, ...overrides });
+const firstEpisode = availability => ({ id: 101, type: 'Episode', number: 1,
+  title: 'First episode', airDate: '2026-12-01', availability });
+
+async function openSeries(t, x, first) {
+  const Observer = class { observe() {} unobserve() {} disconnect() {} };
+  const originals = { IntersectionObserver: globalThis.IntersectionObserver, ResizeObserver: globalThis.ResizeObserver };
+  Object.assign(globalThis, { IntersectionObserver: Observer, ResizeObserver: Observer });
+  t.after(() => Object.assign(globalThis, originals));
+  const reading = x.controller.showDetail({ anidbId: 1, title: 'Title' });
+  x.reads.get('/api/catalogue/1/display').resolve(null);
+  x.reads.get('/api/catalogue/1').resolve(first);
+  await reading;
+  assert.equal(x.nodes.some(node => node.textContent === 'Try again'), false);
+}
+
+test('late initial coverage read cannot reverse a fresher explicit withdrawal', async t => {
+  let refresh;
+  const x = fixture({ setTimeout(fn) { refresh = fn; } });
+  x.state.user = { id: 1, role: 'admin' };
+  await openSeries(t, x, seriesPage([firstEpisode('available')], { total: 2, nextPage: 2 }));
+  const pendingOld = refresh();
+  const old = x.reads.get('/api/catalogue/1');
+  const verifying = x.nodes.find(node => node.textContent === 'Check in Plex').listeners.click();
+  x.reads.get('/api/catalogue/1/episodes/101/availability?kind=series').resolve({ state: 'unknown' });
+  await new Promise(resolve => setImmediate(resolve));
+  const latest = x.reads.get('/api/catalogue/1');
+  assert.notEqual(latest, old);
+  latest.resolve(seriesPage([firstEpisode('previously_available')], {
+    total: 2, nextPage: 2, regularSeason: { total: 1, verified: 0 },
+  }));
+  await verifying;
+  old.resolve(seriesPage([firstEpisode('available')], {
+    total: 2, nextPage: 2, regularSeason: { total: 1, verified: 1 },
+  }));
+  await pendingOld;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(x.panel.querySelector('.availability-evidence').children[1].textContent, /0 of 1 regular episodes/);
+  assert.equal(x.nodes.find(node => node.textContent === 'Request episode').hidden, false);
+});
+
+test('warmed title coverage updates the row and request action along with the total', async t => {
+  let refresh;
+  const x = fixture({ setTimeout(fn) { refresh = fn; } });
+  x.state.user = { id: 1, role: 'member' };
+  await openSeries(t, x, seriesPage([firstEpisode('unknown')], { total: 2, nextPage: 2 }));
+  const request = x.nodes.find(node => node.textContent === 'Request episode');
+  assert.equal(request.hidden, false);
+  refresh();
+  x.reads.get('/api/catalogue/1').resolve(seriesPage([firstEpisode('available')], {
+    total: 2, nextPage: 2, regularSeason: { total: 1, verified: 1 },
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(x.panel.querySelector('.availability-evidence').children[1].textContent, /1 of 1 regular episodes/);
+  assert.match(x.panel.querySelector('.episode-entry-description').children[1].textContent, /Playable in Plex/);
+  assert.equal(request.hidden, true);
+});
+
+test('Show more reveals a proven aired regular episode after 100 trailers', async t => {
+  let request;
+  const x = fixture({ requestKeys: { pending: () => 'key', saved() {} },
+    currentAcquisitionNotice() {}, message() {}, loadRequests() {},
+    api: (url, options) => {
+      if (url === '/api/requests') request = JSON.parse(options.body);
+      const read = deferred();
+      x.reads.set(url, read);
+      return read.promise;
+    },
+  });
+  x.state.user = { id: 1, role: 'member' };
+  const trailers = Array.from({ length: 100 }, (_, index) => ({
+    id: index + 201, type: 'Trailer', number: index + 1, title: 'Preview ' + (index + 1),
+  }));
+  await openSeries(t, x, seriesPage(trailers, { releaseState: 'upcoming', total: 101, nextPage: 2 }));
+  assert.equal(x.panel.querySelector('.episode-regular').hidden, true);
+  x.nodes.find(node => node.textContent === 'Show more episodes').listeners.click();
+  x.reads.get('/api/catalogue/1?page=2').resolve(seriesPage([firstEpisode('missing')], {
+    releaseState: 'airing', page: 2, total: 101,
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(x.panel.querySelector('.episode-regular').hidden, false);
+  const action = x.nodes.find(node => node.textContent === 'Request episode');
+  assert.equal(action.hidden, false);
+  const saving = action.listeners.click();
+  assert.deepEqual(request, { anidbId: 1, scope: 'episodes', episodeIds: [101], requestKey: 'key' });
+  x.reads.get('/api/requests').resolve({ state: 'held', requestId: 919 });
+  await saving;
+  assert.equal(x.nodes.some(node => node.textContent === 'View request #919'), true);
 });
 
 test('a title detail that establishes identity retries the display request that got a 404', async () => {

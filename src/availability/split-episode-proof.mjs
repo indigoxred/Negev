@@ -1,5 +1,6 @@
 const validId = value => Number.isSafeInteger(value) && value > 0;
 const episodeGuid = /^tv\.plex\.agents\.custom\.shoko:\/\/episode\/e[1-9][0-9]*$/;
+const segmentGuid = /^tv\.plex\.agents\.custom\.shoko:\/\/episode\/e([1-9][0-9]*)p[1-9][0-9]*$/;
 const showGuid = /^tv\.plex\.agents\.custom\.shoko:\/\/show\/[1-9][0-9]*$/;
 
 export function validSplitComponents(proof) {
@@ -13,7 +14,8 @@ export function validSplitComponents(proof) {
       typeof part.storageKey === 'string' && part.storageKey.length > 0 && part.storageKey.length <= 128 &&
       part.libraryId === first.libraryId && part.showGuid === first.showGuid &&
       validId(part.parentShowKey) && part.parentShowKey === first.parentShowKey &&
-      showGuid.test(part.showGuid) && episodeGuid.test(part.itemGuid) &&
+      showGuid.test(part.showGuid) && (episodeGuid.test(part.itemGuid) ||
+        validId(part.segmentEpisodeId) && segmentGuid.exec(part.itemGuid)?.[1] === String(part.segmentEpisodeId)) &&
       part.partCount === 1 && part.partIndex === 0 &&
       part.coverageStart === (index ? parts[index-1].coverageEnd : 0) &&
       Number.isFinite(part.coverageEnd) && part.coverageEnd > part.coverageStart && part.coverageEnd <= 100) &&
@@ -23,7 +25,7 @@ export function validSplitComponents(proof) {
 // Use one complete Shoko cohort. Leaving alternate versions out by picking
 // arbitrary interval combinations could produce a false positive.
 export function combinedSplitEpisodeProof({target, shoko, provenParts}) {
-  if (target.kind !== 'series' || target.storageKey !== undefined || shoko.complete !== true ||
+  if (!['series','movie'].includes(target.kind) || target.storageKey !== undefined || shoko.complete !== true ||
       shoko.files.length < 2 || shoko.files.length > 8) return null;
   const parts = [];
   for (const file of shoko.files) {

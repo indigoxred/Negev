@@ -5,7 +5,7 @@ import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 import { episodeNumbers, matchesTrustedReleaseTitle, MAX_VIDEO_BYTES, planTorrentTargets } from './plan-torrent-targets.mjs';
 import { catalogueSeasonForPartition, checkRelatedInstallment } from './related-installment-guard.mjs';
-import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { isOptionalClip, torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 import { MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 
@@ -115,8 +115,7 @@ export async function planSeasonPartition({ input, allFiles, related, aliases,
   const fullVideos = [];
   for (const file of allFiles) {
     const kind = torrentFileKind(file?.name);
-    if (!['video', 'subtitle', 'passive'].includes(kind) ||
-        !Number.isSafeInteger(file.size) || file.size < 1 || unique.has(file.name.toLowerCase())) {
+    if (!kind || !validTorrentFileSize(kind, file.size) || unique.has(file.name.toLowerCase())) {
       return held('unsafe_or_unselected_file');
     }
     unique.add(file.name.toLowerCase());

@@ -41,6 +41,7 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
   regularSeason, regularSchedule, episodeCount, monitorFuture = false, verifiedTitleItems = 0 }) {
   const pageCount = episodes.filter((episode) =>
     episode.availability === 'available').length;
+  const alternate=episodes.find(episode=>episode.type==='Other' && episode.availability==='available');
   const titleHasProof = verifiedTitleItems > 0 || pageCount > 0;
   if (kind === 'movie') {
     const film = summarizeFilmAvailability({ kind, episodes, nextPage });
@@ -51,6 +52,9 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
       available: true, state: 'available' };
     if (film.verified > 0) return {
       text: 'Some film parts playable · No complete edition has a verified Plex match.',
+      available: false, state: 'partial' };
+    if (alternate) return {
+      text: 'Alternate entry playable in Plex · No verified match for the main film.',
       available: false, state: 'partial' };
     if (titleHasProof) return {
       text: 'No verified film match on this page · Other items for this title are playable in Plex.',
@@ -69,6 +73,9 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
     const season = validFull ? regularSeason :
       summarizeSeasonAvailability({ kind, episodes, nextPage, episodeCount });
     if (season?.total > 0) {
+      if (season.verified===0 && alternate) return {
+        text:'Alternate entry playable in Plex · No verified match for regular episodes.',
+        available:false,state:'partial' };
       const completeCount = validFull || season.completeList;
       const airedComplete = regularSchedule?.total === season.total &&
         (regularSchedule.upcoming > 0 || monitorFuture && regularSchedule.undated > 0) && regularSchedule.aired > 0 &&
@@ -135,8 +142,6 @@ export function installmentRequestState({ kind, episodes, nextPage,
 export function filmEntryRequestState({ episodes, nextPage, selectedId, requestsOpen }) {
   if (requestsOpen === false) return 'requests_closed';
   if (nextPage === null && !episodes?.some(episode => episode.type === 'Episode')) return 'no_entries';
-  if (installmentRequestState({ kind: 'movie', episodes, nextPage }) ===
-      'already_available') return 'already_available';
   const selected = episodes?.find((episode) => episode.id === selectedId);
   if (selected?.type !== 'Episode') return 'entry_unavailable';
   return selected.availability === 'available' ? 'already_available' : 'requestable';

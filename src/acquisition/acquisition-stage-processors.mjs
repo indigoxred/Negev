@@ -32,6 +32,7 @@ import { requestShokoFileRescan } from './request-shoko-file-rescan.mjs';
 import { readShokoImportActivity } from '../availability/shoko-import-activity.mjs';
 import { checkAcquisitionAccess } from './acquisition-access.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
+import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -119,8 +120,18 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     if (!isCompleteAniDbDetail(detail, request.anidbId) || typeof detail.restricted !== 'boolean') {
       return held('detail_unavailable');
     }
-    if (futureOnlyExcludedTargets(control, detail, episodeIds, today()).length) {
-      return held('release_selection_pending');
+    const blocked = futureOnlyExcludedTargets(control, detail, episodeIds, today());
+    if (blocked.length) {
+      const configured = control.futureOnlyExcludedEpisodeIds;
+      if (!Array.isArray(configured) || blocked.some(id => configured.includes(id))) {
+        return held('release_selection_pending');
+      }
+      const dates = new Map(detail.episodes.filter(episode => episode.type === 'Episode')
+        .map(episode => [episode.id, parsePartialDate(episode.airDate, true)?.first]));
+      if (blocked.some(id => dates.has(id) && dates.get(id) <= control.futureOnlyOptedInOn)) {
+        return held('release_selection_pending');
+      }
+      return held(blocked.every(id => dates.get(id)) ? 'episode_not_aired' : 'detail_unavailable');
     }
     return { ...access, restricted: access.restricted === true || detail.restricted,
       futureOnlyEvidence: { revision: control.revision, episodeIds: [...episodeIds] } };

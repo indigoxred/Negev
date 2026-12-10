@@ -14,7 +14,8 @@ export function canSearchRegisteredSingle(request) {
 
 export function canSearchRegisteredPack(request, detail) {
   return canSearchRegisteredSingle(request) || !request.monitorFuture && request.kind === 'series' &&
-    ['OVA', 'OAD', 'ONA'].includes(detail.format) && request.episodeIds.length <= 50;
+    request.episodeIds.length > 0 && request.episodeIds.length <= 50 && (['OVA', 'OAD', 'ONA'].includes(detail.format) ||
+      request.episodeIds.every(id=>detail.episodes?.some(row=>row.id===id && row.editionAlias===true)));
 }
 
 // The registry lookup is keyed by checksum and size. Trying a different

@@ -1,19 +1,22 @@
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
+import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { airingCheckCadence } from './airing-check-cadence.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
+const watchPageLimit = 50;
+const watchCatalogueLimit = watchPageLimit * 100;
 
 // One paced, read-only catalogue poll for a bounded page of durable Airing
 // watches. The request ledger is the only writer. No download is dispatched.
-export async function pollAiringWatches({ ledger, loadDetail, today,
+export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
   afterId = 0, limit = 3, intervalMs = 1_000, requestId = null,
   expectedEpisodeNumbers = [], hydrateMetadata = null, nowMs = Date.now(),
   adultAllowed = null } = {}) {
   if (typeof ledger?.listActiveAirings !== 'function' ||
       typeof ledger?.advanceAiring !== 'function' ||
-      typeof loadDetail !== 'function' ||
+      (typeof loadPage !== 'function' && typeof loadDetail !== 'function') ||
       (requestId !== null && !validId(requestId)) ||
       !Array.isArray(expectedEpisodeNumbers) || expectedEpisodeNumbers.length > 32 ||
       expectedEpisodeNumbers.some(n => !validId(n) || n > 9999) ||
@@ -37,6 +40,13 @@ export async function pollAiringWatches({ ledger, loadDetail, today,
         !validId(item.anidbId))) return held('invalid_watch_page');
   const results = [];
   const detailCache = new Map();
+  const read = typeof loadPage === 'function' ? ({ anidbId }) => collectAniDbDetail({
+    anidbId, maxPages: watchPageLimit,
+    async loadPage(input) {
+      const page = await loadPage(input);
+      return page?.total > watchCatalogueLimit ? { state: 'unavailable' } : page;
+    },
+  }) : loadDetail;
   let reads = 0;
   for (const watch of watches) {
     let detail;
@@ -46,16 +56,24 @@ export async function pollAiringWatches({ ledger, loadDetail, today,
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
       }
       reads++;
-      try { detail = await loadDetail({ anidbId: watch.anidbId }); }
+      try { detail = await read({ anidbId: watch.anidbId }); }
       catch { detail = { state: 'unavailable' }; }
       detailCache.set(watch.anidbId, detail);
     }
     if (!isCompleteAniDbDetail(detail, watch.anidbId, { allowEmptySeries: true }) ||
         detail.kind !== 'series' ||
-        detail.episodes.length > 2_000) {
+        detail.episodes.length > watchCatalogueLimit) {
       results.push({ ...watch, ...held('detail_incomplete') });
       continue;
     }
+    // Preserve complete roster evidence while keeping file and acquisition
+    // limits based only on regular episodes, not trailers, credits or specials.
+    const regular = detail.episodes.filter(episode => episode.type === 'Episode');
+    if (regular.length > 2_000) {
+      results.push({ ...watch, ...held('detail_incomplete') });
+      continue;
+    }
+    detail = { ...detail, episodes: regular, total: regular.length };
     const missingNumber = expectedEpisodeNumbers.find(number => !detail.episodes.some(
       episode => episode.type === 'Episode' && Number(episode.number) === number));
     if (missingNumber !== undefined) {

@@ -99,7 +99,7 @@ export function exactActiveGroupRequest(db, requesterId, { anidbId, kind, episod
       Number(includeUngrouped))?.id ?? null;
 }
 
-export function createRequestGroupLedger(db, transact, submitRequest) {
+export function createRequestGroupLedger(db, transact, submitRequest, reconcileExtraMode) {
   const find = db.prepare('SELECT * FROM request_groups WHERE owner_user_id=? AND request_key=?');
   const get = db.prepare('SELECT * FROM request_groups WHERE owner_user_id=? AND id=?');
   const list = db.prepare(`SELECT * FROM request_groups WHERE owner_user_id=? AND id<?
@@ -243,7 +243,9 @@ export function createRequestGroupLedger(db, transact, submitRequest) {
               const reason = requestAccessHold(db, child.requestId, extra.request.intent.restricted);
               if (reason) throw new GroupHeld(reason);
             }
-            return { ...extra, requestId: prior ?? child?.requestId ?? null, packEligible: child?.created === true };
+            const mode = !allowPack && prior && extra.request
+              ? reconcileExtraMode(prior, extra.mode, nowMs) : extra.mode;
+            return { ...extra, mode, requestId: prior ?? child?.requestId ?? null, packEligible: child?.created === true };
           });
           const needsPack = allowPack && anchor?.created && parent.intent.episodeIds.length > 0 && members.some(extra => extra.packEligible &&
             extra.availability !== 'pending_verification' &&
@@ -373,7 +375,7 @@ export function selectedExtraReadySql(db, requestAlias, nowParam = '?') {
 function packReceipt(group, extras, additions) {
   return { groupId: group.id, requestId: group.parent_request_id, ownerUserId: group.owner_user_id,
     packState: group.pack_state, ...additions,
-    extras: extras.map(extra => ({ key: extra.key, anidbId: extra.anidb_id,
+    extras: extras.map(extra => ({ key: extra.key, groupId: extra.group_id, anidbId: extra.anidb_id,
       episodeId: extra.episode_id, title: extra.title, label: extra.label, kind: extra.kind,
       targetKind: extra.target_kind, mode: extra.mode, requestId: extra.request_id,
       eligibleAfterMs: extra.eligible_after_ms, ...(extra.choice ? { choice: extra.choice } : {}) })) };
@@ -415,11 +417,11 @@ export function getSharedExtraPack(db, requestId, nowMs, attemptId = null, torre
   const [group] = groups;
   const season = group.parent_request_id === requestId;
   const rows = db.prepare(`SELECT e.*,r.release_control FROM request_group_extras e JOIN requests r ON r.id=e.request_id
-    WHERE (e.group_id=?1 OR (?7='manual' AND EXISTS (
+    WHERE (e.group_id=?1 OR EXISTS (
       SELECT 1 FROM request_groups candidateGroup WHERE candidateGroup.id=e.group_id
         AND candidateGroup.owner_user_id=?4 AND candidateGroup.anidb_id=?2
         AND candidateGroup.parent_request_id IS NULL AND candidateGroup.pack_anchor=0
-        AND candidateGroup.pack_state IN ('fallback','bound'))))
+        AND candidateGroup.pack_state IN ('fallback','bound')))
       AND e.anidb_id=?2 AND e.kind='special' AND (?7='manual' OR e.mode='auto')
       AND e.pack_eligible=1 AND e.availability='missing' AND e.pack_attempt_id IS NULL
       AND (e.eligible_after_ms IS NULL OR e.eligible_after_ms<=?3)
@@ -438,21 +440,27 @@ export function getSharedExtraPack(db, requestId, nowMs, attemptId = null, torre
       AND EXISTS (SELECT 1 FROM request_targets j JOIN targets t ON t.id=j.target_id
         WHERE j.request_id=r.id AND t.anidb_id=e.anidb_id AND t.episode_id=e.episode_id)
       AND NOT EXISTS (SELECT 1 FROM acquisition_attempts a WHERE a.request_id=r.id
-        AND NOT (r.id=?5 AND a.id IS ?6))
-    ORDER BY e.group_id,e.position LIMIT 5`).all(group.id, group.anidb_id, nowMs, group.owner_user_id, requestId, attemptId, manual ? 'manual' : 'auto', torrentHash);
+        AND NOT (r.id=?5 AND a.id IS ?6)
+        AND NOT (a.status='reserved' AND a.torrent_hash IS NULL AND EXISTS (
+          SELECT 1 FROM acquisition_releases released JOIN acquisition_request_cancellation_releases cancelled
+            ON cancelled.attempt_id=released.attempt_id WHERE released.attempt_id=a.id)
+          AND NOT EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)
+          AND NOT EXISTS (SELECT 1 FROM acquisition_bonus_files b WHERE b.attempt_id=a.id AND b.active=1)))
+    ORDER BY (r.id=?5) DESC, (e.group_id=?1) DESC, e.group_id,e.position LIMIT 4`).all(group.id, group.anidb_id, nowMs, group.owner_user_id, requestId, attemptId, manual ? 'manual' : 'auto', torrentHash);
   const compatible = manual ? rows.flatMap(row => {
     const choice = readSharedChoice(row, torrentHash);
     return choice && choice.file.episodeIds[0] === row.episode_id ? [{ ...row, choice }] : [];
   }) : rows;
   if (compatible.length < (season ? 1 : 2) || compatible.length > 4 ||
       (!season && !compatible.some(row => row.request_id === requestId)) ||
-      new Set(compatible.map(row => row.request_id)).size !== compatible.length) return null;
+      new Set(compatible.map(row => row.request_id)).size !== compatible.length ||
+      new Set(compatible.map(row => row.key)).size !== compatible.length) return null;
   const others = compatible.filter(row => row.request_id !== requestId);
   const sameReceipt = others.filter(row => row.group_id === group.id);
   const transferGroup = sameReceipt.length ? group :
     db.prepare('SELECT * FROM request_groups WHERE id=? AND owner_user_id=?').get(others[0].group_id, group.owner_user_id);
   if (!transferGroup) return null;
-  return packReceipt(transferGroup, others.filter(row => row.group_id === transferGroup.id),
+  return packReceipt(transferGroup, others,
     { requestId, packState: 'searching', shared: true, season });
 }
 
@@ -505,7 +513,8 @@ export function boundRequestGroupPackSql(db, requestIdExpression, attemptIdExpre
       AND p.requester_id=g.owner_user_id AND p.cancelled_ms IS NULL AND g.pack_state='bound'
       AND ${activeRequestOwnerSql(db, 'p.id')}
       AND EXISTS (SELECT 1 FROM request_group_extras e
-        WHERE e.group_id=g.id AND e.pack_attempt_id=${attemptIdExpression})`;
+        WHERE e.group_id=g.id AND e.pack_attempt_id=${attemptIdExpression})
+    ORDER BY (g.parent_request_id IS NULL),g.id`;
 }
 
 export function getBoundRequestGroupPack(db, requestId, attemptId, { includeEmpty = false } = {}) {
@@ -513,8 +522,9 @@ export function getBoundRequestGroupPack(db, requestId, attemptId, { includeEmpt
   if (!group) return null;
   const extras = db.prepare(`SELECT e.* FROM request_group_extras e JOIN acquisition_bonus_files b
     ON b.attempt_id=e.pack_attempt_id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
-    WHERE e.group_id=? AND e.pack_attempt_id=? AND b.excluded_before_start=0 AND b.status<>'skipped'
-    ORDER BY e.position`).all(group.id, attemptId);
+    WHERE e.group_id IN (${boundRequestGroupPackSql(db, '?1', '?2', 'g.id')})
+      AND e.pack_attempt_id=?2 AND b.excluded_before_start=0 AND b.status<>'skipped'
+    ORDER BY e.group_id,e.position`).all(requestId, attemptId);
   return extras.length || includeEmpty ? packReceipt(group, extras, { requestId, attemptId, deadlineMs: null,
     ...(group.parent_request_id === null || group.independent === 1
       ? { shared: true, season: group.parent_request_id !== null } : {}) }) : null;
@@ -523,14 +533,16 @@ export function getBoundRequestGroupPack(db, requestId, attemptId, { includeEmpt
 // The acquisition ledger calls this only while atomically releasing a
 // demonstrably unsent pack. Child requests cannot start during reopening.
 export function reopenBoundRequestGroupPack(db, { requestId, groupId, attemptId, nowMs, fallback = false }) {
-  const current = db.prepare(boundRequestGroupPackSql(db, '?1', '?2', 'g.id,g.parent_request_id')).get(requestId, attemptId);
-  if (!validTime(nowMs + PACK_WINDOW_MS) || current?.id !== groupId) return false;
-  db.prepare('UPDATE request_group_extras SET pack_attempt_id=NULL WHERE group_id=? AND pack_attempt_id=?')
-    .run(groupId, attemptId);
-  const independent = fallback || current.parent_request_id === null;
-  db.prepare(`UPDATE request_groups SET pack_state=CASE WHEN EXISTS (SELECT 1 FROM request_group_extras
-    WHERE group_id=?1 AND pack_attempt_id IS NOT NULL) THEN 'bound' ELSE ?2 END, deadline_ms=?3 WHERE id=?1`)
-    .run(groupId, independent ? 'fallback' : 'searching', independent ? nowMs : nowMs + PACK_WINDOW_MS);
+  const groups = db.prepare(boundRequestGroupPackSql(db, '?1', '?2', 'g.id,g.parent_request_id,g.independent')).all(requestId, attemptId);
+  if (!validTime(nowMs + PACK_WINDOW_MS) || !groups.some(group => group.id === groupId)) return false;
+  const clear = db.prepare('UPDATE request_group_extras SET pack_attempt_id=NULL WHERE group_id=? AND pack_attempt_id=?');
+  const reopen = db.prepare(`UPDATE request_groups SET pack_state=CASE WHEN EXISTS (SELECT 1 FROM request_group_extras
+    WHERE group_id=?1 AND pack_attempt_id IS NOT NULL) THEN 'bound' ELSE ?2 END, deadline_ms=?3 WHERE id=?1`);
+  for (const group of groups) {
+    clear.run(group.id, attemptId);
+    const independent = fallback || group.independent === 1 || group.parent_request_id === null;
+    reopen.run(group.id, independent ? 'fallback' : 'searching', independent ? nowMs : nowMs + PACK_WINDOW_MS);
+  }
   return true;
 }
 
@@ -575,7 +587,11 @@ export function bindSelectedGroupPack(db, { requestId, groupId, attemptId, bonus
   if (!current) return linked.length === group.extras.length
     ? { state: 'pack_bound', coveredCount: linked.length } : held('selected_extra_group_changed');
   const attach = db.prepare(`UPDATE request_group_extras SET pack_attempt_id=?,mode=? WHERE group_id=? AND key=?`);
-  for (const extra of linked) attach.run(attemptId, extra.choice ? 'manual' : extra.mode, groupId, extra.key);
-  db.prepare("UPDATE request_groups SET pack_state=? WHERE id=?").run(linked.length ? 'bound' : 'fallback', groupId);
+  const setState = db.prepare("UPDATE request_groups SET pack_state=? WHERE id=?");
+  for (const extra of linked) {
+    attach.run(attemptId, extra.choice ? 'manual' : extra.mode, extra.groupId, extra.key);
+    setState.run('bound', extra.groupId);
+  }
+  if (!linked.length) setState.run('fallback', groupId);
   return { state: 'pack_bound', coveredCount: linked.length };
 }

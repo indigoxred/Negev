@@ -1,5 +1,5 @@
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
-import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 
 const COMPLETE_STATES = new Set(['uploading', 'pausedUP', 'queuedUP', 'stalledUP', 'forcedUP', 'stoppedUP']);
 const held = (reason) => ({ state: 'held', reason });
@@ -26,11 +26,11 @@ export function evaluateCompletion({ torrent, files, expected }) {
   const indexes = new Set();
   const names = new Set();
   for (const file of files) {
+    const kind = torrentFileKind(file?.name);
     if (!Number.isSafeInteger(file?.index) || file.index < 0 || indexes.has(file.index) ||
-        !Number.isSafeInteger(file.size) || file.size < 1 ||
+        !validTorrentFileSize(kind, file.size) ||
         ![0, 1, 6, 7].includes(file.priority)) return held('invalid_file_manifest');
     indexes.add(file.index);
-    const kind = torrentFileKind(file.name);
     if (!kind || names.has(file.name.toLowerCase())) {
       return held(file.priority === 0 ? 'unsafe_file' : 'unsafe_selected_file');
     }

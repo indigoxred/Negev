@@ -1,13 +1,13 @@
 import { makeReleaseActions } from './release-dialog.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
 import { filmEntryRequestState, installmentRequestState } from './season-availability-presentation.mjs';
+import { completeFilmComponentGroups } from './film-editions.mjs';
 import { requestRoute } from './consumer-route.mjs';
 
 export function createInstallmentRequestControls(view) {
   const { api, currentAcquisitionNotice, data, detailActionRow, earlyRequest, element, isCurrentDetail, item, loadRequests, message, openPreviewReleaseRequests, openSavedReleaseRequests, pager, panel, refreshTrackingAfterRequest, related, relatedHeading, requestKeys, state } = view;
   const requestAction = element('section', undefined, 'request-action');
   requestAction.append(element('h2', 'Request this installment'));
-  requestAction.append(element('p', 'Choose one main film entry.', 'muted'));
   panel.insertBefore(requestAction, relatedHeading);
   const requestStatus = element('p', '', 'muted request-feedback');
   requestStatus.setAttribute('role', 'status');
@@ -15,16 +15,27 @@ export function createInstallmentRequestControls(view) {
     'text-link request-receipt-link');
   viewRequest.href = '#/requests';
   viewRequest.hidden = true;
-  const alreadyAvailable = () => installmentRequestState({ kind: 'movie',
-    episodes: pager.episodes, nextPage: pager.nextPage }) === 'already_available';
   const requestLabel = () => view.filmChoiceSelect?.value ? 'Request selected film' : 'Request film';
   const button = element('button', requestLabel(), 'primary');
-  const filmEntries = pager.episodes.filter((episode) => episode.type === 'Episode');
-  const needsFilmChoice = filmEntries.length !== 1 || pager.nextPage !== null;
-  const filmEntryState = () => filmEntryRequestState({
+  const filmEntries = () => pager.episodes.filter((episode) => episode.type === 'Episode');
+  const initialEntries = filmEntries();
+  const singleEdition = initialEntries.length === 1 || completeFilmComponentGroups(initialEntries)
+    .some(ids => ids.length === initialEntries.length);
+  const needsFilmChoice = !singleEdition || pager.nextPage !== null;
+  if (needsFilmChoice) requestAction.append(element('p', 'Choose one main film entry.', 'muted'));
+  const stateFor = selectedId => filmEntryRequestState({
     episodes: pager.episodes, nextPage: pager.nextPage, requestsOpen: data.requestsOpen,
-    selectedId: needsFilmChoice ? Number(view.filmChoiceSelect?.value) : filmEntries[0]?.id,
+    selectedId,
   });
+  const filmEntryState = () => {
+    if (needsFilmChoice) return stateFor(Number(view.filmChoiceSelect?.value));
+    if (data.requestsOpen === false) return 'requests_closed';
+    return installmentRequestState({ kind: 'movie', episodes: pager.episodes, nextPage: pager.nextPage });
+  };
+  const allAvailable = () => needsFilmChoice
+    ? pager.nextPage === null && filmEntries().length > 0 &&
+      filmEntries().every(episode => episode.availability === 'available')
+    : filmEntryState() === 'already_available';
   let requestSaving = false;
   let requestSaved = false;
   let pendingReview=null;
@@ -74,13 +85,33 @@ export function createInstallmentRequestControls(view) {
     view.refreshRequestAction();
   });
   requestReview.append(cancelReview);
+  const filmOptionIds = new Set();
+  const choiceStatus = element('p', '', 'muted');
+  choiceStatus.setAttribute('role', 'status');
+  const syncChoices = () => {
+    if (!view.filmChoiceSelect) return;
+    for (const episode of filmEntries()) {
+      if (filmOptionIds.has(episode.id)) continue;
+      const option = element('option', episode.title || `Film entry ${episode.number}`);
+      option.value = String(episode.id);
+      view.filmChoiceSelect.append(option);
+      filmOptionIds.add(episode.id);
+    }
+  };
   view.refreshRequestAction = () => {
     if (requestSaving || requestSaved) return;
-    const blocked = alreadyAvailable();
+    syncChoices();
+    const blocked = allAvailable();
     const filmState = filmEntryState();
     const filmBlocked = filmState === 'requests_closed' || filmState === 'no_entries';
     button.disabled = blocked || filmBlocked;
-    if(filmActions){filmActions.auto.disabled=button.disabled;filmActions.manual.disabled=button.disabled;}
+    const cannotSave = filmState !== 'requestable';
+    if(filmActions){filmActions.auto.disabled=cannotSave;filmActions.manual.disabled=cannotSave;}
+    automaticRequest.disabled = cannotSave;
+    choiceStatus.textContent = !needsFilmChoice ? '' : filmState === 'already_available'
+      ? 'This film entry is already playable in Plex.'
+      : filmState === 'entry_unavailable' ? 'Choose one main film entry.' : '';
+    choiceStatus.hidden = choiceStatus.textContent === '';
     button.textContent = blocked ? 'Already available' : filmState === 'requests_closed'
       ? 'Requests not open' : filmState === 'no_entries' ? 'Film entry unavailable' :
       reviewingRequest ? 'Confirm request' : requestLabel();
@@ -105,20 +136,15 @@ export function createInstallmentRequestControls(view) {
     const placeholder = element('option', 'Select a main film entry');
     placeholder.value = '';
     view.filmChoiceSelect.append(placeholder);
-    for (const episode of filmEntries) {
-      const option = element('option', `Episode ${episode.number}${episode.title ? ` · ${episode.title}` : ''}`);
-      option.value = String(episode.id);
-      view.filmChoiceSelect.append(option);
-    }
     label.append(view.filmChoiceSelect);
-    filmChoice.append(label);
+    filmChoice.append(label, choiceStatus);
     if (pager.nextPage !== null) filmChoice.append(element('p',
       'More film entries may be listed under Film entries and extras below.', 'muted'));
     if(filmPopup)filmPopup.insertBefore(filmChoice,filmActions.element);else requestAction.append(filmChoice);
   }
   view.refreshRequestAction();
   button.addEventListener('click', async () => {
-    if (alreadyAvailable() || requestSaving || requestSaved || !isCurrentDetail()) return;
+    if (allAvailable() || requestSaving || requestSaved || !isCurrentDetail()) return;
     const filmState = filmEntryState();
     if (['requests_closed', 'no_entries'].includes(filmState)) return;
     if((state.releaseSearch||needsFilmChoice)&&filmPopup&&!filmPopup.open){

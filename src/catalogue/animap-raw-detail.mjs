@@ -133,10 +133,12 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
     cachedEpisodeIndex(anidbId, {includeSpecials=false} = {}) {
       const hit = cache.get(anidbId);
       if (!hit?.value || hit.expiresMs <= now()) return null;
+      const alternateIds=hit.value.episodes.filter(row=>row.type==='Other').map(row=>row.id);
       return { totalEntries: hit.value.episodes.length,
         ...(includeSpecials ? { kind: hit.value.kind, episodeCount: hit.value.episodeCount,
           ...(hit.value.kind === 'series' && hit.value.episodeCount === null ? { legacyRoster: true } : {}),
           specialEpisodes: hit.value.episodes.filter(episode => episode.type === 'Special'),
+          ...(alternateIds.length ? { alternateIds } : {}),
           supplementalIds: hit.value.episodes.filter(episode =>
             episode.type === 'Credit' || episode.type === 'Trailer').map(episode => episode.id),
         } : {}),

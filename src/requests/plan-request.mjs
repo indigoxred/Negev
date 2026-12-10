@@ -1,4 +1,6 @@
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
+import { mixesNumberedEditions } from '../catalogue/episode-editions.mjs';
+import { completeFilmComponentGroups, filmComponent } from '../web/public/film-editions.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const selectable = new Set(['Episode', 'Special']);
@@ -33,6 +35,7 @@ export function planRequest({ detail, releaseState, scope, episodeIds, today } =
     if (episodeIds.some((id) => !selectable.has(byId.get(id)?.type))) {
       return held('invalid_episode_selection');
     }
+    if (mixesNumberedEditions(detail,episodeIds)) return held('invalid_episode_selection');
     if (['airing', 'upcoming'].includes(releaseState) && episodeIds.some((id) => {
       const episode = byId.get(id);
       return episode.type === 'Episode' &&
@@ -40,10 +43,18 @@ export function planRequest({ detail, releaseState, scope, episodeIds, today } =
     })) return held('episode_not_aired');
     selected = episodeIds;
   }
-  // AniDB may list a complete movie alongside alternative multipart entries.
-  // A film request must name one exact target; never acquire all editions.
-  if (detail.kind === 'movie' && selected.length !== 1) {
-    return held('ambiguous_movie_scope');
+  if (detail.kind === 'movie') {
+    const main = detail.episodes.filter(episode => episode.type === 'Episode');
+    // A whole-film intent must wait if AniDB only lists one known part.
+    if (scope === 'installment' && selected.length === 1 && filmComponent(main[0])) {
+      return held('detail_pending');
+    }
+    // Never combine incomplete or ambiguous editions. Exact part requests
+    // retain their existing single-target behavior.
+    if (selected.length !== 1 && !completeFilmComponentGroups(main)
+      .some(ids => ids.length === selected.length && ids.every(id => selected.includes(id)))) {
+      return held('ambiguous_movie_scope');
+    }
   }
   if (selected.length === 0 && !(['airing', 'upcoming'].includes(releaseState) &&
     detail.kind === 'series' && scope === 'installment')) {

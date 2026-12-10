@@ -28,6 +28,10 @@ function canonicalIntent(intent) {
         !(intent.kind === 'series' && intent.monitorFuture)) ||
       intent.episodeIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
       new Set(intent.episodeIds).size !== intent.episodeIds.length ||
+      (intent.announcedEpisodeIds !== undefined &&
+        (!intent.monitorFuture || !Array.isArray(intent.announcedEpisodeIds) ||
+          intent.announcedEpisodeIds.length > 2_000 ||
+          intent.announcedEpisodeIds.some(id => !Number.isSafeInteger(id) || id <= 0))) ||
       (intent.restricted !== undefined && typeof intent.restricted !== 'boolean') ||
       (intent.title !== undefined &&
         (typeof intent.title !== 'string' || intent.title.length > 300 ||
@@ -37,7 +41,8 @@ function canonicalIntent(intent) {
   }
   const episodeIds = [...intent.episodeIds].sort((a, b) => a - b);
   return { anidbId: intent.anidbId, kind: intent.kind, title: intent.title ?? null,
-    monitorFuture: intent.monitorFuture, episodeIds, episodeKey: episodeIds.join(','), restricted: intent.restricted };
+    monitorFuture: intent.monitorFuture, episodeIds, episodeKey: episodeIds.join(','),
+    announcedEpisodeIds: intent.announcedEpisodeIds ?? [], restricted: intent.restricted };
 }
 
 // Request history and acquisition targets are distinct. This ledger never
@@ -131,6 +136,9 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   const activeWatch = db.prepare(`SELECT id FROM requests
     WHERE requester_id=? AND anidb_id=? AND kind='series' AND monitor_future=1
       AND watch_closed=0 AND cancelled_ms IS NULL ORDER BY id LIMIT 1`);
+  const closedWatches = db.prepare(`SELECT id FROM requests
+    WHERE requester_id=? AND anidb_id=? AND kind='series' AND monitor_future=1
+      AND watch_closed=1 AND cancelled_ms IS NULL ORDER BY id DESC`);
   const otherActiveWatch = db.prepare(`SELECT 1 FROM requests
     WHERE anidb_id=? AND requester_id<>? AND kind='series' AND monitor_future=1
       AND watch_closed=0 AND cancelled_ms IS NULL LIMIT 1`);
@@ -182,6 +190,18 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   });
   const ownershipUncertain = requestId => Boolean(db.prepare(`SELECT 1 FROM requests r
     WHERE r.id=? AND ${uncertainRequestOwnerSql(db, 'r')}`).get(requestId));
+  const findCompletedWatch = ({ requesterId, anidbId, episodeIds }) => {
+    for (const { id } of closedWatches.all(requesterId, anidbId)) {
+      if (ownershipUncertain(id)) continue;
+      const links = findLinks.all(id);
+      const covered = new Set(links.map(link => link.episode_id));
+      if (covered.size && episodeIds.every(episodeId => covered.has(episodeId))) {
+        return { state: 'held', reason: 'watch_already_completed', requestId: id,
+          targetIds: links.map(link => link.id), created: false };
+      }
+    }
+    return null;
+  };
   const countRequests = db.prepare('SELECT COUNT(*) AS count FROM requests');
   const countTargets = db.prepare('SELECT COUNT(*) AS count FROM targets');
   const watchRow = db.prepare('SELECT anidb_id,kind,monitor_future,watch_closed,cancelled_ms FROM requests WHERE id=?');
@@ -250,7 +270,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       !item.monitorFuture && item.episodeIds.length === 1 && releaseMode === 'auto' &&
       initialReleaseControl === null;
     const groupRequestId = exactActiveGroupRequest(db, requesterId, item,
-      includeUngroupedReuse || reuseExact);
+      includeUngroupedReuse || reuseExact || item.kind === 'movie');
     if (groupRequestId !== null) {
       if (initialReleaseControl !== null) return held('request_exists_open_saved');
       saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId);
@@ -268,6 +288,9 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       if (otherActiveWatch.get(item.anidbId, requesterId)) {
         return held(otherWatchPaused(requesterId,item.anidbId,item.restricted)?'watch_paused_elsewhere':'already_monitored_elsewhere');
       }
+      const completed = findCompletedWatch({ requesterId, anidbId: item.anidbId,
+        episodeIds: [...item.episodeIds, ...item.announcedEpisodeIds] });
+      if (completed) return completed;
     }
     const requestId = Number(insertRequest.run(allocateDurableId(db, 'requests'), requesterId, requestKey, commandKey, item.title, item.anidbId,
       item.kind, item.episodeKey, Number(item.monitorFuture), eligibleAfterMs, nowMs, REASON).lastInsertRowid);
@@ -294,7 +317,17 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   }
 
   return {
-    ...createRequestGroupLedger(db, transact, submitRequest),
+    ...createRequestGroupLedger(db, transact, submitRequest, (id, desired, nowMs) => {
+      const current = readReleaseControl(db, id, nowMs);
+      if (current.mode === desired || current.selection || current.proposal ||
+          current.futureOnlyOptedInOn || findLinks.all(id).length !== 1) return current.mode;
+      const hasAttempts = db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_attempts'").get() &&
+        db.prepare('SELECT 1 FROM acquisition_attempts WHERE request_id=? LIMIT 1').get(id);
+      if (hasAttempts) return current.mode;
+      const next = updateReleaseControl(db, id, current.revision,
+        { mode: desired, phase: desired === 'manual' ? 'selecting' : 'consumed' }, nowMs);
+      return next.state === 'updated' ? next.control.mode : current.mode;
+    }),
     ...createReleaseDateRecheck(db, transact),
     cancelRequest({ requesterId, requestId, nowMs }) {
       if (![requesterId, requestId].every((id) => Number.isSafeInteger(id) && id > 0) ||
@@ -448,6 +481,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       }
       return Boolean(otherActiveWatch.get(anidbId, requesterId));
     },
+    findCompletedWatch,
     submit(input) { return transact(() => submitRequest(input)); },
     getRequest(requestId) {
       if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new TypeError('Invalid request ID');

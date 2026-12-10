@@ -27,6 +27,7 @@ export async function collectAniDbDetail({ anidbId, loadPage, maxPages = 20 }) {
     if(format&&currentFormat&&format!==currentFormat)return invalid;
     format??=currentFormat;
     if (result.total !== first.total || result.title !== first.title || result.kind !== first.kind ||
+        result.releaseDateSource !== first.releaseDateSource ||
         (result.airDate ?? null) !== (first.airDate ?? null) ||
         (result.endDate ?? null) !== (first.endDate ?? null) ||
         (result.episodeCount ?? null) !== (first.episodeCount ?? null) ||

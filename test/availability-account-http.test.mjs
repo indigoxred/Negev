@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {mkdtemp,rm} from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';
 import {openAccountLedger} from '../src/auth/account-ledger.mjs';
@@ -31,6 +32,19 @@ async function fixture(run){
  }finally{gate?.release?.(503);await service?.close();await rm(root,{recursive:true,force:true});}
 }
 async function prompt(promise){let timer;try{return await Promise.race([promise,new Promise(resolve=>timer=setTimeout(()=>resolve('blocked'),500))]);}finally{clearTimeout(timer);}}
+
+test('an authenticated card repaints from current proofs without running an availability check',()=>fixture(async f=>{
+ const initial=await f.get('/api/catalogue/42/presence');
+ assert.equal(initial.statusCode,200,initial.body);
+ assert.equal(initial.json().verifiedEpisodeCount,1);
+ const db=new DatabaseSync(f.dbPath);
+ try { db.prepare('DELETE FROM file_availability_proofs WHERE file_id=?').run(51); }
+ finally { db.close(); }
+ const current=await f.get('/api/catalogue/42/presence');
+ assert.equal(current.statusCode,200,current.body);
+ assert.deepEqual(current.json(),{state:'unknown',verifiedEpisodeCount:0});
+ assert.equal((await f.service.app.inject('/api/catalogue/42/presence')).statusCode,401);
+}));
 
 test('expired scope does not start an identity renewal for authenticated account and raw request reads',()=>fixture(async f=>{
  const requests=openRequestLedger(f.dbPath),saved=requests.submit({requesterId:f.owner.id,requestKey:'saved',nowMs:1000,intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:true,episodeIds:[1001,1002]}});requests.close();f.block();const prior=f.reads();

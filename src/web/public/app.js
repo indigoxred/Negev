@@ -95,8 +95,10 @@ window.addEventListener('scroll', () => {
 }, { passive: true });
 document.addEventListener('click', (event) => {
   const link = event.target.closest?.('a[href]');
-  if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey &&
-      !event.shiftKey && !event.altKey && (event.button === undefined || event.button === 0) &&
+  const followsLink = !event.defaultPrevented && !event.ctrlKey && !event.metaKey &&
+      !event.shiftKey && !event.altKey && (event.button === undefined || event.button === 0);
+  if (followsLink) routeFocus.rememberTrackedLink(link);
+  if (followsLink &&
       link?.id !== 'back-to-discover' &&
       link?.getAttribute('href') !== location.hash &&
       /^#\/(?:discover|library)(?:\?|$)/.test(link?.getAttribute('href') ?? '')) {
@@ -195,9 +197,14 @@ function renderRoute() {
   const librarySearchCleared = route.page === 'library' && !route.query &&
     previousRoute?.page === 'library' && Boolean(previousRoute.query);
   const discoverNavigation = { fromTitle: previousRoute?.page === 'title',
-    titleOriginRoute: titleOrigin?.hash, freshNavigation: freshBrowseNavigation };
+    titleOriginRoute: titleOrigin?.hash, originId: titleOrigin?.anidbId,
+    freshNavigation: freshBrowseNavigation };
   const titleBack = discoverNavigation.fromTitle && titleOrigin?.hash === location.hash &&
     !freshBrowseNavigation;
+  const page = route.page === 'admin' && state.user.role !== 'admin'
+    ? 'discover' : route.page;
+  // Capture the activating element while its originating disclosure is open.
+  routeFocus.navigate({hash:location.hash,page,anidbId:route.anidbId});
   if (renderedHash !== location.hash) {
     if (route.page === 'title' && previousRoute?.page !== 'title') {
       titleOrigin = { hash: renderedHash, anidbId: route.anidbId };
@@ -219,8 +226,6 @@ function renderRoute() {
     state.seasonalRouteKey = null;
     state.airingLoaded = false;
   }
-  const page = route.page === 'admin' && state.user.role !== 'admin'
-    ? 'discover' : route.page;
   const firstVisit=state.routePage==null;
   const returning = state.routePage !== null && state.routePage !== page;
   const focusChanged = state.focusedRequestId !== (route.requestId ?? null);
@@ -232,7 +237,6 @@ function renderRoute() {
   document.body.dataset.page = page;
   const browseDestination = browseReturnDestination(route);
   if (browseDestination) state.lastBrowseDestination = browseDestination;
-  routeFocus.navigate({hash:location.hash,page,anidbId:route.anidbId});
   for (const name of ['discover', 'airing', 'library', 'requests', 'title', 'admin']) {
     byId(`view-${name}`).hidden = name !== page;
   }

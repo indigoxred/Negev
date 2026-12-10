@@ -8,6 +8,7 @@ import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { buildStoppedTorrentAddForm } from '../src/acquisition/qbittorrent-add-form.mjs';
 import { submitStoppedCandidate } from '../src/acquisition/submit-stopped-candidate.mjs';
+import { evaluateCompletion } from '../src/acquisition/evaluate-completion.mjs';
 import { openStartQueue, createStartWorker } from '../src/acquisition/start-queue.mjs';
 
 const info = Buffer.from('d6:lengthi1000e4:name11:Example.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');
@@ -75,6 +76,64 @@ async function withAttempt(run) {
 const options = { candidate, prepared, hostPath, baseUrl: 'http://qbittorrent.internal:8080/',
   sessionId: 'syntheticSID', nowMs: 201,
   inspectMounts: async () => mounts, realpathImpl: async () => hostPath };
+
+test('safe descriptor variants keep exact downloader correspondence and never select documentation', async () => {
+  const entries = [
+    { length: 1000, path: ['Example.mkv'] },
+    { length: 0, path: ['empty.txt'] },
+    { attr: 'h', length: 20, path: ['hidden.nfo'] },
+    { length: 7, path: [Buffer.from([0x82, 0xa0])], 'path.utf-8': ['notes.txt'] },
+    { attr: 'p', length: 7, path: ['_____padding_file_0_'] },
+  ];
+  const descriptor = { ...passiveInfo, files: entries };
+  const currentHash = createHash('sha1').update(encode(descriptor)).digest('hex');
+  const currentPath = `/Downloads/negev/${currentHash}`;
+  const currentExpected = { ...prepared.expected, hash: currentHash, savePath: currentPath };
+  const currentPrepared = { state: 'prepared_stopped', expected: currentExpected,
+    form: buildStoppedTorrentAddForm({ torrentBytes: encode({ info: descriptor }),
+      savePath: currentPath, category: 'negev' }) };
+  const currentTorrent = { ...torrent, hash: currentHash, save_path: currentPath, amount_left: 1034 };
+  const fileNames = ['Example.mkv', 'empty.txt', 'hidden.nfo', 'notes.txt'];
+  for (const mismatch of [false, true]) await withAttempt(async ({ ledger, attemptId }) => {
+    let added = false, exclusions = 0;
+    const expectedFiles = fileNames.map((name, index) => ({ name, size: entries[index].length }));
+    const observed = () => expectedFiles.map((file, index) => ({
+      ...file, name: mismatch && index === 3 ? 'changed.txt' : file.name, index,
+      priority: exclusions && index > 0 ? 0 : 1, progress: 0,
+    }));
+    const result = await submitStoppedCandidate({ ...options, prepared: currentPrepared,
+      ledger, attemptId, fetchImpl: async (url, init) => {
+        const endpoint = new URL(url).pathname;
+        if (endpoint.endsWith('/version')) return new Response('v5.3.0');
+        if (endpoint.endsWith('/add')) { added = true; return new Response('Ok.'); }
+        if (endpoint.endsWith('/info')) return Response.json(added ? [currentTorrent] : []);
+        if (endpoint.endsWith('/properties')) return Response.json({ save_path: currentPath, download_path: '' });
+        if (endpoint.endsWith('/files')) return Response.json(observed());
+        if (endpoint.endsWith('/filePrio')) {
+          assert.equal(init.body.get('id'), '1|2|3');
+          assert.equal(init.body.get('priority'), '0');
+          exclusions++;
+          return new Response('Ok.');
+        }
+        throw Error(endpoint);
+      } });
+    assert.deepEqual(ledger.getTorrentSelection(attemptId).files, [...expectedFiles]
+      .sort((a, b) => a.name < b.name ? -1 : 1));
+    if (mismatch) {
+      assert.equal(result.reason, 'metainfo_manifest_mismatch');
+      assert.equal(exclusions, 0);
+      return;
+    }
+    assert.equal(result.state, 'stopped_observed', JSON.stringify(result));
+    assert.equal(exclusions, 1);
+    assert.deepEqual(result.videos, [{ index: 0, name: 'Example.mkv', size: 1000 }]);
+    const completed = observed().map(file => file.index === 0
+      ? { ...file, progress: 1, is_seed: true } : file);
+    assert.deepEqual(evaluateCompletion({ expected: currentExpected, files: completed,
+      torrent: { ...currentTorrent, state: 'stoppedUP', progress: 1, amount_left: 0 } }),
+    { state: 'complete', files: result.videos, subtitles: [] });
+  });
+});
 
 test('definitive add refusal releases claims across reopen and permits a fresh exact retry',async()=>withAttempt(async({ledger,attemptId,dbPath})=>{
  let addCalls=0;

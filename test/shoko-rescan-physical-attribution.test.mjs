@@ -18,6 +18,49 @@ import { probePureMovedFile } from '../src/acquisition/observe-pure-move-import.
 
 const processShokoRescan = options => runShokoRescan(withRescanPublicProof(options));
 
+for (const aliasFrom of ['second episode', 'basename']) {
+  test('moved-file recovery detects a competing ID nominated only by ' + aliasFrom, async () => {
+    const x = await fixture({ count: 1, episodesPerFile: 2 });
+    try {
+      const [video] = x.files;
+      const anime = path.join(x.root, 'Anime');
+      const basename = path.posix.basename(video.name);
+      const moved = path.join(anime, basename);
+      const sourcePath = `/pure/Import/negev-${x.attemptId}-${'a'.repeat(16)}/${video.name}`;
+      await mkdir(anime);
+      await rename(path.join(x.root, 'original.mkv'), moved);
+      await link(moved, path.join(anime, 'duplicate.mkv'));
+      const providerRow = (ID, filePath) => ({
+        ID, Size: video.size,
+        Locations: [{ AbsolutePath: filePath, IsAccessible: true }],
+        SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 },
+          EpisodeIDs: video.episodeIds.map(AniDB => ({ AniDB })) }],
+      });
+      const first = providerRow(81, `/pure/Anime/${basename}`);
+      const second = providerRow(82, '/pure/Anime/duplicate.mkv');
+      const initial = aliasFrom === 'basename' ? [{
+        ...first, Locations: [{ AbsolutePath: sourcePath, IsAccessible: false }],
+      }] : [];
+      const nowMs = 1_000_000;
+      const [item] = x.rescan.listDue({ nowMs });
+      const result = await processShokoRescan({ item, ledger: x.rescan, nowMs,
+        importRoot: path.join(x.root, 'Import'), shokoMount: { localRoot: x.root, appRoot: '/pure' },
+        readQueue: async () => ({ state: 'queue_idle_unverified' }),
+        readFile: async input => input.sourcePath === sourcePath ? initial
+          : aliasFrom === 'basename' ? [providerRow(82, `/pure/Anime/${basename}`)] : [],
+        findFileIds: async ({ episodeId }) => aliasFrom === 'second episode' && episodeId === video.episodeIds[1]
+          ? [81, 82] : [81],
+        readFileById: async ({ fileId }) => fileId === 81 ? first
+          : aliasFrom === 'basename' ? providerRow(82, `/pure/Anime/${basename}`) : second,
+        rescan: async () => assert.fail('unexpected rescan'),
+        verifyPlex: async ({ fileId }) => ({ state: 'available', fileId }),
+      });
+      assert.equal(result.state, 'rescan_unresolved');
+      assert.equal(x.rescan.getFile(x.attemptId, video.name), null);
+    } finally { await x.close(); }
+  });
+}
+
 for (const nomination of ['ambiguous', 'original only', 'empty', 'unavailable', 'over limit']) {
   test(`a basename match requires complete episode nominations: ${nomination}`, async () => {
     const x = await fixture({ count: 1 });
@@ -358,7 +401,8 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
   'unreadable_sibling','truncated_path','provider_failure','wrong_link','location_revision',
   'source_moved_duplicate','source_present_duplicate','source_moved_unique',
   'source_present_unique','source_episode_unavailable','source_restart_duplicate',
-  'source_legacy_plex_duplicate','source_plex_resume','source_same_turn_duplicate']) {
+  'source_legacy_plex_duplicate','source_plex_resume','source_plex_resume_changed',
+  'source_plex_resume_competitor','source_plex_resume_slow','source_same_turn_duplicate','source_same_turn_plex_changed']) {
   test(`production rescan adapter retains exact physical recovery evidence: ${scenario}`,async()=>{
     const x=await fixture({count:1});
     try {
@@ -368,7 +412,11 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
       const restartSource = scenario === 'source_restart_duplicate';
       const lateSource = scenario === 'source_same_turn_duplicate';
       const legacyPlex = scenario === 'source_legacy_plex_duplicate';
-      const resumePlex = scenario === 'source_plex_resume';
+      const resumePlex = scenario.startsWith('source_plex_resume');
+      const resumeChanged = scenario === 'source_plex_resume_changed';
+      const resumeSlow = scenario === 'source_plex_resume_slow';
+      const resumeCompetitor = scenario === 'source_plex_resume_competitor';
+      const mutateInPlex = scenario === 'source_same_turn_plex_changed';
       const sourcePath = `/pure/Import/negev-${x.attemptId}-${'a'.repeat(16)}/${video.name}`;
       const sourcePresent = scenario.startsWith('source_present_');
       const localSource = path.join(x.root, ...sourcePath.split('/').slice(2));
@@ -392,7 +440,8 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
           .map(AbsolutePath=>({FileID:81,AbsolutePath,IsAccessible:true})),
         SeriesIDs:[{SeriesID:{ID:99,AniDB:scenario==='wrong_link'?43:42},EpisodeIDs:[{AniDB:1001}]}]};
       const sibling = { ...raw, ID: 82, Locations: [
-        { FileID: 82, AbsolutePath: duplicate ? '/pure/Anime/alias.mkv' : '/pure/offline.mkv', IsAccessible: duplicate },
+        { FileID: 82, AbsolutePath: duplicate || resumeCompetitor ? '/pure/Anime/alias.mkv' : '/pure/offline.mkv',
+          IsAccessible: duplicate || resumeCompetitor },
         ...(restartSource || lateSource ? [{ FileID: 82, AbsolutePath: sourcePath, IsAccessible: true }] : []),
       ] };
       let episodeReads = 0, sourceReads = 0, basenameReads = 0, clock = 1_000_000;
@@ -428,7 +477,7 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
             if(url.pathname==='/api/v3/File/PathEndsWith') {
               const lookup = url.searchParams.get('path');
               if (restartSource && lookup === sourcePath && ++sourceReads === 1) clock += 8100;
-              if (resumePlex && lookup === '/' + path.basename(video.name) && ++basenameReads === 2) clock += 8100;
+              if (resumePlex && lookup === '/' + path.basename(video.name) && (++basenameReads === 2 || resumeSlow && basenameReads > 2)) clock += 8100;
               return Response.json(source && lookup === sourcePath
                 ? [raw, ...((restartSource && clock >= 1_060_000 || lateSource && exactReads > 0) ? [sibling] : [])] :
                 scenario==='truncated_path' && lookup==='/' + path.basename(video.name)
@@ -438,7 +487,7 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
               exactReads++;
               const fileId = Number(url.pathname.split('/').at(-1));
               if (changesLocation) clock += 8100;
-              return fileId === 81 || scenario === 'offline_sibling' || changesLocation || duplicate
+              return fileId === 81 || scenario === 'offline_sibling' || changesLocation || duplicate || resumeCompetitor
                 ? Response.json(currentFile(fileId)) : new Response(null, { status: 503 });
             }
             if (url.pathname === '/api/v3/Episode/AniDB/1001/Episode') {
@@ -446,12 +495,23 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
               return ['provider_failure', 'source_episode_unavailable'].includes(scenario)
                 ? new Response(null, { status: 503 }) :
                 Response.json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 1001 }, Files: [currentFile(81),
-                  ...(duplicate && !restartSource && !lateSource || ['offline_sibling', 'unreadable_sibling', 'location_revision'].includes(scenario)
+                  ...(duplicate && !restartSource && !lateSource || resumeCompetitor && clock >= 1_060_000 ||
+                    ['offline_sibling', 'unreadable_sibling', 'location_revision'].includes(scenario)
                     ? [currentFile(82)] : [])] });
             }
             throw Error('Unexpected read '+url.pathname);
-          },observePublicTarget:async target=>{proofs.push(target);return observeKnownCardAvailability({target,shoko,plex,
-            publicLibraryIds:[102],shokoMount:{appRoot:'/pure',localRoot:x.root},plexMount:{appRoot:'/plex',localRoot:x.root}});}});
+          },observePublicTarget:async target=>{proofs.push(target);const proof=await observeKnownCardAvailability({target,shoko,plex,
+            publicLibraryIds:[102],shokoMount:{appRoot:'/pure',localRoot:x.root},plexMount:{appRoot:'/plex',localRoot:x.root}});
+            if(mutateInPlex){await writeFile(imported,Buffer.alloc(video.size,9));await utimes(imported,1700000000,1700000000);}
+            return proof;}});
+        if(mutateInPlex){
+          const [item]=x.rescan.listDue({nowMs:clock});
+          const result=await stages(x.rescan).processRescan({item});
+          assert.notEqual(result.state,'linked');
+          assert.equal(x.rescan.listReviewNeeded()[0].reason,'shoko_file_changed');
+          assert.equal(proofs.length,1);
+          return;
+        }
         if (changesLocation) {
           let result;
           for (let turn = 0; turn < 14; turn++) {
@@ -475,14 +535,25 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
           await stages(x.rescan).processRescan({ item });
           assert.equal(x.rescan.getFile(x.attemptId, video.name)?.fileId, 81);
           assert.equal(proofs.length, 0);
+          if (resumeChanged) {
+            await writeFile(imported, Buffer.alloc(video.size, 9));
+            await utimes(imported, 1700000000, 1700000000);
+          }
+          if (resumeCompetitor) await link(imported, path.join(dir, 'alias.mkv'));
           clock += 60_000;
           const ledger = openShokoRescanLedger(x.dbPath);
           try {
             const [resumed] = ledger.listDue({ nowMs: clock });
-            assert.equal((await stages(ledger).processRescan({ item: resumed })).state, 'linked');
+            let outcome = await stages(ledger).processRescan({ item: resumed });
+            if (resumeCompetitor && outcome.state === 'awaiting_shoko') {
+              clock += 60_000;
+              outcome = await stages(ledger).processRescan({ item: ledger.listDue({ nowMs: clock })[0] });
+            }
+            if (resumeChanged) assert.notEqual(outcome.state, 'linked');
+            else assert.equal(outcome.state, resumeCompetitor ? 'rescan_unresolved' : 'linked');
           } finally { ledger.close(); }
-          assert.equal(exactReads, 1);
-          assert.equal(proofs.length, 1);
+          assert.ok(episodeReads >= 3, 'the resumed proof must reread current nominations');
+          assert.equal(proofs.length, resumeChanged || resumeCompetitor ? 0 : 1);
           assert.equal(scans, 0);
           return;
         }
@@ -540,6 +611,7 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
 }
 
 async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 12,
+  episodesPerFile = 1,
   physicalFileCount = 1, publishedName } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-rescan-'));
   const dbPath = path.join(root, 'state.sqlite');
@@ -547,7 +619,7 @@ async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 
   const submitted = requests.submit({ requesterId: 1, requestKey: 'pack',
     nowMs: 100, intent: { state: 'ready', anidbId: 42,
       kind: 'series', monitorFuture: false,
-      episodeIds: Array.from({ length: count }, (_, i) => 1001 + i) } });
+      episodeIds: Array.from({ length: count * episodesPerFile }, (_, i) => 1001 + i) } });
   requests.close();
   const acquisition = openAcquisitionLedger(dbPath);
   const moves = openPureMoveLedger(dbPath);
@@ -556,7 +628,7 @@ async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 
   const candidate = { indexerId: 7, guid: 'pack' };
   const files = Array.from({ length: count }, (_, i) => ({
     name: `group/episode-${String(i + 1).padStart(2, '0')}.mkv`,
-    size: 1000 + i, episodeIds: [1001 + i],
+    size: 1000 + i, episodeIds: Array.from({ length: episodesPerFile }, (_, j) => 1001 + i * episodesPerFile + j),
     dev: '1', ino: String(i + 2), mtimeNs: '3', ...(i === 0 && publishedName ? { publishedName } : {}),
   }));
   const { attemptId } = acquisition.reserve({ requestId: submitted.requestId,

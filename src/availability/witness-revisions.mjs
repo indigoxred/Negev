@@ -54,6 +54,23 @@ export function createWitnessRevisions(db) {
     DO UPDATE SET ${column}=excluded.${column}`);
   const publishMultipart = setMultipartVersion('published');
   const withdrawMultipart = setMultipartVersion('withdrawn');
+  let candidateCardsChanged;
+  const splitCandidatesChanged = (parts, version) => {
+    if (!parts[0]?.splitEpisode || !Number.isSafeInteger(version)) return false;
+    if (!candidateCardsChanged) {
+      const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plex_part_candidates'").get();
+      if (!exists) return false;
+      candidateCardsChanged = db.prepare(`SELECT 1 FROM plex_part_candidates p
+        JOIN plex_card_observations c ON c.library_id=p.library_id AND c.rating_key=p.rating_key
+        JOIN availability_witness_revisions w ON w.kind='card'
+          AND w.source_id=p.library_id AND w.card_id=p.rating_key
+        WHERE p.library_id=? AND p.file_size=? AND c.kind='episode' AND w.version>?
+        AND p.rating_key NOT IN (SELECT value FROM json_each(?)) LIMIT 1`);
+    }
+    const ratings=JSON.stringify(parts.map(part=>part.ratingKey));
+    return parts.some(part=>candidateCardsChanged.get(part.libraryId,
+      Number(part.storageKey.split(':').at(-1)),version,ratings));
+  };
   const partKey = part => [part.libraryId ?? null, part.ratingKey ?? null, part.partId ?? null];
   const partVersion = db.prepare(`SELECT published,changed FROM availability_plex_part_revisions
     WHERE library_id=? AND rating_key=? AND part_id=?`);
@@ -63,6 +80,7 @@ export function createWitnessRevisions(db) {
   const publishPart = setPartVersion('published');
   const changePart = setPartVersion('changed');
   return {version:()=>current.get().version,
+    splitCandidatesChanged,
     fileVersion:id=>fileRevision.get(id)?.version??0,
     // Identical refreshes fence stale replies without invalidating the
     // existing positive witness or its semantic mutation revision.

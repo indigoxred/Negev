@@ -5,6 +5,7 @@ import { createCatalogueReadPacer } from './search-pages.mjs';
 // Owns tracking preference serialization, controls and tracked title rendering. Construction does not register event handlers.
 export function createTrackingController({ api, applyAdultVisibility, byId, element, loadAiring, markAdult, message, sessionResponses, state, titleLabel = (item,options)=>element(options.tag,item.title,options.className), document = globalThis.document, displayPacer = createCatalogueReadPacer({ burst: 4 }) }) {
   const pendingDisplay = new Map();
+  let trackedWindow = null;
   let trackingPrefsPromise = null;
 
   let trackingSaving = false;
@@ -140,15 +141,22 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     if (!list || !panel || !state.airingPreferences) return;
     const ids = state.airingPreferences.trackedAnidbIds;
     byId('tracked-count').textContent = `(${ids.length})`;
+    const userId = state.user?.id, session = sessionResponses.current();
+    const sameViewer = trackedWindow?.session === session && trackedWindow.userId === userId;
+    const viewKey = JSON.stringify([ids, state.preferEnglish, state.showChinese, state.showAdult,
+      state.user?.adultAllowed, panel.open]);
+    if (sameViewer && trackedWindow.viewKey === viewKey && trackedWindow.first === list.children[0] &&
+        trackedWindow.count === list.children.length) return;
+    const retainedCount = sameViewer ? trackedWindow.shown : 0;
     list.replaceChildren();
     if (!ids.length) {
       list.append(element('p', 'No titles tracked yet. Search or browse, then choose Track this title.', 'muted'));
+      trackedWindow = { session, userId, viewKey, shown: 0, first: list.children[0], count: 1 };
       return;
     }
     let shown = 0;
-    const appendPage = () => {
-      const end = Math.min(shown + 20, ids.length);
-      const userId = state.user?.id, session=sessionResponses.current();
+    const appendPage = (count = 20) => {
+      const end = Math.min(shown + count, ids.length);
       for (const id of ids.slice(shown, end)) {
         const known = state.searchItems.get(id);
         const title = known?.title && !/^Anime \d+$/.test(known.title)
@@ -180,12 +188,14 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
                 ...(typeof display.restricted==='boolean'?{adult:display.restricted}:{}) };
               const label = titleLabel(hydrated,{tag:'a',className:'text-link'});
               label.href = titleRoute(id);
+              const focused = document.activeElement === link;
               link.replaceWith(label);
               link = label;
               row.querySelector('[data-track-id]').dataset.trackTitle = display.title;
               state.searchItems.set(id, hydrated);
               markAdult(row, hydrated);
               applyAdultVisibility();
+              if (focused && !row.hidden) label.focus({ preventScroll: true });
               updateTrackControls();
             } catch {
               if (visible()) retry.hidden = false;
@@ -203,8 +213,9 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
         more.addEventListener('click', () => { more.remove(); appendPage(); });
         list.append(more);
       }
+      trackedWindow = { session, userId, viewKey, shown, first: list.children[0], count: list.children.length };
     };
-    appendPage();
+    appendPage(Math.max(retainedCount, 20));
   }
 
   const handleViewModeChange = async (event) => {
@@ -228,6 +239,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
   };
   function resetTracking() {
     trackingPrefsPromise = null;
+    trackedWindow = null;
     displayPacer.cancelSuperseded?.();
     pendingDisplay.clear();
     trackingPreferencesRevision++;

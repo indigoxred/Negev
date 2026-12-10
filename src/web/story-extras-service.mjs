@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { prepareStoryExtra } from '../requests/story-extras.mjs';
 import { MAX_INDIVIDUAL_EXTRAS, seasonExtraWorkKey } from './public/season-extra-catalogue.mjs';
 
-const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_elsewhere', 'already_available']);
+const seasonAlreadySatisfied = new Set(['already_monitored', 'already_monitored_elsewhere', 'already_available',
+  'watch_already_completed']);
 const held = (reason, unavailable = false) => ({ state: 'held', reason, unavailable });
 const exactKey = row => `${row.anidbId}:${row.episodeId}`;
 
@@ -40,8 +41,10 @@ export function createStoryExtrasService({
         ? { parentFutureMode: parentControl.mode } : {}),
       parentNeedsReleaseChoice: parentControl?.mode === 'manual' && parentControl.phase === 'selecting',
       extras: group.extras.map(row => {
-        const { anidbId, episodeId, title, label, kind, requestId, mode, eligibleAfterMs } = row;
+        const { anidbId, episodeId, title, label, kind, requestId, eligibleAfterMs } = row;
         const request = requestId ? requests.getRequest(requestId) : null;
+        const control = request ? requests.getReleaseControl(requestId, now()) : null;
+        const mode = control?.mode ?? row.mode;
         const available = recentlyAvailable(row);
         let status;
         if (available) status = 'available';
@@ -53,7 +56,7 @@ export function createStoryExtrasService({
             row.packAttemptId && row.packStatus !== 'skipped') status = 'in_progress';
         else if (row.availability === 'pending_verification') status = 'awaiting_release_details';
         else if (row.availability === 'available' || !requestId) status = 'pending_verification';
-        else if (mode === 'manual' && requests.getReleaseControl(requestId, now()).phase === 'selecting') {
+        else if (mode === 'manual' && control?.phase === 'selecting') {
           status = 'manual_required';
         } else status = row.availability === 'in_progress' ? 'in_progress' : 'queued';
         return { anidbId, episodeId, title, label, kind, requestId, mode, eligibleAfterMs,

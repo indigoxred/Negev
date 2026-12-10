@@ -3,6 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { openAccountLedger } from '../src/auth/account-ledger.mjs';
+import { deleteAccount } from '../src/auth/delete-account.mjs';
+import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { reserveMissingTargets } from '../src/acquisition/reserve-missing-targets.mjs';
@@ -13,16 +18,26 @@ const file = { fileId: 91, anidbId: 42, episodeIds: [1001],
   coverage: [{ episodeId: 1001, start: 0, end: 100 }], storageKey: 'same-video' };
 const part = { storageKey: 'same-video', libraryId: 102, readable: true };
 
-async function withLedgers(run, kind = 'series') {
+async function withLedgers(run, kind = 'series', withMember = false) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-missing-'));
   const dbPath = path.join(dir, 'state.sqlite');
-  const requests = openRequestLedger(dbPath);
-  const saved = requests.submit({ requesterId: 1, requestKey: 'missing-gate', nowMs: 10,
-    intent: { state: 'ready', anidbId: 42, kind, monitorFuture: false,
-      episodeIds: [1001, 1002] } });
-  const acquisitions = openAcquisitionLedger(dbPath);
-  try { await run({ request: requests.getRequest(saved.requestId), acquisitions }); }
-  finally { acquisitions.close(); requests.close(); await rm(dir, { recursive: true, force: true }); }
+  let requests, acquisitions;
+  async function runFixture({admin, member, removeMember} = {}) {
+    requests = openRequestLedger(dbPath);
+    const saved = requests.submit({ requesterId: admin?.id ?? 1, requestKey: 'missing-gate', nowMs: 10,
+      intent: { state: 'ready', anidbId: 42, kind, monitorFuture: false, episodeIds: [1001, 1002] } });
+    acquisitions = openAcquisitionLedger(dbPath);
+    await run({ request: requests.getRequest(saved.requestId), acquisitions, requests, dbPath,
+      account: member, removeMember });
+  }
+  try {
+    if (withMember) await withReplacementMember(dbPath, runFixture);
+    else await runFixture();
+  } finally {
+    acquisitions?.close();
+    requests?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 function evidence(overrides = {}) {
@@ -369,3 +384,152 @@ test('reservation time follows the absence observation and the awaited final pre
       ...check, searchStartedMs: 104, emptyQuerySinceMs: 104,
     }), 1);
   }));
+async function withReplacementMember(dbPath, run) {
+  const accounts = openAccountLedger(dbPath, { now: () => 100 });
+  try {
+    const admin = await accounts.bootstrapAdmin({ username: 'ReviewAdmin', password: 'local-admin-fixture-pass' });
+    const invite = accounts.createInvite({ adminUserId: admin.id, expiresMs: 100_000 });
+    const member = await accounts.registerInvite({ code: invite.code, username: 'ReviewMember',
+      password: 'local-member-fixture-pass' });
+    await run({ admin, member, removeMember() {
+      assert.equal(accounts.setDisabled({ adminUserId: admin.id, userId: member.id, disabled: true }).state, 'updated');
+      assert.equal(deleteAccount(dbPath, { adminUserId: admin.id, userId: member.id }).state, 'deleted');
+    } });
+  } finally { accounts.close(); }
+}
+
+const authorizeReplacement = async () => ({ state: 'authorized', restricted: false });
+
+for (const refused of [false, true])
+test(`a settled published claim keeps its withdrawal when the replacement member is deleted (refused=${refused})`, async () =>
+  withLedgers(async ({ request, acquisitions, requests, dbPath, account, removeMember }) => {
+    const originalHash = 'a'.repeat(40);
+    const otherHash = 'b'.repeat(40);
+    const scope = [1001, 1002];
+    const second = requests.submit({ requesterId: account.id, requestKey: 'redownload', nowMs: 12,
+      intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] } });
+    const old = acquisitions.reserve({ requestId: request.id, candidate, episodeIds: scope, nowMs: 20, restricted: false });
+    assert.equal(old.state, 'reserved', JSON.stringify(old));
+    openPureMoveLedger(dbPath).close();
+    openShokoRescanLedger(dbPath).close();
+    const db = new DatabaseSync(dbPath);
+    db.prepare("UPDATE acquisition_attempts SET status='torrent_observed',expected_hash=?,torrent_hash=? WHERE id=?")
+      .run(originalHash, originalHash, old.attemptId);
+    db.prepare("INSERT INTO acquisition_starts (attempt_id,torrent_hash,manifest_digest,status,created_ms,updated_ms) VALUES (?,?,?,'started_observed',21,22)")
+      .run(old.attemptId, originalHash, 'c'.repeat(64));
+    db.prepare("INSERT INTO pure_move_intents VALUES (?,?,?,?, 'published_observed', 23,24)")
+      .run(old.attemptId, originalHash, 'd'.repeat(64), '{}');
+    db.prepare("INSERT INTO shoko_rescan_attempts VALUES (?,'pending',25,25)").run(old.attemptId);
+    const ledger = openAcquisitionLedger(dbPath);
+    const alternate = { indexerId: 7, guid: 'different-file-descriptor' };
+    const member = requests.getRequest(second.requestId);
+    const episodeIds = [1001];
+    const inspect = () => ledger.inspectCandidateTargets({ requestId: member.id, candidate: alternate, episodeIds });
+    const attempt = readEvidence => reserveMissingTargets({ request: member, candidate: alternate,
+      episodeIds, readEvidence, publicLibraryIds: [102], ledger, now: () => 101, authorizeRequest: authorizeReplacement,
+      beforeReserve: async () => ({ state: 'ready' }), preparedHash: otherHash, claimPreparedTorrent: true,
+      plannedFiles: [{ name: 'Example - 01.mkv', size: 1024, episodeIds }] });
+    try {
+      assert.equal(inspect().state, 'skip_active');
+      db.prepare("UPDATE shoko_rescan_attempts SET status='done' WHERE attempt_id=?").run(old.attemptId);
+      assert.equal(inspect().state, 'eligible');
+      const unknown = await attempt(async () => evidence({ episodeIds, plex: { state: 'unavailable' } }));
+      assert.equal(unknown.reason, 'target_not_proven_missing');
+      const exists = await attempt(async () => evidence({ episodeIds,
+        shoko: { state: 'ok', complete: true, files: [file] },
+        plex: { state: 'ok', complete: true, sourceVerified: true, libraryIds: [102], parts: [part] } }));
+      assert.equal(exists.reason, 'target_already_available');
+      const saved = await attempt(async () => evidence({ episodeIds }));
+      assert.equal(saved.state, 'reserved');
+      if (refused) {
+        assert.equal(ledger.beginDispatch({ attemptId: saved.attemptId, nowMs: 102, restricted: false }).sendNow, true);
+        assert.equal(ledger.rejectDispatch({ attemptId: saved.attemptId, candidate: alternate, hash: otherHash,
+          nowMs: 103, httpStatus: 403 }).state, 'dispatch_rejected');
+      }
+      removeMember();
+      const reopened = openAcquisitionLedger(dbPath);
+      try {
+        assert.equal(reopened.getAttempt(saved.attemptId), null);
+        assert.equal(requests.getRequest(member.id), null);
+        assert.deepEqual(db.prepare('SELECT episode_id,active FROM acquisition_target_claims WHERE attempt_id=? ORDER BY episode_id')
+          .all(old.attemptId).map(row => [row.episode_id, row.active]), [[1001, 0], [1002, 1]]);
+        const receipt = db.prepare('SELECT * FROM acquisition_published_claim_replacements WHERE previous_attempt_id=?').get(old.attemptId);
+        assert.deepEqual({ ...receipt }, { previous_attempt_id: old.attemptId, episode_id: 1001,
+          replacement_attempt_id: null, confirmed_missing_ms: 100 });
+      } finally { reopened.close(); }
+      assert.equal(ledger.getAttempt(old.attemptId).status, 'torrent_observed');
+    } finally { ledger.close(); db.close(); }
+  }, 'series', true));
+for (const throughMirror of [false, true])
+  test(`a completed hash can serve only a proven unselected subset after downloader absence (mirror=${throughMirror})`, async () =>
+  withLedgers(async ({ request, acquisitions, requests, dbPath, account, removeMember }) => {
+    const hash = 'a'.repeat(40);
+    const first = { name: 'Pack/E01.mkv', size: 1024, episodeIds: [1001] };
+    const second = { name: 'Pack/E02.mkv', size: 2048, episodeIds: [1002] };
+    const original = acquisitions.reserve({ requestId: request.id, candidate, episodeIds: [1001], nowMs: 20, restricted: false });
+    assert.equal(original.state, 'reserved', JSON.stringify(original));
+    const old = original.attemptId;
+    assert.equal(acquisitions.bindPreparedTorrent({ attemptId: old, candidate, hash, nowMs: 21 }).state, 'prepared');
+    acquisitions.recordFilePlan({ attemptId: old, hash, plannedFiles: [first], nowMs: 22 });
+    acquisitions.recordTorrentSelection({ attemptId: old, hash, files: [first, second], excludedFileNames: [second.name], nowMs: 23 });
+    acquisitions.beginDispatch({ attemptId: old, nowMs: 24, restricted: false });
+    acquisitions.recordTorrent({ attemptId: old, hash, nowMs: 25 });
+    const next = requests.submit({ requesterId: account.id, requestKey: 'remaining-pack', nowMs: 26,
+      intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1002] } });
+    const member = requests.getRequest(next.requestId);
+    openPureMoveLedger(dbPath).close();
+    openShokoRescanLedger(dbPath).close();
+    const db = new DatabaseSync(dbPath);
+    const successor = throughMirror ? { indexerId: 9, guid: 'mirror' } : candidate;
+    const input = { request: member, candidate: successor, episodeIds: [1002], preparedHash: hash,
+      plannedFiles: [second], claimPreparedTorrent: true, readEvidence: async () => evidence({ episodeIds: [1002] }),
+      publicLibraryIds: [102], ledger: acquisitions, now: () => 101, authorizeRequest: authorizeReplacement };
+    try {
+      const absent = async () => ({ state: 'ready', absentTorrentHash: hash, observedAtMs: 100 });
+      assert.equal((await reserveMissingTargets({ ...input, beforeReserve: absent })).state, 'held');
+      db.prepare("INSERT INTO acquisition_starts (attempt_id,torrent_hash,manifest_digest,status,created_ms,updated_ms) VALUES (?,?,?,'started_observed',27,28)")
+        .run(old, hash, 'c'.repeat(64));
+      db.prepare("INSERT INTO pure_move_intents VALUES (?,?,?,?, 'published_observed', 29,30)")
+        .run(old, hash, 'd'.repeat(64), '{}');
+      db.prepare("INSERT INTO shoko_rescan_attempts VALUES (?,'done',31,31)").run(old);
+      assert.equal((await reserveMissingTargets({ ...input, beforeReserve: async () => ({ state: 'ready' }) })).state, 'held');
+      assert.equal((await reserveMissingTargets({ ...input, beforeReserve: absent,
+        plannedFiles: [{ ...first, episodeIds: [1002] }] })).state, 'held');
+      const reopened = openAcquisitionLedger(dbPath);
+      try {
+        const result = await reserveMissingTargets({ ...input, ledger: reopened, beforeReserve: absent });
+        assert.equal(result.state, 'reserved', JSON.stringify(result));
+        assert.equal(reopened.bindPreparedTorrent({ attemptId: result.attemptId, candidate: successor, hash, nowMs: 102 }).state, 'prepared');
+        assert.equal((await reserveMissingTargets({ ...input, ledger: reopened,
+          candidate: throughMirror ? candidate : { indexerId: 9, guid: 'mirror' }, beforeReserve: absent })).state, 'held');
+        assert.deepEqual(reopened.getAttempt(old).episodeIds, [1001]);
+        assert.deepEqual(reopened.getAttempt(result.attemptId).episodeIds, [1002]);
+        assert.equal(reopened.beginDispatch({ attemptId: result.attemptId, nowMs: 103, restricted: false }).sendNow, true);
+        assert.equal(reopened.rejectDispatch({ attemptId: result.attemptId, candidate: successor, hash,
+          nowMs: 104, httpStatus: 403 }).state, 'dispatch_rejected');
+        const afterRefusal = openAcquisitionLedger(dbPath);
+        try {
+          const retried = await reserveMissingTargets({ ...input, ledger: afterRefusal,
+            beforeReserve: async () => ({ state: 'ready', absentTorrentHash: hash, observedAtMs: 106 }),
+            now: () => 107 });
+          assert.equal(retried.state, 'reserved', JSON.stringify(retried));
+          assert.notEqual(retried.attemptId, result.attemptId);
+          assert.equal(afterRefusal.bindPreparedTorrent({ attemptId: retried.attemptId,
+            candidate: successor, hash, nowMs: 108 }).state, 'prepared');
+          if (throughMirror) {
+            assert.equal(afterRefusal.beginDispatch({ attemptId: retried.attemptId, nowMs: 109, restricted: false }).sendNow, true);
+            assert.equal(afterRefusal.rejectDispatch({ attemptId: retried.attemptId, candidate: successor,
+              hash, nowMs: 110, httpStatus: 403 }).state, 'dispatch_rejected');
+          }
+          removeMember();
+          assert.equal(afterRefusal.getAttempt(result.attemptId), null);
+          assert.equal(afterRefusal.getAttempt(retried.attemptId), null);
+          assert.equal(requests.getRequest(member.id), null);
+          assert.equal(db.prepare('SELECT COUNT(*) AS count FROM acquisition_completed_hash_reuses WHERE request_id=?')
+            .get(member.id).count, 0);
+          assert.deepEqual(afterRefusal.getTorrentSelection(old).excludedFileNames, [second.name]);
+          assert.equal(afterRefusal.getAttempt(old).status, 'torrent_observed');
+        } finally { afterRefusal.close(); }
+      } finally { reopened.close(); }
+    } finally { db.close(); }
+  }, 'series', true));

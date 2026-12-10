@@ -6,10 +6,13 @@ const listeners = [];
 const nodes = new Map();
 function node(id) {
   if (nodes.has(id)) return nodes.get(id);
-  const value = { id, dataset: {}, style: {}, hidden: false, value: '', textContent: '',
+  const value = { id, dataset: {}, style: {}, hidden: false, value: '', textContent: '', children: [],
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
     addEventListener(type, callback) { listeners.push({ target: id, type, callback }); },
-    setAttribute() {}, removeAttribute() {}, append() {}, prepend() {}, replaceChildren() {},
+    setAttribute() {}, removeAttribute() {},
+    append(...children) { this.children.push(...children); },
+    prepend(...children) { this.children.unshift(...children); },
+    replaceChildren(...children) { this.children = children; },
     querySelectorAll() { return []; }, querySelector(selector) { return selector === 'span' ? node(`${id}-span`) : null; },
     reset() {}, focus() {}, close() {}, remove() {}, scrollIntoView() {},
     cloneNode() { return node(`clone-${nodes.size}`); },

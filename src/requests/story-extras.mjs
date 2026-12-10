@@ -6,6 +6,7 @@ import { filmComponent } from '../web/public/film-editions.mjs';
 import { describeSeasonSpecial } from '../web/public/season-extra-catalogue.mjs';
 import { planRequest } from './plan-request.mjs';
 import { requestReleaseState } from './request-release-state.mjs';
+import { regularEpisodeCanRelease } from './regular-episode-release.mjs';
 
 const formats = new Map([
   ['OVA', 'ova'], ['Web', 'ona'], ['Movie', 'movie'], ['TV Special', 'special'],
@@ -102,7 +103,9 @@ async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEp
     if (entry?.type !== 'Episode') return true;
     // Completion can supply a missing regular episode date only once the
     // full roster has been compared with AniDB's stated episode count.
-    return page.kind === 'series' ? exactDate(entry.airDate) : Boolean(entry.airDate);
+    return page.kind === 'series'
+      ? entry.airDate != null && (!parsePartialDate(entry.airDate) || exactDate(entry.airDate))
+      : Boolean(entry.airDate);
   });
   if (page.complete === true || missing.length === 0 && hasEnoughEvidence()) return { detail: page, episodes };
   // Exact reads save the whole-title walk for narrow selections. A missing
@@ -191,11 +194,7 @@ export async function checkDirectStoryRelease({ detail: first, episodeIds, loadP
     const episode = episodes.get(id);
     if (!['Episode', 'Special'].includes(episode?.type)) return { state: 'held', reason: 'target_missing' };
     if (episode.type === 'Episode' && detail.kind === 'series') {
-      const date = parsePartialDate(episode.airDate);
-      const titleStart = parsePartialDate(detail.airDate);
-      if ((date && date.last > today) || (titleStart && titleStart.first > today) ||
-          (episode.airDate != null && !date) ||
-          ((!date || date.first !== date.last) && requestReleaseState(detail, today) !== 'completed')) {
+      if (!regularEpisodeCanRelease(detail, episode, today)) {
         return { state: 'held', reason: 'episode_not_aired' };
       }
       continue;
@@ -253,7 +252,7 @@ function storyLabel(detail, episode, ownSeason) {
   return raw || (detail.kind === 'movie' ? detail.title.trim() : `Episode ${episode.number}`);
 }
 
-export function createStoryExtrasReader({ loadPage, readRelations, today, recentlyAvailable }) {
+export function createStoryExtrasReader({ loadPage, readRelations, today, recentlyAvailable, recentlyAvailableIds }) {
   return async ({ anidbId, mayRead, selectedIds = null, allowRestricted = true }) => {
     const load = id => collectAniDbDetail({ anidbId: id, loadPage });
     const season = await load(anidbId);
@@ -269,11 +268,14 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
       // AniDB can list a full film alongside the numbered entries of its
       // split edition. One component does not satisfy a selected film.
       const episodes = entries.filter(episode => !movieComponent(detail, episode));
+      if (!episodes.length) return [];
+      const verifiedIds = recentlyAvailableIds ? await recentlyAvailableIds(detail.anidbId) : null;
       const classifications = new Map(ownSeason ? episodes.map(episode =>
         [episode.id, describeSeasonSpecial(detail.anidbId, episode)]) : []);
       const numberedWorks = ownSeason && detail.kind === 'series' ? numberedSpecialWorks(episodes) : new Map();
       return Promise.all(episodes.map(async episode => {
-        const available = await recentlyAvailable({ anidbId: detail.anidbId, episodeId: episode.id });
+        const available = verifiedIds ? verifiedIds.has(episode.id)
+          : await recentlyAvailable({ anidbId: detail.anidbId, episodeId: episode.id });
         const plan = available ? null : planStoryExtraRelease(detail, episode, currentDate);
         const classification = classifications.get(episode.id);
         const work = !classification?.work && !classification?.presentation && numberedWorks.get(episode.id);
@@ -301,23 +303,22 @@ export function createStoryExtrasReader({ loadPage, readRelations, today, recent
       edges.every(row => isSideStoryRelation(row.relation)) &&
       (selectedIds === null || selectedIds.includes(id))).map(([id]) => id);
     let relatedIncomplete = related.incomplete === true;
-    for (let index = 0; index < sideStories.length; index += 4) {
-      const rows = await Promise.all(sideStories.slice(index, index + 4).map(async id => {
-        if (!await mayRead(id)) return [];
-        const detail = await load(id);
-        if (!safeDetail(detail)) {
-          relatedIncomplete = true;
-          return [];
-        }
-        if (detail.restricted && !allowRestricted) return [];
-        const kind = formats.get(detail.format);
-        if (!kind) return [];
-        details.set(id, detail);
-        const options = await collect(detail, kind, 'SideStory');
-        if (detail.kind === 'movie' && !options.length) relatedIncomplete = true;
-        return options;
-      }));
-      options.push(...rows.flat());
+    // Shoko's installed metadata reader has one slot. Starting unrelated
+    // fallbacks together makes the later ones collide on every retry.
+    for (const id of sideStories) {
+      if (!await mayRead(id)) continue;
+      const detail = await load(id);
+      if (!safeDetail(detail)) {
+        relatedIncomplete = true;
+        continue;
+      }
+      if (detail.restricted && !allowRestricted) continue;
+      const kind = formats.get(detail.format);
+      if (!kind) continue;
+      details.set(id, detail);
+      const entries = await collect(detail, kind, 'SideStory');
+      if (detail.kind === 'movie' && !entries.length) relatedIncomplete = true;
+      options.push(...entries);
     }
     return { state: 'extras', anidbId, options, details, relatedIncomplete };
   };

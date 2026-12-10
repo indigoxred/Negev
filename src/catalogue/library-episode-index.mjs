@@ -3,6 +3,24 @@ import { DatabaseSync } from 'node:sqlite';
 const day = 24 * 60 * 60_000;
 const rosterRetryMs = 5 * 60_000;
 const validId = id => Number.isSafeInteger(id) && id > 0;
+const sameRegularRoster = (left,right) =>
+  left.kind===right.kind && left.episodeCount===right.episodeCount &&
+  left.regularEpisodes.length===right.regularEpisodes.length &&
+  left.regularEpisodes.every((row,i)=>{
+    const other=right.regularEpisodes[i];
+    return row.id===other.id && row.number===other.number && row.airDate===other.airDate;
+  });
+
+export function preferSavedLibraryRoster(saved,incoming) {
+  if (!Array.isArray(saved?.regularEpisodes) || !Array.isArray(incoming?.regularEpisodes)) return false;
+  if (saved.authoritative===true) return !sameRegularRoster(saved,incoming);
+  // Upgraded rows have no provenance marker. A shorter archive containing
+  // only known episode coordinates cannot establish that the others vanished.
+  if (saved.kind!=='series' || incoming.kind!=='series' || saved.episodeCount!==saved.regularEpisodes.length ||
+      incoming.regularEpisodes.length>=saved.regularEpisodes.length) return false;
+  const coordinates=new Map(saved.regularEpisodes.map(row=>[row.id,row.number]));
+  return incoming.regularEpisodes.every(row=>coordinates.get(row.id)===row.number);
+}
 
 export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
@@ -48,11 +66,11 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
     deferRefresh(id) {
       saveRetry.run(id, now() + rosterRetryMs);
     },
-    put(id, record, observedMs = now()) {
+    put(id, record, observedMs = now(), authoritative = false) {
       if (!validId(id) || !['series','movie'].includes(record?.kind) ||
           !Array.isArray(record.episodes) || !record.episodes.length ||
           record.episodes.length > 2_000) return false;
-      const regularEpisodes = [], specialEpisodes = [], supplementalIds = [], ids = new Set();
+      const regularEpisodes = [], specialEpisodes = [], supplementalIds = [], alternateIds = [], ids = new Set();
       for (const episode of record.episodes) {
         const { id, type, number, title, airDate } = episode ?? {};
         if (!validId(id) || ids.has(id) || !validId(number) ||
@@ -64,20 +82,40 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
         if (type === 'Episode') regularEpisodes.push(compact);
         if (type === 'Special') specialEpisodes.push(compact);
         if (type === 'Credit' || type === 'Trailer') supplementalIds.push(id);
+        if (type === 'Other') alternateIds.push(id);
       }
       const index = { kind: record.kind,
         episodeCount: Number.isSafeInteger(record.episodeCount) ? record.episodeCount : null,
         totalEntries: record.episodes.length, regularEpisodes, specialEpisodes,
-        regularIds: regularEpisodes.map(episode => episode.id), supplementalIds };
-      if (save.run(id, observedMs, JSON.stringify(index)).changes === 1) clearRetry.run(id);
-      return true;
+        regularIds: regularEpisodes.map(episode => episode.id), supplementalIds,
+        ...(alternateIds.length ? { alternateIds } : {}) };
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row=find.get(id);
+        const saved=row && JSON.parse(row.episodes_json);
+        if (!authoritative && preferSavedLibraryRoster(saved,index)) {
+          db.exec('COMMIT');
+          return false;
+        }
+        if (authoritative || saved?.authoritative === true) index.authoritative=true;
+        const encoded=JSON.stringify(index);
+        const unchanged=row && row.episodes_json===encoded && row.observed_ms<=observedMs &&
+          observedMs-row.observed_ms<day;
+        if (!unchanged && save.run(id, observedMs, encoded).changes === 1) clearRetry.run(id);
+        db.exec('COMMIT');
+        return true;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
-    reuseCompleteDetail(detail) {
+    reuseCompleteDetail(detail, observedMs = now()) {
       if (detail?.state !== 'details' || detail.kind !== 'series' || !validId(detail.anidbId) ||
           detail.page !== 1 || detail.nextPage !== null || detail.complete !== true ||
           !validId(detail.episodeCount) || !Array.isArray(detail.episodes) ||
           detail.total !== detail.episodes.length ||
           detail.episodes.filter(episode => episode?.type === 'Episode').length !== detail.episodeCount) return false;
+      if (detail.releaseDateSource === 'shoko') return index.put(detail.anidbId, detail, observedMs, true);
       const row = find.get(detail.anidbId);
       if (!row || row.observed_ms > now()) return false;
       const saved = JSON.parse(row.episodes_json);

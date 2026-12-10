@@ -858,6 +858,34 @@ test('a routine observation cannot renew the short retry window of an arrival', 
   });
 });
 
+for (const priority of ['event','reconcile']) for (const order of ['before claim','during read']) {
+  test('a supplemental interactive check survives '+priority+' '+order, async()=>fixture(async ctx=>{
+    const target={anidbId:42,episodeId:1001};
+    let clock=1000,reads=0;
+    const proof={fileId:51,libraryId:102,ratingKey:500,partId:900,mediaId:700,parts:[
+      {fileId:51,libraryId:102,ratingKey:500,partId:900,mediaId:700,partIndex:0,partCount:2,
+        metadataVersion:MULTIPART_METADATA_VERSION},
+      {fileId:52,libraryId:102,ratingKey:500,partId:901,mediaId:700,partIndex:1,partCount:2,
+        metadataVersion:MULTIPART_METADATA_VERSION},
+    ]};
+    const refresh=()=>ctx.queue.enqueue({...target,observedMs:++clock,priority});
+    const worker=createDirectAvailabilityWorker({queue:ctx.queue,now:()=>clock,requireProof:true,
+      backgroundDisposition:()=> 'supplemental',
+      observeTarget:async(_target,{routine})=>{
+        assert.equal(routine,false);
+        if (++reads===1 && order==='during read') refresh();
+        return {state:'available',proof};
+      }});
+    ctx.queue.enqueue({...target,observedMs:clock,priority:'interactive'});
+    if (order==='before claim') refresh();
+    const result=await worker.runOnce();
+    if (order==='during read') assert.equal(result.reason,'stale_claim');
+    if (order==='during read') await worker.runOnce();
+    assert.equal(reads,order==='during read'?2:1);
+    assert.equal(ctx.queue.getStatus({...target,nowMs:clock}).state,'available');
+  }));
+}
+
 test('a routine metadata retry still respects a newly classified supplemental entry', async () => {
   await fixture(async ctx => {
     const target = { anidbId: 42, episodeId: 1001 };

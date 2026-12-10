@@ -625,6 +625,10 @@ test('a scoped gap does not revoke an in-flight title claim for a different epis
 });
 
 function fileCoversSecondEpisode(z, fileId) {
+  // Episode 1002 has an independently complete Plex version using a file
+  // which is also one member of episode 1001's sequential Media.
+  const part=z.x.card.Media[0].Part[z.x.files.findIndex(file=>file.ID===fileId)];
+  z.x.card.Media.push({id:760,Part:[{...part,id:960}]});
   for (const file of z.x.files) {
     const refs = file.Release.CrossReferences;
     const links = file.SeriesIDs[0].EpisodeIDs;

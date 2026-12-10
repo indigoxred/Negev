@@ -3,6 +3,8 @@ const messages = {
   watch_paused_elsewhere: 'Watching is paused. Ask an administrator to re-enable the existing watch owner, then try again.',
   release_state_unknown: 'Negev could not confirm this title’s release timing from catalogue dates. Please try again shortly.',
   invalid_episode_selection: 'The episode selection changed. Refresh this title and choose again.',
+  invalid_season_selection: 'This title is no longer listed as a series. Open its title page to request it.',
+  season_details_unavailable: 'Season details could not be verified. Refresh and try again.',
   episode_not_aired: 'That episode has not aired yet. Request the series to watch for future episodes.',
   selected_extra_release_unknown: 'The catalogue could not confirm this extra’s release date yet.',
   selected_extra_not_released: 'This extra is waiting for its release date.',
@@ -11,6 +13,7 @@ const messages = {
   stale_release_selection: 'The saved release choice changed. Refresh My Requests and try again.',
   already_available: 'This installment is already available in Negev’s Library.',
   already_monitored_elsewhere: 'Future episodes are already monitored. No second request is needed.',
+  watch_already_completed: 'This watch has already finished. View the existing request in My Requests.',
   detail_pending: 'Episode details are still being prepared. Please try again shortly.',
   detail_unavailable: 'Episode details are unavailable right now. Please try again.',
   request_cancelled: 'This request was cancelled. You can try requesting it again.',
@@ -33,6 +36,7 @@ export function isSavedRequestReceipt(saved) {
 
 export function savedRequestMessage(saved) {
   const hasId = Number.isSafeInteger(saved?.requestId) && saved.requestId > 0;
+  if (saved?.reason === 'watch_already_completed') return requestFailureMessage(saved);
   if (saved?.reason === 'already_monitored') {
     return `Future episodes are already monitored by your request${hasId ? ` #${saved.requestId}` : ''}. View it under My Requests.`;
   }

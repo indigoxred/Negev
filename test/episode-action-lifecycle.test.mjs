@@ -36,3 +36,13 @@ test('a refreshed withdrawal supersedes the earlier playable result for an episo
   assert.match(panel.querySelector('.episode-entry-description').textContent, /Previously playable/);
   assert.equal(panel.querySelectorAll('button').find(node => node.textContent === 'Request episode').hidden, false);
 });
+
+test('a direct positive without a matching catalogue read leaves the aggregate and row uncertain', async () => {
+  const { panel } = fixture({ api: async () => ({ state: 'available' }),
+    refreshEpisodeEvidence: async () => false });
+  const verify = panel.querySelectorAll('button').find(node => node.textContent === 'Check in Plex');
+  await verify.click();
+  assert.match(panel.querySelector('.episode-check-result').textContent, /Could not refresh/);
+  assert.match(panel.querySelector('.episode-entry-description').textContent, /Current Plex result unavailable/);
+  assert.doesNotMatch(panel.querySelector('.episode-entry-description').textContent, /Playable in Plex/);
+});

@@ -58,6 +58,48 @@ test('holds torrents that mark a selected media path with file attributes', () =
   }
 });
 
+test('recognizes zero-byte documentation, hidden documentation, BitComet padding, and legacy paths with UTF-8 names', () => {
+  const info = { name: 'Show', 'piece length': 16384, pieces: Buffer.alloc(40), files: [
+    { length: 16384, path: ['Episode 1.mkv'] },
+    { length: 0, path: ['empty.txt'] },
+    { attr: 'h', length: 10, path: ['.hidden.txt'] },
+    { attr: 'p', length: 7, path: ['_____padding_file_0_'] },
+    { length: 7, path: [Buffer.from([0x82, 0xa0])], 'path.utf-8': ['release notes.txt'] },
+  ] };
+  assert.deepEqual(inspect(torrent(info)), {
+    state: 'metainfo_checked', version: 'v1',
+    hash: createHash('sha1').update(encode(info)).digest('hex'),
+    totalBytes: 16401, files: [
+      { name: 'Episode 1.mkv', size: 16384 }, { name: 'empty.txt', size: 0 },
+      { name: '.hidden.txt', size: 10 }, { name: 'release notes.txt', size: 7 },
+    ],
+  });
+});
+
+test('safe metainfo variants still reject media with no bytes, links, unsafe aliases and path collisions', () => {
+  const normal = { length: 16384, path: ['Episode 1.mkv'] };
+  const legacy = Buffer.from([0x82, 0xa0]);
+  const alternatives = [
+    { length: 0, path: ['empty.mkv'] },
+    { length: 0, path: ['empty.ass'] },
+    { attr: 'h', length: 10, path: ['hidden.mkv'] },
+    { attr: 'hl', length: 10, path: ['hidden.txt'], 'symlink path': ['Episode 1.mkv'] },
+    { length: 10, path: ['hidden.txt'], 'symlink path': ['Episode 1.mkv'] },
+    { attr: 'p', length: 10, path: ['_____padding_file_0_.mkv'] },
+    { length: 10, path: [legacy], 'path.utf-8': ['..', 'escape.txt'] },
+    { length: 10, path: [Buffer.from([0x82, 0x5c])], 'path.utf-8': ['notes.txt'] },
+    { length: 10, path: ['../escape.txt'], 'path.utf-8': ['notes.txt'] },
+    { length: 10, path: ['one.txt'], 'path.utf-8': ['another.txt'] },
+    { length: 10, path: [legacy], 'path.utf-8': ['episode 1.mkv'] },
+    { length: 10, path: ['Episode 1.mkv', 'notes.txt'] },
+  ];
+  for (const entry of alternatives) {
+    const info = { name: 'Show', 'piece length': 16384,
+      pieces: Buffer.alloc(entry.length ? 40 : 20), files: [normal, entry] };
+    assert.equal(inspect(torrent(info)).state, 'held', JSON.stringify(entry));
+  }
+});
+
 test('derives qBittorrent truncated SHA-256 ID for a v2 torrent', () => {
   const info = { 'file tree': { 'Example.mkv': { '': { length: 1000, 'pieces root': Buffer.alloc(32, 2) } } },
     'meta version': 2, name: 'Example', 'piece length': 16384 };

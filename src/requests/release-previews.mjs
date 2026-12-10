@@ -71,7 +71,7 @@ export function createReleasePreviews({ requests, prepare, selectionOptions,
   });
   const existingSubmission = (result, input) => {
     if (result?.state !== 'held' || result.created !== false ||
-        !['awaiting_availability_evidence', 'already_monitored'].includes(result.reason) ||
+        !['awaiting_availability_evidence', 'already_monitored', 'watch_already_completed'].includes(result.reason) ||
         !Number.isSafeInteger(result.requestId) || result.requestId < 1) return null;
     const request = requests.getRequest(result.requestId);
     if (!request || request.status === 'cancelled' ||

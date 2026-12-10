@@ -44,13 +44,14 @@ export async function readAniDbEpisode({ baseUrl, apiKey, anidbId, episodeId,
 // detail row; this function never invokes Shoko's metadata refresh action.
 export async function loadAniDbDetail({
   baseUrl, apiKey, anidbId, page = 1, pageSize = 100,
-  fetchImpl = fetch, timeoutMs = 10_000,
+  fetchImpl = fetch, timeoutMs = 10_000, reportMissingTitle = false,
 }) {
   if (!Number.isSafeInteger(anidbId) || anidbId <= 0 ||
       !Number.isSafeInteger(page) || page < 1 || page > 1000 ||
       !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
       typeof apiKey !== 'string' || !apiKey ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+      !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
+      typeof reportMissingTitle !== 'boolean') {
     throw new TypeError('Invalid AniDB detail request');
   }
   let base;
@@ -61,7 +62,8 @@ export async function loadAniDbDetail({
 
   const detailUrl = new URL(`/api/v3/Series/AniDB/${anidbId}`, base);
   const detail = await readJson(detailUrl, apiKey, fetchImpl, timeoutMs);
-  if (detail.status === 404) return { state: 'detail_pending', anidbId };
+  if (detail.status === 404) return { state: 'detail_pending', anidbId,
+    ...(reportMissingTitle ? { titleMissing: true } : {}) };
   if (detail.status !== 200) return { state: 'unavailable' };
   const anime = detail.value;
   if (anime?.ID !== anidbId || typeof anime.Title !== 'string' || !anime.Title.trim()) {

@@ -1,5 +1,5 @@
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
-import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { bindSelectedGroupPack } from '../requests/request-group-ledger.mjs';
 import { selectedPackCoverage } from './pack-bonus-plan.mjs';
@@ -18,9 +18,9 @@ function canonical(files, excludedFileNames = []) {
   }
   const names = new Set();
   const manifest = files.map(file => {
+    const kind = torrentFileKind(file?.name);
     if (typeof file?.name !== 'string' || file.name.length > 1000 ||
-        !['video', 'subtitle', 'passive'].includes(torrentFileKind(file.name)) ||
-        !Number.isSafeInteger(file.size) || file.size < 1 ||
+        !kind || !validTorrentFileSize(kind, file.size) ||
         names.has(file.name.toLowerCase())) throw new TypeError('Invalid torrent selection file');
     names.add(file.name.toLowerCase());
     return { name: file.name, size: file.size };
