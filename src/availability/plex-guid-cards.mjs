@@ -1,5 +1,6 @@
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 
+const shokoEpisodeGuid = /^tv\.plex\.agents\.custom\.shoko:\/\/episode\/e[1-9]\d*$/;
 const unavailable = () => ({ state: 'unavailable' });
 const integer = (value, minimum = 0) => {
   if (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value)) value = Number(value);
@@ -14,7 +15,7 @@ export async function readPlexGuidCards({ baseUrl, token, libraryId, kind,
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Plex URL'); }
   const expectedGuid = kind === 'episode'
-    ? /^tv\.plex\.agents\.custom\.shoko:\/\/episode\/e[1-9]\d*$/.test(guid)
+    ? shokoEpisodeGuid.test(guid)
     : kind === 'movie' && /^tmdb:\/\/[1-9]\d*$/.test(guid);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
       base.search || base.hash || base.pathname !== '/' ||
@@ -79,8 +80,15 @@ export async function readPlexGuidCards({ baseUrl, token, libraryId, kind,
       integer(item.librarySectionID, 1);
     if (ratingKey === null || keys.has(ratingKey) ||
         (item?.librarySectionID != null && itemLibrary !== integer(libraryId)) ||
-        item?.type !== kind || !exactGuid) return unavailable();
+        item?.type !== kind) return unavailable();
     keys.add(ratingKey);
+    if (!exactGuid) {
+      // Plex can return longer Shoko IDs for a prefix match. Keep only
+      // exact GUIDs as candidates and reject unexpected filter responses.
+      if (kind === 'episode' && typeof item.guid === 'string' &&
+          item.guid.startsWith(guid) && shokoEpisodeGuid.test(item.guid)) continue;
+      return unavailable();
+    }
     cards.push({ libraryId: integer(libraryId), ratingKey, kind });
   }
   return { state: 'cards', cards, complete: true };

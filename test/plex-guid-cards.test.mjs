@@ -72,3 +72,25 @@ test('movie card may carry exact TMDB ID in its secondary GUIDs', async () => {
   assert.deepEqual(result, { state: 'cards', cards: [{ libraryId: 9,
     ratingKey: 800, kind: 'movie' }], complete: true });
 });
+
+test('Plex prefix results do not hide the one exact Shoko episode card', async () => {
+  const prefixResult = { ratingKey: 499, librarySectionID: 102,
+    type: 'episode', guid: base.guid + '9' };
+  const exactResult = { ratingKey: 500, librarySectionID: 102,
+    type: 'episode', guid: base.guid };
+  for (const metadata of [[prefixResult, exactResult], [exactResult, prefixResult]]) {
+    const result = await readPlexGuidCards({ ...base, fetchImpl: async () => page(metadata) });
+    assert.deepEqual(result, { state: 'cards', cards: [{ libraryId: 102,
+      ratingKey: 500, kind: 'episode' }], complete: true });
+  }
+  assert.deepEqual(await readPlexGuidCards({ ...base,
+    fetchImpl: async () => page([prefixResult]) }), { state: 'cards', cards: [], complete: true });
+  for (const unsafe of [
+    { ...prefixResult, librarySectionID: 103 },
+    { ...prefixResult, ratingKey: exactResult.ratingKey },
+    { ...prefixResult, guid: base.guid + '/other' },
+  ]) {
+    assert.deepEqual(await readPlexGuidCards({ ...base,
+      fetchImpl: async () => page([unsafe, exactResult]) }), { state: 'unavailable' });
+  }
+});
