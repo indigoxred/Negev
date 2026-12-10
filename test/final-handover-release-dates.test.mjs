@@ -6,6 +6,8 @@ import { previewRequestCandidate } from '../src/acquisition/request-candidate-pr
 import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
 import { createStartWorker, openStartQueue } from '../src/acquisition/start-queue.mjs';
 import { createFastDetailReader } from '../src/catalogue/fast-detail-reader.mjs';
+import { createMetadataLimiter } from '../src/web/metadata-limiter.mjs';
+import { checkDirectStoryRelease } from '../src/requests/story-extras.mjs';
 import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.mjs';
 import { fixture, release, NOW } from './helpers/season-workflow.mjs';
 
@@ -54,6 +56,44 @@ test('a Shoko outage cannot use an older archive date for a fresh send, includin
   assert.equal((await readers().authorize()).state, 'authorized');
   assert.equal(archiveReads, 1);
 });
+
+test('a busy Shoko date lookup leaves Manual inspection retryable without consulting the archive', async () => {
+  const metadata = createMetadataLimiter();
+  let reads = 0, archiveReads = 0, descriptorReads = 0;
+  const loadDetail = createFastDetailReader({ prefer: 'shoko', fallbackOnExplicitMissing: true,
+    shoko: () => metadata.run(async () => { reads++; return page(); }),
+    archive: async () => { archiveReads++; return page(); } });
+  const { preview, authorize } = createReaders(loadDetail);
+  const blocker = Promise.withResolvers();
+  const occupied = metadata.run(() => blocker.promise);
+  const prepare = () => {
+    descriptorReads++;
+    return { state: 'prepared_stopped', expected: { hash: 'a'.repeat(40) },
+      version: 'v1', totalBytes: 1000,
+      files: [{ name: 'Example - 01.mkv', size: 1000 }] };
+  };
+  try {
+    assert.equal((await preview(prepare)).reason, 'metadata_reader_busy');
+    assert.equal((await authorize()).reason, 'metadata_reader_busy');
+    assert.equal(reads, 0);
+    assert.equal(descriptorReads, 0);
+  } finally { blocker.resolve(); await occupied; }
+  const retried = await preview(prepare);
+  assert.equal(retried.state, 'preflight', JSON.stringify(retried));
+  assert.equal(descriptorReads, 1);
+  assert.equal(archiveReads, 0);
+  assert.equal((await loadDetail({ anidbId: 42 })).state, 'details');
+});
+
+for (const source of ['exact episode', 'later roster page']) {
+  test(`busy authoritative ${source} remains a retryable release-date check`, async () => {
+    const first = { ...page({ ...one, id: 999, type: 'Trailer' }), total: 2, complete: false, nextPage: 2 };
+    const readEpisode = source === 'exact episode' ? async () => ({ state: 'busy' }) : undefined;
+    const result = await checkDirectStoryRelease({ detail: first, episodeIds: [101],
+      readEpisode, loadPage: async () => ({ state: 'busy' }), today: date });
+    assert.deepEqual(result, { state: 'held', reason: 'metadata_reader_busy' });
+  });
+}
 
 for (const total of [2000, 2001]) {
   for (const late of [false, true]) {
