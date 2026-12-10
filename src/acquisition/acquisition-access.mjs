@@ -50,6 +50,7 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
         if (!Number.isSafeInteger(anidbId) || anidbId < 1) return held('restricted_or_unverified');
         const selected=anidbId===request.anidbId ? attempt?.episodeIds ?? episodeIds ?? request.episodeIds : undefined;
         const detail = await loadDetail({ anidbId, page: 1, ...(selected ? {editionEpisodeIds:selected} : {}) });
+        if (detail?.state === 'busy') return held('metadata_reader_busy');
         if (detail?.state !== 'details' || detail.anidbId !== anidbId || typeof detail.restricted !== 'boolean')
           return held('restricted_or_unverified');
         restricted ||= detail.restricted;

@@ -90,6 +90,7 @@ export function prepareStoryExtra({ option, detail, today, nowMs, releaseMode })
 async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode, first,
   allowFullWalk = true }) {
   const page = first ?? await loadPage({ anidbId, page: 1 });
+  if (page?.state === 'busy') return { state: 'busy' };
   if (page?.state !== 'details' || page.anidbId !== anidbId || page.page !== 1 ||
       typeof page.restricted !== 'boolean' || !usableTitle(page.title) ||
       !Number.isSafeInteger(page.total) || !Array.isArray(page.episodes) || page.episodes.length > page.total ||
@@ -113,6 +114,7 @@ async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEp
   if (readEpisode && missing.length > 0 && missing.length <= 8) {
     for (const episodeId of missing) {
       const row = await readEpisode({ anidbId, episodeId });
+      if (row?.state === 'busy') return { state: 'busy' };
       if (row === null || row === undefined) break;
       if (row.id !== episodeId || !Number.isSafeInteger(row.number) || row.number < 1 ||
           typeof row.type !== 'string' || typeof row.title !== 'string') return null;
@@ -123,6 +125,7 @@ async function readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEp
   if (!allowFullWalk) return null;
   const detail = await collectAniDbDetail({ anidbId,
     loadPage: args => args.page === 1 ? page : loadPage(args) });
+  if (detail.state === 'busy') return detail;
   return safeDetail(detail) ? { detail, episodes: new Map(detail.episodes.map(row => [row.id, row])) } : null;
 }
 
@@ -132,7 +135,7 @@ export async function readLargeExactEpisode({ anidbId, episodeId, first, readEpi
   if (first?.kind !== 'series' || first.total <= 2_000 || first.complete !== false) return null;
   const selection = await readSelectedReleaseDetail({ anidbId, episodeIds: [episodeId], first,
     readEpisode, allowFullWalk: false });
-  const episode = selection?.episodes.get(episodeId);
+  const episode = selection?.episodes?.get(episodeId);
   if (episode?.type !== 'Episode' || !exactDate(episode.airDate)) return null;
   return { ...first, episodes: [episode], exactEpisodeId: episodeId };
 }
@@ -144,7 +147,9 @@ export async function readStoryExtraReleaseChecks({ targets, loadPage, readEpiso
     const selection = await readSelectedReleaseDetail({ anidbId, episodeIds: rows.map(row => row.episodeId),
       loadPage, readEpisode });
     for (const { episodeId } of rows) {
-      checked.set(episodeId, checkEpisode(selection?.episodes, episodeId, selection?.detail, today));
+      checked.set(episodeId, selection?.state === 'busy'
+        ? { state: 'held', reason: 'metadata_reader_busy' }
+        : checkEpisode(selection?.episodes, episodeId, selection?.detail, today));
     }
   }
   return checked;
@@ -188,6 +193,7 @@ export async function checkDirectStoryRelease({ detail: first, episodeIds, loadP
   const selection = await readSelectedReleaseDetail({
     anidbId: first.anidbId, first, episodeIds, loadPage, readEpisode,
   });
+  if (selection?.state === 'busy') return { state: 'held', reason: 'metadata_reader_busy' };
   if (!selection) return { state: 'held', reason: 'detail_unavailable' };
   const { detail, episodes } = selection;
   for (const id of episodeIds) {
@@ -208,7 +214,7 @@ export async function checkDirectStoryRelease({ detail: first, episodeIds, loadP
 export async function readRequestedReleaseDate({ anidbId, episodeIds, loadPage, readEpisode, today,
   nowMs = Date.parse(today) }) {
   const selection = await readSelectedReleaseDetail({ anidbId, episodeIds, loadPage, readEpisode });
-  if (!selection) return null;
+  if (!selection?.detail) return null;
   const { detail, episodes } = selection;
   let later = null;
   for (const id of episodeIds) {

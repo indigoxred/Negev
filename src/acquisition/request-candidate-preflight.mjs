@@ -82,6 +82,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
   }
   catch (error) { return heldAfter(error, 'detail_unavailable'); }
+  if (detail.state === 'busy') return held('metadata_reader_busy');
   if (detail.state !== 'details' || detail.kind !== request.kind ||
       typeof detail.restricted !== 'boolean') {
     return held('detail_unavailable');

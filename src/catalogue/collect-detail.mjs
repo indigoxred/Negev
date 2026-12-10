@@ -14,6 +14,7 @@ export async function collectAniDbDetail({ anidbId, loadPage, maxPages = 20 }) {
     let result;
     try { result = await loadPage({ anidbId, page }); }
     catch { return { state: 'unavailable' }; }
+    if (result?.state === 'busy') return { state: 'busy' };
     if (page === 1 && result?.state === 'detail_pending' && result.anidbId === anidbId) return result;
     if (result?.state === 'unavailable' || result?.state === 'detail_pending') return { state: 'unavailable' };
     if (result?.state !== 'details' || result.anidbId !== anidbId || result.page !== page ||

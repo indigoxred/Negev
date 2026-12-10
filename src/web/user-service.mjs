@@ -427,6 +427,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     }));
     const verifyReleaseDates = async ({ anidbId, episodeIds }) => {
       const detail = await loadReleaseDetail({ anidbId, page: 1, editionEpisodeIds:episodeIds });
+      if (detail?.state === 'busy') return { state: 'held', reason: 'metadata_reader_busy' };
       if (detail?.state !== 'details') return { state: 'held', reason: 'detail_unavailable' };
       return checkDirectStoryRelease({ detail, episodeIds,
         loadPage: loadReleaseDetail, readEpisode: readCurrentEpisode, today: today() });

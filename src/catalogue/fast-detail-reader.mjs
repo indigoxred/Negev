@@ -14,7 +14,7 @@ export function createFastDetailReader({ archive, shoko, prefer = 'archive',
   const fallback = prefer === 'archive' ? shoko : archive;
   return async (input) => {
     const valid = (result) => result?.state === 'details' &&
-      result.anidbId === input?.anidbId && result.page === input?.page;
+      result.anidbId === input?.anidbId && result.page === (input?.page === undefined ? 1 : input.page);
     const safe = (result) => result?.state === 'details' && !valid(result)
       ? { state: 'unavailable' } : result;
     if (fallbackOnExplicitMissing) {
