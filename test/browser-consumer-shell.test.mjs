@@ -473,6 +473,15 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
     });
     await send('Page.navigate', { url: url.replace('#/discover', '#/title/4158') });
     await wait(800); await settled();
+    const markedSynopsisText = ['First marked scene.', 'Second marked scene.'];
+    const readMarkedSynopsis = async () => {
+      const { nodes } = await send('Accessibility.getFullAXTree');
+      const accessibleText = nodes.filter(node => !node.ignored)
+        .map(node => node.name?.value ?? '').join(' ');
+      return markedSynopsisText.map(marked => accessibleText.includes(marked));
+    };
+    const synopsisBefore = await readMarkedSynopsis();
+
     const longSynopsis=await send('Runtime.evaluate',{returnByValue:true,
       expression:`(() => {const description=document.querySelector('#detail .detail-description');
         const toggle=document.querySelector('#detail .detail-description-toggle');
@@ -480,6 +489,15 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
         const expanded=!description.classList.contains('is-collapsed')&&toggle.getAttribute('aria-expanded')==='true';
         toggle.click();return{collapsed,expanded,collapsedAgain:description.classList.contains('is-collapsed'),
           label:toggle.textContent};})()`});
+    await send('Runtime.evaluate', { expression: "document.querySelector('#detail .detail-description-toggle').click()" });
+    const synopsisExpandedWithoutSpoilers = await readMarkedSynopsis();
+    const spoilerButton = `Array.from(document.querySelectorAll('#detail button')).find(button => button.textContent === 'Show spoilers')`;
+    await send('Runtime.evaluate', { expression: `${spoilerButton}.click()` });
+    const synopsisRevealed = await readMarkedSynopsis();
+    await send('Runtime.evaluate', { expression: `${spoilerButton.replace('Show spoilers', 'Hide spoilers')}.click()` });
+    const synopsisHiddenAgain = await readMarkedSynopsis();
+    const spoilers = { synopsisBefore, synopsisExpandedWithoutSpoilers, synopsisRevealed, synopsisHiddenAgain };
+
     const titleTrack = await send('Runtime.evaluate', { returnByValue: true,
       expression: `(() => { const button = document.querySelector('#detail .detail-action-row .track-toggle');
         return {label: button?.textContent, enabled: !button?.disabled,
@@ -799,7 +817,7 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
           expand:Boolean(document.querySelector('#detail .detail-description-toggle'))})`});
       synopsis.push(entry.result.value);
     }
-    return { ...result.value, typography, dropdowns:dropdowns.result.value,airingDropdown:airingDropdown.result.value,longSynopsis:longSynopsis.result.value,
+    return { ...result.value, typography, dropdowns:dropdowns.result.value,airingDropdown:airingDropdown.result.value,longSynopsis:longSynopsis.result.value,spoilers,
       toggleGeometry:toggleGeometry.result.value,synopsis,
       libraryReturn: {first: libraryBrowseFirst.result.value, after: libraryBrowseReturned.result.value},
       browseScroll: { first: browseFirst.result.value,
@@ -1505,7 +1523,9 @@ test('signed-in consumer routes render real shell with search, library and reque
         response.end(JSON.stringify({ state: 'display', anidbId: 4158,
           title: 'Pale Cocoon', englishTitle: null, type: 'OVA', restricted: false,
           startYear: 2005, startDate: '2005-12-10', endDate: '2005-12-10',
-          episodeCount: 1, description: 'A quiet archive and a lost world. '.repeat(30),
+          episodeCount: 1, description: 'Beginnings — [spoiler]First marked scene.[/spoiler] Eternal — ' +
+            '[spoiler="Spoilers for Mahou Shoujo Madoka Magica series"]Second marked scene.[/spoiler] ' +
+            'Rebellion — ' + 'A quiet archive and a lost world. '.repeat(30),
           tags: ['Science fiction'] }));
         return;
       }
@@ -1619,6 +1639,9 @@ test('signed-in consumer routes render real shell with search, library and reque
           genreInside:true,genreOutside:true,genreSearch:true,escape:true,airingOutside:true});
         assert.deepEqual(view.airingDropdown,{visible:true,searchInside:true,checkboxInside:true,outside:true,escape:true});
         assert.deepEqual(view.longSynopsis,{collapsed:true,expanded:true,collapsedAgain:true,label:'Read full synopsis'});
+        assert.deepEqual(view.spoilers, { synopsisBefore: [false, false],
+          synopsisExpandedWithoutSpoilers: [false, false], synopsisRevealed: [true, true],
+          synopsisHiddenAgain: [false, false] });
         assert.deepEqual(view.toggleGeometry.on,view.toggleGeometry.off,
           'Chinese toggle and adjacent Account position stay identical in both states');
         assert.deepEqual(view.toggleGeometry.on,view.toggleGeometry.restored);
