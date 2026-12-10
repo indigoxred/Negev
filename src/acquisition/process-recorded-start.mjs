@@ -1,6 +1,7 @@
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { cancelResponseBody } from '../http/bounded-response.mjs';
 import { stagingSavePath } from './staging-save-path.mjs';
+import { parkOwnedRetainedPack, reconcileOwnedRetainedPack, reconcileRetainedPack } from './retained-pack-observation.mjs';
 import { startStoppedCandidate } from './start-stopped-candidate.mjs';
 import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
@@ -21,7 +22,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   verifyStagingRoot, realpathImpl, readEvidence, readPublicCoverage,
   readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence,
   publicLibraryIds, fetchImpl = fetch, renewQbittorrent, now = Date.now,
-  legacyCopy = false, start = startStoppedCandidate } = {}) {
+  legacyCopy = false, attemptOperationHeld = false, start = startStoppedCandidate } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       typeof requests?.getRequest !== 'function' ||
       typeof acquisitions?.getAttempt !== 'function' ||
@@ -50,6 +51,19 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
     selection = acquisitions.getTorrentSelection?.(attemptId);
     if (selection && selection.torrentHash !== attempt.expectedHash) return held('torrent_conflict');
   } catch (error) { return heldAfter(error, 'attempt_unavailable'); }
+  const retained = acquisitions.getRetainedPack?.(attemptId);
+  if(retained && legacyCopy) return held('retained_pack_unverified');
+  if (retained && attempt.status === 'dispatch_unknown') {
+    const expected = {hash:attempt.expectedHash,category:'negev',
+      savePath:stagingSavePath(attempt.expectedHash,{saveRoot:qbitStagingRoot})};
+    if(!selection) return held('retained_pack_unverified');
+    const reconcile=attemptOperationHeld ? reconcileOwnedRetainedPack : reconcileRetainedPack;
+    const recovered=await reconcile({ledger:acquisitions,attemptId,authorizeRequest,
+      verifyStagingRoot,expected,expectedFiles:selection.files,
+      ...qbittorrent,saveRoot:qbitStagingRoot,hostPath:stagingHostPath,fetchImpl,now});
+    if(recovered.state!=='stopped_observed') return recovered;
+    attempt=acquisitions.getAttempt(attemptId);
+  }
   if (attempt.status === 'dispatch_unknown' && attempt.expectedHash) {
     // The indexer may no longer list the release after qBittorrent accepted
     // it. Reconcile the saved hash from qBittorrent; never send another add.
@@ -137,7 +151,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   const expected = { hash: attempt.torrentHash, category: 'negev',
     savePath: stagingSavePath(attempt.torrentHash,
       { saveRoot: qbitStagingRoot }) };
-  const retireSatisfiedPack = typeof verifyStagingRoot === 'function' &&
+  const retireSatisfiedPack = !retained && typeof verifyStagingRoot === 'function' &&
     typeof acquisitions.getSatisfiedPackRetirement === 'function'
     ? satisfiedPack => runPrestartMismatchRetirement({ ledger: acquisitions, attemptId,
       hash: expected.hash, baseUrl: qbittorrent.baseUrl, stagingRoot: stagingHostPath,
@@ -145,6 +159,11 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
       sessionGate: { get: async () => ({ state: 'authenticated', sessionId: qbittorrent.sessionId }) } })
     : undefined;
   const pendingRemoval = acquisitions.getSatisfiedPackRetirement?.(attemptId);
+  if(retained?.phase==='parking') {
+    if(!selection) return held('retained_pack_unverified');
+    return parkOwnedRetainedPack({ledger:acquisitions,attemptId,verifyStagingRoot,expected,
+      expectedFiles:selection.files,hostPath:stagingHostPath, ...qbittorrent,saveRoot:qbitStagingRoot,fetchImpl,now});
+  }
   if (pendingRemoval === 'delete_unknown') return retireSatisfiedPack?.() ?? held('staging_root_unverified');
   if (pendingRemoval === 'requested') {
     // An interrupted pre-send intent cannot authorize a delete from old proof.

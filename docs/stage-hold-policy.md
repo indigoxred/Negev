@@ -18,7 +18,7 @@ These caps (one retry, or twelve for `move_outcome_unknown` and `publish_outcome
 
 For a prepared pure-move handoff, repeated `registry_no_matching_digest` results get seven automatic retries. If the eighth check still finds no matching digest, Negev parks the import for review with the private files and episode claims intact. **Retry now** rechecks exact identity when the record becomes available. Provider outages retain their separate paced retry and uncertain publication remains subject to ordinary reconciliation.
 
-A late selection can stay queued while a compatible pack is still registered in qBittorrent. Auto-Pick can use a separate verified release. Reusing the exact hash needs positive downloader absence and a completed publication and Shoko linkage for the previous attempt. A retained completed record can keep the selection waiting. Negev leaves that record in qBittorrent.
+Negev can reuse a stopped pack for a later request when the previous selection has completed publication and Shoko linkage, and the new episode was explicitly excluded from that download. Negev verifies the existing entry and enables only the new selection. The completed media stays in the library, and qBittorrent stops again before the normal import handoff. Ambiguous or changing entries stay queued. Auto-Pick can use another verified release.
 
 ## Revival of rows parked by earlier builds, and how to undo it
 

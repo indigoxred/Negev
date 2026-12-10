@@ -39,7 +39,7 @@ export const START_SESSION_RETRY_HOLDS = Object.freeze([
   'provider_unavailable', 'provider_http_403', 'authentication_backoff',
   'authentication_unavailable', 'metadata_reader_busy',
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
-  'replacement_scope_check_pending',
+  'replacement_scope_check_pending', 'retained_pack_changed',
   'title_sonarr_owned', 'sonarr_identity_unmapped',
   'torrent_still_present',
 ]);

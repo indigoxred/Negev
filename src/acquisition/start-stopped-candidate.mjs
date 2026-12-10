@@ -10,6 +10,7 @@ import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
+import { observeRetainedPack, parkOwnedRetainedPack, verifyRetainedPackPaths } from './retained-pack-observation.mjs';
 import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
@@ -253,14 +254,19 @@ export async function startStoppedCandidate(options) {
     activeFetch = renewed.fetchImpl;
     return { state: 'authenticated' };
   };
-  let manifest = await observeStoppedManifest({ baseUrl,
+  const retained=ledger.getRetainedPack?.(attemptId);
+  if(retained && !selection) return held('retained_pack_unverified');
+  const observe = retained ? input=>observeRetainedPack({...input,hostPath},retained) : observeStoppedManifest;
+  const parkRetained = () => parkOwnedRetainedPack({ledger,attemptId,verifyStagingRoot,
+    expected,expectedFiles:selection.files,baseUrl,sessionId:activeSessionId,fetchImpl:activeFetch,saveRoot,hostPath,now});
+  let manifest = await observe({ baseUrl,
     sessionId: activeSessionId, expected, fetchImpl: activeFetch,
     timeoutMs, saveRoot, plannedFileNames, allowSelectedPassive:true,
     excludedFileNames: selection?.excludedFileNames, expectedFiles: selection?.files });
   if (manifest.reason === 'provider_http_403') {
     const renewed = await renewSession();
     if (renewed.state !== 'authenticated') return renewed;
-    manifest = await observeStoppedManifest({ baseUrl,
+    manifest = await observe({ baseUrl,
       sessionId: activeSessionId, expected, fetchImpl: activeFetch,
       timeoutMs, saveRoot, plannedFileNames, allowSelectedPassive:true,
       excludedFileNames: selection?.excludedFileNames, expectedFiles: selection?.files });
@@ -278,7 +284,7 @@ export async function startStoppedCandidate(options) {
       excludedFileNames:recovered.excludedFileNames,nowMs:now()});
     if (saved.state!=='selection_recorded') return saved;
     selection=ledger.getTorrentSelection(attemptId);
-    manifest=await observeStoppedManifest({baseUrl,sessionId:activeSessionId,expected,
+    manifest=await observe({baseUrl,sessionId:activeSessionId,expected,
       fetchImpl:activeFetch,timeoutMs,saveRoot,plannedFileNames,allowSelectedPassive:true,
       excludedFileNames:selection.excludedFileNames,expectedFiles:selection.files});
   }
@@ -296,7 +302,7 @@ export async function startStoppedCandidate(options) {
     if (access.state === 'held') return access;
     const body=new URLSearchParams({hash:expected.hash,id:manifest.passive.map(file=>String(file.index)).join('|'),priority:'0'});
     try{const receipt=await activeFetch(new URL('/api/v2/torrents/filePrio',base),{method:'POST',headers:{Cookie:qbittorrentSessionCookie(activeSessionId)},body,redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});await cancelResponseBody(receipt);}catch{/* Exact re-observation decides whether exclusion succeeded. */}
-    manifest=await observeStoppedManifest({baseUrl,sessionId:activeSessionId,expected,fetchImpl:activeFetch,timeoutMs,saveRoot,plannedFileNames,
+    manifest=await observe({baseUrl,sessionId:activeSessionId,expected,fetchImpl:activeFetch,timeoutMs,saveRoot,plannedFileNames,
       excludedFileNames: selection?.excludedFileNames, expectedFiles: selection?.files});
     if (manifest.reason==='unexpected_selected_file' || manifest.state==='manifest_needs_exclusions') return held('passive_exclusion_unconfirmed');
   }
@@ -333,6 +339,7 @@ export async function startStoppedCandidate(options) {
     const scopedRequest={...request,episodeIds:attempt.episodeIds};
     const coverage=await checkedPublicCoverage(readPublicCoverage,scopedRequest,now);
     if (coverage.state==='held') return coverage;
+    if(retained && coverage.availableEpisodeIds.length) return parkRetained();
     if (coverage.availableEpisodeIds.length) {
       if (retireSatisfiedPack && coverage.availableEpisodeIds.length === attempt.episodeIds.length &&
           (ledger.getSelectedExtraTargets?.({ requestId: request.id, attemptId }) ?? []).some(target =>
@@ -355,7 +362,7 @@ export async function startStoppedCandidate(options) {
       if (!await stagingReady()) return held('staging_root_unverified');
       // Re-observe after awaiting public proof and preserve the full descriptor.
       const journal=ledger.getTorrentSelection(attemptId);
-      const current=await observeStoppedManifest({baseUrl,sessionId:activeSessionId,expected,
+      const current=await observe({baseUrl,sessionId:activeSessionId,expected,
         fetchImpl:activeFetch,timeoutMs,saveRoot,plannedFileNames,
         excludedFileNames:journal.excludedFileNames,expectedFiles:journal.files});
       if (current.state!=='manifest_safe' || JSON.stringify(current.videos)!==JSON.stringify(manifest.videos)) return held('manifest_changed_before_start');
@@ -381,6 +388,7 @@ export async function startStoppedCandidate(options) {
     episodeIds: attempt.episodeIds, readEvidence, publicLibraryIds,
     firstTimePolicy: attempt.evidencePolicy === 'first_time_permissive'
       ? 'single_uncertain_attempt' : 'strict', now });
+  if(retained && checked.reason==='target_already_available') return parkRetained();
   if (checked.state !== 'missing_confirmed') return checked;
   if (checked.checkedAtMs < manifestAtMs) {
     return held('availability_evidence_stale');
@@ -406,7 +414,7 @@ export async function startStoppedCandidate(options) {
     if (renewed.state !== 'authenticated') return renewed;
     refreshedForFinal = true;
   }
-  let finalManifest = await observeStoppedManifest({ baseUrl,
+  let finalManifest = await observe({ baseUrl,
     sessionId: activeSessionId, expected, fetchImpl: activeFetch,
     timeoutMs, saveRoot, plannedFileNames, excludedFileNames: selection?.excludedFileNames,
     expectedFiles: selection?.files });
@@ -414,7 +422,7 @@ export async function startStoppedCandidate(options) {
     if (refreshedForFinal) return finalManifest;
     const renewed = await renewSession();
     if (renewed.state !== 'authenticated') return renewed;
-    finalManifest = await observeStoppedManifest({ baseUrl,
+    finalManifest = await observe({ baseUrl,
       sessionId: activeSessionId, expected, fetchImpl: activeFetch,
       timeoutMs, saveRoot, plannedFileNames, excludedFileNames: selection?.excludedFileNames,
       expectedFiles: selection?.files });
@@ -455,6 +463,7 @@ export async function startStoppedCandidate(options) {
       sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
     if (downloader) return downloader;
   }
+  if(retained && !await verifyRetainedPackPaths(hostPath,expected.hash,retained)) return held('retained_pack_changed');
   let startMs;
   try { startMs = now(); }
   catch (error) { return heldAfter(error, 'availability_evidence_stale'); }

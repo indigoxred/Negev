@@ -416,6 +416,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (ownership) return ownership;
       const relatedExtras = acquisitions.getSelectedExtraTargets?.({ requestId: request.id, attemptId });
       return processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest: authorizeSend, legacyCopy: !pureMode,
+        attemptOperationHeld: true,
         stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
         verifyStagingRoot, realpathImpl,
         readEvidence, readPublicCoverage, publicLibraryIds: publicLibraryIds(request.kind),
