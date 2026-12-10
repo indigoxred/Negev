@@ -22,7 +22,7 @@ test('complete roster distinguishes other episodes and matching split, alternate
     card(4, 'e81', 55), { ...card(5, 'e90', 99), guid:'local://5' }]);
   assert.equal(verified.state, 'complete');
   assert.deepEqual(verified.keys, [2,3,4]);
-  assert.deepEqual(verified.unattributed, [5]);
+  assert.deepEqual(verified.unattributed, [1,5]);
 });
 
 test('ambiguous target identity, incomplete coverage and duplicate cards fail closed', async () => {

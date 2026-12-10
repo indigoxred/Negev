@@ -62,12 +62,14 @@ export async function readPlexReplacementRoster({ baseUrl, token, libraryId, ide
         seen.add(key);
         const guids = external.map(entry => entry.id).sort();
         if (episode === identity.shokoEpisodeId || guids.some(guid => targets.has(guid))) candidates.push(key);
-        else if (!episode) unattributed.push(key);
+        // Shoko Relay can place a file on another canonical episode card in
+        // the same show. Verify its physical parts before excluding that card.
+        else if (!episode || show === identity.shokoSeriesId) unattributed.push(key);
         // Include the full identity roster in the fingerprint. A paging shift
         // or reassignment during the observation must invalidate the result.
         hash.update(JSON.stringify([key, row.guid, show, guids]));
       }
-      if (candidates.length > 20 || unattributed.length > 20) return unavailable();
+      if (candidates.length > 20 || unattributed.length > 60) return unavailable();
     }
     return { state: 'complete', keys: candidates, unattributed, fingerprint: hash.update(section).digest('hex') };
   } catch {
