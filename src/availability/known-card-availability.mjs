@@ -165,7 +165,8 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
           files.push({ fileId: file.fileId, anidbId: file.anidbId,
             episodeIds: file.episodeIds, coverage: file.coverage,
             storageKey: witness.storageKey });
-          parts.push({ storageKey: witness.storageKey, libraryId: part.libraryId, readable: true });
+          parts.push({ storageKey: witness.storageKey, libraryId: part.libraryId,
+            readable: (part.partCount ?? 1) === 1 });
           const proof = { fileId: file.fileId, libraryId: part.libraryId,
             ratingKey: part.ratingKey, partId: part.partId,
             storageKey: witness.storageKey,
@@ -173,6 +174,7 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
               ? {tmdbMovieId:shoko.tmdbMovieIds[0]} : {}),
             ...(part.cardType === 'episode' && part.singleMediaId !== undefined ? {
               singleMediaId: part.singleMediaId, itemGuid: part.itemGuid, showGuid: part.showGuid,
+              ...(segmentEpisodeGuid.test(part.itemGuid) ? { segmentEpisodeId: shoko.shokoEpisodeId } : {}),
               parentShowKey: part.parentShowKey
             } : {}),
             ...(part.mediaId !== undefined ? { mediaId: part.mediaId,
@@ -202,7 +204,7 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
   let result = evaluateExactAvailability({ target,
     shoko: { state: 'ok', complete: true, files },
     plex: { state: 'ok', complete: true, parts }, publicLibraryIds });
-  if (result.state === 'held' && result.reason === 'partial_episode' ||
+  if (result.state === 'held' && ['partial_episode','plex_part_unreadable'].includes(result.reason) ||
       result.state === 'available' && target.fileId !== undefined &&
       result.fileId !== target.fileId) {
     result = combinedMultipartProof({ target, files, provenParts }) ?? result;
@@ -232,11 +234,11 @@ export async function observeKnownCardAvailability({ target, shoko, plex,
   if (result.state === 'available') {
     if (result.multipart) return target.fileId === undefined || includesProvenFile(result,target.fileId,target.storageKey)
       ? result : unknown('requested_file_unverified');
-    const proof = provenParts.find((part) => part.fileId === result.fileId &&
+    const proof = provenParts.find((part) => (part.partCount ?? 1) === 1 && part.fileId === result.fileId &&
       (target.storageKey === undefined || part.storageKey === target.storageKey) &&
       Number.isSafeInteger(part.ratingKey) && part.ratingKey > 0 &&
       Number.isSafeInteger(part.partId) && part.partId > 0);
-    const { singleMediaId, itemGuid, showGuid, parentShowKey, ...scalar } = proof ?? {};
+    const { singleMediaId, itemGuid, showGuid, parentShowKey, segmentEpisodeId, ...scalar } = proof ?? {};
     const witnessed = proof ? { ...result, proof: scalar } : result;
     return target.fileId === undefined || includesProvenFile(witnessed,target.fileId,target.storageKey)
       ? witnessed : unknown('requested_file_unverified');

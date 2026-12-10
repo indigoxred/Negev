@@ -1,9 +1,11 @@
 // Prefer exact AniDB episode IDs from the public snapshot for a first-time
 // title. Shoko remains the fallback and the sole authority for imported files.
 export function createFastDetailReader({ archive, shoko, prefer = 'archive',
-  deadlineMs = null }) {
+  deadlineMs = null, fallbackOnExplicitMissing = false }) {
   if (typeof archive !== 'function' || typeof shoko !== 'function' ||
       !['archive', 'shoko'].includes(prefer) ||
+      typeof fallbackOnExplicitMissing !== 'boolean' ||
+      (fallbackOnExplicitMissing && (prefer !== 'shoko' || deadlineMs !== null)) ||
       deadlineMs !== null && (!Number.isSafeInteger(deadlineMs) ||
         deadlineMs < 1 || deadlineMs > 10_000)) {
     throw new TypeError('Invalid fast detail reader');
@@ -15,6 +17,18 @@ export function createFastDetailReader({ archive, shoko, prefer = 'archive',
       result.anidbId === input?.anidbId && result.page === input?.page;
     const safe = (result) => result?.state === 'details' && !valid(result)
       ? { state: 'unavailable' } : result;
+    if (fallbackOnExplicitMissing) {
+      let current;
+      try { current = await shoko(input); }
+      catch { return { state: 'unavailable' }; }
+      if (valid(current)) return { ...current, releaseDateSource: 'shoko' };
+      // Shoko's title endpoint must explicitly report that it has no record.
+      // An outage or an incomplete roster must not authorize an older date.
+      if (current?.state !== 'detail_pending' || current.anidbId !== input?.anidbId ||
+          current.titleMissing !== true) return safe(current) ?? { state: 'unavailable' };
+      const historical = safe(await archive(input));
+      return valid(historical) ? { ...historical, releaseDateSource: 'archive' } : historical;
+    }
     const read = async () => {
       let result;
       try { result = await first(input); }

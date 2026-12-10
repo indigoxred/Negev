@@ -12,6 +12,105 @@ import { openAcquisitionRequestQueue,
   reconcileUnresolvedAcquisitionClaims } from '../src/acquisition/acquisition-request-queue.mjs';
 import { evaluateHandoffEvidence } from '../src/acquisition/handoff-evidence.mjs';
 import { openRequestProgress } from '../src/requests/request-progress.mjs';
+import { openHandoffPublishQueue } from '../src/acquisition/handoff-publish-queue.mjs';
+import { listOperationalReview } from '../src/acquisition/operational-review.mjs';
+import { requestPresentation } from '../src/web/public/request-progress-text.mjs';
+import { reviewReasonText } from '../src/web/public/review-reason.mjs';
+
+test('publication holds distinguish retry, administrator review, and completed playback', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'negev-publish-progress-'));
+  const dbPath = path.join(root, 'state.sqlite');
+  const requests = openRequestLedger(dbPath);
+  const { requestId } = requests.submit({ requesterId: 1, requestKey: 'held-publication',
+    nowMs: 100, intent: { state: 'ready', anidbId: 42,
+      kind: 'series', monitorFuture: false, episodeIds: [1001, 1002] } });
+  const acquisitions = openAcquisitionLedger(dbPath);
+  const moves = openPureMoveLedger(dbPath);
+  const progress = openRequestProgress(dbPath, { pureMode: true });
+  let queue = openHandoffPublishQueue(dbPath, { pureMode: true });
+  try {
+    const hash = 'a'.repeat(40);
+    const candidate = { indexerId: 7, guid: 'held-publication' };
+    const { attemptId } = acquisitions.reserve({ requestId, candidate,
+      episodeIds: [1002], nowMs: 200 });
+    acquisitions.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: 201 });
+    acquisitions.beginDispatch({ attemptId, nowMs: 202 });
+    acquisitions.recordTorrent({ attemptId, hash, nowMs: 203 });
+    acquisitions.beginStart({ attemptId, hash, manifestDigest: 'c'.repeat(64), nowMs: 204 });
+    moves.recordIntent({ attemptId, torrentHash: hash,
+      stagingRoot: path.join(root, 'staging', hash),
+      holdingPath: path.join(root, 'holding', `negev-${attemptId}-${hash.slice(0, 16)}`),
+      files: [{ name: '02.mkv', size: 10, episodeIds: [1002], dev: '1', ino: '2', mtimeNs: '3' }],
+      nowMs: 205 });
+    moves.markPrepared({ attemptId, nowMs: 206 });
+    const read = (availableEpisodeIds = [1001]) => progress.read(requestId, { availableEpisodeIds });
+    const present = (availableEpisodeIds = [1001]) => requestPresentation({
+      ...read(availableEpisodeIds), publicAvailability: 'verified_recently',
+      publicVerifiedTargets: availableEpisodeIds.length,
+    }, 'series');
+
+    assert.equal(present().note, 'Adding to the library');
+    const first = queue.claimNext({ nowMs: 207 });
+    assert.deepEqual(queue.recordResult({ ...first, state: 'held',
+      reason: 'manifest_changed', checkedMs: 207 }), { state: 'recorded' });
+    assert.equal(read().reviewRequired, true);
+    assert.deepEqual(present(), { stage: 'Partly available',
+      detail: '1 of 2 requested episodes playable in Plex.',
+      note: 'An administrator needs to check the remaining import.', group: 'attention' });
+    assert.equal(read([1001, 1002]).reviewRequired, false);
+    assert.equal(present([1001, 1002]).stage, 'Ready to watch');
+
+    assert.equal(queue.retryReview({ attemptId, actorId: 2, nowMs: 208 }).state, 'retry_scheduled');
+    assert.equal(read().reviewRequired, false);
+    assert.equal(present().note, 'Waiting to retry the import');
+    const retry = queue.claimNext({ nowMs: 208 });
+    assert.equal(present().note, 'Adding to the library');
+    assert.equal(queue.recordResult({ ...retry, state: 'held', reason: 'extra_identity_unavailable',
+      detailReason: 'registry_no_matching_digest', checkedMs: 209 }).state, 'recorded');
+    assert.equal(present().note, 'Waiting to verify file identity');
+
+    let next = queue.getResult(attemptId).nextDueMs;
+    const outage = queue.claimNext({ nowMs: next });
+    assert.equal(queue.recordResult({ ...outage, state: 'held', reason: 'extra_identity_unavailable',
+      detailReason: 'registry_provider_unavailable', checkedMs: next }).state, 'recorded');
+    assert.notEqual(queue.getResult(attemptId).nextDueMs, null);
+    const delays = [30, 60, 120, 240, 360, 360, 360, null];
+    for (let checkIndex = 0; checkIndex < delays.length; checkIndex++) {
+      next = queue.getResult(attemptId).nextDueMs;
+      const claim = queue.claimNext({ nowMs: next });
+      assert.equal(queue.recordResult({ ...claim, state: 'held', reason: 'extra_identity_unavailable',
+        detailReason: 'registry_no_matching_digest', checkedMs: next }).state, 'recorded');
+      const delay = delays[checkIndex];
+      assert.equal(queue.getResult(attemptId).nextDueMs, delay === null ? null : next + delay * 60_000);
+      if (checkIndex === 2) {
+        queue.close();
+        queue = openHandoffPublishQueue(dbPath, { pureMode: true });
+      }
+    }
+    assert.equal(queue.claimNext({ nowMs: next + 24 * 60 * 60_000 }).state, 'idle');
+    assert.equal(moves.getIntent(attemptId).status, 'prepared');
+    assert.deepEqual(acquisitions.getAttempt(attemptId).episodeIds, [1002]);
+    assert.equal(queue.listReviewNeeded()[0].detailReason, 'registry_no_matching_digest');
+    assert.equal(present().group, 'attention');
+    const empty = { listReviewNeeded: () => [] };
+    const review = listOperationalReview({ acquisitions, publishQueue: queue,
+      startQueue: empty, completionQueue: empty });
+    assert.equal(review.items[0].stage, 'import_hold');
+    assert.equal(reviewReasonText(review.items[0].reason), 'No exact AniDB registration matches the downloaded file');
+
+    const recovery = next + 24 * 60 * 60_000;
+    assert.equal(queue.retryReview({ attemptId, actorId: 2, nowMs: recovery }).state, 'retry_scheduled');
+    const resumed = queue.claimNext({ nowMs: recovery });
+    moves.beginPublish({ attemptId, nowMs: recovery });
+    moves.markPublished({ attemptId, nowMs: recovery });
+    assert.equal(queue.recordResult({ ...resumed, state: 'published_observed',
+      checkedMs: recovery }).state, 'recorded');
+    assert.equal(present().note, 'Adding to the library');
+  } finally {
+    queue.close(); progress.close(); moves.close(); acquisitions.close(); requests.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('pure move progress reads the move journal rather than legacy handoffs',
   async () => {

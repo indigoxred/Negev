@@ -67,7 +67,7 @@ export function chooseReleaseProposal(selections) {
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
 export function createReleaseSelection({requests,discoverCandidates,previewCandidate,
-  readPublicCoverage,loadDetail,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
+  readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
   today=()=>new Date(now()).toISOString().slice(0,10)}) {
   const receipts=new Map();
   const inFlight=new Map();
@@ -131,6 +131,13 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     const currentPreview = preview => preview?.packOwnedEpisodeIds === undefined ||
       JSON.stringify(preview.packOwnedEpisodeIds) === scope();
     if (!currentPreview(found.preview)) found.preview = null;
+    if (found.preview?.state === 'preflight' && verifyReleaseDates) {
+      const request = requests.getRequest(id);
+      try {
+        const denied = await verifyReleaseDates({ anidbId: request?.anidbId, episodeIds: found.preview.episodeIds });
+        if (denied) return denied;
+      } catch (error) { return heldAfter(error, 'detail_unavailable'); }
+    }
     if(!found.preview) {
       // Share only the in-flight read and successful identity evidence. A
       // temporary provider/busy result must not poison this receipt's retry.
@@ -139,12 +146,13 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
         let coverage = knownCoverage;
         const canUseResidual = request?.kind === 'series' && !request.monitorFuture &&
           request.episodeIds.length > 1 && request.episodeIds.length <= 30;
-        if ((request?.linkedExtraWork || canUseResidual) && !coverage) {
+        if ((request?.linkedExtraWork || canUseResidual || legacyCopy) && !coverage) {
           try { coverage = await readPublicCoverage(request); }
           catch { /* An optional positive only narrows the registered plan. */ }
         }
         const available = coverage?.availableEpisodeIds;
         const preview = await previewCandidate({ requestId: id, candidate: found.candidate, includeFileListing: true,
+          ...(legacyCopy && Array.isArray(available) ? { legacyAvailableEpisodeIds: available } : {}),
           ...(Array.isArray(available) && available.length && (request?.linkedExtraWork ||
             canUseResidual && request.episodeIds.length - available.length === 1)
             ? { verifiedAvailableEpisodeIds: available } : {}) });

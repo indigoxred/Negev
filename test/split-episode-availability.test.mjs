@@ -59,3 +59,35 @@ for(const variant of ['gap','overlap','missing','duplicate card','competing file
     assert.notEqual((await observe()).state,'available');
   });
 }
+
+test('registered split film uses the same exact anime show proof as a split episode',async()=>{
+  const f=fixture(cohorts[0]);
+  f.target.kind='movie';
+  const result=await f.observe();
+  assert.equal(result.state,'available');
+  assert.equal(result.proof.splitEpisode,true);
+});
+
+test('registered split episode accepts pN segments of its exact Shoko episode',async()=>{
+  const f=fixture(cohorts[0]);
+  for(const [i,part] of f.parts.entries())part.itemGuid='tv.plex.agents.custom.shoko://episode/e24612p'+(i+1);
+  assert.equal((await f.observe()).state,'available');
+  f.parts[1].itemGuid='tv.plex.agents.custom.shoko://episode/e24611p2';
+  assert.notEqual((await f.observe()).state,'available');
+});
+
+for(const inaccessible of [0,1]){
+  test('a complete registered range cannot bypass unreadable sequential Media part '+inaccessible,async()=>{
+    const f=fixture(cohorts[0]);
+    const file=f.shoko.files[inaccessible===0?1:0];
+    f.shoko.files=[{...file,coverage:[{episodeId:f.target.episodeId,start:0,end:100}]}];
+    f.parts.length=2;
+    for(const [partIndex,part] of f.parts.entries()){
+      delete part.singleMediaId;
+      Object.assign(part,{ratingKey:474332,mediaId:450,partIndex,partCount:2,inaccessible:partIndex===inaccessible});
+    }
+    assert.notEqual((await f.observe()).state,'available');
+    const completeAlternate={...f.parts[inaccessible===0?1:0],partId:991,mediaId:451,partIndex:undefined,partCount:undefined,inaccessible:false};
+    assert.equal((await f.observe([...f.parts,completeAlternate])).state,'available');
+  });
+}

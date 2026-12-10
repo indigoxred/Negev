@@ -34,7 +34,7 @@ export function createBrowseController({
   const seasonWindowKey=({year,season,after=0,kind,tag,sort='newest',status='all',featured=false})=>
     JSON.stringify([year,season,after,kind,tag,sort,status,featured]);
   const visibility=()=>JSON.stringify([state.showAdult,state.showChinese,state.preferEnglish]);
-  function resumeSeasonal(choice,{fromTitle=false,titleOriginRoute=null,freshNavigation=false}={}){
+  function resumeSeasonal(choice,{fromTitle=false,titleOriginRoute=null,originId,freshNavigation=false}={}){
     const saved=discoverWindow,list=byId('season-list');
     if(!fromTitle||freshNavigation||!saved||titleOriginRoute!==saved.route||
         saved.route!==location.hash||saved.key!==seasonWindowKey(choice)||
@@ -45,6 +45,20 @@ export function createBrowseController({
     stopBrowsePageObserver('discover');
     if(saved.nextAfter!==null)appendBrowsePageMarker('discover',list,retry=>
       loadSeasonal({...choice,after:saved.nextAfter,revision:saved.revision},0,retry));
+    if (Number.isSafeInteger(originId)) {
+      const card = list.querySelector(`a.poster-card[href="${titleRoute(originId)}"]`);
+      const item = state.searchItems.get(originId);
+      const anchor = card?.querySelector('.catalogue-card-note');
+      if (item && anchor) void api(`/api/catalogue/${originId}/presence`).then(presence => {
+        if (!list.contains(card) || saved.route !== location.hash || saved.visibility !== visibility() ||
+            !sessionResponses.isCurrent(saved.session) || saved.userId !== state.user?.id ||
+            !['in_library','unknown'].includes(presence?.state)) return;
+        card.querySelector('.presence')?.remove();
+        anchor.after(publicPresenceBadge(presence, item));
+        const current = state.searchItems.get(originId);
+        if (current) state.searchItems.set(originId, { ...current, libraryPresence: presence });
+      }).catch(() => {});
+    }
     restoreRoutePosition();return true;
   }
   let airingFilters = { year: 0, season: 'ALL', kind: 'all', tag: '', sort: 'popular_desc' };
@@ -534,7 +548,7 @@ export function createBrowseController({
         frame.append(posterImage(item));
         const copy = element('span', undefined, 'poster-copy');
         copy.append(titleLabel(item),
-          element('small', catalogueNote(item)),
+          element('small', catalogueNote(item), 'catalogue-card-note'),
           publicPresenceBadge(item.libraryPresence,item));
         if (item.rating) {
           const members = new Intl.NumberFormat('en', { notation: 'compact',
@@ -720,6 +734,24 @@ export function createBrowseController({
       loadCurrentAiring(session, epoch, userId, page.nextAfter, retry, page.catalogueRevision));
   }
 
+  function checkAiringScope(inView, expected, allowModeRefresh) {
+    if (!inView()) return false;
+    if (expected === (state.airingPreferences && airingWindowKey(state.airingPreferences))) return true;
+    void loadAiring({ refreshPreferences: !state.airingPreferences, allowModeRefresh });
+    return false;
+  }
+
+  function showAiringRetry(notice, message, retryLoad) {
+    const retry = element('button', 'Retry ongoing titles', 'quiet');
+    retry.type = 'button';
+    retry.addEventListener('click', () => {
+      if (retry.disabled) return;
+      retry.disabled = true;
+      retryLoad();
+    });
+    notice.replaceChildren(element('span', `${message} `), retry);
+  }
+
   async function loadCurrentAiring(session, epoch, userId, after = 0,
     continuation = null, revision, { allowModeRefresh = true, preserve = false } = {}) {
     const route = location.hash;
@@ -740,6 +772,15 @@ export function createBrowseController({
     const filters = airingFilters;
     const { year, season, kind, tag, sort } = filters;
     const requestKey = state.airingPreferences && airingWindowKey(state.airingPreferences);
+    const inView = () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) &&
+      state.user?.id === userId && location.hash === route;
+    const current = () => inView() && requestKey ===
+      (state.airingPreferences && airingWindowKey(state.airingPreferences));
+    const retry = () => {
+      if (checkAiringScope(inView, requestKey, allowModeRefresh)) {
+        void loadCurrentAiring(session, epoch, userId, 0, null, undefined, { allowModeRefresh });
+      }
+    };
     byId('airing-year').value = String(year);
     byId('airing-season').value = season;
     byId('airing-kind').value = kind;
@@ -747,21 +788,19 @@ export function createBrowseController({
     renderAiringFilterChips();
     try {
       const page = await readAiringPage(filters, after, revision, {
-        catalogueCurrent: () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) && state.user?.id === userId && location.hash === route,
+        catalogueCurrent: current,
         catalogueForeground: after === 0 || continuation?.foreground === true,
         catalogueOnStart: continuation?.begin,
       });
-      if (!sessionResponses.isCurrent(session) ||
-          !airingSeasonResponses.isCurrent(epoch) || state.user?.id !== userId ||
-          location.hash !== route) return;
+      if (!checkAiringScope(inView, requestKey, allowModeRefresh)) return;
       if(page.state==='changed') {
         if(continuation)continuation.showChanged(()=>loadCurrentAiring(session,epoch,userId));
-        else notice.textContent='The catalogue order changed. Refresh the list to continue.';
+        else showAiringRetry(notice, 'The catalogue order changed. Refresh the list to continue.', retry);
         return;
       }
       if (page.state === 'unavailable') {
         if (continuation) continuation.showError();
-        else notice.textContent = 'The ongoing-title catalogue is unavailable right now.';
+        else showAiringRetry(notice, 'The ongoing-title catalogue is unavailable right now.', retry);
         return;
       }
       syncCatalogueYears(page.availableYears,'airing-year',year);
@@ -801,11 +840,9 @@ export function createBrowseController({
         first: list.children[0], count: list.children.length };
       restoreRoutePosition();
     } catch {
-      if (!sessionResponses.isCurrent(session) ||
-          !airingSeasonResponses.isCurrent(epoch) || state.user?.id !== userId ||
-          location.hash !== route) return;
+      if (!checkAiringScope(inView, requestKey, allowModeRefresh)) return;
       if (continuation) continuation.showError();
-      else notice.textContent = 'The ongoing-title list is unavailable. This week’s schedule is separate.';
+      else showAiringRetry(notice, 'The ongoing-title list is unavailable. This week’s schedule is separate.', retry);
     }
   }
 
@@ -813,9 +850,9 @@ export function createBrowseController({
     const list = byId('airing-season-list');
     const notice = byId('airing-season-state');
     const filters = airingFilters;
-    const current = () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) &&
-      state.user?.id === userId && location.hash === saved.route &&
-      state.airingPreferences && saved.key === airingWindowKey(state.airingPreferences);
+    const inView = () => sessionResponses.isCurrent(session) && airingSeasonResponses.isCurrent(epoch) &&
+      state.user?.id === userId && location.hash === saved.route;
+    const current = () => inView() && state.airingPreferences && saved.key === airingWindowKey(state.airingPreferences);
     const items = new Map();
     let first, page, revision;
     let after = 0, pages = 0;
@@ -825,7 +862,7 @@ export function createBrowseController({
         page = await readAiringPage(filters, after, revision, {
           catalogueCurrent: current, catalogueForeground: after === 0,
         });
-        if (!current()) return;
+        if (!checkAiringScope(inView, saved.key, allowModeRefresh)) return;
         if (page.state === 'changed' || page.state === 'unavailable' ||
             (revision && page.catalogueRevision !== revision) ||
             (page.nextAfter != null && page.nextAfter <= after)) throw new Error('Inconsistent Airing page');
@@ -849,15 +886,12 @@ export function createBrowseController({
       resumeAiringContinuation(session, epoch, userId, list, page);
       restoreRoutePosition();
     } catch {
-      if (!current()) return;
-      const retry = element('button', 'Retry ongoing titles', 'quiet');
-      retry.type = 'button';
-      retry.addEventListener('click', () => {
-        if (!current() || retry.disabled) return;
-        retry.disabled = true;
-        void refreshRetainedAiring(session, epoch, userId, saved, allowModeRefresh);
+      if (!checkAiringScope(inView, saved.key, allowModeRefresh)) return;
+      showAiringRetry(notice, 'Could not refresh the saved ongoing-title list.', () => {
+        if (checkAiringScope(inView, saved.key, allowModeRefresh)) {
+          void refreshRetainedAiring(session, epoch, userId, saved, allowModeRefresh);
+        }
       });
-      notice.replaceChildren(element('span', 'Could not refresh the saved ongoing-title list. '), retry);
     }
   }
 

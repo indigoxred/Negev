@@ -41,7 +41,8 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
       if (physical) fileIds.push(file.ID);
       if (fileIds.length === 2) return { state: 'ambiguous', fileIds, progress };
     }
-    return fileIds.length ? { state: 'linked', fileId: fileIds[0], progress } : none;
+    return fileIds.length ? { state: 'linked', fileId: fileIds[0], progress,
+      ...(progress.ids?.length === 1 ? { soleNomination: { ...progress, candidates, refreshThrough: 0 } } : {}) } : none;
   };
 
   let step = previous?.step ?? (initialMatches.length ? 'path' : 'basename');
@@ -71,7 +72,7 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
     // hardlink. Resolve all nominated IDs through the same exact-file reads.
     if (!canNominate && !canReadExact) return decide(candidates, { step });
     pathIds = [...new Set([...pathIds, ...candidates.filter(Boolean).map(file => file.ID)])];
-    step = includeSource && step === 'path' ? 'basename' : 'episode';
+    step = step === 'path' ? 'basename' : 'episode';
   }
   if (!canNominate || !canReadExact || !validIds(pathIds)) return unavailable;
   const nominatedIds = result => {

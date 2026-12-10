@@ -77,6 +77,44 @@ test('a session reset clears the already-rendered private tracked list immediate
  assert.equal(byId('tracked-titles-list').children.length,0);
 });
 
+for (const returnPath of ['browser Back', 'Back to Airing']) {
+  test(`${returnPath} keeps 40 tracked rows and originating focus through an unchanged preference response`, async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => 100 + i);
+    const initial = { mode: 'custom', trackedAnidbIds: ids };
+    const state = { user: { id: 7, adultAllowed: true }, routePage: 'airing',
+      airingPreferences: initial, searchItems: new Map(ids.map(id => [id, {
+        anidbId: id, title: 'Title ' + id, chineseProduction: false,
+        englishTitle: null, englishTitleChecked: true,
+      }])) };
+    const nodes = new Map();
+    const byId = id => {
+      if (!nodes.has(id)) nodes.set(id, element());
+      return nodes.get(id);
+    };
+    byId('tracked-titles').open = true;
+    const response = Promise.withResolvers();
+    const document = { activeElement: null, querySelectorAll: selector =>
+      byId('tracked-titles-list').querySelectorAll(selector) };
+    const tracking = createTrackingController({ state, byId, element, document,
+      sessionResponses: createResponseEpoch(), markAdult: row => row, applyAdultVisibility() {},
+      api: url => { assert.equal(url, '/api/airing/preferences'); return response.promise; } });
+    tracking.renderTrackedTitles();
+    const list = byId('tracked-titles-list');
+    await list.children.at(-1).click();
+    const originatingRow = list.children.at(-1);
+    const link = originatingRow.querySelector('a');
+    const returning = tracking.ensureTrackingPreferences({ fresh: true });
+    document.activeElement = link;
+    response.resolve({ ...initial, trackedAnidbIds: [...ids] });
+    await returning;
+    tracking.renderTrackedTitles();
+    assert.equal(list.children.length, 40);
+    assert.equal(list.children.at(-1), originatingRow);
+    assert.equal(document.activeElement, link);
+    assert.equal(link.isConnected, true);
+  });
+}
+
 test('tracked metadata shares the minute budget and offers recovery after a provider rate limit', async () => {
   const { createCatalogueReadPacer } = await import('../src/web/public/search-pages.mjs');
   let time = 0;

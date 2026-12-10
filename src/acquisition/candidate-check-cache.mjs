@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v9-short-work-coordinates';
+const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
-const titleEvidenceRevision = 6;
+const titleEvidenceRevision = 7;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
-const packSubsetRevision = 'trusted-special-directory-v6-season-partition';
+const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
 const mappingContextRevision = 3;
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',

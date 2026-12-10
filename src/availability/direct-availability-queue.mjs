@@ -3,6 +3,7 @@ import { directAvailabilityQueries } from './direct-availability-queries.mjs';
 import { currentMultipartMetadata, MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
+import { indexedScalarPlayable } from './current-file-proof-read.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
@@ -121,10 +122,13 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       DROP INDEX IF EXISTS direct_availability_priority_due`);
   } catch (error) { db.close(); throw error; }
   const witnessRevisions=createWitnessRevisions(db);
+  const scalarPlayable=indexedScalarPlayable(db,{libraryId:'proof_library_id',ratingKey:'proof_rating_key',partId:'proof_part_id'});
+  const currentProof=`${currentMultipartMetadata('proof_components_json')}
+    AND (proof_components_json IS NOT NULL OR (${scalarPlayable}))`;
   const find = db.prepare(`SELECT observed_ms AS observedMs,due_ms AS dueMs,
     version,state,priority,event_observed_ms AS eventObservedMs,
     interactive_until_ms AS interactiveUntilMs,verified_ms AS verifiedMs,
-    ${currentMultipartMetadata('proof_components_json')} AS metadataCurrent,
+    (${currentProof}) AS metadataCurrent,
     proof_presentation AS proofPresentation FROM direct_availability_targets
     WHERE anidb_id=? AND episode_id=?`);
   const insert = db.prepare(`INSERT INTO direct_availability_targets
@@ -176,7 +180,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     receipt.target.anidbId, receipt.target.episodeId, receipt.observedMs, receipt.version);
   const positiveForAnime = db.prepare(`SELECT episode_id AS episodeId
     FROM direct_availability_targets WHERE anidb_id=? AND state='available'
-    AND ${currentMultipartMetadata('proof_components_json')}
+    AND ${currentProof}
     AND verified_ms>? AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
   return {
     getWitnessVersion() { return witnessRevisions.version(); },
@@ -186,7 +190,8 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         parts.every(part=>validId(part?.fileId)&&validId(part.libraryId)&&validId(part.ratingKey)&&
           !witnessRevisions.changed(part,version,target)) &&
         (!proof?.parts || (validId(target?.anidbId) && validId(target.episodeId) && validId(parts[0]?.mediaId) &&
-          !witnessRevisions.multipartWithdrawn(target, parts[0], version)));
+          !witnessRevisions.splitCandidatesChanged(parts,version) &&
+          !parts.some(part=>witnessRevisions.multipartWithdrawn(target,part,version))));
     },
     getObservation({ anidbId, episodeId }) {
       if (!validId(anidbId) || !validId(episodeId)) {
@@ -221,9 +226,13 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           // arrival's original age and retry due time across those updates.
           const keepArrival = priority === 'reconcile' && old.priority === 1 &&
             eventObservedMs !== null && observedMs - eventObservedMs < recentEventRetryMs;
-          const dueMs = keepArrival && old.state !== 'checking' ? old.dueMs : observedMs;
+          // Change events still invalidate an in-flight receipt. Keep the
+          // member's original priority window for its new observation.
+          const keepInteractive = priority !== 'interactive' && old.interactiveUntilMs > observedMs;
+          const dueMs = keepArrival && !keepInteractive && old.state !== 'checking' ? old.dueMs : observedMs;
           const state = keepArrival && old.state === 'unknown' ? 'unknown' : 'pending';
-          changed = replace.run(observedMs, dueMs, keepArrival ? 1 : rank, interactiveUntil,
+          changed = replace.run(observedMs, dueMs, keepArrival || keepInteractive ? 1 : rank,
+            keepInteractive ? old.interactiveUntilMs : interactiveUntil,
             eventObservedMs, state, anidbId, episodeId, observedMs).changes === 1;
         }
         db.exec('COMMIT');
@@ -384,9 +393,10 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           db.exec('COMMIT'); begun = false;
           return { state: 'held', reason: 'card_changed' };
         }
-        const multipart = proof?.parts?.[0];
-        if ((multipart && witnessRevisions.multipartWithdrawn(receipt.target, multipart,
-          proof.observationVersion ?? receipt.witnessVersion ?? 0)) ||
+        const multipart = proof?.parts;
+        const observedVersion=proof?.observationVersion ?? receipt.witnessVersion ?? 0;
+        if ((multipart && (witnessRevisions.splitCandidatesChanged(multipart,observedVersion) ||
+            multipart.some(part=>witnessRevisions.multipartWithdrawn(receipt.target,part,observedVersion)))) ||
           (proof && (proof.parts??[proof]).some(part=>witnessRevisions.changed(part,receipt.witnessVersion??0,receipt.target)))) {
           requeueClaim(receipt, checkedMs);
           db.exec('COMMIT');begun=false;return {state:'held',reason:'source_generation_changed'};

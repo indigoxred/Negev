@@ -4,6 +4,7 @@ import { durableControl, canonicalReleaseGuid, rememberLegacyControl } from './d
 import { initializePreferredReleases, validReleasePreference } from './preferred-release.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { hasReservationPackBinding, isProvablyUnsentReservation } from './unsent-reservation.mjs';
+import { releaseSupersededManualReservations } from './manual-continuation-releases.mjs';
 
 export function hasFutureOnlyConsent(control) {
   // v361 saved an explicit empty exclusion list for caught-up watches.
@@ -151,8 +152,8 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
     return {state:'held',reason:'stale_release_selection'};
   const row=db.prepare('SELECT cancelled_ms,release_control FROM requests WHERE id=?').get(id);
   if (!row || row.cancelled_ms!==null) return {state:'held',reason:'request_missing'};
-  // Changing a proven-unsent selection leaves its claim active until the next
-  // exact reservation replaces it. Sent and bound-group choices stay fenced.
+  // Sent and bound-group choices stay fenced. A new Manual selection releases
+  // a proven-unsent reservation only when their episode scopes do not overlap.
   const selectedTargets=next.selection?.preview?.episodeIds??[];
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get() &&
       db.prepare(`SELECT c.episode_id,a.* FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
@@ -171,6 +172,7 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   }
   const changed=db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control IS ?')
     .run(JSON.stringify(value),id,row.release_control).changes;
+  if (changed) releaseSupersededManualReservations(db, id, value, nowMs);
   return changed ? {state:'updated',control:value} : {state:'held',reason:'stale_release_selection'};
 }
 export function updateReleasePreference(db,id,revision,preference,nowMs) {

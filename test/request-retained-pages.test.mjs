@@ -71,6 +71,37 @@ async function loadTwoHistoryPages(f) {
   assert.equal(f.state.nextBeforeId.history, 21);
 }
 
+test('Watching distinguishes an empty retained window from exhausted older watches', async () => {
+  const f = fixture();
+  const list = f.byId('watch-list');
+  const watches = (first, last) => Array.from({ length: first - last + 1 }, (_, i) =>
+    requestItem(first - i, 'Watch ' + (first - i), { monitorFuture: true }));
+  let pending = f.controller.loadRequestView('watching');
+  f.calls.shift().resolve(page(watches(24, 5), 5));
+  await pending;
+  assert.equal(list.querySelectorAll('.request-row').length, 20);
+
+  pending = f.controller.loadRequestView('watching');
+  f.calls.shift().resolve(page(watches(4, 1)));
+  await pending;
+  assert.equal(f.byId('more-watches').hidden, false);
+  assert.match(list.textContent, /Older watches are available/);
+  assert.doesNotMatch(list.textContent, /No Airing shows are being watched/);
+
+  pending = f.controller.loadRequestView('watching', true);
+  assert.match(f.calls[0].url, /beforeId=5/);
+  f.calls.shift().resolve(page(watches(4, 1)));
+  await pending;
+  assert.equal(list.querySelectorAll('.request-row').length, 4);
+  assert.equal(f.byId('more-watches').hidden, true);
+  assert.doesNotMatch(list.textContent, /Older watches are available|No Airing shows are being watched/);
+
+  pending = f.controller.loadRequestView('watching');
+  f.calls.shift().resolve(page([]));
+  await pending;
+  assert.match(list.textContent, /No Airing shows are being watched/);
+});
+
 test('manual Refresh and returning to Requests revalidate the complete loaded history', async () => {
   const f = fixture();
   await loadTwoHistoryPages(f);

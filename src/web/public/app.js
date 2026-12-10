@@ -195,7 +195,8 @@ function renderRoute() {
   const librarySearchCleared = route.page === 'library' && !route.query &&
     previousRoute?.page === 'library' && Boolean(previousRoute.query);
   const discoverNavigation = { fromTitle: previousRoute?.page === 'title',
-    titleOriginRoute: titleOrigin?.hash, freshNavigation: freshBrowseNavigation };
+    titleOriginRoute: titleOrigin?.hash, originId: titleOrigin?.anidbId,
+    freshNavigation: freshBrowseNavigation };
   const titleBack = discoverNavigation.fromTitle && titleOrigin?.hash === location.hash &&
     !freshBrowseNavigation;
   if (renderedHash !== location.hash) {

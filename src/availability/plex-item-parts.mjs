@@ -56,7 +56,7 @@ export function parsePlexCardParts({ item, containerLibraryId,
       }
       seen.add(partId);
       parts.push({ partId, plexPath: part.file, size,
-        ...(media.Part.length > 1 && mediaId !== null
+        ...(media.Part.length > 1
           ? { mediaId, partIndex, partCount: media.Part.length } : {}),
         ...(expectedType === 'episode' && item.Media.length === 1 && media.Part.length === 1 && mediaId !== null
           ? { singleMediaId: mediaId, ...(parentShowKey === null ? {} : {parentShowKey}) } : {}),

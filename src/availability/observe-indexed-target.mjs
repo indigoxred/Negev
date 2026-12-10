@@ -136,7 +136,7 @@ export async function observeIndexedTarget({ target, publicLibraryIds, cardIndex
     const splitCandidate = result.proof?.splitEpisode === true;
     if (keyedCardsUsed && (splitCandidate || cards.length < 10) &&
         (splitCandidate || ['card_identity_unverified', 'card_discovery_incomplete'].includes(result.reason) ||
-          (result.reason === 'partial_episode' && target.kind === 'series' &&
+          (result.reason === 'partial_episode' &&
             shoko.files.length > 1 && shoko.files.length <= 8 &&
             shoko.files.every(file => Number.isSafeInteger(file.anidbFileId) && file.anidbFileId > 0)) ||
           (result.reason === 'observer_incomplete' && missingCard && !uncertainCard))) {

@@ -8,6 +8,7 @@ export async function episodeLayoutServer(){
   .replace('<script src="/app.js" type="module"></script>','')
   .replace('</body>',`<pre id="episode-layout-result" hidden>pending</pre><script type="module">
    import {createDetailEpisodeControls} from '/detail-episodes.mjs';
+   import {createInstallmentRequestControls} from '/detail-installment-request.mjs';
    import {createSeriesRequestController} from '/series-request-controller.mjs';
    import {makeReleaseActions} from '/release-dialog.mjs';
    import {createResponseEpoch} from '/response-epoch.mjs';
@@ -124,8 +125,9 @@ export async function episodeLayoutServer(){
    await new Promise(resolve=>setTimeout(resolve,0));
    panel.querySelector('dialog').close();
    panel.replaceChildren();
-   const movie={...view,data:{kind:'movie',total:2,restricted:false},pager:{nextPage:null,episodes:[
-    {id:81,type:'Episode',number:1,title:'Feature'},{id:82,type:'Episode',number:2,title:'Alternate edition'}
+   const movie={...view,data:{kind:'movie',total:2,restricted:false,title:'Film collection'},pager:{nextPage:null,episodes:[
+    {id:81,type:'Episode',number:1,title:'Feature',availability:'available'},
+    {id:82,type:'Episode',number:2,title:'Another film',availability:'unknown'}
    ]}};
    createDetailEpisodeControls(movie);
    const movieTools=panel.querySelector('.episode-tools');
@@ -138,6 +140,21 @@ export async function episodeLayoutServer(){
    filmRequest.click();
    await new Promise(resolve=>setTimeout(resolve,0));
    result.filmCommand=commands.at(-1);
+   panel.replaceChildren(heading);
+   createInstallmentRequestControls({...movie,relatedHeading:heading,related:{},
+    detailActionRow:seasonView.detailActionRow,refreshTrackingAfterRequest(){}});
+   const requestFilm=panel.querySelector('.request-action .detail-action-row button');
+   const filmDialog=panel.querySelector('dialog');
+   requestFilm.click();
+   const upperPicker=filmDialog.querySelector('select');
+   const saveFilm=[...filmDialog.querySelectorAll('button')].find(button=>button.textContent==='Save automatic request');
+   upperPicker.value='81';upperPicker.dispatchEvent(new Event('change'));
+   result.ownedFilmDisabled=saveFilm.disabled;
+   upperPicker.value='82';upperPicker.dispatchEvent(new Event('change'));
+   result.otherFilmEnabled=filmDialog.open&&!saveFilm.disabled;
+   saveFilm.click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   result.upperFilmCommand=commands.at(-1);
    byId('episode-layout-result').textContent=JSON.stringify(result);if(parent!==window)parent.postMessage(result,location.origin);
   </script></body>`);
  const server=createServer(async(req,res)=>{

@@ -84,9 +84,18 @@ test('exact public proof gives clear partial and complete coverage', () => {
   });
   assert.deepEqual(requestPresentation({ ...base, state: 'saved', targetCount: 1,
     publicAvailability: 'verified_recently', publicVerifiedTargets: 1 }, 'movie'), {
-    stage: 'Ready to watch', detail: 'The requested film is playable in Plex.',
+    stage: 'Ready to watch', detail: 'The requested film entry is playable in Plex.',
     note: '', group: 'completed',
   });
+});
+
+test('a whole split-film request stays partial until both parts can play', () => {
+  const progress = { ...base, state: 'saved', targetCount: 2,
+    publicAvailability: 'verified_recently', publicVerifiedTargets: 1 };
+  assert.equal(requestPresentation(progress, 'movie').stage, 'Partly available');
+  const complete = requestPresentation({ ...progress, publicVerifiedTargets: 2 }, 'movie');
+  assert.equal(complete.stage, 'Ready to watch');
+  assert.equal(complete.detail, 'All 2 requested film parts are playable in Plex.');
 });
 
 test('an Airing watch remains watching after all currently requested episodes arrive', () => {
@@ -132,7 +141,7 @@ test('a previously fulfilled request keeps its history when recent Plex proof ex
 test('a playable title still exposes an earlier attempt needing owner attention', () => {
   assert.deepEqual(requestPresentation({ ...base, state: 'review_needed', targetCount: 1,
     publicAvailability: 'verified_recently', publicVerifiedTargets: 1 }, 'movie'), {
-    stage: 'Ready to watch', detail: 'The requested film is playable in Plex.',
+    stage: 'Ready to watch', detail: 'The requested film entry is playable in Plex.',
     note: 'An earlier download needs owner review.', group: 'attention',
   });
   assert.deepEqual(requestPresentation({ ...base, state: 'request_interrupted' }, 'series'), {

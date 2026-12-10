@@ -73,6 +73,25 @@ test('a film with alternative full and multipart entries needs one explicit targ
   { state: 'held', reason: 'ambiguous_movie_scope' });
 });
 
+test('a whole split film waits for every catalogue part and pins one edition', () => {
+  const parts = [
+    { id: 2002, number: 1, type: 'Episode', title: 'Extended Cut - Part 1 of 2' },
+    { id: 2003, number: 2, type: 'Episode', title: 'Extended Cut - Part 2 of 2' },
+  ];
+  const plan = (episodes, scope = 'installment', episodeIds) => planRequest({
+    detail: { ...detail, kind: 'movie', total: episodes.length, episodes },
+    releaseState: 'completed', scope, ...(episodeIds ? { episodeIds } : {}),
+  });
+  assert.deepEqual(plan(parts.slice(0, 1)), { state: 'held', reason: 'detail_pending' });
+  assert.deepEqual(plan(parts), { state: 'ready', anidbId: 1234, kind: 'movie',
+    episodeIds: [2002, 2003], monitorFuture: false });
+  assert.deepEqual(plan(parts, 'episodes', [2002]), { state: 'ready', anidbId: 1234,
+    kind: 'movie', episodeIds: [2002], monitorFuture: false });
+  assert.deepEqual(plan(parts, 'episodes', [2003, 2002]).episodeIds, [2002, 2003]);
+  assert.equal(plan([parts[0], { ...parts[1], title: 'Theatrical Cut - Part 2 of 2' }]).reason,
+    'ambiguous_movie_scope');
+});
+
 test('explicit special selection never adds regular episodes or another installment', () => {
   assert.deepEqual(planRequest({ detail, releaseState: 'completed', scope: 'episodes', episodeIds: [1099] }), {
     state: 'ready', anidbId: 1234, kind: 'series', episodeIds: [1099], monitorFuture: false,

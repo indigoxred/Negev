@@ -27,6 +27,7 @@ for (const scenario of ['selecting', 'proposal', 'chosen', 'consumed', 'expired'
       recentlyAvailable: () => scenario === 'no_targets', now: () => nowMs, today: () => '2026-11-29' });
     const origin = 'http://localhost:3000';
     const app = await buildUserApp({ accounts, submitRequest: submit, readRequest: id => ledger.getRequest(id), loadDetail: async input => detail(input),
+      readRequestKind: () => 'series',
       releaseSelection: { snapshot: id => ledger.getReleaseControl(id, nowMs) },
       sessionKey: randomBytes(32), publicOrigin: origin, secureCookies: false, now: () => nowMs });
     t.after(async () => { await app.close(); ledger.close(); accounts.close(); await rm(root, { recursive: true, force: true }); });

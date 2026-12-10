@@ -53,6 +53,8 @@ export function createDetailRelated({
     relatedWorks.append(row);
   }
   let relatedExpanded = false;
+  let relatedLoading = false;
+  let lastRelatedFailure = null;
   const relatedRowCapacity = () => Math.max(1,
     getComputedStyle(relatedList).gridTemplateColumns.trim().split(/\s+/).length);
   let installmentSelect = null;
@@ -90,7 +92,7 @@ export function createDetailRelated({
       entry.anidbId));
     const titles = new Map(family.items().map((entry) =>
       [entry.anidbId, entry.title]));
-    if (groups.length === 0 && embedded.length === 0) relatedList.append(element('p',
+    if (groups.length === 0 && embedded.length === 0 && !lastRelatedFailure && !relatedLoading) relatedList.append(element('p',
       'No related anime links are available from the current metadata. Other installments may still exist; search by title to find them.', 'muted'));
     for (const group of groups) {
       // Direct relation labels already appear on each card. Keep those
@@ -133,10 +135,13 @@ export function createDetailRelated({
         } else relatedObserver.observe(open);
       }
     }
+    if (lastRelatedFailure) relatedList.append(element('p', lastRelatedFailure, 'muted related-error'));
     const overflow = allRelated.length > capacity;
-    relatedButton.textContent = 'Show more related titles';
-    relatedButton.hidden = relatedExpanded || !overflow;
-    relatedButton.disabled = relatedButton.hidden;
+    const expandable = family.next() !== null;
+    relatedButton.textContent = relatedLoading ? 'Loading related titles…'
+      : lastRelatedFailure && expandable ? 'Try related titles again' : 'Show more related titles';
+    relatedButton.hidden = !expandable && (relatedExpanded || !overflow);
+    relatedButton.disabled = relatedButton.hidden || relatedLoading;
     syncInstallmentChoice();
     syncSeasonRows();
   };
@@ -146,8 +151,6 @@ export function createDetailRelated({
     relatedButton.textContent = 'Finding related titles…';
     relatedButton.disabled = true;
   }
-  let relatedLoading = false;
-  let lastRelatedFailure = null;
   let syncSeasonLookup = () => {};
   let expandForOpenPopup = false;
   let openSeasonDialog = null;
@@ -166,7 +169,6 @@ export function createDetailRelated({
           relatedRowCapacity() + 1 - (family.items().length - 1))) : batch ? 8 : 1,
         shouldContinue: isCurrentDetail });
       if (isCurrentDetail()) {
-        renderFamily();
         lastRelatedFailure = result.failures === 0 ? null :
           result.state === 'rate_limited'
             ? 'Related titles are temporarily rate limited. Try again in about a minute.'
@@ -175,29 +177,13 @@ export function createDetailRelated({
             : result.state === 'root_unavailable'
             ? 'Related titles could not be loaded. Try again or search for another installment.'
             : 'Some relationships could not be loaded. You can open that title directly or continue exploring.';
-        if (!lastRelatedFailure) return;
-        const error = element('p', lastRelatedFailure, 'muted related-error');
-        if (relatedList.querySelector('.related-card')) {
-          relatedList.querySelector('.related-error')?.remove();
-          relatedList.append(error);
-        } else relatedList.replaceChildren(error);
-        if (family.next()) {
-          relatedButton.textContent = 'Try related titles again';
-          relatedButton.hidden = false;
-          relatedButton.disabled = false;
-        }
       }
     } catch {
       if (!isCurrentDetail()) return;
       lastRelatedFailure = 'Related titles could not be loaded. Try again shortly.';
-      renderFamily();
-      relatedList.querySelector('.related-error')?.remove();
-      relatedList.append(element('p', lastRelatedFailure, 'muted related-error'));
-      relatedButton.textContent = 'Try related titles again';
-      relatedButton.hidden = false;
-      relatedButton.disabled = false;
     } finally {
       relatedLoading = false;
+      if (isCurrentDetail()) renderFamily();
       syncSeasonLookup();
       if (expandForOpenPopup) {
         expandForOpenPopup = false;

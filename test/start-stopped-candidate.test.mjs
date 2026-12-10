@@ -852,3 +852,46 @@ test('a stopped candidate for an explicitly different OVA edition cannot start',
     assert.equal(ledger.getStart(attemptId),null);
   }, { plannedName:'Example 2012 OVA - 01.mkv' });
 });
+
+for (const source of ['listing', 'folder']) for (const proof of ['unknown', 'positive']) {
+  test(`Start on an existing short-work reservation checks season evidence in the ${source}: ${proof}`, async () => {
+    const basename = 'Example Snowy Day - 01.mkv';
+    const plannedName = source === 'folder' ? 'Example S7/' + basename : basename;
+    await withObservedTorrent(async ({ attemptId, readRequest, reopenAcquisitions }) => {
+      const ledger = reopenAcquisitions();
+      let starts = 0, checks = 0;
+      const result = await startStoppedCandidate({ ...options, attemptId, readRequest,
+        ledger: { ...ledger, readAttemptReleaseTitle: () => source === 'listing' ? 'Example S07' : 'Example Snowy Day' },
+        loadDetail: async () => ({ state: 'details', anidbId: 42, kind: 'series', title: 'Example Snowy Day',
+          format: 'OVA', episodes: [{ id: 1001, number: 1, type: 'Episode' }] }),
+        releaseQueries: async () => ['Example'],
+        readRelatedTitles: async () => ({ state: 'related_titles', anidbId: 42, items: [] }),
+        offlineLookup: async ({ filename }) => {
+          checks++;
+          assert.equal(filename, basename);
+          if (proof === 'unknown') return { status: 204 };
+          return { status: 200, release: { ID: 'offline://42-1001', ProviderName: 'Offline Importer',
+            IsCorrupted: false, OriginalFilename: filename, CrossReferences: [
+              { AnidbAnimeID: 42, AnidbEpisodeID: 1001, PercentageStart: 0, PercentageEnd: 100 },
+            ] } };
+        },
+        fetchImpl: async url => {
+          const endpoint = new URL(url).pathname;
+          if (endpoint.endsWith('/start')) { starts++; return new Response('Ok.'); }
+          if (endpoint.endsWith('/files')) return Response.json([{ ...files[0], name: plannedName }]);
+          if (endpoint.endsWith('/properties')) return Response.json({ save_path: expected.savePath, download_path: '' });
+          return Response.json([torrent]);
+        },
+      });
+      if (proof === 'unknown') {
+        assert.deepEqual(result, { state: 'held', reason: 'related_installment_mismatch' });
+        assert.equal(starts, 0);
+        assert.equal(ledger.getStart(attemptId), null);
+      } else {
+        assert.equal(result.state, 'start_unknown');
+        assert.equal(starts, 1);
+      }
+      assert.equal(checks, 1);
+    }, { plannedName });
+  });
+}

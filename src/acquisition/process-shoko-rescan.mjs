@@ -51,6 +51,14 @@ async function sourceAbsent(filePath) {
   catch (error) { return error?.code === 'ENOENT'; }
 }
 
+async function fileRevision(filePath) {
+  if (!filePath) return null;
+  try {
+    const file = await lstat(filePath, { bigint: true });
+    return file.isFile() ? [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':') : null;
+  } catch { return null; }
+}
+
 const exactLink = (item, anidbId, episodeIds,
   requireLocalSeries = false) => {
   if (!Array.isArray(item.SeriesIDs)) return null;
@@ -125,14 +133,35 @@ export async function processShokoRescan({ item, ledger, importRoot,
   };
   const pathLookup = readFile;
   const episodeLookup = findFileIds;
+  const readEpisodeNominations = async (episodeIds) => {
+    const observations = [];
+    for (const episodeId of episodeIds) {
+      const result = await episodeLookup({ anidbId, episodeId });
+      const ids = Array.isArray(result) ? result : result?.fileIds;
+      if (!Array.isArray(ids) || ids.length > 10 || ids.some(id => !validId(id)) ||
+          new Set(ids).size !== ids.length ||
+          (!Array.isArray(result) && !/^[a-f0-9]{64}$/.test(result?.fingerprint ?? ''))) {
+        throw new Error('Invalid Shoko nominations');
+      }
+      observations.push(result);
+    }
+    if (observations.length === 1) return observations[0];
+    const fileIds = [...new Set(observations.flatMap(result => Array.isArray(result) ? result : result.fileIds))];
+    return { fileIds, fingerprint: createHash('sha256').update(JSON.stringify(observations)).digest('hex') };
+  };
+  const nominateEpisodes = (episodeIds) => {
+    if (!canRead(episodeIds.length)) throw new Error('Shoko recovery turn finished');
+    providerCalls += episodeIds.length;
+    return readEpisodeNominations(episodeIds);
+  };
   // Refresh the nomination pages together even when one read can consume
   // the soft time budget. Reserve all provider slots before starting.
-  const refreshMovedNominations = ({ basenamePath, sourcePath, episodeId }) => {
-    const calls = sourcePath ? 3 : 2;
+  const refreshMovedNominations = ({ basenamePath, sourcePath, episodeIds }) => {
+    const calls = episodeIds.length + (sourcePath ? 2 : 1);
     if (!canRead(calls)) return null;
     providerCalls += calls;
     return Promise.allSettled([
-      Promise.resolve().then(() => episodeLookup({ anidbId, episodeId })),
+      Promise.resolve().then(() => readEpisodeNominations(episodeIds)),
       Promise.resolve().then(() => pathLookup({ sourcePath: basenamePath })),
       ...(sourcePath ? [Promise.resolve().then(() => pathLookup({ sourcePath }))] : []),
     ]);
@@ -140,11 +169,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
   readQueue = bounded(readQueue);
   readFile = bounded(readFile);
   readFileById = bounded(readFileById);
-  findFileIds = bounded(findFileIds);
   readMetadata = bounded(readMetadata);
   readUnrecognized = bounded(readUnrecognized);
   hydrateMetadata = bounded(hydrateMetadata);
-  verifyPlex = bounded(verifyPlex);
   const hasExactLookup = typeof findFileIds === 'function' || typeof readFileById === 'function';
   const delay = (state, reason, ms = 60_000) => {
     ledger.delayAttempt({ attemptId, nextDueMs: nowMs + ms, nowMs });
@@ -173,17 +200,37 @@ export async function processShokoRescan({ item, ledger, importRoot,
   if (isPhysicalCheckpoint(sweep?.resume)) recovery.set(first, sweep.resume);
   let index = first;
   let resume = null;
-  const verifyPublic = async (video, fileId, offset = 0) => {
+  let publicReadStarted = false;
+  const verifyPublic = async (video, fileId, offset = 0, witness = {}) => {
     const storageKey = `${video.dev}:${video.ino}:${video.size}`;
+    const revision = await fileRevision(witness.path);
+    if (witness.previousRevision && revision !== witness.previousRevision) {
+      reviewHold('shoko_file_changed');
+      review = true;
+      return;
+    }
     for (let episodeIndex = offset; episodeIndex < video.episodeIds.length; episodeIndex++) {
-      if (!canRead()) {
-        resume = { phase: 'plex', episodeIndex, fileId, ...(hasExactLookup ? { uniquenessChecked: true } : {}) };
+      // A complete Shoko nomination can consume the soft deadline. Allow
+      // one Plex read to finish that verification, within the hard call cap.
+      // Otherwise each retry can spend its entire turn on the same fences.
+      if (providerCalls >= PROVIDER_CALLS_PER_TURN ||
+          !canRead() && (publicReadStarted || !witness.closeSlowNomination)) {
+        resume = { phase: 'plex', episodeIndex, fileId,
+          ...(revision ? { revision } : {}),
+          ...(witness.soleNomination ? { soleNomination: witness.soleNomination } : {}) };
         return;
       }
       let publicResult;
+      publicReadStarted = true;
+      providerCalls++;
       try { publicResult = await verifyPlex({ requestId, anidbId,
         episodeId: video.episodeIds[episodeIndex], fileId, storageKey }); }
       catch { publicResult = null; }
+      if (revision && await fileRevision(witness.path) !== revision) {
+        reviewHold('shoko_file_changed');
+        review = true;
+        return;
+      }
       if (!includesProvenFile(publicResult, fileId, storageKey)) {
         deferFile('awaiting_plex', 'plex_publication_pending');
         return;
@@ -219,13 +266,12 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const prior = ledger.getFile(attemptId, video.name);
     const continuation = recovery.get(index) ?? (index === first ? sweep?.resume : null);
     recovery.delete(index);
-    // Older source-path decisions could reach Plex without checking all IDs.
-    if (continuation?.phase === 'plex' && prior?.status === 'linked' &&
-        prior.fileId === continuation.fileId && (!hasExactLookup || continuation.uniquenessChecked === true)) {
-      await verifyPublic(video, prior.fileId, continuation.episodeIndex);
-      if (resume) break files;
-      continue;
-    }
+    // A saved Plex offset is only progress. Recheck the file witness and
+    // Shoko's competing IDs before resuming public verification.
+    const resumeEpisode = (fileId) => continuation?.phase === 'plex' && continuation.revision &&
+      prior?.status === 'linked' && prior.fileId === fileId && continuation.fileId === fileId &&
+      Number.isSafeInteger(continuation.episodeIndex) && continuation.episodeIndex >= 0 &&
+      continuation.episodeIndex < video.episodeIds.length ? continuation.episodeIndex : 0;
     let metadataChecked = false;
     if (continuation?.phase === 'metadata' && readMetadata) {
       metadataChecked = await checkMetadata(video, continuation.episodeIndex);
@@ -435,12 +481,13 @@ export async function processShokoRescan({ item, ledger, importRoot,
     if (includeSource || exact.length === 0 && !occupiedSource) {
       const continueLookup = progress => continueRecovery({ phase: 'moved', progress, includeSource });
       const moved = await findMovedShokoFile({
-        previous: movedResume?.progress, initialMatches: matches, priorFileId: prior?.fileId ?? null,
+        previous: movedResume?.progress ?? (continuation?.phase === 'plex' && prior?.fileId === continuation.fileId
+          ? continuation.soleNomination : undefined),
+        initialMatches: matches, priorFileId: prior?.fileId ?? null,
         video, sourcePath, includeSource, appRoot: shokoMount.appRoot, canRead, readFile, readFileById,
-        findFileIds: typeof findFileIds === 'function' ?
-          () => findFileIds({ anidbId, episodeId: video.episodeIds[0] }) : null,
+        findFileIds: typeof findFileIds === 'function' ? () => nominateEpisodes(video.episodeIds) : null,
         refreshNominations: ({ basenamePath, includeSource }) => refreshMovedNominations({ basenamePath,
-          sourcePath: includeSource ? sourcePath : null, episodeId: video.episodeIds[0] }),
+          sourcePath: includeSource ? sourcePath : null, episodeIds: video.episodeIds }),
         exactLink: file => exactLink(file, anidbId, video.episodeIds, true), physicallyMatches,
       });
       if (moved.state === 'continuing') {
@@ -486,13 +533,21 @@ export async function processShokoRescan({ item, ledger, importRoot,
         if (prior && prior.fileId !== fileId) {
           reviewHold('shoko_file_changed'); review = true; continue;
         }
+        const publicFilePath = mappedPath(matchesHere.get(fileId)?.location);
+        if (continuation?.phase === 'plex' && continuation.revision &&
+            await fileRevision(publicFilePath) !== continuation.revision) {
+          reviewHold('shoko_file_changed'); review = true; continue;
+        }
         if (!prior) {
           const observed = ledger.observeFile({ attemptId, fileName: video.name, fileId, nowMs });
           if (observed.state !== 'observed') return observed;
         }
         const linked = ledger.markLinked({ attemptId, fileName: video.name, fileId, nowMs });
         if (linked.state !== 'linked') return linked;
-        await verifyPublic(video, fileId);
+        await verifyPublic(video, fileId, resumeEpisode(fileId),
+          { path: publicFilePath, previousRevision: continuation?.phase === 'plex' ? continuation.revision : undefined,
+            soleNomination: moved.soleNomination,
+            closeSlowNomination: moved.progress.ids?.length > 1 || continuation?.phase === 'plex' });
         if (resume) break files;
         continue;
       }
@@ -515,13 +570,19 @@ export async function processShokoRescan({ item, ledger, importRoot,
       reviewHold('shoko_file_changed'); review=true; continue;
     }
     if (exactLink(file, anidbId, video.episodeIds, true)) {
+      const publicFilePath = mappedPath(matchesHere.get(file.ID)?.location);
+      if (continuation?.phase === 'plex' && continuation.revision &&
+          await fileRevision(publicFilePath) !== continuation.revision) {
+        reviewHold('shoko_file_changed'); review = true; continue;
+      }
       if (!prior) {
         const observed = ledger.observeFile({attemptId,fileName:video.name,fileId:file.ID,nowMs});
         if (observed.state !== 'observed') return observed;
       }
       if (prior?.status !== 'linked') ledger.markLinked({ attemptId,
         fileName: video.name, fileId: file.ID, nowMs });
-      await verifyPublic(video, file.ID);
+      await verifyPublic(video, file.ID, resumeEpisode(file.ID),
+        { path: publicFilePath, previousRevision: continuation?.phase === 'plex' ? continuation.revision : undefined });
       if (resume) break files;
       continue;
     }

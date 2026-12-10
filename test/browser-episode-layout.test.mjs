@@ -32,6 +32,9 @@ for(const width of [360,375,709,1200])test('visible episode rows fit '+width+'px
   assert.equal(result.noUnchosenFilm,true);
   assert.deepEqual(result.filmCommand,{url:'/api/requests',
    body:{anidbId:1,scope:'episodes',episodeIds:[82],requestKey:'ui-entry'}});
+  assert.equal(result.ownedFilmDisabled,true);
+  assert.equal(result.otherFilmEnabled,true);
+  assert.deepEqual(result.upperFilmCommand,result.filmCommand);
   assert.equal(result.extrasModal.visible,true);
   assert.ok(result.extrasModal.scrollWidth<=result.extrasModal.width+1,JSON.stringify(result.extrasModal));
   const option=result.extrasModal.option;

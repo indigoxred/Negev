@@ -1,4 +1,6 @@
-import { hasReleaseEditionConflict } from './plan-torrent-targets.mjs';
+import { hasReleaseEditionConflict, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
+import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
+import { posix } from 'node:path';
 import { checkedPublicCoverage } from './checked-public-coverage.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { recoverTorrentSelection } from './recover-torrent-selection.mjs';
@@ -123,10 +125,32 @@ export async function startStoppedCandidate(options) {
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
     }
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
-    if (detail && !ledger.getStart?.(attemptId) &&
-        hasReleaseEditionConflict({ detail, releaseTitle: ledger.readAttemptReleaseTitle?.(attemptId),
-          trustedTitles: requestedAliases, files: plannedFiles })) {
-      return held('related_installment_mismatch');
+    const firstStart = !ledger.getStart?.(attemptId);
+    const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
+    if (!registered && firstStart && detail?.episodes?.some(episode=>
+      attempt.episodeIds.includes(episode.id) && episode.editionAlias===true)) return held('file_identity_unverified');
+    if (detail && firstStart) {
+      if (hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles: requestedAliases, files: plannedFiles })) {
+        return held('related_installment_mismatch');
+      }
+      const unverified = shortWorkSeasonCoordinateFiles(detail,
+        plannedFiles.filter(file => !file.registeredEd2k), releaseTitle);
+      if (unverified.length) {
+        if (!offlineLookup) return held('related_installment_mismatch');
+        const deadline = createReadDeadline(Math.min(timeoutMs, 30_000));
+        for (const file of unverified) {
+          if (file.episodeIds.length !== 1) return held('related_installment_mismatch');
+          const filename = posix.basename(file.name);
+          let preview;
+          try { preview = await deadline.read(() => offlineLookup({ filename })); }
+          catch (error) { return heldAfter(error, 'provider_unavailable'); }
+          if (deadline.expired) return held('metadata_reader_busy');
+          const checked = evaluateOfflinePreview(preview, { filename,
+            animeId: request.anidbId, episodeIds: file.episodeIds });
+          if (checked.reason === 'provider_unavailable') return held('provider_unavailable');
+          if (checked.state !== 'accepted') return held('related_installment_mismatch');
+        }
+      }
     }
     const short = singleLetterTitle(requestedTitle) ?? singleLetterTitle(request.title);
     if (short && request.kind === 'series' && !ledger.getStart?.(attemptId)) {

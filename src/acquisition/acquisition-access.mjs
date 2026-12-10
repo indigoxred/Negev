@@ -48,12 +48,12 @@ export function createAcquisitionAccess({ readRequest, readAttempt, readUser, lo
       let restricted = false;
       for (const anidbId of ids) {
         if (!Number.isSafeInteger(anidbId) || anidbId < 1) return held('restricted_or_unverified');
-        const detail = await loadDetail({ anidbId, page: 1 });
+        const selected=anidbId===request.anidbId ? attempt?.episodeIds ?? episodeIds ?? request.episodeIds : undefined;
+        const detail = await loadDetail({ anidbId, page: 1, ...(selected ? {editionEpisodeIds:selected} : {}) });
         if (detail?.state !== 'details' || detail.anidbId !== anidbId || typeof detail.restricted !== 'boolean')
           return held('restricted_or_unverified');
         restricted ||= detail.restricted;
         if (anidbId === request.anidbId && needsDirectStoryCheck(request)) {
-          const selected = attempt?.episodeIds ?? episodeIds ?? request.episodeIds;
           const release = await checkDirectStoryRelease({ detail, episodeIds: selected, loadPage: loadDetail, readEpisode, today: today() });
           if (release?.state === 'held') return release;
         }

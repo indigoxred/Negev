@@ -45,8 +45,8 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   const checked = await confirmMissingTargets({ request, episodeIds,
     readEvidence, publicLibraryIds, firstTimePolicy, now });
   if (checked.state !== 'missing_confirmed') return checked;
+  let preflight;
   if (beforeReserve) {
-    let preflight;
     try { preflight = await beforeReserve(); }
     catch { return held('candidate_preflight_unavailable'); }
     if (preflight?.state !== 'ready') return preflight?.state === 'held' &&
@@ -67,5 +67,9 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
     ...(preparedHash===undefined?{}:{preparedHash,plannedFiles}),
     ...(claimPreparedTorrent ? { claimPreparedTorrent } : {}),
     evidencePolicy: checked.evidencePolicy ?? 'strict',
+    ...(preflight?.absentTorrentHash === preparedHash && typeof preparedHash === 'string'
+      ? { absentTorrentHash: preflight.absentTorrentHash, absentTorrentObservedMs: preflight.observedAtMs } : {}),
+    ...(checked.evidencePolicy === undefined && beforeReserve && claimPreparedTorrent && preparedHash
+      ? { strictAbsenceObservedMs: checked.observedAtMs } : {}),
     nowMs: reservedAtMs });
 }

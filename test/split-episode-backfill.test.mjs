@@ -12,27 +12,36 @@ import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { openFileBackfillCursor } from '../src/availability/file-backfill-cursor.mjs';
 import { createFileBackfillWorker } from '../src/availability/file-backfill-worker.mjs';
 import { readShokoFileCandidate } from '../src/availability/shoko-file-candidate.mjs';
+import { openEpisodeEditions, projectEpisodeEdition } from '../src/catalogue/episode-editions.mjs';
 
 const rangeSets=[[188748,24612,[0,25,50,75,100]],[188747,24611,[0,33,67,100]]];
 const anidbId=13033, libraryId=102, updated='2026-12-09T00:00:00Z';
 const seriesGuid='tv.plex.agents.custom.shoko://show/805';
 const guid=id=>'tv.plex.agents.custom.shoko://episode/e'+id;
 
-async function setup(t, cohorts=rangeSets) {
+async function setup(t, cohorts=rangeSets, kind='series') {
   const root=await mkdtemp(join(tmpdir(),'negev-split-episode-'));
   const dbPath=join(root,'proof.sqlite');
   const cards=new Map(), files=new Map(), groups=new Map(), finalReads=[];
-  let race, clock=500, service, index, inventory, cursor, proofs;
+  let race, explicitFlagsOnly=false, explicitStatus=200, clock=500, service, index, inventory, cursor, proofs;
   const config={baseUrl:'http://shoko/',apiKey:'test'};
   const fetchImpl=async url=>{
     if(url.hostname==='plex'){
       const ratingKey=Number(url.pathname.split('/').at(-1));
       const card=cards.get(ratingKey);
-      if(url.searchParams.get('checkFiles')==='1'){
+      const explicit=url.searchParams.get('checkFiles')==='1';
+      if(explicit){
         finalReads.push(ratingKey);
         await race?.(ratingKey);
+        if(explicitStatus!==200)return new Response(null,{status:explicitStatus});
       }
-      if(card)return Response.json({MediaContainer:{size:1,Metadata:[card]}});
+      if(card){
+        const payload=structuredClone(card);
+        if(explicitFlagsOnly&&!explicit){
+          for(const part of payload.Media.flatMap(media=>media.Part)){delete part.exists;delete part.accessible;}
+        }
+        return Response.json({MediaContainer:{size:1,Metadata:[payload]}});
+      }
     }else{
       const id=Number(/\/(\d+)(?:\/Episode)?$/.exec(url.pathname)?.[1]);
       if(url.pathname.includes('/File/')&&files.has(id))return Response.json(files.get(id));
@@ -57,11 +66,14 @@ async function setup(t, cohorts=rangeSets) {
       readWitnessVersion:()=>inventory.getWitnessVersion(),
       hasWitnessMutation:(...args)=>inventory.hasWitnessMutation(...args),
       hasMultipartWithdrawal:(...args)=>inventory.hasMultipartWithdrawal(...args),
+      readSavedMultipart: target=>inventory.readSavedMultipart(target),
+      onMetadataContradiction: input=>inventory.withdrawContradictedProofs({...input,observedMs:++clock}),
     });
   };
   const close=()=>{service.close();proofs.close();cursor.close();inventory.close();index.close();};
   open();
-  t.after(async()=>{close();await rm(root,{recursive:true,force:true});});
+  const beforeCleanup=[];
+  t.after(async()=>{for (const fn of beforeCleanup) fn();close();await rm(root,{recursive:true,force:true});});
   let offset=0;
   const indexCard=card=>{
     const info=parsePlexCardParts({item:card,libraryId,ratingKey:card.ratingKey,expectedType:'episode'});
@@ -89,24 +101,62 @@ async function setup(t, cohorts=rangeSets) {
         Media:[{id:64000+offset,Part:[{id:49000+offset,size,file:'/plex/'+name,accessible:true,exists:true}]}]};
       cards.set(ratingKey,card);
       assert.equal(indexCard(card).state,'recorded_card');
+      groups.set(halfId,{localId:halfLocal,files:[fileId]});
       ids.push(fileId);
     }
     groups.set(episodeId,{localId,files:ids});
   }
-  const target=episodeId=>({anidbId,episodeId,kind:'series'});
+  const target=episodeId=>({anidbId,episodeId,kind});
   const states=()=>cohorts.map(([episodeId])=>proofs.getCurrent(target(episodeId)).state);
   const runWorker=async()=>createFileBackfillWorker({cursor,inventory,proofs,now:()=>++clock,
     readCandidate:input=>readShokoFileCandidate({...config,...input,fetchImpl}),
-    resolveKind:async()=> 'series',observeCandidate:input=>service.observeFileCandidate(input)}).runOnce();
+    resolveKind:async()=> kind,observeCandidate:input=>service.observeFileCandidate(input)}).runOnce();
   const warm=async count=>{
     for(let i=0;i<count&&!states().every(state=>state==='available');i++)await runWorker();
   };
-  return {dbPath,indexCard,cards,files,finalReads,warm,runWorker,states,target,
+  return {dbPath,indexCard,cards,files,finalReads,warm,runWorker,states,target,beforeCleanup,
     observe:episodeId=>{clock++;return service.observeTarget(target(episodeId),undefined,{includeProof:true});},
     prioritize:fileId=>cursor.prioritizeFile({fileId,observedMs:++clock}),
     forget:ratingKey=>index.forgetCard({ratingKey,libraryId,observedMs:++clock}),
-    reopen:()=>{close();open();},race:fn=>race=fn};
+    reopen:()=>{close();open();},race:fn=>race=fn,
+    state:episodeId=>proofs.getCurrent(target(episodeId)).state,
+    editionEvidence:()=>proofs.getEditionEvidence(anidbId),
+    hideOrdinaryFlags:()=>{explicitFlagsOnly=true;},explicitStatus:status=>{explicitStatus=status;}};
 }
+
+test('all seven Owari edition rows independently lose and recover their own proof across restart',async t=>{
+  const f=await setup(t);
+  const aliases=[
+    'Mayoi Hell - Part 1 of 2','Mayoi Hell - Part 2 of 2',
+    'Hitagi Rendezvous - Part 1 of 2','Hitagi Rendezvous - Part 2 of 2',
+    'Ougi Dark - Part 1 of 3','Ougi Dark - Part 2 of 3','Ougi Dark - Part 3 of 3',
+  ].map((title,i)=>({id:195001+i,type:'Other',number:[2,3,5,6,7,8,9][i],title,airDate:'2017-12-01'}));
+  const detail={anidbId,kind:'series',format:'TVSpecial',complete:true,
+    episodes:[{id:188748,type:'Episode',number:1,title:'Mayoi Hell / Hitagi Rendezvous'},
+      {id:188747,type:'Episode',number:2,title:'Ougi Dark'},...aliases]};
+  for (let i=0;i<20;i++) await f.runWorker();
+  assert.deepEqual(f.states(),['available','available']);
+  let editions=openEpisodeEditions(f.dbPath);
+  f.beforeCleanup.push(()=>editions.close());
+  assert.deepEqual(editions.observe(detail,f.editionEvidence())?.episodeIds,aliases.map(row=>row.id));
+  for (const [i,alias] of aliases.entries()) {
+    const ratingKey=47001+i;
+    const card=f.cards.get(ratingKey);
+    f.cards.delete(ratingKey);
+    assert.equal(f.forget(ratingKey).state,'card_forgotten');
+    editions.close();
+    f.reopen();
+    editions=openEpisodeEditions(f.dbPath);
+    const roster=()=>projectEpisodeEdition(detail,editions.get(anidbId)).episodes.filter(row=>row.type==='Episode');
+    assert.equal(roster().length,7);
+    assert.deepEqual(roster().filter(row=>f.state(row.id)!=='available').map(row=>row.id),[alias.id]);
+    f.cards.set(ratingKey,card);
+    f.indexCard(card);
+    f.prioritize(14001+i);
+    for (let retry=0;retry<12 && f.state(alias.id)!=='available';retry++) await f.runWorker();
+    assert.equal(roster().filter(row=>f.state(row.id)==='available').length,7);
+  }
+});
 
 for(const change of ['remove','remap'])test('background worker restores only the withdrawn split episode after '+change,async t=>{
   const f=await setup(t);
@@ -213,5 +263,93 @@ test('the split verifier includes keyless indexed copies before concluding the g
   duplicate.Media[0].Part[0].id=49800;
   f.cards.set(duplicate.ratingKey,duplicate);
   assert.equal(f.indexCard(duplicate).state,'recorded_card');
+  assert.notEqual((await f.observe(188748)).state,'available');
+});
+
+test('split film worker records five separate Plex entries and reproves them after restart',async t=>{
+  const f=await setup(t,[[188748,24612,[0,20,40,60,80,100]]],'movie');
+  await f.warm(14);
+  assert.deepEqual(f.states(),['available']);
+  const key=47003, middle=f.cards.get(key);
+  f.cards.delete(key);
+  assert.equal(f.forget(key).state,'card_forgotten');
+  f.reopen();
+  assert.deepEqual(f.states(),['unknown']);
+  f.cards.set(key,middle);
+  f.indexCard(middle);
+  await f.warm(14);
+  assert.deepEqual(f.states(),['available']);
+});
+
+test('additional indexed copy arriving during the final read fences a split proof',async t=>{
+  const f=await setup(t);
+  let calls=0;
+  f.race(rating=>{
+    if(rating!==47002 || ++calls!==2)return;
+    const duplicate=structuredClone(f.cards.get(47002));
+    duplicate.ratingKey=47800;
+    duplicate.guid=guid(24999);
+    duplicate.Media[0].id=64800;
+    duplicate.Media[0].Part[0].id=49800;
+    f.cards.set(duplicate.ratingKey,duplicate);
+    f.indexCard(duplicate);
+  });
+  assert.equal((await f.observe(188748)).reason,'source_generation_changed');
+  assert.equal(calls,2);
+  assert.equal((await f.observe(188747)).state,'available');
+});
+
+test('a corroborated middle coverage gap withdraws the old split without its sibling',async t=>{
+  const f=await setup(t);
+  await f.warm(18);
+  assert.deepEqual(f.states(),['available','available']);
+  const ref=f.files.get(14002).Release.CrossReferences.find(row=>row.AnidbEpisodeID===188748);
+  ref.PercentageStart++;
+  assert.notEqual((await f.observe(188748)).state,'available');
+  assert.deepEqual(f.states(),['unknown','available']);
+  f.reopen();
+  assert.deepEqual(f.states(),['unknown','available']);
+  ref.PercentageStart--;
+  await f.warm(20);
+  assert.deepEqual(f.states(),['available','available']);
+});
+
+test('ordinary worker read uses explicit Plex accessibility and withdraws only the bad Part on confirmation',async t=>{
+  const f=await setup(t);
+  f.hideOrdinaryFlags();
+  await f.warm(18);
+  assert.equal(f.state(195001),'available');
+  assert.equal(f.state(195005),'available');
+  const card=f.cards.get(47001);
+  card.Media[0].Part[0].accessible=false;
+  f.explicitStatus(503);
+  assert.notEqual((await f.observe(195001)).state,'available');
+  assert.equal(f.state(195001),'available');
+  f.explicitStatus(200);
+  f.prioritize(14001);
+  await f.runWorker();
+  await f.runWorker();
+  assert.equal(f.state(195001),'unknown');
+  assert.equal(f.state(195005),'available');
+  card.Media[0].Part[0].accessible=true;
+  f.reopen();
+  f.prioritize(14001);
+  for(let i=0;i<12&&f.state(195001)!=='available';i++)await f.runWorker();
+  assert.equal(f.state(195001),'available');
+});
+
+test('registered pN segment evidence is retained after restart and withdrawn when a segment changes identity',async t=>{
+  const f=await setup(t,[[188748,24612,[0,50,100]]]);
+  for(const [i,card] of [...f.cards.values()].entries()){
+    card.guid=guid(24612)+'p'+(i+1);
+    f.indexCard(card);
+  }
+  await f.warm(10);
+  f.reopen();
+  assert.deepEqual(f.states(),['available']);
+  const middle=f.cards.get(47002);
+  middle.guid=guid(24613)+'p2';
+  f.indexCard(middle);
+  assert.deepEqual(f.states(),['unknown']);
   assert.notEqual((await f.observe(188748)).state,'available');
 });

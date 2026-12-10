@@ -30,6 +30,10 @@ export function torrentFileKind(name) {
   return null;
 }
 
+export function validTorrentFileSize(kind, size) {
+  return Number.isSafeInteger(size) && (size > 0 || (size === 0 && kind === 'passive'));
+}
+
 // Only an unplanned video in an explicit top-level Specials directory or a
 // standalone opening/ending clip may be excluded before qBittorrent starts.
 // An explicitly requested Special stays in the file plan.
@@ -37,6 +41,11 @@ export function isOptionalClip(name) {
   if (torrentFileKind(name) !== 'video') return false;
   if (/^Specials\//i.test(name)) return true;
   const stem = path.posix.basename(name, path.posix.extname(name));
+  const numberedSupplement = /(?:^| - )(?:menu|preview|cm)[ ._-]+\d{1,3}(?:v\d{1,2})?$/i
+    .test(stem.replace(/\s*\[[^\]]*\]\s*$/g, '').trim()) &&
+    !/(?:^| - )0*[1-9]\d{0,3}(?:v\d+)?(?=$|[ ._([])/i.test(stem) &&
+    !/(?<![\p{L}\p{N}])(?:s\d+|e\d+|\d+x\d+)(?![\p{L}\p{N}])/iu.test(stem);
+  if (numberedSupplement && !/[Ss]\d{1,3}[Ee]\d{1,4}/.test(stem)) return true;
   const standalone = /^(?:clean|creditless)[ ._-]+(?:opening|ending)(?:[ ._-]*[0-9]+)?$/i.test(stem) ||
     /(?:^|[ ._-])(?:OP|ED)(?:[0-9]+)?(?:v[0-9]+)?(?=$|[ ._-]*\[)/i.test(stem);
   return (standalone || /(?:^|[ ._-])NC(?:OP|ED)(?:v\d+)?(?=$|[ ._-])/i.test(stem)) &&
@@ -76,13 +85,13 @@ export function evaluateStoppedManifest({ torrent, files, expected,
     return held('invalid_file_plan');
   }
   for (const file of files) {
+    const kind = torrentFileKind(file?.name);
     if (!Number.isSafeInteger(file?.index) || file.index < 0 || indexes.has(file.index) ||
-        !Number.isSafeInteger(file.size) || file.size < 1 ||
+        !validTorrentFileSize(kind, file.size) ||
         ![0, 1, 6, 7].includes(file.priority) || file.progress !== 0) {
       return held('invalid_file_manifest');
     }
     indexes.add(file.index);
-    const kind = torrentFileKind(file.name);
     if (!kind || names.has(file.name.toLowerCase())) return held('unsafe_file');
     names.add(file.name.toLowerCase());
     if (file.priority === 0) continue;

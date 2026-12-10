@@ -128,7 +128,7 @@ export function createSeriesRequestController(detailView) {
     const jobs=[...pendingReviewJobs.values()];pendingReviewJobs.clear();reviewSaved.hidden=true;action.close();void openSavedReleaseRequests(jobs,'auto');
   }
   const selectedRows = () => [...rows.values()].filter((row) =>
-    row.input.checked && row.status?.selectable && !row.requested);
+    row.input.checked && row.detail?.kind === 'series' && row.status?.selectable && !row.requested);
   const refresh = () => {
     const selected = selectedRows();
     const current = rows.get(item.anidbId);
@@ -155,7 +155,7 @@ export function createSeriesRequestController(detailView) {
     }
     closePopup.disabled=saving;
     const selectable = [...rows.values()].filter((row) =>
-      row.status?.selectable && !row.requested);
+      row.detail?.kind === 'series' && row.status?.selectable && !row.requested);
     const presentation = seasonTriggerPresentation([...rows.values()],
       item.anidbId, family.next() !== null);
     const currentMonitored = rows.get(item.anidbId)?.futureEpisodesMonitored === true;
@@ -182,7 +182,7 @@ export function createSeriesRequestController(detailView) {
     selectAll.textContent = selectable.length > 0 && selectable.every((row) => row.input.checked)
       ? 'Clear selection' : 'Select all shown';
     for (const row of rows.values()) {
-      row.input.disabled = saving || row.requested || !row.status?.selectable ||
+      row.input.disabled = saving || row.requested || row.detail?.kind !== 'series' || !row.status?.selectable ||
         (useGroup && row !== anchor);
       if (row.input.disabled && !saving) row.input.checked = false;
     }
@@ -321,7 +321,7 @@ export function createSeriesRequestController(detailView) {
   };
   selectAll.addEventListener('click', () => {
     const selectable = [...rows.values()].filter((row) =>
-      row.status?.selectable && !row.requested);
+      row.detail?.kind === 'series' && row.status?.selectable && !row.requested);
     const select = !selectable.every((row) => row.input.checked);
     for (const row of selectable) row.input.checked = select;
     reviewing = false;
@@ -471,7 +471,7 @@ export function createSeriesRequestController(detailView) {
         const scope = { userId: requesterId, anidbId: row.anidbId };
         const requestKey = requestKeys.pending(scope);
         return { title: row.title, englishTitle: row.englishTitle,
-          body: { anidbId: row.anidbId, scope: 'installment', requestKey },
+          body: { anidbId: row.anidbId, scope: 'installment', requestKey, expectedKind: 'series' },
           saved: () => {
             requestKeys.saved(scope, requestKey);
             if (!isCurrentDetail() || state.user?.id !== requesterId) return;
@@ -526,7 +526,9 @@ export function createSeriesRequestController(detailView) {
           requestKeys.saved({ userId: requesterId, anidbId: row.anidbId },
             submittedKeys.get(row.anidbId));
           row.requested = true;
-          if (payload.reason === 'already_monitored') {
+          if (payload.reason === 'watch_already_completed') {
+            row.statusText.textContent = 'Watch already finished';
+          } else if (payload.reason === 'already_monitored') {
             alreadyMonitored++;
             row.activeWatchRequestId = payload.requestId;
             row.status = { state: 'watching',

@@ -43,8 +43,8 @@ const validSections = (sections) => sections &&
   new Set([...sections.episode, ...sections.movie]).size ===
     sections.episode.length + sections.movie.length;
 
-async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
-  readSavedMultipart, readExactFile, readProviderRevision, onMetadataContradiction }) {
+async function withdrawDisprovedMultipart({ target, episode, publicLibraryIds,
+  readSavedMultipart, readExactFile, readExactCandidate, readProviderRevision, onMetadataContradiction }) {
   const localEpisode = episode?.state === 'ok' && episode.complete === true &&
     validId(episode.shokoEpisodeId) && validId(episode.shokoSeriesId);
   // The reader confirms the AniDB pair independently before classifying a
@@ -52,7 +52,11 @@ async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
   const notImported = episode?.state === 'not_imported' && episode.anidbId === target.anidbId &&
     episode.episodeId === target.episodeId;
   if (!localEpisode && !notImported) return;
-  const linked = new Set(localEpisode ? episode.files.map(file => file.fileId) : []);
+  const linked = new Map(localEpisode ? episode.files.map(file => [file.fileId,file]) : []);
+  const readRange = source => {
+    const ranges=source?.coverage?.filter(range=>range.episodeId===target.episodeId);
+    return ranges?.length===1 ? ranges[0] : null;
+  };
   const exactReads = new Map();
   const omissions = [];
   for (const witness of readSavedMultipart(target)) {
@@ -61,18 +65,35 @@ async function withdrawOmittedMultipart({ target, episode, publicLibraryIds,
         (target.fileId !== undefined && !parts.some(part => part.fileId === target.fileId &&
           (target.storageKey === undefined || part.storageKey === target.storageKey)))) continue;
     for (const part of parts) {
-      if (linked.has(part.fileId)) continue;
+      const listed=linked.get(part.fileId);
+      const range=readRange(listed);
+      const changed=part.splitEpisode && range &&
+        (range.start!==part.coverageStart || range.end!==part.coverageEnd);
+      if (!changed && (listed || !readExactFile)) continue;
       if (!exactReads.has(part.fileId)) {
         if (exactReads.size >= 8) continue;
-        exactReads.set(part.fileId, await readExactFile(part.fileId));
+        exactReads.set(part.fileId, changed
+          ? await readExactCandidate({fileId:part.fileId}) : await readExactFile(part.fileId));
       }
       const exact = exactReads.get(part.fileId);
-      if (exact?.state !== 'file' || exact.explicitLinks !== true ||
-          exact.item.pairs.some(pair => pair.anidbId === target.anidbId && pair.episodeId === target.episodeId) ||
-          providerRevisionOlder(exact.item.updated, readProviderRevision?.(part.fileId)) ||
-          providerRevisionOlder(exact.item.updated, part.sourceUpdated)) continue;
+      let updated;
+      if (changed) {
+        const confirmed=readRange(exact);
+        if (exact?.state!=='candidate' || exact.anidbFileId!==part.anidbFileId ||
+            !exact.identities?.some(item=>item.anidbId===target.anidbId && item.episodeId===target.episodeId &&
+              item.shokoEpisodeId===episode.shokoEpisodeId && item.shokoSeriesId===episode.shokoSeriesId) ||
+            confirmed?.start!==range.start || confirmed?.end!==range.end ||
+            providerRevisionOlder(exact.updated,listed.updated)) continue;
+        updated=exact.updated;
+      } else {
+        if (exact?.state !== 'file' || exact.explicitLinks !== true ||
+            exact.item.pairs.some(pair => pair.anidbId === target.anidbId && pair.episodeId === target.episodeId)) continue;
+        updated=exact.item.updated;
+      }
+      if (providerRevisionOlder(updated, readProviderRevision?.(part.fileId)) ||
+          providerRevisionOlder(updated, part.sourceUpdated)) continue;
       omissions.push({ ...witness, contradicted: [part],
-        providerRevisions: [{ fileId: part.fileId, updated: exact.item.updated }] });
+        providerRevisions: [{ fileId: part.fileId, updated }] });
       break;
     }
   }
@@ -169,7 +190,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   const scopedIndex = (generation, authorizeCommit) => Object.fromEntries([
     'getCursor','advanceCursor','recordCard','forgetCard','deferCard','nextRetry',
     'clearRetry','scheduleOldestCardRecheck','lookupCards','lookupCardsByCandidateKey',
-    'getCardRevision','getWitnessVersion',
+    'getCardRevision','getWitnessVersion','splitCandidatesChanged',
   ].filter(name=>typeof index[name]==='function').map(name=>[name,(...args)=>{
     if (authorizeCommit?.()) throw new Error('Account access changed');
     if(!sameScope(generation)) throw new Error('Public scope generation changed');
@@ -178,7 +199,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   const allowed = ({ libraryId, kind }) =>
     ['episode', 'movie'].includes(kind) && publicSections[kind].includes(libraryId);
   const readCard = (input, fetchForOperation = fetchImpl) => readPlexItemParts({
-    baseUrl: plexBaseUrl, token: plexToken, ...input, fetchImpl: fetchForOperation });
+    baseUrl: plexBaseUrl, token: plexToken, ...input, checkFiles: true, fetchImpl: fetchForOperation });
   const addCandidateKeys = async (card, load, { shouldProbe = () => true,
     detectSizeMismatch = false } = {}) => {
     if (card?.state !== 'ok' || !Array.isArray(card.parts) ||
@@ -210,8 +231,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   };
   const readCardForIndex = async (input, load, fetchForOperation, options) => {
     if (load) load.exactCardReads++;
-    const checkFiles = input.checkFiles || (input.expectedType==='episode' && index.hasSplitProofCard(input));
-    return addCandidateKeys(await readCard({...input,checkFiles}, fetchForOperation), load, options);
+    return addCandidateKeys(await readCard(input, fetchForOperation), load, options);
   };
   const beginExactCardRead = (bound, input, exactVersion) => ({
     libraryId: input.libraryId, ratingKey: input.ratingKey, kind: input.expectedType,
@@ -244,6 +264,15 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   const readShoko = (input, fetchForOperation = fetchImpl) => readShokoEpisodeFiles({
     baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...input, purpose: 'availability',
     fetchImpl: fetchForOperation });
+  const checkSavedMultipart = ({target,episode,publicLibraryIds,sourceFence,fetchForOperation=fetchImpl,
+    readExactCandidate,checkOmissions=true}) =>
+    sourceFence.onMetadataContradiction && readSavedMultipart
+      ? withdrawDisprovedMultipart({target,episode,publicLibraryIds,readSavedMultipart,readExactCandidate,
+        onMetadataContradiction:sourceFence.onMetadataContradiction,
+        readProviderRevision:fileId=>readProviderRevision?.(fileId)??readSourceRevision?.(fileId)?.updated,
+        readExactFile:checkOmissions ? fileId=>readShokoOneFile({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,fileId,
+          includeLinkEvidence:true,fetchImpl:fetchForOperation}) : undefined})
+      : undefined;
   const startSourceFence = (target, generation, canWithdraw = true, authorizeCommit) => {
     // The episode read can name members that aren't in the local inventory.
     // Capture the watermark before awaiting it, then compare only its witnesses.
@@ -286,6 +315,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     if (!rechecked.proof?.splitEpisode || JSON.stringify(rechecked.proof.parts) !== JSON.stringify(expected)) {
       return sourceGenerationChanged();
     }
+    if (bound.splitCandidatesChanged(expected,exactVersion)) return sourceGenerationChanged();
     const receipts = [];
     for (const read of reads) {
       const saved = bound.recordCard({...read,parts:cards.get(read.ratingKey).parts});
@@ -321,7 +351,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         if (metadata.state !== 'verified') return metadata;
         const denied = authorizeCommit?.();
         if (denied) return denied;
-        if (!sameScope(generation) || providerEvidenceSuperseded(metadata.providerRevisions,readProviderRevision) ||
+        if (!sameScope(generation) || bound.splitCandidatesChanged(rechecked.proof.parts,exactVersion) ||
+            providerEvidenceSuperseded(metadata.providerRevisions,readProviderRevision) ||
             rechecked.proof.parts.some(part=>sourceFence.hasSourceChanged(part)||sourceFence.hasWithdrawalChanged(part))) {
           return sourceGenerationChanged();
         }
@@ -409,11 +440,6 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if (shared.cardReads === 10 || shared.physicalProbes === 64) {
         return { state: 'unknown', reason: 'read_budget_exhausted' };
       }
-      const readBudgetedCard = (input) => {
-        if (shared.cardReads >= 10) throw new Error('Card read budget exhausted');
-        shared.cardReads++;
-        return readCard(input);
-      };
       const probeBudgeted = (input) => {
         if (shared.physicalProbes >= 64) {
           throw new Error('Physical probe budget exhausted');
@@ -432,6 +458,16 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       try {
         const bound = scopedIndex(generation);
         const exactVersion = bound.getWitnessVersion();
+        const sourceFence=startSourceFence(target,generation);
+        const readBudgetedCard=async input=>{
+          if (shared.cardReads>=10) throw new Error('Card read budget exhausted');
+          shared.cardReads++;
+          const read=beginExactCardRead(bound,input,exactVersion);
+          const card=await readCard(input);
+          const saved=admitCardChanges(bound,read,card);
+          if (saved.state==='stale_card') throw new Error('Card revision changed while reading');
+          return card;
+        };
         const result=await observeFileCandidateTarget({ candidate, target,
           rereadSplit:({result,episode,splitTarget}) => {
             // Discovery retains its ten-card limit. Allow up to eight separate
@@ -450,16 +486,21 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           publicLibraryIds, cardIndex: bound, readPlex: readBudgetedCard,
           probeImpl: probeBudgeted, shokoMount, plexMount, plexMounts, now,
           readSourceRevision: readCandidateSource ?? readSourceRevision, readProviderRevision, readFileMutationRevision,
-          ...startSourceFence(target, generation),
+          ...sourceFence,
           readFileCandidate: readBudgetedFile('sourceReads'),
           // A competing gap must not spend the selected proof's read budget.
           readGapCandidate: readBudgetedFile('gapSourceReads'),
-          readShoko: input => {
+          readShoko: async input => {
             if ((shared.episodeReads ?? 0) >= 2) return { state: 'unknown', reason: 'read_budget_exhausted' };
             shared.episodeReads = (shared.episodeReads ?? 0) + 1;
-            return readShokoEpisodeFiles({ baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
-              ...input, purpose: 'availability', fetchImpl });
+            const episode=await readShoko(input);
+            await checkSavedMultipart({target,episode,publicLibraryIds,sourceFence,
+              readExactCandidate:readBudgetedFile('gapSourceReads'),checkOmissions:false});
+            return episode;
           } });
+        if (result.proof?.splitEpisode && bound.splitCandidatesChanged(result.proof.parts,exactVersion)) {
+          return sourceGenerationChanged();
+        }
         return sameScope(generation)?result:changedCard();
       }catch {return changedCard();}
     },
@@ -626,13 +667,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const readObservedShoko=async input=>{
         if (!shoko) {
           shoko = snapshotShoko(await readShoko(input, fetchForOperation));
-          if (sourceFence.onMetadataContradiction && readSavedMultipart) {
-            await withdrawOmittedMultipart({ target, episode: shoko, publicLibraryIds,
-              readSavedMultipart, onMetadataContradiction: sourceFence.onMetadataContradiction,
-              readProviderRevision: fileId => readProviderRevision?.(fileId) ?? readSourceRevision?.(fileId)?.updated,
-              readExactFile: fileId => readShokoOneFile({ baseUrl: shokoBaseUrl,
-                apiKey: shokoApiKey, fileId, includeLinkEvidence: true, fetchImpl: fetchForOperation }) });
-          }
+          await checkSavedMultipart({target,episode:shoko,publicLibraryIds,sourceFence,fetchForOperation,
+            readExactCandidate:input=>readShokoFileCandidate({baseUrl:shokoBaseUrl,
+              apiKey:shokoApiKey,...input,fetchImpl:fetchForOperation})});
         }
         return shoko;
       };

@@ -87,7 +87,23 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
             ON b.attempt_id=e.pack_attempt_id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
           WHERE e.pack_attempt_id=start_checks.attempt_id AND b.status='selected' AND b.active=1)` });
     }
-    db.exec('UPDATE start_checks SET selection_policy_revision=3 WHERE selection_policy_revision<3');
+    const releaseControl = "CASE WHEN json_valid(r.release_control) THEN r.release_control ELSE '{}' END";
+    if (db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name='release_control'").get()) {
+      // Earlier future-only checks parked a late date under the same reason
+      // as missing consent. Give plausibly postponed work one guarded turn.
+      reviveTransientHolds(db, { stage: 'start', table: 'start_checks', reasons: ['release_selection_pending'],
+        extraWhere: `${REVIEWABLE_START} AND selection_policy_revision<4 AND EXISTS (
+          SELECT 1 FROM acquisition_attempts a JOIN requests r ON r.id=a.request_id
+          WHERE a.id=start_checks.attempt_id AND r.cancelled_ms IS NULL
+            AND r.monitor_future=1 AND json_extract(${releaseControl},'$.mode')='auto'
+            AND json_type(${releaseControl},'$.futureOnlyOptedInOn')='text'
+            AND json_type(${releaseControl},'$.futureOnlyExcludedEpisodeIds')='array'
+            AND NOT EXISTS (
+              SELECT 1 FROM acquisition_target_claims c
+                JOIN json_each(${releaseControl},'$.futureOnlyExcludedEpisodeIds') e ON e.value=c.episode_id
+              WHERE c.attempt_id=a.id))` });
+    }
+    db.exec('UPDATE start_checks SET selection_policy_revision=4 WHERE selection_policy_revision<4');
     // Old properties-read failures were indistinguishable from actual storage
     // mismatches. Authorise one fresh observation, never a start or guard bypass.
     db.exec(`UPDATE start_checks SET next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),checked_ms+60000)
@@ -126,8 +142,8 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     ORDER BY a.id LIMIT 1`);
   const claim = db.prepare(`INSERT INTO start_checks
     (attempt_id,version,state,reason,checked_ms,next_due_ms,title_policy_revision,storage_policy_revision,first_time_policy_revision,selection_policy_revision)
-    VALUES (?,1,NULL,NULL,NULL,NULL,2,1,2,3) ON CONFLICT(attempt_id) DO UPDATE SET
-    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,title_policy_revision=2,storage_policy_revision=1,first_time_policy_revision=2,selection_policy_revision=3`);
+    VALUES (?,1,NULL,NULL,NULL,NULL,2,1,2,4) ON CONFLICT(attempt_id) DO UPDATE SET
+    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,title_policy_revision=2,storage_policy_revision=1,first_time_policy_revision=2,selection_policy_revision=4`);
   const check = db.prepare(`SELECT attempt_id AS attemptId,version,state,reason,
     checked_ms AS checkedMs,next_due_ms AS nextDueMs
     FROM start_checks WHERE attempt_id=?`);

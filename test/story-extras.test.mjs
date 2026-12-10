@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkStoryExtraRelease, createStoryExtrasReader, prepareStoryExtra } from '../src/requests/story-extras.mjs';
+import { createMetadataLimiter } from '../src/web/metadata-limiter.mjs';
 
 const episode = (id, type, title, airDate = '2020-01-01', number = 1) =>
   ({ id, type, title, airDate, number });
@@ -18,6 +19,48 @@ const parent = detail(11, 'TV', [
   episode(31, 'Credit', 'Ending 1a'), episode(41, 'Trailer', 'Preview'),
 ]);
 const edge = (anidbId, relation = 'SideStory') => ({ anidbId, relation });
+
+test('all four permitted related works get a turn in the one-lane metadata reader', async () => {
+  const metadata = createMetadataLimiter();
+  const ids = [12, 13, 14, 15];
+  const reader = createStoryExtrasReader({ today,
+    loadPage: ({ anidbId }) => metadata.run(async () => {
+      await Promise.resolve();
+      return anidbId === 11 ? parent : detail(anidbId, 'OVA', [episode(anidbId * 10, 'Episode', 'OAD')]);
+    }),
+    readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: ids.map(id => edge(id)) }),
+    recentlyAvailable: () => false,
+  });
+  const result = await reader({ anidbId: 11, mayRead: async () => true });
+  assert.deepEqual(result.options.filter(row => row.anidbId !== 11).map(row => row.anidbId), ids);
+  assert.equal(result.relatedIncomplete, false);
+});
+
+for (const count of [249, 499]) test('extras use one availability read per eligible title at ' + count, async () => {
+  const episodes = [episode(1, 'Episode', 'First'), ...Array.from({ length: count }, (_, i) =>
+    episode(i + 2, 'Special', 'Bonus', '2020-01-01', i + 1))];
+  const source = detail(11, 'TV', episodes);
+  const sources = { today, loadPage: ({ page }) => ({
+    ...source, page, episodes: episodes.slice((page - 1) * 100, page * 100),
+    nextPage: page * 100 < episodes.length ? page + 1 : null, complete: episodes.length <= 100,
+  }), readRelations: async () => ({ state: 'related_titles', anidbId: 11, items: [] }) };
+  const ids = new Set([2, 5, count + 1]);
+  const expected = await createStoryExtrasReader({
+    ...sources, recentlyAvailable: target => ids.has(target.episodeId),
+  })({ anidbId: 11, mayRead: () => true });
+  let batchReads = 0;
+  let scalarReads = 0;
+  const read = createStoryExtrasReader({ ...sources,
+    recentlyAvailable: target => { scalarReads++; return ids.has(target.episodeId); },
+    recentlyAvailableIds: () => { batchReads++; return ids; },
+  });
+  for (let i = 0; i < 2; i++) {
+    const result = await read({ anidbId: 11, mayRead: () => true });
+    assert.deepEqual(result.options, expected.options);
+  }
+  assert.equal(batchReads, 2);
+  assert.equal(scalarReads, 0);
+});
 
 test('Frieren groups the verified mini-series IDs and does not infer grouping from a similar name', async () => {
   const source = detail(17617, 'TV', [

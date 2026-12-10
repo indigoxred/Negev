@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';import {randomBytes} from 'node:crypto';
 import {buildUserApp} from '../../src/web/user-app.mjs';
 
-export async function navigationPageServer({checkScript,seasonalItems,libraryItems,libraryUnavailable=false}={}){
+export async function navigationPageServer({checkScript,seasonalItems,libraryItems,libraryUnavailable=false,readCataloguePresence}={}){
  const user={id:1,username:'Fixture',role:'member',sessionVersion:1,adultAllowed:true};
  const item={anidbId:42,title:'Navigation fixture',adult:false,type:'Movie'};let app;
  let weeklyReads = 0;
@@ -68,7 +68,7 @@ export async function navigationPageServer({checkScript,seasonalItems,libraryIte
  app=await buildUserApp({accounts:{authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false,
   getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[42]})},sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
   submitRequest:async()=>({state:'held'}),readRequest:()=>null,listRequests:()=>({items:[],nextBeforeId:null}),listPendingTitles:()=>({items:[],nextBeforeId:null}),
-  titleRegistry:{observe:()=>true},searchTitles:async({page})=>({state:'results',page,total:2,catalogueSource:'fixture',items:[page===1?{...item,anidbId:41,title:'Earlier fixture'}:item]}),
+  titleRegistry:{observe:()=>true},readCataloguePresence,searchTitles:async({page})=>({state:'results',page,total:2,catalogueSource:'fixture',items:[page===1?{...item,anidbId:41,title:'Earlier fixture'}:item]}),
   listLibraryTitles:libraryUnavailable?undefined:async({afterAnidbId})=>libraryItems?{
     state:'current_proofs',items:libraryItems.filter(entry=>entry.anidbId>afterAnidbId).slice(0,20),
     nextAfterAnidbId:libraryItems.filter(entry=>entry.anidbId>afterAnidbId).length>20?afterAnidbId+20:null

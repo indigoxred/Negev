@@ -12,6 +12,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
   }
   const handoffTable = pureMode ? 'pure_move_intents' : 'handoff_intents';
   const completionTable = pureMode ? 'pure_move_completion_checks' : 'completion_checks';
+  const publishTable = pureMode ? 'pure_move_publish_checks' : 'handoff_publish_checks';
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
   try {
     for (const table of ['requests', 'request_targets', 'acquisition_attempts',
@@ -64,6 +65,8 @@ export function openRequestProgress(dbPath, { now = Date.now,
     WHERE type='table' AND name='acquisition_request_suspensions'`);
   const hasCompletionChecks = db.prepare(`SELECT 1 FROM sqlite_master
     WHERE type='table' AND name='${completionTable}'`);
+  const hasPublishChecks = db.prepare(`SELECT 1 FROM sqlite_master
+    WHERE type='table' AND name='${publishTable}'`);
   let interruptedRequest;
   let recoveryHoldColumn = false;
   let scheduledRetry;
@@ -71,6 +74,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
   let transferCheck;
   let activeCompletionCheck;
   let activeRequestCheck;
+  let activePublishHold;
   const authRetryReason = (reason) => ['provider_http_403',
     'authentication_backoff', 'authentication_unavailable'].includes(reason);
   let suspensionCheck;
@@ -148,6 +152,30 @@ export function openRequestProgress(dbPath, { now = Date.now,
     }
     return Boolean(scheduledRetry.get(requestId));
   };
+  const publicationHold = (requestId, availableIdsJson) => {
+    if (!activePublishHold) {
+      if (!hasPublishChecks.get()) return null;
+      activePublishHold = db.prepare(`SELECT CASE
+          WHEN c.next_due_ms IS NULL THEN 'import_held'
+          WHEN c.reason='extra_identity_unavailable' THEN 'import_identity_waiting'
+          ELSE 'import_retrying' END AS progress_state
+        FROM acquisition_attempts a
+        JOIN ${handoffTable} h ON h.attempt_id=a.id
+        JOIN ${publishTable} c ON c.attempt_id=a.id
+        LEFT JOIN acquisition_rejections j ON j.attempt_id=a.id
+        LEFT JOIN acquisition_retirements t ON t.attempt_id=a.id
+        LEFT JOIN acquisition_releases x ON x.attempt_id=a.id
+        WHERE a.request_id=? AND c.state='held'
+          AND h.status IN ('moving','prepared','publish_unknown')
+          AND j.attempt_id IS NULL AND t.attempt_id IS NULL AND x.attempt_id IS NULL
+          AND EXISTS (SELECT 1 FROM acquisition_target_claims live
+            WHERE live.attempt_id=a.id AND live.active=1
+              AND live.episode_id NOT IN (SELECT value FROM json_each(?)))
+        ORDER BY c.next_due_ms IS NOT NULL,
+          c.reason='extra_identity_unavailable' DESC, a.id DESC LIMIT 1`);
+    }
+    return activePublishHold.get(requestId, availableIdsJson)?.progress_state ?? null;
+  };
   const interrupted = (requestId) => {
     if (!interruptedRequest || !recoveryHoldColumn) {
       if (!hasAcquisitionChecks.get()) return false;
@@ -184,20 +212,23 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const available=new Set(availableEpisodeIds);
       const item = request.get(requestId);
       if (!item) return null;
-      const summary = attempts.get(JSON.stringify([...available]),requestId);
+      const availableIdsJson = JSON.stringify([...available]);
+      const summary = attempts.get(availableIdsJson,requestId);
       const privateVerifiedTargets = summary.private_targets;
       const pendingPrivateTargets = summary.pending_private_targets;
       const interruptedCheck = interrupted(requestId);
       const rejectedNeedsReview = Boolean(unresolvedRejections.get(requestId));
       const ownerReviewPending = waitingForOwner(requestId);
+      const publishHold = pendingPrivateTargets > 0 ? publicationHold(requestId, availableIdsJson) : null;
       const reviewRequired = ownerReviewPending || interruptedCheck ||
-        rejectedNeedsReview;
+        rejectedNeedsReview || publishHold === 'import_held';
       const identityState = summary.pending_started
         ? fileIdentityState(requestId) : null;
       let state = 'saved';
       if (rejectedNeedsReview) state = 'review_needed';
       else if (interruptedCheck) state = 'request_interrupted';
       else if (ownerReviewPending) state = 'owner_review_pending';
+      else if (publishHold) state = publishHold;
       else if (pendingPrivateTargets > 0) {
         state = privateVerifiedTargets >= item.target_count &&
           summary.pending_published

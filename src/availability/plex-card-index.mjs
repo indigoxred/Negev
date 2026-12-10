@@ -282,18 +282,9 @@ export function openPlexCardIndex(dbPath) {
         ORDER BY p.library_id,p.rating_key LIMIT 11`));
     return identityQueries.get(libraryCount);
   };
-  let splitCard;
   return {
-    hasSplitProofCard({ libraryId, ratingKey }) {
-      if (!db.prepare('PRAGMA table_info(file_availability_proofs)').all().some(column=>column.name==='components_json')) return false;
-      splitCard ??= db.prepare(`SELECT 1 FROM file_availability_proofs f
-        WHERE f.library_id=?1 AND f.components_json IS NOT NULL AND EXISTS (
-          SELECT 1 FROM json_each(f.components_json) p WHERE
-          json_extract(p.value,'$.splitEpisode')=1 AND json_extract(p.value,'$.ratingKey')=?2)
-        LIMIT 1`);
-      return Boolean(splitCard.get(libraryId,ratingKey));
-    },
     getWitnessVersion: () => witnessRevisions.version(),
+    splitCandidatesChanged: (parts, version) => witnessRevisions.splitCandidatesChanged(parts,version),
     getCardRevision({ libraryId, ratingKey, includeLegacy = false } = {}) {
       if (!validId(libraryId) || !validId(ratingKey)) {
         throw new TypeError('Invalid Plex card revision target');

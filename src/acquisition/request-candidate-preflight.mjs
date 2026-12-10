@@ -3,7 +3,7 @@ import { createReadDeadline } from './read-deadline.mjs';
 import { MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
 import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
-import { readLargeExactEpisode } from '../requests/story-extras.mjs';
+import { checkDirectStoryRelease, readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
@@ -30,9 +30,10 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // that the future downloaded bytes are registered with AniDB.
 export async function previewRequestCandidate({ requestId, candidate,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
+  today,
   readRelatedTitles, readStoryRelations,
   readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
-  verifiedAvailableEpisodeIds = [], registeredEpisodeIds,
+  verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
@@ -42,6 +43,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   if (typeof includeFileListing !== 'boolean') return held('invalid_preflight');
   if (!validId(requestId) || typeof readRequest !== 'function' ||
       typeof loadDetail !== 'function' || typeof prepare !== 'function' ||
+      (today !== undefined && typeof today !== 'function') ||
       typeof releaseQueries !== 'function' || typeof pause !== 'function' ||
       (readRelatedTitles !== undefined && typeof readRelatedTitles !== 'function') ||
       (readStoryRelations !== undefined && typeof readStoryRelations !== 'function') ||
@@ -61,15 +63,23 @@ export async function previewRequestCandidate({ requestId, candidate,
       !validId(request.anidbId) || !['series', 'movie'].includes(request.kind) ||
       !Array.isArray(request.episodeIds) || request.episodeIds.length < 1 ||
       request.episodeIds.some((id) => !validId(id))) return held('request_missing');
-  let detail;
+  let detail, precheckedEpisodes = [];
   try {
     const { anidbId } = request;
-    const first = !request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1
-      ? await loadDetail({ anidbId, page: 1 }) : null;
+    const narrow = !request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1;
+    const first = today || narrow
+      ? await loadDetail({ anidbId, page: 1, editionEpisodeIds:request.episodeIds }) : null;
+    if (today && first?.state === 'details') {
+      precheckedEpisodes = request.episodeIds.includes(candidate.targetEpisodeId)
+        ? [candidate.targetEpisodeId] : request.episodeIds;
+      const denied = await checkDirectStoryRelease({ detail: first, episodeIds: precheckedEpisodes,
+        loadPage: loadDetail, readEpisode, today: today() });
+      if (denied) return denied;
+    }
     const exact = await readLargeExactEpisode({ anidbId, episodeId: request.episodeIds[0],
       first, readEpisode });
     detail = exact ?? await collectAniDbDetail({ anidbId,
-      loadPage: input => input.page === 1 && first ? first : loadDetail(input) });
+      loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
   }
   catch (error) { return heldAfter(error, 'detail_unavailable'); }
   if (detail.state !== 'details' || detail.kind !== request.kind ||
@@ -93,7 +103,9 @@ export async function previewRequestCandidate({ requestId, candidate,
   const firstQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
-  const requireRegistered = registeredEpisodeIds?.length > 0;
+  const explicitEdition=detail.episodes.some(episode=>request.episodeIds.includes(episode.id) && episode.editionAlias===true);
+  const exactEpisodeIds=registeredEpisodeIds ?? (explicitEdition ? request.episodeIds : undefined);
+  const requireRegistered = exactEpisodeIds?.length > 0;
   const partitionTitleHint = !firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null;
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
@@ -218,7 +230,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   const packOwned = request.packOwnedEpisodeIds ?? [];
   const registeredScope = { ...request, episodeIds: request.episodeIds.filter(id =>
     !packOwned.includes(id) && !verifiedAvailableEpisodeIds.includes(id) &&
-    (!registeredEpisodeIds || registeredEpisodeIds.includes(id))) };
+    (!exactEpisodeIds || exactEpisodeIds.includes(id))) };
   const regularResidual = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
     verifiedIdentity && related?.state === 'related_titles' && registeredScope.episodeIds.length === 1 &&
     detail.episodes.some(episode => episode.id === registeredScope.episodeIds[0] && episode.type === 'Episode') &&
@@ -229,7 +241,7 @@ export async function previewRequestCandidate({ requestId, candidate,
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
   const registration = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
     (requireRegistered || regularResidual || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
-      shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles ?? []).length > 0 ||
+      shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles ?? [], candidate.title).length > 0 ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
       targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId, regularPack }) : null;
@@ -280,12 +292,32 @@ export async function previewRequestCandidate({ requestId, candidate,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));
   const subtitles = selectedTorrentSubtitles(prepared.files, plan.excludedSubtitleNames);
-  if (legacyCopy && exceedsLegacyBatchLimit(plan.episodeIds, plan.plannedFiles, subtitles)) {
-    return held('legacy_batch_limit_exceeded');
+  if (legacyCopy) {
+    // Keep the exact full descriptor mapping in the preview. Count only
+    // separate files that the worker would actually download with this proof.
+    const available = new Set(legacyAvailableEpisodeIds);
+    const excluded = plan.plannedFiles.filter(file => file.episodeIds.every(id => available.has(id)));
+    const retained = plan.plannedFiles.filter(file => !excluded.includes(file));
+    const selectedSubtitles = selectedTorrentSubtitles(subtitles, exclusiveSubtitleNames(subtitles,
+      excluded.map(file => file.name), retained.map(file => file.name)));
+    const retainedIds = retained.flatMap(file => file.episodeIds);
+    if (retained.length && exceedsLegacyBatchLimit(retainedIds, retained, selectedSubtitles)) {
+      return held('legacy_batch_limit_exceeded');
+    }
   }
   if (candidate.targetEpisodeId !== undefined && !hasBroadMatch &&
       !plan.episodeIds.includes(candidate.targetEpisodeId)) {
     return held('targeted_result_wrong_episode');
+  }
+  // A broad release can add targets beyond the listing's episode hint.
+  // Validate every such target before returning an eligible receipt.
+  if (today) {
+    const additional = plan.episodeIds.filter(id => !precheckedEpisodes.includes(id));
+    if (additional.length) {
+      const denied = await checkDirectStoryRelease({ detail, episodeIds: additional,
+        loadPage: loadDetail, readEpisode, today: today() });
+      if (denied) return held(denied.reason);
+    }
   }
   if (readVideoExtensions) {
     if (plan.plannedFiles.some((file) =>
@@ -293,7 +325,7 @@ export async function previewRequestCandidate({ requestId, candidate,
       return held('shoko_video_format_unsupported');
     }
   }
-  const seasonalProofNeeded = new Set(shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles).map(file => file.name));
+  const seasonalProofNeeded = new Set(shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles, candidate.title).map(file => file.name));
   let shokoPreview, shokoPreviewConflict, filenameBudgetExpired = false, filenameProviderUnavailable = false;
   if (offlineLookup && !registered) {
     const verdicts = [], predictionOffsets = [];

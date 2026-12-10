@@ -70,8 +70,10 @@ export function listOperationalReview({ acquisitions, publishQueue, startQueue,
     if (!validId(requestId) || !validId(anidbId) ||
         !validReason(row.reason) || !Number.isSafeInteger(observedMs) ||
         observedMs < 0) return held();
+    const reason = row.stage === 'import_hold' && row.reason === 'extra_identity_unavailable' &&
+      row.detailReason === 'registry_no_matching_digest' ? row.detailReason : row.reason;
     items.push({ attemptId: row.attemptId, requestId, anidbId,
-      stage: row.stage, reason: row.reason, observedMs });
+      stage: row.stage, reason, observedMs });
   }
   return { state: 'review', items,
     nextAfterAttemptId: candidates.length > limit ? items.at(-1).attemptId : null };

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { trustedReleaseQueries, trustedTargetedQueries } from '../src/acquisition/trusted-release-queries.mjs';
+import { planSingleLetterEpisode, singleLetterEpisodeNumber } from '../src/acquisition/single-letter-release.mjs';
+import { MAX_VIDEO_BYTES } from '../src/acquisition/plan-torrent-targets.mjs';
 import { fixture, release } from './helpers/season-workflow.mjs';
 
 test('a single-letter canonical series supplies only a trusted numbered query when no longer name is known', () => {
@@ -8,6 +10,21 @@ test('a single-letter canonical series supplies only a trusted numbered query wh
   assert.deepEqual(trustedTargetedQueries('K', [], 1), ['K 01']);
   assert.deepEqual(trustedTargetedQueries('K', ['K Project'], 1), ['K Project 01']);
   assert.deepEqual(trustedTargetedQueries('K', [], undefined), []);
+});
+
+test('the one-letter planner enforces the ordinary per-video size boundary', () => {
+  const target = { title: 'K', episode: { id: 1001, number: 11 } };
+  const plan = (size) => planSingleLetterEpisode(target, [{ name: 'K - 11.mkv', size }]);
+  assert.equal(plan(MAX_VIDEO_BYTES).state, 'planned_targets');
+  assert.equal(plan(MAX_VIDEO_BYTES + 1).state, 'held');
+});
+
+test('a one-letter listing accepts its video extension while preserving title and suffix checks', () => {
+  assert.equal(singleLetterEpisodeNumber('K - 11.mkv', 'K'), 11);
+  assert.equal(singleLetterEpisodeNumber('K - 11 (1080p).MKV', 'K'), 11);
+  assert.equal(singleLetterEpisodeNumber('K - 11 another work.mkv', 'K'), null);
+  assert.equal(singleLetterEpisodeNumber('K - 11.mkv.exe', 'K'), null);
+  assert.equal(singleLetterEpisodeNumber('J - 11.mkv', 'K'), null);
 });
 
 function releaseFor(guid, title, names) {

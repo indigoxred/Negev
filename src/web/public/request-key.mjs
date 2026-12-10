@@ -7,6 +7,7 @@ const slot = ({ userId, anidbId, selection = 'installment' }) => {
   }
   if (selection !== 'installment' &&
       !/^(?:episode|film-entry)-[1-9]\d*$/.test(selection) &&
+      !/^series-edition-[1-9]\d*(?:-[1-9]\d*){0,19}$/.test(selection) &&
       !groupSlot.test(selection)) {
     throw new TypeError('Invalid request key selection');
   }

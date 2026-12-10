@@ -12,13 +12,14 @@ export function requestPresentation(progress, kind,
   }
   const watching = monitorFuture && !watchClosed;
   const attention = ['review_needed', 'request_interrupted',
-    'owner_review_pending'].includes(progress.state);
+    'owner_review_pending', 'import_held'].includes(progress.state);
   const attentionNote = progress.state === 'review_needed'
     ? 'An earlier download needs owner review.' :
     progress.state === 'request_interrupted'
       ? 'A previous check was interrupted.' :
       progress.state === 'owner_review_pending'
-        ? 'The owner will review it before acquisition resumes.' : '';
+        ? 'The owner will review it before acquisition resumes.' :
+        progress.state === 'import_held' ? 'An administrator needs to check the remaining import.' : '';
   const publicCount = progress.publicAvailability === 'verified_recently' &&
     Number.isSafeInteger(progress.publicVerifiedTargets) &&
     progress.publicVerifiedTargets > 0 &&
@@ -107,6 +108,13 @@ export function requestPresentation(progress, kind,
       case 'import_unverified': return { stage: 'Adding to the library',
         detail: 'The downloaded files were checked; Plex playback is not confirmed yet.',
         note: '' };
+      case 'import_held': return { stage: 'Import needs attention',
+        detail: 'An administrator needs to check the import.', note: '' };
+      case 'import_retrying': return { stage: 'Waiting to retry the import',
+        detail: 'Your request remains saved. Negev will check the import again.', note: '' };
+      case 'import_identity_waiting': return { stage: 'Waiting to verify file identity',
+        detail: 'Negev will check again for exact release information before adding the file to the library.',
+        note: '' };
       case 'review_needed':
       case 'request_interrupted': return { stage: 'Needs attention',
         detail: 'The owner needs to check this request.', note: attentionNote };
@@ -116,7 +124,9 @@ export function requestPresentation(progress, kind,
   })();
   if (complete) return {
     stage: watching ? 'Watching for the next episode' : 'Ready to watch',
-    detail: kind === 'movie' ? 'The requested film is playable in Plex.' :
+    detail: kind === 'movie' ? progress.targetCount === 1
+      ? 'The requested film entry is playable in Plex.'
+      : `All ${progress.targetCount} requested film parts are playable in Plex.` :
       watching ? `All ${progress.targetCount} currently requested episodes are playable in Plex.` :
         `All ${progress.targetCount} requested episodes are playable in Plex.`,
     note: attentionNote, group: attention ? 'attention' :

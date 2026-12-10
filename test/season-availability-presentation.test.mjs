@@ -132,7 +132,7 @@ test('verified complete installments are not offered as new requests', () => {
     episodes: [{ type: 'Episode', availability: 'unknown' }] }), 'requestable');
 });
 
-test('a newly verified film entry closes the alternate-entry request action', () => {
+test('only the selected film entry closes its request action when verified', () => {
   const episodes = [
     { id: 71, type: 'Episode', title: 'Complete Movie', availability: 'unknown' },
     { id: 72, type: 'Episode', title: 'Extended edition', availability: 'unknown' },
@@ -140,7 +140,7 @@ test('a newly verified film entry closes the alternate-entry request action', ()
   const input = { episodes, nextPage: null, selectedId: 72 };
   assert.equal(filmEntryRequestState(input), 'requestable');
   episodes[0].availability = 'available';
-  assert.equal(filmEntryRequestState(input), 'already_available');
+  assert.equal(filmEntryRequestState(input), 'requestable');
   episodes[0].availability = 'unknown';
   episodes[1].availability = 'available';
   assert.equal(filmEntryRequestState(input), 'already_available');

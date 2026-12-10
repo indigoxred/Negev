@@ -68,8 +68,8 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   listAiringSchedule, listSeasonalTitles, searchTitles,
   readPoster, readPosterTitle, readCataloguePoster, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
-  loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget,
-  startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget,
+  loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget, readRequestKind,
+  startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget, readCataloguePresence,
   probeRequestTargets, releaseSelection, releasePreviews,
   readImportActivity,
   listOperationalReview, reviewOperationalItem, deleteAccount,
@@ -919,6 +919,18 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     reply.type('image/jpeg');
     return result.bytes;
   });
+  app.get('/api/catalogue/:id/presence', { preHandler: requireUser,
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+  async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const anidbId = Number(request.params.id);
+    if (!Number.isSafeInteger(anidbId) || anidbId < 1 || anidbId > 2_147_483_647 ||
+        Object.keys(request.query).length > 0) return reply.code(400).send({ error: 'Invalid AniDB ID' });
+    const denied = await titleAccess(request, anidbId);
+    if (denied) return deniedPayload(reply, denied);
+    if (typeof readCataloguePresence !== 'function') return reply.code(503).send({ error: 'Availability unavailable' });
+    return readCataloguePresence(anidbId);
+  });
   app.get('/api/catalogue/:id/display', { preHandler: requireUser,
     config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
   async (request, reply) => {
@@ -1249,11 +1261,12 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     const control = saved?.requesterId === requester.id && saved.anidbId === body.anidbId &&
       saved.status !== 'cancelled' && saved.episodeIds?.length > 0
       ? releaseSelection.snapshot(result.requestId) : null;
-    return result.reason !== 'already_monitored' && control?.mode === 'auto' &&
+    return !['already_monitored', 'watch_already_completed'].includes(result.reason) && control?.mode === 'auto' &&
       ['selecting', 'proposal'].includes(control.phase) && Number.isSafeInteger(control.expiresMs) && control.expiresMs > now();
   };
   const processRequest = async (body, requester, reply, preview = false, httpRequest = reply.request) => {
-    if (!allowedBody(body, ['anidbId', 'scope', 'episodeIds', 'requestKey','releaseMode']) ||
+    if (!allowedBody(body, ['anidbId', 'scope', 'episodeIds', 'requestKey','releaseMode','expectedKind']) ||
+        (body.expectedKind !== undefined && (body.expectedKind !== 'series' || body.scope !== 'installment')) ||
         (body.releaseMode!==undefined && (!releaseSelection || !['auto','manual','auto_review'].includes(body.releaseMode)))) {
       return reply.code(400).send({ error: 'Invalid request' });
     }
@@ -1270,6 +1283,14 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       if (detail?.restricted !== false) {
         return reply.code(403).send({ error: '18+ requests are disabled for this account' });
       }
+    }
+    if (body.expectedKind === 'series') {
+      if (!Number.isSafeInteger(body.anidbId) || body.anidbId < 1) {
+        return reply.code(400).send({ error: 'Invalid season selection' });
+      }
+      const kind = await readRequestKind?.({ anidbId: body.anidbId });
+      if (kind !== 'series') return reply.code(kind === 'movie' ? 409 : 503)
+        .send({ state: 'held', reason: kind === 'movie' ? 'invalid_season_selection' : 'detail_unavailable' });
     }
     if (typeof body.requestKey === 'string' &&
         /^[A-Za-z0-9_-]{1,64}$/.test(body.requestKey) &&
@@ -1432,7 +1453,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       const rowReply = { code(value) { status = value; return this; },
         send(payload) { return payload; } };
       try {
-        const result = await processRequest({ ...entry, scope: 'installment' },
+        const result = await processRequest({ ...entry, scope: 'installment', expectedKind: 'series' },
           request.negevUser, rowReply, false, request);
         items.push({ anidbId: entry.anidbId, status, result });
       } catch (error) {

@@ -25,6 +25,30 @@ const firstSeasonFiles = ['Season 1/Example S01E01.mkv', 'Season 1/Example S01E0
 const secondSeasonFiles = ['Season 2/Example S02E01.mkv', 'Season 2/Example S02E02.mkv'];
 const mixedSeasonFiles = [...firstSeasonFiles, ...secondSeasonFiles, 'Specials/Example S00E03.mkv'];
 
+test('film edition preflight accepts exact residual parts and rejects a competing cut', async () => {
+  const film = { ...detail, kind: 'movie', title: 'Example',
+    airDate: '2026-12-01', episodes: detail.episodes.map((episode, index) => ({
+      ...episode, title: `Extended Cut - Part ${index + 1} of 2`, airDate: '2026-12-01',
+    })) };
+  const second = 'Example - Extended Cut - Part 2 of 2.mkv';
+  const preview = files => previewRequestCandidate({ requestId: 4,
+    candidate: { ...candidate, title: 'Example Extended Cut BD' },
+    readRequest: () => ({ ...request, kind: 'movie' }), loadDetail: async () => film,
+    prepare: async () => ({ ...prepared, files: files.map(name => ({ name, size: 1_000 })),
+      totalBytes: files.length * 1_000 }),
+    today: () => '2026-12-10',
+    offlineLookup: async ({ filename }) => ({ status: 200, release: {
+      ProviderName: 'Offline Importer', IsCorrupted: false, OriginalFilename: filename,
+      ID: 'offline://42-1002', CrossReferences: [{ AnidbAnimeID: 42,
+        AnidbEpisodeID: 1002, PercentageStart: 0, PercentageEnd: 100 }],
+    } }),
+  });
+  const exact = await preview([second]);
+  assert.equal(exact.state, 'preflight', JSON.stringify(exact));
+  assert.deepEqual(exact.episodeIds, [1002]);
+  assert.equal((await preview([second.replace('Extended Cut', 'Theatrical Cut')])).state, 'held');
+});
+
 function previewSeasonPartition({ season = 1, files = mixedSeasonFiles, picks = [1, 2],
   releaseTitle = '[Group] Example - S01-S02+OVA [BD]', predict, withRelations = true,
   withBonusOwnership = false, packExtras, conflictingSpecial = false } = {}) {
@@ -1396,6 +1420,14 @@ for (const format of ['OVA', 'OAD', 'ONA']) {
         prepare: async () => ({ ...prepared, files: [{ name, size: 1000 }] }), offlineLookup: lookup });
     const foreign = await preview('Example.S07E01.Another.Story.mkv', 'Example S07E01 Another Story');
     assert.equal(foreign.reason, 'related_installment_mismatch', JSON.stringify(foreign));
+    const listingCoordinate = await preview('Example Snowy Day - 01.mkv', 'Example S07E01');
+    assert.equal(listingCoordinate.reason, 'related_installment_mismatch', JSON.stringify(listingCoordinate));
+    const containingCoordinate = await preview('Example Season 7/Example Snowy Day - 01.mkv', 'Example Snowy Day - 01');
+    assert.equal(containingCoordinate.reason, 'related_installment_mismatch', JSON.stringify(containingCoordinate));
+    const listingSeason = await preview('Example Snowy Day - 01.mkv', 'Example S07');
+    assert.equal(listingSeason.reason, 'related_installment_mismatch', JSON.stringify(listingSeason));
+    const containingSeason = await preview('Example S7/Example Snowy Day - 01.mkv', 'Example Snowy Day - 01');
+    assert.equal(containingSeason.reason, 'related_installment_mismatch', JSON.stringify(containingSeason));
     const titleProof = await preview('Example.Snowy.Day.S01E01.mkv', 'Example Snowy Day S01E01');
     assert.equal(titleProof.state, 'preflight', JSON.stringify(titleProof));
     const namedExtra = await preview('Example Snowy Day - 01.mkv', 'Example Snowy Day - 01');
@@ -1408,3 +1440,72 @@ for (const format of ['OVA', 'OAD', 'ONA']) {
     assert.equal(verifiedCoordinate.state, 'preflight', JSON.stringify(verifiedCoordinate));
   });
 }
+test('regular pack preflight drops explicit menu and promo clips but keeps contradictory coordinates', async () => {
+  for (const [name, expected] of [
+    ['Example - Menu 01.mkv', 'preflight'],
+    ['Preview 01.mkv', 'preflight'],
+    ['CM 01.mkv', 'preflight'],
+    ['Example - S01E02 - Menu 01.mkv', 'held'],
+    ['Example - 03 - Menu 01.mkv', 'held'],
+    ['Example - 03.mkv', 'held'],
+  ]) {
+    const result = await previewRequestCandidate({ requestId: 4, candidate,
+      readRequest: () => request, loadDetail: async () => detail,
+      prepare: async () => ({ ...prepared, totalBytes: 1100,
+        files: [...prepared.files, { name, size: 100 }] }),
+      offlineLookup: async ({ filename }) => ({ status: 200, release: {
+        ProviderName: 'Offline Importer', IsCorrupted: false, OriginalFilename: filename,
+        ID: 'offline://42-1001', CrossReferences: [{
+          AnidbAnimeID: 42, AnidbEpisodeID: 1001, PercentageStart: 0, PercentageEnd: 100,
+        }],
+      } }),
+    });
+    assert.equal(result.state, expected, name + ' ' + JSON.stringify(result));
+    if (expected === 'preflight') assert.deepEqual(result.files.map(file => file.name), prepared.files.map(file => file.name));
+  }
+});
+
+test('a tagged enclosing title does not misclassify a numbered Special as credits', async () => {
+  const title = 'Takt Op. Destiny';
+  const regular = { name: '[Group] Takt Op. Destiny [1080p]/Takt Op. Destiny - 01.mkv', size: 1000 };
+  const metadata = { ...detail, title, total: 3, episodes: [...detail.episodes,
+    { id: 2021, number: 21, type: 'Special', title: 'Special 21' }] };
+  for (const [folder, expected] of [
+    ['[Group] Takt Op. Destiny [1080p]', 'preflight'],
+    ['[Group] Wrong Op. Destiny [1080p]', 'held'],
+    ['[Group] Takt Op. Destiny [NCOP]', 'held'],
+  ]) {
+    const name = folder + '/Takt Op. Destiny.S00E21.mkv';
+    const result = await previewRequestCandidate({ requestId: 4, candidate: { ...candidate, title: '[Group] ' + title },
+      readRequest: () => request, loadDetail: async () => metadata,
+      prepare: async () => ({ ...prepared, totalBytes: 1100, files: [regular, { name, size: 100 }] }),
+      offlineLookup: async ({ filename }) => filename.includes('S00E21') ? { status: 204 } : { status: 200,
+        release: { ProviderName: 'Offline Importer', IsCorrupted: false, OriginalFilename: filename,
+          ID: 'offline://42-1001', CrossReferences: [{ AnidbAnimeID: 42, AnidbEpisodeID: 1001,
+            PercentageStart: 0, PercentageEnd: 100 }] } },
+    });
+    assert.equal(result.state, expected, name + ' ' + JSON.stringify(result));
+    if (expected === 'preflight') assert.deepEqual(result.files.map(file => file.name), [regular.name]);
+  }
+});
+test('legacy preflight applies video and subtitle limits to the verified missing scope', async () => {
+  const count = 51;
+  const episodeIds = Array.from({ length: count }, (_, index) => 1001 + index);
+  const catalogue = { ...detail, airDate: '2010-01-01', endDate: '2011-01-01', total: count, episodes: episodeIds.map((id, index) => ({
+    id, number: index + 1, type: 'Episode', airDate: '2010-01-01', title: 'Episode ' + (index + 1),
+  })) };
+  const files = episodeIds.flatMap((_, index) => {
+    const stem = 'Example - ' + (index + 1);
+    return [{ name: stem + '.mkv', size: 1000 }, { name: stem + '.eng.ass', size: 100 }];
+  });
+  const options = { requestId: 4, candidate: { ...candidate, title: 'Example Complete Batch', size: 1100 * count },
+    readRequest: () => ({ ...request, episodeIds }), loadDetail: async () => catalogue, today: () => '2026-12-10',
+    prepare: async () => ({ ...prepared, files, totalBytes: 1100 * count }) };
+  const ordinary = await previewRequestCandidate({ ...options, legacyCopy: false });
+  assert.equal(ordinary.state, 'preflight', JSON.stringify(ordinary));
+  assert.equal((await previewRequestCandidate({ ...options, legacyCopy: true })).reason, 'legacy_batch_limit_exceeded');
+  const narrowed = await previewRequestCandidate({ ...options, legacyCopy: true,
+    legacyAvailableEpisodeIds: [episodeIds[0]] });
+  assert.equal(narrowed.state, 'preflight', JSON.stringify(narrowed));
+  assert.deepEqual(narrowed.episodeIds, episodeIds, 'retain exact descriptor mapping for subsequent comparison');
+});

@@ -24,6 +24,7 @@ async function saveSeason({ dbPath, requests, detail, available }) {
       now: () => NOW, today: () => '2026-11-23',
     });
     const app = await buildUserApp({ accounts, submitRequest, readRequest: id => requests.getRequest(id),
+      readRequestKind: () => detail.kind,
       confirmKnownTitle: async () => true, readTitleClassification: async () => ({ restricted: false }),
       now: () => NOW, publicOrigin: origin, secureCookies: false, sessionKey: randomBytes(32) });
     try {

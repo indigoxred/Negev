@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
-import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
+import { torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
+import { MAX_VIDEO_BYTES } from './plan-torrent-targets.mjs';
 import { trustedSingleLetterTitle, trustedTargetedQuery } from './trusted-release-queries.mjs';
 
 const held = reason => ({ state: 'held', reason });
@@ -12,7 +13,13 @@ const sameLetter = (left, right) => left.toLocaleLowerCase('en') === right.toLoc
 // at the front, with an exact regular coordinate and only media tags after it.
 export function singleLetterEpisodeNumber(name, title) {
   if (typeof name !== 'string' || name.length > 500 || typeof title !== 'string') return null;
-  const match = titleAndEpisode.exec(name.trim());
+  const listing = name.trim();
+  const extension = torrentFileKind(listing) === 'video' ? path.posix.extname(listing) : '';
+  return parseCoordinate(extension ? listing.slice(0, -extension.length) : listing, title);
+}
+
+function parseCoordinate(name, title) {
+  const match = titleAndEpisode.exec(name);
   if (!match || !sameLetter(match[1], title)) return null;
   const suffix = match[3];
   return /^[\w\s.()\[\]-]*$/u.test(suffix) &&
@@ -32,23 +39,27 @@ export function matchesSingleLetterFile(name, title, number) {
   if (torrentFileKind(name) !== 'video') return false;
   const directories = name.split('/');
   const filename = directories.pop();
-  return singleLetterEpisodeNumber(path.posix.basename(filename, path.posix.extname(filename)), title) === number &&
-    directories.every(part => sameLetter(part, title) || singleLetterEpisodeNumber(part, title) === number);
+  return parseCoordinate(path.posix.basename(filename, path.posix.extname(filename)).trim(), title) === number &&
+    directories.every(part => sameLetter(part, title) || parseCoordinate(part.trim(), title) === number);
 }
 
 export function planSingleLetterEpisode(target, files) {
-  if (files.some(file => !['video', 'subtitle', 'passive'].includes(torrentFileKind(file.name)) ||
-      !Number.isSafeInteger(file.size) || file.size < 1)) return held('unsafe_or_unselected_file');
+  if (files.some(file => {
+    const kind = torrentFileKind(file?.name);
+    return !kind || !validTorrentFileSize(kind, file.size);
+  })) return held('unsafe_or_unselected_file');
   const videos = files.filter(file => torrentFileKind(file.name) === 'video');
   if (videos.length !== 1 || !matchesSingleLetterFile(videos[0].name, target.title, target.episode.number)) {
     return held('ambiguous_or_unrequested_video');
   }
   const { name, size } = videos[0];
+  if (size > MAX_VIDEO_BYTES) return held('video_budget_exceeded');
   const episodeIds = [target.episode.id];
   return { state: 'planned_targets', episodeIds, plannedFiles: [{ name, size, episodeIds }] };
 }
 
 export async function verifySingleLetterEpisode(offlineLookup, anidbId, file) {
+  if (!Number.isSafeInteger(file.size) || file.size > MAX_VIDEO_BYTES || file.size < 1) return held('video_budget_exceeded');
   if (!offlineLookup) return held('release_title_mismatch');
   const filename = path.posix.basename(file.name);
   let evidence;

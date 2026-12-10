@@ -56,18 +56,19 @@ export function createDetailEpisodeControls(view) {
     const optionText = episode =>
       [entryLabel(episode), scheduleLabel(episode), availabilityLabel(episode)].filter(Boolean).join(' · ');
     const checkAvailability = async (episode, result, render) => {
+      const revision = view.beginExplicitEvidence?.();
+      const current = () => isCurrentDetail() && (view.isEvidenceCurrent?.(revision) ?? true);
       result.textContent = 'Checking the public library…';
       try {
         const status = await api(`/api/catalogue/${item.anidbId}/episodes/${episode.id}/availability?kind=${data.kind}`);
-        if (!isCurrentDetail()) return;
-        const refreshed = await view.refreshEpisodeEvidence?.(episode);
-        if (!isCurrentDetail()) return;
-        if (!refreshed && status.state === 'available') {
+        if (!current()) return;
+        const refreshed = await view.refreshEpisodeEvidence?.(episode, revision);
+        if (!current()) return;
+        const refreshFailed = typeof view.refreshEpisodeEvidence === 'function' && !refreshed;
+        if (!refreshed && !refreshFailed && status.state === 'available') {
           episode.availability = status.state;
           episode.availabilityNote = status.presentation === 'alternate_card' ? 'alternate_card' : undefined;
         }
-        const refreshFailed = typeof view.refreshEpisodeEvidence === 'function' &&
-          !refreshed && status.state !== 'available';
         episode.availabilityRefreshFailed = refreshFailed;
         if (refreshed || refreshFailed || status.state === 'available') {
           render();
@@ -82,7 +83,7 @@ export function createDetailEpisodeControls(view) {
             ? 'Playable in Plex; episode card not linked to this entry'
             : 'Playable in Plex' : 'No current Plex match for this entry.';
       } catch {
-        if (isCurrentDetail()) result.textContent = 'Availability check is temporarily unavailable';
+        if (current()) result.textContent = 'Availability check is temporarily unavailable';
       }
     };
     const saveEpisode = async (episode, selection, description) => {
@@ -111,9 +112,16 @@ export function createDetailEpisodeControls(view) {
       requestEligible: episode => !['airing', 'upcoming'].includes(data.releaseState) ||
         scheduleLabel(episode).startsWith('Aired'),
       canSave: typeof data.restricted === 'boolean' && data.requestsOpen !== false }) : null;
-    const appendOptions = (episodes) => {
+    const optionsByEpisode = new Map();
+    view.refreshEpisodeRows = () => {
+      seriesRows?.refresh();
+      for (const [episode, option] of optionsByEpisode) option.textContent = optionText(episode);
+    };
+    const appendOptions = (episodes, page = data) => {
       for (const episode of episodes) {
-        if (notReleased && episode.type !== 'Special') continue;
+        const airedRegular = series && episode.type === 'Episode' &&
+          page.releaseState !== 'upcoming' && scheduleLabel(episode).startsWith('Aired');
+        if (notReleased && episode.type !== 'Special' && !airedRegular) continue;
         const classification = series ? describeSeasonSpecial(item.anidbId, episode) : {};
         if (classification.work) continue;
         const promotional = classification.presentation === 'catalogue_only';
@@ -123,6 +131,7 @@ export function createDetailEpisodeControls(view) {
         }
         const option = element('option', optionText(episode));
         option.value = String(episode.id);
+        optionsByEpisode.set(episode, option);
         if (episode.type === 'Episode') {
           if (!episodeGroup.parentNode) select.insertBefore(episodeGroup, specialGroup.parentNode ? specialGroup : null);
           episodeGroup.append(option);
@@ -139,9 +148,6 @@ export function createDetailEpisodeControls(view) {
             supplementalSelect.append(group);
           }
           supplementalGroups.get(type).append(option);
-        }
-        if (view.filmChoiceSelect && episode.type === 'Episode') {
-          view.filmChoiceSelect.append(option.cloneNode(true));
         }
       }
       seriesRows?.finishPage();
@@ -230,7 +236,7 @@ export function createDetailEpisodeControls(view) {
           if (added.state !== 'appended') throw new Error('Episode list changed; select the title again');
           const hadSelection = !!select.value;
           const hadSupplementalSelection = !!supplementalSelect.value;
-          appendOptions(added.episodes);
+          appendOptions(added.episodes, page);
           syncGroups();
           if (!hadSelection && select.value) select.dispatchEvent(new Event('change'));
           if (!hadSupplementalSelection && supplementalSelect.value) supplementalSelect.dispatchEvent(new Event('change'));

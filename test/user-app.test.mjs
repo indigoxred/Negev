@@ -117,6 +117,7 @@ test('one season batch applies the normal request gate to every selected install
   const app = await buildUserApp({ accounts, sessionKey: randomBytes(32),
     publicOrigin: origin, secureCookies: false,
     acquisitionAllowedAnidbIds: [41, 42],
+    readRequestKind: async ({ anidbId }) => anidbId === 42 ? 'movie' : 'series',
     submitRequest: async (input) => {
       submitted.push(input);
       return { state: 'held', requestId: input.anidbId,
@@ -140,8 +141,9 @@ test('one season batch applies the normal request gate to every selected install
       headers, payload });
     assert.equal(response.statusCode, 200);
     assert.deepEqual(response.json().items.map(({ anidbId, status }) =>
-      [anidbId, status]), [[41, 202], [43, 409], [42, 202]]);
-    assert.deepEqual(submitted.map(({ anidbId }) => anidbId), [41, 42]);
+      [anidbId, status]), [[41, 202], [43, 409], [42, 409]]);
+    assert.equal(response.json().items[2].result.reason, 'invalid_season_selection');
+    assert.deepEqual(submitted.map(({ anidbId }) => anidbId), [41]);
     const duplicate = await app.inject({ method: 'POST', url: '/api/requests/seasons',
       headers, payload: { seasons: [payload.seasons[0], payload.seasons[0]] } });
     assert.equal(duplicate.statusCode, 400);

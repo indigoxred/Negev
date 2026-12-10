@@ -122,6 +122,22 @@ test('an extra with a prior owned request shares the existing work', async () =>
     } finally { requests.close(); }
   }));
 
+for (const mode of ['auto', 'manual']) test('reusing a single idle extra switches to ' + mode, async () =>
+  withPath(async dbPath => {
+    const requests = openRequestLedger(dbPath);
+    const priorMode = mode === 'auto' ? 'manual' : 'auto';
+    try {
+      const prior = requests.submitGroup(group({ parent: null, allowPack: false, residualMode: priorMode })).group.extras[0];
+      const next = requests.submitGroup(group({ parent: null, allowPack: false, residualMode: mode,
+        requestKey: 'reuse-extra', commandKey: 'change-mode' })).group.extras[0];
+      assert.equal(next.requestId, prior.requestId);
+      assert.equal(next.mode, mode);
+      assert.equal(requests.getReleaseControl(next.requestId, 2_000).mode, mode);
+      assert.equal(requests.getReleaseControl(next.requestId, 2_000).phase, mode === 'auto' ? 'consumed' : 'selecting');
+      assert.equal(requests.countRequests(), 1);
+    } finally { requests.close(); }
+  }));
+
 test('a normal exact repeat shares a queued group child and retains its own retry key', async () =>
   withPath(async dbPath => {
     const requests = openRequestLedger(dbPath);

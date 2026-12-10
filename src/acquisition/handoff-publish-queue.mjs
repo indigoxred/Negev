@@ -12,6 +12,11 @@ const validReason = (value) => typeof value === 'string' &&
 const RETRY_MS = 30 * 60_000;
 const MOUNT_RETRY_MS = 5 * 60_000;
 const UNCERTAIN_RETRY_MS = 5 * 60_000;
+const MISSING_REGISTRATION_RETRIES = 7;
+const registrationMissing = (reason, detailReason) =>
+  reason === 'extra_identity_unavailable' && detailReason === 'registry_no_matching_digest';
+const holdKey = (reason, detailReason) => registrationMissing(reason, detailReason)
+  ? 'registry_no_matching_digest' : reason;
 // A held batch can contain many large videos. Never rehash changed evidence
 // indefinitely; preflight mount checks alone may keep retrying without reads.
 const RETRYABLE_HOLDS = new Set([
@@ -87,29 +92,29 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       (c.attempt_id IS NULL OR
         (c.state IN ('held','publish_unknown') AND c.next_due_ms<=?))
     ORDER BY h.attempt_id LIMIT 1`);
-  const preflightList = PREFLIGHT_PUBLISH_HOLDS.map((reason) => `'${reason}'`).join(',');
   const claim = db.prepare(`INSERT INTO ${checksTable}
     (attempt_id,version,state,reason,checked_ms,next_due_ms)
     VALUES (?,1,NULL,NULL,NULL,NULL) ON CONFLICT(attempt_id) DO UPDATE SET
-    version=version+1,last_reason=CASE WHEN reason IN (${preflightList})
-      THEN last_reason ELSE COALESCE(reason,last_reason) END,
-    state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,detail_reason=NULL`);
+    version=version+1,state=NULL,reason=NULL,checked_ms=NULL,next_due_ms=NULL,detail_reason=NULL`);
   const check = db.prepare(`SELECT attempt_id AS attemptId,version,state,reason,
     checked_ms AS checkedMs,next_due_ms AS nextDueMs,detail_reason AS detailReason
     FROM ${checksTable} WHERE attempt_id=?`);
   const handoff = db.prepare(`SELECT status FROM ${handoffTable} WHERE attempt_id=?`);
   const save = db.prepare(`UPDATE ${checksTable} SET
-    state=?,reason=?,checked_ms=?,next_due_ms=?,reason_run=?,detail_reason=?
+    state=?,reason=?,checked_ms=?,next_due_ms=?,reason_run=?,detail_reason=?,last_reason=?
     WHERE attempt_id=? AND version=? AND state IS NULL`);
   const prior = db.prepare(`SELECT last_reason AS lastReason,reason_run AS run
     FROM ${checksTable} WHERE attempt_id=? AND version=? AND state IS NULL`);
   // How many holds in a row (this one included) share this reason.
-  const reasonRun = (attemptId, version, state, reason) => {
-    if (state !== 'held') return 0;
+  const reasonRun = (attemptId, version, state, reason, detailReason) => {
+    if (state !== 'held') return { run: 0, key: null };
     const row = prior.get(attemptId, version);
     // A preflight hold read no files; it neither counts nor breaks a run.
-    if (PREFLIGHT_PUBLISH_HOLDS.includes(reason)) return row?.run ?? 0;
-    return row && row.lastReason === reason ? row.run + 1 : 1;
+    if (PREFLIGHT_PUBLISH_HOLDS.includes(reason)) {
+      return { run: row?.run ?? 0, key: row?.lastReason ?? null };
+    }
+    const key = holdKey(reason, detailReason);
+    return { run: row?.lastReason === key ? row.run + 1 : 1, key };
   };
   const unresolved = db.prepare(`SELECT attempt_id AS attemptId,version
     FROM ${checksTable} WHERE attempt_id>? AND state IS NULL
@@ -158,13 +163,16 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       }
       if (!validTime(checkedMs + RETRY_MS)) throw new TypeError('Invalid publish clock');
       return transact(() => {
-        const run = reasonRun(attemptId, version, state, reason);
+        const { run, key } = reasonRun(attemptId, version, state, reason, detailReason);
+        const status = handoff.get(attemptId)?.status;
         const due = state === 'publish_unknown' ? checkedMs + 60_000 :
           pureMode && state === 'held' && reason === 'move_outcome_unknown' &&
             run <= 12 ? checkedMs + 60_000 :
           state === 'held' && reason === 'service_stopping' ? checkedMs + UNCERTAIN_RETRY_MS :
           state === 'held' && PREFLIGHT_PUBLISH_HOLDS.includes(reason)
             ? checkedMs + MOUNT_RETRY_MS :
+          pureMode && status === 'prepared' && registrationMissing(reason, detailReason) &&
+            run > MISSING_REGISTRATION_RETRIES ? null :
           pureMode && state === 'held' && ['extra_identity_unavailable', 'attempt_unavailable',
             'ed2k_boundary_mode_unverified'].includes(reason)
             ? checkedMs + transientRetryDelayMs(run) :
@@ -172,14 +180,13 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
             run <= 12 ? checkedMs + MOUNT_RETRY_MS :
           state === 'held' && RETRYABLE_HOLDS.has(reason) && run === 1
             ? checkedMs + RETRY_MS : null;
-        const status = handoff.get(attemptId)?.status;
         if ((state === 'publish_unknown' && status !== 'publish_unknown') ||
             (state === 'published_observed' && status !== 'published_observed') ||
             (state === 'held' && ![...(pureMode ? ['moving'] : []),
               'prepared', 'publish_unknown'].includes(status))) {
           return held('outcome_changed');
         }
-        return save.run(state, reason, checkedMs, due, run, detailReason, attemptId, version).changes === 1
+        return save.run(state, reason, checkedMs, due, run, detailReason, key, attemptId, version).changes === 1
           ? { state: 'recorded' } : held('stale_claim');
       });
     },
@@ -220,9 +227,9 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
             const reason = state === 'held' ? 'interrupted_before_publish' : null;
             const due = state === 'held' ? nowMs + UNCERTAIN_RETRY_MS :
               state === 'publish_unknown' ? nowMs : null;
+            const { run, key } = reasonRun(row.attemptId, row.version, state, reason, null);
             if ((due !== null && !validTime(due)) ||
-                save.run(state, reason, nowMs, due,
-                  reasonRun(row.attemptId, row.version, state, reason), null,
+                save.run(state, reason, nowMs, due, run, null, key,
                   row.attemptId, row.version).changes !== 1) {
               remaining.push(row.attemptId); continue;
             }

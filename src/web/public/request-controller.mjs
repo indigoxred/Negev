@@ -170,9 +170,8 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (!append) {
         list.replaceChildren();
       }
-      if (!append && page.items.length === 0) {
-        list.append(element('p', watching ? 'No Airing shows are being watched.' :
-          'No finished or one-time requests yet. Search for an anime to begin.', 'muted'));
+      if (!watching && !append && page.items.length === 0) {
+        list.append(element('p', 'No finished or one-time requests yet. Search for an anime to begin.', 'muted'));
       }
       for (const item of page.items) {
         if (loadedIds?.has(item.id)) continue;
@@ -348,7 +347,12 @@ export function createRequestController({ api, byId, element, message, posterIma
           group.negevFocusForced=true;group.negevTemporaryOpen=true;group.open=true;
         }
       }
-      if (!watching) updateHistoryGroupCounts(list);
+      if (watching) {
+        list.querySelector('.watch-list-state')?.remove();
+        if (!list.querySelector('.request-row')) list.append(element('p', page.nextBeforeId == null
+          ? 'No Airing shows are being watched.'
+          : 'Older watches are available. Select Show more watches to view them.', 'muted watch-list-state'));
+      } else updateHistoryGroupCounts(list);
       restoreRoutePosition();
       if (focusedControl) restoreRequestFocus(list, focusedControl);
       state.nextBeforeId[view] = page.nextBeforeId;

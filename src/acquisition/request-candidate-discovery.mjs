@@ -47,12 +47,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
       try {
-        first = await loadDetail({ anidbId, page: 1 });
+        first = await loadDetail({ anidbId, page: 1, editionEpisodeIds:request.episodeIds });
         exact = await readLargeExactEpisode({ anidbId, episodeId: request.episodeIds[0], first, readEpisode });
       } catch { return held('detail_unavailable'); }
     }
     const detail = exact ?? await collectAniDbDetail({ anidbId,
-      loadPage: input => input.page === 1 && first ? first : loadDetail(input) });
+      loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
     if (detail.state !== 'details') return held('detail_unavailable');
     if (detail.kind !== request.kind) return held('identity_changed');
     if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');

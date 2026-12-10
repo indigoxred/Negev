@@ -140,8 +140,23 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
       await waitForPage("document.querySelectorAll('#tracked-titles-list .tracked-list-row').length === 40",
         'second tracked title page after one pointer click');
       assert.equal(await evaluate("document.querySelector('#tracked-titles').open"), true);
-      await pointerClick('#tracked-titles-list a[href="#/title/40"]');
-      await waitForPage("location.hash === '#/title/40'", 'navigation to tracked title 40');
+      const origin = '#tracked-titles-list a[href="#/title/40"]';
+      const preferenceReads = "performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/api/airing/preferences').length";
+      for (const back of ['browser', 'link']) {
+        await pointerClick(origin);
+        await waitForPage("location.hash === '#/title/40' && document.querySelector('#back-to-discover[href=\"#/airing\"]')?.getClientRects().length",
+          'navigation to tracked title 40');
+        const before = await evaluate(preferenceReads);
+        if (back === 'browser') await evaluate('history.back()');
+        else await pointerClick('#back-to-discover');
+        await waitForPage(`location.hash === '#/airing' && (${preferenceReads}) > ${before}`,
+          `Airing preferences after ${back} Back`);
+        await send('Runtime.evaluate', { expression:
+          'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', awaitPromise: true });
+        await waitForPage(`document.querySelectorAll('#tracked-titles-list .tracked-list-row').length === 40 &&
+          document.activeElement === document.querySelector(${JSON.stringify(origin)})`,
+          `tracked title window and originating focus after ${back} Back`);
+      }
       return;
     }
     if (posterOnly) {

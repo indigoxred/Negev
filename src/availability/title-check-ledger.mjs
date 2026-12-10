@@ -1,6 +1,7 @@
 import { validSplitComponents } from './split-episode-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWitnessRevisions } from './witness-revisions.mjs';
+import { indexedScalarPlayable } from './current-file-proof-read.mjs';
 import { currentMultipartMetadata, MULTIPART_METADATA_VERSION } from './multipart-proof-components.mjs';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -113,9 +114,16 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
     WHERE anidb_id=? AND generation=? AND episode_id=?`);
   const targetStatus = db.prepare(`SELECT state,checked_ms AS checkedMs,reused
     FROM title_check_targets WHERE anidb_id=? AND generation=? AND episode_id=? AND in_scope=1`);
+  const scalarPlayable=indexedScalarPlayable(db,{
+    libraryId:"json_extract(proof_json,'$[0].libraryId')",
+    ratingKey:"json_extract(proof_json,'$[0].ratingKey')",
+    partId:"json_extract(proof_json,'$[0].partId')",
+  });
+  const currentProof=`${currentMultipartMetadata('proof_json',true)}
+    AND CASE WHEN json_valid(proof_json) THEN json_array_length(proof_json)>1 OR (${scalarPlayable}) ELSE 1 END`;
   const proofStatus = db.prepare(`SELECT checked_ms AS checkedMs
     FROM title_check_positive_proofs WHERE anidb_id=? AND episode_id=?
-    AND ${currentMultipartMetadata('proof_json',true)}`);
+    AND ${currentProof}`);
   const upsertProof = db.prepare(`INSERT INTO title_check_positive_proofs
     (anidb_id,episode_id,checked_ms,proof_json) VALUES (?,?,?,?)
     ON CONFLICT(anidb_id,episode_id) DO UPDATE SET checked_ms=excluded.checked_ms,proof_json=excluded.proof_json
@@ -155,14 +163,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
       AND in_scope=1`);
   const positiveCount = db.prepare(`SELECT COUNT(*) AS count
     FROM title_check_positive_proofs WHERE anidb_id=?
-      AND ${currentMultipartMetadata('proof_json',true)}
+      AND ${currentProof}
       AND checked_ms>? AND checked_ms<=?`);
   const lastVerifiedCount = db.prepare(`SELECT COUNT(*) AS count
     FROM title_check_positive_proofs WHERE anidb_id=? AND checked_ms<=?
-      AND ${currentMultipartMetadata('proof_json',true)}`);
+      AND ${currentProof}`);
   const recentPositiveIds = db.prepare(`SELECT episode_id AS episodeId
     FROM title_check_positive_proofs WHERE anidb_id=?
-      AND ${currentMultipartMetadata('proof_json',true)}
+      AND ${currentProof}
       AND checked_ms>? AND checked_ms<=?
     ORDER BY episode_id LIMIT 10001`);
   const eventId = (table) => db.prepare('SELECT 1 FROM sqlite_master WHERE name=?').get(table)
@@ -310,9 +318,10 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         }
         const parts = witnesses(proof);
         if (status === 'available' && requireProof && !parts) status = 'unknown';
-        const multipart = status === 'available' && parts?.length > 1 ? proof.parts[0] : null;
-        if ((multipart && witnessRevisions.multipartWithdrawn(receipt, multipart,
-          proof.observationVersion ?? receipt.witnessVersion ?? 0)) || (parts && parts.some(part =>
+        const multipart = status === 'available' && parts?.length > 1 ? proof.parts : null;
+        const observedVersion=proof?.observationVersion ?? receipt.witnessVersion ?? 0;
+        if ((multipart && (witnessRevisions.splitCandidatesChanged(multipart,observedVersion) ||
+            multipart.some(part=>witnessRevisions.multipartWithdrawn(receipt,part,observedVersion)))) || (parts && parts.some(part =>
           witnessRevisions.changed(part,receipt.witnessVersion ?? 0,receipt) ||
           changed('plex_card_change_events',receipt.changeId,'library_id=? AND rating_key=?',[part.libraryId,part.ratingKey]) ||
           changed('shoko_file_change_events',receipt.shokoChangeId,'file_id=?',[part.fileId])))) {
