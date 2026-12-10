@@ -973,7 +973,7 @@ export function openAcquisitionLedger(dbPath) {
     },
     reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
       evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence, claimPreparedTorrent = false,
-      strictAbsenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [] }) {
+      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [] }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -1010,12 +1010,18 @@ export function openAcquisitionLedger(dbPath) {
         let existing = candidateRow.get(candidate.indexerId, digest);
         let completedPredecessors = [];
         const preparedNormalized = claimPreparedTorrent && validHash(preparedHash) ? preparedHash.toLowerCase() : null;
-        if (preparedNormalized && preparedNormalized === absentTorrentHash && evidencePolicy === 'strict' &&
-            validTime(strictAbsenceObservedMs) && strictAbsenceObservedMs <= nowMs &&
-            nowMs - strictAbsenceObservedMs <= 30_000 && validTime(absentTorrentObservedMs) &&
-            absentTorrentObservedMs >= strictAbsenceObservedMs && absentTorrentObservedMs <= nowMs &&
-            nowMs - absentTorrentObservedMs <= 30_000 && (!existing || existing.request_id !== requestId) &&
-            Array.isArray(plannedFiles)) {
+        const freshDownloaderAbsence = preparedNormalized && preparedNormalized === absentTorrentHash &&
+          validTime(missingEvidenceObservedMs) && missingEvidenceObservedMs <= nowMs &&
+          nowMs - missingEvidenceObservedMs <= 30_000 && validTime(absentTorrentObservedMs) &&
+          absentTorrentObservedMs >= missingEvidenceObservedMs && absentTorrentObservedMs <= nowMs &&
+          nowMs - absentTorrentObservedMs <= 30_000;
+        // A proven exclusion in a completed pack does not consume the first
+        // acquisition budget of another target. A history for those targets
+        // still requires strict availability evidence.
+        const neverAttempted = evidencePolicy === 'first_time_permissive' &&
+          episodeIds.every(id => historicalTarget.all(request.anidb_id, id).length === 0);
+        if (freshDownloaderAbsence && (evidencePolicy === 'strict' || neverAttempted) &&
+            (!existing || existing.request_id !== requestId) && Array.isArray(plannedFiles)) {
           completedPredecessors = findCompletedHashPredecessors({ preparedHash: preparedNormalized,
             request, episodeIds, plannedFiles, existing, absentTorrentObservedMs }) ?? [];
           if (completedPredecessors.length && existing) {
@@ -1095,16 +1101,12 @@ export function openAcquisitionLedger(dbPath) {
         const conflictsByEpisode = episodeIds.map(id => [id, busyTarget.get(request.anidb_id,id)?.attempt_id])
           .filter(([, attempt]) => attempt !== undefined);
         const completedReplacements = [];
-        if (evidencePolicy === 'strict' && claimPreparedTorrent && validHash(preparedHash) &&
-            validTime(strictAbsenceObservedMs) && strictAbsenceObservedMs <= nowMs &&
-            nowMs - strictAbsenceObservedMs <= 30_000 && validTime(absentTorrentObservedMs) &&
-            absentTorrentObservedMs >= strictAbsenceObservedMs && absentTorrentObservedMs <= nowMs &&
-            nowMs - absentTorrentObservedMs <= 30_000 && Array.isArray(absentPredecessorHashes)) {
+        if (evidencePolicy === 'strict' && freshDownloaderAbsence && Array.isArray(absentPredecessorHashes)) {
           for (const [episodeId, attemptId] of conflictsByEpisode) {
             if (availableEpisodeIds.includes(episodeId)) return held('target_already_available');
             const old = getCompletedClaim(attemptId, request.anidb_id, episodeId);
-            if (old && old.completed_ms <= strictAbsenceObservedMs &&
-                absentPredecessorHashes.includes(old.torrent_hash) && old.torrent_hash !== preparedHash.toLowerCase()) {
+            if (old && old.completed_ms <= missingEvidenceObservedMs &&
+                absentPredecessorHashes.includes(old.torrent_hash) && old.torrent_hash !== preparedNormalized) {
               completedReplacements.push({ episodeId, attemptId });
             }
           }
@@ -1155,7 +1157,7 @@ export function openAcquisitionLedger(dbPath) {
         }
         for (const { episodeId, attemptId } of completedReplacements) {
           replacePublishedClaim.run(attemptId, request.anidb_id, episodeId);
-          recordPublishedReplacement.run(attemptId, episodeId, id, strictAbsenceObservedMs);
+          recordPublishedReplacement.run(attemptId, episodeId, id, missingEvidenceObservedMs);
         }
         if (normalizedHash) prepare.run(normalizedHash, nowMs, id);
         for (const episodeId of episodeIds) claimTarget.run(id, request.anidb_id, episodeId);

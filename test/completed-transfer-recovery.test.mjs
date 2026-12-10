@@ -13,10 +13,13 @@ import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
 import { processShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
+import { collectTargetScopedUncertain } from '../src/acquisition/collect-target-scoped-uncertain.mjs';
 
-for (const replacement of [false,true]) {
-  test(replacement ? 'another member replaces a withdrawn completed episode with a different hash' :
-    'another member starts only the previously excluded file from a completed pack mirror', async t => {
+for (const [replacement, firstAcquisition, accepts] of [
+  [false,false,true], [false,true,true], [true,false,true], [true,true,false],
+]) {
+  test(`another member ${replacement ? 'replaces a withdrawn episode with a different hash' :
+    'starts only the previously excluded file from a completed pack mirror'} (first acquisition policy: ${firstAcquisition})`, async t => {
     const x = await stoppedPack(t, {selected:[1], priorityFailure:'none'});
     const qbit = multiTorrentQbit({saveRoot:x.saveRoot, allowRestartAfterRemoval:true});
     qbit.register({hash:x.hash,bytes:x.bytes,files:x.prepared.files});
@@ -57,13 +60,19 @@ for (const replacement of [false,true]) {
         title:'Example 01-02 1080p'};
       const detail = {state:'details',complete:true,total:2,anidbId:42,kind:'series',title:'Example',
         restricted:false,page:1,nextPage:null,episodes:x.ids.map((id,i)=>({id,number:i+1,type:'Episode'}))};
-      const evidence = async ({episodeIds})=>({anidbId:42,episodeIds,observedAtMs:x.state.clock,
+      const evidence = firstAcquisition ? input => collectTargetScopedUncertain({
+        ...input, publicLibraryIds:[102], now:()=>x.state.clock,
+        readEpisode: async target=>({...target,state:'empty_episode'}),
+        probePublic: async()=>({state:'healthy_unconfirmed',libraryIds:[102],parts:[],complete:false,
+          sourceVerified:true,probeCoverage:'health_only'}),
+      }) : async ({episodeIds})=>({anidbId:42,episodeIds,observedAtMs:x.state.clock,
         shoko:{state:'ok',complete:true,files:[]},
         plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]},
         importFence:{state:'settled',anidbId:42,episodeIds,beforeObservedAtMs:x.state.clock,afterObservedAtMs:x.state.clock}});
       const submit = () => submitMissingCandidate({request,candidate,detail,episodeIds:[episodeId],
         plannedFiles:[{...x.prepared.files[replacement?0:1],episodeIds:[episodeId]}],expectedHash:hash,
         ledger:x.ledger,readEvidence:evidence,publicLibraryIds:[102],authorizeRequest:x.authorizeRequest,
+        firstTimePolicy:firstAcquisition?'single_uncertain_attempt':'strict',
         now:()=>x.state.clock,
         prowlarr:{baseUrl:'http://prowlarr.invalid/',apiKey:'synthetic',indexerIds:[9],releaseQueries:['Example'],
           fetchImpl:async url=>new URL(url).pathname.includes('/download')
@@ -98,9 +107,15 @@ for (const replacement of [false,true]) {
       x.reopen();
       x.state.clock += 1000;
       const second = await submit();
+      if (!accepts) {
+        assert.equal(second.state,'held',JSON.stringify(second));
+        assert.deepEqual(qbit.adds,[x.hash]);
+        assert.deepEqual(qbit.starts,[x.hash]);
+        return;
+      }
       assert.equal(second.state,'stopped_observed',JSON.stringify(second));
       x.useAttempt(second.attemptId);
-      assert.equal((await x.start({fetchImpl:qbit.fetch})).state,'start_unknown');
+      assert.equal((await x.start({fetchImpl:qbit.fetch,...(firstAcquisition?{readEvidence:evidence}:{})})).state,'start_unknown');
       assert.deepEqual(qbit.adds,[x.hash,hash]);
       assert.deepEqual(qbit.starts,[x.hash,hash]);
       assert.deepEqual(qbit.observed.get(hash).files.map(f=>f.priority),replacement?[1,0]:[0,1]);
