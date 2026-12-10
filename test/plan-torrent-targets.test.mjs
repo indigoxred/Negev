@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as targetPlanning from '../src/acquisition/plan-torrent-targets.mjs';
 import { matchesTrustedReleaseTitle, planTorrentTargets } from
   '../src/acquisition/plan-torrent-targets.mjs';
+import { madokaFilms } from './fixtures/madoka-film-collection.mjs';
 
 test('a release group alone cannot match the requested anime title', () => {
   assert.equal(matchesTrustedReleaseTitle(
@@ -362,6 +363,27 @@ test('only selects the requested Special from a pack with separable episodes, Sp
     'Show - Review.mkv', '../Show - NCOP1.mkv', 'setup.exe',
     'Show.S00E21 - NCOP1.mkv']) {
     assert.equal(makePlan([...names, extra]).state, 'held', extra);
+  }
+});
+
+test('separately released numbered films accept only the named and numbered selected film', () => {
+  const film = { ...detail, anidbId:8778, kind:'movie', title:'Puella Magi Madoka Magica the Movie', episodes:madokaFilms };
+  for (const selected of madokaFilms) {
+    const [other] = madokaFilms.filter(entry => entry.id !== selected.id);
+    const nameOf = title => `${film.title} - ${title.replace(':',' -')} [1080p]`;
+    const expected = nameOf(selected.title);
+    const plan = (releaseTitle, ...files) => planTorrentTargets({
+      detail:film, request:{...request,anidbId:8778,kind:'movie',episodeIds:[selected.id]},
+      releaseTitle, prepared:{state:'prepared_stopped',files:files.map(name=>({name:`${name}.mkv`,size:2000}))},
+    });
+    const good = plan(expected, expected);
+    assert.equal(good.state, 'planned_targets');
+    assert.deepEqual(good.episodeIds, [selected.id]);
+    assert.deepEqual(good.plannedFiles.map(file=>file.episodeIds), [[selected.id]]);
+    assert.equal(plan(expected, nameOf(other.title)).state, 'held');
+    assert.equal(plan(nameOf(other.title), expected).state, 'held');
+    assert.equal(plan(expected, expected, nameOf(other.title)).state, 'held');
+    assert.equal(plan(expected, expected.replace(/Part (\d) -/, 'Part $1 of 3 -')).state, 'held');
   }
 });
 

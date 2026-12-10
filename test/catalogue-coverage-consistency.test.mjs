@@ -7,6 +7,7 @@ import { filmEntryRequestState, installmentRequestState, summarizeFilmAvailabili
 import { relatedAvailabilityText, seasonRequestStatus } from '../src/web/public/season-request-selection.mjs';
 import { requestReleaseState } from '../src/requests/request-release-state.mjs';
 import { catalogueAvailability } from '../src/web/public/card-availability.mjs';
+import { madokaFilms } from './fixtures/madoka-film-collection.mjs';
 
 const entries = (names, available = names.map((_, i) => i+1)) => names.map((title,i)=>({
   type:'Episode', id:i+1, number:i+1, title,
@@ -151,5 +152,41 @@ test('alternate cuts and multipart editions do not become a film collection', ()
     assert.equal(relatedAvailabilityText(detail), 'Film available');
     assert.deepEqual(catalogueAvailability({ state: 'in_library', regularCoverage: coverage }),
       { text: 'Film available', state: 'available' });
+  }
+});
+
+test('numbered films released separately retain exact collection coverage when any film is withdrawn', () => {
+  for (const withdrawn of [null, ...madokaFilms]) {
+    const episodes = madokaFilms.map(film => ({ ...film,
+      availability: film === withdrawn ? 'unknown' : 'available' }));
+    const verifiedIds = new Set(episodes.filter(film => film.availability === 'available').map(film => film.id));
+    const detail = { state: 'details', complete: true, kind: 'movie', anidbId: 8778,
+      total: episodes.length, nextPage: null, episodes };
+    const coverage = cachedRegularCoverage({ asOf: '2026-12-11', verifiedIds,
+      index: { kind: 'movie', regularEpisodes: episodes, regularIds: episodes.map(film => film.id) } });
+    const label = withdrawn ? '2/3 films available' : '3/3 films available';
+    const state = withdrawn ? 'partial' : 'available';
+    assert.equal(titleAvailabilitySummary(detail).text.split(' · ')[0], label);
+    assert.equal(relatedAvailabilityText(detail), label);
+    assert.deepEqual(catalogueAvailability({ state: 'in_library', regularCoverage: coverage }), { text: label, state });
+    if (!withdrawn) continue;
+    assert.equal(episodes.find(movie => movie.availability === 'unknown')?.title, withdrawn.title);
+    for (const movie of episodes) {
+      assert.equal(filmEntryRequestState({ ...detail, selectedId: movie.id }),
+        movie.id === withdrawn.id ? 'requestable' : 'already_available');
+    }
+  }
+});
+
+test('numbered labels without separate confirmed release dates or with a physical total stay split', () => {
+  for (const episodes of [
+    madokaFilms.map(movie => ({ ...movie, airDate: '2012-10-06' })),
+    madokaFilms.map(movie => ({ ...movie, airDate: movie.airDate.slice(0, 7) })),
+    madokaFilms.map(movie => ({ ...movie, title: movie.title.replace(':', ' of 3:') })),
+    madokaFilms.map(movie => movie.number === 3 ? { ...movie, title: 'Part 3: Eternal' } : movie),
+    madokaFilms.slice(1),
+  ]) {
+    const summary = summarizeFilmAvailability({ kind: 'movie', episodes, nextPage: null });
+    assert.equal(summary.collection, undefined);
   }
 });

@@ -52,7 +52,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       base.search || base.hash || base.pathname !== '/' ||
       typeof apiKey !== 'string' || !apiKey ||
       !validId(anidbId) || !validId(episodeId) ||
-      !['registered', 'availability', 'first_time', 'handoff', 'rescan'].includes(purpose) ||
+      !['registered', 'availability', 'first_time', 'handoff', 'rescan', 'replacement'].includes(purpose) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof fetchImpl !== 'function' ||
       (metadataCache !== undefined && !(metadataCache instanceof Map))) throw new TypeError('Invalid Shoko episode observation');
@@ -110,6 +110,18 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
     // Keep every nominated record. Rescan recovery uses the exact file reads
     // to verify links and locations, including records unavailable to Plex.
     return rescanNominations(episode.Files);
+  }
+  if (purpose === 'replacement') {
+    if (episode.Files.length) return { state: 'linked_or_pending' };
+    const { ID: shokoEpisodeId, ParentSeries: shokoSeriesId, TMDB, TvDB } = episode.IDs;
+    const validIds = ids => Array.isArray(ids) && ids.length <= 20 &&
+      ids.every(validId) && new Set(ids).size === ids.length;
+    if (!validId(shokoEpisodeId) || !validId(shokoSeriesId) ||
+        !validIds(TMDB?.Episode) || !validIds(TvDB) ||
+        await exactMetadataExists() !== 'exists') return unavailable();
+    return { state: 'replacement_identity', anidbId, episodeId, shokoEpisodeId, shokoSeriesId,
+      tmdbEpisodeIds: [...TMDB.Episode].sort((a, b) => a - b),
+      tvdbEpisodeIds: [...TvDB].sort((a, b) => a - b) };
   }
   // Shoko can create an episode row before importing any file. For a first
   // acquisition, confirm its AniDB anime identity before treating it as empty.

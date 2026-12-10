@@ -120,6 +120,7 @@ import { prepareStoppedCandidate } from '../acquisition/prepare-stopped-candidat
 import { probeTargetPresence } from '../acquisition/probe-target-presence.mjs';
 import { collectTargetScopedUncertain } from
   '../acquisition/collect-target-scoped-uncertain.mjs';
+import { collectReplacementAbsence } from '../acquisition/collect-replacement-absence.mjs';
 import { readAcquisitionAvailability, verifyCachedPositiveCoverage } from
   '../acquisition/verify-cached-positive-coverage.mjs';
 import { refreshFirstTimeMetadata } from
@@ -1506,7 +1507,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       event: eventConsumer.getState(),
       arrival: eventConsumer.getArrivalState(),
     });
-    const observeFirstTimeUncertain = (input) => {
+    const observeFirstTimeUncertain = (input, { requestId } = {}) => {
       if (stopping) return Promise.resolve({ state: 'held',
         reason: 'service_stopping' });
       if (!plexObserver) {
@@ -1518,6 +1519,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         : [...plex.publicSections.episode];
       return track((async () => {
         if((await plexObserver.ensureScope()).state!=='ready') return {state:'held',reason:'availability_unavailable'};
+        if (acquisitions.requiresPublishedReplacementProof({ requestId, episodeIds: input.episodeIds })) {
+          return collectReplacementAbsence({ ...input, publicLibraryIds, now, readImportActivity,
+            readEpisode: target => metadata.run(() => readShokoEpisodeFiles({
+              baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...target, purpose: 'replacement', fetchImpl,
+            })),
+            readPlex: identity => plexObserver.readReplacementRoster(identity,
+              part => fileProofs?.nominateExactPartFiles(part) ?? []),
+          });
+        }
         const metadataCache = new Map();
         const observation = await metadata.run(() => collectTargetScopedUncertain({ ...input,
         publicLibraryIds, now,

@@ -27,7 +27,7 @@ export async function confirmMissingTargets({ request, episodeIds,
   }
   let snapshot;
   try { snapshot = await readEvidence({ anidbId: request.anidbId,
-    kind: request.kind, episodeIds: [...episodeIds] }); }
+    kind: request.kind, episodeIds: [...episodeIds] }, { requestId: request.id }); }
   catch { return held('availability_unavailable'); }
   // A provider-side hold is never permission to acquire. Retain its bounded
   // reason for the review queue when its optional episode belongs to this

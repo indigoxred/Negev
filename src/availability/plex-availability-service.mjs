@@ -13,11 +13,12 @@ import { readShokoFileCandidate } from './shoko-file-candidate.mjs';
 import { readShokoOneFile } from './shoko-one-file.mjs';
 import { observePublicTarget } from './observe-public-target.mjs';
 import { readPlexGuidCards } from './plex-guid-cards.mjs';
+import { readPlexReplacementRoster } from './plex-replacement-roster.mjs';
 import { probeFirstTimePublicSections } from
   './probe-first-time-public-sections.mjs';
 import { readPlexLibrarySources } from './plex-library-sources.mjs';
 import { localPath, validMount } from './known-card-availability.mjs';
-import { probePhysicalCandidate } from './physical-plex-part.mjs';
+import { probePhysicalCandidate, provePhysicalPlexPart } from './physical-plex-part.mjs';
 import { openAvailabilityScope } from './availability-scope.mjs';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
 
@@ -517,6 +518,68 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         }),
       });
       return sameScope(generation)?result:changedCard();
+    },
+    async readReplacementRoster(identity, nominateFiles) {
+      const sections = publicSections.episode;
+      if (!sections.length || publicSections.movie.length || !sections.every(libraryId => sourcePolicy?.some(policy =>
+        policy.libraryId === libraryId && policy.type === 'show' &&
+        policy.agent === 'tv.plex.agents.custom.shoko'))) return { state: 'unavailable' };
+      const scopeResult = await this.probeFirstTimeSections({ kind: 'series' });
+      if (scopeResult.state !== 'healthy_unconfirmed' || !scopeResult.sourceVerified) {
+        return { state: 'unavailable' };
+      }
+      const generation = scopeGeneration;
+      const signal = AbortSignal.timeout(15_000);
+      const boundedFetch = (url, options) => fetchImpl(url, { ...options,
+        signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal });
+      const fingerprints = [];
+      for (const libraryId of sections) {
+        const roster = await readPlexReplacementRoster({ baseUrl: plexBaseUrl,
+          token: plexToken, libraryId, identity, fetchImpl: boundedFetch, signal });
+        if (roster.state !== 'complete' || !sameScope(generation)) return { state: 'unavailable' };
+        for (const ratingKey of roster.keys) {
+          const card = await readCard({ libraryId, ratingKey, expectedType: 'episode' }, boundedFetch);
+          if (card.state === 'ok' && card.parts.some(part => part.confirmedAccessible)) {
+            return { state: 'retained' };
+          }
+          // A retained matching entry, including a missing file or a version
+          // whose flags are unclear, cannot supply a negative witness.
+          return { state: 'unavailable' };
+        }
+        const attributed = [];
+        for (const ratingKey of roster.unattributed) {
+          const card = await readCard({
+            libraryId, ratingKey, expectedType: 'episode',
+          }, boundedFetch);
+          if (card.state !== 'ok' || card.complete !== true || !card.parts.length ||
+              card.parts.length > 10) return { state: 'unavailable' };
+          for (const part of card.parts) {
+            const mount = (plexMounts ?? (plexMount ? [plexMount] : []))
+              .find(candidate => validMount(candidate) && localPath(part.plexPath, candidate));
+            if (!part.confirmedAccessible || !mount || !validMount(shokoMount)) return { state: 'unavailable' };
+            const fileIds = nominateFiles({ libraryId, ratingKey, partId: part.partId });
+            if (fileIds.length !== 1) return { state: 'unavailable' };
+            const file = await readShokoFileCandidate({ baseUrl: shokoBaseUrl,
+              apiKey: shokoApiKey, fileId: fileIds[0], fetchImpl: boundedFetch });
+            if (file.state !== 'candidate' || file.size !== part.size ||
+                file.pairs.some(pair => pair.anidbId === identity.anidbId &&
+                  pair.episodeId === identity.episodeId)) return { state: 'unavailable' };
+            let storageKey = null;
+            for (const sourcePath of file.sourcePaths) {
+              const filePath = localPath(sourcePath, shokoMount);
+              if (!filePath) continue;
+              const proof = await provePhysicalPlexPart({ shokoPath: filePath, shokoRoot: shokoMount.localRoot,
+                plexPath: localPath(part.plexPath, mount), plexRoot: mount.localRoot, expectedSize: part.size });
+              if (proof.state === 'same_file') { storageKey = proof.storageKey; break; }
+            }
+            if (!storageKey || signal.aborted || !sameScope(generation)) return { state: 'unavailable' };
+            attributed.push([ratingKey, part.partId, storageKey, file.fileId,
+              file.updated, file.pairs]);
+          }
+        }
+        fingerprints.push([libraryId, roster.fingerprint, attributed]);
+      }
+      return { state: 'absent', fingerprint: JSON.stringify(fingerprints) };
     },
     async tick({ libraryId, kind, includeLoad = false }) {
       const verified=await ensureScope();

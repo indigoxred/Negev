@@ -1,7 +1,13 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import {element,descendants} from './helpers/controller-dom.mjs';
 import {createInstallmentRequestControls} from '../src/web/public/detail-installment-request.mjs';
 import {createRequestKeyStore} from '../src/web/public/request-key.mjs';
+import {openRequestLedger} from '../src/requests/request-ledger.mjs';
+import {createHeldRequestSubmitter} from '../src/requests/submit-held-request.mjs';
+import {madokaFilms} from './fixtures/madoka-film-collection.mjs';
 
 test('open film controls gain release search and keep a stale manual action recoverable',async()=>{
  const panel=element(),heading=element('h2'),state={user:{id:7},releaseSearch:false};panel.append(heading);
@@ -67,6 +73,58 @@ test('film entry selection stays reachable without release search and saves the 
  x.view.filmChoiceSelect.value='99';await x.view.filmChoiceSelect.emit('change');await x.button('Save automatic request').click();await settled();
  assert.deepEqual(sent.episodeIds,[99]);assert.equal(sent.scope,'episodes');
 });
+
+for (const withdrawn of madokaFilms) {
+  test(`the film selector saves only the withdrawn ${withdrawn.title}`, async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'negev-numbered-films-'));
+    const ledger = openRequestLedger(path.join(root, 'requests.sqlite'));
+    t.after(async () => { ledger.close(); await rm(root, { recursive: true, force: true }); });
+    const episodes = madokaFilms.map(film => ({ ...film,
+      availability: film === withdrawn ? 'unknown' : 'available' }));
+    const detail = { state: 'details', page: 1, nextPage: null, complete: true, total: episodes.length,
+      kind: 'movie', anidbId: 8778, restricted: false, title: 'Puella Magi Madoka Magica the Movie',
+      airDate: madokaFilms[0].airDate, endDate: madokaFilms.at(-1).airDate, episodes };
+    const submit = createHeldRequestSubmitter({ ledger,
+      confirmKnownTitle: () => true, loadDetail: async () => detail,
+      now: () => Date.parse('2026-12-11'), today: () => '2026-12-11',
+      authorizeRequester: () => ({ active: true, adultAllowed: false }),
+      recentlyAvailable: ({ episodeId }) => episodeId !== withdrawn.id,
+    });
+    const sent = [];
+    const x = filmFixture({
+      async api(url, options) {
+        assert.equal(url, '/api/requests');
+        const body = JSON.parse(options.body);
+        const saved = await submit({ ...body, requesterId: 7 });
+        sent.push({ body, saved });
+        return saved;
+      },
+      configure(view) {
+        view.data = detail;
+        view.item = { anidbId: detail.anidbId, title: detail.title };
+        view.pager.episodes = episodes;
+      },
+    });
+    await x.button('Request film').click();
+    assert.equal(x.panel.querySelector('dialog').open, true);
+    assert.match(x.panel.textContent, /Choose a film/);
+    for (const film of episodes.filter(film => film.id !== withdrawn.id)) {
+      x.view.filmChoiceSelect.value = String(film.id);
+      await x.view.filmChoiceSelect.emit('change');
+      assert.equal(x.button('Save automatic request').disabled, true);
+    }
+    x.view.filmChoiceSelect.value = String(withdrawn.id);
+    await x.view.filmChoiceSelect.emit('change');
+    assert.equal(x.view.filmChoiceSelect.children.find(option => option.value === String(withdrawn.id)).textContent,
+      withdrawn.title);
+    await x.button('Save automatic request').click();
+    await settled();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].body.scope, 'episodes');
+    assert.equal(sent[0].saved.state, 'held', JSON.stringify(sent[0].saved));
+    assert.deepEqual(ledger.getRequest(sent[0].saved.requestId).episodeIds, [withdrawn.id]);
+  });
+}
 
 test('film chooser keeps warnings visible and does not submit a playable part',async()=>{
  let saves=0;

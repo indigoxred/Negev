@@ -111,6 +111,11 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       library_id,rating_key LIMIT 1`);
   let sourceStillCurrent;
   return {
+    nominateExactPartFiles({ libraryId, ratingKey, partId }) {
+      return db.prepare(`SELECT DISTINCT file_id FROM file_availability_proofs
+        WHERE library_id=? AND rating_key=? AND part_id=? AND components_json IS NULL LIMIT 4`)
+        .all(libraryId, ratingKey, partId).map(row => row.file_id);
+    },
     observe({ anidbId, episodeId, proof, checkedMs } = {}) {
       const observedNow = now();
       if (!validId(anidbId) || !validId(episodeId) ||
