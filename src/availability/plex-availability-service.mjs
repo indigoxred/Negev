@@ -111,7 +111,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   plexMount, plexMounts, guidProbe = false, sourcePolicy = null,
   fetchImpl = fetch, now = Date.now, enforceScope = false, readSourceRevision, readProviderRevision,
   readFileMutationRevision, readWitnessVersion, hasWitnessMutation, readSavedMultipart,
-  hasMultipartWithdrawal, onMetadataContradiction } = {}) {
+  hasMultipartWithdrawal, onMetadataContradiction, runReplacementShoko } = {}) {
   if (!validSections(publicSections) ||
       typeof shokoBaseUrl !== 'string' || !shokoBaseUrl ||
       typeof shokoApiKey !== 'string' || !shokoApiKey ||
@@ -205,7 +205,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     baseUrl: plexBaseUrl, token: plexToken, ...input, checkFiles: true, fetchImpl: fetchForOperation });
   const observePlexReplacement = createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBaseUrl,
     shokoApiKey, shokoMount, plexMounts: plexMounts ?? (plexMount ? [plexMount] : []),
-    readFileMutationRevision, readCard, fetchImpl, checks: replacementChecks, now });
+    readFileMutationRevision, readCard, fetchImpl, checks: replacementChecks, now, runShoko: runReplacementShoko });
   const addCandidateKeys = async (card, load, { shouldProbe = () => true,
     detectSizeMismatch = false } = {}) => {
     if (card?.state !== 'ok' || !Array.isArray(card.parts) ||

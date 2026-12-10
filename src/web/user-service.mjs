@@ -314,6 +314,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (plex) {
       plexObserver = createPlexAvailabilityService({ dbPath,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
+        runReplacementShoko: metadata.run,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readProviderRevision: fileId => inventory.getProviderRevision(fileId),
         readSavedMultipart: target => inventory.readSavedMultipart(target),

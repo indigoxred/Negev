@@ -12,6 +12,9 @@ const integer = value => {
 };
 const unavailable = () => ({ state: 'unavailable' });
 
+export const replacementCardTopology = item => JSON.stringify([item.guid, item.grandparentGuid,
+  item.Media.map(media => [media.id ?? null, media.Part.map(part => [part.id, part.file, part.size])])]);
+
 // Replacement is uncommon. Read current identity metadata across the whole
 // authorized section. Media topology is used only for the relevant cards,
 // and the bulk read never asks Plex to check every physical file.
@@ -77,11 +80,11 @@ export async function readPlexReplacementRoster({ baseUrl, token, libraryId, ide
             if (card.state !== 'ok' || !card.parts.length || card.parts.length > 10) return unavailable();
             // Include version membership, even when several single-file
             // versions appear on one card. Provider checkFiles is separate.
-            cohort.push([key, row.guid, show, guids, row.Media.map(media => [media.id ?? null,
-              media.Part.map(part => [part.id, part.file, part.size])])]);
+            const topology = replacementCardTopology(row);
+            cohort.push([key, guids, topology]);
             for (const { partId, plexPath, size } of card.parts) {
               parts.push({ libraryId, ratingKey: key, partId, plexPath, size,
-                cardPartCount: card.parts.length });
+                cardPartCount: card.parts.length, topology });
             }
           }
         }

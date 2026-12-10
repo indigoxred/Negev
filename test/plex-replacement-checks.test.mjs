@@ -77,11 +77,11 @@ test('a failed freshness check discards saved negatives before they can authoriz
 const observerIdentity = { anidbId: 42, episodeId: 1001, shokoEpisodeId: 81,
   shokoSeriesId: 21, tmdbEpisodeIds: [], tvdbEpisodeIds: [] };
 
-async function observerFixture(t, count) {
+async function observerFixture(t, count, options = {}) {
   const { dbPath, now } = fixture(t, count);
   const { longReplacementScope } = await import('./helpers/long-replacement-scope.mjs');
   return longReplacementScope({ dbPath, now, root: path.dirname(dbPath),
-    targetEpisodeId: observerIdentity.episodeId, count });
+    targetEpisodeId: observerIdentity.episodeId, count, ...options });
 }
 
 test('a changed remote Shoko binding rebuilds both completed sweeps after disagreement', async t => {
@@ -119,5 +119,81 @@ test('unrelated Plex churn preserves relevant cohort progress across a provider 
     assert.deepEqual(scope.reads, Array.from({ length: 24 }, (_, index) => index + 1));
     scope.setOutages({ plex: true });
     assert.equal((await run()).state, 'unavailable');
+  } finally { scope.close(); }
+});
+
+test('completed cohorts recheck every current provider binding before a later authorization', async t => {
+  const scope = await observerFixture(t, 25);
+  const run = async () => {
+    const first = await scope.read(observerIdentity, { sweep: 1 });
+    return first.state === 'absent' ? scope.read(observerIdentity, {
+      sweep: 2, expectedCohort: first.cohort,
+    }) : first;
+  };
+  try {
+    let warmed = await run();
+    for (let turn = 0; turn < 6 && warmed.state === 'continuing'; turn++) warmed = await run();
+    assert.equal(warmed.state, 'absent');
+    scope.reopen();
+    scope.setOutages({ shoko: true });
+    assert.equal((await run()).state, 'unavailable');
+    scope.setOutages({ plexExact: true });
+    assert.equal((await run()).state, 'unavailable');
+    scope.setOutages({});
+    assert.equal((await run()).state, 'absent');
+    scope.changeBinding(observerIdentity.episodeId - 3025, 25);
+    // No local event, file stat, Plex roster, or target endpoint changes.
+    assert.equal((await run()).state, 'available');
+  } finally { scope.close(); }
+});
+
+test('Plex replacement freshness checks the file revision after the provider refresh', async t => {
+  const scope = await observerFixture(t, 2);
+  try {
+    const run = () => scope.read(observerIdentity, { sweep: 1 });
+    assert.equal((await run()).state, 'absent');
+    scope.changePhysicalFileDuringRefresh(1);
+    assert.equal((await run()).state, 'continuing');
+    assert.equal((await run()).state, 'absent');
+  } finally { scope.close(); }
+});
+
+test('nine sibling Shoko paths refresh through one narrow common directory', async t => {
+  const scope = await observerFixture(t, 9, { splitDirectories: true });
+  try {
+    const result = await scope.read(observerIdentity, { sweep: 1 });
+    assert.equal(result.state, 'absent');
+    assert.deepEqual(scope.searches, ['/shoko/long-show/']);
+  } finally { scope.close(); }
+});
+
+test('trailing-slash Shoko mount roots keep sibling directory searches bounded', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { dbPath } = fixture(t, 9);
+  const helper = new URL('./helpers/long-replacement-scope.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import { longReplacementScope } from ${JSON.stringify(helper)};
+    const scope = await longReplacementScope({
+      dbPath: ${JSON.stringify(dbPath)}, root: ${JSON.stringify(path.dirname(dbPath))},
+      targetEpisodeId: ${observerIdentity.episodeId}, count: 9, splitDirectories: true,
+      trailingMountSlash: true, now: Date.now,
+    });
+    try {
+      const proof = await scope.read(${JSON.stringify(observerIdentity)}, { sweep: 1 });
+      assert.equal(proof.state, 'absent');
+      assert.deepEqual(scope.searches, ['/shoko/long-show/']);
+    } finally { scope.close(); }
+  `], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.error, undefined, result.stderr);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('a file at the trailing-slash mount root uses exact Shoko reads only', async t => {
+  const scope = await observerFixture(t, 1, { trailingMountSlash: true, atMountRoot: true });
+  try {
+    assert.equal((await scope.read(observerIdentity, { sweep: 1 })).state, 'absent');
+    assert.deepEqual(scope.searches, []);
+    assert.deepEqual(scope.reads, [1, 1]);
   } finally { scope.close(); }
 });

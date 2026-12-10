@@ -37,7 +37,7 @@ export function openPlexReplacementChecks(dbPath) {
 }
 
 export async function advancePlexReplacementCheck({ key, fingerprint, parts,
-  checks, verify, validate, validateSnapshot = () => true, signal, now = Date.now }) {
+  checks, verify, validate, validateBindings, validateSnapshot = () => true, signal, now = Date.now }) {
   if (signal?.aborted) return continuing();
   const saved = checks.load(key, fingerprint, now());
   const witnesses = saved.length > parts.length ? [] : saved;
@@ -58,6 +58,12 @@ export async function advancePlexReplacementCheck({ key, fingerprint, parts,
   if (witnesses.length > previous) checks.save(key, fingerprint, now(), witnesses);
   if (witnesses.length !== parts.length || signal?.aborted) return continuing();
 
+  if (validateBindings) {
+    const refreshed = await validateBindings(witnesses);
+    if (['changed', 'available'].includes(refreshed.state)) checks.clear(key);
+    if (refreshed.state === 'changed') return continuing();
+    if (refreshed.state !== 'current') return refreshed;
+  }
   // A fresh inventory signature identifies the cohort. Read the actual files
   // and check their local Shoko mutation revisions again before using it.
   for (let start = 0; start < parts.length; start += STAT_CONCURRENCY) {

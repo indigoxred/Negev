@@ -4,13 +4,14 @@ import { readPlexReplacementRoster } from './plex-replacement-roster.mjs';
 import { advancePlexReplacementCheck } from './plex-replacement-checks.mjs';
 import { localPath, validMount } from './known-card-availability.mjs';
 import { provePhysicalPlexPart } from './physical-plex-part.mjs';
+import { confirmReplacementBindings, replacementBinding } from './plex-replacement-bindings.mjs';
 
 const unavailable = () => ({ state: 'unavailable' });
 const available = () => ({ state: 'available' });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBaseUrl, shokoApiKey,
-  shokoMount, plexMounts, readFileMutationRevision = () => 0, readCard, fetchImpl, checks, now }) {
+  shokoMount, plexMounts, readFileMutationRevision = () => 0, readCard, fetchImpl, checks, now, runShoko = operation => operation() }) {
   const working = new Set();
   const mounts = plexMounts.filter(validMount);
   const physical = (part, sourcePath, readByte) => {
@@ -73,8 +74,8 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
           const fileId = nominatedFile(part);
           if (fileId === null) return unavailable();
           const fileRevision = readFileMutationRevision(fileId);
-          const file = await readShokoFileCandidate({ baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
-            fileId, fetchImpl: boundedFetch });
+          const file = await runShoko(() => readShokoFileCandidate({ baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
+            fileId, fetchImpl: boundedFetch }));
           if (file.state !== 'candidate' || file.size !== part.size) return unavailable();
           for (const sourcePath of file.sourcePaths) {
             const proof = await physical(part, sourcePath, true);
@@ -83,10 +84,12 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
             if (file.pairs.some(pair => pair.anidbId === identity.anidbId &&
                 pair.episodeId === identity.episodeId)) return available();
             return { state: 'disjoint', fileId, fileRevision, sourcePath, physicalRevision: proof.revision,
-              binding: digest([file.updated, file.pairs, file.identities, file.sourcePaths]) };
+              binding: replacementBinding(file) };
           }
           return unavailable();
         },
+        validateBindings: witnesses => confirmReplacementBindings({ identity, parts, witnesses,
+          plexBaseUrl, plexToken, shokoBaseUrl, shokoApiKey, shokoMount, fetchImpl: boundedFetch, signal, runShoko }),
         validate: async (part, witness) => {
           if (!revisionValid(part, witness)) return false;
           const proof = await physical(part, witness.sourcePath, false);
