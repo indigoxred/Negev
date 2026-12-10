@@ -1739,7 +1739,7 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.deepEqual(mobile.filmChoiceReview, { dialogOpen: true,
         selected: '1001', button: 'Save automatic request' });
       assert.deepEqual(mobile.filmChoiceConfirm, { dialogOpen: true,
-        selected: '1002', selectedLabel: 'Episode 2 · Part Two',
+        selected: '1002', selectedLabel: 'Part Two',
         button: 'Save automatic request' });
       assert.equal(mobile.filmChoiceSaved.reviewHidden, true);
       assert.match(mobile.filmChoiceSaved.feedback, /Request #7 saved/);
