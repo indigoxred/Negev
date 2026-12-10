@@ -70,7 +70,7 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
     ...(preflight?.absentTorrentHash === preparedHash && typeof preparedHash === 'string'
       ? { absentTorrentHash: preflight.absentTorrentHash, absentTorrentObservedMs: preflight.observedAtMs,
         absentPredecessorHashes: preflight.absentPredecessorHashes } : {}),
-    ...(checked.evidencePolicy === undefined && beforeReserve && claimPreparedTorrent && preparedHash
-      ? { strictAbsenceObservedMs: checked.observedAtMs } : {}),
+    ...(beforeReserve && claimPreparedTorrent && preparedHash
+      ? { missingEvidenceObservedMs: checked.observedAtMs } : {}),
     nowMs: reservedAtMs });
 }
