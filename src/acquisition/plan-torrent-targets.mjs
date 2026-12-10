@@ -6,7 +6,7 @@ import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { isOptionalClip, torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 import { isStandalonePackClip } from './pack-bonus-name.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
-import { completeFilmComponentGroups, filmComponent } from '../web/public/film-editions.mjs';
+import { completeFilmComponentGroups, filmComponent, numberedFilmCollection } from '../web/public/film-editions.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 export const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
@@ -345,6 +345,31 @@ export function hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles 
   });
 }
 
+const cleanFilmLabel = value => value
+  .replace(/^(?:\s*\[[^\]\r\n]{1,120}\]\s*)+/u, '')
+  .replace(/(?:\s*\[(?:\d{3,4}p|[a-f\d]{8})\])+\s*$/iu, '');
+
+function planNumberedFilm({ regular, requested, videos, releaseTitle, titles, titleMatched }) {
+  if (!titleMatched || requested.size !== 1 || videos.length !== 1) return held('ambiguous_movie_scope');
+  const episode = regular.find(row => requested.has(row.id));
+  if (!episode) return held('ambiguous_movie_scope');
+  const expected = filmComponent(episode);
+  const subtitle = literalTitleTokens(expected.description).join(' ');
+  const parents = new Set(titles.map(title => literalTitleTokens(title).join(' ')));
+  const file = videos[0];
+  const fileLabel = path.posix.basename(file.name, path.posix.extname(file.name));
+  for (const label of [releaseTitle, fileLabel]) {
+    const actual = filmComponent({ title: cleanFilmLabel(label) });
+    if (actual?.family !== 'part' || actual.number !== expected.number || actual.total !== null ||
+        literalTitleTokens(actual.description).join(' ') !== subtitle ||
+        (actual.edition && !parents.has(literalTitleTokens(actual.edition).join(' ')))) {
+      return held('ambiguous_movie_scope');
+    }
+  }
+  return { state: 'planned_targets', episodeIds: [episode.id],
+    plannedFiles: [{ name: file.name, size: file.size, episodeIds: [episode.id] }] };
+}
+
 function planFilmParts({ regular, requested, videos, files, titles, titleMatched }) {
   if (!titleMatched) return held('release_title_mismatch');
   const editionIds = completeFilmComponentGroups(regular)
@@ -361,9 +386,7 @@ function planFilmParts({ regular, requested, videos, files, titles, titleMatched
   const excludedVideoNames = [];
   const seenParts = new Set();
   for (const file of videos) {
-    const stem = path.posix.basename(file.name, path.posix.extname(file.name))
-      .replace(/^(?:\s*\[[^\]\r\n]{1,120}\]\s*)+/u, '')
-      .replace(/(?:\s*\[(?:\d{3,4}p|[a-f\d]{8})\])+\s*$/iu, '');
+    const stem = cleanFilmLabel(path.posix.basename(file.name, path.posix.extname(file.name)));
     const actual = filmComponent({ title: stem });
     const part = actual && parts.get(actual.number);
     const matchesEdition = part && (part.edition === actual.edition ||
@@ -457,6 +480,10 @@ export function planTorrentTargets({ request, detail, prepared,
     return held('large_pack_requires_completed_series');
   }
   if (request.kind === 'movie') {
+    if (numberedFilmCollection(regular)) {
+      return planNumberedFilm({ regular, requested, videos, releaseTitle,
+        titles: [trustedTitle, detail.title], titleMatched });
+    }
     if (regular.some(episode => requested.has(episode.id) && filmComponent(episode))) {
       return planFilmParts({ regular, requested, videos, files: prepared.files,
         titles: [trustedTitle, detail.title], titleMatched });

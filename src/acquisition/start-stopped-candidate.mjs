@@ -14,6 +14,7 @@ import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
+import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import { exceedsLegacySubtitleLimit } from './torrent-file-limits.mjs';
@@ -448,6 +449,12 @@ export async function startStoppedCandidate(options) {
   const refreshedAccess = ledger.getStart?.(attemptId) ? null :
     await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { requestId: request.id, attemptId });
   if (refreshedAccess?.state === 'held') return refreshedAccess;
+  const predecessors = ledger.getPublishedReplacementPredecessors?.(attemptId) ?? [];
+  if (predecessors.length) {
+    const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl,
+      sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
+    if (downloader) return downloader;
+  }
   let startMs;
   try { startMs = now(); }
   catch (error) { return heldAfter(error, 'availability_evidence_stale'); }

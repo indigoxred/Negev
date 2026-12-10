@@ -845,6 +845,24 @@ export function openAcquisitionLedger(dbPath) {
       }
       return [...hashes];
     },
+    requiresPublishedReplacementProof({ requestId, episodeIds }) {
+      if (!validId(requestId) || !Array.isArray(episodeIds)) return false;
+      const request = requestRow.get(requestId);
+      if (!request) return false;
+      const receipt = db.prepare(`SELECT 1 FROM acquisition_published_claim_replacements r
+        JOIN acquisition_attempts a ON a.id=r.replacement_attempt_id
+        WHERE a.request_id=? AND r.episode_id=? LIMIT 1`);
+      return episodeIds.some(episodeId => {
+        if (receipt.get(requestId, episodeId)) return true;
+        const active = busyTarget.get(request.anidb_id, episodeId);
+        return active && !!getCompletedClaim(active.attempt_id, request.anidb_id, episodeId);
+      });
+    },
+    getPublishedReplacementPredecessors(attemptId) {
+      return db.prepare(`SELECT DISTINCT a.torrent_hash FROM acquisition_published_claim_replacements r
+        JOIN acquisition_attempts a ON a.id=r.previous_attempt_id
+        WHERE r.replacement_attempt_id=? LIMIT 21`).all(attemptId).map(row => row.torrent_hash);
+    },
     getObservedReleaseChoice({requestId,candidate,episodeIds,files,torrentHash,revision}={}){
       if(!validId(requestId)||!validId(candidate?.indexerId)||typeof candidate.guid!=='string'||
           !Array.isArray(episodeIds)||!validHash(torrentHash)||!Number.isSafeInteger(revision))return null;

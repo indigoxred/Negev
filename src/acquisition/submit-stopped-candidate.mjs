@@ -49,6 +49,7 @@ export async function submitStoppedCandidate(input) {
 async function submitOwnedCandidate({
   ledger, attemptId, candidate, prepared, hostPath, inspectMounts, realpathImpl, authorizeRequest,
   verifySelectedIdentity,
+  verifyReplacement,
   verifyStagingRoot, saveRoot, plannedFileNames, excludedFileNames,
   baseUrl, sessionId, nowMs, now = () => nowMs, fetchImpl = fetch, timeoutMs = 10_000,
 }) {
@@ -64,6 +65,7 @@ async function submitOwnedCandidate({
         (typeof inspectMounts !== 'function' || typeof realpathImpl !== 'function')) ||
       typeof now !== 'function' || typeof fetchImpl !== 'function' || !ledger ||
       (verifySelectedIdentity !== undefined && typeof verifySelectedIdentity !== 'function') ||
+      (verifyReplacement !== undefined && typeof verifyReplacement !== 'function') ||
       typeof ledger.bindPreparedTorrent !== 'function' ||
       typeof ledger.beginDispatch !== 'function' ||
       typeof ledger.recordTorrent !== 'function') {
@@ -144,9 +146,15 @@ async function submitOwnedCandidate({
       const unverified = await verifySelectedIdentity();
       if (unverified) return unverified;
     }
+    const replacement = verifyReplacement ? await verifyReplacement() : null;
+    if (replacement?.state === 'held') return replacement;
     const refreshedAccess = await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { attemptId });
     if (refreshedAccess?.state === 'held') return refreshedAccess;
-    if (refreshedAccess || verifySelectedIdentity) observedAt = now;
+    if (replacement && (replacement.state !== 'missing_confirmed' || !Number.isSafeInteger(replacement.observedAtMs) ||
+        now() < replacement.observedAtMs || now() - replacement.observedAtMs > 30_000)) {
+      return held('availability_evidence_stale');
+    }
+    if (refreshedAccess || verifySelectedIdentity || replacement) observedAt = now;
     const intent = ledger.beginDispatch({ attemptId, nowMs: observedAt(),
       futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
       restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });

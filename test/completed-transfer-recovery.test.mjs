@@ -14,6 +14,7 @@ import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mj
 import { processShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 import { collectTargetScopedUncertain } from '../src/acquisition/collect-target-scoped-uncertain.mjs';
+import { collectReplacementAbsence } from '../src/acquisition/collect-replacement-absence.mjs';
 
 for (const [replacement, firstAcquisition, accepts, priorHistory] of [
   [false,false,true], [false,true,true], [true,false,true], [true,true,false],
@@ -61,7 +62,21 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
         title:'Example 01-02 1080p'};
       const detail = {state:'details',complete:true,total:2,anidbId:42,kind:'series',title:'Example',
         restricted:false,page:1,nextPage:null,episodes:x.ids.map((id,i)=>({id,number:i+1,type:'Episode'}))};
-      const evidence = firstAcquisition ? input => collectTargetScopedUncertain({
+      let replacementPlex = 'absent', startingReplacement = false, replacementReads = 0;
+      const evidence = replacement && !firstAcquisition ? (input, context) => {
+        assert.equal(context.requestId, request.id);
+        if (startingReplacement) assert.equal(x.ledger.requiresPublishedReplacementProof({
+          requestId: context.requestId, episodeIds: input.episodeIds,
+        }), true, 'the persisted withdrawal receipt survives into the Start check');
+        return collectReplacementAbsence({ ...input, publicLibraryIds:[102], now:()=>x.state.clock,
+          readImportActivity:async()=>({state:'quiet_observed',fingerprint:'same import scope'}),
+          readEpisode:async target=>({...target,state:'replacement_identity',
+            shokoEpisodeId:81,shokoSeriesId:21,tmdbEpisodeIds:[91],tvdbEpisodeIds:[]}),
+          readPlex:async()=>{
+            replacementReads++;
+            return {state:replacementPlex,fingerprint:'current full roster'};
+          } });
+      } : firstAcquisition ? input => collectTargetScopedUncertain({
         ...input, publicLibraryIds:[102], now:()=>x.state.clock,
         readEpisode: async target=>({...target,state:'empty_episode'}),
         probePublic: async()=>({state:'healthy_unconfirmed',libraryIds:[102],parts:[],complete:false,
@@ -107,6 +122,7 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
 
       assert.equal((await submit()).state,'held','the predecessor is still present');
       assert.equal(qbit.adds.length,1);
+      const predecessorTransfer = qbit.observed.get(x.hash);
       qbit.observed.delete(x.hash);
       x.reopen();
       x.state.clock += 1000;
@@ -132,6 +148,12 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
           } finally { history.close(); }
         }
       }
+      if (replacement && !firstAcquisition) {
+        replacementPlex = 'available';
+        assert.equal((await submit()).reason,'target_already_available');
+        assert.deepEqual(qbit.adds,[x.hash]);
+        replacementPlex = 'absent';
+      }
       const second = await submit();
       if (!accepts) {
         assert.equal(second.state,'held',JSON.stringify(second));
@@ -141,7 +163,21 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
       }
       assert.equal(second.state,'stopped_observed',JSON.stringify(second));
       x.useAttempt(second.attemptId);
-      assert.equal((await x.start({fetchImpl:qbit.fetch,...(firstAcquisition?{readEvidence:evidence}:{})})).state,'start_unknown');
+      if (replacement) {
+        startingReplacement = true;
+        x.reopen();
+        replacementPlex = 'available';
+        assert.equal((await x.start({fetchImpl:qbit.fetch,readEvidence:evidence})).reason,'target_already_available');
+        assert.deepEqual(qbit.starts,[x.hash]);
+        replacementPlex = 'absent';
+        qbit.observed.set(x.hash,predecessorTransfer);
+        assert.equal((await x.start({fetchImpl:qbit.fetch,readEvidence:evidence})).reason,'torrent_still_present');
+        assert.deepEqual(qbit.starts,[x.hash]);
+        qbit.observed.delete(x.hash);
+      }
+      const readsBeforeStart = replacementReads;
+      assert.equal((await x.start({fetchImpl:qbit.fetch,readEvidence:evidence})).state,'start_unknown');
+      if (replacement) assert.equal(replacementReads - readsBeforeStart,2);
       assert.deepEqual(qbit.adds,[x.hash,hash]);
       assert.deepEqual(qbit.starts,[x.hash,hash]);
       assert.deepEqual(qbit.observed.get(hash).files.map(f=>f.priority),replacement?[1,0]:[0,1]);

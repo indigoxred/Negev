@@ -1,7 +1,7 @@
 import { makeReleaseActions } from './release-dialog.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
 import { filmEntryRequestState, installmentRequestState } from './season-availability-presentation.mjs';
-import { completeFilmComponentGroups } from './film-editions.mjs';
+import { completeFilmComponentGroups, hasDistinctFilmTitles } from './film-editions.mjs';
 import { requestRoute } from './consumer-route.mjs';
 
 export function createInstallmentRequestControls(view) {
@@ -124,7 +124,8 @@ export function createInstallmentRequestControls(view) {
   if (needsFilmChoice) {
     filmChoice = element('div', undefined, 'film-request-choice');
     filmChoice.hidden = true;
-    const label = element('label', 'Choose the film version or part');
+    const collection = pager.nextPage === null && hasDistinctFilmTitles(initialEntries);
+    const label = element('label', collection ? 'Choose a film' : 'Choose the film version or part');
     view.filmChoiceSelect = element('select');
     view.filmChoiceSelect.addEventListener('change', () => {
       reviewingRequest = false;

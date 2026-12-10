@@ -6,6 +6,8 @@ import { MAX_ACQUISITION_VIDEOS, MAX_ACQUISITION_TARGETS, exceedsLegacyBatchLimi
 import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { reserveMissingTargets } from './reserve-missing-targets.mjs';
+import { confirmMissingTargets } from './confirm-missing-targets.mjs';
+import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
@@ -450,6 +452,14 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const plan = ledger.recordFilePlan({ attemptId: reserved.attemptId,
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
+  const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
+  const verifyReplacement = predecessors.length ? async () => {
+    const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,
+      readEvidence, publicLibraryIds, now });
+    if (checked.state !== 'missing_confirmed') return checked;
+    return await confirmReplacementDownloader({ ...activeQbittorrent,
+      hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
+  } : undefined;
   let selectedBonuses = ledger.getRecordedBonusPlan?.(reserved.attemptId);
   if (extraSelection && !packGroup?.shared && selectedBonuses?.files?.length) {
     const permitted = new Set(extraSelection.map(extra => `${extra.anidbId}:${extra.episodeId}`));
@@ -464,7 +474,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         requiredExtras: extras, expectedKeys: extras.map(extra => extra.key),
         excludableVideoNames: sharedPlan.excludedVideoNames } });
     if (selected.state === 'selection_recorded') {
-      return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest, verifySelectedIdentity,
+      return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest, verifySelectedIdentity, verifyReplacement,
         attemptId: reserved.attemptId, candidate, prepared, nowMs: now(), now,
         plannedFileNames: [...selectedFiles, ...selected.bonusFiles].map(file => file.name),
         excludedFileNames: selected.excludedFileNames });
@@ -500,7 +510,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     ...bonus.bonusFiles.filter(file=>!retainedNames.has(file.name)).map(file=>file.name)])]
     .filter(name => !retainedNames.has(name));
   const excludedSubtitles=exclusiveSubtitleNames(prepared.files,excludedVideos,retainedVideos);
-  return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest, verifySelectedIdentity,
+  return submitStoppedCandidate({ ...activeQbittorrent, ledger, authorizeRequest, verifySelectedIdentity, verifyReplacement,
     attemptId: reserved.attemptId, candidate, prepared, nowMs:now(), now,
     plannedFileNames: [...selectedFiles,...bonusFiles].map((file) => file.name),
     excludedFileNames: [...excludedVideos,...excludedSubtitles] });
