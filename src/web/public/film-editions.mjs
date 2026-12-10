@@ -33,6 +33,26 @@ export function completeFilmComponentGroups(episodes) {
     .map(({ entries }) => [...entries].sort(([a], [b]) => a - b).map(([, ids]) => ids[0]));
 }
 
+export function hasDistinctFilmTitles(episodes) {
+  if (episodes.length < 2) return false;
+  // The catalogue uses the same entry type for separate films and alternate cuts.
+  const titles = new Set();
+  for (const episode of episodes) {
+    if (typeof episode.title !== 'string') return false;
+    const title = editionName(episode.title);
+    const editionLabel = version.test(title) ||
+      /(?:^|[\s(:–—-])(?:theatrical|extended|uncut|remastered)[)\]]?$/iu.test(title);
+    const genericLabel = /^(?:(?:complete|main) (?:movie|film)$|(?:part|disc|disk|segment) )/iu.test(title);
+    if (!title || filmComponent(episode) || editionLabel || genericLabel || titles.has(title)) return false;
+    titles.add(title);
+  }
+  return true;
+}
+
+export function filmCollectionLabel(verified, total) {
+  return `${verified}/${total} films available`;
+}
+
 export function filmEditionAvailable(episodes, verifiedIds, { completeList = true } = {}) {
   if (episodes.some(episode => !filmComponent(episode) && verifiedIds.has(episode.id) &&
       (episode.title?.trim() || completeList && episodes.length === 1))) return true;

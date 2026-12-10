@@ -68,7 +68,8 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
     ...(claimPreparedTorrent ? { claimPreparedTorrent } : {}),
     evidencePolicy: checked.evidencePolicy ?? 'strict',
     ...(preflight?.absentTorrentHash === preparedHash && typeof preparedHash === 'string'
-      ? { absentTorrentHash: preflight.absentTorrentHash, absentTorrentObservedMs: preflight.observedAtMs } : {}),
+      ? { absentTorrentHash: preflight.absentTorrentHash, absentTorrentObservedMs: preflight.observedAtMs,
+        absentPredecessorHashes: preflight.absentPredecessorHashes } : {}),
     ...(checked.evidencePolicy === undefined && beforeReserve && claimPreparedTorrent && preparedHash
       ? { strictAbsenceObservedMs: checked.observedAtMs } : {}),
     nowMs: reservedAtMs });

@@ -404,12 +404,14 @@ export function openAcquisitionLedger(dbPath) {
     if (!completedClaim) {
       // The pure-move and rescan stores open after this ledger.
       if (!hasTable('pure_move_intents') || !hasTable('shoko_rescan_attempts')) return null;
+      // Start records send intent before contacting the downloader. The exact
+      // published move and completed rescan establish completion even when
+      // the start acknowledgement was never recorded.
       completedClaim = db.prepare(`SELECT a.torrent_hash,a.id,s.updated_ms AS completed_ms
         FROM acquisition_target_claims claim JOIN acquisition_attempts a ON a.id=claim.attempt_id
         JOIN acquisition_starts started ON started.attempt_id=a.id AND started.torrent_hash=a.torrent_hash
-          AND started.status='started_observed'
         JOIN pure_move_intents moved ON moved.attempt_id=a.id AND moved.torrent_hash=a.torrent_hash
-          AND moved.status='published_observed'
+          AND moved.status='published_observed' AND moved.created_ms>=started.created_ms
         JOIN shoko_rescan_attempts s ON s.attempt_id=a.id AND s.status='done' AND s.updated_ms>=moved.updated_ms
         WHERE claim.attempt_id=? AND claim.anidb_id=? AND claim.episode_id=? AND (?=0 OR claim.active=1)
           AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
@@ -435,6 +437,16 @@ export function openAcquisitionLedger(dbPath) {
     WHERE reuse.request_id=? AND reuse.indexer_id=? AND reuse.base_digest=? ORDER BY reuse.attempt_id DESC LIMIT 1`);
   const reusedPredecessors = db.prepare('SELECT preceding_attempts_json FROM acquisition_completed_hash_reuses WHERE attempt_id=?');
   const recordHashReuse = db.prepare('INSERT INTO acquisition_completed_hash_reuses VALUES (?,?,?,?,?,?)');
+  function includesOnlyExcludedFiles(attemptId, anidbId, torrentHash, episodeIds, files) {
+    if (attemptEpisodes.all(attemptId).some(row => episodeIds.includes(row.episode_id)) ||
+        db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? AND anidb_id=?
+          AND episode_id IN (SELECT value FROM json_each(?))`).get(attemptId, anidbId, JSON.stringify(episodeIds))) return false;
+    const selection = selections.getTorrentSelection(attemptId);
+    if (selection?.torrentHash !== torrentHash) return false;
+    const manifest = new Map(selection.files.map(file => [file.name, file.size]));
+    const excluded = new Set(selection.excludedFileNames);
+    return files.every(file => manifest.get(file.name) === file.size && excluded.has(file.name));
+  }
   function findCompletedHashPredecessors({ preparedHash, request, episodeIds, plannedFiles, existing, absentTorrentObservedMs }) {
     const conflicts = [];
     const fresh = canonicalFilePlan(plannedFiles);
@@ -443,15 +455,10 @@ export function openAcquisitionLedger(dbPath) {
       const earlier = busyHash.get(preparedHash, 0, request.anidb_id, JSON.stringify(conflicts));
       if (!earlier) return !existing || conflicts.includes(existing.id) ? conflicts : null;
       const recorded = attemptEpisodes.all(earlier.id);
-      if (count === 32 || !recorded.length || recorded.some(row=>episodeIds.includes(row.episode_id))) return null;
+      if (count === 32 || !recorded.length ||
+          !includesOnlyExcludedFiles(earlier.id, request.anidb_id, preparedHash, episodeIds, fresh.files)) return null;
       const prior = getCompletedClaim(earlier.id, request.anidb_id, recorded[0].episode_id, false);
       if (!prior || prior.torrent_hash !== preparedHash || prior.completed_ms > absentTorrentObservedMs) return null;
-      if (db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? AND anidb_id=?
-          AND episode_id IN (SELECT value FROM json_each(?))`).get(earlier.id, request.anidb_id, JSON.stringify(episodeIds))) return null;
-      const selection = selections.getTorrentSelection(earlier.id);
-      const included = new Map(selection?.files.map(file=>[file.name,file.size]));
-      if (selection?.torrentHash !== preparedHash || fresh.files.some(file=>
-          included.get(file.name)!==file.size || !selection.excludedFileNames.includes(file.name))) return null;
       conflicts.push(earlier.id);
     }
     return null;
@@ -738,6 +745,31 @@ export function openAcquisitionLedger(dbPath) {
         return released;
       });
     },
+    // A downloader hash collision can be a normal wait for an independently
+    // requested file. Prove the exact exclusion from the saved manifest and
+    // report a wait without granting ownership or changing either request.
+    canQueueExcludedTransfer({ requestId, torrentHash, episodeIds, plannedFiles }) {
+      if (!validId(requestId) || !validHash(torrentHash) || !Array.isArray(episodeIds) ||
+          episodeIds.length === 0 || episodeIds.length > MAX_ACQUISITION_TARGETS ||
+          episodeIds.some(id => !validId(id))) return false;
+      const request = requestRow.get(requestId);
+      if (!request) return false;
+      const plan = canonicalFilePlan(plannedFiles);
+      if (JSON.stringify(plan.targetIds) !== JSON.stringify([...episodeIds].sort((a, b) => a - b))) return false;
+      const inspected = [];
+      for (let count = 0; count <= 32; count++) {
+        const prior = busyHash.get(torrentHash, 0, request.anidb_id, JSON.stringify(inspected));
+        if (!prior) return inspected.length > 0;
+        const owner = findAttempt.get(prior.id);
+        if (count === 32 || owner.request_id === requestId || owner.anidb_id !== request.anidb_id ||
+            owner.status !== 'torrent_observed' || owner.torrent_hash !== torrentHash ||
+            findRelease.get(prior.id) || findRetirement.get(prior.id) || findRejection.get(prior.id) ||
+            findRecovery.get(prior.id) ||
+            !includesOnlyExcludedFiles(prior.id, request.anidb_id, torrentHash, episodeIds, plan.files)) return false;
+        inspected.push(prior.id);
+      }
+      return false;
+    },
     // A read-only preflight shortcut. An active claim blocks another release
     // for the same episode, but an unfinished claim for this exact candidate
     // must still reach the normal replay/reconciliation path.
@@ -797,6 +829,18 @@ export function openAcquisitionLedger(dbPath) {
         ? { state: 'skip_active' } : { state: 'partially_active', activeEpisodeIds,
           ...(unsentReplacements.length?{unsentReplacements}:{}) };
       return { state: 'eligible',...(unsentReplacements.length?{unsentReplacements}:{}) };
+    },
+    listCompletedClaimHashes({ requestId, episodeIds }) {
+      const request = requestRow.get(requestId);
+      if (!request || !Array.isArray(episodeIds)) return [];
+      const hashes = new Set();
+      for (const episodeId of episodeIds) {
+        const active = busyTarget.get(request.anidb_id, episodeId);
+        if (!active) continue;
+        const done = getCompletedClaim(active.attempt_id, request.anidb_id, episodeId);
+        if (done) hashes.add(done.torrent_hash);
+      }
+      return [...hashes];
     },
     getObservedReleaseChoice({requestId,candidate,episodeIds,files,torrentHash,revision}={}){
       if(!validId(requestId)||!validId(candidate?.indexerId)||typeof candidate.guid!=='string'||
@@ -929,7 +973,7 @@ export function openAcquisitionLedger(dbPath) {
     },
     reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
       evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence, claimPreparedTorrent = false,
-      strictAbsenceObservedMs, absentTorrentHash, absentTorrentObservedMs }) {
+      strictAbsenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [] }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -1053,11 +1097,14 @@ export function openAcquisitionLedger(dbPath) {
         const completedReplacements = [];
         if (evidencePolicy === 'strict' && claimPreparedTorrent && validHash(preparedHash) &&
             validTime(strictAbsenceObservedMs) && strictAbsenceObservedMs <= nowMs &&
-            nowMs - strictAbsenceObservedMs <= 30_000) {
+            nowMs - strictAbsenceObservedMs <= 30_000 && validTime(absentTorrentObservedMs) &&
+            absentTorrentObservedMs >= strictAbsenceObservedMs && absentTorrentObservedMs <= nowMs &&
+            nowMs - absentTorrentObservedMs <= 30_000 && Array.isArray(absentPredecessorHashes)) {
           for (const [episodeId, attemptId] of conflictsByEpisode) {
             if (availableEpisodeIds.includes(episodeId)) return held('target_already_available');
             const old = getCompletedClaim(attemptId, request.anidb_id, episodeId);
-            if (old && old.completed_ms <= strictAbsenceObservedMs && old.torrent_hash !== preparedHash.toLowerCase()) {
+            if (old && old.completed_ms <= strictAbsenceObservedMs &&
+                absentPredecessorHashes.includes(old.torrent_hash) && old.torrent_hash !== preparedHash.toLowerCase()) {
               completedReplacements.push({ episodeId, attemptId });
             }
           }

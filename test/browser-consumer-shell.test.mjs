@@ -1211,6 +1211,16 @@ test('signed-in consumer routes render real shell with search, library and reque
           ] }));
         return;
       }
+      if (path === '/api/catalogue/17929') {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ state: 'details', anidbId: 17929,
+          title: 'Given (2024)', kind: 'movie', restricted: false,
+          page: 1, total: 2, nextPage: null, episodes: [
+            { id: 272391, number: 1, type: 'Episode', title: 'Hiiragi Mix', availability: 'unknown' },
+            { id: 284354, number: 2, type: 'Episode', title: 'To the Sea', availability: 'available' },
+          ] }));
+        return;
+      }
       if (path === '/api/catalogue/7') {
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify({ state: 'details', anidbId: 7,
@@ -1930,6 +1940,10 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(busyDetail, /Episode details are busy/);
       assert.match(busyDetail, /Request if missing/);
       assert.doesNotMatch(busyDetail, /id="message"[^>]*>Too Many Requests/);
+      const filmCollection = await dump(`${base}/#/title/17929`, join(dir, 'film-collection'));
+      assert.match(filmCollection, /class="presence partial">1\/2 films available</);
+      assert.match(filmCollection, /<button class="primary">Request film<\/button>/);
+      assert.match(filmCollection, /Hiiragi Mix/);
       const alternateFilm = await dump(`${base}/#/title/7`, join(dir, 'alternate-film'));
       assert.match(alternateFilm, /Already available · 1 verified main film entry playable in Plex/);
       assert.match(alternateFilm, /Some other film entries have no verified Plex match/);

@@ -352,41 +352,58 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // durable target reservation so the request can inspect another candidate
   // instead of holding its episode for a collision it cannot resolve.
   const beforeReserve = expectedHash === undefined ? undefined : async () => {
+    const desiredHash = prepared.expected.hash.toLowerCase();
+    const predecessors = ledger.listCompletedClaimHashes?.({
+      requestId: request.id, episodeIds: selectedEpisodeIds,
+    }) ?? [];
+    const queried = [...new Set([desiredHash, ...predecessors])];
     let sid = qbittorrent.sessionId;
     let fetchImpl = qbittorrent.fetchImpl;
     let response;
-    const observeHash = async () => {
+    const observeHashes = async (hashes) => {
       const url = new URL('/api/v2/torrents/info', qbittorrent.baseUrl);
-      url.searchParams.set('hashes', prepared.expected.hash);
+      url.searchParams.set('hashes', hashes.join('|'));
       return fetchImpl(url, { method: 'GET', redirect: 'manual',
         headers: { Cookie: qbittorrentSessionCookie(sid),
           Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
     };
     let observedAtMs;
     try {
-      response = await observeHash();
-      if (response.status === 403 && renewQbittorrent) {
-        await cancelResponseBody(response);
-        const renewed = await renewQbittorrent(sid);
-        if (renewed?.state !== 'authenticated' ||
-            typeof renewed.sessionId !== 'string' ||
-            typeof renewed.fetchImpl !== 'function') {
-          return held('authentication_unavailable');
+      for (let offset = 0; offset < queried.length; offset += 16) {
+        const hashes = queried.slice(offset, offset + 16);
+        response = await observeHashes(hashes);
+        if (response.status === 403 && renewQbittorrent) {
+          await cancelResponseBody(response);
+          const renewed = await renewQbittorrent(sid);
+          if (renewed?.state !== 'authenticated' ||
+              typeof renewed.sessionId !== 'string' ||
+              typeof renewed.fetchImpl !== 'function') {
+            return held('authentication_unavailable');
+          }
+          sid = renewed.sessionId;
+          fetchImpl = renewed.fetchImpl;
+          response = await observeHashes(hashes);
         }
-        sid = renewed.sessionId;
-        fetchImpl = renewed.fetchImpl;
-        response = await observeHash();
+        if (response.status !== 200) await cancelResponseBody(response);
+        if (response.status === 403) return held('provider_http_403');
+        if (response.status !== 200) return held('provider_unavailable');
+        const existing = await readBoundedJson(response, 100_000);
+        if (!Array.isArray(existing) || existing.some(item =>
+          typeof item?.hash !== 'string' || !hashes.includes(item.hash.toLowerCase()))) {
+          return held('provider_unavailable');
+        }
+        const [transfer, duplicate] = existing.filter(item => item.hash.toLowerCase() === desiredHash);
+        if (transfer) {
+          const compatible = !duplicate && transfer.category === 'negev' &&
+            transfer.save_path === prepared.expected.savePath && transfer.auto_tmm === false &&
+            transfer.force_start === false && ledger.canQueueExcludedTransfer?.({
+              requestId: request.id, torrentHash: desiredHash, episodeIds: selectedEpisodeIds, plannedFiles,
+            });
+          return held(compatible ? 'compatible_transfer_pending' : 'candidate_hash_in_use');
+        }
+        if (existing.length) return held('target_busy');
+        observedAtMs ??= now();
       }
-      if (response.status !== 200) await cancelResponseBody(response);
-      if (response.status === 403) return held('provider_http_403');
-      if (response.status !== 200) return held('provider_unavailable');
-      const existing = await readBoundedJson(response, 100_000);
-      if (!Array.isArray(existing) || existing.some((item) =>
-        item?.hash?.toLowerCase() !== prepared.expected.hash.toLowerCase())) {
-        return held('provider_unavailable');
-      }
-      if (existing.length) return held('candidate_hash_in_use');
-      observedAtMs = now();
     } catch { return held('provider_unavailable'); }
     if (sharedPlan) {
       const fresh = await refreshBonusOwnership({ files: sharedPlan.files, readOwnership: sharedOwnership,
@@ -395,7 +412,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       sharedPlan = fresh.files.length ? { files: fresh.files, excludedVideoNames: [...sharedPlan.excludedVideoNames,
         ...fresh.skipped.map(file => file.name)] } : null;
     }
-    return { state: 'ready', absentTorrentHash: prepared.expected.hash.toLowerCase(), observedAtMs };
+    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors, observedAtMs };
   };
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;

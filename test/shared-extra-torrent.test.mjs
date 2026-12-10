@@ -2,6 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { fixture, release, NOW } from './helpers/season-workflow.mjs';
+import { createAcquisitionPageWorker, openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
+import { multiTorrentQbit } from './helpers/multi-torrent-qbit.mjs';
+import { openRequestProgress } from '../src/requests/request-progress.mjs';
+import { requestNeedsReleaseChoice, requestPresentation } from '../src/web/public/request-progress-text.mjs';
+import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { processPureCompletedAttempt } from '../src/acquisition/process-pure-completed-attempt.mjs';
+import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
+import { publishedFileName } from '../src/acquisition/published-file-name.mjs';
+import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
+import { processShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs';
+import { observeKnownCardAvailability } from '../src/availability/known-card-availability.mjs';
+import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 
 const files = ['[G] Example - 01 [DC0184CB].mkv', '[G] Example - SP02 [D4555A22].mkv',
   '[G] Example - SP05 [AB1877B0].mkv', '[G] Example - ED01 [A7779D35].mkv'];
@@ -64,7 +78,8 @@ async function dispatch(workflow, requestId) {
   let outcome;
   for(let pass=1;pass<=5;pass++) {
     outcome=await workflow.run({ requestId, pass });
-    if(outcome.state==='stopped_observed'||outcome.reason==='candidate_hash_in_use')break;
+    if (outcome.state === 'stopped_observed' ||
+        ['candidate_hash_in_use', 'compatible_transfer_pending'].includes(outcome.reason)) break;
   }
   return outcome;
 }
@@ -302,13 +317,174 @@ test('a later Manual choice cannot expand an already dispatched manifest', async
   await chooseSharedManual(workflow, [second]);
   workflow.reopen();
   const retry = await dispatch(workflow, second);
-  assert.equal(retry.reason, 'candidate_hash_in_use', JSON.stringify(retry));
+  assert.equal(retry.reason, 'compatible_transfer_pending', JSON.stringify(retry));
+  const control = workflow.requests.getReleaseControl(second, NOW);
+  assert.equal(control.phase, 'chosen');
+  assert.equal(requestNeedsReleaseChoice({ status: 'held', releaseSelection: control,
+    progress: { state: 'saved', targetCount: 1, waitingForCompatibleTransfer: true } }), true);
   assert.equal(workflow.requests.getRequest(second).canCancel, true);
   assert.deepEqual(workflow.acquisitions.getBonusPlan(sent.attemptId), []);
   assert.deepEqual(workflow.added, ['one-descriptor']);
   assert.equal((await workflow.runStart(sent.attemptId)).state, 'start_unknown');
   assert.deepEqual(workflow.startPriorities[0].map(row => row.priority), [0, 0, 1, 0]);
 });
+
+for (const followup of ['alternate', 'same pack after absence', 'cancel']) test(`an eligible extra selected by a second member waits without changing the active pack (${followup})`, async t => {
+  const cancel = followup === 'cancel', reuse = followup === 'same pack after absence';
+  let alternatePublished = false;
+  const names = files;
+  const workflow = await fixture(t, { completed: true, pureMode: true, requested: [], legacySeasonPacks: false,
+    specials: [5, 2], registered: true,
+    readRegisteredIdentity: async input => await registered(input)
+      ? ed2kBuffer(episodeBytes(input.file.episodeIds[0])) : null,
+    visibleCandidate: release => release.guid === 'pack' || alternatePublished,
+    prediction: filename => {
+      const episodeId = filename.includes('D4555A22') ? ids[1] : ids[0];
+      return { status: 200, release: { ID: 'offline://42-' + episodeId, ProviderName: 'Offline Importer',
+        OriginalFilename: filename, IsCorrupted: false, CrossReferences: [{ AnidbAnimeID: 42,
+          AnidbEpisodeID: episodeId, PercentageStart: 0, PercentageEnd: 100 }] } };
+    },
+    items: [
+      { ...release('pack', '[G] Example BD Specials [1080p]', [], 20), names },
+      { ...release('alternate', '[G] Example SP02 BD [1080p]', [], 12), names: [names[1]] },
+    ],
+    saveThrough: ({ requests }) => requests.submitGroup({ ownerUserId: 1, requestKey: 'first-member',
+      commandKey: 'first-choice', anidbId: 42, nowMs: NOW,
+      extras: [exactStoryExtra(ids[0])] }).group.extras[0],
+  });
+  const qbit = multiTorrentQbit({ allowRestartAfterRemoval: reuse });
+  const [pack, alternate] = workflow.records.map(({ metadata, bytes }) => {
+    qbit.register({ hash: metadata.hash, files: metadata.files, bytes });
+    return metadata.hash;
+  });
+  const queue = openAcquisitionRequestQueue(workflow.dbPath);
+  const moves = openPureMoveLedger(workflow.dbPath);
+  const rescans = openShokoRescanLedger(workflow.dbPath);
+  const progress = openRequestProgress(workflow.dbPath, { pureMode: true });
+  workflow.cleanup(() => { progress.close(); queue.close(); rescans.close(); moves.close(); });
+  let clock = NOW;
+  const worker = createAcquisitionPageWorker({ queue, limit: 1, now: () => clock,
+    processRequest: input => workflow.run({ ...input, fetchImpl: qbit.fetch }) });
+  const first = workflow.requestId;
+  const started = await worker.runOnce({ priorityRequestId: first });
+  const attemptId = started.results[0]?.attemptId;
+  assert.equal(started.results[0]?.state, 'stopped_observed', JSON.stringify(started));
+  assert.equal((await workflow.runStart(attemptId, qbit.fetch)).state, 'start_unknown');
+
+  clock += 1_000;
+  workflow.setClock(clock);
+  const second = workflow.requests.submitGroup({ ownerUserId: 2, requestKey: 'second-member',
+    commandKey: 'later-choice', anidbId: 42, nowMs: clock,
+    extras: [exactStoryExtra(ids[1])] }).group.extras[0].requestId;
+  assert.equal(workflow.requests.getRequest(second).requesterId, 2);
+  const waiting = await worker.runOnce({ priorityRequestId: second });
+  assert.equal(waiting.results[0]?.reason, 'compatible_transfer_pending', JSON.stringify(waiting));
+  assert.equal(queue.getResult(second).nextDueMs, clock + 60_000);
+  assert.equal(requestPresentation(progress.read(second), 'series').stage, 'Download queued');
+  assert.deepEqual(qbit.adds, [pack]);
+  assert.deepEqual(qbit.observed.get(pack).files.map(file => file.priority), [0, 0, 1, 0]);
+  assert.equal(workflow.requests.getRequest(second).canCancel, true);
+
+  if (cancel) assert.equal(workflow.requests.cancelRequest({ requesterId: 2, requestId: second, nowMs: clock + 1 }).state, 'cancelled');
+  if (reuse) {
+    await publishExactStory({ workflow, moves, rescans, qbit, attemptId, hash: pack,
+      episodeId: ids[0], name: names[2], nowMs: clock + 1 });
+    assert.equal(qbit.observed.get(pack).torrent.state, 'stoppedUP');
+    qbit.observed.delete(pack);
+    clock += 301_001;
+  } else alternatePublished = true;
+  workflow.reopen();
+  workflow.setClock(clock += 60_000);
+  // One turn can advance the bounded cursor from the occupied candidate to
+  // the new listing, which is immediately due on the next ordinary turn.
+  for (let turn = 0; turn < 3; turn++) {
+    await worker.runOnce({ priorityRequestId: second });
+    if (queue.getResult(second).nextDueMs > clock) break;
+  }
+  let secondAttempt;
+  const secondHash = reuse ? pack : alternate;
+  if (!cancel) {
+    const saved = queue.getResult(second);
+    assert.equal(saved.state, 'stopped_observed', JSON.stringify(saved));
+    secondAttempt = saved.attemptId;
+    assert.equal((await workflow.runStart(saved.attemptId, qbit.fetch)).state, 'start_unknown');
+    assert.deepEqual(qbit.observed.get(secondHash).files.map(file => file.priority), reuse ? [0, 1, 0, 0] : [1]);
+  }
+  assert.deepEqual(qbit.adds, cancel ? [pack] : [pack, secondHash]);
+  assert.deepEqual(qbit.starts, cancel ? [pack] : [pack, secondHash]);
+  if (!reuse) assert.deepEqual(qbit.observed.get(pack).files.map(file => file.priority), [0, 0, 1, 0]);
+  assert.deepEqual(workflow.acquisitions.getAttempt(attemptId).episodeIds, [ids[0]]);
+  assert.equal(workflow.requests.getRequest(first).status, 'held');
+  if (!reuse) await publishExactStory({ workflow, moves, rescans, qbit, attemptId, hash: pack,
+    episodeId: ids[0], name: names[2], nowMs: clock + 1 });
+  if (!cancel) await publishExactStory({ workflow, moves, rescans, qbit, attemptId: secondAttempt,
+    hash: secondHash, episodeId: ids[1], name: names[1], nowMs: clock + 2 });
+  assert.deepEqual([...workflow.available], cancel ? [ids[0]] : ids);
+  for (const requestId of cancel ? [first] : [first, second]) {
+    assert.equal(requestPresentation({ ...progress.read(requestId, { availableEpisodeIds: [...workflow.available] }),
+      publicAvailability: 'verified_recently', publicVerifiedTargets: 1 }, 'series').stage, 'Ready to watch');
+  }
+});
+
+function exactStoryExtra(episodeId) {
+  return { key: 'x' + episodeId, anidbId: 42, episodeId, title: 'Example', label: 'Story ' + episodeId,
+    kind: 'special', availability: 'missing', request: { intent: { state: 'ready', anidbId: 42,
+      title: 'Example', kind: 'series', monitorFuture: false, episodeIds: [episodeId] } } };
+}
+
+const episodeBytes = episodeId => Buffer.alloc(1000, episodeId % 256);
+
+async function publishExactStory({ workflow, moves, rescans, qbit, attemptId, hash, episodeId, name, nowMs }) {
+  const stagingHostPath = path.join(workflow.root, 'stage');
+  const leaf = path.join(stagingHostPath, hash);
+  const holdingRoot = path.join(workflow.root, 'holding');
+  const importRoot = path.join(workflow.root, 'import');
+  await Promise.all([leaf, holdingRoot, importRoot].map(dir => mkdir(dir, { recursive: true })));
+  await writeFile(path.join(leaf, name), episodeBytes(episodeId));
+  const download = qbit.observed.get(hash);
+  Object.assign(download.torrent, { progress: 1, amount_left: 0, state: 'uploading' });
+  for (const file of download.files) file.progress = Number(file.priority > 0);
+  download.files[0].is_seed = true;
+  const prepared = await processPureCompletedAttempt({ requests: workflow.requests,
+    acquisitions: workflow.acquisitions, pureMoves: moves, attemptId, nowMs,
+    stagingHostPath, qbitStagingRoot: '/Downloads/negev', holdingRoot, importRoot,
+    qbittorrent: { baseUrl: 'http://qb:8080/', sessionId: 'syntheticSID' }, fetchImpl: qbit.fetch,
+    verifyStagingRoot: async () => ({ state: 'verified_staging_root' }),
+    verifyHandoffMounts: async () => ({ state: 'mounted_handoff_roots' }) });
+  assert.equal(prepared.state, 'handoff_prepared', JSON.stringify(prepared));
+  const manifest = moves.getIntent(attemptId).manifest;
+  assert.deepEqual(manifest.files.map(file => [file.name, file.episodeIds]), [[name, [episodeId]]]);
+  const published = await publishPureMove({ attemptId, ledger: moves, holdingRoot, importRoot, nowMs });
+  assert.equal(published.state, 'published_observed', JSON.stringify(published));
+  const relative = path.posix.join(path.basename(manifest.holdingPath), publishedFileName(manifest.files[0]));
+  assert.deepEqual(await readFile(path.join(importRoot, relative)), episodeBytes(episodeId));
+  const observed = await observeKnownCardAvailability({
+    target: { anidbId: 42, kind: 'series', episodeId }, publicLibraryIds: [102],
+    shokoMount: { appRoot: '/shoko', localRoot: importRoot },
+    plexMount: { appRoot: '/plex', localRoot: importRoot },
+    shoko: { state: 'ok', complete: true, shokoEpisodeId: episodeId, shokoSeriesId: 99,
+      files: [{ fileId: episodeId, anidbId: 42, anidbFileId: episodeId, size: 1000, episodeIds: [episodeId],
+        coverage: [{ episodeId, start: 0, end: 100 }], sourcePaths: ['/shoko/' + relative] }] },
+    plex: { state: 'ok', complete: true, parts: [{ cardType: 'episode',
+      itemGuid: 'tv.plex.agents.custom.shoko://episode/e' + episodeId,
+      showGuid: 'tv.plex.agents.custom.shoko://show/99', libraryId: 102, ratingKey: episodeId,
+      partId: episodeId, mediaId: episodeId, partIndex: 0, partCount: 1, size: 1000,
+      plexPath: '/plex/' + relative, confirmedAccessible: true }] },
+  });
+  assert.equal(observed.state, 'available', JSON.stringify(observed));
+  const observedMs = nowMs + 301_000;
+  const item = rescans.listDue({ nowMs: observedMs }).find(item => item.attemptId === attemptId);
+  const linked = await processShokoRescan({ item, ledger: rescans, importRoot,
+    shokoMount: { appRoot: '/shoko', localRoot: importRoot }, nowMs: observedMs,
+    readQueue: async () => ({ state: 'queue_idle_unverified' }),
+    readFile: async ({ sourcePath }) => [{ ID: episodeId, Size: 1000,
+      Locations: [{ AbsolutePath: sourcePath, IsAccessible: true }],
+      SeriesIDs: [{ SeriesID: { ID: 99, AniDB: 42 }, EpisodeIDs: [{ AniDB: episodeId }] }] }],
+    verifyPlex: async () => observed, rescan: async () => assert.fail('the fixture is already linked'),
+  });
+  assert.equal(linked.state, 'linked', JSON.stringify(linked));
+  workflow.available.add(episodeId);
+}
 
 for (const [memberIndex, stage] of [
   [0, 'unsent'], [1, 'unsent'], [0, 'uncertain'], [1, 'uncertain'], [0, 'started'], [1, 'started'],

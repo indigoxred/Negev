@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { stoppedPack, encode } from './helpers/stopped-pack.mjs';
+import { multiTorrentQbit } from './helpers/multi-torrent-qbit.mjs';
+import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
+import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
+import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
+import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
+import { processShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs';
+import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
+
+for (const replacement of [false,true]) {
+  test(replacement ? 'another member replaces a withdrawn completed episode with a different hash' :
+    'another member starts only the previously excluded file from a completed pack mirror', async t => {
+    const x = await stoppedPack(t, {selected:[1], priorityFailure:'none'});
+    const qbit = multiTorrentQbit({saveRoot:x.saveRoot, allowRestartAfterRemoval:true});
+    qbit.register({hash:x.hash,bytes:x.bytes,files:x.prepared.files});
+    const first = await x.submit({fetchImpl:qbit.fetch});
+    assert.equal(first.state,'stopped_observed',JSON.stringify(first));
+    assert.equal((await x.start({fetchImpl:qbit.fetch})).state,'start_unknown');
+    assert.deepEqual(qbit.observed.get(x.hash).files.map(f=>f.priority),[1,0]);
+
+    const root = await realpath(x.root);
+    const stagingRoot = path.join(root,'.staging',x.hash);
+    const holdingRoot = path.join(root,'Holding');
+    const importRoot = path.join(root,'Import');
+    const [file] = x.selectedFiles;
+    await Promise.all([stagingRoot,holdingRoot,importRoot].map(dir=>mkdir(dir,{recursive:true})));
+    await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size));
+    const moves = openPureMoveLedger(x.dbPath);
+    const rescans = openShokoRescanLedger(x.dbPath);
+    try {
+      const attemptId = x.attemptId;
+      x.state.clock += 100;
+      const prepared = await preparePureMove({attemptId,torrentHash:x.hash,stagingRoot,holdingRoot,importRoot,
+        files:[file],recordIntent:input=>moves.recordIntent({...input,nowMs:x.state.clock})});
+      assert.equal(prepared.state,'prepared',JSON.stringify(prepared));
+      assert.equal(moves.markPrepared({attemptId,nowMs:x.state.clock}).state,'prepared');
+      assert.equal((await publishPureMove({attemptId,ledger:moves,holdingRoot,importRoot,
+        nowMs:x.state.clock})).state,'published_observed');
+
+      const episodeId = x.ids[replacement?0:1];
+      const member = x.requests.submit({requesterId:2,requestKey:'different-member',nowMs:x.state.clock,
+        intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[episodeId]}});
+      const request = x.requests.getRequest(member.requestId);
+      const info = {name:'Example',files:x.prepared.files.map(f=>({length:f.size,path:f.name.split('/')})),
+        'piece length':16384,pieces:Buffer.alloc(20,98)};
+      const hash = replacement ? createHash('sha1').update(encode(info)).digest('hex') : x.hash;
+      const bytes = replacement ? encode({info}) : x.bytes;
+      qbit.register({hash,bytes,files:x.prepared.files});
+      const candidate = {...x.candidate,indexerId:9,guid:replacement?'replacement':'mirror',
+        title:'Example 01-02 1080p'};
+      const detail = {state:'details',complete:true,total:2,anidbId:42,kind:'series',title:'Example',
+        restricted:false,page:1,nextPage:null,episodes:x.ids.map((id,i)=>({id,number:i+1,type:'Episode'}))};
+      const evidence = async ({episodeIds})=>({anidbId:42,episodeIds,observedAtMs:x.state.clock,
+        shoko:{state:'ok',complete:true,files:[]},
+        plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]},
+        importFence:{state:'settled',anidbId:42,episodeIds,beforeObservedAtMs:x.state.clock,afterObservedAtMs:x.state.clock}});
+      const submit = () => submitMissingCandidate({request,candidate,detail,episodeIds:[episodeId],
+        plannedFiles:[{...x.prepared.files[replacement?0:1],episodeIds:[episodeId]}],expectedHash:hash,
+        ledger:x.ledger,readEvidence:evidence,publicLibraryIds:[102],authorizeRequest:x.authorizeRequest,
+        now:()=>x.state.clock,
+        prowlarr:{baseUrl:'http://prowlarr.invalid/',apiKey:'synthetic',indexerIds:[9],releaseQueries:['Example'],
+          fetchImpl:async url=>new URL(url).pathname.includes('/download')
+            ? new Response(bytes,{headers:{'content-type':'application/x-bittorrent'}})
+            : Response.json([{...candidate,protocol:'torrent',
+              downloadUrl:'http://prowlarr.invalid/9/download?apikey=synthetic&link=mirror&file=Example'}])},
+        qbittorrent:{hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',
+          saveRoot:x.saveRoot,verifyStagingRoot:x.verifyStagingRoot,fetchImpl:qbit.fetch}});
+      assert.equal((await submit()).state,'held','a publication awaiting rescan cannot be reused');
+      assert.equal(qbit.adds.length,1);
+
+      x.state.clock += 301_000;
+      const [item] = rescans.listDue({nowMs:x.state.clock});
+      assert.ok(item);
+      const verified = await processShokoRescan(withRescanPublicProof({item,ledger:rescans,importRoot,
+        shokoMount:{localRoot:root,appRoot:'/pure'},nowMs:x.state.clock,now:()=>x.state.clock,
+        readQueue:async()=>({state:'queue_idle_unverified'}),
+        readFile:async ({sourcePath})=>[{ID:71,Size:file.size,
+          Locations:[{AbsolutePath:sourcePath,IsAccessible:true}],
+          SeriesIDs:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:x.ids[0]}]}]}],
+        verifyPlex:async()=>({state:'available',fileId:71}),
+        rescan:async()=>assert.fail('ordinary linkage requires no dispatch')}));
+      assert.equal(verified.state,'linked',JSON.stringify(verified));
+      const db = new DatabaseSync(x.dbPath,{readOnly:true});
+      try {
+        assert.equal(db.prepare('SELECT status FROM acquisition_starts WHERE attempt_id=?').get(attemptId).status,'start_unknown');
+      } finally {db.close();}
+
+      assert.equal((await submit()).state,'held','the predecessor is still present');
+      assert.equal(qbit.adds.length,1);
+      qbit.observed.delete(x.hash);
+      x.reopen();
+      x.state.clock += 1000;
+      const second = await submit();
+      assert.equal(second.state,'stopped_observed',JSON.stringify(second));
+      x.useAttempt(second.attemptId);
+      assert.equal((await x.start({fetchImpl:qbit.fetch})).state,'start_unknown');
+      assert.deepEqual(qbit.adds,[x.hash,hash]);
+      assert.deepEqual(qbit.starts,[x.hash,hash]);
+      assert.deepEqual(qbit.observed.get(hash).files.map(f=>f.priority),replacement?[1,0]:[0,1]);
+      assert.deepEqual(x.ledger.getAttempt(attemptId).episodeIds,[x.ids[0]]);
+      await submit();
+      assert.equal(qbit.adds.length,2);
+    } finally {
+      rescans.close();
+      moves.close();
+    }
+  });
+}

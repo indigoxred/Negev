@@ -273,6 +273,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
           ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true}:{}),
         ...(state === 'saved' && requestCheck === 'candidate_hash_in_use' ? { releaseConflict: true } : {}),
+        ...(state === 'saved' && requestCheck === 'compatible_transfer_pending' ? { waitingForCompatibleTransfer: true } : {}),
         ...(transfer ? { transfer } : {}),
         ...(connectionRetrying ? { connectionRetrying } : {}),
         ...(completionRetrying ? { completionRetrying } : {}),

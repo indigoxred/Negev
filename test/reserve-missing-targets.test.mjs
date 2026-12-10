@@ -427,7 +427,9 @@ test(`a settled published claim keeps its withdrawal when the replacement member
     const inspect = () => ledger.inspectCandidateTargets({ requestId: member.id, candidate: alternate, episodeIds });
     const attempt = readEvidence => reserveMissingTargets({ request: member, candidate: alternate,
       episodeIds, readEvidence, publicLibraryIds: [102], ledger, now: () => 101, authorizeRequest: authorizeReplacement,
-      beforeReserve: async () => ({ state: 'ready' }), preparedHash: otherHash, claimPreparedTorrent: true,
+      beforeReserve: async () => ({ state: 'ready', absentTorrentHash: otherHash,
+        absentPredecessorHashes: [originalHash], observedAtMs: 101 }),
+      preparedHash: otherHash, claimPreparedTorrent: true,
       plannedFiles: [{ name: 'Example - 01.mkv', size: 1024, episodeIds }] });
     try {
       assert.equal(inspect().state, 'skip_active');

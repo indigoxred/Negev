@@ -1,3 +1,5 @@
+import { filmCollectionLabel } from './film-editions.mjs';
+
 // Presentation only: never turn an aggregate item count (which may include
 // Specials) into a regular-episode coverage claim.
 export function validRegularCoverage(value) {
@@ -20,6 +22,9 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
   const alternate=Number.isSafeInteger(coverage.alternateVerified)&&coverage.alternateVerified>0&&
     coverage.alternateVerified<=10000;
   if ((coverage.kind??kind)==='movie') {
+    if (coverage.filmCollection === true && total > 1 && verified > 0) {
+      return {text:filmCollectionLabel(verified,total),state:verified===total?'available':'partial'};
+    }
     if (coverage.filmAvailable === true ||
         coverage.filmAvailable === undefined && total === 1 && verified === 1) {
       return {text:'Film available',state:'available'};
