@@ -1847,3 +1847,40 @@ test('a saved linked-work choice resumes its exact files after another pack file
   assertAttempt(await process({ requestId: 4 }), 5);
   assert.equal(submitted, 1);
 });
+
+test('a surviving eligible pack is revisited when a new candidate arrives between season phases', async () => {
+  const existing = { ...candidate(41), title: 'Example Season 1 BD 1080p', seeders: 20 };
+  const incoming = { ...candidate(42), title: 'Example Season 1 WEB 720p', seeders: 3 };
+  let items = [existing];
+  const inspected = [];
+  const submitted = [];
+  const process = createAcquisitionRequestProcessor({
+    readRequest: () => request, requireReleasePolicy: true, preferShokoPreview: true,
+    preferRegisteredCorrespondence: true,
+    discoverCandidates: async () => ({ state: 'candidates', requestId: 4,
+      anidbId: 42, releaseState: 'completed', items }),
+    previewCandidate: async ({ candidate: item }) => {
+      inspected.push(item.guid);
+      if (item === incoming) return { state: 'held', reason: 'invalid_metainfo' };
+      return { ...preflight, episodeIds: [1001, 1002], shokoPreview: 'inconclusive',
+        files: [{ name: 'Example - 01.mkv', size: 1000, episodeIds: [1001] },
+          { name: 'Example - 02.mkv', size: 1000, episodeIds: [1002] }] };
+    },
+    loadDetail: async () => detail,
+    submitCandidate: async ({ candidate: item, episodeIds }) => {
+      submitted.push(item.guid);
+      assert.deepEqual(episodeIds, [1001, 1002]);
+      return { state: 'stopped_observed', attemptId: 61 };
+    },
+  });
+
+  const first = await process({ requestId: 4 });
+  assert.equal(first.reason, 'season_pack_scan_complete');
+  assert.deepEqual(submitted, []);
+
+  items = [existing, incoming];
+  assertAttempt(await process({ requestId: 4, candidateOffset: first.nextCandidateOffset,
+    candidateFingerprint: first.nextCandidateFingerprint }), 61);
+  assert.deepEqual(inspected, [existing.guid, existing.guid]);
+  assert.deepEqual(submitted, [existing.guid]);
+});

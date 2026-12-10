@@ -444,9 +444,13 @@ export function createAcquisitionRequestProcessor({ readRequest,
       uncertainPackPhase ? uncertainPackFingerprint : packFingerprint;
     const sameTarget = validSavedOrder &&
       (saved[0] === packFingerprint || fallbackPhase || uncertainPackPhase);
-    const consumed = sameTarget ? savedOrder.slice(0, candidateOffset)
+    // A completed phase stores the new fingerprint with the old sweep length.
+    // Start that phase at its first candidate, including listings that survived
+    // an indexer refresh between phases. Only an interior offset resumes work.
+    const resumedOffset = sameTarget && candidateOffset < savedOrder.length ? candidateOffset : 0;
+    const consumed = sameTarget ? savedOrder.slice(0, resumedOffset)
       .filter((id) => currentById.has(id)) : [];
-    const remaining = sameTarget ? savedOrder.slice(candidateOffset)
+    const remaining = sameTarget ? savedOrder.slice(resumedOffset)
       .filter((id) => currentById.has(id)) : [];
     const previous = new Set(savedOrder);
     const newcomers = sameTarget ? [...currentById.keys()]
