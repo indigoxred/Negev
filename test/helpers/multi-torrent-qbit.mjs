@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 // Stateful downloader boundary: actual forms/selection writes are exercised,
 // but no download or HTTP request leaves the test process.
-export function multiTorrentQbit({ saveRoot = '/Downloads/negev' } = {}) {
+export function multiTorrentQbit({ saveRoot = '/Downloads/negev', allowRestartAfterRemoval = false } = {}) {
   const known = new Map(), observed = new Map(), adds = [], starts = [];
   return { adds, starts, observed,
     register({ hash, bytes, files }) { known.set(hash, { bytes, files }); },
@@ -40,8 +40,13 @@ export function multiTorrentQbit({ saveRoot = '/Downloads/negev' } = {}) {
         return new Response('');
       }
       if (endpoint === 'start') {
-        assert.equal(starts.includes(hash), false, 'a hash must never be started twice');
+        assert.equal(allowRestartAfterRemoval ? current.torrent.state !== 'stoppedDL' : starts.includes(hash), false, 'a transfer must never be started twice');
         starts.push(hash); current.torrent.state = 'downloading'; return new Response('');
+      }
+      if (endpoint === 'stop') {
+        assert.equal(current.torrent.state, 'uploading');
+        current.torrent.state = 'stoppedUP';
+        return new Response('');
       }
       throw Error(`Unexpected downloader endpoint ${endpoint}`);
     },

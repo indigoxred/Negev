@@ -1,4 +1,4 @@
-import { filmEditionAvailable } from './film-editions.mjs';
+import { filmCollectionLabel, filmEditionAvailable, hasDistinctFilmTitles } from './film-editions.mjs';
 
 export function summarizeSeasonAvailability({ kind, episodes, nextPage, episodeCount }) {
   if (kind !== 'series' || !Array.isArray(episodes)) return null;
@@ -45,6 +45,9 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
   const titleHasProof = verifiedTitleItems > 0 || pageCount > 0;
   if (kind === 'movie') {
     const film = summarizeFilmAvailability({ kind, episodes, nextPage });
+    if (film.collection && film.verified > 0) return {
+      text: `${filmCollectionLabel(film.verified, film.total)} · Verified playable in Plex.`,
+      available: true, state: film.verified === film.total ? 'available' : 'partial' };
     const otherEntries = film.total > film.verified
       ? 'Some other film entries have no verified Plex match.' : 'Other editions and extras are separate.';
     if (film.available) return {
@@ -123,7 +126,8 @@ export function summarizeFilmAvailability({ kind, episodes, nextPage }) {
     new Set(main.flatMap((episode, id) => episode.availability === 'available' ? [id] : [])),
     { completeList: nextPage === null });
   return { verified, total: main.length,
-    completeList: nextPage === null, available };
+    completeList: nextPage === null, available,
+    ...(nextPage === null && hasDistinctFilmTitles(main) ? { collection: true } : {}) };
 }
 
 export function installmentRequestState({ kind, episodes, nextPage,

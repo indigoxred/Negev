@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { filmEditionAvailable } from '../src/web/public/film-editions.mjs';
 import { cachedRegularCoverage } from '../src/web/card-coverage.mjs';
 import { filmEntryRequestState, installmentRequestState, summarizeFilmAvailability, titleAvailabilitySummary } from '../src/web/public/season-availability-presentation.mjs';
-import { seasonRequestStatus } from '../src/web/public/season-request-selection.mjs';
+import { relatedAvailabilityText, seasonRequestStatus } from '../src/web/public/season-request-selection.mjs';
 import { requestReleaseState } from '../src/requests/request-release-state.mjs';
 import { catalogueAvailability } from '../src/web/public/card-availability.mjs';
 
@@ -106,5 +106,50 @@ test('an exact alternate entry is visible without claiming the canonical film or
     assert.equal(card.alternateVerified,1);
     assert.equal(card.filmAvailable,kind==='movie'?false:undefined);
     assert.match(catalogueAvailability({state:'in_library',regularCoverage:card}).text,/Alternate entry available/);
+  }
+});
+
+test('film collection counts match in details, related titles and catalogue cards', () => {
+  for (const [names, verifiedIds, expectedCount, expectedState] of [
+    [['Hiiragi Mix', 'To the Sea'], [2], '1/2', 'partial'],
+    [['The Phantom in the Rain', 'The Ashes of Rage', 'The Curse of the Serpent'],
+      [1, 2], '2/3', 'partial'],
+    [['Hiiragi Mix', 'To the Sea'], [1, 2], '2/2', 'available'],
+  ]) {
+    const movies = entries(names, verifiedIds);
+    const detail = { kind: 'movie', state: 'details', episodes: movies, nextPage: null };
+    const coverage = cachedRegularCoverage({ asOf: '2026-12-10', verifiedIds: new Set(verifiedIds),
+      index: { kind: 'movie', regularEpisodes: movies, regularIds: movies.map(movie => movie.id) } });
+    const card = catalogueAvailability({ state: 'in_library', regularCoverage: coverage });
+    assert.equal(titleAvailabilitySummary(detail).text.split(' · ')[0], expectedCount + ' films available');
+    assert.equal(titleAvailabilitySummary(detail).state, expectedState);
+    assert.equal(relatedAvailabilityText(detail), expectedCount + ' films available');
+    assert.deepEqual(card, { text: expectedCount + ' films available', state: expectedState });
+    if (movies.some(movie => movie.availability === 'unknown')) {
+      assert.equal(filmEntryRequestState({ ...detail,
+        selectedId: movies.find(movie => movie.availability === 'unknown').id }), 'requestable');
+    }
+  }
+});
+
+test('alternate cuts and multipart editions do not become a film collection', () => {
+  for (const movies of [
+    entries(['Complete Movie', 'Extended Edition'], [1]),
+    entries(['Theatrical Cut', 'Director’s Cut'], [1]),
+    entries(['Same Film (Theatrical)', 'Same Film (Extended)'], [1]),
+    entries(['Part One', 'Part Two'], [1]),
+    entries(['Same film', 'Same Film'], [1]),
+    entries(['Part 1 of 2: Extended Cut', 'Part 2 of 2: Extended Cut',
+      'Part 1 of 2: Theatrical Cut', 'Part 2 of 2: Theatrical Cut'], [1, 2]),
+  ]) {
+    const detail = { kind: 'movie', state: 'details', episodes: movies, nextPage: null };
+    const coverage = cachedRegularCoverage({ asOf: '2026-12-10',
+      verifiedIds: new Set(movies.filter(movie => movie.availability === 'available').map(movie => movie.id)),
+      index: { kind: 'movie', regularEpisodes: movies, regularIds: movies.map(movie => movie.id) } });
+    assert.equal(titleAvailabilitySummary(detail).state, 'available');
+    assert.doesNotMatch(titleAvailabilitySummary(detail).text, /\d+\/\d+ films/);
+    assert.equal(relatedAvailabilityText(detail), 'Film available');
+    assert.deepEqual(catalogueAvailability({ state: 'in_library', regularCoverage: coverage }),
+      { text: 'Film available', state: 'available' });
   }
 });

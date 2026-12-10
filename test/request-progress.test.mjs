@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -16,9 +16,12 @@ import { openHandoffPublishQueue } from '../src/acquisition/handoff-publish-queu
 import { listOperationalReview } from '../src/acquisition/operational-review.mjs';
 import { requestPresentation } from '../src/web/public/request-progress-text.mjs';
 import { reviewReasonText } from '../src/web/public/review-reason.mjs';
+import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
+import { processPurePublish } from '../src/acquisition/process-pure-publish.mjs';
+import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 
 test('publication holds distinguish retry, administrator review, and completed playback', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'negev-publish-progress-'));
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'negev-publish-progress-')));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
   const { requestId } = requests.submit({ requesterId: 1, requestKey: 'held-publication',
@@ -37,11 +40,17 @@ test('publication holds distinguish retry, administrator review, and completed p
     acquisitions.beginDispatch({ attemptId, nowMs: 202 });
     acquisitions.recordTorrent({ attemptId, hash, nowMs: 203 });
     acquisitions.beginStart({ attemptId, hash, manifestDigest: 'c'.repeat(64), nowMs: 204 });
-    moves.recordIntent({ attemptId, torrentHash: hash,
-      stagingRoot: path.join(root, 'staging', hash),
-      holdingPath: path.join(root, 'holding', `negev-${attemptId}-${hash.slice(0, 16)}`),
-      files: [{ name: '02.mkv', size: 10, episodeIds: [1002], dev: '1', ino: '2', mtimeNs: '3' }],
-      nowMs: 205 });
+    const stagingHostPath = path.join(root, 'staging');
+    const stagingRoot = path.join(stagingHostPath, hash);
+    const holdingRoot = path.join(root, 'holding');
+    const importRoot = path.join(root, 'import');
+    const media = Buffer.from('test-video');
+    await Promise.all([stagingRoot, holdingRoot, importRoot].map(dir => mkdir(dir, { recursive: true })));
+    await writeFile(path.join(stagingRoot, '02.mkv'), media);
+    const prepared = await preparePureMove({ attemptId, torrentHash: hash, stagingRoot, holdingRoot, importRoot,
+      files: [{ name: '02.mkv', size: media.length, episodeIds: [1002] }],
+      recordIntent: intent => moves.recordIntent({ ...intent, nowMs: 205 }) });
+    assert.equal(prepared.state, 'prepared');
     moves.markPrepared({ attemptId, nowMs: 206 });
     const read = (availableEpisodeIds = [1001]) => progress.read(requestId, { availableEpisodeIds });
     const present = (availableEpisodeIds = [1001]) => requestPresentation({
@@ -101,9 +110,17 @@ test('publication holds distinguish retry, administrator review, and completed p
     const recovery = next + 24 * 60 * 60_000;
     assert.equal(queue.retryReview({ attemptId, actorId: 2, nowMs: recovery }).state, 'retry_scheduled');
     const resumed = queue.claimNext({ nowMs: recovery });
-    moves.beginPublish({ attemptId, nowMs: recovery });
-    moves.markPublished({ attemptId, nowMs: recovery });
-    assert.equal(queue.recordResult({ ...resumed, state: 'published_observed',
+    const published = await processPurePublish({ attemptId, pureMoves: moves,
+      nowMs: recovery, stagingHostPath, holdingRoot, importRoot, verifyMainIdentity: true,
+      readExtraIdentity: async ({ ed2k }) => {
+        assert.equal(ed2k, ed2kBuffer(media));
+        return { state: 'accepted', isCorrupted: false,
+          coverage: [{ episodeId: 1002, start: 0, end: 100 }] };
+      },
+    });
+    assert.equal(published.state, 'published_observed');
+    assert.deepEqual(await readFile(path.join(importRoot, path.basename(prepared.holdingPath), '02.mkv')), media);
+    assert.equal(queue.recordResult({ ...resumed, ...published,
       checkedMs: recovery }).state, 'recorded');
     assert.equal(present().note, 'Adding to the library');
   } finally {

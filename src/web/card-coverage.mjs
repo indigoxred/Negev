@@ -1,5 +1,5 @@
 import { regularEpisodeSchedule } from './public/episode-schedule.mjs';
-import { filmEditionAvailable } from './public/film-editions.mjs';
+import { filmEditionAvailable, hasDistinctFilmTitles } from './public/film-editions.mjs';
 // A cache-only presentation projection. No provider calls, scans, hydration,
 // acquisition policy or new persistent state.
 export function cachedRegularCoverage({index,verifiedIds,asOf}) {
@@ -16,7 +16,10 @@ export function cachedRegularCoverage({index,verifiedIds,asOf}) {
     separate.declaredTotal = index.episodeCount;
   }
   if (index.legacyRoster === true) separate.legacyRoster = true;
-  if (index.kind === 'movie') separate.filmAvailable = filmEditionAvailable(episodes, verifiedIds);
+  if (index.kind === 'movie') {
+    separate.filmAvailable = filmEditionAvailable(episodes, verifiedIds);
+    if (hasDistinctFilmTitles(episodes)) separate.filmCollection = true;
+  }
   const alternateIds=index.alternateIds;
   if (Array.isArray(alternateIds) && alternateIds.length<=10000 &&
       new Set(alternateIds).size===alternateIds.length &&

@@ -1,3 +1,4 @@
+import { filmCollectionLabel } from './film-editions.mjs';
 import { incompleteRegularRoster, summarizeFilmAvailability, summarizeSeasonAvailability } from './season-availability-presentation.mjs';
 
 function requestGate(status, detail) {
@@ -99,7 +100,8 @@ export function relatedAvailabilityText(detail) {
   }
   if (detail.kind !== 'movie' || !Array.isArray(detail.episodes))
     return 'Plex availability not loaded';
-  const { available, completeList, verified, total } = summarizeFilmAvailability(detail);
+  const { available, collection, completeList, verified, total } = summarizeFilmAvailability(detail);
+  if (collection && verified > 0) return filmCollectionLabel(verified, total);
   if (available) return 'Film available';
   if (verified) return 'Partial · No complete film edition verified';
   if (!completeList || !total) return 'No verified film match on this page';

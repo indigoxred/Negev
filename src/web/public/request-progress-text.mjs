@@ -60,7 +60,10 @@ export function requestPresentation(progress, kind,
   };
   const acquisition = (() => {
     switch (progress.state) {
-      case 'saved': return { stage: watching && progress.targetCount === 0
+      case 'saved': return progress.waitingForCompatibleTransfer ? {
+        stage: 'Download queued',
+        detail: 'Another download is using this release. Negev will retry automatically.', note: '',
+      } : { stage: watching && progress.targetCount === 0
         ? 'Watching for the first episode' : progress.waitingForRelease?'Watching for a suitable release':'Requested',
       detail: watching && progress.targetCount === 0
         ? 'No episode is included in this request yet.' :
@@ -153,7 +156,7 @@ export function requestPresentation(progress, kind,
     detail: `${publicCount} of ${progress.targetCount} requested ${targetName} playable in Plex.`,
     note: attentionNote || (progress.oneTimeAcquisitionComplete === true
       ? `Completed earlier; the other ${targetName} are not confirmed playable recently.`
-      : progress.state === 'saved' ? progress.waitingForRelease?acquisition.stage:'' :
+      : progress.state === 'saved' ? progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
         acquisition.stage === 'Downloading' ? acquisition.detail : acquisition.stage),
     group: attention ? 'attention' : watching ? 'watching' :
       progress.oneTimeAcquisitionComplete === true ? 'completed' : 'active',
@@ -178,7 +181,8 @@ export function requestNeedsReleaseChoice(item) {
   const choice = item?.releaseSelection;
   return requestHasPendingAcquisition(item)&&(choice?.phase==='chosen'&&
     choice.mode==='manual'&&(choice.reselectionRequired===true ||
-      item.progress?.releaseConflict === true && !['active','queued'].includes(item.progress?.transfer?.transferState)) ||
+      (item.progress?.releaseConflict === true || item.progress?.waitingForCompatibleTransfer === true) &&
+        !['active','queued'].includes(item.progress?.transfer?.transferState)) ||
     (['selecting','proposal'].includes(choice?.phase) ||
       choice?.mode==='manual'&&choice.phase==='consumed'&&
         item.progress?.state==='saved'&&item.progress.targetCount>0)&&
