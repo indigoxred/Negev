@@ -12,7 +12,7 @@ const cleanText = (value, maxLength) => {
   return text.length <= maxLength ? text || null : null;
 };
 const cleanDescription = (value) => cleanText(typeof value === 'string'
-  ? value.replace(/\bhttps?:\/\/(?:www\.)?anidb\.net\/(?:ch|cr)\d+\s*\[([^\]\r\n]{1,100})\]/gi, '$1')
+  ? value.replace(/\bhttps?:\/\/(?:www\.)?anidb\.net\/(?:ch|cr)\d+\s*\[((?!\/?spoiler(?=[\s=\]]))[^\]\r\n]{1,100})\]/gi, '$1')
     .replace(/\bhttps?:\/\/(?:www\.)?anidb\.net\/[a-z]{1,3}\d+\b/gi, '')
   : value, 4_000);
 const cleanDate = (value) => typeof value === 'string' &&

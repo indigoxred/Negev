@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDetailController } from '../src/web/public/detail-controller.mjs';
+import { createAniDbDisplayReader } from '../src/catalogue/anidb-display-reader.mjs';
 import { createResponseEpoch } from '../src/web/public/response-epoch.mjs';
 
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
@@ -83,10 +84,13 @@ test('detail metadata renders facts and lets the synopsis expand without waiting
 
 test('marked Madoka synopsis stays out of rendered text until explicitly revealed', async () => {
   const x = fixture(), pending = x.controller.showDetail({ anidbId: 8778, title: 'Madoka Magica' });
-  x.reads.get('/api/catalogue/8778/display').resolve({ state: 'display', restricted: false,
-    description: 'Beginnings — [spoiler]First marked scene.[/spoiler] Eternal — ' +
-      '[spoiler="Spoilers for Mahou Shoujo Madoka Magica series"]Second marked scene.[/spoiler] ' +
-      'Rebellion — ' + 'A magical girl begins a new adventure. '.repeat(9) });
+  const reader = createAniDbDisplayReader({ fetchImpl: async () => Response.json({
+    anidb_id: 8778, title: 'Madoka Magica', restricted: false, tags: [],
+    description: 'Beginnings — https://anidb.net/ch123 [spoiler]First marked scene.[/spoiler] ' +
+      'Eternal — https://anidb.net/cr456 [spoiler="Spoilers for Mahou Shoujo Madoka Magica series"]' +
+      'Second marked scene.[/spoiler] Rebellion — ' + 'A magical girl begins a new adventure. '.repeat(9),
+  }) });
+  x.reads.get('/api/catalogue/8778/display').resolve(await reader.read({ anidbId: 8778 }));
   await new Promise(resolve => setImmediate(resolve));
   const description = x.nodes.find(node => node.cls === 'detail-description');
   const full = x.nodes.find(node => node.textContent === 'Read full synopsis');
@@ -97,11 +101,14 @@ test('marked Madoka synopsis stays out of rendered text until explicitly reveale
   assert.doesNotMatch(description.textContent, /marked scene/);
   spoilers.listeners.click();
   assert.match(description.textContent, /First marked scene.*Second marked scene/);
-  spoilers.listeners.click();
-  assert.doesNotMatch(description.textContent, /marked scene/);
-  x.controller.invalidate();
-  x.reads.get('/api/catalogue/8778').resolve({});
+
+  x.reads.get('/api/catalogue/8778').resolve({ state: 'detail_pending', restricted: false });
   await pending;
+  const refreshed = x.nodes.filter(node => node.cls === 'detail-description').at(-1);
+  assert.notEqual(refreshed, description, 'the slower episode response re-renders display metadata');
+  assert.match(refreshed.textContent, /First marked scene.*Second marked scene/);
+  x.nodes.findLast(node => node.textContent === 'Hide spoilers').listeners.click();
+  assert.doesNotMatch(refreshed.textContent, /marked scene/);
 });
 
 const seriesPage = (episodes, overrides = {}) => ({ state: 'details', anidbId: 1,
