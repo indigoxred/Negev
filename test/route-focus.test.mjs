@@ -1,14 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {createRouteFocus} from '../src/web/public/route-focus.mjs';
-function fixture(){
- const location={hash:'#/discover?q=fixture'},calls=[];
+function fixture(browseHash='#/discover?q=fixture'){
+ const location={hash:browseHash},calls=[];
  const body={},main={focus:options=>{calls.push({id:'main',options});document.activeElement=main;}};
  const link={isConnected:true,hidden:false,getAttribute:()=> '#/title/42',closest:selector=>selector==='[hidden]'?link.hidden?{}:null:selector==='[id]'?{id:'results'}:link,
   matches:()=>true,focus:options=>{calls.push({id:'result',options});document.activeElement=link;}};
  let result=link;const document={body,activeElement:body,querySelectorAll:()=>result?[result]:[]};
  const container={querySelectorAll:()=>result?[result]:[]};
  const focus=createRouteFocus({document,location,byId:id=>id==='results'?container:main});
- const navigate=(page,id)=>{location.hash=page==='title'?'#/title/'+id:'#/discover?q=fixture';focus.navigate({hash:location.hash,page,anidbId:id});};
+ const navigate=(page,id)=>{location.hash=page==='title'?'#/title/'+id:browseHash;focus.navigate({hash:location.hash,page,anidbId:id});};
  return {focus,navigate,document,location,link,main,calls,container,replace:()=>{link.isConnected=false;const fresh={...link,isConnected:true,focus:options=>{calls.push({id:'replacement',options});document.activeElement=fresh;}};result=fresh;document.activeElement=body;return fresh;}};
 }
 test('title entry focuses the stable main landmark once, then restores its originating result',()=>{
@@ -55,5 +55,28 @@ for (const hidden of [true, false]) {
     x.navigate('discover');
     x.focus.restore();
     assert.equal(x.document.activeElement, hidden ? x.link : titleBack);
+  });
+}
+
+for (const mode of ['browser Back', 'page Back', 'other control']) {
+  test(`only the disclosure that supplied the title link reopens on Airing ${mode}`, () => {
+    const x = fixture('#/airing');
+    const tracked = { open: true, isConnected: true, closest: () => null };
+    const previous = x.link.closest;
+    x.link.closest = selector => selector === '#tracked-titles[open]'
+      ? tracked.open ? tracked : null : previous(selector);
+    x.link.getClientRects = () => tracked.open ? [{}] : [];
+    x.navigate('airing');
+    // Some pointer input activates an anchor without making it active first.
+    x.focus.rememberTrackedLink?.(x.link);
+    x.navigate('title', 42);
+    tracked.open = false;
+    const returnFocus = mode === 'page Back'
+      ? { id: 'back-to-discover', closest: () => ({}) } : mode === 'other control' ? {} : x.main;
+    x.document.activeElement = returnFocus;
+    x.navigate('airing');
+    x.focus.restore();
+    assert.equal(tracked.open, mode !== 'other control');
+    assert.equal(x.document.activeElement, mode === 'other control' ? returnFocus : x.link);
   });
 }
