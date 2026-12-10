@@ -9,9 +9,16 @@ const held = (reason) => ({ state: 'held', reason });
 const providerRejected = Symbol('qBittorrent session rejected');
 
 // Read-only, double-observed qBittorrent manifest. It never starts a torrent.
-export async function observeStoppedManifest({
-  baseUrl, sessionId, expected, fetchImpl = fetch, timeoutMs = 10_000,
-  allowSelectedPassive = false, plannedFileNames, excludedFileNames, expectedFiles, saveRoot,
+export async function observeStoppedManifest(input) {
+  const snapshot = await readStoppedTorrentSnapshot(input);
+  if (snapshot.state !== 'torrent_snapshot') return snapshot;
+  const { expected, allowSelectedPassive, plannedFileNames, excludedFileNames, saveRoot } = input;
+  return evaluateStoppedManifest({ ...snapshot, expected, allowSelectedPassive,
+    plannedFileNames, excludedFileNames, saveRoot });
+}
+
+export async function readStoppedTorrentSnapshot({
+  baseUrl, sessionId, expected, fetchImpl = fetch, timeoutMs = 10_000, expectedFiles, saveRoot,
 }) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid qBittorrent URL'); }
@@ -69,9 +76,10 @@ export async function observeStoppedManifest({
       before.save_path !== after.save_path || before.state !== after.state ||
       before.progress !== after.progress || before.downloaded !== after.downloaded ||
       before.amount_left !== after.amount_left || before.auto_tmm !== after.auto_tmm ||
-      before.force_start !== after.force_start) return held('torrent_changed');
+      before.force_start !== after.force_start || before.added_on !== after.added_on ||
+      beforePaths.piece_size !== afterPaths.piece_size) return held('torrent_changed');
   const fingerprint = (items) => JSON.stringify(items.map((file) => [
-    file.index, file.name, file.size, file.priority, file.progress,
+    file.index, file.name, file.size, file.priority, file.progress, file.piece_range,
   ]));
   if (fingerprint(files) !== fingerprint(filesAfter)) return held('manifest_changed');
   if (expectedFiles !== undefined) {
@@ -87,6 +95,5 @@ export async function observeStoppedManifest({
       return held('metainfo_manifest_mismatch');
     }
   }
-  return evaluateStoppedManifest({ torrent: after, files: filesAfter, expected,
-    allowSelectedPassive, plannedFileNames, excludedFileNames, saveRoot });
+  return { state: 'torrent_snapshot', torrent: after, files: filesAfter, properties: afterPaths };
 }

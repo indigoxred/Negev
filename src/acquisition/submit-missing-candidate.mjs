@@ -7,6 +7,8 @@ import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
+import { inspectRetainedPack, reconcileRetainedPack } from './retained-pack-observation.mjs';
+import { checkAcquisitionAccess } from './acquisition-access.mjs';
 import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
@@ -358,6 +360,13 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     const predecessors = ledger.listCompletedClaimHashes?.({
       requestId: request.id, episodeIds: selectedEpisodeIds,
     }) ?? [];
+    const retainedPredecessor = !legacyCopy && !packGroup && !sharedPlan && !bonus.bonusFiles.length &&
+      request.kind==='series' && !predecessors.length ?
+      ledger.inspectRetainedPack?.({requestId:request.id,candidate,torrentHash:desiredHash,
+        episodeIds:selectedEpisodeIds,plannedFiles:selectedFiles,nowMs:now()}) : null;
+    if(retainedPredecessor?.state==='retained_pack_already_reserved') {
+      return {state:'ready',retainedTorrent:{evidence:retainedPredecessor.evidence,observedAtMs:now()}};
+    }
     const queried = [...new Set([desiredHash, ...predecessors])];
     let sid = qbittorrent.sessionId;
     let fetchImpl = qbittorrent.fetchImpl;
@@ -398,9 +407,18 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         if (transfer) {
           const compatible = !duplicate && transfer.category === 'negev' &&
             transfer.save_path === prepared.expected.savePath && transfer.auto_tmm === false &&
-            transfer.force_start === false && ledger.canQueueExcludedTransfer?.({
-              requestId: request.id, torrentHash: desiredHash, episodeIds: selectedEpisodeIds, plannedFiles,
-            });
+            transfer.force_start === false && (retainedPredecessor || ledger.canQueueExcludedTransfer?.({
+              requestId: request.id, torrentHash: desiredHash, episodeIds: selectedEpisodeIds, plannedFiles:selectedFiles,
+            }));
+          if(compatible && retainedPredecessor && ['stoppedUP','pausedUP'].includes(transfer.state)) {
+            const observed=await inspectRetainedPack({predecessor:retainedPredecessor,
+              plannedFiles:selectedFiles,expectedFiles:prepared.files,expected:prepared.expected,
+              baseUrl:qbittorrent.baseUrl,sessionId:sid,fetchImpl,
+              saveRoot:qbittorrent.saveRoot,hostPath:qbittorrent.hostPath});
+            if(observed.state==='retained_pack_observed'){
+              return {state:'ready',retainedTorrent:{evidence:observed.evidence,observedAtMs:now()}};
+            }
+          }
           return held(compatible ? 'compatible_transfer_pending' : 'candidate_hash_in_use');
         }
         if (existing.length) return held('target_busy');
@@ -419,7 +437,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
   const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
-    preparedHash:prepared.expected.hash,plannedFiles,unsentReplacements,claimPreparedTorrent:true,
+    preparedHash:prepared.expected.hash,plannedFiles:selectedFiles,unsentReplacements,claimPreparedTorrent:true,
     readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, beforeReserve, authorizeRequest });
   if (!['reserved', 'existing'].includes(reserved.state)) return reserved;
   // Once the stopped torrent is recorded, start/completion workers own it.
@@ -452,6 +470,23 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const plan = ledger.recordFilePlan({ attemptId: reserved.attemptId,
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
+  const retained = ledger.getRetainedPack?.(reserved.attemptId);
+  if(retained){
+    const excluded=retained.after.filter((row,i)=>row[4]===0 &&
+      ['video','subtitle'].includes(torrentFileKind(retained.before[i][1]))).map(row=>row[1]);
+    const saved=ledger.recordTorrentSelection({attemptId:reserved.attemptId,hash:prepared.expected.hash,
+      files:prepared.files,excludedFileNames:excluded,nowMs:now()});
+    if(saved.state!=='selection_recorded') return saved;
+    const access=await checkAcquisitionAccess(authorizeRequest,{attemptId:reserved.attemptId});
+    if(access.state==='held') return access;
+    const identity=await verifySelectedIdentity?.();
+    if(identity) return identity;
+    const intent=ledger.beginDispatch({attemptId:reserved.attemptId,nowMs:now(),restricted:access.restricted,
+      futureOnlyEvidence:access.futureOnlyEvidence});
+    if(intent.state!=='dispatch_unknown') return intent;
+    return reconcileRetainedPack({...activeQbittorrent,ledger,attemptId:reserved.attemptId,
+      authorizeRequest,expected:prepared.expected,expectedFiles:prepared.files,now});
+  }
   const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
   const verifyReplacement = predecessors.length ? async () => {
     const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,

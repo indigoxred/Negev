@@ -11,7 +11,7 @@ export function orphanedPrestartAttemptsSql(db) {
   if (!has('users')) return 'SELECT * FROM acquisition_attempts WHERE 0';
   const excluded = ['acquisition_starts', 'acquisition_releases', 'acquisition_rejections',
     'acquisition_retirements', 'acquisition_dispatch_refusals', 'acquisition_media_retirement_intents',
-    'recognition_recoveries', 'completion_checks', 'pure_move_intents', 'handoff_intents']
+    'recognition_recoveries', 'acquisition_retained_packs', 'completion_checks', 'pure_move_intents', 'handoff_intents']
     .filter(has).map(table => `AND NOT EXISTS (SELECT 1 FROM ${table} x WHERE x.attempt_id=a.id)`);
   return `SELECT a.* FROM acquisition_attempts a JOIN requests r ON r.id=a.request_id
     WHERE a.status='torrent_observed' AND a.torrent_hash=a.expected_hash

@@ -318,6 +318,13 @@ export function openAcquisitionLedger(dbPath) {
     WHERE recovery.status='released' AND attempt.request_id=? AND
       original.anidb_id=? AND original.episode_id=? AND NOT EXISTS
         (SELECT 1 FROM acquisition_dispatch_refusals d WHERE d.attempt_id=attempt.id) LIMIT 1`);
+  db.exec(`CREATE TABLE IF NOT EXISTS acquisition_retained_packs (
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    base_digest TEXT NOT NULL,
+    observed_present_ms INTEGER NOT NULL,
+    evidence_json TEXT NOT NULL,
+    phase TEXT NOT NULL DEFAULT 'attached' CHECK(phase IN ('attached','parking','parked'))
+  ) STRICT`);
   const busyHash = db.prepare(`SELECT a.id FROM acquisition_attempts a
     LEFT JOIN acquisition_retirements r ON r.attempt_id=a.id
     WHERE a.expected_hash=? AND a.id<>? AND NOT (
@@ -334,6 +341,9 @@ export function openAcquisitionLedger(dbPath) {
         ON released.attempt_id=d.attempt_id WHERE d.attempt_id=a.id) AND
       (r.reason IS NULL OR r.reason NOT IN ('file_wrong_identity','policy_reset')
         OR (r.reason='file_wrong_identity' AND a.anidb_id=?))
+    AND NOT EXISTS (SELECT 1 FROM acquisition_retained_packs p JOIN acquisition_releases l
+      ON l.attempt_id=p.attempt_id WHERE p.attempt_id=a.id AND p.phase='parked'
+      AND NOT EXISTS(SELECT 1 FROM acquisition_starts started WHERE started.attempt_id=a.id))
     AND a.id NOT IN (SELECT value FROM json_each(?))
     LIMIT 1`);
   const insertAttempt = db.prepare(`INSERT INTO acquisition_attempts
@@ -437,9 +447,21 @@ export function openAcquisitionLedger(dbPath) {
     ON acquisition_completed_hash_reuses(request_id,indexer_id,base_digest,attempt_id DESC)`);
   const findHashReuse = db.prepare(`SELECT a.id,a.candidate_digest FROM acquisition_completed_hash_reuses reuse
     JOIN acquisition_attempts a ON a.id=reuse.attempt_id
-    WHERE reuse.request_id=? AND reuse.indexer_id=? AND reuse.base_digest=? ORDER BY reuse.attempt_id DESC LIMIT 1`);
-  const reusedPredecessors = db.prepare('SELECT preceding_attempts_json FROM acquisition_completed_hash_reuses WHERE attempt_id=?');
+    WHERE reuse.request_id=?1 AND reuse.indexer_id=?2 AND reuse.base_digest=?3
+    UNION ALL
+    SELECT a.id,a.candidate_digest FROM acquisition_retained_packs r
+    JOIN acquisition_attempts a ON a.id=r.attempt_id
+    WHERE a.request_id=?1 AND a.indexer_id=?2 AND r.base_digest=?3
+    ORDER BY id DESC LIMIT 1`);
+  const reusedPredecessors = db.prepare(`SELECT preceding_attempts_json FROM acquisition_completed_hash_reuses WHERE attempt_id=?1
+    UNION ALL SELECT json_extract(evidence_json,'$.precedingAttempts') FROM acquisition_retained_packs WHERE attempt_id=?1`);
   const recordHashReuse = db.prepare('INSERT INTO acquisition_completed_hash_reuses VALUES (?,?,?,?,?,?)');
+  const retainedRow = db.prepare('SELECT evidence_json,phase FROM acquisition_retained_packs WHERE attempt_id=?');
+  const insertRetained = db.prepare('INSERT INTO acquisition_retained_packs(attempt_id,base_digest,observed_present_ms,evidence_json) VALUES (?,?,?,?)');
+  const getRetainedPack = id => {
+    const row=retainedRow.get(id);
+    return row ? {...JSON.parse(row.evidence_json),phase:row.phase} : null;
+  };
   function includesOnlyExcludedFiles(attemptId, anidbId, torrentHash, episodeIds, files) {
     if (attemptEpisodes.all(attemptId).some(row => episodeIds.includes(row.episode_id)) ||
         db.prepare(`SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=? AND anidb_id=?
@@ -466,6 +488,52 @@ export function openAcquisitionLedger(dbPath) {
     }
     return null;
   }
+  function inspectRetainedPredecessor({request, preparedHash, episodeIds, plannedFiles, existing, nowMs}) {
+    const precedingAttempts = findCompletedHashPredecessors({
+      request, preparedHash, episodeIds, plannedFiles, existing, absentTorrentObservedMs:nowMs,
+    });
+    if (!precedingAttempts?.length) return null;
+    const all = [];
+    const retainedSource=db.prepare(`SELECT a.id,a.created_ms AS attempt_created_ms,
+      started.created_ms AS started_ms,moved.manifest_json FROM acquisition_attempts a
+      JOIN acquisition_starts started ON started.attempt_id=a.id
+      JOIN pure_move_intents moved ON moved.attempt_id=a.id
+      WHERE a.id=?`);
+    const completed = precedingAttempts.map(id=>retainedSource.get(id))
+      .sort((a,b)=>b.started_ms-a.started_ms||b.id-a.id);
+    for (const claim of completed) {
+      const manifest=JSON.parse(claim.manifest_json);
+      if (manifest.attemptId!==claim.id || manifest.torrentHash!==preparedHash ||
+          !Array.isArray(manifest.files) || !manifest.files.length ||
+          manifest.files.some(file=>!['video','subtitle'].includes(torrentFileKind(file.name)))) return null;
+      all.push(...manifest.files.map(file=>file.name));
+    }
+    const latest=completed[0];
+    const parked=db.prepare(`SELECT p.attempt_id FROM acquisition_retained_packs p
+      JOIN acquisition_attempts a ON a.id=p.attempt_id
+      JOIN acquisition_releases r ON r.attempt_id=p.attempt_id
+      WHERE p.phase='parked' AND a.expected_hash=? AND a.anidb_id=? AND a.id>?
+      ORDER BY a.id DESC LIMIT 1`).get(preparedHash,request.anidb_id,latest.id);
+    const parkedReceipt=parked ? getRetainedPack(parked.attempt_id) : null;
+    const firstAdded = getRetainedPack(latest.id)?.addedOn ?? parkedReceipt?.addedOn;
+    return {precedingAttempts,latest,firstAdded,parkedReceipt,
+      publishedNames:JSON.parse(latest.manifest_json).files.map(file=>file.name),
+      allPublishedNames:[...new Set(all)]};
+  }
+
+  function unfinishedRetainedPack(own,{requestId,torrentHash,episodeIds,plannedFiles}) {
+    if(own?.request_id!==requestId || own.expected_hash!==torrentHash ||
+        !['reserved','dispatch_unknown'].includes(own.status) ||
+        JSON.stringify(attemptEpisodes.all(own.id).map(row=>row.episode_id))!==
+          JSON.stringify([...episodeIds].sort((a,b)=>a-b))) return null;
+    const receipt=getRetainedPack(own.id);
+    if(!receipt) return null;
+    const signature=files=>JSON.stringify(files.map(({name,size})=>[name,size]).sort());
+    const intended=receipt.after.filter(row=>row[4]===1&&torrentFileKind(row[1])==='video')
+      .map(row=>({name:row[1],size:row[2]}));
+    return signature(plannedFiles)===signature(intended) ? receipt : null;
+  }
+
   const findStart = db.prepare('SELECT torrent_hash,manifest_digest,status,updated_ms FROM acquisition_starts WHERE attempt_id=?');
   const insertStart = db.prepare(`INSERT INTO acquisition_starts
     (attempt_id,torrent_hash,manifest_digest,status,created_ms,updated_ms)
@@ -503,6 +571,12 @@ export function openAcquisitionLedger(dbPath) {
       digest=aliasedDigest(candidate.indexerId,hashIdentity(['release-policy-reset-v1',anidbId,guid]));
     } else if(legacy && legacy.anidb_id!==anidbId && findRetirement.get(legacy.id)?.reason==='file_wrong_identity') {
       digest=aliasedDigest(candidate.indexerId,hashIdentity(['wrong-installment-reassignment-v1',anidbId,guid]));
+    }
+    // A parked retained attachment never started and its exact zero-priority
+    // row remains available to a fresh request under the same candidate.
+    while (getRetainedPack(candidateRow.get(candidate.indexerId,digest)?.id ?? 0)?.phase==='parked') {
+      const prior=candidateRow.get(candidate.indexerId,digest);
+      digest=hashIdentity(['retained-pack-parked',requestId,prior.id,digest]);
     }
     // Each proven-unsent replacement is a new intent, including A -> B -> A.
     // Follow only receipts committed under the same lock as the release.
@@ -751,6 +825,72 @@ export function openAcquisitionLedger(dbPath) {
     // A downloader hash collision can be a normal wait for an independently
     // requested file. Prove the exact exclusion from the saved manifest and
     // report a wait without granting ownership or changing either request.
+    getRetainedPack,
+    beginRetainedPackPark({attemptId,nowMs}) {
+      return transact(()=>{
+        const row=findAttempt.get(attemptId);
+        const receipt=getRetainedPack(attemptId);
+        if(!row || !receipt || !validTime(nowMs) || nowMs<row.updated_ms ||
+            row.status!=='torrent_observed' || findStart.get(attemptId) || findRelease.get(attemptId) ||
+            findRetirement.get(attemptId) || findStallIntent.get(attemptId) || findMediaIntent.get(attemptId)){
+          return held('retained_pack_changed');
+        }
+        db.prepare("UPDATE acquisition_retained_packs SET phase='parking' WHERE attempt_id=? AND phase='attached'")
+          .run(attemptId);
+        return {state:'retained_pack_parking'};
+      });
+    },
+    finishRetainedPackPark({attemptId,nowMs}) {
+      return transact(()=>{
+        const row=findAttempt.get(attemptId);
+        if(row?.status!=='torrent_observed' || !validTime(nowMs) || nowMs<row.updated_ms ||
+            getRetainedPack(attemptId)?.phase!=='parking' || findStart.get(attemptId) ||
+            findRelease.get(attemptId)) return held('retained_pack_changed');
+        db.prepare("UPDATE acquisition_retained_packs SET phase='parked' WHERE attempt_id=?").run(attemptId);
+        insertRelease.run(attemptId,nowMs);
+        deactivateClaims.run(attemptId);
+        return {state:'retained_pack_parked'};
+      });
+    },
+    recordRetainedPackEnable({attemptId,nowMs}) {
+      return transact(()=>{
+        const receipt=getRetainedPack(attemptId);
+        const row=findAttempt.get(attemptId);
+        if(!receipt || row?.status!=='dispatch_unknown' || !validTime(nowMs) || nowMs<row.updated_ms ||
+            receipt.phase!=='attached' || findRelease.get(attemptId)) return held('retained_pack_unverified');
+        db.prepare('UPDATE acquisition_retained_packs SET evidence_json=? WHERE attempt_id=?')
+          .run(JSON.stringify({...receipt,enableIntentMs:nowMs}),attemptId);
+        return {state:'retained_pack_enable_recorded'};
+      });
+    },
+    recordRetainedPackPaths({attemptId,pathEvidence}) {
+      return transact(()=>{
+        const receipt=getRetainedPack(attemptId);
+        if(!receipt || findAttempt.get(attemptId)?.status!=='dispatch_unknown' ||
+            !Array.isArray(pathEvidence) || pathEvidence.length!==receipt.chosenNames.length ||
+            pathEvidence.some(([name,witness],i)=>name!==receipt.chosenNames[i] || (witness!==null &&
+              (!Array.isArray(witness) || witness.length!==7 || !['','.!qB'].includes(witness[0]) ||
+                witness.slice(1).some(value=>!/^\d+$/.test(value)))))) {
+          return held('retained_pack_unverified');
+        }
+        if(receipt.pathEvidence && JSON.stringify(receipt.pathEvidence)!==JSON.stringify(pathEvidence)) {
+          return held('retained_pack_changed');
+        }
+        db.prepare('UPDATE acquisition_retained_packs SET evidence_json=? WHERE attempt_id=?')
+          .run(JSON.stringify({...receipt,pathEvidence}),attemptId);
+        return {state:'retained_pack_paths_recorded'};
+      });
+    },
+    inspectRetainedPack({ requestId, candidate, torrentHash, episodeIds, plannedFiles, nowMs }) {
+      const request=requestRow.get(requestId);
+      if (!request || !validHash(torrentHash)) return null;
+      const own=candidateRow.get(candidate.indexerId,digestForCandidate(candidate,request.anidb_id,requestId));
+      if(unfinishedRetainedPack(own,{requestId,torrentHash,episodeIds,plannedFiles})) {
+        return {state:'retained_pack_already_reserved',evidence:getRetainedPack(own.id)};
+      }
+      return inspectRetainedPredecessor({request,preparedHash:torrentHash,episodeIds,plannedFiles,
+        existing:own,nowMs});
+    },
     canQueueExcludedTransfer({ requestId, torrentHash, episodeIds, plannedFiles }) {
       if (!validId(requestId) || !validHash(torrentHash) || !Array.isArray(episodeIds) ||
           episodeIds.length === 0 || episodeIds.length > MAX_ACQUISITION_TARGETS ||
@@ -994,7 +1134,7 @@ export function openAcquisitionLedger(dbPath) {
     },
     reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
       evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence, claimPreparedTorrent = false,
-      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [] }) {
+      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [], retainedTorrent }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -1051,6 +1191,34 @@ export function openAcquisitionLedger(dbPath) {
           if (completedPredecessors.length && existing) {
             digest = createHash('sha256').update(JSON.stringify(['completed-hash-subset-v1', requestId, digest])).digest('hex');
             existing = candidateRow.get(candidate.indexerId, digest);
+          }
+        }
+        let retained = null;
+        if (retainedTorrent) {
+          if (!preparedNormalized || completedPredecessors.length ||
+              !Array.isArray(plannedFiles) || !validTime(missingEvidenceObservedMs) ||
+              !validTime(retainedTorrent.observedAtMs) || nowMs-missingEvidenceObservedMs>30_000 ||
+              retainedTorrent.observedAtMs<missingEvidenceObservedMs || retainedTorrent.observedAtMs>nowMs ||
+              episodeIds.some(id=>availableEpisodeIds.includes(id))) return held('retained_pack_unverified');
+          const previous=unfinishedRetainedPack(existing,{requestId,torrentHash:preparedNormalized,episodeIds,plannedFiles});
+          if (!previous) {
+            retained = inspectRetainedPredecessor({request,preparedHash:preparedNormalized,
+              episodeIds,plannedFiles,existing,nowMs});
+            const {evidence}=retainedTorrent;
+            const expected = retained?.precedingAttempts;
+            if (!expected?.length || JSON.stringify(expected)!==JSON.stringify(evidence?.precedingAttempts) ||
+                !Number.isSafeInteger(evidence?.addedOn) ||
+                (retained.firstAdded===undefined
+                  ? (evidence.addedOn*1000<retained.latest.attempt_created_ms-999 ||
+                     evidence.addedOn*1000>retained.latest.started_ms+999)
+                  : retained.firstAdded!==evidence.addedOn) ||
+                (evidencePolicy==='first_time_permissive' &&
+                  episodeIds.some(id=>anyTargetHistory.get(request.anidb_id,id)))) return held('retained_pack_unverified');
+            completedPredecessors=expected;
+            if(existing){
+              digest=createHash('sha256').update(JSON.stringify(['completed-hash-subset-v1',requestId,digest])).digest('hex');
+              existing=candidateRow.get(candidate.indexerId,digest);
+            }
           }
         }
         // Only this transaction can supply the already reserved file scope.
@@ -1172,8 +1340,8 @@ export function openAcquisitionLedger(dbPath) {
           digest, evidencePolicy, nowMs, nowMs).lastInsertRowid);
         if (completedPredecessors.length) {
           const base = createHash('sha256').update(canonicalReleaseGuid(candidate.guid, candidate.indexerId)).digest('hex');
-          recordHashReuse.run(id, requestId, candidate.indexerId, base,
-            JSON.stringify(completedPredecessors), absentTorrentObservedMs);
+          if (retained) insertRetained.run(id,base,retainedTorrent.observedAtMs,JSON.stringify(retainedTorrent.evidence));
+          else recordHashReuse.run(id,requestId,candidate.indexerId,base,JSON.stringify(completedPredecessors),absentTorrentObservedMs);
         }
         for(const oldId of conflicts){
           insertRelease.run(oldId,nowMs);deactivateClaims.run(oldId);bonuses.deactivateBonuses(oldId,nowMs);
@@ -1206,6 +1374,7 @@ export function openAcquisitionLedger(dbPath) {
       });
     },
     requestPrestartMismatchRetirement({ attemptId, hash, nowMs, satisfiedPack }) {
+      if (validId(attemptId) && getRetainedPack(attemptId)) return held('retained_pack_retirement_unsafe');
       if (!validId(attemptId) || !validHash(hash) || !validTime(nowMs)) {
         throw new TypeError('Invalid prestart mismatch retirement request');
       }
@@ -1390,6 +1559,7 @@ export function openAcquisitionLedger(dbPath) {
       });
     },
     requestStalledRetirement({ attemptId, hash, nowMs }) {
+      if (validId(attemptId) && getRetainedPack(attemptId)) return held('retained_pack_retirement_unsafe');
       if (!validId(attemptId) || !validHash(hash) || !validTime(nowMs)) {
         throw new TypeError('Invalid stalled retirement request');
       }
@@ -1504,6 +1674,7 @@ export function openAcquisitionLedger(dbPath) {
       });
     },
     requestMediaRetirement({ attemptId, hash, reason, nowMs }) {
+      if (validId(attemptId) && getRetainedPack(attemptId)) return held('retained_pack_retirement_unsafe');
       if (!validId(attemptId) || !validHash(hash) || !validTime(nowMs) ||
           !['japanese_audio_missing','english_full_subtitles_missing',
             'outside_quality_profile','audio_language_unverified',
@@ -1804,6 +1975,8 @@ export function openAcquisitionLedger(dbPath) {
         if (row.status !== 'torrent_observed' || row.torrent_hash !== normalizedHash) {
           return held('torrent_not_observed');
         }
+        const retained = getRetainedPack(attemptId);
+        if (retained && (retained.phase!=='attached' || !retained.pathEvidence)) return held('retained_pack_changed');
         const existing = findStart.get(attemptId);
         if (existing) {
           if (existing.torrent_hash !== normalizedHash) return held('torrent_conflict');
