@@ -57,7 +57,7 @@ export async function probePhysicalCandidate({ filePath, allowedRoot,
 // mappings. This performs scoped metadata reads and opens one byte through the
 // Plex path. It never hashes or scans a library.
 export async function provePhysicalPlexPart({ shokoPath, plexPath, shokoRoot,
-  plexRoot, expectedSize } = {}) {
+  plexRoot, expectedSize, includeRevision = false, readByte = true } = {}) {
   if (![shokoPath, plexPath, shokoRoot, plexRoot].every(validAbsolute) ||
       !inside(shokoRoot, shokoPath) || !inside(plexRoot, plexPath)) {
     throw new TypeError('Invalid scoped path');
@@ -90,8 +90,10 @@ export async function provePhysicalPlexPart({ shokoPath, plexPath, shokoRoot,
     }
     if (identity(sourceBefore) !== identity(partBefore) ||
         identity(partBefore) !== identity(pathBefore)) return held('different_file');
-    const buffer = Buffer.alloc(1);
-    if ((await handle.read(buffer, 0, 1, 0)).bytesRead !== 1) return held('file_unavailable');
+    if (readByte) {
+      const buffer = Buffer.alloc(1);
+      if ((await handle.read(buffer, 0, 1, 0)).bytesRead !== 1) return held('file_unavailable');
+    }
     const [sourceAfter, partAfter, pathAfter, partRealAfter] = await Promise.all([
       stat(shokoPath, { bigint: true }), handle.stat({ bigint: true }),
       stat(plexPath, { bigint: true }), realpath(plexPath),
@@ -100,7 +102,10 @@ export async function provePhysicalPlexPart({ shokoPath, plexPath, shokoRoot,
         !unchanged(pathBefore, pathAfter) || partRealAfter !== partReal) {
       return held('file_changed');
     }
-    return { state: 'same_file', storageKey: identity(sourceBefore) };
+    const storageKey = identity(sourceBefore);
+    return { state: 'same_file', storageKey, ...(includeRevision ? {
+      revision: `${storageKey}:${sourceBefore.mtimeNs}:${sourceBefore.ctimeNs}`,
+    } : {}) };
   } catch (error) { return heldAfter(error, 'file_unavailable'); }
   finally { await handle?.close(); }
 }

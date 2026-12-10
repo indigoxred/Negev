@@ -1,6 +1,6 @@
 {
   "name": "negev",
-  "version": "0.0.406",
+  "version": "0.0.408",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "type": "module",

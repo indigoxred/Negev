@@ -314,6 +314,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (plex) {
       plexObserver = createPlexAvailabilityService({ dbPath,
         shokoBaseUrl, shokoApiKey, ...plex, fetchImpl, now, enforceScope: true,
+        runReplacementShoko: metadata.run,
         readSourceRevision:fileId=>inventory.getFile(fileId),
         readProviderRevision: fileId => inventory.getProviderRevision(fileId),
         readSavedMultipart: target => inventory.readSavedMultipart(target),
@@ -1524,8 +1525,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             readEpisode: target => metadata.run(() => readShokoEpisodeFiles({
               baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...target, purpose: 'replacement', fetchImpl,
             })),
-            readPlex: identity => plexObserver.readReplacementRoster(identity,
-              part => fileProofs?.nominateExactPartFiles(part) ?? []),
+            readPlex: (identity, options) => plexObserver.readReplacementRoster(identity,
+              part => fileProofs?.nominateExactPartFiles(part) ?? [], options),
           });
         }
         const metadataCache = new Map();

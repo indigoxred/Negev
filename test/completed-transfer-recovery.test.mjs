@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { stoppedPack, encode } from './helpers/stopped-pack.mjs';
 import { multiTorrentQbit } from './helpers/multi-torrent-qbit.mjs';
+import { longReplacementScope } from './helpers/long-replacement-scope.mjs';
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
 import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
 import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
@@ -39,6 +40,7 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
     await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size));
     const moves = openPureMoveLedger(x.dbPath);
     const rescans = openShokoRescanLedger(x.dbPath);
+    let replacementScope;
     try {
       const attemptId = x.attemptId;
       x.state.clock += 100;
@@ -62,7 +64,10 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
         title:'Example 01-02 1080p'};
       const detail = {state:'details',complete:true,total:2,anidbId:42,kind:'series',title:'Example',
         restricted:false,page:1,nextPage:null,episodes:x.ids.map((id,i)=>({id,number:i+1,type:'Episode'}))};
-      let replacementPlex = 'absent', startingReplacement = false, replacementReads = 0;
+      let startingReplacement = false, replacementReads = 0;
+      if (replacement && !firstAcquisition) replacementScope = await longReplacementScope({
+        dbPath: x.dbPath, root, now: () => x.state.clock, targetEpisodeId: episodeId,
+      });
       const evidence = replacement && !firstAcquisition ? (input, context) => {
         assert.equal(context.requestId, request.id);
         if (startingReplacement) assert.equal(x.ledger.requiresPublishedReplacementProof({
@@ -72,9 +77,9 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
           readImportActivity:async()=>({state:'quiet_observed',fingerprint:'same import scope'}),
           readEpisode:async target=>({...target,state:'replacement_identity',
             shokoEpisodeId:81,shokoSeriesId:21,tmdbEpisodeIds:[91],tvdbEpisodeIds:[]}),
-          readPlex:async()=>{
+          readPlex:async (...args) => {
             replacementReads++;
-            return {state:replacementPlex,fingerprint:'current full roster'};
+            return replacementScope.read(...args);
           } });
       } : firstAcquisition ? input => collectTargetScopedUncertain({
         ...input, publicLibraryIds:[102], now:()=>x.state.clock,
@@ -149,12 +154,21 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
         }
       }
       if (replacement && !firstAcquisition) {
-        replacementPlex = 'available';
-        assert.equal((await submit()).reason,'target_already_available');
-        assert.deepEqual(qbit.adds,[x.hash]);
-        replacementPlex = 'absent';
+        replacementScope.survivingAlternate(true);
+        assert.equal((await submit()).reason, 'target_already_available');
+        assert.deepEqual(qbit.adds, [x.hash]);
+        replacementScope.survivingAlternate(false);
+        assert.equal((await submit()).reason, 'replacement_scope_check_pending');
+        assert.deepEqual(qbit.adds, [x.hash]);
+        replacementScope.reopen();
+        x.reopen();
       }
-      const second = await submit();
+      let second = await submit();
+      for (let turn = 0; turn < 40 && second.reason === 'replacement_scope_check_pending'; turn++) {
+        assert.deepEqual(qbit.adds, [x.hash]);
+        x.state.clock += 60_000;
+        second = await submit();
+      }
       if (!accepts) {
         assert.equal(second.state,'held',JSON.stringify(second));
         assert.deepEqual(qbit.adds,[x.hash]);
@@ -166,12 +180,19 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
       if (replacement) {
         startingReplacement = true;
         x.reopen();
-        replacementPlex = 'available';
-        assert.equal((await x.start({fetchImpl:qbit.fetch,readEvidence:evidence})).reason,'target_already_available');
-        assert.deepEqual(qbit.starts,[x.hash]);
-        replacementPlex = 'absent';
+        replacementScope.reopen();
+        replacementScope.survivingAlternate(true);
+        assert.equal((await x.start({ fetchImpl: qbit.fetch, readEvidence: evidence })).reason, 'target_already_available');
+        assert.deepEqual(qbit.starts, [x.hash]);
+        replacementScope.survivingAlternate(false);
         qbit.observed.set(x.hash,predecessorTransfer);
-        assert.equal((await x.start({fetchImpl:qbit.fetch,readEvidence:evidence})).reason,'torrent_still_present');
+        let status = await x.start({ fetchImpl: qbit.fetch, readEvidence: evidence });
+        for (let turn = 0; turn < 40 && status.reason === 'replacement_scope_check_pending'; turn++) {
+          assert.deepEqual(qbit.starts, [x.hash]);
+          x.state.clock += 60_000;
+          status = await x.start({ fetchImpl: qbit.fetch, readEvidence: evidence });
+        }
+        assert.equal(status.reason, 'torrent_still_present');
         assert.deepEqual(qbit.starts,[x.hash]);
         qbit.observed.delete(x.hash);
       }
@@ -185,6 +206,7 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
       await submit();
       assert.equal(qbit.adds.length,2);
     } finally {
+      replacementScope?.close();
       rescans.close();
       moves.close();
     }
