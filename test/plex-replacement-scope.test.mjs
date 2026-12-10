@@ -9,7 +9,7 @@ const card = (ratingKey, episode = 'e82', show = 21, Guid = []) => ({
   ratingKey: String(ratingKey), type: 'episode', guid: prefix + 'episode/' + episode,
   grandparentGuid: prefix + 'show/' + show, Guid,
 });
-const read = (items, override = {}) => readPlexReplacementRoster({
+const read = (items, override = {}, options = {}) => readPlexReplacementRoster({ ...options,
   baseUrl: 'http://plex.invalid/', token: 'fixture', libraryId: 102, identity,
   fetchImpl: async () => Response.json({ MediaContainer: {
     librarySectionID: 102, librarySectionUUID: 'fixture', offset: 0,
@@ -54,4 +54,25 @@ test('replacement requires matching current reads and a stable import fence', as
   reads = 0;
   assert.equal((await run({ readImportActivity: async () => ({ ...quiet, fingerprint: String(++reads) }) })).reason,
     'import_activity_unverified');
+});
+
+test('roster nominates every same-show card around the former 60-card cutoff', async () => {
+  for (const count of [60, 61, 146, 166]) {
+    const cards = Array.from({ length: count }, (_, index) => card(index + 1));
+    const verified = await read(cards);
+    assert.equal(verified.state, 'complete', `same-show cards: ${count}`);
+    assert.deepEqual(verified.unattributed, cards.map(row => Number(row.ratingKey)));
+  }
+});
+
+test('the progressive roster fingerprints relevant media changes and ignores unrelated churn for progress', async () => {
+  const row = { ...card(1), Media: [{ id: 7, Part: [{ id: 21, size: 400, file: '/anime/card.mkv' }] }] };
+  const options = { includeParts: true };
+  const first = await read([row], {}, options);
+  const unrelated = await read([card(2, 'e102', 22), row], {}, options);
+  assert.notEqual(unrelated.fingerprint, first.fingerprint);
+  assert.equal(unrelated.cohort, first.cohort);
+  const moved = await read([{ ...row, Media: [{ id: 7,
+    Part: [{ id: 21, size: 400, file: '/anime/relocated.mkv' }] }] }], {}, options);
+  assert.notEqual(moved.cohort, first.cohort);
 });

@@ -16,10 +16,13 @@ export async function collectReplacementAbsence({ anidbId, episodeIds, kind,
   if (identity.state === 'busy') return held('metadata_reader_busy');
   if (identity.state !== 'replacement_identity' || identity.anidbId !== anidbId ||
       identity.episodeId !== target.episodeId) return held('target_not_proven_missing');
-  const first = await readPlex(identity);
+  const importFingerprint = JSON.stringify([before.fingerprint, before.unrelatedPendingKeys]);
+  const first = await readPlex(identity, { sweep: 1, importFingerprint });
+  if (first.state === 'continuing') return held('replacement_scope_check_pending');
   if (first.state === 'available') return held('target_already_available');
   if (first.state !== 'absent' || !first.fingerprint) return held('replacement_scope_unverified');
-  const second = await readPlex(identity);
+  const second = await readPlex(identity, { sweep: 2, importFingerprint, expectedCohort: first.cohort });
+  if (second.state === 'continuing') return held('replacement_scope_check_pending');
   if (second.state === 'available') return held('target_already_available');
   if (second.state !== 'absent' || second.fingerprint !== first.fingerprint) {
     return held('replacement_scope_unverified');

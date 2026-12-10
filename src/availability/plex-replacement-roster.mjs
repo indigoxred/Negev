@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parsePlexCardParts } from './plex-item-parts.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 
 const pageSize = 500;
@@ -12,15 +13,18 @@ const integer = value => {
 const unavailable = () => ({ state: 'unavailable' });
 
 // Replacement is uncommon. Read current identity metadata across the whole
-// authorized section, without Media or checkFiles for unrelated episodes.
+// authorized section. Media topology is used only for the relevant cards,
+// and the bulk read never asks Plex to check every physical file.
 export async function readPlexReplacementRoster({ baseUrl, token, libraryId, identity,
-  fetchImpl = fetch, signal = AbortSignal.timeout(16_000) }) {
+  fetchImpl = fetch, signal = AbortSignal.timeout(16_000), includeParts = false }) {
   const targets = new Set([
     ...identity.tmdbEpisodeIds.map(id => 'tmdb://' + id),
     ...identity.tvdbEpisodeIds.map(id => 'tvdb://' + id),
   ]);
   const candidates = [];
   const unattributed = [];
+  const parts = [];
+  const cohort = [];
   const seen = new Set();
   const hash = createHash('sha256');
   let total = null, section = null;
@@ -30,7 +34,7 @@ export async function readPlexReplacementRoster({ baseUrl, token, libraryId, ide
         !['http:', 'https:'].includes(base.protocol)) return unavailable();
     for (let offset = 0; total === null || offset < total; offset += pageSize) {
       const url = new URL('/library/sections/' + libraryId + '/all', base);
-      url.search = 'type=4&sort=addedAt%3Adesc&includeMedia=0&includeGuids=1';
+      url.search = `type=4&sort=addedAt%3Adesc&includeMedia=${includeParts ? 1 : 0}&includeGuids=1`;
       const response = await fetchImpl(url, { method: 'GET', redirect: 'manual', signal,
         headers: { 'X-Plex-Token': token, Accept: 'application/json',
           'X-Plex-Container-Start': String(offset), 'X-Plex-Container-Size': String(pageSize) } });
@@ -61,17 +65,37 @@ export async function readPlexReplacementRoster({ baseUrl, token, libraryId, ide
             !episode && !/^local:\/\/[1-9]\d*$/.test(row.guid)) return unavailable();
         seen.add(key);
         const guids = external.map(entry => entry.id).sort();
-        if (episode === identity.shokoEpisodeId || guids.some(guid => targets.has(guid))) candidates.push(key);
+        const matching = episode === identity.shokoEpisodeId || guids.some(guid => targets.has(guid));
+        if (matching) candidates.push(key);
         // Shoko Relay can place a file on another canonical episode card in
         // the same show. Verify its physical parts before excluding that card.
-        else if (!episode || show === identity.shokoSeriesId) unattributed.push(key);
-        // Include the full identity roster in the fingerprint. A paging shift
-        // or reassignment during the observation must invalidate the result.
+        else if (!episode || show === identity.shokoSeriesId) {
+          unattributed.push(key);
+          if (includeParts) {
+            const card = parsePlexCardParts({ item: row, containerLibraryId: libraryId,
+              ratingKey: key, expectedType: 'episode', libraryId });
+            if (card.state !== 'ok' || !card.parts.length || card.parts.length > 10) return unavailable();
+            // Include version membership, even when several single-file
+            // versions appear on one card. Provider checkFiles is separate.
+            cohort.push([key, row.guid, show, guids, row.Media.map(media => [media.id ?? null,
+              media.Part.map(part => [part.id, part.file, part.size])])]);
+            for (const { partId, plexPath, size } of card.parts) {
+              parts.push({ libraryId, ratingKey: key, partId, plexPath, size,
+                cardPartCount: card.parts.length });
+            }
+          }
+        }
+        // Every page is validated, and any change to the complete roster or
+        // the relevant versions invalidates persisted physical exclusions.
         hash.update(JSON.stringify([key, row.guid, show, guids]));
       }
-      if (candidates.length > 20 || unattributed.length > 60) return unavailable();
+      if (candidates.length > 20) return unavailable();
     }
-    return { state: 'complete', keys: candidates, unattributed, fingerprint: hash.update(section).digest('hex') };
+    return { state: 'complete', keys: candidates, unattributed, ...(includeParts ? {
+      parts: parts.sort((a, b) => a.ratingKey - b.ratingKey || a.partId - b.partId),
+      cohort: createHash('sha256').update(JSON.stringify([section,
+        cohort.sort((a, b) => a[0] - b[0])])).digest('hex'),
+    } : {}), fingerprint: hash.update(section).digest('hex') };
   } catch {
     return unavailable();
   }

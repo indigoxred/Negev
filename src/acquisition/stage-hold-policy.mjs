@@ -39,6 +39,7 @@ export const START_SESSION_RETRY_HOLDS = Object.freeze([
   'provider_unavailable', 'provider_http_403', 'authentication_backoff',
   'authentication_unavailable', 'metadata_reader_busy',
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
+  'replacement_scope_check_pending',
   'title_sonarr_owned', 'sonarr_identity_unmapped',
   'torrent_still_present',
 ]);
@@ -69,7 +70,7 @@ export const REQUEST_SESSION_RETRY_HOLDS = Object.freeze([
   'import_quiet_window_unverified', 'torrent_hash_in_use',
   'service_stopping', 'metadata_reader_busy', 'release_preflight_unavailable',
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
-  'replacement_scope_unverified',
+  'replacement_scope_unverified', 'replacement_scope_check_pending',
   'provider_unavailable', 'release_selection_pending', 'compatible_transfer_pending',
   'release_choice_changed', 'selected_extra_not_released', 'selected_extra_release_unknown', 'episode_not_aired',
   'title_sonarr_owned', 'sonarr_identity_unmapped',

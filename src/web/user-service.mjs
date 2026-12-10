@@ -1524,8 +1524,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             readEpisode: target => metadata.run(() => readShokoEpisodeFiles({
               baseUrl: shokoBaseUrl, apiKey: shokoApiKey, ...target, purpose: 'replacement', fetchImpl,
             })),
-            readPlex: identity => plexObserver.readReplacementRoster(identity,
-              part => fileProofs?.nominateExactPartFiles(part) ?? []),
+            readPlex: (identity, options) => plexObserver.readReplacementRoster(identity,
+              part => fileProofs?.nominateExactPartFiles(part) ?? [], options),
           });
         }
         const metadataCache = new Map();
