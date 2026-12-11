@@ -95,7 +95,7 @@ export function transientRetryDelayMs(claims) {
 // to stage_hold_policy_revivals first, so it can be put back exactly (see
 // docs/stage-hold-policy.md). Rows reclaimed since then are not affected by
 // that undo, because the claim version will have moved on.
-export function reviveTransientHolds(db, { stage, table, reasons, extraWhere = '' }) {
+export function reviveTransientHolds(db, { stage, table, reasons, extraWhere = '', delayMs = 60_000 }) {
   if (!/^[a-z_]+$/.test(stage) || !/^[a-z_]+$/.test(table) ||
       !Array.isArray(reasons) || reasons.length < 1) {
     throw new TypeError('Invalid hold revival');
@@ -119,8 +119,8 @@ export function reviveTransientHolds(db, { stage, table, reasons, extraWhere = '
       (stage,attempt_id,version,reason,checked_ms,revived_ms)
       SELECT ?,attempt_id,version,reason,checked_ms,? FROM ${table} WHERE ${where}
       ON CONFLICT DO NOTHING`).run(stage, Date.now(), ...reasons);
-    const revived = db.prepare(`UPDATE ${table} SET next_due_ms=checked_ms+60000
-      WHERE ${where}`).run(...reasons).changes;
+    const revived = db.prepare(`UPDATE ${table} SET next_due_ms=checked_ms+?
+      WHERE ${where}`).run(delayMs, ...reasons).changes;
     db.exec('COMMIT'); begun = false;
     return revived;
   } catch (error) {
@@ -146,10 +146,9 @@ export function ensureOperatorReviewLog(db) {
   ) STRICT`);
 }
 
-// Make one parked review hold due now. Only a held row with no retry time
-// (terminal review) qualifies; anything else is reported, never changed.
+// Make a parked review hold due now, or advance an explicitly eligible scheduled retry.
 export function actOnReviewHold(db, { stage, table, attemptId, action,
-  actorId, nowMs, extraWhere = '' }) {
+  actorId, nowMs, extraWhere = '', scheduledRetryWhere = '0' }) {
   if (!/^[a-z_]+$/.test(stage) || !/^[a-z_]+$/.test(table) ||
       !['retry', 'release'].includes(action) ||
       !Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -162,8 +161,9 @@ export function actOnReviewHold(db, { stage, table, attemptId, action,
   try {
     db.exec('BEGIN IMMEDIATE'); begun = true;
     const row = db.prepare(`SELECT version,reason,checked_ms AS checkedMs
-      FROM ${table} WHERE attempt_id=? AND state='held' AND next_due_ms IS NULL
-      ${extraWhere}`).get(attemptId);
+      FROM ${table} WHERE attempt_id=? AND state='held' AND
+      (next_due_ms IS NULL OR (?='retry' AND next_due_ms>? AND (${scheduledRetryWhere})))
+      ${extraWhere}`).get(attemptId, action, nowMs);
     if (!row) { db.exec('ROLLBACK'); begun = false; return { state: 'held', reason: 'not_in_review' }; }
     db.prepare(`INSERT INTO operator_review_actions
       (stage,attempt_id,check_version,action,reason,checked_ms,actor_id,acted_ms)

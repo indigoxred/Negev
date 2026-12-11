@@ -164,7 +164,6 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   const lookup = ({ ed2k, size }) => previewAniDbRelease({
     baseUrl: shoko.baseUrl, providerId: shoko.providerId,
     apiKey: shoko.apiKey, ed2k, size, fetchImpl: providerFetchImpl });
-  const pendingPublicationDigests = new Map();
   const offlineLookup = ({ filename }) => previewOfflineRelease({
     baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
     filename, fetchImpl: providerFetchImpl });
@@ -478,7 +477,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
           ...(checkedFiles.length ? { readPacer: verificationPacer, ed2kMode, signal,
             ...(publishUnknown ? { getEd2kMode: () => selectedEd2kMode(checkedFiles) } : {}),
-            verifyMainIdentity: true, pendingPublicationDigests,
+            verifyMainIdentity: true,
             readExtraIdentity: ({ file, ed2k }) => verifyPublicationBytes(file, ed2k,
               file.scope === 'bonus' ? file.anidbId : target.anidbId),
           } : {}),

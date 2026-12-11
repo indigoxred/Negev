@@ -82,7 +82,7 @@ async function pathStatus(target) {
 // If a crash follows rename, the exact destination tree resolves the outcome.
 export async function publishPureMove({ attemptId, ledger, holdingRoot,
   importRoot, nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal,
-  readExtraIdentity, verifyMainIdentity = false, pendingPublicationDigests, getEd2kMode } = {}) {
+  readExtraIdentity, verifyMainIdentity = false, getEd2kMode } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       typeof ledger?.getIntent !== 'function' ||
@@ -156,6 +156,9 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
     ed2kMode = await getEd2kMode?.();
     if (!ed2kMode) return held('ed2k_boundary_mode_unverified');
   }
+  // Resolve provider-dependent identities before rereading pinned videos.
+  // Every pinned digest still has to match before publication.
+  checkedFiles.sort((a, b) => Number(Boolean(a.registeredEd2k)) - Number(Boolean(b.registeredEd2k)));
   const witnesses = [];
   for (const file of checkedFiles) {
     if (file.registeredEd2k !== undefined && !validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
@@ -169,17 +172,18 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
       }
       // Retry provider failures without rereading untouched private media.
       // Previously pinned bytes keep their existing publication rehash.
-      const digestKey = !file.registeredEd2k && pendingPublicationDigests
-        ? [pathname, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, ed2kMode].join('\0') : null;
-      const cachedDigest = digestKey && pendingPublicationDigests.get(digestKey);
+      const fingerprint = !file.registeredEd2k
+        ? [manifest.torrentHash, pathname, stat.dev, stat.ino, stat.size, stat.mtimeNs,
+          stat.ctimeNs, ed2kMode ?? 'edonkey'].join('\0') : null;
+      let cachedDigest;
+      try {
+        if (fingerprint) cachedDigest = ledger.getPendingDigest?.(attemptId, file.name, fingerprint);
+      } catch (error) { return heldAfter(error, 'attempt_unavailable'); }
       const ed2k = cachedDigest ?? (await ed2kFile(pathname, { expectedStat: stat, pacer: readPacer, mode: ed2kMode,
         yieldCpu: () => yieldToEventLoop(undefined, { signal }) })).ed2k;
-      if (digestKey && !cachedDigest) {
-        pendingPublicationDigests.set(digestKey, ed2k);
-        while (pendingPublicationDigests.size > 1_000) {
-          pendingPublicationDigests.delete(pendingPublicationDigests.keys().next().value);
-        }
-      }
+      try {
+        if (fingerprint && !cachedDigest) ledger.savePendingDigest?.(attemptId, file.name, fingerprint, ed2k);
+      } catch (error) { return heldAfter(error, 'attempt_unavailable'); }
       if (file.registeredEd2k !== undefined) {
         if (ed2k !== file.registeredEd2k) return held('file_wrong_identity', 'registered_digest_mismatch');
       } else {

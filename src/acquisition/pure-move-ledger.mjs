@@ -82,6 +82,13 @@ export function openPureMoveLedger(dbPath) {
       files_json TEXT NOT NULL,
       observed_ms INTEGER NOT NULL CHECK(observed_ms>=0)
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS pure_move_pending_digests (
+      attempt_id INTEGER NOT NULL REFERENCES pure_move_intents(attempt_id) ON DELETE CASCADE,
+      file_name TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      ed2k TEXT NOT NULL,
+      PRIMARY KEY (attempt_id,file_name)
+    ) STRICT`);
   } catch (error) { db.close(); throw error; }
   const attempt = db.prepare(`SELECT status,torrent_hash,expected_hash,updated_ms
     FROM acquisition_attempts WHERE id=?`);
@@ -107,6 +114,14 @@ export function openPureMoveLedger(dbPath) {
     files_json AS filesJson FROM pure_move_content_observations WHERE attempt_id=?`);
   const insertContent = db.prepare(`INSERT INTO pure_move_content_observations
     (attempt_id,manifest_digest,files_json,observed_ms) VALUES (?,?,?,?)`);
+  const pendingDigest = db.prepare(`SELECT ed2k FROM pure_move_pending_digests
+    WHERE attempt_id=? AND file_name=? AND fingerprint=?`);
+  const saveDigest = db.prepare(`INSERT INTO pure_move_pending_digests
+    (attempt_id,file_name,fingerprint,ed2k)
+    SELECT ?,?,?,? WHERE EXISTS (SELECT attempt_id FROM pure_move_intents
+      WHERE attempt_id=? AND status IN ('prepared','publish_unknown'))
+    ON CONFLICT(attempt_id,file_name) DO UPDATE SET fingerprint=excluded.fingerprint,ed2k=excluded.ed2k`);
+  const clearDigests = db.prepare('DELETE FROM pure_move_pending_digests WHERE attempt_id=?');
   const transact = (fn) => {
     db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); db.exec('COMMIT'); return result; }
@@ -169,6 +184,14 @@ export function openPureMoveLedger(dbPath) {
         manifestDigest: row.manifestDigest, createdMs: row.createdMs,
         updatedMs: row.updatedMs };
     },
+    getPendingDigest(attemptId, fileName, fingerprint) {
+      const saved = pendingDigest.get(attemptId, fileName, fingerprint)?.ed2k;
+      return validRegisteredEd2k(saved) ? saved : undefined;
+    },
+    savePendingDigest(attemptId, fileName, fingerprint, ed2k) {
+      if (!validRegisteredEd2k(ed2k)) throw new TypeError('Invalid pending file digest');
+      saveDigest.run(attemptId, fileName, fingerprint, ed2k, attemptId);
+    },
     markPrepared({ attemptId, nowMs }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid move state');
       return transact(() => {
@@ -198,9 +221,11 @@ export function openPureMoveLedger(dbPath) {
         const row = get.get(attemptId);
         if (!row || nowMs < row.updatedMs) return held('move_intent_missing');
         if (row.status === 'published_observed') return { state: 'published_observed' };
-        return transition.run('published_observed', nowMs, attemptId,
-          'publish_unknown').changes === 1
-          ? { state: 'published_observed' } : held('move_state_conflict');
+        if (transition.run('published_observed', nowMs, attemptId, 'publish_unknown').changes !== 1) {
+          return held('move_state_conflict');
+        }
+        clearDigests.run(attemptId);
+        return { state: 'published_observed' };
       });
     },
     recordContentPresent({ attemptId, files, nowMs }) {
