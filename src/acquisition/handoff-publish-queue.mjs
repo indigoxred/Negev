@@ -12,7 +12,8 @@ const validReason = (value) => typeof value === 'string' &&
 const RETRY_MS = 30 * 60_000;
 const MOUNT_RETRY_MS = 5 * 60_000;
 const UNCERTAIN_RETRY_MS = 5 * 60_000;
-const MISSING_REGISTRATION_RETRIES = 7;
+const MISSING_REGISTRATION_FAST_RETRIES = 7;
+const MISSING_REGISTRATION_RECHECK_MS = 24 * 60 * 60_000;
 const registrationMissing = (reason, detailReason) =>
   reason === 'extra_identity_unavailable' && detailReason === 'registry_no_matching_digest';
 const holdKey = (reason, detailReason) => registrationMissing(reason, detailReason)
@@ -34,6 +35,11 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
   if (typeof pureMode !== 'boolean') throw new TypeError('Invalid handoff mode');
   const handoffTable = pureMode ? 'pure_move_intents' : 'handoff_intents';
   const checksTable = pureMode ? 'pure_move_publish_checks' : 'handoff_publish_checks';
+  const preparedRegistrationHold = `reason='extra_identity_unavailable' AND
+    detail_reason='registry_no_matching_digest' AND attempt_id IN (
+      SELECT attempt_id FROM pure_move_intents WHERE status='prepared')`;
+  const slowRegistrationRetry = pureMode ?
+    `(${preparedRegistrationHold} AND reason_run>${MISSING_REGISTRATION_FAST_RETRIES})` : '0';
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
   try {
     db.exec('PRAGMA journal_mode=WAL');
@@ -80,6 +86,9 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     // paced turn again. Each revival is logged so it can be undone exactly.
     reviveTransientHolds(db, { stage: pureMode ? 'pure_publish' : 'publish',
       table: checksTable, reasons: ['staging_root_unverified'] });
+    if (pureMode) reviveTransientHolds(db, { stage: 'pure_publish', table: checksTable,
+      reasons: ['extra_identity_unavailable'], extraWhere: `AND (${preparedRegistrationHold})`,
+      delayMs: MISSING_REGISTRATION_RECHECK_MS });
   } catch (error) { db.close(); throw error; }
 
   const next = db.prepare(`SELECT h.attempt_id AS attemptId
@@ -121,7 +130,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     ORDER BY attempt_id LIMIT ?`);
   const reviewNeeded = db.prepare(`SELECT attempt_id AS attemptId,reason,detail_reason AS detailReason,
     checked_ms AS checkedMs FROM ${checksTable}
-    WHERE state='held' AND next_due_ms IS NULL AND attempt_id>?
+    WHERE state='held' AND (next_due_ms IS NULL OR ${slowRegistrationRetry}) AND attempt_id>?
     ORDER BY attempt_id LIMIT ?`);
   const transact = (action) => {
     let begun = false;
@@ -137,10 +146,11 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
   };
   return {
     // Admin: give a parked import one more guarded turn now. This may read
-    // or hash its files again, which is why it is never automatic.
+    // or hash its files again. Registration-only waits have their own schedule.
     retryReview({ attemptId, actorId, nowMs = Date.now() } = {}) {
       return actOnReviewHold(db, { stage: pureMode ? 'pure_publish' : 'publish',
         table: checksTable, attemptId, actorId, nowMs, action: 'retry',
+        scheduledRetryWhere: slowRegistrationRetry,
         extraWhere: `AND attempt_id IN (SELECT attempt_id FROM ${handoffTable}
           WHERE status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown'))` });
     },
@@ -161,7 +171,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           (detailReason !== null && (state !== 'held' || !validReason(detailReason)))) {
         throw new TypeError('Invalid publish result');
       }
-      if (!validTime(checkedMs + RETRY_MS)) throw new TypeError('Invalid publish clock');
+      if (!validTime(checkedMs + MISSING_REGISTRATION_RECHECK_MS)) throw new TypeError('Invalid publish clock');
       return transact(() => {
         const { run, key } = reasonRun(attemptId, version, state, reason, detailReason);
         const status = handoff.get(attemptId)?.status;
@@ -172,7 +182,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           state === 'held' && PREFLIGHT_PUBLISH_HOLDS.includes(reason)
             ? checkedMs + MOUNT_RETRY_MS :
           pureMode && status === 'prepared' && registrationMissing(reason, detailReason) &&
-            run > MISSING_REGISTRATION_RETRIES ? null :
+            run > MISSING_REGISTRATION_FAST_RETRIES ? checkedMs + MISSING_REGISTRATION_RECHECK_MS :
           pureMode && state === 'held' && ['extra_identity_unavailable', 'attempt_unavailable',
             'ed2k_boundary_mode_unverified'].includes(reason)
             ? checkedMs + transientRetryDelayMs(run) :

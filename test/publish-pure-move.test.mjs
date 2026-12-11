@@ -83,6 +83,35 @@ for (const scope of [undefined, 'bonus']) test(`a registered pack requires every
   }
 });
 
+test('a mixed pack postpones the pinned video read while another registration is missing', async () =>
+  withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    let bytesRead = 0;
+    let registered = false;
+    const run = () => publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100,
+      verifyMainIdentity: true, readPacer: { afterBytes: bytes => { bytesRead += bytes; } },
+      readExtraIdentity: async () => registered ? { state: 'accepted', isCorrupted: false,
+        coverage: [{ episodeId: 1002, start: 0, end: 100 }] } :
+        { state: 'held', reason: 'registry_no_matching_digest' },
+    });
+    assert.equal((await run()).detailReason, 'registry_no_matching_digest');
+    assert.equal(bytesRead, 3);
+    registered = true;
+    assert.equal((await run()).detailReason, 'registered_digest_mismatch');
+    assert.equal(row.status, 'prepared');
+    assert.equal(bytesRead, 9);
+  }, [{ name: 'Show/02.mkv', size: 3, episodeIds: [1002] }], ed2kBuffer(Buffer.from('xyz'))));
+
+test('an unavailable digest cache leaves the prepared import retryable', async () =>
+  withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
+    ledger.savePendingDigest = () => { throw new Error('cache unavailable'); };
+    const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot,
+      nowMs: 100, verifyMainIdentity: true, readExtraIdentity: async () =>
+        assert.fail('registration must wait until the cache can record the digest'),
+    });
+    assert.deepEqual(result, { state: 'held', reason: 'attempt_unavailable' });
+    assert.equal(row.status, 'prepared');
+  }));
+
 test('shutdown leaves verified-path media in private holding for the next turn', async () =>
   withPrepared(async ({ ledger, holdingRoot, importRoot, row }) => {
     const controller = new AbortController();

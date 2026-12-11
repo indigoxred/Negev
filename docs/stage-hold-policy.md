@@ -16,13 +16,13 @@ Decisive reasons, such as `file_plan_mismatch` or `related_installment_mismatch`
 
 These caps (one retry, or twelve for `move_outcome_unknown` and `publish_outcome_unknown`) now count holds in a row with the same reason (`reason_run`), not every claim of the attempt. A preflight hold neither counts nor breaks a run. So mount waits no longer use up a later identity retry, and they don't grant an extra rehash either. The two new columns, `last_reason` and `reason_run`, are additive and earlier builds ignore them. When they are added, existing rows are seeded from their claim version, so those rows keep their previous allowance.
 
-For a prepared pure-move handoff, repeated `registry_no_matching_digest` results get seven automatic retries. If the eighth check still finds no matching digest, Negev parks the import for review with the private files and episode claims intact. **Retry now** rechecks exact identity when the record becomes available. Provider outages retain their separate paced retry and uncertain publication remains subject to ordinary reconciliation.
+For a prepared pure-move handoff, Negev rechecks missing AniDB registration on the normal backoff for seven retries, then checks once a day. Older holds for this exact reason resume on upgrade. The private files and episode claims stay in place. Negev saves the byte digest and reuses it across restarts while the file identity and timestamps still match. Publication still requires fresh exact registration and a final file check. Provider outages retain their separate retry policy.
 
 Negev can reuse a stopped pack for a later request when the previous selection has completed publication and Shoko linkage, and the new episode was explicitly excluded from that download. Negev verifies the existing entry and enables only the new selection. The completed media stays in the library, and qBittorrent stops again before the normal import handoff. Ambiguous or changing entries stay queued. Auto-Pick can use another verified release.
 
 ## Revival of rows parked by earlier builds, and how to undo it
 
-When a start or publish queue opens, rows held with `next_due_ms IS NULL` for a reason now classed as transient get `next_due_ms = checked_ms + 60000`. Start rows that already have a start intent are skipped. Before each row is changed, it is recorded in `stage_hold_policy_revivals` (stage, attempt, claim version, reason, checked time, revival time). Rows are only logged and changed once.
+When a start or publish queue opens, rows held with `next_due_ms IS NULL` for a reason now classed as transient normally get `next_due_ms = checked_ms + 60000`. The prepared pure-move registration hold uses the daily interval. Start rows that already have a start intent are skipped. Before each row is changed, it is recorded in `stage_hold_policy_revivals` (stage, attempt, claim version, reason, checked time, revival time). Rows are only logged and changed once.
 
 To put revived rows back into review exactly, revert the code first. Otherwise the next open revives them again. Then run:
 
@@ -43,7 +43,7 @@ A row that has been claimed again since its revival has a newer version, so this
 
 An admin can act on an item in the operational review list (`POST /api/admin/review/:attemptId` with `{ stage, action }`, CSRF protected):
 
-- **Retry now** (`start_hold`, `import_hold`): makes a parked check due immediately. Its normal worker re-runs every gate. For an import, that may read or hash the files again, which is why this never happens automatically for evidence holds.
+- **Retry now** (`start_hold`, `import_hold`): makes a parked check or a daily registration check due immediately. The normal worker re-runs every gate.
 - **Release download** (`start_hold` only): for a download that never started. Negev records the release, then uses the existing guarded prestart retirement. That removes the stopped torrent from qBittorrent with `deleteFiles=false`, proves the torrent is gone and its staging folder is empty, then retires the attempt as `policy_reset` and frees its episode claims. A different release can then be chosen, and the same release can still be chosen again later as a fresh attempt. A wrong-installment retirement keeps its `file_wrong_identity` reason.
 
 Every action is logged in `operator_review_actions`, with the claim version it applied to and the admin's user ID. A release only authorises the retirement of the exact parked check it was recorded for. A retry is refused while a release is in progress.
