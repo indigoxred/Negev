@@ -150,3 +150,22 @@ test('file hashing rejects an in-place edit even when mtime is restored', async 
     }), /File changed during hashing/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+test('ED2K resumption reuses chunks only for the same file revision', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'negev-ed2k-resume-'));
+  try {
+    const file = path.join(dir, 'video.mkv');
+    const bytes = Buffer.alloc(CHUNK_SIZE + 257, 1);
+    await writeFile(file, bytes);
+    const first = await ed2kFile(file, { maxChunks: 1 });
+    assert.equal(first.checkpoint.digests.length, 1);
+    const checkpoint = JSON.parse(JSON.stringify(first.checkpoint));
+    const resumed = await ed2kFile(file, { checkpoint, maxChunks: 1 });
+    assert.equal(resumed.ed2k, ed2kBuffer(bytes));
+    const different = path.join(dir, 'different.mkv');
+    await writeFile(different, Buffer.alloc(bytes.length, 2));
+    const fresh = await ed2kFile(different, { checkpoint, maxChunks: 1 });
+    assert.equal(fresh.checkpoint.digests.length, 1);
+    assert.notEqual(fresh.checkpoint.revision, checkpoint.revision);
+    assert.notEqual(fresh.checkpoint.digests[0], checkpoint.digests[0]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

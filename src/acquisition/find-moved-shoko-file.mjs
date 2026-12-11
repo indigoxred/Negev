@@ -12,7 +12,7 @@ const validPath = value => typeof value === 'string' && value.length <= 4096 &&
 
 export async function findMovedShokoFile({ previous, initialMatches, priorFileId,
   video, sourcePath, includeSource, appRoot, canRead, readFile, findFileIds, readFileById, refreshNominations,
-  exactLink, physicallyMatches }) {
+  exactLink, physicallyMatches, verifyRelocation }) {
   const basename = path.posix.basename(publishedFileName(video));
   const candidate = (file, allowRename = false) => {
     if (!validId(file?.ID) || !validId(file.Size) || !Array.isArray(file.Locations) ||
@@ -29,7 +29,9 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
       return relative && relative !== '..' && !relative.startsWith('../') &&
         !path.posix.isAbsolute(relative);
     }).map(({ AbsolutePath }) => ({ AbsolutePath, IsAccessible: true }));
-    return locations.length > 0 ? { ID: file.ID, Size: file.Size, Locations: locations } : null;
+    return locations.length > 0 ? { ID: file.ID, Size: file.Size, Locations: locations,
+      ...(verifyRelocation && locations.length === 1 && file.Locations.filter(location => location.IsAccessible).length === 1
+        ? { soleAccessibleLocation: true } : {}) } : null;
   };
   const decide = async (candidates, progress) => {
     const fileIds = [];
@@ -40,6 +42,14 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
       if (physical === undefined) return unavailable;
       if (physical) fileIds.push(file.ID);
       if (fileIds.length === 2) return { state: 'ambiguous', fileIds, progress };
+    }
+    if (fileIds.length === 0 && !includeSource && progress.ids?.length === 1 &&
+        candidates[0]?.soleAccessibleLocation && verifyRelocation) {
+      const witness = await verifyRelocation(candidates[0]);
+      if (witness === null) return continuation(progress);
+      if (witness?.matched === false) return { state: 'relocation_digest_mismatch' };
+      if (witness) return { state: 'linked', fileId: candidates[0].ID, progress, relocation: witness,
+        soleNomination: { ...progress, candidates, refreshThrough: 0 } };
     }
     return fileIds.length ? { state: 'linked', fileId: fileIds[0], progress,
       ...(progress.ids?.length === 1 ? { soleNomination: { ...progress, candidates, refreshThrough: 0 } } : {}) } : none;
@@ -126,7 +136,7 @@ export async function findMovedShokoFile({ previous, initialMatches, priorFileId
   }
   // Source path results are only nominations. Re-read their page after the
   // exact IDs even on the first turn to fence IDs added during those reads.
-  if (saved || previous?.step === 'episode' || includeSource) {
+  if (saved || previous?.step === 'episode' || includeSource || verifyRelocation && ids.length === 1) {
     const reading = refreshNominations({ basenamePath: `/${basename}`, includeSource });
     if (!reading) return continuation({ ...checkpoint, candidates, refreshThrough, refreshed: refreshThrough });
     const [episode, ...pathPages] = await reading;

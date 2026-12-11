@@ -1,10 +1,13 @@
 import { includesProvenFile } from '../availability/multipart-availability.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import { createHash } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { publishedFileName } from './published-file-name.mjs';
 import { probePureMovedFile } from './observe-pure-move-import.mjs';
+import { ed2kFile, ED2K_CHUNK_SIZE } from '../identity/ed2k.mjs';
+import { makeBytePacer } from '../identity/read-pacer.mjs';
+import { validRegisteredEd2k } from './registered-single-release.mjs';
 import { findMovedShokoFile } from './find-moved-shoko-file.mjs';
 import { localPath, validMount } from '../availability/known-card-availability.mjs';
 
@@ -201,8 +204,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
   let index = first;
   let resume = null;
   let publicReadStarted = false;
+  let relocationReadStarted = false;
   const verifyPublic = async (video, fileId, offset = 0, witness = {}) => {
-    const storageKey = `${video.dev}:${video.ino}:${video.size}`;
+    const storageKey = witness.storageKey ?? `${video.dev}:${video.ino}:${video.size}`;
     const revision = await fileRevision(witness.path);
     if (witness.previousRevision && revision !== witness.previousRevision) {
       reviewHold('shoko_file_changed');
@@ -226,13 +230,18 @@ export async function processShokoRescan({ item, ledger, importRoot,
       try { publicResult = await verifyPlex({ requestId, anidbId,
         episodeId: video.episodeIds[episodeIndex], fileId, storageKey }); }
       catch { publicResult = null; }
-      if (revision && await fileRevision(witness.path) !== revision) {
+      if (revision && await fileRevision(witness.path) !== revision ||
+          witness.sourcePath && !await sourceAbsent(witness.sourcePath)) {
         reviewHold('shoko_file_changed');
         review = true;
         return;
       }
       if (!includesProvenFile(publicResult, fileId, storageKey)) {
-        deferFile('awaiting_plex', 'plex_publication_pending');
+        if (witness.sourcePath) {
+          resume = { phase: 'plex', episodeIndex, fileId, revision, soleNomination: witness.soleNomination };
+        } else {
+          deferFile('awaiting_plex', 'plex_publication_pending');
+        }
         return;
       }
     }
@@ -318,13 +327,49 @@ export async function processShokoRescan({ item, ledger, importRoot,
     const remember = (checkpoint) => ({ ...checkpoint, identity, sourcePath,
       priorFileId: prior?.fileId ?? null, checkedMs: nowMs,
       probeProgress: [...probeProgress].slice(-120), ...(missCheckpoint ? { missCheckpoint } : {}) });
-    const continueRecovery = checkpoint => recovery.set(index, remember(checkpoint));
+
+    let relocation = physicalResume?.relocation ?? (continuation?.phase === 'plex' ? continuation.relocation : null);
+    const continueRecovery = checkpoint => recovery.set(index, remember({ ...checkpoint, relocation }));
     let physicalProbes = 0;
     const cutoff = () => physicalProbes > 0 && probeMs >= PROBE_MS;
     const mappedPath = (location) => {
       if (location?.IsAccessible !== true) return null;
       return location.AbsolutePath === sourcePath ? local : localPath(location.AbsolutePath, shokoMount);
     };
+
+    // A filesystem relocation can change the inode. This fallback is only
+    // for bytes pinned and verified at publication and a single Shoko ID.
+    const verifyRelocation = validRegisteredEd2k(video.registeredEd2k) &&
+      video.size <= 64 * 1024 ** 3 && video.size % ED2K_CHUNK_SIZE !== 0 ?
+      async file => {
+        const filePath = mappedPath(file.Locations[0]);
+        if (!filePath || filePath === local || path.basename(filePath) !== path.posix.basename(publishedFileName(video)) ||
+            !await sourceAbsent(local)) return false;
+        try {
+          const stat = await lstat(filePath, { bigint: true });
+          if (!stat.isFile() || stat.nlink !== 1n || stat.size !== BigInt(video.size) ||
+              String(stat.mtimeNs) !== video.mtimeNs || await realpath(filePath) !==
+              path.join(await realpath(shokoMount.localRoot), path.relative(shokoMount.localRoot, filePath))) return false;
+          const storageKey = [stat.dev, stat.ino, stat.size].join(':');
+          const revision = [storageKey, stat.mtimeNs, stat.ctimeNs].join(':');
+          if (relocation?.fileId !== file.ID || relocation.path !== filePath ||
+              relocation.revision !== revision) relocation = { fileId: file.ID, path: filePath, revision, storageKey };
+          if (relocation.matched !== undefined) return relocation;
+          if (relocationReadStarted || !canRead()) return null;
+          relocationReadStarted = true;
+          const result = await ed2kFile(filePath, { expectedStat: stat, checkpoint: relocation.checkpoint,
+            maxChunks: 12, pacer: makeBytePacer({ bytesPerSecond: 16 * 1024 ** 2 }) });
+          if (await fileRevision(filePath) !== revision || !await sourceAbsent(local)) return null;
+          if (result.checkpoint) {
+            relocation.checkpoint = result.checkpoint;
+          } else {
+            delete relocation.checkpoint;
+            relocation.matched = result.ed2k === video.registeredEd2k;
+          }
+          // Re-read nominations on a fresh turn before adopting a digest.
+          return null;
+        } catch { return false; }
+      } : null;
     const probeLocation = async (location, confirm = false) => {
       if (location?.IsAccessible !== true) return false;
       const source = location.AbsolutePath;
@@ -488,17 +533,21 @@ export async function processShokoRescan({ item, ledger, importRoot,
         findFileIds: typeof findFileIds === 'function' ? () => nominateEpisodes(video.episodeIds) : null,
         refreshNominations: ({ basenamePath, includeSource }) => refreshMovedNominations({ basenamePath,
           sourcePath: includeSource ? sourcePath : null, episodeIds: video.episodeIds }),
-        exactLink: file => exactLink(file, anidbId, video.episodeIds, true), physicallyMatches,
+        exactLink: file => exactLink(file, anidbId, video.episodeIds, true), physicallyMatches, verifyRelocation,
       });
       if (moved.state === 'continuing') {
         continueLookup(moved.progress);
         continue files;
+      }
+      if (moved.state === 'relocation_digest_mismatch') {
+        reviewHold('shoko_relocation_digest_mismatch'); review = true; continue;
       }
       if (moved.state === 'unavailable') {
         deferFile('held', 'shoko_provider_unavailable'); continue;
       }
       if (moved.state === 'ambiguous' ||
           (moved.state === 'linked' && (includeSource || !prior || prior.fileId === moved.fileId))) {
+        if (moved.relocation) missedLocations.clear(); // Sole nomination, rechecked by digest and revision.
         if (moved.state === 'linked' && !await checkMisses()) {
           continueLookup(moved.progress);
           continue files;
@@ -507,9 +556,11 @@ export async function processShokoRescan({ item, ledger, importRoot,
         // A decision can finish at most two exact positive checks even if
         // provisional discovery used its soft budget. They settle together
         // while this worker still owns the lane.
-        const confirmed = await Promise.all(fileIds.map(fileId => confirmMatch(fileId, {
-          ignoreCutoff: true, fresh: fileIds.length > 1 || missedLocations.size > 0,
-        })));
+        const confirmed = moved.relocation
+          ? [await fileRevision(moved.relocation.path) === moved.relocation.revision]
+          : await Promise.all(fileIds.map(fileId => confirmMatch(fileId, {
+            ignoreCutoff: true, fresh: fileIds.length > 1 || missedLocations.size > 0,
+          })));
         if (confirmed.some(value => !value)) {
           fileIds.forEach((fileId, offset) => {
             if (!confirmed[offset]) probeProgress.delete(matchesHere.get(fileId)?.key);
@@ -533,7 +584,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
         if (prior && prior.fileId !== fileId) {
           reviewHold('shoko_file_changed'); review = true; continue;
         }
-        const publicFilePath = mappedPath(matchesHere.get(fileId)?.location);
+        const publicFilePath = moved.relocation?.path ?? mappedPath(matchesHere.get(fileId)?.location);
         if (continuation?.phase === 'plex' && continuation.revision &&
             await fileRevision(publicFilePath) !== continuation.revision) {
           reviewHold('shoko_file_changed'); review = true; continue;
@@ -545,10 +596,15 @@ export async function processShokoRescan({ item, ledger, importRoot,
         const linked = ledger.markLinked({ attemptId, fileName: video.name, fileId, nowMs });
         if (linked.state !== 'linked') return linked;
         await verifyPublic(video, fileId, resumeEpisode(fileId),
-          { path: publicFilePath, previousRevision: continuation?.phase === 'plex' ? continuation.revision : undefined,
+          { path: publicFilePath, storageKey: moved.relocation?.storageKey,
+            sourcePath: moved.relocation ? local : undefined,
+            previousRevision: moved.relocation?.revision ?? (continuation?.phase === 'plex' ? continuation.revision : undefined),
             soleNomination: moved.soleNomination,
-            closeSlowNomination: moved.progress.ids?.length > 1 || continuation?.phase === 'plex' });
-        if (resume) break files;
+            closeSlowNomination: Boolean(moved.relocation) || moved.progress.ids?.length > 1 || continuation?.phase === 'plex' });
+        if (resume) {
+          if (moved.relocation) resume.relocation = moved.relocation;
+          break files;
+        }
         continue;
       }
       if (includeSource) {
