@@ -813,7 +813,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const usesSavedSeasonScope = registered && selected.preview.episodeIds.length === 1 &&
       !canSearchRegisteredPack(savedRequest, detail) && detail.episodes.some(episode =>
         episode.id === selected.preview.episodeIds[0] && episode.type === 'Episode');
-    const dispatchRequest = usesSavedSeasonScope ? savedRequest : request;
+    const dispatchRequest = registrationTarget ? selectedRequest : usesSavedSeasonScope ? savedRequest : request;
     const regularPack = registered && !canSearchRegisteredPack(dispatchRequest, detail);
     // A partition requires the original descriptor and fresh independent
     // installment evidence. The submission boundary re-derives it from both.

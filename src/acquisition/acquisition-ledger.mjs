@@ -714,16 +714,25 @@ export function openAcquisitionLedger(dbPath) {
   const registrationReplacementHashes = db.prepare(`SELECT a.torrent_hash
     FROM acquisition_registration_replacements r JOIN acquisition_attempts a ON a.id=r.attempt_id
     WHERE r.replacement_attempt_id=?`);
-  const isSameRegistrationFile = (attemptId, files) => db.prepare(
-    'SELECT 1 FROM pure_move_pending_digests WHERE attempt_id=? AND ed2k=?'
-  ).get(attemptId, files[0].registeredEd2k);
+  const registrationReplacementUsed = db.prepare(`SELECT 1 FROM acquisition_registration_replacements r
+    JOIN acquisition_attempts previous ON previous.id=r.attempt_id
+    JOIN acquisition_target_claims c ON c.attempt_id=r.attempt_id
+    WHERE previous.request_id=? AND c.episode_id=? LIMIT 1`);
+  const oldRegistrationDigest = (attemptId) => db.prepare(
+    'SELECT ed2k FROM pure_move_pending_digests WHERE attempt_id=?'
+  ).get(attemptId)?.ed2k;
+  const differentRegistrationFile = (attemptId, files) => {
+    const digest = oldRegistrationDigest(attemptId);
+    return validRegisteredEd2k(digest) && digest !== files[0].registeredEd2k;
+  };
   const exactRegistrationPlan = (files, episodeIds) => Array.isArray(files) && files.length > 0 &&
     files.every(file => validRegisteredEd2k(file?.registeredEd2k)) &&
     JSON.stringify(canonicalFilePlan(files).targetIds) === JSON.stringify([...episodeIds].sort((a,b)=>a-b));
 
   const replaceableUnsent=(attemptId,requestId,episodeIds,nowMs=Number.MAX_SAFE_INTEGER)=>{
     const old=findAttempt.get(attemptId);
-    if (old?.request_id !== requestId || !isProvablyUnsentReservation(db, old, nowMs) ||
+    if (registrationReplacementHashes.get(attemptId) || old?.request_id !== requestId ||
+        !isProvablyUnsentReservation(db, old, nowMs) ||
         hasReservationPackBinding(db, attemptId)) return false;
     const active=activeAttemptEpisodes.all(attemptId).map(row=>row.episode_id);
     return active.length>0&&active.some(id=>episodeIds.includes(id));
@@ -1012,7 +1021,7 @@ export function openAcquisitionLedger(dbPath) {
         if (active && exactAlternate) {
           const pending = registrationHold(active.attempt_id, requestId, episodeIds);
           if (pending && pending.hash !== preparedHash.toLowerCase() &&
-              !isSameRegistrationFile(active.attempt_id, plannedFiles)) continue;
+              differentRegistrationFile(active.attempt_id, plannedFiles)) continue;
         }
         if (active && (active.attempt_id !== own?.id ||
             own.request_id !== requestId || own.status === 'torrent_observed')) {
@@ -1055,12 +1064,8 @@ export function openAcquisitionLedger(dbPath) {
       const receipt = db.prepare(`SELECT 1 FROM acquisition_published_claim_replacements r
         JOIN acquisition_attempts a ON a.id=r.replacement_attempt_id
         WHERE a.request_id=? AND r.episode_id=? LIMIT 1`);
-      const privateReceipt = db.prepare(`SELECT 1 FROM acquisition_registration_replacements r
-        JOIN acquisition_attempts a ON a.id=r.replacement_attempt_id
-        JOIN acquisition_target_claims c ON c.attempt_id=r.attempt_id
-        WHERE a.request_id=? AND c.episode_id=? LIMIT 1`);
       return episodeIds.some(episodeId => {
-        if (receipt.get(requestId, episodeId) || privateReceipt.get(requestId, episodeId)) return true;
+        if (receipt.get(requestId, episodeId) || registrationReplacementUsed.get(requestId, episodeId)) return true;
         const active = busyTarget.get(request.anidb_id, episodeId);
         return active && !!(getCompletedClaim(active.attempt_id, request.anidb_id, episodeId) ||
           registrationHold(active.attempt_id, requestId, episodeIds));
@@ -1358,8 +1363,8 @@ export function openAcquisitionLedger(dbPath) {
           }
           return { state: 'existing', attemptId: existing.id, status: existing.status };
         }
-        if (episodeIds.some((id) => replacementAlreadyUsed.get(requestId,
-          request.anidb_id, id))) return held('replacement_attempt_exhausted');
+        if (episodeIds.some(id => replacementAlreadyUsed.get(requestId, request.anidb_id, id) ||
+          registrationReplacementUsed.get(requestId, id))) return held('replacement_attempt_exhausted');
         const conflictsByEpisode = episodeIds.map(id => [id, busyTarget.get(request.anidb_id,id)?.attempt_id])
           .filter(([, attempt]) => attempt !== undefined);
         const completedReplacements = [];
@@ -1382,7 +1387,7 @@ export function openAcquisitionLedger(dbPath) {
             const pending = registrationHold(oldId, requestId, episodeIds);
             if (pending && pending.hash !== preparedNormalized && pending.checkedMs <= missingEvidenceObservedMs &&
                 Array.isArray(stoppedRegistrationHashes) && stoppedRegistrationHashes.includes(pending.hash) &&
-                !isSameRegistrationFile(oldId, plannedFiles)) {
+                differentRegistrationFile(oldId, plannedFiles)) {
               registrationPredecessors.add(oldId);
             }
           }

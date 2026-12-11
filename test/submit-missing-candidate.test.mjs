@@ -1147,7 +1147,8 @@ test('a saved OVA preview cannot send a regular season episode on the franchise 
     assert.deepEqual(calls, []);
   }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));
 
-test('Auto-Pick searches exact registration for a held episode and submits one different hash', async () =>
+for (const residual of [false, true]) test('Auto-Pick submits one registered alternate for a held episode' +
+  (residual ? ' in a season request' : ''), async () =>
   withLedgers(async ({ request, ledger, dbPath }) => {
     const oldCandidate = { indexerId: 3, guid: 'unregistered-original' };
     const oldHash = 'a'.repeat(40);
@@ -1167,6 +1168,7 @@ test('Auto-Pick searches exact registration for a held episode and submits one d
         files: [{ name: 'old.mkv', size: 1000, episodeIds, dev: '1', ino: '2', mtimeNs: '3' }],
         nowMs: 106 }).state, 'recorded');
       moves.markPrepared({ attemptId: oldAttempt, nowMs: 107 });
+      moves.savePendingDigest(oldAttempt,'old.mkv','fixture-stable-file','A'.repeat(32));
       let clock = 108;
       for (let n = 0; n < 2; n++) {
         const token = publish.claimNext({ nowMs: clock });
@@ -1216,6 +1218,8 @@ test('Auto-Pick searches exact registration for a held episode and submits one d
       let previewResult;
       const p = createAcquisitionRequestProcessor({
         readRequest: () => ({ ...request, title: 'Example' }), now: () => clock,
+        readPublicCoverage: async () => ({ verifiedTargets: Number(residual), targetCount: request.episodeIds.length,
+          availableEpisodeIds: residual ? [1002] : [] }),
         loadDetail: async () => detail, readRelatedTitles, readRegisteredIdentity,
         discoverCandidates: async () => ({state:'candidates',requestId:request.id,anidbId:42,items:[chosen]}),
         listRegistrationHoldHashes: ledger.listRegistrationHoldHashes.bind(ledger),
@@ -1235,4 +1239,4 @@ test('Auto-Pick searches exact registration for a held episode and submits one d
       assert.equal(oldReads, 2);
       assert.equal(moves.getIntent(oldAttempt).status, 'registration_replaced');
     } finally { publish.close(); moves.close(); }
-  }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));
+  }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: residual ? [1001,1002] : [1001] }));

@@ -165,6 +165,10 @@ test('a verified alternate takes a private registration claim once, even across 
     moves = openPureMoveLedger(dbPath);
     queue = openHandoffPublishQueue(dbPath, { pureMode: true });
     assert.equal(acquisitions.reserve(input).attemptId, replacement.attemptId);
+    const later = { indexerId: 9, guid: 'another-release' };
+    assert.equal(acquisitions.inspectCandidateTargets({ requestId, candidate: later, episodeIds })
+      .state, 'skip_active');
+    assert.equal(acquisitions.reserve({ ...input, candidate: later }).reason, 'replacement_attempt_exhausted');
     assert.equal(moves.beginPublish({ attemptId, nowMs: nowMs + 1 }).reason, 'registration_replaced');
     assert.equal(queue.claimNext({ nowMs: nowMs + 86_400_000 }).state, 'idle');
     assert.equal(queue.retryReview({ attemptId, actorId: 2, nowMs: nowMs + 1 }).reason, 'not_in_review');
