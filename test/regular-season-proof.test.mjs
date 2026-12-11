@@ -27,4 +27,6 @@ test('identifies an exact gap for the whole roster and its aired subset', () => 
   assert.equal(summarizeRegularEpisodeGaps(episodes, new Set(), '2026-12-11'), null);
   assert.equal(summarizeRegularEpisodeGaps(episodes, new Set([13, 14, 15, 16]), '2026-12-11'), null);
   assert.equal(summarizeRegularEpisodeGaps(null, new Set([13]), '2026-12-11'), null);
+  assert.equal(summarizeRegularEpisodeGaps([episodes[0], { ...episodes[0], id: 99 }],
+    new Set([99]), '2026-12-11'), null);
 });

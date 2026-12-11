@@ -177,6 +177,7 @@ test('joined and spaced words find catalogue aliases at token boundaries', () =>
     '10|1|x-jat|High School DxD',
     '11|1|x-jat|High School DxD Born',
     '11|2|en|Highschool DxD Born',
+    '11|2|en|HighschoolDxD Born',
     '12|1|x-jat|High School DxD Hero',
     '13|1|x-jat|Night High School DxD',
     '14|1|x-jat|TooHigh School DxD',

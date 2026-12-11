@@ -110,23 +110,6 @@ export async function parseAniDbTitleDumpAsync(text, options) {
   return finishIndex(byId);
 }
 
-function joinedWordRank(tokens, needle) {
-  const joined = tokens.join('');
-  if (joined === needle) return 0.5;
-  let offset = 0;
-  for (let start = 0; start < tokens.length; start++) {
-    if (joined.startsWith(needle, offset)) {
-      let end = offset;
-      for (let i = start; i < tokens.length && end < offset + needle.length; i++) {
-        end += tokens[i].length;
-      }
-      if (end === offset + needle.length) return start === 0 ? 6 : 7;
-    }
-    offset += tokens[start].length;
-  }
-  return Infinity;
-}
-
 export function searchAniDbTitleIndex(index, { query, page = 1,
   pageSize = 20 } = {}) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -138,30 +121,41 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
   const needle = term.toLocaleLowerCase('en');
   const words = needle.match(/[\p{L}\p{N}]+/gu) ?? [];
   const joinedNeedle = words.join('');
+  // Require whole token boundaries while allowing separators between letters.
+  // The interpolated parts are solely letters and numbers from the query.
+  const separator = '[^\\p{L}\\p{N}]';
+  const canJoin = joinedNeedle.length >= 4;
+  const joinedPattern = canJoin ? new RegExp(
+    '(?:^|' + separator + ')' + [...joinedNeedle].join(separator + '*') +
+    '(?=$|' + separator + ')', 'u') : null;
   const matches = [];
   for (const entry of index.values()) {
     let rank = Infinity;
     for (const alias of entry.aliases) {
-      if (alias === needle) rank = 0;
-      else if (term.length === 1) continue;
-      else if (alias.startsWith(needle)) rank = Math.min(rank, 1);
-      else if (alias.includes(needle)) rank = Math.min(rank, 2);
-      else if (words.length > 1 || joinedNeedle.length >= 4) {
-        const tokens = alias.match(/[\p{L}\p{N}]+/gu) ?? [];
-        if (words.length > 1 && words.every((word) => tokens.some((token) => token.startsWith(word)))) {
-          let cursor = 0;
-          const ordered = words.every((word) => {
-            const next = tokens.findIndex((token, index) =>
-              index >= cursor && token.startsWith(word));
-            if (next < 0) return false;
-            cursor = next + 1;
-            return true;
-          });
-          rank = Math.min(rank, ordered
-            ? tokens[0].startsWith(words[0]) ? 3 : 4 : 5);
-        } else if (joinedNeedle.length >= 4 && rank > 5) {
-          rank = Math.min(rank, joinedWordRank(tokens, joinedNeedle));
-        }
+      if (alias === needle) { rank = 0; break; }
+      if (term.length === 1) continue;
+      const prefix = alias.startsWith(needle);
+      const literal = prefix || alias.includes(needle);
+      if (literal) rank = Math.min(rank, prefix ? 1 : 2);
+      if (words.length <= 1 && !joinedPattern) continue;
+      const tokens = !literal && words.length > 1 ? alias.match(/[\p{L}\p{N}]+/gu) ?? [] : null;
+      if (tokens && words.every((word) => tokens.some((token) => token.startsWith(word)))) {
+        let cursor = 0;
+        const ordered = words.every((word) => {
+          const next = tokens.findIndex((token, index) =>
+            index >= cursor && token.startsWith(word));
+          if (next < 0) return false;
+          cursor = next + 1;
+          return true;
+        });
+        rank = Math.min(rank, ordered
+          ? tokens[0].startsWith(words[0]) ? 3 : 4 : 5);
+      }
+      const joined = joinedPattern?.exec(alias);
+      if (joined) {
+        const exact = alias.replace(/[^\p{L}\p{N}]+/gu, '') === joinedNeedle;
+        const joinedPrefix = !/[\p{L}\p{N}]/u.test(alias.slice(0, joined.index));
+        rank = Math.min(rank, exact ? 0.5 : joinedPrefix ? 6 : 7);
       }
     }
     if (rank < Infinity) matches.push({ entry, rank });
