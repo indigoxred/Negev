@@ -371,6 +371,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         readPublicCoverage,
         releaseUnlistedRequestReservations: acquisitions.releaseUnlistedRequestReservations?.bind(acquisitions),
         inspectCandidateTargets: acquisitions.inspectCandidateTargets?.bind(acquisitions),
+        listRegistrationHoldHashes: pureMode ? acquisitions.listRegistrationHoldHashes?.bind(acquisitions) : undefined,
         ...(recognitionRecoveries ? {
           readRecoveredTargets: (requestId) =>
             recognitionRecoveries.getReleasedTargets(requestId),

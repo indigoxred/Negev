@@ -15,6 +15,7 @@ import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
+import { readStoppedRecoveryTorrent } from './read-stopped-recovery-torrent.mjs';
 import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
@@ -462,6 +463,11 @@ export async function startStoppedCandidate(options) {
     const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl,
       sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
     if (downloader) return downloader;
+  }
+  for (const hash of ledger.getRegistrationReplacementPredecessors?.(attemptId) ?? []) {
+    const old = await readStoppedRecoveryTorrent({ hash, saveRoot, baseUrl,
+      sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
+    if (!['stopped','absent'].includes(old.state)) return held('replacement_scope_unverified');
   }
   if(retained && !await verifyRetainedPackPaths(hostPath,expected.hash,retained)) return held('retained_pack_changed');
   let startMs;

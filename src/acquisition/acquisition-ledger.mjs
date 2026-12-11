@@ -181,6 +181,13 @@ export function openAcquisitionLedger(dbPath) {
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       released_ms INTEGER NOT NULL CHECK(released_ms >= 0)
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS acquisition_registration_replacements (
+      attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
+      replacement_attempt_id INTEGER NOT NULL REFERENCES acquisition_attempts(id),
+      reserved_ms INTEGER NOT NULL CHECK(reserved_ms>=0)
+    ) STRICT`);
+    db.exec(`CREATE INDEX IF NOT EXISTS registration_replacement_attempt
+      ON acquisition_registration_replacements(replacement_attempt_id)`);
     initializeAccountDeletionReleases(db);
     initializeManualContinuationReleases(db);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_starts (
@@ -674,6 +681,46 @@ export function openAcquisitionLedger(dbPath) {
     return expected.state === 'missing_files' && JSON.stringify(expected.episodeIds) === JSON.stringify(episodes) &&
       sameReleaseFiles(expected.files, planned) ? null : 'release_choice_changed';
   }
+  const registrationReplacement = db.prepare(`SELECT replacement_attempt_id
+    FROM acquisition_registration_replacements WHERE attempt_id=?`);
+  const recordRegistrationReplacement = db.prepare(`INSERT INTO acquisition_registration_replacements
+    (attempt_id,replacement_attempt_id,reserved_ms) VALUES (?,?,?)`);
+  const registrationHold = (attemptId, requestId, episodeIds) => {
+    if (episodeIds.length !== 1 || !hasTable('pure_move_publish_checks') || !hasTable('pure_move_intents')) return null;
+    const row = db.prepare(`SELECT p.torrent_hash AS hash,c.checked_ms AS checkedMs,p.manifest_json AS manifest
+      FROM pure_move_intents p JOIN pure_move_publish_checks c ON c.attempt_id=p.attempt_id
+      JOIN acquisition_attempts a ON a.id=p.attempt_id
+      JOIN requests r ON r.id=a.request_id AND r.kind='series' AND r.monitor_future=0
+      JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=p.torrent_hash
+      WHERE p.attempt_id=? AND a.request_id=? AND p.status='prepared'
+        AND a.status='torrent_observed' AND a.torrent_hash=p.torrent_hash AND a.expected_hash=p.torrent_hash
+        AND c.state='held' AND c.reason='extra_identity_unavailable'
+        AND c.detail_reason='registry_no_matching_digest' AND c.reason_run>=2
+        AND NOT EXISTS (SELECT 1 FROM acquisition_registration_replacements previous
+          JOIN acquisition_target_claims old ON old.attempt_id=previous.attempt_id
+          JOIN acquisition_target_claims current ON current.attempt_id=p.attempt_id
+            AND current.anidb_id=old.anidb_id AND current.episode_id=old.episode_id)
+      `).get(attemptId, requestId);
+    if (!row || registrationReplacement.get(attemptId) || !validTime(row.checkedMs) ||
+        findRelease.get(attemptId) || findRejection.get(attemptId) || findRetirement.get(attemptId) ||
+        hasReservationPackBinding(db, attemptId)) return null;
+    const active = activeAttemptEpisodes.all(attemptId).map(claim => claim.episode_id);
+    const manifest = JSON.parse(row.manifest);
+    if (!active.length || active.some(id => !episodeIds.includes(id)) ||
+        manifest.files.some(file => file.scope === 'bonus') ||
+        JSON.stringify(active) !== JSON.stringify(attemptEpisodes.all(attemptId).map(claim => claim.episode_id))) return null;
+    return row;
+  };
+  const registrationReplacementHashes = db.prepare(`SELECT a.torrent_hash
+    FROM acquisition_registration_replacements r JOIN acquisition_attempts a ON a.id=r.attempt_id
+    WHERE r.replacement_attempt_id=?`);
+  const isSameRegistrationFile = (attemptId, files) => db.prepare(
+    'SELECT 1 FROM pure_move_pending_digests WHERE attempt_id=? AND ed2k=?'
+  ).get(attemptId, files[0].registeredEd2k);
+  const exactRegistrationPlan = (files, episodeIds) => Array.isArray(files) && files.length > 0 &&
+    files.every(file => validRegisteredEd2k(file?.registeredEd2k)) &&
+    JSON.stringify(canonicalFilePlan(files).targetIds) === JSON.stringify([...episodeIds].sort((a,b)=>a-b));
+
   const replaceableUnsent=(attemptId,requestId,episodeIds,nowMs=Number.MAX_SAFE_INTEGER)=>{
     const old=findAttempt.get(attemptId);
     if (old?.request_id !== requestId || !isProvablyUnsentReservation(db, old, nowMs) ||
@@ -916,7 +963,7 @@ export function openAcquisitionLedger(dbPath) {
     // A read-only preflight shortcut. An active claim blocks another release
     // for the same episode, but an unfinished claim for this exact candidate
     // must still reach the normal replay/reconciliation path.
-    inspectCandidateTargets({ requestId, candidate, episodeIds } = {}) {
+    inspectCandidateTargets({ requestId, candidate, episodeIds, plannedFiles, preparedHash } = {}) {
       if (!validId(requestId) || !validId(candidate?.indexerId) ||
           typeof candidate.guid !== 'string' || !candidate.guid ||
           candidate.guid.length > MAX_RELEASE_GUID_LENGTH ||
@@ -929,7 +976,7 @@ export function openAcquisitionLedger(dbPath) {
       if (!request) return { state: 'unavailable' };
       const digest = digestForCandidate(candidate, request.anidb_id, requestId);
       const own = candidateRow.get(candidate.indexerId, digest);
-      if (own && findRecovery.get(own.id)?.status === 'released') {
+      if (own && (registrationReplacement.get(own.id) || findRecovery.get(own.id)?.status === 'released')) {
         return { state: 'skip_active' };
       }
       // A proven-unsent reservation can own a smaller physical selection than
@@ -949,6 +996,7 @@ export function openAcquisitionLedger(dbPath) {
         }
       }
       const activeEpisodeIds = [], unsentReplacements=[];
+      const exactAlternate = !own && validHash(preparedHash) && exactRegistrationPlan(plannedFiles, episodeIds);
       for (const id of episodeIds) {
         const active = busyTarget.get(request.anidb_id, id);
         // An observation only: final reservation must still parse the new
@@ -961,6 +1009,11 @@ export function openAcquisitionLedger(dbPath) {
         // A finalized claim can reach the fresh absence gate; it still owns
         // the episode until a strictly verified replacement is reserved.
         if (active && !own && getCompletedClaim(active.attempt_id, request.anidb_id, id)) continue;
+        if (active && exactAlternate) {
+          const pending = registrationHold(active.attempt_id, requestId, episodeIds);
+          if (pending && pending.hash !== preparedHash.toLowerCase() &&
+              !isSameRegistrationFile(active.attempt_id, plannedFiles)) continue;
+        }
         if (active && (active.attempt_id !== own?.id ||
             own.request_id !== requestId || own.status === 'torrent_observed')) {
           activeEpisodeIds.push(id);
@@ -972,6 +1025,16 @@ export function openAcquisitionLedger(dbPath) {
         ? { state: 'skip_active' } : { state: 'partially_active', activeEpisodeIds,
           ...(unsentReplacements.length?{unsentReplacements}:{}) };
       return { state: 'eligible',...(unsentReplacements.length?{unsentReplacements}:{}) };
+    },
+    listRegistrationHoldHashes({ requestId, episodeIds }) {
+      const request = requestRow.get(requestId);
+      if (!request || episodeIds.length !== 1) return [];
+      const claim = busyTarget.get(request.anidb_id, episodeIds[0]);
+      const pending = claim && registrationHold(claim.attempt_id, requestId, episodeIds);
+      return pending ? [pending.hash] : [];
+    },
+    getRegistrationReplacementPredecessors(attemptId) {
+      return registrationReplacementHashes.all(attemptId).map(row => row.torrent_hash);
     },
     listCompletedClaimHashes({ requestId, episodeIds }) {
       const request = requestRow.get(requestId);
@@ -992,10 +1055,15 @@ export function openAcquisitionLedger(dbPath) {
       const receipt = db.prepare(`SELECT 1 FROM acquisition_published_claim_replacements r
         JOIN acquisition_attempts a ON a.id=r.replacement_attempt_id
         WHERE a.request_id=? AND r.episode_id=? LIMIT 1`);
+      const privateReceipt = db.prepare(`SELECT 1 FROM acquisition_registration_replacements r
+        JOIN acquisition_attempts a ON a.id=r.replacement_attempt_id
+        JOIN acquisition_target_claims c ON c.attempt_id=r.attempt_id
+        WHERE a.request_id=? AND c.episode_id=? LIMIT 1`);
       return episodeIds.some(episodeId => {
-        if (receipt.get(requestId, episodeId)) return true;
+        if (receipt.get(requestId, episodeId) || privateReceipt.get(requestId, episodeId)) return true;
         const active = busyTarget.get(request.anidb_id, episodeId);
-        return active && !!getCompletedClaim(active.attempt_id, request.anidb_id, episodeId);
+        return active && !!(getCompletedClaim(active.attempt_id, request.anidb_id, episodeId) ||
+          registrationHold(active.attempt_id, requestId, episodeIds));
       });
     },
     getPublishedReplacementPredecessors(attemptId) {
@@ -1134,7 +1202,8 @@ export function openAcquisitionLedger(dbPath) {
     },
     reserve({ requestId, candidate, episodeIds, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
       evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence, claimPreparedTorrent = false,
-      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [], retainedTorrent }) {
+      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [],
+      stoppedRegistrationHashes = [], retainedTorrent }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -1239,6 +1308,7 @@ export function openAcquisitionLedger(dbPath) {
         }
         const selectionReason = releaseReservationGate(db,requestId,candidate,episodeIds,nowMs,preparedHash,plannedFiles,availableEpisodeIds,activeEpisodeIds,reservedFiles,futureOnlyEvidence);
         if (selectionReason) return held(selectionReason);
+        if (existing && registrationReplacement.get(existing.id)) return held('candidate_released');
         if (existing && findRelease.get(existing.id)) return held('candidate_released');
         if (existing && findRejection.get(existing.id)) return held('candidate_rejected');
         if (existing && findRetirement.get(existing.id)) return held('candidate_retired');
@@ -1304,8 +1374,21 @@ export function openAcquisitionLedger(dbPath) {
           }
         }
         const replaceableEpisodes = new Set(completedReplacements.map(row => row.episodeId));
-        const conflicts = [...new Set(conflictsByEpisode.filter(([id]) => !replaceableEpisodes.has(id))
-          .map(([, attempt]) => attempt))];
+        const registrationPredecessors = new Set();
+        if (conflictsByEpisode.length && evidencePolicy === 'strict' && freshDownloaderAbsence &&
+            !retainedTorrent && readReleaseControl(db, requestId, nowMs).mode === 'auto' &&
+            exactRegistrationPlan(plannedFiles, episodeIds) && episodeIds.every(id => !availableEpisodeIds.includes(id))) {
+          for (const [, oldId] of conflictsByEpisode) {
+            const pending = registrationHold(oldId, requestId, episodeIds);
+            if (pending && pending.hash !== preparedNormalized && pending.checkedMs <= missingEvidenceObservedMs &&
+                Array.isArray(stoppedRegistrationHashes) && stoppedRegistrationHashes.includes(pending.hash) &&
+                !isSameRegistrationFile(oldId, plannedFiles)) {
+              registrationPredecessors.add(oldId);
+            }
+          }
+        }
+        const conflicts = [...new Set(conflictsByEpisode.filter(([id, oldId]) =>
+          !replaceableEpisodes.has(id) && !registrationPredecessors.has(oldId)).map(([, attempt]) => attempt))];
         const currentUnsent=new Set(conflicts.filter(id=>replaceableUnsent(id,requestId,episodeIds,nowMs) &&
           unsentReplacements.some(r=>r.attemptId===id&&r.revision===unsentRevision(id))));
         // Exempt only proven-unsent predecessors carrying a current snapshot.
@@ -1346,6 +1429,13 @@ export function openAcquisitionLedger(dbPath) {
         for(const oldId of conflicts){
           insertRelease.run(oldId,nowMs);deactivateClaims.run(oldId);bonuses.deactivateBonuses(oldId,nowMs);
           db.prepare('INSERT INTO acquisition_unsent_replacements VALUES (?,?,?,?)').run(oldId,id,preparedHash.toLowerCase(),nowMs);
+        }
+        for (const oldId of registrationPredecessors) {
+          recordRegistrationReplacement.run(oldId,id,nowMs);
+          deactivateClaims.run(oldId);
+          db.prepare(`UPDATE pure_move_publish_checks SET reason='registration_replaced',
+            detail_reason=NULL,next_due_ms=? WHERE attempt_id=?`).run(Number.MAX_SAFE_INTEGER,oldId);
+          db.prepare('DELETE FROM pure_move_pending_digests WHERE attempt_id=?').run(oldId);
         }
         for (const { episodeId, attemptId } of completedReplacements) {
           replacePublishedClaim.run(attemptId, request.anidb_id, episodeId);

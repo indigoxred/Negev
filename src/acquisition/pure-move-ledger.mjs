@@ -105,6 +105,7 @@ export function openPureMoveLedger(dbPath) {
     manifest_digest AS manifestDigest,manifest_json AS manifestJson,
     status,created_ms AS createdMs,updated_ms AS updatedMs
     FROM pure_move_intents WHERE attempt_id=?`);
+  const replaced = db.prepare('SELECT 1 FROM acquisition_registration_replacements WHERE attempt_id=?');
   const insert = db.prepare(`INSERT INTO pure_move_intents
     (attempt_id,torrent_hash,manifest_digest,manifest_json,status,created_ms,updated_ms)
     VALUES (?,?,?,?,'moving',?,?)`);
@@ -176,6 +177,7 @@ export function openPureMoveLedger(dbPath) {
       if (!validId(attemptId)) throw new TypeError('Invalid move attempt');
       const row = get.get(attemptId);
       if (!row) return null;
+      if (replaced.get(attemptId)) return { status: 'registration_replaced' };
       const manifest = JSON.parse(row.manifestJson);
       if (canonical(manifest)?.digest !== row.manifestDigest) {
         return { status: 'invalid_manifest' };
@@ -205,6 +207,7 @@ export function openPureMoveLedger(dbPath) {
     beginPublish({ attemptId, nowMs }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid publish state');
       return transact(() => {
+        if (replaced.get(attemptId)) return held('registration_replaced');
         const row = get.get(attemptId);
         if (!row || nowMs < row.updatedMs) return held('move_intent_missing');
         if (row.status === 'publish_unknown') {

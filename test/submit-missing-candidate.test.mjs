@@ -6,6 +6,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
+import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openHandoffPublishQueue } from '../src/acquisition/handoff-publish-queue.mjs';
+import { collectReplacementAbsence } from '../src/acquisition/collect-replacement-absence.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 import { previewRequestCandidate } from '../src/acquisition/request-candidate-preflight.mjs';
 import { prepareStoppedCandidate } from '../src/acquisition/prepare-stopped-candidate.mjs';
@@ -1142,4 +1145,94 @@ test('a saved OVA preview cannot send a regular season episode on the franchise 
     assert.equal(result.reason, 'related_installment_mismatch', JSON.stringify(result));
     assert.equal(ledger.inspectRequestAttempts(request.id).state, 'no_attempt');
     assert.deepEqual(calls, []);
+  }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));
+
+test('Auto-Pick searches exact registration for a held episode and submits one different hash', async () =>
+  withLedgers(async ({ request, ledger, dbPath }) => {
+    const oldCandidate = { indexerId: 3, guid: 'unregistered-original' };
+    const oldHash = 'a'.repeat(40);
+    const episodeIds = [1001];
+    const oldAttempt = ledger.reserve({ requestId: request.id, candidate: oldCandidate, episodeIds, nowMs: 101 }).attemptId;
+    ledger.bindPreparedTorrent({ attemptId: oldAttempt, candidate: oldCandidate, hash: oldHash, nowMs: 102 });
+    ledger.beginDispatch({ attemptId: oldAttempt, nowMs: 103 });
+    ledger.recordTorrent({ attemptId: oldAttempt, hash: oldHash, nowMs: 104 });
+    ledger.beginStart({ attemptId: oldAttempt, hash: oldHash, manifestDigest: 'a'.repeat(64), nowMs: 105 });
+    const moves = openPureMoveLedger(dbPath);
+    const publish = openHandoffPublishQueue(dbPath, { pureMode: true });
+    try {
+      const directory = path.dirname(dbPath);
+      assert.equal(moves.recordIntent({ attemptId: oldAttempt, torrentHash: oldHash,
+        stagingRoot: path.join(directory,'staging',oldHash),
+        holdingPath: path.join(directory,'holding','negev-'+oldAttempt+'-'+oldHash.slice(0,16)),
+        files: [{ name: 'old.mkv', size: 1000, episodeIds, dev: '1', ino: '2', mtimeNs: '3' }],
+        nowMs: 106 }).state, 'recorded');
+      moves.markPrepared({ attemptId: oldAttempt, nowMs: 107 });
+      let clock = 108;
+      for (let n = 0; n < 2; n++) {
+        const token = publish.claimNext({ nowMs: clock });
+        assert.equal(token.attemptId, oldAttempt);
+        publish.recordResult({ ...token, state: 'held', reason: 'extra_identity_unavailable',
+          detailReason: 'registry_no_matching_digest', checkedMs: clock });
+        clock = publish.getResult(oldAttempt).nextDueMs;
+      }
+      clock -= 60_000;
+      const name = 'Example - 01 [AABBCCDD].mkv';
+      const raw = Buffer.from('d6:lengthi1000e4:name' + name.length + ':' + name + '12:piece lengthi16384e6:pieces20:bbbbbbbbbbbbbbbbbbbbe');
+      const metainfo = Buffer.concat([Buffer.from('d4:info'), raw, Buffer.from('e')]);
+      const replacementHash = createHash('sha1').update(raw).digest('hex');
+      const replacementPath = '/Downloads/negev/' + replacementHash;
+      const chosen = { indexerId: 3, guid: 'registered-alternate', title: '[Group] Example - 01',
+        size: 1000, seeders: 10, evidence: 'unverified' };
+      let adds = 0, oldReads = 0;
+      const searchFetch = async url => new URL(url).pathname.endsWith('/search') ?
+        Response.json([{ ...chosen, protocol: 'torrent', downloadUrl: proxy }]) :
+        new Response(metainfo, { headers: { 'content-type': 'application/x-bittorrent' } });
+      const input = options({ request, ledger, prowlarrFetch: searchFetch,
+        readEvidence: target => collectReplacementAbsence({ ...target, publicLibraryIds: [102], now: () => clock,
+          readEpisode: async ({anidbId,episodeId}) => ({state:'replacement_identity',anidbId,episodeId}),
+          readPlex: async () => ({state:'absent',fingerprint:'unchanged-roster'}),
+          readImportActivity: async () => ({state:'quiet_observed',fingerprint:'quiet'}),
+        }),
+        qbittorrentFetch: async (url, init) => {
+          const route = new URL(url);
+          if (route.pathname.endsWith('/version')) return new Response('v5.3.0');
+          if (route.pathname.endsWith('/info')) {
+            if (route.searchParams.get('hashes') === oldHash) {
+              oldReads++;
+              return Response.json([{ ...torrent, hash: oldHash,
+                save_path: '/Downloads/negev/' + oldHash, state: 'stoppedUP', progress: 1 }]);
+            }
+            return Response.json(adds ? [{ ...torrent, hash: replacementHash, save_path: replacementPath }] : []);
+          }
+          if (route.pathname.endsWith('/add')) { adds++; return new Response('Ok.'); }
+          if (route.pathname.endsWith('/files')) return Response.json([{ ...files[0], name }]);
+          if (route.pathname.endsWith('/properties')) return Response.json({ save_path: replacementPath, download_path: '' });
+          throw Error(route.pathname);
+        } });
+      const detail = { ...baseDetail, page: 1, nextPage: null,
+        episodes: baseDetail.episodes.map(episode => ({ ...episode, title: 'Episode ' + episode.number })) };
+      const readRegisteredIdentity = async ({ file }) => file?.name === name ? 'B'.repeat(32) : null;
+      const readRelatedTitles = async () => ({state:'related_titles',anidbId:42,items:[]});
+      let previewResult;
+      const p = createAcquisitionRequestProcessor({
+        readRequest: () => ({ ...request, title: 'Example' }), now: () => clock,
+        loadDetail: async () => detail, readRelatedTitles, readRegisteredIdentity,
+        discoverCandidates: async () => ({state:'candidates',requestId:request.id,anidbId:42,items:[chosen]}),
+        listRegistrationHoldHashes: ledger.listRegistrationHoldHashes.bind(ledger),
+        inspectCandidateTargets: ledger.inspectCandidateTargets.bind(ledger),
+        previewCandidate: async preview => {
+          assert.deepEqual(preview.registeredEpisodeIds,episodeIds);
+          return previewResult = await previewRequestCandidate({ ...preview, readRequest: () => request, loadDetail: async () => detail,
+            readRelatedTitles, readRegisteredIdentity,
+            prepare: args => prepareStoppedCandidate({ ...input.prowlarr, ...args, saveRoot: '/Downloads/negev' }) });
+        },
+        submitCandidate: selected => submitMissingCandidate({ ...input, ...selected, readRegisteredIdentity,
+          readRelatedTitles, now: () => clock, qbittorrent: { ...input.qbittorrent, saveRoot: '/Downloads/negev' } }),
+      });
+      const outcome = await p({ requestId: request.id });
+      assert.equal(outcome.state, 'stopped_observed', JSON.stringify({ outcome, previewResult }));
+      assert.equal(adds, 1);
+      assert.equal(oldReads, 2);
+      assert.equal(moves.getIntent(oldAttempt).status, 'registration_replaced');
+    } finally { publish.close(); moves.close(); }
   }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));

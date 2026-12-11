@@ -9,6 +9,7 @@ import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
 import { inspectRetainedPack, reconcileRetainedPack } from './retained-pack-observation.mjs';
 import { checkAcquisitionAccess } from './acquisition-access.mjs';
+import { readStoppedRecoveryTorrent } from './read-stopped-recovery-torrent.mjs';
 import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
@@ -425,6 +426,14 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
         observedAtMs ??= now();
       }
     } catch { return held('provider_unavailable'); }
+    const stoppedRegistrationHashes = ledger.listRegistrationHoldHashes?.({
+      requestId: request.id, episodeIds: selectedEpisodeIds,
+    }) ?? [];
+    for (const hash of stoppedRegistrationHashes) {
+      if (hash === desiredHash) return held('target_busy');
+      const old = await readStoppedRecoveryTorrent({ ...qbittorrent, sessionId: sid, fetchImpl, hash });
+      if (!['stopped','absent'].includes(old.state)) return held('replacement_scope_unverified');
+    }
     if (sharedPlan) {
       const fresh = await refreshBonusOwnership({ files: sharedPlan.files, readOwnership: sharedOwnership,
         requireKnown: true });
@@ -432,7 +441,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       sharedPlan = fresh.files.length ? { files: fresh.files, excludedVideoNames: [...sharedPlan.excludedVideoNames,
         ...fresh.skipped.map(file => file.name)] } : null;
     }
-    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors, observedAtMs };
+    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors,
+      stoppedRegistrationHashes, observedAtMs };
   };
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
@@ -488,10 +498,15 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       authorizeRequest,expected:prepared.expected,expectedFiles:prepared.files,now});
   }
   const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
-  const verifyReplacement = predecessors.length ? async () => {
+  const registrationPredecessors = ledger.getRegistrationReplacementPredecessors?.(reserved.attemptId) ?? [];
+  const verifyReplacement = predecessors.length || registrationPredecessors.length ? async () => {
     const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,
       readEvidence, publicLibraryIds, now });
     if (checked.state !== 'missing_confirmed') return checked;
+    for (const hash of registrationPredecessors) {
+      const old = await readStoppedRecoveryTorrent({ ...activeQbittorrent, hash });
+      if (!['stopped','absent'].includes(old.state)) return held('replacement_scope_unverified');
+    }
     return await confirmReplacementDownloader({ ...activeQbittorrent,
       hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
   } : undefined;

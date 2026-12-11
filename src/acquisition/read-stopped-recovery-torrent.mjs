@@ -27,6 +27,7 @@ export async function readStoppedRecoveryTorrent({ baseUrl, sessionId,
     if (response.status !== 200) await cancelResponseBody(response);
     if (response.status !== 200) return { state: 'unavailable' };
     const items = await readBoundedJson(response, 100_000);
+    if (Array.isArray(items) && items.length === 0) return { state: 'absent' };
     if (!Array.isArray(items) || items.length !== 1) {
       return { state: 'unavailable' };
     }
