@@ -115,6 +115,14 @@ export function seasonSelectionSummary(rows) {
         ? 'watch for release and future episodes'
         : 'request episodes not verified in Plex'}`).join('; ');
 }
+export function regularEpisodeGapLabel(detail, count, aired) {
+  const numbers = detail.regularEpisodeGaps?.[aired ? 'aired' : 'all'];
+  if (count <= 0 || !Array.isArray(numbers) || numbers.length !== count ||
+      new Set(numbers).size !== count ||
+      numbers.some(number => !Number.isSafeInteger(number) || number < 1)) return null;
+  return count === 1 ? `Episode ${numbers[0]}` : `Episodes ${numbers.join(', ')}`;
+}
+
 // A preview of the already selected request scope, not acquisition policy.
 export function seasonSelectionScope(rows) {
   if(!rows.length)return 'Select a season to continue.';
@@ -130,6 +138,7 @@ export function seasonSelectionScope(rows) {
     const total=aired?schedule.aired:season.total,skip=aired?schedule.verifiedAired:season.verified;
     const numbers=(detail.episodes??[]).filter(e=>e.type==='Episode'&&e.availability==='available'&&(!aired||e.airDate&&e.airDate<=schedule.asOf)).map(e=>e.number).filter(n=>Number.isSafeInteger(n)&&n>0);
     const skipText=skip?` ${skip} already available episode${skip===1?'':'s'}${numbers.length===skip?' ('+ranges(numbers)+')':''} will be skipped.`:'';
-    return `${rows.length>1?row.title+': ':''}${total-skip} episode${total-skip===1?'':'s'} to request.${skipText}${datedScope?' Future episodes will also be monitored.':''}`;
+    const gaps = season.verified > 0 ? regularEpisodeGapLabel(detail, total - skip, aired) : null;
+    return `${rows.length>1?row.title+': ':''}${gaps ?? (total-skip+' episode'+(total-skip===1?'':'s'))} to request.${skipText}${datedScope?' Future episodes will also be monitored.':''}`;
   }).join(' ');
 }

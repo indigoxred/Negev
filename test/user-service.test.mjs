@@ -229,7 +229,7 @@ test('a first title view counts a complete multi-page regular season from curren
   accounts.close();
   const proofs = openFileProofLedger(dbPath, {
     positiveLifetimeMs: 30 * 60_000, now: () => clock });
-  for (const episodeId of [1, 101, 102]) proofs.observe({ anidbId: 144,
+  for (const episodeId of [...Array.from({ length: 99 }, (_, i) => i + 1), 101, 102]) proofs.observe({ anidbId: 144,
     episodeId, checkedMs: 999,
     proof: { fileId: episodeId + 10, libraryId: 102,
       ratingKey: episodeId + 20, partId: episodeId + 30 } });
@@ -273,9 +273,10 @@ test('a first title view counts a complete multi-page regular season from curren
     const response = await service.app.inject({ method: 'GET',
       url: '/api/catalogue/144', headers: { cookie } });
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json().regularSeason, { verified: 2, total: 101 });
+    assert.deepEqual(response.json().regularSeason, { verified: 100, total: 101 });
+    assert.deepEqual(response.json().regularEpisodeGaps, { all: [100], aired: [] });
     assert.deepEqual(response.json().regularSchedule,
-      { aired: 98, upcoming: 3, undated: 0, verifiedAired: 1,
+      { aired: 98, upcoming: 3, undated: 0, verifiedAired: 98,
         total: 101, asOf: '2026-11-13',
         nextAirDate: '2026-11-14', nextEpisodeNumber: 99 });
     assert.deepEqual(pageReads, [1, 2]);

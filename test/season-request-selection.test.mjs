@@ -117,3 +117,12 @@ test('completed requests include undated regular episodes instead of reporting z
  const detail={releaseState:'completed',regularSeason:{total:12,verified:4},regularSchedule:{total:12,aired:0,verifiedAired:0,upcoming:0,undated:12},episodes:[]};
  assert.equal(seasonSelectionScope([{title:'Older title',status:{state:'partial'},detail}]),'8 episodes to request. 4 already available episodes will be skipped.');
 });
+
+test('partial season preview names the exact missing episode beyond the loaded page', () => {
+ const detail = { releaseState: 'completed', regularSeason: { total: 148, verified: 147 },
+   regularEpisodeGaps: { all: [127], aired: [127] },
+   nextPage: 2, episodes: Array.from({length: 100}, (_, i) =>
+     ({type: 'Episode', number: i + 1, availability: 'available'})) };
+ assert.equal(seasonSelectionScope([{title: 'Example', status: {state: 'partial'}, detail}]),
+   'Episode 127 to request. 147 already available episodes will be skipped.');
+});

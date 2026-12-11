@@ -171,3 +171,21 @@ test('large title parsing yields while preserving the exact synchronous index', 
   assert.deepEqual(events, ['tick', 'parsed']);
   assert.deepEqual(index, parseAniDbTitleDump(text));
 });
+
+test('joined and spaced words find catalogue aliases at token boundaries', () => {
+  const index = parseAniDbTitleDump([
+    '10|1|x-jat|High School DxD',
+    '11|1|x-jat|High School DxD Born',
+    '11|2|en|Highschool DxD Born',
+    '11|2|en|HighschoolDxD Born',
+    '12|1|x-jat|High School DxD Hero',
+    '13|1|x-jat|Night High School DxD',
+    '14|1|x-jat|TooHigh School DxD',
+  ].join('\n'));
+  assert.deepEqual(searchAniDbTitleIndex(index, { query: 'highschool dxd' }).items
+    .map(item => item.anidbId), [10, 11, 12, 13]);
+  assert.deepEqual(searchAniDbTitleIndex(index, { query: 'highschooldxd' }).items
+    .map(item => item.anidbId), [10, 11, 12, 13]);
+  assert.deepEqual(searchAniDbTitleIndex(index, { query: 'high school dxd' }).items
+    .map(item => item.anidbId), [10, 11, 12, 13, 14]);
+});
