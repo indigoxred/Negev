@@ -1,3 +1,4 @@
+import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs/promises';
@@ -1084,3 +1085,60 @@ test('a shortened publication uses its physical basename while retaining its ori
     assert.equal(x.rescan.getFile(x.attemptId, publishedName), null);
   } finally { await x.close(); }
 });
+for (const variant of ['exact', 'different bytes', 'competing ID', 'source still present', 'changed during Plex']) {
+  test('registered Shoko relocation: ' + variant, async () => {
+    const x = await fixture({ count: 1 });
+    try {
+      const [video] = x.files;
+      const content = Buffer.alloc(video.size, 1);
+      const basename = path.basename(video.name);
+      const moved = path.join(x.root, 'Anime', basename);
+      const importRoot = path.join(x.root, 'Import');
+      const original = path.join(x.root, 'original.mkv');
+      await mkdir(path.dirname(moved));
+      await writeFile(moved, variant === 'different bytes' ? Buffer.alloc(video.size, 2) : content);
+      await utimes(moved, 1700000000, 1700000000);
+      const physical = await stat(moved, { bigint: true });
+      assert.notEqual(String(physical.ino), video.ino);
+      if (variant === 'source still present') {
+        const source = path.join(importRoot, 'negev-' + x.attemptId + '-' + 'a'.repeat(16), ...video.name.split('/'));
+        await mkdir(path.dirname(source), { recursive: true });
+        await rename(original, source);
+      } else {
+        await rm(original);
+      }
+      const file = { ID: 81, Size: video.size,
+        Locations: [{ AbsolutePath: '/pure/Anime/' + basename, IsAccessible: true }],
+        SeriesIDs: [{ SeriesID: { ID: 4, AniDB: 42 }, EpisodeIDs: [{ AniDB: 1001 }] }] };
+      let plexReads = 0;
+      let result;
+      for (let nowMs = 1_000_000; nowMs <= 1_120_000; nowMs += 60_000) {
+        const [item] = x.rescan.listDue({ nowMs });
+        if (!item) break;
+        item.manifest.files[0].registeredEd2k = ed2kBuffer(content);
+        result = await runShokoRescan({ item, ledger: x.rescan, nowMs,
+          importRoot, shokoMount: { localRoot: x.root, appRoot: '/pure' },
+          readQueue: async () => ({ state: 'queue_idle_unverified' }),
+          readFile: async ({ sourcePath }) => sourcePath === '/' + basename ? [file] : [],
+          findFileIds: async () => variant === 'competing ID' ? [81, 82] : [81],
+          readFileById: async ({ fileId }) => ({ ...file, ID: fileId }),
+          rescan: async () => assert.fail('unexpected rescan'),
+          verifyPlex: async ({ fileId, storageKey }) => {
+            plexReads++;
+            assert.equal(storageKey, [physical.dev, physical.ino, physical.size].join(':'));
+            if (variant === 'changed during Plex') await writeFile(moved, Buffer.alloc(video.size, 2));
+            return { state: 'available', fileId, proof: { fileId, storageKey } };
+          },
+        });
+      }
+      if (variant === 'exact') {
+        assert.equal(result.state, 'linked');
+        assert.equal(x.rescan.getAttemptStatus(x.attemptId), 'done');
+      } else {
+        assert.notEqual(result.state, 'linked');
+        assert.notEqual(x.rescan.getAttemptStatus(x.attemptId), 'done');
+      }
+      assert.equal(plexReads, ['exact', 'changed during Plex'].includes(variant) ? 1 : 0);
+    } finally { await x.close(); }
+  });
+}

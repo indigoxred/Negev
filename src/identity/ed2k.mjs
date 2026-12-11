@@ -87,7 +87,7 @@ export function ed2kBuffer(bytes, { mode = 'edonkey' } = {}) {
 }
 
 export async function ed2kFile(path, { pacer, expectedStat,
-  yieldCpu = () => setImmediate(), mode = 'edonkey' } = {}) {
+  yieldCpu = () => setImmediate(), mode = 'edonkey', checkpoint = null, maxChunks = Infinity } = {}) {
   if (!validMode(mode)) throw new TypeError('Invalid ED2K mode');
   if (pacer !== undefined && typeof pacer?.afterBytes !== 'function') {
     throw new TypeError('Invalid ED2K read pacer');
@@ -106,18 +106,27 @@ export async function ed2kFile(path, { pacer, expectedStat,
     if (before.size === 0n) throw new Error('Cannot identify an empty video file');
     if (before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('File size is not safe to represent');
     const chunk = Buffer.alloc(ED2K_CHUNK_SIZE);
-    const digests = [];
-    let remaining = before.size;
-    while (remaining > 0n) {
+    const revision = [before.dev, before.ino, before.size, before.mtimeNs, before.ctimeNs].join(':');
+    const prefix = checkpoint?.revision === revision ? checkpoint.digests : [];
+    if (!Array.isArray(prefix) || prefix.some(digest => !/^[A-F0-9]{32}$/.test(digest)) ||
+        BigInt(prefix.length) * BigInt(ED2K_CHUNK_SIZE) >= before.size ||
+        (maxChunks !== Infinity && (!Number.isSafeInteger(maxChunks) || maxChunks < 1))) {
+      throw new TypeError('Invalid ED2K checkpoint');
+    }
+    const digests = prefix.map(digest => Buffer.from(digest, 'hex'));
+    let position = prefix.length * ED2K_CHUNK_SIZE;
+    let remaining = before.size - BigInt(position);
+    while (remaining > 0n && digests.length - prefix.length < maxChunks) {
       const wanted = Number(remaining < BigInt(chunk.length) ? remaining : BigInt(chunk.length));
       let filled = 0;
       while (filled < wanted) {
-        const { bytesRead } = await file.read(chunk, filled, wanted - filled);
+        const { bytesRead } = await file.read(chunk, filled, wanted - filled, position + filled);
         if (bytesRead === 0) throw new Error('File ended during hashing');
         filled += bytesRead;
       }
       digests.push(await md4Cooperative(chunk.subarray(0, wanted), yieldCpu));
       remaining -= BigInt(wanted);
+      position += wanted;
       if (pacer) await pacer.afterBytes(wanted);
       else await setImmediate();
     }
@@ -127,6 +136,7 @@ export async function ed2kFile(path, { pacer, expectedStat,
         after.ctimeNs !== before.ctimeNs) {
       throw new Error('File changed during hashing');
     }
+    if (remaining > 0n) return { checkpoint: { revision, digests: digests.map(digest => digest.toString('hex').toUpperCase()) } };
     return { ed2k: ed2kFromChunkDigests(digests, {
       mode, exactBoundary: before.size % BigInt(ED2K_CHUNK_SIZE) === 0n,
     }), size: Number(before.size) };
