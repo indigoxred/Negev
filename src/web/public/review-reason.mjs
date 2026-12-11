@@ -4,6 +4,7 @@
 const REASONS = {
   removal_unconfirmed: 'The downloader removal has not been confirmed; its episodes stay reserved',
   request_owner_unavailable: 'The request owner is disabled or the account was deleted',
+  blocked_release_group: 'This release is from a blocked group',
   file_plan_mismatch: 'The downloaded files do not match the planned episodes',
   related_installment_mismatch: 'The files belong to a different season or installment',
   file_wrong_identity: 'The files are for a different title',

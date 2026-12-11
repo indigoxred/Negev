@@ -1,4 +1,5 @@
 import { releaseLanguageSuitability, releaseCoverageHint } from '../web/public/release-choice-fields.mjs';
+import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 // Search titles and tracker counts are hints for selection. Missing stream
 // tags do not disprove language suitability; Shoko identifies imported files.
 const has = (title, expression) => expression.test(title);
@@ -19,6 +20,7 @@ export const hasTargetEpisodeHint = (candidate, number) => {
 
 export function assessRelease(candidate) {
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
+  const blocked = hasBlockedReleaseGroup(title);
   const qualityTitle = title.replaceAll('_', ' ');
   const seeders = Number.isSafeInteger(candidate?.seeders) ?
     candidate.seeders : -1;
@@ -40,8 +42,8 @@ export function assessRelease(candidate) {
   const subtitleHint = has(title,
     /\b(?:eng(?:lish)?[ ._-]*subs?|multi[ ._-]*subs?|subbed|subsplease|erai[ ._-]*raws)\b/i);
   return {
-    eligible: seeders > 0 && language.eligible && (!fourK || allowUhd),
-    reason: seeders <= 0 ? 'no_reported_seeders' :
+    eligible: !blocked && seeders > 0 && language.eligible && (!fourK || allowUhd),
+    reason: blocked ? 'blocked_release_group' : seeders <= 0 ? 'no_reported_seeders' :
       !language.eligible ? language.reason :
         fourK && !allowUhd ? 'outside_quality_profile' : null,
     quality, resolution, seeders, healthyPeers: seeders >= 3,

@@ -895,3 +895,13 @@ for (const source of ['listing', 'folder']) for (const proof of ['unknown', 'pos
     }, { plannedName });
   });
 }
+
+test('a saved blocked-group release cannot contact the downloader or record Start', async () =>
+  withObservedTorrent(async ({ ledger, attemptId, readRequest }) => {
+    let calls = 0;
+    const result = await startStoppedCandidate({ ...options, ledger, attemptId, readRequest,
+      fetchImpl: async () => { calls++; throw new Error('unexpected downloader call'); } });
+    assert.deepEqual(result, { state: 'held', reason: 'blocked_release_group' });
+    assert.equal(calls, 0);
+    assert.equal(ledger.getStart(attemptId), null);
+  }, { plannedName: '[shincaps] Example.mkv' }));
