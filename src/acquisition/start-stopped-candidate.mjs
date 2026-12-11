@@ -1,3 +1,4 @@
+import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 import { hasReleaseEditionConflict, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { posix } from 'node:path';
@@ -235,6 +236,7 @@ export async function startStoppedCandidate(options) {
   }
   const selectedFiles=[...plannedFiles,...bonusFiles];
   const plannedFileNames=selectedFiles.map(file=>file.name);
+  if (plannedFileNames.some(hasBlockedReleaseGroup)) return held('blocked_release_group');
   let activeSessionId = sessionId;
   let activeFetch = fetchImpl;
   const renewSession = async () => {
