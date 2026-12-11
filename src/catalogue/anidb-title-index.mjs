@@ -110,6 +110,23 @@ export async function parseAniDbTitleDumpAsync(text, options) {
   return finishIndex(byId);
 }
 
+function joinedWordRank(tokens, needle) {
+  const joined = tokens.join('');
+  if (joined === needle) return 0.5;
+  let offset = 0;
+  for (let start = 0; start < tokens.length; start++) {
+    if (joined.startsWith(needle, offset)) {
+      let end = offset;
+      for (let i = start; i < tokens.length && end < offset + needle.length; i++) {
+        end += tokens[i].length;
+      }
+      if (end === offset + needle.length) return start === 0 ? 6 : 7;
+    }
+    offset += tokens[start].length;
+  }
+  return Infinity;
+}
+
 export function searchAniDbTitleIndex(index, { query, page = 1,
   pageSize = 20 } = {}) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -120,6 +137,7 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
   }
   const needle = term.toLocaleLowerCase('en');
   const words = needle.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const joinedNeedle = words.join('');
   const matches = [];
   for (const entry of index.values()) {
     let rank = Infinity;
@@ -128,9 +146,9 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
       else if (term.length === 1) continue;
       else if (alias.startsWith(needle)) rank = Math.min(rank, 1);
       else if (alias.includes(needle)) rank = Math.min(rank, 2);
-      else if (words.length > 1) {
+      else if (words.length > 1 || joinedNeedle.length >= 4) {
         const tokens = alias.match(/[\p{L}\p{N}]+/gu) ?? [];
-        if (words.every((word) => tokens.some((token) => token.startsWith(word)))) {
+        if (words.length > 1 && words.every((word) => tokens.some((token) => token.startsWith(word)))) {
           let cursor = 0;
           const ordered = words.every((word) => {
             const next = tokens.findIndex((token, index) =>
@@ -141,6 +159,8 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
           });
           rank = Math.min(rank, ordered
             ? tokens[0].startsWith(words[0]) ? 3 : 4 : 5);
+        } else if (joinedNeedle.length >= 4 && rank > 5) {
+          rank = Math.min(rank, joinedWordRank(tokens, joinedNeedle));
         }
       }
     }

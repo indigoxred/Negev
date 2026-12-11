@@ -1,4 +1,5 @@
 import { createInstallmentRequestControls } from './detail-installment-request.mjs';
+import { regularEpisodeGapLabel } from './season-request-selection.mjs';
 import { createDetailEpisodeControls } from './detail-episodes.mjs';
 import { createDetailRelated } from './detail-related.mjs';
 import { createDetailDisplay } from './detail-display.mjs';
@@ -421,6 +422,7 @@ export function createDetailController({
         }
         data.regularSeason = aggregate.regularSeason;
         data.regularSchedule = aggregate.regularSchedule;
+        data.regularEpisodeGaps = aggregate.regularEpisodeGaps;
         data.savedRegularSeason = aggregate.savedRegularSeason;
         data.savedRegularSchedule = aggregate.savedRegularSchedule;
         data.libraryPresence = aggregate.libraryPresence;
@@ -472,7 +474,10 @@ export function createDetailController({
             : headline.text.split(' · ')[0];
           if (countMatch && Number(countMatch[1]) > 0 && Number(countMatch[1]) < Number(countMatch[2])) {
             const count = Number(countMatch[2]) - Number(countMatch[1]);
-            summary.append(element('span', `${count} episode${count === 1 ? '' : 's'} with no verified Plex match`, 'availability-note'));
+            const gaps = data.kind === 'series' ? regularEpisodeGapLabel(data, count, Boolean(countMatch[3])) : null;
+            const note = gaps ? `${gaps} ${count === 1 ? 'has' : 'have'} no verified Plex match`
+              : `${count} episode${count === 1 ? '' : 's'} with no verified Plex match`;
+            summary.append(element('span', note, 'availability-note'));
           }
           summary.className = `presence ${headline.state}`;
         };

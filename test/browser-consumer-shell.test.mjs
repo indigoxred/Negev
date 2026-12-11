@@ -578,7 +578,8 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
       expression: `(() => { const action = document.querySelector('.request-action');
         return {route: location.hash, button: [...action.querySelectorAll('.primary')].find(button=>button.getClientRects().length)?.textContent,
           chosen: [...action.querySelectorAll('.season-request-row input:checked')]
-            .map(input => Number(input.closest('.season-request-row').dataset.anidbId))}; })()`,
+            .map(input => Number(input.closest('.season-request-row').dataset.anidbId)),
+          scope: action.querySelector('.request-scope-hint')?.textContent}; })()`,
     });
     const requestReview = await send('Runtime.evaluate', { returnByValue: true,
       expression: `(() => { const action = document.querySelector('.request-action');
@@ -1371,6 +1372,7 @@ test('signed-in consumer routes render real shell with search, library and reque
         response.end(JSON.stringify({ state: 'details', anidbId: 45,
           title: 'Partly available season', kind: 'series', restricted: false,
           monitorFuture: false, regularSeason: { verified: 1, total: 2 },
+          regularEpisodeGaps: { all: [2], aired: [2] },
           page: 1, total: 2, nextPage: null,
           episodes: [1, 2].map((number) => ({ id: 4500 + number,
             number, type: 'Episode', availability: number === 1 ? 'available' : 'unknown' })) }));
@@ -1476,6 +1478,7 @@ test('signed-in consumer routes render real shell with search, library and reque
           kind: 'series', restricted: false,
           monitorFuture: false, episodeCount: 4, endDate: '2020-01-01',
           regularSeason: { verified: missingLast ? 3 : 4, total: 4 },
+          ...(missingLast ? { regularEpisodeGaps: { all: [4], aired: [4] } } : {}),
           libraryPresence: { state: 'in_library', verifiedEpisodeCount: 4 },
           page: secondPage ? 2 : 1, total: 4, nextPage: secondPage ? null : 2,
           episodes: (secondPage ? [3, 4] : [1, 2]).map((number) => ({
@@ -1726,7 +1729,9 @@ test('signed-in consumer routes render real shell with search, library and reque
         { id: 44, status: 'Available · 2/2', disabled: true },
         { id: 45, status: 'Partial · 1/2', disabled: false },
       ]);
-      assert.deepEqual(mobile.requestSelection, { route: '#/title/42',
+      assert.match(mobile.requestSelection.scope, /Partly available season: Episode 2 to request/);
+      const { scope, ...requestSelection } = mobile.requestSelection;
+      assert.deepEqual(requestSelection, { route: '#/title/42',
         button: 'Request 2 seasons', chosen: [43, 45] });
       assert.deepEqual(mobile.requestSelectionReady,
         { button: 'Request 2 seasons', disabled: false });
@@ -1944,6 +1949,8 @@ test('signed-in consumer routes render real shell with search, library and reque
         join(dir, 'incomplete-paginated'));
       assert.match(incompletePaginated, /3 of 4 regular episodes verified playable in Plex/);
       assert.match(incompletePaginated, /Partial · 3\/4/);
+      assert.match(incompletePaginated, /Episode 4 has no verified Plex match/);
+      assert.match(incompletePaginated, /Show more episodes/);
       const longComplete = await dump(`${base}/#/title/97`,
         join(dir, 'long-complete'));
       assert.match(longComplete,

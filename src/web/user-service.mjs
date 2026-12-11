@@ -98,7 +98,7 @@ import { openFileBackfillCursor } from
 import { openFileProofLedger } from '../availability/file-proof-ledger.mjs';
 import { createRecordArrivalProof } from
   '../availability/record-arrival-proof.mjs';
-import { countVerifiedRegularEpisodes } from
+import { countVerifiedRegularEpisodes, summarizeRegularEpisodeGaps } from
   '../availability/regular-season-proof.mjs';
 import { episodeDisplayAvailability } from
   '../availability/episode-display-availability.mjs';
@@ -1269,6 +1269,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const regularSchedule = regularEpisodes === null ? null :
           regularEpisodeSchedule({ episodes: regularEpisodes, asOf: scheduleAsOf,
             verifiedIds });
+        const regularEpisodeGaps = summarizeRegularEpisodeGaps(regularEpisodes, verifiedIds, scheduleAsOf);
         const savedRegularSeason = regularSeason === null && cachedRegularEpisodes
           ? countVerifiedRegularEpisodes({ regularIds: index.regularIds, verifiedIds }) : null;
         const savedRegularSchedule = savedRegularSeason
@@ -1285,6 +1286,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ...(alternateEditions.length ? {alternateEditions} : {}),
           ...(regularSeason === null ? {} : { regularSeason }),
           ...(regularSchedule === null ? {} : { regularSchedule }),
+          ...(regularEpisodeGaps === null ? {} : { regularEpisodeGaps }),
           ...(savedRegularSeason === null ? {} : { savedRegularSeason, savedRegularSchedule }),
           ...(specialCoverage === null ? {} : { specialCoverage }),
           libraryPresence: { state: verifiedIds.size > 0 ? 'in_library' : 'unknown',
