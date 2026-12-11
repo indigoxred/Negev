@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
+import { openHandoffPublishQueue } from '../src/acquisition/handoff-publish-queue.mjs';
+import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
+import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
+import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
 
 for (const publishedName of [undefined, 'Show/01 [negev-0123456789abcdef01234567].mkv'])
@@ -92,3 +96,104 @@ test('bonus manifest persists its separate identity and does not enter main cont
 });
 
 test('pre-start bonus exclusions survive restart and permit a main-only physical move',async()=>{const root=await mkdtemp(path.join(tmpdir(),'negev-bonus-excluded-move-')),dbPath=path.join(root,'state.sqlite');const requests=openRequestLedger(dbPath);let acq=openAcquisitionLedger(dbPath),moves;try{const saved=requests.submit({requesterId:1,requestKey:'excluded',nowMs:1,intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[1001]}}),candidate={indexerId:7,guid:'pack'},hash='a'.repeat(40),attemptId=acq.reserve({requestId:saved.requestId,candidate,episodeIds:[1001],nowMs:2}).attemptId;const main={name:'01.mkv',size:3,episodeIds:[1001]},bonus={name:'Extras/OVA.mkv',size:4,anidbId:43,episodeIds:[2001],kind:'ova',evidence:'shoko_filename_prediction'};acq.bindPreparedTorrent({attemptId,candidate,hash,nowMs:3});acq.recordFilePlan({attemptId,hash,plannedFiles:[main],nowMs:4});acq.recordBonusPlan({attemptId,hash,files:[bonus],nowMs:5});acq.beginDispatch({attemptId,nowMs:6});acq.recordTorrent({attemptId,hash,nowMs:7});assert.equal(acq.excludeUnstartedBonuses({attemptId,names:[bonus.name],nowMs:8}).state,'excluded');acq.close();acq=openAcquisitionLedger(dbPath);assert.deepEqual(acq.getBonusPlan(attemptId),[]);assert.deepEqual(acq.getRecordedBonusPlan(attemptId).files,[]);acq.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:9});assert.equal(acq.excludeUnstartedBonuses({attemptId,names:[],nowMs:10}).reason,'bonus_exclusion_closed');moves=openPureMoveLedger(dbPath);assert.equal(moves.recordIntent({attemptId,torrentHash:hash,stagingRoot:path.join(root,'staging',hash),holdingPath:path.join(root,'holding','negev-'+attemptId+'-'+hash.slice(0,16)),files:[{...main,dev:'1',ino:'2',mtimeNs:'3'}],nowMs:10}).state,'recorded');}finally{moves?.close();acq.close();requests.close();await rm(root,{recursive:true,force:true});}});
+
+test('a verified alternate takes a private registration claim once, even across restart', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'negev-registration-alternate-')));
+  const dbPath = path.join(root, 'state.sqlite');
+  const requests = openRequestLedger(dbPath);
+  let acquisitions = openAcquisitionLedger(dbPath);
+  let moves = openPureMoveLedger(dbPath);
+  let queue = openHandoffPublishQueue(dbPath, { pureMode: true });
+  try {
+    const episodeIds = [1001];
+    const { requestId } = requests.submit({ requesterId: 1, requestKey: 'alternate',
+      nowMs: 100, intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds } });
+    const original = { indexerId: 7, guid: 'original' };
+    const hash = 'a'.repeat(40);
+    const { attemptId } = acquisitions.reserve({ requestId, candidate: original, episodeIds, nowMs: 101 });
+    acquisitions.bindPreparedTorrent({ attemptId, candidate: original, hash, nowMs: 102 });
+    acquisitions.beginDispatch({ attemptId, nowMs: 103 });
+    acquisitions.recordTorrent({ attemptId, hash, nowMs: 104 });
+    acquisitions.beginStart({ attemptId, hash, manifestDigest: 'c'.repeat(64), nowMs: 105 });
+    const holdingRoot = path.join(root, 'holding');
+    const importRoot = path.join(root, 'import');
+    async function prepare(id, torrentHash, files, bytes, nowMs) {
+      const stagingRoot = path.join(root, 'staging', torrentHash);
+      await Promise.all([stagingRoot, holdingRoot, importRoot].map(dir => mkdir(dir, { recursive: true })));
+      await writeFile(path.join(stagingRoot, files[0].name), bytes);
+      const result = await preparePureMove({ attemptId: id, torrentHash, stagingRoot, holdingRoot, importRoot,
+        files, recordIntent: intent => moves.recordIntent({ ...intent, nowMs }) });
+      assert.equal(result.state, 'prepared');
+      assert.equal(moves.markPrepared({ attemptId: id, nowMs: nowMs + 1 }).state, 'prepared');
+      return result;
+    }
+    const old = await prepare(attemptId, hash, [{ name: 'old.mkv', size: 3, episodeIds }], 'old', 106);
+    let nowMs = 108;
+    for (let i = 0; i < 2; i++) {
+      const token = queue.claimNext({ nowMs });
+      assert.equal(token.attemptId, attemptId);
+      const state = await publishPureMove({ attemptId, ledger: moves, holdingRoot, importRoot, nowMs,
+        verifyMainIdentity: true, readExtraIdentity: async () =>
+          ({ state: 'held', reason: 'registry_no_matching_digest' }) });
+      assert.equal(state.detailReason, 'registry_no_matching_digest');
+      queue.recordResult({ ...token, ...state, checkedMs: nowMs });
+      nowMs = queue.getResult(attemptId).nextDueMs;
+    }
+    // Stay clear of the next publication turn while testing reservation.
+    nowMs -= 60_000;
+    const candidate = { indexerId: 8, guid: 'verified-alternate' };
+    const preparedHash = 'b'.repeat(40);
+    const plannedFiles = [{ name: 'new.mkv', size: 3, episodeIds, registeredEd2k: ed2kBuffer(Buffer.from('new')) }];
+    assert.equal(acquisitions.inspectCandidateTargets({ requestId, candidate, episodeIds,
+      plannedFiles, preparedHash }).state, 'eligible');
+    const input = { requestId, candidate, episodeIds, preparedHash, plannedFiles,
+      claimPreparedTorrent: true, missingEvidenceObservedMs: nowMs - 2, absentTorrentHash: preparedHash,
+      absentTorrentObservedMs: nowMs - 1, stoppedRegistrationHashes: [hash], nowMs };
+    assert.equal(acquisitions.reserve({ ...input, plannedFiles: [{ name: 'unknown.mkv', size: 3, episodeIds }] }).reason, 'target_busy');
+    assert.equal(acquisitions.reserve({ ...input, preparedHash: hash, absentTorrentHash: hash }).reason, 'target_busy');
+    assert.equal(acquisitions.reserve({ ...input, stoppedRegistrationHashes: [] }).reason, 'target_busy');
+    assert.equal(acquisitions.reserve({ ...input, plannedFiles: [{ ...plannedFiles[0],
+      registeredEd2k: ed2kBuffer(Buffer.from('old')) }] }).reason, 'target_busy');
+    assert.equal(acquisitions.reserve({ ...input, missingEvidenceObservedMs: nowMs - 31_000 }).reason, 'target_busy');
+    const replacement = acquisitions.reserve(input);
+    assert.equal(replacement.state, 'reserved');
+    assert.notEqual(replacement.attemptId, attemptId);
+    assert.deepEqual(acquisitions.getAttempt(attemptId).episodeIds, episodeIds);
+
+    queue.close(); moves.close(); acquisitions.close();
+    acquisitions = openAcquisitionLedger(dbPath);
+    moves = openPureMoveLedger(dbPath);
+    queue = openHandoffPublishQueue(dbPath, { pureMode: true });
+    assert.equal(acquisitions.reserve(input).attemptId, replacement.attemptId);
+    const later = { indexerId: 9, guid: 'another-release' };
+    assert.equal(acquisitions.inspectCandidateTargets({ requestId, candidate: later, episodeIds })
+      .state, 'skip_active');
+    assert.equal(acquisitions.reserve({ ...input, candidate: later }).reason, 'replacement_attempt_exhausted');
+    assert.equal(moves.beginPublish({ attemptId, nowMs: nowMs + 1 }).reason, 'registration_replaced');
+    assert.equal(queue.claimNext({ nowMs: nowMs + 86_400_000 }).state, 'idle');
+    assert.equal(queue.retryReview({ attemptId, actorId: 2, nowMs: nowMs + 1 }).reason, 'not_in_review');
+    const late = await publishPureMove({ attemptId, ledger: moves, holdingRoot, importRoot, nowMs: nowMs + 1,
+      verifyMainIdentity: true, readExtraIdentity: async () =>
+        ({ state: 'accepted', isCorrupted: false, coverage: [{ episodeId: 1001, start: 0, end: 100 }] }) });
+    assert.equal(late.state, 'held');
+    assert.equal(await readFile(path.join(old.holdingPath, 'old.mkv'), 'utf8'), 'old');
+    await assert.rejects(stat(path.join(importRoot, path.basename(old.holdingPath))), { code: 'ENOENT' });
+
+    const id = replacement.attemptId;
+    assert.equal(acquisitions.recordFilePlan({ attemptId: id, hash: preparedHash,
+      plannedFiles, nowMs: nowMs + 2 }).state, 'planned');
+    acquisitions.beginDispatch({ attemptId: id, nowMs: nowMs + 3 });
+    acquisitions.recordTorrent({ attemptId: id, hash: preparedHash, nowMs: nowMs + 4 });
+    acquisitions.beginStart({ attemptId: id, hash: preparedHash, manifestDigest: 'd'.repeat(64), nowMs: nowMs + 5 });
+    const fresh = await prepare(id, preparedHash, plannedFiles, 'new', nowMs + 6);
+    const token = queue.claimNext({ nowMs: nowMs + 8 });
+    assert.equal(token.attemptId, id);
+    const published = await publishPureMove({ attemptId: id, ledger: moves, holdingRoot, importRoot, nowMs: nowMs + 8 });
+    assert.equal(published.state, 'published_observed');
+    assert.equal(queue.recordResult({ ...token, ...published, checkedMs: nowMs + 8 }).state, 'recorded');
+    assert.equal(await readFile(path.join(importRoot, path.basename(fresh.holdingPath), 'new.mkv'), 'utf8'), 'new');
+  } finally {
+    queue.close(); moves.close(); acquisitions.close(); requests.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

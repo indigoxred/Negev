@@ -35,6 +35,8 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
   if (typeof pureMode !== 'boolean') throw new TypeError('Invalid handoff mode');
   const handoffTable = pureMode ? 'pure_move_intents' : 'handoff_intents';
   const checksTable = pureMode ? 'pure_move_publish_checks' : 'handoff_publish_checks';
+  const notReplaced = (column) => pureMode ? `AND ${column} NOT IN (
+    SELECT attempt_id FROM acquisition_registration_replacements)` : '';
   const preparedRegistrationHold = `reason='extra_identity_unavailable' AND
     detail_reason='registry_no_matching_digest' AND attempt_id IN (
       SELECT attempt_id FROM pure_move_intents WHERE status='prepared')`;
@@ -97,7 +99,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     LEFT JOIN acquisition_request_suspensions hold ON hold.request_id=a.request_id
     LEFT JOIN ${checksTable} c ON c.attempt_id=h.attempt_id
     WHERE h.status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown') AND
-      hold.request_id IS NULL AND
+      hold.request_id IS NULL ${notReplaced('h.attempt_id')} AND
       (c.attempt_id IS NULL OR
         (c.state IN ('held','publish_unknown') AND c.next_due_ms<=?))
     ORDER BY h.attempt_id LIMIT 1`);
@@ -130,7 +132,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     ORDER BY attempt_id LIMIT ?`);
   const reviewNeeded = db.prepare(`SELECT attempt_id AS attemptId,reason,detail_reason AS detailReason,
     checked_ms AS checkedMs FROM ${checksTable}
-    WHERE state='held' AND (next_due_ms IS NULL OR ${slowRegistrationRetry}) AND attempt_id>?
+    WHERE state='held' AND (next_due_ms IS NULL OR ${slowRegistrationRetry}) AND attempt_id>? ${notReplaced('attempt_id')}
     ORDER BY attempt_id LIMIT ?`);
   const transact = (action) => {
     let begun = false;
@@ -152,7 +154,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
         table: checksTable, attemptId, actorId, nowMs, action: 'retry',
         scheduledRetryWhere: slowRegistrationRetry,
         extraWhere: `AND attempt_id IN (SELECT attempt_id FROM ${handoffTable}
-          WHERE status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown'))` });
+          WHERE status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown')) ${notReplaced('attempt_id')}` });
     },
     claimNext({ nowMs = Date.now() } = {}) {
       if (!validTime(nowMs)) throw new TypeError('Invalid publish clock');

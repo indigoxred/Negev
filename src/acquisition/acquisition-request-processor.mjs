@@ -32,7 +32,7 @@ const validReason = (value) => typeof value === 'string' &&
 export function createAcquisitionRequestProcessor({ readRequest,
   discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup, readRegisteredIdentity,
   recordDecision,
-  readPublicCoverage, inspectCandidateTargets, readRecoveredTargets,
+  readPublicCoverage, inspectCandidateTargets, readRecoveredTargets, listRegistrationHoldHashes,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
@@ -49,6 +49,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       (readPublicCoverage !== undefined && typeof readPublicCoverage !== 'function') ||
       (inspectCandidateTargets !== undefined &&
         typeof inspectCandidateTargets !== 'function') ||
+      (listRegistrationHoldHashes !== undefined && typeof listRegistrationHoldHashes !== 'function') ||
       (readRecoveredTargets !== undefined &&
         typeof readRecoveredTargets !== 'function') ||
       (readRelatedTitles !== undefined &&
@@ -213,6 +214,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       !exactAvailable.has(id) && !uncertainOwned.has(id) && !packOwned.has(id));
     if (missingIds.length === 0) return held(pendingCoverage.size || packOwned.size
       ? 'availability_check_pending' : 'availability_unverified');
+    const registrationTarget = !pinned && !anchorWithoutExtras && missingIds.length === 1 &&
+      listRegistrationHoldHashes?.({ requestId, episodeIds: missingIds }).length ? missingIds : null;
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
     const searchStartedMs = now();
@@ -519,7 +522,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
-            ? { registeredEpisodeIds: pinned.preview.episodeIds } : {}),
+            ? { registeredEpisodeIds: pinned.preview.episodeIds } :
+              registrationTarget ? { registeredEpisodeIds: registrationTarget } : {}),
           ...(!pinned && exactAvailable.size && (request.linkedExtraWork ||
             !request.monitorFuture && request.episodeIds.length <= 30 &&
               request.episodeIds.length - exactAvailable.size === 1)
@@ -611,7 +615,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (inspectCandidateTargets) {
         let claim;
         try { claim = await inspectCandidateTargets({ requestId, candidate,
-          episodeIds: preview.episodeIds }); }
+          episodeIds: preview.episodeIds, plannedFiles: preview.files, preparedHash: preview.torrentHash }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
         preview={...preview,unsentReplacements:claim?.unsentReplacements??[]};
         if (claim?.state === 'skip_active') continue;
@@ -809,7 +813,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const usesSavedSeasonScope = registered && selected.preview.episodeIds.length === 1 &&
       !canSearchRegisteredPack(savedRequest, detail) && detail.episodes.some(episode =>
         episode.id === selected.preview.episodeIds[0] && episode.type === 'Episode');
-    const dispatchRequest = usesSavedSeasonScope ? savedRequest : request;
+    const dispatchRequest = registrationTarget ? selectedRequest : usesSavedSeasonScope ? savedRequest : request;
     const regularPack = registered && !canSearchRegisteredPack(dispatchRequest, detail);
     // A partition requires the original descriptor and fresh independent
     // installment evidence. The submission boundary re-derives it from both.
