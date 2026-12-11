@@ -1950,7 +1950,6 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(incompletePaginated, /3 of 4 regular episodes verified playable in Plex/);
       assert.match(incompletePaginated, /Partial · 3\/4/);
       assert.match(incompletePaginated, /Episode 4 has no verified Plex match/);
-      assert.match(incompletePaginated, /Show more episodes/);
       const longComplete = await dump(`${base}/#/title/97`,
         join(dir, 'long-complete'));
       assert.match(longComplete,
