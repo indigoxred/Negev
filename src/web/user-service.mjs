@@ -746,7 +746,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
-        offlineLookup: ({ filename }) => metadata.run(() => previewOfflineRelease({
+        offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
           filename, fetchImpl })),
         readVideoExtensions: () => metadata.run(() => readShokoVideoExtensions({

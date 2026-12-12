@@ -333,12 +333,12 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
           seasonalProofFiles.length ? 'related_installment_mismatch' : 'release_title_mismatch');
     }
     const proofFiles = allFilenameProof ? selectedFiles : seasonalProofFiles;
-    const budget = proofFiles.length > 50 ? createReadDeadline() : null;
+    const budget = createReadDeadline();
     for (const file of proofFiles) {
       if (file.episodeIds.length !== 1) return held('release_title_mismatch');
       const filename = basename(file.name);
       let preview;
-      try { preview = budget ? await budget.read(() => offlineLookup({ filename })) : await offlineLookup({ filename }); }
+      try { preview = await budget.read(signal => offlineLookup({ filename }, signal)); }
       catch { return held('provider_unavailable'); }
       if (budget?.expired) return held('metadata_reader_busy');
       const evaluated = evaluateOfflinePreview(preview, { animeId: request.anidbId,

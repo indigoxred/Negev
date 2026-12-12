@@ -339,8 +339,8 @@ export async function previewRequestCandidate({ requestId, candidate,
         continue;
       }
       let result = offlineCache?.get(filename);
-      if (!result) {
-        try { result = await budget.read(() => offlineLookup({ filename })); }
+      if (!result && !filenameProviderUnavailable) {
+        try { result = await budget.read(signal => offlineLookup({ filename }, signal)); }
         catch { result = { status: 0 }; }
         offlineCache?.set(filename, result);
       }
