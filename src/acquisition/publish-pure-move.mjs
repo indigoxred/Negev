@@ -160,6 +160,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   // Every pinned digest still has to match before publication.
   checkedFiles.sort((a, b) => Number(Boolean(a.registeredEd2k)) - Number(Boolean(b.registeredEd2k)));
   const witnesses = [];
+  const registrations = [];
   for (const file of checkedFiles) {
     if (file.registeredEd2k !== undefined && !validRegisteredEd2k(file.registeredEd2k)) return held('manifest_changed');
     const pathname = path.join(manifest.holdingPath, ...publishedFileName(file).split('/'));
@@ -204,6 +205,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
             ? identity.reason : identity?.state !== 'accepted' ? 'identity_result_unavailable'
               : identity.isCorrupted !== false ? 'corruption_status_unverified' : 'invalid_episode_coverage');
         }
+        if (file.scope !== 'bonus') registrations.push({name:file.name,ed2k});
       }
       witnesses.push({ pathname, stat });
     } catch (error) {
@@ -212,7 +214,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   }
   if (checkedFiles.length && !await inspectPureMoveTree(manifest.holdingPath, manifest.files)) return held('manifest_changed');
   if (checkedFiles.length && signal?.aborted) return held('service_stopping');
-  const begin = ledger.beginPublish({ attemptId, nowMs });
+  const begin = ledger.beginPublish({ attemptId, nowMs, registrations });
   if (begin?.state !== 'publish_unknown') return held('publish_outcome_unknown');
   try {
     // The holding parent is private. Each nested directory must be traversable

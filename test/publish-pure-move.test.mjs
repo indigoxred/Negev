@@ -386,3 +386,15 @@ test('the registered byte check still guards a shortened physical file', async (
     }, [{ name, size: 3, episodeIds: [1002], registeredEd2k: digest }]);
   }
 });
+
+test('authoritative full coverage supplies the recovery digest to publication',async()=>
+  withPrepared(async ({ledger,holdingRoot,importRoot})=>{
+    const begin=ledger.beginPublish;
+    let captured;
+    ledger.beginPublish=input=>{captured=input.registrations;return begin(input)};
+    const result=await publishPureMove({attemptId:7,ledger,holdingRoot,importRoot,nowMs:100,
+      verifyMainIdentity:true,readExtraIdentity:async()=>({state:'accepted',isCorrupted:false,
+        coverage:[{episodeId:1001,start:0,end:100}]})});
+    assert.equal(result.state,'published_observed');
+    assert.deepEqual(captured,[{name:'Show/01.mkv',ed2k:ed2kBuffer(Buffer.from('abc'))}]);
+  }));

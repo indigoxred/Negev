@@ -613,7 +613,7 @@ for (const scenario of ['old_first','incoming_first','only_old_public','offline_
 
 async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 12,
   episodesPerFile = 1,
-  physicalFileCount = 1, publishedName } = {}) {
+  physicalFileCount = 1, publicationProof = false, publishedName } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-rescan-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -657,7 +657,8 @@ async function fixture({ policyBeforeAttempt = true, publishedMs = 209, count = 
       `negev-${attemptId}-${hash.slice(0, 16)}`),
     files, nowMs: 206 });
   moves.markPrepared({ attemptId, nowMs: 207 });
-  moves.beginPublish({ attemptId, nowMs: 208 });
+  moves.beginPublish({ attemptId, nowMs: 208, registrations: publicationProof ?
+    files.map((file,i)=>({name:file.name,ed2k:ed2kBuffer(Buffer.alloc(file.size,i+1))})) : [] });
   moves.markPublished({ attemptId, nowMs: publishedMs });
   rescan ??= openShokoRescanLedger(dbPath);
   return { root, dbPath, acquisition, moves, rescan, attemptId, files,
@@ -1143,23 +1144,37 @@ for (const variant of ['exact', 'different bytes', 'competing ID', 'source still
   });
 }
 
-for(let [count,delayed] of [[1,false],[2,false],[3,false],[2,true],[25,false]]){
-await test(`relocated pack ${count} delayed=${delayed}`,async()=>{
-const x=await fixture({count,physicalFileCount:count});let ledger=x.rescan;
+const positions = [12,25].flatMap(n=>Array.from({length:n},(_,i)=>[n,false,i]));
+for(let [count,delayed,mixed='all'] of [[1,false],[2,false],[3,false],[2,true],[25,false],
+  ...positions,[25,false,'none'],[25,true,0],[25,false,'even'],[12,false,'even']]){
+await test(`relocated pack ${count} delayed=${delayed} moved=${mixed}`,async()=>{
+const x=await fixture({count,physicalFileCount:count,publicationProof:true});let ledger=x.rescan;
 try{
 await mkdir(path.join(x.root,'Anime'));let files=[],reads=[],hashes=[];
 for(let [i,v] of x.files.entries()){
 let b=path.basename(v.name),p=path.join(x.root,'Anime',b),data=Buffer.alloc(v.size,i+1);
-await writeFile(p,data);await utimes(p,1700000000,1700000000);hashes.push(ed2kBuffer(data));
+const original=path.join(x.root,i?'original-'+(i+1)+'.mkv':'original.mkv');
+if(mixed==='all'||mixed===i||(mixed==='even'&&i%2===0)){
+  await writeFile(p,data);await utimes(p,1700000000,1700000000);await rm(original);
+}else await rename(original,p);
+hashes.push(ed2kBuffer(data));
 files.push({ID:i+81,Size:v.size,Locations:[{AbsolutePath:'/pure/Anime/'+b,IsAccessible:true}],SeriesIDs:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:1001+i}]}]})}
-for(let i=0;i<count;i++)await rm(path.join(x.root,i?'original-'+(i+1)+'.mkv':'original.mkv'));
+
 let result;
 for(let j=0;j<75;j++){let nowMs=1000000+j*60000;let [item]=ledger.listDue({nowMs});if(!item)break;
-item.manifest.files.forEach((v,i)=>v.registeredEd2k=hashes[i]);
+assert.deepEqual(item.manifest.files.map(v=>v.registeredEd2k),hashes);
 result=await runShokoRescan({item,ledger,nowMs,importRoot:path.join(x.root,'Import'),shokoMount:{localRoot:x.root,appRoot:'/pure'},readQueue:async()=>({state:'queue_idle_unverified'}),readFile:async({sourcePath})=>files.filter(f=>'/'+path.basename(f.Locations[0].AbsolutePath)===sourcePath),findFileIds:async({episodeId})=>[episodeId-920],readFileById:async({fileId})=>files[fileId-81],rescan:async()=>assert.fail(),verifyPlex:async({fileId,storageKey})=>{reads.push(fileId);return delayed&&j<5&&fileId===81?{state:'unknown'}:{state:'available',fileId,proof:{fileId,storageKey}}}});
-if(j===0){ledger.close();ledger=openShokoRescanLedger(x.dbPath)}
+if(j===0||mixed!=='all'){ledger.close();ledger=openShokoRescanLedger(x.dbPath)}
 }
 assert.equal(result.state,'linked');assert.equal(new Set(reads).size,count);if(delayed)assert.ok(reads.indexOf(82)<4);assert.ok(reads.length<=count*3+8);
 }finally{if(ledger!==x.rescan)ledger.close();if(ledger===x.rescan)await x.close();else{x.moves.close();x.acquisition.close();await rm(x.root,{recursive:true,force:true})}}
 });
 }
+test('a review preserves digest work but clears prior nomination progress',async()=>{
+  const x=await fixture({count:1});
+  try{
+    const digests=[[0,{name:'sample'}]];
+    x.rescan.endAttempt({attemptId:x.attemptId,review:true,nowMs:1000000,digests});
+    assert.deepEqual(x.rescan.getSweep(x.attemptId),{fileIndex:0,digests});
+  }finally{await x.close()}
+});

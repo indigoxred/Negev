@@ -82,6 +82,7 @@ export function openPureMoveLedger(dbPath) {
       files_json TEXT NOT NULL,
       observed_ms INTEGER NOT NULL CHECK(observed_ms>=0)
     ) STRICT`);
+    installRegistrations(db);
     db.exec(`CREATE TABLE IF NOT EXISTS pure_move_pending_digests (
       attempt_id INTEGER NOT NULL REFERENCES pure_move_intents(attempt_id) ON DELETE CASCADE,
       file_name TEXT NOT NULL,
@@ -202,7 +203,7 @@ export function openPureMoveLedger(dbPath) {
           ? { state: 'prepared' } : held('move_state_conflict');
       });
     },
-    beginPublish({ attemptId, nowMs }) {
+    beginPublish({ attemptId, nowMs, registrations = [] }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid publish state');
       return transact(() => {
         const row = get.get(attemptId);
@@ -214,9 +215,13 @@ export function openPureMoveLedger(dbPath) {
         if (row.status === 'publish_unknown') {
           return { state: 'publish_unknown', sendNow: false };
         }
-        return transition.run('publish_unknown', nowMs, attemptId, 'prepared').changes === 1
-          ? { state: 'publish_unknown', sendNow: true }
-          : held('move_state_conflict');
+        if (transition.run('publish_unknown', nowMs, attemptId, 'prepared').changes !== 1)
+          return held('move_state_conflict');
+        if (registrations.length) {
+          db.prepare('INSERT INTO pure_move_registrations VALUES (?,?,?)')
+            .run(attemptId,row.manifestDigest,JSON.stringify(registrations));
+        }
+        return { state: 'publish_unknown', sendNow: true };
       });
     },
     markPublished({ attemptId, nowMs }) {
@@ -273,3 +278,5 @@ export function openPureMoveLedger(dbPath) {
     close() { db.close(); },
   };
 }
+
+import { installRegistrations } from './publication-registration.mjs';
