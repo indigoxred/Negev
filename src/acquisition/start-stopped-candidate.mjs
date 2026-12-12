@@ -145,7 +145,7 @@ export async function startStoppedCandidate(options) {
           if (file.episodeIds.length !== 1) return held('related_installment_mismatch');
           const filename = posix.basename(file.name);
           let preview;
-          try { preview = await deadline.read(() => offlineLookup({ filename })); }
+          try { preview = await deadline.read(signal => offlineLookup({ filename }, signal)); }
           catch (error) { return heldAfter(error, 'provider_unavailable'); }
           if (deadline.expired) return held('metadata_reader_busy');
           const checked = evaluateOfflinePreview(preview, { filename,
@@ -461,7 +461,8 @@ export async function startStoppedCandidate(options) {
   if (refreshedAccess?.state === 'held') return refreshedAccess;
   const predecessors = ledger.getPublishedReplacementPredecessors?.(attemptId) ?? [];
   if (predecessors.length) {
-    const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl,
+    const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl, saveRoot,
+      privateHashes:ledger.privateReplacementHashes?.(attemptId)??[],
       sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
     if (downloader) return downloader;
   }

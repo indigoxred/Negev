@@ -264,7 +264,7 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
     saved = group;
     for (const { input } of rows) input.checked = false;
     setManualReview(false);
-    receiptSlot.replaceChildren(renderSeasonExtrasReceipt(element, group, `Request group #${group.id} saved`));
+    receiptSlot.replaceChildren(renderSeasonExtrasReceipt(element, group, group.outcome==='cancelled'?'Earlier request cancelled. Select again to make a new request.':group.outcome==='partially_cancelled'?'Earlier request partly cancelled. Review the items below.':group.outcome==='available'?'Already available':`Request group #${group.id} saved`));
     updateInputs();
   }
 

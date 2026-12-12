@@ -116,3 +116,9 @@ test('title relevance survives Manual and initial Auto sorting before the three-
  const result=await service.auto(id,begun.control.revision);
  assert.equal(result.control.phase,'chosen');assert.equal(result.control.selection.candidate.guid,'right');
 }));
+
+test('expired during Auto inspection returns a safe hold',()=>fixture(async({service,id,advance,setInspectHook})=>{
+ setInspectHook(async()=>advance(600101));
+ const begun=service.begin(id,'auto',service.snapshot(id).revision);
+ assert.equal((await service.auto(id,begun.control.revision)).reason,'release_search_expired');
+}));

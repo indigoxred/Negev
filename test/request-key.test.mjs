@@ -58,3 +58,9 @@ test('a successful acknowledgement clears only its matching key and permits the 
  keys.rejected(scope,{reason:'request_cancelled'});assert.equal(keys.pending(scope),submitted);
  keys.saved(scope,submitted);assert.notEqual(keys.pending(scope),submitted);
 });
+
+test('unavailable storage preserves the same pending key until acknowledged',()=>{
+ let sequence=0;const fail=()=>{throw Error('blocked')};
+ const keys=createRequestKeyStore({storage:{getItem:fail,setItem:fail,removeItem:fail},createKey:()=>String(++sequence)});
+ const scope={userId:7,anidbId:1};assert.equal(keys.pending(scope),keys.pending(scope));keys.saved(scope,'1');assert.equal(keys.pending(scope),'2');
+});

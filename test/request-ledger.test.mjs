@@ -530,3 +530,13 @@ test('paused watch has an actionable hold and enabling its owner retains the sin
   assert.equal(db.prepare('SELECT count(*) n FROM requests').get().n,1);
  }finally{db.close();ledger.close()}
 }));
+
+test('an Auto episode request can reuse only the same member’s unfinished season',()=>withPath(async p=>{
+ const ledger=openRequestLedger(p);
+ try{
+ const parent=ledger.submit({requesterId:7,requestKey:'watch',intent,nowMs:100});
+ const one={requesterId:7,requestKey:'single',intent:{...intent,monitorFuture:false,episodeIds:[1002]},reuseActiveEpisode:true,nowMs:101};
+ for(let i=0;i<2;i++){const r=ledger.submit(one);assert.equal(r.requestId,parent.requestId);assert.deepEqual(r.targetIds,parent.targetIds.slice(1))}
+ assert.notEqual(ledger.submit({...one,requesterId:8}).requestId,parent.requestId);
+ }finally{ledger.close()}
+}));

@@ -145,7 +145,7 @@ export function projectEpisodeEdition(detail, edition, { selectedIds, request=fa
 }
 
 export function indexEpisodeEdition(index, edition) {
-  if (!index || !edition ||
+  if (!index || !edition || !edition.episodeIds.every(id=>index.alternateIds?.includes(id)) ||
       JSON.stringify(index.regularIds)!==JSON.stringify(edition.canonical.map(row=>row[0]))) return index;
   const episodes=edition.episodes.map((row,index)=>({...row,type:'Episode',number:index+1}));
   const alternateIds=index.alternateIds?.filter(id=>!edition.episodeIds.includes(id));
@@ -173,6 +173,11 @@ export function openEpisodeEditions(dbPath) {
       const known=get(detail.anidbId);
       const rows=rowsForEdition(detail,known);
       const reliable=rows ? {...known,episodes:rows} : deriveEpisodeEdition(detail,proofs);
+      if (!reliable && known && detail.state==='details' && detail.complete===true &&
+          detail.page===1 && detail.nextPage===null && detail.total===detail.episodes.length) {
+        db.prepare('DELETE FROM public_episode_editions WHERE anidb_id=? AND edition_json=?')
+          .run(detail.anidbId,JSON.stringify(known));
+      }
       if (reliable && JSON.stringify(reliable)!==JSON.stringify(known)) {
         save.run(detail.anidbId,JSON.stringify(reliable));
       }

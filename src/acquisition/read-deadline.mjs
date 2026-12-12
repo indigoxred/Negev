@@ -13,10 +13,11 @@ export function createReadDeadline(maxElapsedMs = 30_000) {
       if (expired || remaining <= 0) { expired = true; return null; }
       let timer;
       const timeout = Symbol('deadline');
+      const controller = new AbortController();
       try {
-        const value = await Promise.race([Promise.resolve().then(callback),
+        const value = await Promise.race([Promise.resolve().then(() => callback(controller.signal)),
           new Promise(resolve => { timer = setTimeout(() => resolve(timeout), remaining); })]);
-        if (value === timeout || performance.now() >= deadline) { expired = true; return null; }
+        if (value === timeout || performance.now() >= deadline) { expired = true; controller.abort(); return null; }
         return value;
       } finally { clearTimeout(timer); }
     },

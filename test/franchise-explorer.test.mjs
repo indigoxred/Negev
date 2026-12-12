@@ -220,3 +220,19 @@ test('one unavailable related title does not block later franchise expansion', (
   assert.deepEqual(view.items().map((item) => item.anidbId), [10, 20, 30]);
   assert.throws(() => view.skip(999));
 });
+
+test('bounded relations preserve valid links at capacity and rotate partial sources',async()=>{
+ const view=createFranchiseExplorer({anidbId:1,title:'Root'});
+ const read=async anidbId=>({state:'related_titles',completeness:'unproven',anidbId,incomplete:true,items:[{anidbId:2,title:'B',relation:'Sequel'}]});
+ for(let i=0;i<2;i++)await expandFranchiseBatch({explorer:view,read,maxReads:1});
+ assert.equal(view.next().anidbId,2);
+ const full=createFranchiseExplorer({anidbId:1,title:'Root'});
+ await expandFranchiseBatch({explorer:full,read:async id=>({...await read(id),incomplete:false,items:Array.from({length:50},(_,i)=>({anidbId:i+2,title:'Title',relation:'Sequel'}))})});
+ assert.equal(full.items().length,50);assert.equal(full.next(),null);assert.equal(full.limited(),true);
+});
+test('pending related detail is retried, abandoned reads stop',async()=>{
+ const {createRelatedDetailCache}=await import('../src/web/public/franchise-explorer.mjs');
+ let n=0,active=true;
+ const cache=createRelatedDetailCache({shouldContinue:()=>active,read:async anidbId=>({anidbId,state:++n===1?'detail_pending':'details'})});
+ await cache.get(1);assert.equal((await cache.get(1)).state,'details');active=false;await cache.get(2);assert.equal(n,2);
+});

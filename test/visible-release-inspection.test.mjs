@@ -21,3 +21,11 @@ test('a queued row scrolled out of view waits until it becomes visible again',as
  f.q.observe(a,()=>new Promise(r=>{calls.push('a');release=r;}));f.q.observe(b,async()=>calls.push('b'));
  f.visible(a);f.visible(b);await tick();f.hidden(b);release();await tick();assert.deepEqual(calls,['a']);f.visible(b);await tick();assert.deepEqual(calls,['a','b']);f.q.clear();
 });
+
+test('explicit inspection gets the next slot ahead of visible rows',async()=>{
+ const f=fixture(),a={},b={},calls=[];let release;
+ f.q.observe(a,async()=>{calls.push('a');await new Promise(r=>release=r)});
+ f.q.observe(b,async()=>calls.push('b'));f.visible(a);f.visible(b);await tick();
+ const task=f.q.explicit(async()=>calls.push('pick'));
+ release();await task;await tick();assert.deepEqual(calls,['a','pick','b']);f.q.clear();
+});

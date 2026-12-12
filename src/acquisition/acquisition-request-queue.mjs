@@ -481,7 +481,7 @@ export function openAcquisitionRequestQueue(dbPath,
   const wakeMetadata = db.prepare(`UPDATE acquisition_request_checks
     SET next_due_ms=? WHERE request_id=? AND state='held'
       AND reason='shoko_metadata_missing' AND next_due_ms>?`);
-  const pendingMetadata = db.prepare(`SELECT r.id AS requestId,
+  const pendingMetadata = db.prepare(`SELECT r.id AS requestId,r.anidb_id AS anime,
       CASE WHEN ${changedRequestScopeSql} OR c.scan_target_count IS NOT NULL AND c.scan_target_count<>
         (SELECT COUNT(*) FROM request_targets rt2 WHERE rt2.request_id=r.id)
         THEN 0 ELSE c.next_due_ms END AS nextDueMs
@@ -684,8 +684,11 @@ export function openAcquisitionRequestQueue(dbPath,
         // Bring those rows forward once while retaining their original age.
         advanceLegacyMetadata.run(nowMs, nowMs + METADATA_SHORT_RETRY_MS,
           nowMs + METADATA_SHORT_RETRY_MS);
-        return pendingMetadata.all(...(allowedAnidbIds ?? []), limit)
-          .map((row) => ({ ...row }));
+        return pendingMetadata.all(...(allowedAnidbIds ?? []), 32)
+          .filter(row => (!ownershipGate || ownershipGate.status(row.anime) === 'eligible') &&
+            (row.nextDueMs > nowMs || fresh.get(row.requestId, nowMs,
+              ...(hasRequestDate ? [nowMs] : []), ...(allowedAnidbIds ?? []), nowMs)))
+          .slice(0,limit).map(({requestId,nextDueMs}) => ({requestId,nextDueMs}));
       });
     },
     wakeRecognitionRecovery({ requestId, nowMs }) {

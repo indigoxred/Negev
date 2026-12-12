@@ -29,3 +29,9 @@ test('rejects malformed IDs, non-images and oversized responses', async () => {
       'content-type': 'image/png', 'content-length': '2000001' } }) });
   assert.equal(huge.state, 'unavailable');
 });
+
+test('poster outages are distinct from a definite missing image',async()=>{
+ for (const [status,state] of [[404,'unavailable'],[503,'temporary'],[429,'temporary']]) {
+   assert.equal((await readShokoPoster({...config,uid,fetchImpl:async()=>new Response(null,{status})})).state,state);
+ }
+});

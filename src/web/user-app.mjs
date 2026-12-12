@@ -889,6 +889,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(404).send();
     }
     const result = await readPoster({ uid: request.params.uid });
+    if (result?.state === 'temporary') return reply.header('Retry-After', '3').code(503).send();
     if (result?.state !== 'image' ||
         !['image/jpeg', 'image/png', 'image/webp'].includes(result.type) ||
         !Buffer.isBuffer(result.bytes) || result.bytes.length > 2_000_000) {
@@ -1156,6 +1157,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(503).send({ error: 'Title checks unavailable' });
     }
     return { state: result.state, generation: result.generation,
+      ...(Number.isSafeInteger(result.retryAtMs)?{retryAtMs:result.retryAtMs}:{}),
       totalCount: result.totalCount, checkedCount: result.checkedCount,
       recentAvailableCount: result.recentAvailableCount,
       ...(Number.isSafeInteger(result.runAvailableCount) ? {runAvailableCount:result.runAvailableCount} : {}),

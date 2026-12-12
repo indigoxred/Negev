@@ -319,3 +319,13 @@ for (const mode of ['auto', 'manual']) {
     assert.equal(requests.getReleaseControl(request.id).mode, mode);
   });
 }
+
+test('cancelled group replay has an explicit outcome and never requeues',async t=>{
+ const {submit,requests,now}=await fixture(t);
+ const body={...payload,includeSeason:false,extras:payload.extras.slice(0,1)};
+ const original=(await submit(body)).json();
+ const requestId=original.group.extras[0].requestId;
+ assert.equal(requests.cancelRequest({requesterId:1,requestId,nowMs:now()+1}).state,'cancelled');
+ const replay=(await submit(body)).json();
+ assert.equal(replay.group.outcome,'cancelled');assert.equal(replay.group.extras[0].requestId,requestId);
+});

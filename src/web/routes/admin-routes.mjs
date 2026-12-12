@@ -78,8 +78,11 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     }
     return { state: 'review', nextAfterAttemptId: result.nextAfterAttemptId,
       items: result.items.map(({ attemptId, requestId, anidbId,
-        stage, reason, observedMs, title, englishTitle }) =>
+        stage, reason, observedMs, title, englishTitle, diagnostics }) =>
         ({ attemptId, requestId, anidbId, stage, reason, observedMs,
+          ...(Number.isSafeInteger(diagnostics?.episodeId) ? { diagnostics: {
+            episodeId: diagnostics.episodeId, run: diagnostics.run, nextDueMs: diagnostics.nextDueMs,
+            canSearch: diagnostics.canSearch === true } } : {}),
           title: typeof title === 'string' && title.trim() && title.length <= 500 &&
             !/[\x00-\x1f\x7f]/.test(title) ? title : `Anime ${anidbId}`,
           englishTitle: typeof englishTitle === 'string' && englishTitle.trim() &&
@@ -101,7 +104,7 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
         !allowedBody(request.body, ['stage', 'action']) ||
         Object.keys(request.body).length !== 2 ||
         !['start_hold', 'import_hold', 'removal_hold'].includes(stage) ||
-        !['retry', 'release'].includes(action) ||
+        !['retry', 'release', 'alternative'].includes(action) || (action === 'alternative' && stage !== 'import_hold') ||
         (action === 'release' && stage !== 'start_hold')) {
       return reply.code(400).send({ error: 'Invalid review action' });
     }
@@ -112,11 +115,12 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     try {
       const actorId=request.negevUser.id;
       result = await reviewOperationalItem({ stage, attemptId, action, actorId,
-        ...(stage === 'removal_hold' || action === 'release' ? { authorizeAction: () => {
+        ...(stage === 'removal_hold' || action !== 'retry' ? { authorizeAction: () => {
           const user=currentUser(request);
           return user?.id===actorId && user.role==='admin';
         } } : {}) });
     } catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Review actions unavailable' }); }
+    if (result?.state === 'search_scheduled' && action === 'alternative') return {state:'search_scheduled'};
     if (result?.state === 'retry_scheduled') return { state: 'retry_scheduled' };
     if (stage === 'removal_hold' && ['retired_prestart_mismatch','retired_stalled'].includes(result?.state)) return {state:'removal_confirmed'};
     if (result?.state === 'retired_prestart_mismatch') return { state: 'released' };

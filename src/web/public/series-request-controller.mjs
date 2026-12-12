@@ -114,7 +114,7 @@ export function createSeriesRequestController(detailView) {
   extrasSelection.hidden = true;
   extrasSelection.setAttribute('role', 'status');
   extrasSelection.append(extrasCount, extrasPlan);
-  action.append(chooser, scopeHint, extras.chooser, extrasSelection, review, ...(modeActions?[modeActions.element]:[]),
+  action.append(chooser, scopeHint, element('p','Auto-Pick saves your request. Manual Pick previews releases. Extras and titles awaiting details are saved before release selection.','muted'), extras.chooser, extrasSelection, review, ...(modeActions?[modeActions.element]:[]),
     extras.manualReview, submit, feedback, extras.receiptSlot, view);
   const reviewSaved=element('button','Review saved requests','quiet');reviewSaved.type='button';reviewSaved.hidden=true;
   reviewSaved.addEventListener('click',()=>deliverReviews());
@@ -127,8 +127,11 @@ export function createSeriesRequestController(detailView) {
     if(saving||!state.releaseSearch||!isCurrentDetail()||!pendingReviewJobs.size)return;
     const jobs=[...pendingReviewJobs.values()];pendingReviewJobs.clear();reviewSaved.hidden=true;action.close();void openSavedReleaseRequests(jobs,'auto');
   }
-  const selectedRows = () => [...rows.values()].filter((row) =>
-    row.input.checked && row.detail?.kind === 'series' && row.status?.selectable && !row.requested);
+  const eligible = row => !row.element.hidden && row.detail?.kind==='series' &&
+    row.status?.selectable && !row.requested &&
+    !(state.showChinese===false && row.detail.chineseProduction) &&
+    !(state.showAdult===false && (row.detail.adult||row.detail.restricted));
+  const selectedRows = () => extrasOnly ? [] : [...rows.values()].filter(row=>row.input.checked && eligible(row));
   const refresh = () => {
     const selected = selectedRows();
     const current = rows.get(item.anidbId);
@@ -154,8 +157,7 @@ export function createSeriesRequestController(detailView) {
         'Save separate requests for the season and each selected extra.';
     }
     closePopup.disabled=saving;
-    const selectable = [...rows.values()].filter((row) =>
-      row.detail?.kind === 'series' && row.status?.selectable && !row.requested);
+    const selectable = [...rows.values()].filter(row=>eligible(row)&&!row.alternative);
     const presentation = seasonTriggerPresentation([...rows.values()],
       item.anidbId, family.next() !== null);
     const currentMonitored = rows.get(item.anidbId)?.futureEpisodesMonitored === true;
@@ -180,18 +182,18 @@ export function createSeriesRequestController(detailView) {
       !canOpenSeasonRequest([...rows.values()], family.next() !== null));
     selectAll.disabled = saving || selectable.length === 0 || useGroup;
     selectAll.textContent = selectable.length > 0 && selectable.every((row) => row.input.checked)
-      ? 'Clear selection' : 'Select all shown';
+      ? 'Clear selection' : [...rows.values()].some(row=>row.alternative) ? 'Select main seasons' : 'Select all shown';
     for (const row of rows.values()) {
-      row.input.disabled = saving || row.requested || row.detail?.kind !== 'series' || !row.status?.selectable ||
+      row.input.disabled = saving || !eligible(row) ||
         (useGroup && row !== anchor);
       if (row.input.disabled && !saving) row.input.checked = false;
     }
     submit.disabled = saving || (extrasOnly ? !useGroup : selected.length === 0) ||
       (useGroup && !extras.requestSelection(selectedExtras).valid);
-    const waitingForRelease = (!useGroup || extrasOnly) && selected.every(row => row.status?.state === 'upcoming') &&
+    const waitingForRelease = (selected.length>0||selectedExtras.length>0) && (!useGroup || extrasOnly) && selected.every(row => row.status?.state === 'upcoming') &&
       selectedExtras.every(extra => extra.availability === 'upcoming');
     if(modeActions){modeActions.auto.disabled=submit.disabled;modeActions.manual.disabled=submit.disabled||waitingForRelease;
-      modeActions.manual.title=waitingForRelease?'Manual picking starts when episodes are released.':'';}
+      modeActions.manual.title=!selected.length&&!selectedExtras.length?(extrasOnly?'Choose an extra.':'Choose a season.'):waitingForRelease?'Manual picking starts when episodes are released.':'';}
     if (!state.releaseSearch) extras.setManualReview(false);
     submit.textContent = saving ? 'Saving requests…' : extrasOnly ? 'Request selected extras' :
       useGroup ? 'Request season and extras' : reviewing ? 'Confirm request' :
@@ -203,6 +205,12 @@ export function createSeriesRequestController(detailView) {
   };
   const updateRow = (row, detail) => {
     row.detail=detail;
+    row.element.dataset.chineseProduction=String(detail?.chineseProduction===true);
+    row.element.dataset.adult=String(detail?.adult===true||detail?.restricted===true);
+    if(detail?.state==='details'){
+      row.alternative ||= row.anidbId!==item.anidbId && /^(ova|ona|web|movie|tv special)$/i.test(detail.format??'');
+      if(state.showChinese===false&&detail.chineseProduction || state.showAdult===false&&(detail.adult||detail.restricted))row.element.hidden=true;
+    }
     if(detail?.state==='details' && (detail.originalTitle || detail.title)) {
       row.title=detail.originalTitle||detail.title;
       row.englishTitle=detail.englishTitle;
@@ -222,7 +230,7 @@ export function createSeriesRequestController(detailView) {
       ? { state: 'watching', text: watchText,
         selectable: false } : status;
     row.statusText.textContent = row.futureEpisodesMonitored
-      ? watchText : row.requested ? 'Requested' : status.text;
+      ? watchText : row.requested ? 'Requested' : (row.alternative?'Separate work · ':'')+status.text;
     row.count.textContent = Number.isSafeInteger(detail?.regularSeason?.total) &&
       detail.regularSeason.total > 0
       ? `${detail.regularSeason.total} episodes` : '';
@@ -231,14 +239,14 @@ export function createSeriesRequestController(detailView) {
   const pending = [];
   let active = 0;
   const drain = () => {
-    while (active < 3 && pending.length > 0) {
+    while (isCurrentDetail() && active < 3 && pending.length > 0) {
       const row = pending.shift();
       active++;
       void (async () => {
         try {
           const detail = await relatedDetails.get(row.anidbId);
           if (isCurrentDetail() && rows.get(row.anidbId) === row) {
-            row.detailFailed = detail.state === 'detail_unavailable';
+            row.detailFailed = detail.state !== 'details';
             updateRow(row, detail);
           }
         } catch {
@@ -266,10 +274,10 @@ export function createSeriesRequestController(detailView) {
   const addRow = (entry) => {
     if (rows.has(entry.anidbId)) {
       const row=rows.get(entry.anidbId),cached=relatedDetails.peek(entry.anidbId);
-      if(cached && !row.requested){row.detailFailed=cached.state==='detail_unavailable';updateRow(row,cached);}
+      if(cached && !row.requested){row.detailFailed=cached.state!=='details';updateRow(row,cached);}
       return;
     }
-    const row = { anidbId: entry.anidbId, title: entry.title, englishTitle:entry.englishTitle,
+    const row = { alternative: entry.anidbId!==item.anidbId && !!entry.relation && !/^(prequel|sequel)$/i.test(entry.relation), anidbId: entry.anidbId, title: entry.title, englishTitle:entry.englishTitle,
       status: null, requested: false, detailFailed: false, loading: false };
     const label = element('label', undefined, 'season-request-row');
     label.dataset.anidbId = String(entry.anidbId);
@@ -299,7 +307,7 @@ export function createSeriesRequestController(detailView) {
         nextPage: pager.nextPage });
     } else if (relatedDetails.peek(row.anidbId)) {
       const detail = relatedDetails.peek(row.anidbId);
-      row.detailFailed = detail.state === 'detail_unavailable';
+      row.detailFailed = detail.state !== 'details';
       updateRow(row, detail);
     } else if (action.open || rows.size <= 8) loadRow(row);
   };
@@ -320,8 +328,7 @@ export function createSeriesRequestController(detailView) {
       nextPage: pager.nextPage });
   };
   selectAll.addEventListener('click', () => {
-    const selectable = [...rows.values()].filter((row) =>
-      row.detail?.kind === 'series' && row.status?.selectable && !row.requested);
+    const selectable = [...rows.values()].filter(row=>eligible(row)&&!row.alternative);
     const select = !selectable.every((row) => row.input.checked);
     for (const row of selectable) row.input.checked = select;
     reviewing = false;
@@ -397,7 +404,7 @@ export function createSeriesRequestController(detailView) {
         throw new Error('Invalid request receipt');
       }
       requestKeys.saved(keyScope, requestKey);
-      if (includeSeason && group.parentRequestId) {
+      if (includeSeason && group.parentRequestId && !group.parentCancelled) {
         anchor.requested = true;
         anchor.statusText.textContent = 'Requested';
       }

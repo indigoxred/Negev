@@ -164,7 +164,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   const lookup = ({ ed2k, size }) => previewAniDbRelease({
     baseUrl: shoko.baseUrl, providerId: shoko.providerId,
     apiKey: shoko.apiKey, ed2k, size, fetchImpl: providerFetchImpl });
-  const offlineLookup = ({ filename }) => previewOfflineRelease({
+  const offlineLookup = ({ filename }, signal) => previewOfflineRelease({ signal,
     baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
     filename, fetchImpl: providerFetchImpl });
   const verifyPublicationBytes = async (file, ed2k, animeId) => {

@@ -5,7 +5,7 @@ const providerId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // A filename preview predicts an episode. It does not prove file bytes,
 // import, or public Plex availability.
 export async function previewOfflineRelease({ baseUrl, apiKey, filename,
-  fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
+  signal, fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
   let base;
   try { base = new URL(baseUrl); }
   catch { throw new TypeError('Invalid Shoko offline preview configuration'); }
@@ -22,7 +22,7 @@ export async function previewOfflineRelease({ baseUrl, apiKey, filename,
   const options = () => ({ method: 'GET', redirect: 'manual',
     headers: { Authorization: `Bearer ${apiKey}`,
       Accept: 'application/json' },
-    signal: AbortSignal.timeout(timeoutMs) });
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
   try {
     const listing = await fetchImpl(new URL('/api/v3/ReleaseInfo/Provider',
       base), options());
@@ -37,6 +37,7 @@ export async function previewOfflineRelease({ baseUrl, apiKey, filename,
     const url = new URL(`/api/v3/ReleaseInfo/Provider/${enabled[0].ID}` +
       '/Preview/By-Release', base);
     url.searchParams.set('id', `search://${filename}`);
+    signal?.throwIfAborted();
     const response = await fetchImpl(url, options());
     if (response.status !== 200) await cancelResponseBody(response);
     if (response.status !== 200) return { status: response.status };

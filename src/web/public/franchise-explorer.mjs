@@ -37,9 +37,17 @@ export function createFranchiseExplorer(seed, maxItems = 50) {
   const members = new Map([[seed.anidbId, { anidbId: seed.anidbId,
     title: seed.title.trim(), relation: null }]]);
   const expanded = new Set();
+  const deferred = new Set();
+  let limited = false;
   return {
     items: () => [...members.values()],
-    next: () => [...members.values()].find((item) => !expanded.has(item.anidbId)) ?? null,
+    limited: () => limited,
+    next() {
+      if (limited) return null;
+      const candidates = [...members.values()].filter(item => !expanded.has(item.anidbId));
+      return candidates.find(item => !deferred.has(item.anidbId)) ??
+        members.get([...deferred][0]) ?? null;
+    },
     status: () => ({ state: expanded.size === 0 ? 'not_checked' :
       members.size === 1 ? 'no_cached_links' : 'linked_installments',
     linkedInstallments: members.size - 1 }),
@@ -47,9 +55,10 @@ export function createFranchiseExplorer(seed, maxItems = 50) {
       if (!validId(anidbId) || !members.has(anidbId) || expanded.has(anidbId)) {
         throw new TypeError('Invalid franchise installment');
       }
+      deferred.delete(anidbId);
       expanded.add(anidbId);
     },
-    add(result) {
+    add(result, { bounded = false } = {}) {
       if (result?.state !== 'related_titles' ||
           result.completeness !== 'unproven' ||
           !members.has(result.anidbId) || expanded.has(result.anidbId) ||
@@ -75,14 +84,17 @@ export function createFranchiseExplorer(seed, maxItems = 50) {
         seen.add(item.anidbId);
       }
       const newItems = result.items.filter((item) => !members.has(item.anidbId));
-      if (members.size + newItems.length > maxItems) {
+      if (!bounded && members.size + newItems.length > maxItems) {
         throw new RangeError('Franchise view reached its safety limit');
       }
-      for (const item of newItems) members.set(item.anidbId, {
+      if (bounded && members.size + newItems.length >= maxItems) limited = true;
+      for (const item of newItems.slice(0, maxItems - members.size)) members.set(item.anidbId, {
         anidbId: item.anidbId, title: item.title.trim(),
         relation: item.relation.trim(), relatedFrom: result.anidbId,
         ...(item.libraryPresence ? { libraryPresence: item.libraryPresence } : {}) });
+      deferred.delete(result.anidbId);
       if (!result.incomplete) expanded.add(result.anidbId);
+      else if (!newItems.length) deferred.add(result.anidbId);
     },
   };
 }
@@ -133,7 +145,7 @@ export async function expandFranchiseBatch({ explorer, read, maxReads = 8,
         failures: failures + 1, hasMore: true };
     }
     try {
-      explorer.add(response);
+      explorer.add(response, { bounded: true });
       if (response.incomplete) return { state: 'temporarily_unavailable',
         reads, added: explorer.items().length - before,
         failures: failures + 1, hasMore: true };
@@ -155,7 +167,7 @@ export async function expandFranchiseBatch({ explorer, read, maxReads = 8,
 // Share one detail read per related installment while a title page is open.
 // A large franchise can have many cards, but only three reads run at once.
 export function createRelatedDetailCache({ read, maxConcurrent = 3,
-  maxEntries = 50 } = {}) {
+  maxEntries = 50, shouldContinue = () => true } = {}) {
   if (typeof read !== 'function' || !Number.isSafeInteger(maxConcurrent) ||
       maxConcurrent < 1 || maxConcurrent > 3 ||
       !Number.isSafeInteger(maxEntries) || maxEntries < 1 ||
@@ -168,7 +180,7 @@ export function createRelatedDetailCache({ read, maxConcurrent = 3,
     while (active < maxConcurrent && queue.length) {
       const { id, resolve } = queue.shift();
       active++;
-      Promise.resolve().then(() => read(id)).catch(() =>
+      Promise.resolve().then(() => shouldContinue() ? read(id) : null).catch(() =>
         ({ state: 'detail_unavailable', anidbId: id })).then((detail) => {
         const safe = detail?.anidbId === id &&
           ['details', 'detail_pending'].includes(detail.state)
@@ -187,7 +199,7 @@ export function createRelatedDetailCache({ read, maxConcurrent = 3,
       if (!validId(id)) throw new TypeError('Invalid AniDB ID');
       if (pending.has(id)) return pending.get(id);
       const cached = results.get(id);
-      if (cached && cached.state !== 'detail_unavailable') {
+      if (cached && cached.state === 'details') {
         results.delete(id);
         results.set(id, cached);
         return Promise.resolve(cached);

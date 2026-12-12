@@ -205,6 +205,10 @@ export async function processShokoRescan({ item, ledger, importRoot,
   let resume = null;
   let publicReadStarted = false;
   let relocationReadStarted = false;
+  // Keep digest progress separate from provider continuations. A successful
+  // file must not lose its byte witness while another file uses its turn.
+  const digests = new Map(sweep?.digests ?? []);
+  const catchUp = sweep?.catchUp === true;
   const verifyPublic = async (video, fileId, offset = 0, witness = {}) => {
     const storageKey = witness.storageKey ?? `${video.dev}:${video.ino}:${video.size}`;
     const revision = await fileRevision(witness.path);
@@ -271,6 +275,8 @@ export async function processShokoRescan({ item, ledger, importRoot,
     return true;
   };
   files: for (; index < videos.length && index - first < FILES_PER_TURN && canRead(); index++) {
+    if (index > first && digests.has(index) && !canRead(12 + videos[index].episodeIds.length * 2)) break;
+    if (catchUp && !recovery.has(index) && !(index === first && sweep?.resume)) continue;
     const video = videos[index];
     const prior = ledger.getFile(attemptId, video.name);
     const continuation = recovery.get(index) ?? (index === first ? sweep?.resume : null);
@@ -328,7 +334,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
       priorFileId: prior?.fileId ?? null, checkedMs: nowMs,
       probeProgress: [...probeProgress].slice(-120), ...(missCheckpoint ? { missCheckpoint } : {}) });
 
-    let relocation = physicalResume?.relocation ?? (continuation?.phase === 'plex' ? continuation.relocation : null);
+    const cachedDigest = digests.get(index);
+    let relocation = (cachedDigest?.digest === video.registeredEd2k && cachedDigest?.identity === identity &&
+      cachedDigest?.name === video.name ? cachedDigest.value : null) ?? physicalResume?.relocation ?? (continuation?.phase === 'plex' ? continuation.relocation : null);
     const continueRecovery = checkpoint => recovery.set(index, remember({ ...checkpoint, relocation }));
     let physicalProbes = 0;
     const cutoff = () => physicalProbes > 0 && probeMs >= PROBE_MS;
@@ -354,6 +362,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
           const revision = [storageKey, stat.mtimeNs, stat.ctimeNs].join(':');
           if (relocation?.fileId !== file.ID || relocation.path !== filePath ||
               relocation.revision !== revision) relocation = { fileId: file.ID, path: filePath, revision, storageKey };
+          digests.set(index, { name: video.name, identity, digest: video.registeredEd2k, value: relocation });
           if (relocation.matched !== undefined) return relocation;
           if (relocationReadStarted || !canRead()) return null;
           relocationReadStarted = true;
@@ -602,7 +611,11 @@ export async function processShokoRescan({ item, ledger, importRoot,
             soleNomination: moved.soleNomination,
             closeSlowNomination: Boolean(moved.relocation) || moved.progress.ids?.length > 1 || continuation?.phase === 'plex' });
         if (resume) {
-          if (moved.relocation) resume.relocation = moved.relocation;
+          if (moved.relocation) {
+            recovery.set(index, remember({ ...resume, relocation: moved.relocation }));
+            resume = null;
+            continue files;
+          }
           break files;
         }
         continue;
@@ -709,11 +722,14 @@ export async function processShokoRescan({ item, ledger, importRoot,
     dispatched++;
     notePending(result?.state === 'accepted' ? 'rescan_requested' : 'rescan_unconfirmed');
   }
-  if (index < videos.length || recovery.size > 0) {
+  // Work on unfinished files, then run one normal sweep to recheck every
+  // nomination and Plex proof. A catch-up pass can never commit by itself.
+  if (index < videos.length || recovery.size > 0 || catchUp) {
     const finishedMs = Math.max(nowMs, now());
     const nextSweep = index >= videos.length;
     ledger.saveSweep?.({ attemptId,
       progress: { fileIndex: nextSweep ? 0 : index,
+        digests: [...digests], catchUp: nextSweep ? videos.length > 1 && digests.size > 0 && recovery.size > 0 : catchUp,
         resume, recovery: [...recovery], review: !nextSweep && review,
         pending: nextSweep ? null : pending, deferred: nextSweep ? null : deferred },
       nextDueMs: finishedMs + 60_000, nowMs: finishedMs });

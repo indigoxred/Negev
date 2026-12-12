@@ -341,3 +341,12 @@ for (const transition of ['another title', 'another session', 'same title refres
     x.controller.invalidate();
   });
 }
+
+test('temporary progress failure resumes a read without starting a new scan',async()=>{
+ let retry;const x=fixture({setTimeout:(fn,ms)=>{if(ms>=15000)retry=fn;return 1},clearTimeout(){}});
+ x.state.titleChecks=true;x.state.user={id:1,role:'admin'};
+ const reading=x.controller.showDetail({anidbId:1,title:'Title'});x.reads.get('/api/catalogue/1/display').resolve(null);x.reads.get('/api/catalogue/1').resolve({state:'detail_pending',anidbId:1,title:'Title',restricted:false});await reading;
+ const key='/api/catalogue/1/title-check';x.reads.get(key).reject(new Error('temporary'));await new Promise(r=>setImmediate(r));
+ assert.equal(typeof retry,'function');retry();x.reads.get(key).resolve({state:'not_started'});await new Promise(r=>setImmediate(r));
+ assert.match(x.nodes.find(n=>n.cls==='title-check-summary').children[1].textContent,/whole-title scan/);x.controller.invalidate();
+});

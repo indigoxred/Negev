@@ -306,7 +306,7 @@ export async function checkRelatedPackInstallment(evidence, { detail, requestedE
     const filename = path.posix.basename(name);
     let prediction = offlineCache?.get(filename);
     if (!prediction) {
-      try { prediction = await budget.read(() => offlineLookup({ filename })); }
+      try { prediction = await budget.read(signal => offlineLookup({ filename }, signal)); }
       catch { return held('provider_unavailable'); }
       if (budget.expired) return held('metadata_reader_busy');
       offlineCache?.set(filename, prediction);

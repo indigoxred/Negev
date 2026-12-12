@@ -1142,3 +1142,24 @@ for (const variant of ['exact', 'different bytes', 'competing ID', 'source still
     } finally { await x.close(); }
   });
 }
+
+for(let [count,delayed] of [[1,false],[2,false],[3,false],[2,true],[25,false]]){
+await test(`relocated pack ${count} delayed=${delayed}`,async()=>{
+const x=await fixture({count,physicalFileCount:count});let ledger=x.rescan;
+try{
+await mkdir(path.join(x.root,'Anime'));let files=[],reads=[],hashes=[];
+for(let [i,v] of x.files.entries()){
+let b=path.basename(v.name),p=path.join(x.root,'Anime',b),data=Buffer.alloc(v.size,i+1);
+await writeFile(p,data);await utimes(p,1700000000,1700000000);hashes.push(ed2kBuffer(data));
+files.push({ID:i+81,Size:v.size,Locations:[{AbsolutePath:'/pure/Anime/'+b,IsAccessible:true}],SeriesIDs:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:1001+i}]}]})}
+for(let i=0;i<count;i++)await rm(path.join(x.root,i?'original-'+(i+1)+'.mkv':'original.mkv'));
+let result;
+for(let j=0;j<75;j++){let nowMs=1000000+j*60000;let [item]=ledger.listDue({nowMs});if(!item)break;
+item.manifest.files.forEach((v,i)=>v.registeredEd2k=hashes[i]);
+result=await runShokoRescan({item,ledger,nowMs,importRoot:path.join(x.root,'Import'),shokoMount:{localRoot:x.root,appRoot:'/pure'},readQueue:async()=>({state:'queue_idle_unverified'}),readFile:async({sourcePath})=>files.filter(f=>'/'+path.basename(f.Locations[0].AbsolutePath)===sourcePath),findFileIds:async({episodeId})=>[episodeId-920],readFileById:async({fileId})=>files[fileId-81],rescan:async()=>assert.fail(),verifyPlex:async({fileId,storageKey})=>{reads.push(fileId);return delayed&&j<5&&fileId===81?{state:'unknown'}:{state:'available',fileId,proof:{fileId,storageKey}}}});
+if(j===0){ledger.close();ledger=openShokoRescanLedger(x.dbPath)}
+}
+assert.equal(result.state,'linked');assert.equal(new Set(reads).size,count);if(delayed)assert.ok(reads.indexOf(82)<4);assert.ok(reads.length<=count*3+8);
+}finally{if(ledger!==x.rescan)ledger.close();if(ledger===x.rescan)await x.close();else{x.moves.close();x.acquisition.close();await rm(x.root,{recursive:true,force:true})}}
+});
+}

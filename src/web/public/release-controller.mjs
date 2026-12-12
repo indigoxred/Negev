@@ -16,6 +16,7 @@ export function createReleaseController({
   location = globalThis.location
 }) {
   const releasePreviewSaved=new Map();
+  let previewGeneration=0;
 
   const releaseDialog=dialog ?? createReleaseDialog({api,element,onSaved:data=>{
     if(data?.previewId&&(!Number.isSafeInteger(data.requestId)||data.requestId<1))return;
@@ -25,6 +26,7 @@ export function createReleaseController({
   }});
 
   function dismissRequestDialogs() {
+    previewGeneration++;
     releaseDialog.close();
     // Hiding an ancestor does not close a native modal: it still makes the
     // newly visible page inert. Release the top layer before changing views.
@@ -33,13 +35,14 @@ export function createReleaseController({
 
   async function openPreviewReleaseRequests(jobs) {
     if(!state.releaseSearch)return;
+    const generation=++previewGeneration;
     const session=sessionResponses.current(),route=location.hash,ownerId=state.user?.id;
     const show=async index=>{
-      if(!state.user||!sessionResponses.isCurrent(session)||location.hash!==route)return;
+      if(generation!==previewGeneration||!state.user||!sessionResponses.isCurrent(session)||location.hash!==route)return;
       const item=jobs[index];if(!item)return;
       try{
         const preview=await api('/api/release-previews',{method:'POST',body:JSON.stringify(item.body)});
-        if(!state.user||!sessionResponses.isCurrent(session)||location.hash!==route){
+        if(generation!==previewGeneration||!state.user||!sessionResponses.isCurrent(session)||location.hash!==route){
           if(state.user?.id===ownerId&&sessionResponses.isCurrent(session)&&preview.state==='preview'&&typeof preview.previewId==='string') {
             try{await api('/api/release-previews/'+preview.previewId+'/close',{method:'POST',body:'{}'});}catch{}
           }
@@ -70,6 +73,7 @@ export function createReleaseController({
           },
           next:index+1<jobs.length?()=>{void show(index+1);}:null});
       }catch(error){
+        if(generation!==previewGeneration||!sessionResponses.isCurrent(session)||location.hash!==route)return;
         message(requestFailureMessage(error),true);
         if(![401,403].includes(error.status)&&
             (error.reason??error.message)!=='account_access_changed'&&index+1<jobs.length)await show(index+1);
@@ -79,6 +83,7 @@ export function createReleaseController({
   }
 
   async function openSavedReleaseRequests(saved,mode,{searchImmediately=false}={}) {
+    previewGeneration++;
     if(!state.releaseSearch)return;
     const session = sessionResponses.current();
     const route = location.hash;

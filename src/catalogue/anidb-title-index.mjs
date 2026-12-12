@@ -139,7 +139,14 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
       if (literal) rank = Math.min(rank, prefix ? 1 : 2);
       if (words.length <= 1 && !joinedPattern) continue;
       const tokens = !literal && words.length > 1 ? alias.match(/[\p{L}\p{N}]+/gu) ?? [] : null;
-      if (tokens && words.every((word) => tokens.some((token) => token.startsWith(word)))) {
+      // Allocate longer prefixes first so short prefixes cannot steal their only match.
+      const remaining = tokens?.slice();
+      if (tokens && [...words].sort((a,b) => b.length-a.length).every(word => {
+        const at = remaining.findIndex(token => token.startsWith(word));
+        if (at < 0) return false;
+        remaining.splice(at,1);
+        return true;
+      })) {
         let cursor = 0;
         const ordered = words.every((word) => {
           const next = tokens.findIndex((token, index) =>

@@ -746,7 +746,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
-        offlineLookup: ({ filename }) => metadata.run(() => previewOfflineRelease({
+        offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
           filename, fetchImpl })),
         readVideoExtensions: () => metadata.run(() => readShokoVideoExtensions({
@@ -1094,13 +1094,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ]);
         if (!Array.isArray(schedule.items)) return schedule;
         const tracked = new Set(airingPreference?.trackedAnidbIds ?? []);
-        const libraryTitles = airingPreference?.mode === 'library'
-          ? new Set(fileProofs?.getCurrentTitleIds() ?? []) : null;
-        const items = schedule.items.filter(item => airingPreference?.mode === 'custom'
-          ? tracked.has(item.anidbId) : !libraryTitles || libraryTitles.has(item.anidbId)).map((item) => ({ ...item,
+        // Inspect only scheduled titles, once per ID, with the same trusted proof reader.
+        const present = new Map();
+        const items = schedule.items.filter(item => {
+          if (airingPreference?.mode === 'custom') return tracked.has(item.anidbId);
+          if (airingPreference?.mode !== 'library') return true;
+          if (!present.has(item.anidbId)) present.set(item.anidbId, libraryPresenceForTitle(item.anidbId));
+          return present.get(item.anidbId).state === 'in_library';
+        }).map((item) => ({ ...item,
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
           chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
-          libraryPresence: libraryPresenceForTitle(item.anidbId) }));
+          libraryPresence: present.get(item.anidbId) ?? libraryPresenceForTitle(item.anidbId) }));
         return { ...schedule, items };
       },
       listSeasonalTitles: async ({ airingPreference, ...input }) => {
@@ -1337,6 +1341,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction }) => {
         if (stopping) return { state: 'held', reason: 'service_stopping' };
         const nowMs = now();
+        if (stage === 'import_hold' && action === 'alternative' && authorizeAction?.() === true)
+          return acquisitions.searchPrivateAlternative({attemptId,actorId,nowMs});
         if (stage === 'removal_hold' && action === 'retry') {
           if (!releaseProviders) return {state:'held',reason:'release_unavailable'};
           const p=releaseProviders;
@@ -1377,6 +1383,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         shokoRescans,
         ...input });
         return page.state !== 'review' ? page : { ...page, items: page.items.map(item => ({ ...item,
+          ...(item.stage==='import_hold' ? {diagnostics: acquisitions.privateImportReview(item.attemptId)} : {}),
           title: titleSource?.getTitle(item.anidbId) ??
             titleRegistry.getTitle({ anidbId: item.anidbId }) ?? requests.getRequest(item.requestId)?.title ?? `Anime ${item.anidbId}`,
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null })) };

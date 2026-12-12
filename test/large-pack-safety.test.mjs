@@ -40,3 +40,20 @@ test('a weak title cannot convert large-preview timeout into either acquisition 
  const result=await previewRequestCandidate({requestId:1,candidate:{indexerId:1,guid:'batch',title:'[G] Distinctive Journey Across Alternate Spacing Complete 1080p',size:52000},readRequest:()=>f.request,loadDetail:async()=>({...f.detail,title:'Distinctive Journey Across the Faraway Kingdom with Companions and Unexpected Adventures'}),prepare:async()=>f.prepared,maxFilenamePreviewMs:20,offlineLookup:async()=>{calls++;return new Promise(()=>{})}});
  assert.equal(result.state,'held');assert.equal(result.reason,'metadata_reader_busy');assert.equal(calls,1);
 });
+
+for(const count of [12,24,50]) test('ordinary deadline '+count,async()=>{
+ const f=make(count);let calls=0;
+ const result=await previewRequestCandidate({requestId:1,candidate:{indexerId:1,guid:'batch',title:'Example Complete 1080p',size:count*1000},readRequest:()=>f.request,loadDetail:async()=>f.detail,prepare:async()=>f.prepared,maxFilenamePreviewMs:20,offlineLookup:async()=>{calls++;await new Promise(r=>setTimeout(r,30));return {status:0}}});
+ assert.equal(result.shokoPreview,'uncertain');assert.equal(calls,1);
+});
+test('bounded preview aborts the outstanding provider read and stops on outage',async()=>{
+ for(const timeout of [true,false]){
+  const f=make(12);let calls=0,aborted=false;
+  const result=await previewRequestCandidate({requestId:1,candidate:{indexerId:1,guid:'batch',title:'Example Complete 1080p',size:12000},readRequest:()=>f.request,loadDetail:async()=>f.detail,prepare:async()=>f.prepared,maxFilenamePreviewMs:50,offlineLookup:async(_,signal)=>{
+   calls++;
+   if(timeout)await new Promise(resolve=>signal?.addEventListener('abort',()=>{aborted=true;resolve()},{once:true}));
+   return {status:0};
+  }});
+  assert.equal(aborted,timeout);assert.equal(calls,1);assert.notEqual(result.shokoPreview,'exact');
+ }
+});

@@ -153,7 +153,7 @@ export async function planSeasonPartition({ input, allFiles, related, aliases,
     }
     let preview = offlineCache?.get(filename);
     if (!preview) {
-      try { preview = await budget.read(() => offlineLookup({ filename })); }
+      try { preview = await budget.read(signal => offlineLookup({ filename }, signal)); }
       catch { return held('provider_unavailable'); }
       if (budget.expired) return held('metadata_reader_busy');
       offlineCache?.set(filename, preview);

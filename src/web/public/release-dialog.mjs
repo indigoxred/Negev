@@ -24,6 +24,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
   const closeActive = () => { if(active)closeDialog(active); };
   const errorText = (e) =>
     ({
+      metadata_reader_busy: 'Another release is being checked. Wait a moment, then retry inspection.',
+      provider_unavailable: 'Release evidence is temporarily unavailable. Retry inspection shortly.',
       torrent_preflight_unavailable:
         'File details could not be checked. Retry inspection.',
       release_search_unavailable: 'Indexers could not be reached. Retry search.',
@@ -348,6 +350,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       preferences.append(preferLabel, preferenceEditor);
       results.append(preferences);
     };
+    let failures=0, pollDeadline=0;
     const showControl = () => {
       clearTimeout(expiryTimer);
       rowVersion++;
@@ -396,15 +399,30 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         view.href = '#/requests?requestId=' + requestId;
         view.addEventListener('click', () => closeDialog(dialog));
         results.append(view);
-        expiryTimer = setTimeout(async () => {
-          if (!current()) return;
+        pollDeadline ||= control.expiresMs || Date.now()+300000;
+        const comparing=results.children[0];
+        const poll=async()=>{
+          if(!current())return;
+          if(Date.now()>=pollDeadline){
+            comparing.textContent='Comparison expired. Check My Requests for the latest status.';
+            return;
+          }
           try {
             await refresh();
-            if (current()) showControl();
-          } catch {
-            if (current()) showControl();
+            failures=0;
+            if(current())showControl();
+          } catch(error) {
+            if(!current())return;
+            if([400,401,403,404,409,410].includes(error.status)){
+              comparing.textContent='Comparison unavailable. Check My Requests.';
+              return;
+            }
+            const wait=Math.max(2000*2**Math.min(++failures,5),(Number(error.retryAfter)||0)*1000);
+            comparing.textContent='Comparison delayed. Your saved request is safe.';
+            expiryTimer=setTimeout(poll,Math.min(wait,Math.max(0,pollDeadline-Date.now())));
           }
-        }, 2000);
+        };
+        expiryTimer=setTimeout(poll,2000);
         return;
       }
       if (existing) {
@@ -473,7 +491,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                   fallback: 'the alternative release',
                 };
         status.textContent =
-          'There’s a better release available, but its AniDB correspondence is unknown. Shoko may leave it unrecognized and require manual review. Grab it anyway?';
+          'There’s a better release available, but its AniDB correspondence is unknown. Negev keeps it private until registration is verified. Checks retry automatically and may take days. Choose it anyway?';
         results.append(element('p', control.proposal.benefit));
         results.append(
           selectionSummary(control.proposal.better),
@@ -656,7 +674,10 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                   ? api(
                       `${basePath()}/release-inspection?token=${encodeURIComponent(c.token)}`,
                     )
-                  : command({ action: 'inspect', token: c.token }),
+                  : evidenceQueue.explicit(async () => {
+                      if (!current()) throw new Error('Release picker closed.');
+                      return command({ action: 'inspect', token: c.token });
+                    }),
               choose: async () => {
                 const revision = control.revision;
                 await refresh();

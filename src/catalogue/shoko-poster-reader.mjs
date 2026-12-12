@@ -27,13 +27,13 @@ export function createShokoPosterReader({ baseUrl, apiKey,
       const job = pending.shift();
       active++;
       Promise.resolve().then(() => readShokoPoster({ baseUrl, apiKey,
-        uid: job.uid, fetchImpl })).catch(() => ({ state: 'unavailable' }))
+        uid: job.uid, fetchImpl })).catch(() => ({ state: 'temporary' }))
         .then((value) => {
           const size = value.state === 'image' ? value.bytes.length : 0;
           drop(job.uid);
           if (size <= maxCacheBytes) {
             cache.set(job.uid, { value, size, expiresMs: now() +
-              (value.state === 'image' ? 86_400_000 : 600_000) });
+              (value.state === 'image' ? 86_400_000 : value.state === 'temporary' ? 3_000 : 600_000) });
             cacheBytes += size;
             while (cache.size > 500 || cacheBytes > maxCacheBytes) {
               drop(cache.keys().next().value);
@@ -54,7 +54,7 @@ export function createShokoPosterReader({ baseUrl, apiKey,
     }
     if (hit) drop(uid);
     if (inflight.has(uid)) return inflight.get(uid);
-    if (pending.length >= 40) return Promise.resolve({ state: 'unavailable' });
+    if (pending.length >= 40) return Promise.resolve({ state: 'temporary' });
     const result = new Promise((resolve) => {
       pending.push({ uid, resolve }); pump();
     });

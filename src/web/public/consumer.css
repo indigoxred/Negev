@@ -1957,7 +1957,7 @@ details.request-group:not([open])>.request-group-rows {
     flex:1 1 100%
   }
   .genre-popover {
-    width:calc(100vw - 32px)
+    width:calc(100vw - 48px)
   }
   .season-controls .inline-search,.season-controls .discover-search,.library-controls .inline-search {
     margin:0;

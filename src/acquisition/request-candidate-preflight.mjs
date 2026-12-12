@@ -330,7 +330,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   let shokoPreview, shokoPreviewConflict, filenameBudgetExpired = false, filenameProviderUnavailable = false;
   if (offlineLookup && !registered) {
     const verdicts = [], predictionOffsets = [];
-    const budget = plan.plannedFiles.length > 50 ? createReadDeadline(maxFilenamePreviewMs) : null;
+    const budget = createReadDeadline(maxFilenamePreviewMs);
     for (const file of plan.plannedFiles) {
       const filename = basename(file.name);
       if (!Array.isArray(file.episodeIds) || file.episodeIds.length !== 1 ||
@@ -339,8 +339,8 @@ export async function previewRequestCandidate({ requestId, candidate,
         continue;
       }
       let result = offlineCache?.get(filename);
-      if (!result) {
-        try { result = budget ? await budget.read(() => offlineLookup({ filename })) : await offlineLookup({ filename }); }
+      if (!result && !filenameProviderUnavailable) {
+        try { result = await budget.read(signal => offlineLookup({ filename }, signal)); }
         catch { result = { status: 0 }; }
         offlineCache?.set(filename, result);
       }

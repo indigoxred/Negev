@@ -6,6 +6,7 @@ import { createCatalogueReadPacer } from './search-pages.mjs';
 export function createTrackingController({ api, applyAdultVisibility, byId, element, loadAiring, markAdult, message, sessionResponses, state, titleLabel = (item,options)=>element(options.tag,item.title,options.className), document = globalThis.document, displayPacer = createCatalogueReadPacer({ burst: 4 }) }) {
   const pendingDisplay = new Map();
   let trackedWindow = null;
+  const spokenTitle = item => state.preferEnglish && item.englishTitle || item.title;
   let trackingPrefsPromise = null;
 
   let trackingSaving = false;
@@ -17,6 +18,8 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
   function updateTrackControls() {
     for (const button of document.querySelectorAll('[data-track-id]')) {
       const id = Number(button.dataset.trackId);
+      const known = state.searchItems?.get(id);
+      if (known?.title) button.dataset.trackTitle = spokenTitle(known);
       button.textContent = trackingAction(state.airingPreferences, id);
       button.disabled = !state.airingPreferences || trackingSaving;
       button.setAttribute('aria-pressed', String(Boolean(
@@ -76,11 +79,11 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
       item.anidbId), 'quiet track-toggle');
     button.type = 'button';
     button.dataset.trackId = String(item.anidbId);
-    button.dataset.trackTitle = item.title;
+    button.dataset.trackTitle = spokenTitle(item);
     button.disabled = !state.airingPreferences;
     button.setAttribute('aria-pressed', String(Boolean(
       state.airingPreferences?.trackedAnidbIds.includes(item.anidbId))));
-    button.setAttribute('aria-label', `${button.textContent}: ${item.title}`);
+    button.setAttribute('aria-label', `${button.textContent}: ${button.dataset.trackTitle}`);
     button.addEventListener('click', async () => {
       if (trackingSaving) return;
       const session = sessionResponses.current();
@@ -135,7 +138,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     return job.promise;
   }
 
-  function renderTrackedTitles() {
+  function renderTrackedTitles({ reopened = false } = {}) {
     const list = byId('tracked-titles-list');
     const panel = byId('tracked-titles');
     if (!list || !panel || !state.airingPreferences) return;
@@ -145,7 +148,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     const sameViewer = trackedWindow?.session === session && trackedWindow.userId === userId;
     const viewKey = JSON.stringify([ids, state.preferEnglish, state.showChinese, state.showAdult,
       state.user?.adultAllowed, panel.open]);
-    if (sameViewer && trackedWindow.viewKey === viewKey && trackedWindow.first === list.children[0] &&
+    if (!reopened && sameViewer && trackedWindow.viewKey === viewKey && trackedWindow.first === list.children[0] &&
         trackedWindow.count === list.children.length) return;
     const retainedCount = sameViewer ? trackedWindow.shown : 0;
     list.replaceChildren();
@@ -191,7 +194,7 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
               const focused = document.activeElement === link;
               link.replaceWith(label);
               link = label;
-              row.querySelector('[data-track-id]').dataset.trackTitle = display.title;
+              row.querySelector('[data-track-id]').dataset.trackTitle = spokenTitle(hydrated);
               state.searchItems.set(id, hydrated);
               markAdult(row, hydrated);
               applyAdultVisibility();

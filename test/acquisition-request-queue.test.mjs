@@ -1271,3 +1271,15 @@ for (const reason of ['no_safe_release', 'candidate_claimed']) test(`a new Auto-
  db.exec("UPDATE requests SET cancelled_ms=60102 WHERE id=1");assert.notEqual(queue.claimNext({nowMs:due+1,priorityRequestId:1}).requestId,1);
  }finally{db.close();queue.close();}
  }));
+
+test('metadata priority excludes owned and unmapped requests until eligible',()=>fixture(async dbPath=>{
+ let status='eligible';
+ const queue=openAcquisitionRequestQueue(dbPath,{ownershipGate:{status:()=>status}});
+ try{
+   const claim=queue.claimNext({nowMs:100});
+   queue.recordResult({requestId:claim.requestId,pass:claim.pass,state:'held',reason:'no_safe_release',checkedMs:100});
+   for(status of ['owned','unmapped','eligible']){
+     assert.equal(queue.listMetadataRetries({nowMs:9999999}).some(row=>row.requestId===claim.requestId),status==='eligible');
+   }
+ }finally{queue.close()}
+}));

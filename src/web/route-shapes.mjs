@@ -51,7 +51,7 @@ export function airingScheduleProblem(schedule, nowMs) {
   if (!['ready', 'stale'].includes(schedule?.state)) return 'state';
   if (!/^\d{4}-W\d{2}$/.test(schedule.week ?? '')) return 'week';
   if (!safeInt(schedule.checkedMs) || schedule.checkedMs > nowMs) return 'checkedMs';
-  if (!Array.isArray(schedule.items) || schedule.items.length > 200) return 'items';
+  if (!Array.isArray(schedule.items) || schedule.items.length > 1_000) return 'items';
   return firstProblem(schedule.items, airingItemProblem);
 }
 

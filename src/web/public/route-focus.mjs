@@ -15,7 +15,7 @@ export function createRouteFocus({document=globalThis.document,location=globalTh
     navigate({hash,page,anidbId}){
       if(hash===lastHash)return;
       if(page==='title'){
-        if(['discover','library','airing'].includes(lastPage)){
+        if(['discover','library','airing','requests'].includes(lastPage)){
           const link=resultFor(trackedLink,anidbId)?trackedLink:
             document.activeElement?.closest?.('a[href],button.result,button.poster-card');
           origin=resultFor(link,anidbId)?{hash:lastHash,id:anidbId,link,

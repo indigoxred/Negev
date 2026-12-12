@@ -207,6 +207,10 @@ export function openPureMoveLedger(dbPath) {
       return transact(() => {
         const row = get.get(attemptId);
         if (!row || nowMs < row.updatedMs) return held('move_intent_missing');
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_published_claim_replacements'").get() &&
+            db.prepare('SELECT 1 FROM acquisition_published_claim_replacements WHERE previous_attempt_id=?').get(attemptId)) {
+          return held('private_replaced');
+        }
         if (row.status === 'publish_unknown') {
           return { state: 'publish_unknown', sendNow: false };
         }

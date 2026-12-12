@@ -81,7 +81,15 @@ export function createStoryExtrasService({
         }
         const denied = authorizeCommit(false);
         if (denied) return { state: 'held', denied };
-        return { state: 'submitted', group: receipt(stored) };
+        const group=receipt(stored);
+        const parentCancelled=!!group.parentRequestId && requests.getRequest(group.parentRequestId)?.status==='cancelled';
+        const statuses=group.extras.map(e=>e.status);
+        if(group.parentRequestId)statuses.push(parentCancelled?'cancelled':'active');
+        if(statuses.includes('cancelled')) {
+          group.outcome=statuses.every(s=>s==='cancelled')?'cancelled':'partially_cancelled';
+          group.parentCancelled=parentCancelled;
+        } else if(statuses.length && statuses.every(s=>s==='available')) group.outcome='available';
+        return { state: 'submitted', group };
       }
       if (!getAcquisitionReady()) return held('acquisition_unavailable', true);
       if (!await confirmKnownTitle({ anidbId })) return held('unknown_title');

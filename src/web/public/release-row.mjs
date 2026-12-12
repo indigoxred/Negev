@@ -26,7 +26,7 @@ const waitForInspectionTurn = async valid => {
 // Inspect only results the user can still see; never sweep returned torrents.
 export function createVisibleReleaseInspectionQueue({ root, Observer = globalThis.IntersectionObserver,
   waitForTurn = waitForInspectionTurn } = {}) {
-  const jobs = new Map(); let pending = [], running = false;
+  const jobs = new Map(); let pending = [], running = false, slot = Promise.resolve();
   const drain = async () => {
     if (running) return; running = true;
     try {
@@ -35,8 +35,13 @@ export function createVisibleReleaseInspectionQueue({ root, Observer = globalThi
         const valid = () => jobs.get(job.entry) === job && job.visible;
         if (!valid() || !await waitForTurn(valid)) { job.queued = false; continue; }
         if (!valid()) { job.queued = false; continue; }
+        let previous;
+        do { previous = slot; await previous; } while (previous !== slot);
+        if (!valid()) { job.queued = false; continue; }
         observer.unobserve(job.entry); jobs.delete(job.entry);
-        try { await job.inspect(); } catch { /* Unknown evidence stays usable. */ }
+        try { slot = Promise.resolve(job.inspect()).catch(() => {}); }
+        catch { continue; }
+        await slot;
       }
     } finally { running = false; }
   };
@@ -51,6 +56,11 @@ export function createVisibleReleaseInspectionQueue({ root, Observer = globalThi
     void drain();
   }, { root }) : null;
   return {
+    explicit(inspect) {
+      const read = slot.then(inspect);
+      slot = read.catch(() => {});
+      return read;
+    },
     observe(entry, inspect) { if (observer) { jobs.set(entry, { entry, inspect, visible: false }); observer.observe(entry); } },
     clear() { observer?.disconnect(); jobs.clear(); pending = []; },
   };
