@@ -53,3 +53,12 @@ test('Manual context remains authoritative while optional Auto warming is coales
  const opened=await x.sessions.open(x.input),id=x.sessions.access(opened.previewId,1);let settled=false;
  try{const pending=x.sessions.selection.context(id).then(value=>{settled=true;return value});await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);assert.equal(x.sessions.selection.contextSnapshot(id).completedSeries,false);assert.equal(reads,1);finish({...detail,airDate:'1969-01-01',endDate:'1969-12-31'});assert.equal((await pending).completedSeries,true);assert.equal(x.sessions.selection.contextSnapshot(id).completedSeries,true);assert.equal(reads,1);}finally{finish(detail)}
 });
+
+test('an expired comparison is distinct from capacity contention',async()=>{
+ const unexpected=()=>assert.fail();
+ const run=createAcquisitionRequestProcessor({readRequest:()=>({id:1,status:'held',anidbId:42,kind:'series',episodeIds:[100]}),
+  readReleaseControl:()=>({mode:'auto',phase:'selecting',revision:1}),
+  selectAutoRelease:async()=>({state:'held',reason:'release_search_expired'}),
+  discoverCandidates:unexpected,previewCandidate:unexpected,loadDetail:unexpected,submitCandidate:unexpected});
+ assert.equal((await run({requestId:1})).reason,'release_search_expired');
+});

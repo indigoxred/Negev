@@ -31,9 +31,9 @@ export function createDetailRelated({
     if (!card || !detail) return;
     const { open, heading, presence } = card;
     if (detail.state === 'details') {
-      open.dataset.chineseProduction = String(detail.chineseProduction === true);
+      open.dataset.chineseProduction = String(detail.chineseProduction === true || open.dataset.chineseProduction==='true');
       open.dataset.adult = String(Boolean(detail.adult || detail.restricted));
-      open.hidden = Boolean(state.showChinese === false && detail.chineseProduction ||
+      open.hidden = Boolean(state.showChinese === false && open.dataset.chineseProduction==='true' ||
         state.showAdult === false && (detail.adult || detail.restricted));
       if (detail.title) {
         open.title = heading.textContent = preferredDisplayTitle?.(detail) || detail.title;
@@ -129,6 +129,10 @@ export function createDetailRelated({
         const open = element('button', undefined, 'related-card');
         open.title = installment.title;
         open.dataset.anidbId = String(installment.anidbId);
+        if (installment.chineseProduction) {
+          open.dataset.chineseProduction='true';
+          open.hidden=state.showChinese===false;
+        }
         const art = element('span', 'N', 'related-art poster-fallback');
         const image = posterImage(installment);
         image.addEventListener('load', () => art.classList.add('has-poster'));

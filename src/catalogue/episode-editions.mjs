@@ -145,7 +145,12 @@ export function projectEpisodeEdition(detail, edition, { selectedIds, request=fa
 }
 
 export function indexEpisodeEdition(index, edition) {
-  if (!index || !edition || !edition.episodeIds.every(id=>index.alternateIds?.includes(id)) ||
+  if (!index || !edition) return index;
+  if (edition.kind === 'numbered_parts') {
+    if (JSON.stringify(index.numberedRoster)!==JSON.stringify(edition.canonical)) return index;
+    const groups=numberedGroups({format:'TV Special'},index.numberedRoster.map(([id,type,number,title])=>({id,type,number,title})));
+    if (!groups?.some(ids=>JSON.stringify(ids)===JSON.stringify(edition.episodeIds))) return index;
+  } else if (edition.kind !== 'registered_split' || !edition.episodeIds.every(id=>index.alternateIds?.includes(id)) ||
       JSON.stringify(index.regularIds)!==JSON.stringify(edition.canonical.map(row=>row[0]))) return index;
   const episodes=edition.episodes.map((row,index)=>({...row,type:'Episode',number:index+1}));
   const alternateIds=index.alternateIds?.filter(id=>!edition.episodeIds.includes(id));

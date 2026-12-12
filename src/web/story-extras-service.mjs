@@ -39,7 +39,7 @@ export function createStoryExtrasService({
     return { id, anidbId, parentRequestId, packState, createdMs, residualMode,
       ...(parent?.status === 'held' && parent.monitorFuture && !parent.watchClosed
         ? { parentFutureMode: parentControl.mode } : {}),
-      parentNeedsReleaseChoice: parentControl?.mode === 'manual' && parentControl.phase === 'selecting',
+      parentNeedsReleaseChoice: parent?.status==='held' && !parent.cancelled && !group.parentCancelled && parentControl?.mode === 'manual' && parentControl.phase === 'selecting',
       extras: group.extras.map(row => {
         const { anidbId, episodeId, title, label, kind, requestId, eligibleAfterMs } = row;
         const request = requestId ? requests.getRequest(requestId) : null;

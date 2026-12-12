@@ -94,7 +94,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       let decision;
       try { decision = await selectAutoRelease(requestId, control.revision); }
       catch (error) { return heldAfter(error, 'metadata_reader_busy'); }
-      if (decision?.state !== 'updated') return held('metadata_reader_busy');
+      if (decision?.state !== 'updated') return held(decision?.reason==='release_search_expired'
+        ? 'release_search_expired' : 'metadata_reader_busy');
       request = await readRequest(requestId);
       if (request?.status !== 'held') return held('request_unavailable');
       control = readReleaseControl(requestId, now());
