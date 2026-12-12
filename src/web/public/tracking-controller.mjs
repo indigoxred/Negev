@@ -19,7 +19,9 @@ export function createTrackingController({ api, applyAdultVisibility, byId, elem
     for (const button of document.querySelectorAll('[data-track-id]')) {
       const id = Number(button.dataset.trackId);
       const known = state.searchItems?.get(id);
-      if (known?.title) button.dataset.trackTitle = spokenTitle(known);
+      if (button.dataset.trackOriginal) {
+        button.dataset.trackTitle = spokenTitle({title:button.dataset.trackOriginal, englishTitle:button.dataset.trackEnglish});
+      } else if (known?.title) button.dataset.trackTitle = spokenTitle(known);
       button.textContent = trackingAction(state.airingPreferences, id);
       button.disabled = !state.airingPreferences || trackingSaving;
       button.setAttribute('aria-pressed', String(Boolean(
