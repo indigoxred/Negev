@@ -1156,6 +1156,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       return reply.code(503).send({ error: 'Title checks unavailable' });
     }
     return { state: result.state, generation: result.generation,
+      ...(Number.isSafeInteger(result.retryAtMs)?{retryAtMs:result.retryAtMs}:{}),
       totalCount: result.totalCount, checkedCount: result.checkedCount,
       recentAvailableCount: result.recentAvailableCount,
       ...(Number.isSafeInteger(result.runAvailableCount) ? {runAvailableCount:result.runAvailableCount} : {}),

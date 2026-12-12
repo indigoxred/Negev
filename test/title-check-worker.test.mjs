@@ -164,3 +164,14 @@ test('transient first target yields to later episodes and remains retryable afte
     assert.deepEqual(seen,[1001,1002,1001]);
   }finally{ledger.close();}
 });
+
+test('local catalogue contention queues a short retry without treating it as an outage',async()=>{
+ const ledger=await setup();let clock=2;
+ try{
+ const worker=createTitleCheckWorker({ledger,now:()=>clock,loadDetail:async()=>({state:'busy'}),observeTarget:async()=>assert.fail()});
+ assert.equal((await worker.runOnce()).reason,'metadata_busy');
+ assert.equal(ledger.getProgress({anidbId:42,nowMs:clock}).retryAtMs,30002);
+ assert.equal((await worker.runOnce()).state,'idle');
+ clock+=30000;assert.equal((await worker.runOnce()).state,'deferred');
+ }finally{ledger.close()}
+});

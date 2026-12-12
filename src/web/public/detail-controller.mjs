@@ -163,7 +163,7 @@ export function createDetailController({
     const progress = element('p', '', 'muted');
     progress.setAttribute('aria-live', 'polite');
     let pollTimer;
-    let progressEpoch = 0;
+    let progressEpoch = 0, failures = 0;
     const showProgress = async () => {
       if (!isCurrent()) return;
       const epoch = ++progressEpoch;
@@ -171,8 +171,9 @@ export function createDetailController({
       try {
         const status = await api(url);
         if (!isCurrent() || epoch !== progressEpoch) return;
+        failures = 0;
         if (status.state === 'not_started') {
-          progress.textContent = 'This title has not been checked in Plex yet.';
+          progress.textContent = 'No whole-title scan has been run. Verified episodes are shown above.';
         } else if (status.state === 'held') {
           progress.textContent = 'The check needs another try. No episodes were marked missing.';
         } else if (status.state !== 'loading' && status.unscopedEntries > 0) {
@@ -191,10 +192,18 @@ export function createDetailController({
                 ? `${status.recentAvailableCount} verified by this check${olderText}`
                 : `${status.runAvailableCount} playable during this check · ${status.reusedCount ?? 0} reused from the library`);
         }
+        if (status.retryAtMs > Date.now()) progress.textContent += ' · Queued until ' + new Date(status.retryAtMs).toLocaleTimeString();
         if (['loading', 'checking'].includes(status.state)) {
           pollTimer = setTimeout(() => { void showProgress(); }, 15_000);
         }
-      } catch { progress.textContent = 'Check progress is temporarily unavailable.'; }
+      } catch (error) {
+        if (!isCurrent() || epoch!==progressEpoch) return;
+        progress.textContent = 'Check progress is temporarily unavailable.';
+        if (![401,403,404].includes(error?.status)) {
+          const delay=Math.max(15000 * 2 ** Math.min(failures++,3), (Number(error?.retryAfter)||0)*1000);
+          pollTimer=setTimeout(()=>{if(epoch===progressEpoch)void showProgress()},delay);
+        }
+      }
     };
     checkTitle.addEventListener('click', async () => {
       checkTitle.disabled = true;

@@ -119,3 +119,22 @@ test('for each individual missing alias, both availability and saved request sel
     });
   }
 });
+
+import {indexEpisodeEdition} from '../src/catalogue/episode-editions.mjs';
+import {completeFilmComponentGroups} from '../src/web/public/film-editions.mjs';
+test('compact index drops superseded alias after a restart',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'episode-review-')),file=join(dir,'db');let store=openEpisodeEditions(file);
+ try{
+  const d=shokoFixture(),known=store.observe(d,proofs());
+  const index={regularIds:[20,21],alternateIds:[41,42,43,44,45,46,48]};
+  assert.equal(indexEpisodeEdition(index,known),index);
+  d.episodes=d.episodes.map(e=>e.id===47?{...e,id:48}:e);
+  assert.equal(store.observe(d,proofs()),null);store.close();store=openEpisodeEditions(file);
+  assert.equal(store.get(13),null);
+ }finally{store.close();await rm(dir,{recursive:true,force:true})}
+});
+test('short cut names separate film versions',()=>{
+ const cuts=['Theatrical','Extended','Uncut','Remastered','Theatrical Cut','Extended Cut'];
+ for(const a of cuts)for(const b of cuts)assert.equal(completeFilmComponentGroups([
+ row(1,1,'Part 1 of 2: '+a),row(2,2,'Part 2 of 2: '+b)]).length,Number(a===b));
+});

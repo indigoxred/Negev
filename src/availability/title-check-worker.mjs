@@ -29,9 +29,9 @@ export function createTitleCheckWorker({ ledger, loadDetail, observeTarget,
           catch { detail = { state: 'unavailable' }; }
           if (detail?.state !== 'details') {
             const deferred = ledger.defer({ claim: receipt,
-              retryAtMs: now() + 5 * 60_000 });
+              retryAtMs: now() + (detail?.state==='busy' ? 30_000 : 5 * 60_000) });
             return deferred.state === 'deferred'
-              ? { state: 'deferred', reason: 'catalogue_unavailable' } : deferred;
+              ? { state: 'deferred', reason: detail?.state==='busy' ? 'metadata_busy' : 'catalogue_unavailable' } : deferred;
           }
           const saved = ledger.recordPage({ claim: receipt, detail,
             checkedMs: now() });

@@ -36,7 +36,7 @@ export function filmComponent(episode) {
   const parts = component.exec(label)?.groups;
   if (!parts) return null;
   return {
-    edition: [parts.edition, version.test(parts.description ?? '') ? parts.description : null]
+    edition: [parts.edition, isEditionName(parts.description ?? '') ? parts.description : null]
       .filter(Boolean).map(editionName).join(' · '),
     family: parts.family.toLowerCase().replace('disk', 'disc'),
     number: Number(parts.number),

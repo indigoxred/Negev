@@ -410,6 +410,7 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         nowMs - positiveLifetimeMs, nowMs);
       const retained = lastVerifiedCount.get(anidbId, nowMs);
       return { state: job.state, generation: job.generation,
+        ...(job.state==='loading' && job.leaseUntilMs>nowMs ? {retryAtMs:job.leaseUntilMs} : {}),
         totalCount: job.state==='loading' || job.totalCount===null ? null : row.totalCount,
         checkedCount: row.checkedCount, runAvailableCount:row.runAvailableCount, reusedCount:row.reusedCount,
         ...(row.unscopedEntries ? { unscopedEntries: row.unscopedEntries } : {}),
