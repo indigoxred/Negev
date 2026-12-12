@@ -32,6 +32,15 @@ export function createRequestKeyStore({ storage, createKey } = {}) {
       typeof createKey !== 'function') {
     throw new TypeError('Invalid request key store');
   }
+  const browser=storage, pendingKeys=new Map();
+  storage={
+    getItem(name){
+      if(pendingKeys.has(name))return pendingKeys.get(name);
+      try{const value=browser.getItem(name);if(value)pendingKeys.set(name,value);return value}catch{return null}
+    },
+    setItem(name,value){pendingKeys.set(name,value);try{browser.setItem(name,value)}catch{}},
+    removeItem(name){pendingKeys.delete(name);try{browser.removeItem(name)}catch{pendingKeys.set(name,null)}}
+  };
   return {
     pending(scope) {
       const name = slot(scope);

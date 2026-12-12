@@ -266,3 +266,16 @@ test('actual Airing refresh invalidates both old reads before preferences finish
   assert.equal(browse.isCurrent(oldBrowse), false);
   f.deps.sessionResponses.invalidate(); pending.resolve(null); await read;
 });
+
+test('manual preview races cannot replace a newer dialog',async()=>{
+ const {createReleaseController}=await import('../src/web/public/release-controller.mjs');
+ const pending=[],opened=[],c=createReleaseController({state:{user:{id:7},releaseSearch:true},sessionResponses:{current:()=>1,isCurrent:()=>true},dialog:{open:item=>opened.push(item.title)},location:{hash:'title'},message:()=>{},preferredDisplayTitle:x=>x.title,api:url=>url.endsWith('close')?Promise.resolve():new Promise(r=>pending.push(r))});
+ const a=c.openPreviewReleaseRequests([{title:'A'}]),b=c.openPreviewReleaseRequests([{title:'B'}]);
+ pending[1]({state:'preview',previewId:'b'});await b;pending[0]({state:'preview',previewId:'a'});await a;
+ assert.deepEqual(opened,['B']);
+});
+test('truncated success does not replace the current snapshot',async()=>{
+ const {createApiClient}=await import('../src/web/public/api-client.mjs');
+ const {api}=createApiClient({state:{},sessionResponses:{current:()=>1},fetch:async()=>new Response('{')});
+ await assert.rejects(api('/api/airing/preferences'));
+});

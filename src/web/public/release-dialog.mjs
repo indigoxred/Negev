@@ -350,6 +350,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       preferences.append(preferLabel, preferenceEditor);
       results.append(preferences);
     };
+    let failures=0, pollDeadline=0;
     const showControl = () => {
       clearTimeout(expiryTimer);
       rowVersion++;
@@ -398,15 +399,30 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         view.href = '#/requests?requestId=' + requestId;
         view.addEventListener('click', () => closeDialog(dialog));
         results.append(view);
-        expiryTimer = setTimeout(async () => {
-          if (!current()) return;
+        pollDeadline ||= control.expiresMs || Date.now()+300000;
+        const comparing=results.children[0];
+        const poll=async()=>{
+          if(!current())return;
+          if(Date.now()>=pollDeadline){
+            comparing.textContent='Comparison expired. Check My Requests for the latest status.';
+            return;
+          }
           try {
             await refresh();
-            if (current()) showControl();
-          } catch {
-            if (current()) showControl();
+            failures=0;
+            if(current())showControl();
+          } catch(error) {
+            if(!current())return;
+            if([400,401,403,404,409,410].includes(error.status)){
+              comparing.textContent='Comparison unavailable. Check My Requests.';
+              return;
+            }
+            const wait=Math.max(2000*2**Math.min(++failures,5),(Number(error.retryAfter)||0)*1000);
+            comparing.textContent='Comparison delayed. Your saved request is safe.';
+            expiryTimer=setTimeout(poll,Math.min(wait,Math.max(0,pollDeadline-Date.now())));
           }
-        }, 2000);
+        };
+        expiryTimer=setTimeout(poll,2000);
         return;
       }
       if (existing) {

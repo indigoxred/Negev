@@ -24,7 +24,7 @@ import { hideChineseProduction } from './chinese-visibility.mjs';
 import { parseConsumerRoute, searchRoute, librarySearchRoute, browseReturnDestination } from './consumer-route.mjs';
 
 const byId = (id) => document.getElementById(id);
-const requestKeys = createRequestKeyStore({ storage: sessionStorage,
+const requestKeys = createRequestKeyStore({ storage: (()=>{try{return sessionStorage}catch{return {getItem(){},setItem(){},removeItem(){}}}})(),
   createKey: generateRequestKey });
 const state = { csrf: null, user: null, selected: null,
   nextBeforeId: { watching: null, history: null, preparing: null },

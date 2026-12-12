@@ -26,12 +26,19 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, headers, signal });
       // Provider budgets apply even when an obsolete body read is cancelled.
       if (pacer && [429, 503].includes(response.status)) pacer.defer(response.headers.get('Retry-After'), response.status === 429 ? 60_000 : 5000);
-      const body = await response.json().catch(error => {
+      const body = response.status===204 ? {} : await response.json().catch(error => {
+        if(response.ok && !(url==='/api/requests' && fetchOptions.method==='POST'))throw new Error('The response was interrupted. Refresh to confirm the result.');
         if (signal?.aborted) throw error;
         return {};
       });
       signal?.throwIfAborted();
       const data = body && typeof body === 'object' ? body : {};
+      if(response.ok && (!body || typeof body!=='object' ||
+          url==='/api/airing/preferences' && !Array.isArray(data.trackedAnidbIds) ||
+          fetchOptions.method==='POST' && /^\/api\/admin\/review\/\d+$/.test(url) &&
+            !['removal_confirmed','released','retry_scheduled','search_scheduled'].includes(data.state))) {
+        throw new Error('The response was incomplete. Refresh to confirm the result.');
+      }
       const adultAllowed = response.headers?.get('x-negev-adult-allowed');
       if (url !== '/api/session' && typeof refreshSession === 'function' &&
           sessionResponses.isCurrent(session) && state.user?.id === userId &&

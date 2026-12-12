@@ -64,6 +64,8 @@ export function installRequestGroupSchema(db) {
   ) STRICT;
   CREATE INDEX IF NOT EXISTS request_group_request_aliases_request ON request_group_request_aliases(request_id);
   `);
+  if (!db.prepare('PRAGMA table_info(request_group_request_aliases)').all().some(c=>c.name==='episode_id'))
+    db.exec('ALTER TABLE request_group_request_aliases ADD COLUMN episode_id INTEGER');
   if (!db.prepare('PRAGMA table_info(request_groups)').all().some(column => column.name === 'independent')) {
     db.exec('ALTER TABLE request_groups ADD COLUMN independent INTEGER NOT NULL DEFAULT 0 CHECK(independent IN (0,1))');
   }
@@ -85,6 +87,17 @@ function fulfilledPackChildSql(db, requestAlias, targetId = null) {
       AND ${packBonusStatusSql(db, 'fulfilled', 'playable')})`;
   return targetId !== null ? proof : `(${requestAlias}.episode_key<>'' AND NOT EXISTS (SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
     WHERE rt.request_id=${requestAlias}.id AND NOT ${proof}))`;
+}
+
+export function activeEpisodeRequest(db, requesterId, anidbId, episodeId) {
+  return db.prepare(`SELECT r.id FROM requests r JOIN request_targets rt ON rt.request_id=r.id
+    JOIN targets t ON t.id=rt.target_id
+    WHERE r.requester_id=? AND r.anidb_id=? AND r.kind='series' AND t.anidb_id=r.anidb_id
+    AND t.episode_id=? AND r.cancelled_ms IS NULL AND r.status='held'
+    AND (r.monitor_future=0 OR r.watch_closed=0)
+    AND ${unfinishedRequestSql(db)} AND NOT ${uncertainRequestOwnerSql(db,'r')}
+    AND NOT ${fulfilledPackChildSql(db,'r')}
+    ORDER BY r.id LIMIT 1`).get(requesterId,anidbId,episodeId)?.id??null;
 }
 
 export function exactActiveGroupRequest(db, requesterId, { anidbId, kind, episodeKey, monitorFuture },

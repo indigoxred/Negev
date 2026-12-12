@@ -494,3 +494,10 @@ test('refreshing extras receipts keeps the user-loaded history boundary after a 
   assert.equal(reads.at(-1), 61);
   assert.equal(list.children.length, 61);
 });
+
+test('select all cannot select a hidden adaptation',async()=>{
+ const x=fixture({entries:[42,43]});await settle();await x.chooseSeason();
+ const row=x.find('.season-request-row[data-anidb-id="43"]');row.hidden=true;
+ const button=x.all().find(n=>n.textContent==='Select all shown');await button.click();
+ assert.equal(row.children[0].checked,false);
+});
