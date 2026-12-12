@@ -134,7 +134,13 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         copy.append(link, element('strong', label), reason);
         const actions = element('div', undefined, 'request-actions');
         if(!item.metadataHidden){const openTitle=element('a','View title →','text-link');openTitle.href=titleRoute(item.anidbId);actions.append(openTitle);}
-        for (const [action, label, prompt] of reviewActionsFor(item.stage, item.reason)) {
+        const options=reviewActionsFor(item.stage,item.reason);
+        if(item.diagnostics && !item.metadataHidden){
+          const {episodeId,run,nextDueMs,canSearch}=item.diagnostics;
+          copy.append(element('small',`Attempt #${item.attemptId} · AniDB episode ${episodeId} · ${run} consecutive holds · ${nextDueMs ? 'Next check '+new Date(nextDueMs).toLocaleString() : 'No automatic retry'}`));
+          if(canSearch) options.push(['alternative','Find replacement','Run Auto-Pick now? The original stays private. Its claim transfers only when a different release passes verification.']);
+        }
+        for (const [action, label, prompt] of options) {
           const control = element('button', label, action === 'retry' ? 'primary' : 'quiet');
           control.type = 'button';
           control.addEventListener('click', async () => {
@@ -145,7 +151,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
               const result = await api(`/api/admin/review/${item.attemptId}`, {
                 method: 'POST', body: JSON.stringify({ stage: item.stage, action }) });
               if (!isCurrent()) return;
-              message(result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
+              message(result.state === 'search_scheduled' ? 'Replacement search scheduled. The existing file stays private.' : result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
                 ? 'Download released. Its episodes can be picked up again. No media files were removed.'
                 : 'Retry scheduled. Negev will check this item again shortly.');
               void loadOperationalReview();

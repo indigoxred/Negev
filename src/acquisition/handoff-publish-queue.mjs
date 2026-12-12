@@ -130,7 +130,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     ORDER BY attempt_id LIMIT ?`);
   const reviewNeeded = db.prepare(`SELECT attempt_id AS attemptId,reason,detail_reason AS detailReason,
     checked_ms AS checkedMs FROM ${checksTable}
-    WHERE state='held' AND (next_due_ms IS NULL OR ${slowRegistrationRetry}) AND attempt_id>?
+    WHERE state='held' AND reason<>'private_replaced' AND (next_due_ms IS NULL OR ${slowRegistrationRetry}) AND attempt_id>?
     ORDER BY attempt_id LIMIT ?`);
   const transact = (action) => {
     let begun = false;
@@ -151,7 +151,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       return actOnReviewHold(db, { stage: pureMode ? 'pure_publish' : 'publish',
         table: checksTable, attemptId, actorId, nowMs, action: 'retry',
         scheduledRetryWhere: slowRegistrationRetry,
-        extraWhere: `AND attempt_id IN (SELECT attempt_id FROM ${handoffTable}
+        extraWhere: `AND reason<>'private_replaced' AND attempt_id IN (SELECT attempt_id FROM ${handoffTable}
           WHERE status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown'))` });
     },
     claimNext({ nowMs = Date.now() } = {}) {

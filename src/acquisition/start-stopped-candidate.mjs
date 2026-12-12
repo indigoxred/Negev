@@ -461,7 +461,8 @@ export async function startStoppedCandidate(options) {
   if (refreshedAccess?.state === 'held') return refreshedAccess;
   const predecessors = ledger.getPublishedReplacementPredecessors?.(attemptId) ?? [];
   if (predecessors.length) {
-    const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl,
+    const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl, saveRoot,
+      privateHashes:ledger.privateReplacementHashes?.(attemptId)??[],
       sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
     if (downloader) return downloader;
   }

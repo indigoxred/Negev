@@ -212,3 +212,47 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
     }
   });
 }
+
+test('only a persistent single private hold with strict new evidence can change owners once',async t=>{
+ const x=await stoppedPack(t,{selected:[1],priorityFailure:'none'});
+ assert.equal((await x.submit()).state,'stopped_observed');
+ assert.equal((await x.start()).state,'start_unknown');
+ const moves=openPureMoveLedger(x.dbPath);
+ const db=new DatabaseSync(x.dbPath);
+ const {openHandoffPublishQueue}=await import('../src/acquisition/handoff-publish-queue.mjs');
+ const queue=openHandoffPublishQueue(x.dbPath,{pureMode:true});
+ try {
+ const root=await realpath(x.root),stagingRoot=path.join(root,'.staging',x.hash),
+ holdingRoot=path.join(root,'Holding'),importRoot=path.join(root,'Import');
+ for(const dir of [stagingRoot,holdingRoot,importRoot])await mkdir(dir,{recursive:true});
+ const [file]=x.selectedFiles,attemptId=x.attemptId,nowMs=x.state.clock+100;
+ await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size));
+ const result=await preparePureMove({attemptId,torrentHash:x.hash,stagingRoot,holdingRoot,importRoot,
+ files:[file],recordIntent:input=>moves.recordIntent({...input,nowMs})});
+ assert.equal(result.state,'prepared');moves.markPrepared({attemptId,nowMs});
+ db.prepare("INSERT INTO pure_move_publish_checks(attempt_id,version,state,reason,detail_reason,reason_run,checked_ms,next_due_ms) VALUES(?,8,'held','extra_identity_unavailable','registry_no_matching_digest',7,?,?)").run(attemptId,nowMs,nowMs+500);
+ const hash='b'.repeat(40);
+ const input={requestId:x.requestId,episodeIds:file.episodeIds,candidate:{indexerId:9,guid:'other'},plannedFiles:[file],
+ nowMs,claimPreparedTorrent:true,preparedHash:hash,absentTorrentHash:hash,absentTorrentObservedMs:nowMs,missingEvidenceObservedMs:nowMs,absentPredecessorHashes:[x.hash]};
+ assert.equal(x.ledger.reserve(input).state,'held');
+ db.exec("UPDATE pure_move_publish_checks SET reason_run=8");
+ assert.equal(x.ledger.reserve({...input,absentPredecessorHashes:[]}).state,'held');
+ assert.equal(x.ledger.reserve({...input,evidencePolicy:'first_time_permissive'}).state,'held');
+ assert.deepEqual(x.ledger.listCompletedClaimHashes(input),[x.hash]);
+ assert.equal(x.ledger.privateImportReview(attemptId)?.run,8);
+ assert.equal(x.ledger.privateImportReview(attemptId)?.episodeId,file.episodeIds[0]);
+ const next=x.ledger.reserve(input);assert.equal(next.state,'reserved',JSON.stringify(next));
+ x.reopen();
+ assert.equal(moves.beginPublish({attemptId,nowMs}).state,'held');
+ assert.equal(queue.claimNext({nowMs:nowMs+1000}).state,'idle');
+ assert.deepEqual(x.ledger.getPublishedReplacementPredecessors(next.attemptId),[x.hash]);
+ } finally { queue.close();db.close();moves.close(); }
+});
+test('retained private predecessors must remain stopped, complete and in their own staging directory',async()=>{
+ const {confirmReplacementDownloader}=await import('../src/acquisition/confirm-replacement-downloader.mjs');
+ const hash='a'.repeat(40),row={hash,save_path:'/Downloads/negev/'+hash,category:'negev',auto_tmm:false,force_start:false,state:'stoppedUP',progress:1,amount_left:0,upspeed:0,dlspeed:0};
+ const check=(changes,privateHashes=[hash])=>confirmReplacementDownloader({hashes:[hash],privateHashes,baseUrl:'http://localhost',sessionId:'a'.repeat(32),fetchImpl:async()=>Response.json([{...row,...changes}])});
+ assert.equal(await check({}),null);
+ for(const change of [{hash:'b'.repeat(40)},{state:'uploading'},{progress:0.9},{force_start:true},{category:'other'},{save_path:'/other'},{upspeed:10}])assert.equal((await check(change)).state,'held');
+ assert.equal((await check({},[])).state,'held');
+});

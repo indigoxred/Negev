@@ -475,7 +475,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                   fallback: 'the alternative release',
                 };
         status.textContent =
-          'There’s a better release available, but its AniDB correspondence is unknown. Shoko may leave it unrecognized and require manual review. Grab it anyway?';
+          'There’s a better release available, but its AniDB correspondence is unknown. Negev keeps it private until registration is verified. Checks retry automatically and may take days. Choose it anyway?';
         results.append(element('p', control.proposal.benefit));
         results.append(
           selectionSummary(control.proposal.better),
