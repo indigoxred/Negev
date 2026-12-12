@@ -173,7 +173,7 @@ export function createDetailController({
         if (!isCurrent() || epoch !== progressEpoch) return;
         failures = 0;
         if (status.state === 'not_started') {
-          progress.textContent = 'No whole-title scan has been run. Verified episodes are shown above.';
+          progress.textContent = 'No whole-title scan has been run. Episode availability is shown separately.';
         } else if (status.state === 'held') {
           progress.textContent = 'The check needs another try. No episodes were marked missing.';
         } else if (status.state !== 'loading' && status.unscopedEntries > 0) {
@@ -292,7 +292,12 @@ export function createDetailController({
     const displayRead = readDisplay();
     const recordTabTitle=(title,englishTitle,restricted)=>{
       if(!isCurrentDetail())return;
-      validatedTabTitle={item:{title,englishTitle},restricted,isCurrent:isCurrentDetail};refreshTitlePreference();
+      validatedTabTitle={item:{title,englishTitle},restricted,isCurrent:isCurrentDetail};
+      refreshTitlePreference();
+      trackDetail.dataset.trackOriginal = title;
+      trackDetail.dataset.trackEnglish = englishTitle?.trim() || '';
+      trackDetail.dataset.trackTitle = preferredDisplayTitle?.({title,englishTitle}) || title;
+      updateTrackControls();
     };
     const display = createDetailDisplay({ onTitleRendered:recordTabTitle,isCurrentDetail, state, panel, titleLabel, item, setPendingTitleKind, earlyRequest, displaySummary, element, titleBlock });
     const { renderDisplay } = display;
@@ -329,7 +334,6 @@ export function createDetailController({
       titleBlock.replaceChildren(titleLabel({ title: originalTitle,
         englishTitle: item.englishTitle }, { tag: 'h1', className: 'detail-title' }));
       panel.replaceChildren(detailArt, titleBlock);
-      trackDetail.dataset.trackTitle = originalTitle;
       state.searchItems.set(item.anidbId, {
         ...item, ...state.searchItems.get(item.anidbId),
         title: originalTitle,
@@ -480,7 +484,9 @@ export function createDetailController({
           summary.textContent = countMatch && Number(countMatch[1]) > 0
             ? countMatch[1] + ' of ' + countMatch[2] + (countMatch[3] ? ' aired episodes available' : ' episodes available')
             : headline.text.startsWith('Already available') ? 'Already available'
-            : headline.text.split(' · ')[0];
+            : headline.text.startsWith('Episode list incomplete · ')
+              ? headline.text.slice('Episode list incomplete · '.length)
+              : headline.text.split(' · ')[0];
           if (countMatch && Number(countMatch[1]) > 0 && Number(countMatch[1]) < Number(countMatch[2])) {
             const count = Number(countMatch[2]) - Number(countMatch[1]);
             const gaps = data.kind === 'series' ? regularEpisodeGapLabel(data, count, Boolean(countMatch[3])) : null;

@@ -35,7 +35,13 @@ export function createDetailRelated({
       open.dataset.adult = String(Boolean(detail.adult || detail.restricted));
       open.hidden = Boolean(state.showChinese === false && detail.chineseProduction ||
         state.showAdult === false && (detail.adult || detail.restricted));
-      if (detail.title) open.title = heading.textContent = preferredDisplayTitle?.(detail) || detail.title;
+      if (detail.title) {
+        open.title = heading.textContent = preferredDisplayTitle?.(detail) || detail.title;
+        if (detail.englishTitle?.trim()) {
+          heading.dataset.originalTitle = detail.title;
+          heading.dataset.englishTitle = detail.englishTitle.trim();
+        }
+      }
     }
     const label = relatedAvailabilityText(detail);
     presence.textContent = label;

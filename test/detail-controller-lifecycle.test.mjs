@@ -350,3 +350,21 @@ test('temporary progress failure resumes a read without starting a new scan',asy
  assert.equal(typeof retry,'function');retry();x.reads.get(key).resolve({state:'not_started'});await new Promise(r=>setImmediate(r));
  assert.match(x.nodes.find(n=>n.cls==='title-check-summary').children[1].textContent,/whole-title scan/);x.controller.invalidate();
 });
+test('a late English display updates tracking and an incomplete roster still shows verified counts',async t=>{
+ const observer=class {observe(){} unobserve(){} disconnect(){}};
+ const originals={IntersectionObserver:globalThis.IntersectionObserver,ResizeObserver:globalThis.ResizeObserver};
+ Object.assign(globalThis,{IntersectionObserver:observer,ResizeObserver:observer});
+ t.after(()=>Object.assign(globalThis,originals));
+ const track=new Node('button');
+ const x=fixture({makeTrackButton:()=>track}); x.state.preferEnglish=true;
+ const pending=x.controller.showDetail({anidbId:1,title:'Original'});
+ x.reads.get('/api/catalogue/1').resolve({state:'details',anidbId:1,title:'Original',kind:'series',restricted:false,
+   releaseState:'released',requestsOpen:true,total:2,page:1,pageSize:50,nextPage:null,episodeCount:3,
+   episodes:[{id:11,type:'Episode',number:1,title:'First',availability:'available'},{id:12,type:'Episode',number:2,title:'Second',availability:'missing'}]});
+ await new Promise(resolve=>setImmediate(resolve));
+ x.reads.get('/api/catalogue/1/display').resolve({state:'display',restricted:false,title:'Original',englishTitle:'Localized',type:'TV'});
+ await pending;await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(track.dataset.trackTitle,'Localized');
+ assert.ok(x.nodes.some(n=>n.textContent?.includes('1 of 2 listed episodes playable')), 'shows positive count');
+ assert.ok(x.nodes.some(n=>n.textContent?.includes('3 expected episodes')), 'does not imply a complete roster');
+});

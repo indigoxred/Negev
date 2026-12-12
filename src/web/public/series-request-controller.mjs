@@ -233,7 +233,7 @@ export function createSeriesRequestController(detailView) {
       ? watchText : row.requested ? 'Requested' : (row.alternative?'Separate work · ':'')+status.text;
     row.count.textContent = Number.isSafeInteger(detail?.regularSeason?.total) &&
       detail.regularSeason.total > 0
-      ? `${detail.regularSeason.total} episodes` : '';
+      ? `${detail.regularSeason.total} episode${detail.regularSeason.total === 1 ? '' : 's'}` : '';
     refresh();
   };
   const pending = [];
