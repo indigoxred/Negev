@@ -1533,10 +1533,11 @@ test('request history reflects recent title-check proof and loses it on expiry',
           restricted: false, tags: [] });
       }
       if (endpoint.pathname === '/api/anidb/schedule') {
-        return Response.json({ period: { week: '2026-W45',
-          start_date: '2026-11-02', end_date: '2026-11-08' },
-        days: ['02', '03', '04', '05', '06', '07', '08'].map((day) => ({
-          date: `2026-11-${day}`, episodes: day === '02' ? [{
+        // The service clock in this expiry test starts one second into 1970.
+        return Response.json({ period: { week: '1970-W01',
+          start_date: '1969-12-29', end_date: '1970-01-04' },
+        days: Array.from({length:7}, (_,i) => ({
+          date: new Date((i-3)*86400000).toISOString().slice(0,10), episodes: i === 3 ? [{
             anidb_id: 42, anidb_episode_id: 1001,
             anime_title: 'Example', episode_number: '1',
             episode_type: 'regular', adult_only: false }] : [] })) });

@@ -32,6 +32,13 @@ export function createAniDbWeeklySchedule({ fetchImpl = fetch,
         !Array.isArray(data.days) || data.days.length !== 7) {
       throw new TypeError('Invalid weekly schedule');
     }
+    const start = Date.parse(data.period.start_date);
+    const thursday = new Date(start + 3 * 86400000);
+    const year = thursday.getUTCFullYear();
+    const week = Math.floor((thursday.getTime() - Date.UTC(year,0,1)) / 604800000) + 1;
+    if (new Date(start).getUTCDay() !== 1 ||
+        Date.parse(data.period.end_date) !== start + 6 * 86400000 ||
+        data.period.week !== year + '-W' + String(week).padStart(2,'0')) throw new TypeError('Invalid week');
     const byTitle = new Map();
     const seenDays = new Set();
     let entries = 0;
@@ -83,7 +90,10 @@ export function createAniDbWeeklySchedule({ fetchImpl = fetch,
           signal: AbortSignal.timeout(timeoutMs) });
         if (response.status !== 200) await cancelResponseBody(response);
         if (response.status !== 200) throw new TypeError('Schedule unavailable');
-        cached = parse(await readBoundedJson(response, 512_000));
+        const next = parse(await readBoundedJson(response, 512_000));
+        const end = Date.parse(next.endDate) + 86400000;
+        if (time >= end || time < end - 604800000) throw new TypeError('Schedule outside current week');
+        cached = next;
         checkedMs = time;
         return result('ready');
       } catch { /* Preserve only a visibly stale, bounded observation. */ }

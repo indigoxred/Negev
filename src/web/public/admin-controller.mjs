@@ -215,8 +215,14 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
 
   const linkFor = (kind, code) => `${location.origin}/#${kind}=${code}`;
 
+  let invitePending = null;
   async function createInviteLink() {
     const session = sessionResponses.current();
+    if (invitePending?.session === session) return;
+    const job = { session };
+    invitePending = job;
+    const buttons = [byId('invite'), byId('admin-create-invite')].filter(Boolean);
+    for (const button of buttons) button.disabled = true;
     try {
       const result = await api('/api/invitations', { method: 'POST', body: '{}' });
       if (!showShareLink('Invitation link', linkFor('invite', result.code),
@@ -225,6 +231,12 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       message('Invitation link ready.');
       if (state.usersLoaded) void loadInvites();
     } catch (error) { if (sessionResponses.isCurrent(session)) message(error.message, true); }
+    finally {
+      if (invitePending === job) {
+        invitePending = null;
+        for (const button of buttons) button.disabled = false;
+      }
+    }
   }
 
   const inviteDateFormat=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
@@ -324,6 +336,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
             const result = await api(`/api/admin/users/${user.id}/adult`, {
               method: 'PATCH', body: JSON.stringify({ allowed: !user.adultAllowed }) });
             if (!mutationCurrent()) return;
+            if (read !== usersRead) void loadUsers();
             user.adultAllowed = result.adultAllowed;
             button.textContent = user.adultAllowed ? '18+ allowed' : '18+ blocked';
             button.setAttribute('aria-pressed', String(user.adultAllowed));
@@ -370,6 +383,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
               const result = await api(`/api/admin/users/${user.id}/disabled`, {
                 method: 'PATCH', body: JSON.stringify({ disabled: !user.disabled }) });
               if (!mutationCurrent()) return;
+              if (read !== usersRead) void loadUsers();
               user.disabled = result.disabled;
               access.textContent = user.disabled ? 'Enable account' : 'Disable account';
               access.setAttribute('aria-label',

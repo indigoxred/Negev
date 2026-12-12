@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAniDbWeeklySchedule } from '../src/catalogue/anidb-weekly-schedule.mjs';
 
+const monday = Date.parse("2026-11-02");
 const week = { period: { week: '2026-W45',
   start_date: '2026-11-02', end_date: '2026-11-08' },
 days: [
@@ -22,10 +23,10 @@ const reply = (body, status = 200) => new Response(JSON.stringify(body),
 
 test('weekly Airing browse uses exact AniDB IDs and labels adult entries', async () => {
   const calls = [];
-  const source = createAniDbWeeklySchedule({ now: () => 1_000,
+  const source = createAniDbWeeklySchedule({ now: () => monday + 1_000,
     fetchImpl: async (url) => { calls.push(url); return reply(week); } });
   assert.deepEqual(await source.read(), { state: 'ready', week: '2026-W45',
-    checkedMs: 1_000, items: [{ anidbId: 60, title: 'Adult title',
+    checkedMs: monday + 1_000, items: [{ anidbId: 60, title: 'Adult title',
       scheduledDate: '2026-11-02', episodeNumber: '2', adult: true },
     { anidbId: 50, title: 'Weekly title', scheduledDate: '2026-11-02',
       episodeNumber: '3', adult: false }] });
@@ -34,21 +35,35 @@ test('weekly Airing browse uses exact AniDB IDs and labels adult entries', async
 });
 
 test('provider failure is distinct from an empty week and rejects unknown age flags', async () => {
-  let clock = 1_000;
+  let clock = monday + 1_000;
   let fail = false;
   const source = createAniDbWeeklySchedule({ now: () => clock,
     cacheMs: 100, staleMs: 300,
     fetchImpl: async () => fail ? reply({}, 503) : reply(week) });
   assert.equal((await source.read()).state, 'ready');
-  clock = 1_101;
+  clock = monday + 1_101;
   fail = true;
   assert.equal((await source.read()).state, 'stale');
-  clock = 1_301;
+  clock = monday + 1_301;
   assert.deepEqual(await source.read(), { state: 'unavailable' });
-  const bad = createAniDbWeeklySchedule({ now: () => 1_000,
+  const bad = createAniDbWeeklySchedule({ now: () => monday + 1_000,
     fetchImpl: async () => reply({ ...week,
       days: [{ date: '2026-11-02', episodes: [{
         anidb_id: 1, anime_title: 'Unsafe', adult_only: null,
       }] }] }) });
   assert.deepEqual(await bad.read(), { state: 'unavailable' });
+});
+
+test('a stale or incorrectly numbered week cannot be presented as current',async()=>{
+ for (const [date,body] of [['2026-12-12',week],['2026-11-02',{...week,period:{...week.period,week:'2026-W47'}}],['2026-10-10',week]]) {
+ const source=createAniDbWeeklySchedule({now:()=>Date.parse(date),fetchImpl:async()=>reply(body)});
+ assert.equal((await source.read()).state,'unavailable');
+ }
+});
+test('weekly response accepts all 201 checked titles while enforcing the weekly cap',async()=>{
+ const {airingScheduleProblem}=await import('../src/web/route-shapes.mjs');
+ const data=await createAniDbWeeklySchedule({now:()=>Date.parse('2026-11-02'),fetchImpl:async()=>reply(week)}).read();
+ const make=n=>({...data,items:Array.from({length:n},(_,i)=>({...data.items[0],anidbId:i+1}))});
+ assert.equal(airingScheduleProblem(make(201),Date.now()),airingScheduleProblem(data,Date.now()));
+ assert.equal(airingScheduleProblem(make(1001),Date.now()),'items');
 });

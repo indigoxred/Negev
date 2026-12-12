@@ -75,6 +75,8 @@ let pendingScrollRestore = null;
 function resetRoutePosition() {
   routeFocus.reset();
   routePositions.clear();
+  state.requestReturn = null;
+  state.requestOrigin = null;
   pendingScrollRestore = null;
   renderedHash = null;
   titleOrigin = null;
@@ -139,7 +141,7 @@ const tracking = createTrackingController({ displayPacer,
 const { updateTrackControls, ensureTrackingPreferences, changeTrackingPreferences, refreshTrackingAfterRequest, makeTrackButton, trackedCard, renderTrackedTitles, handleViewModeChange } = tracking;
 
 byId('tracked-titles').addEventListener('toggle', () => {
-  if (byId('tracked-titles').open) renderTrackedTitles();
+  if (byId('tracked-titles').open) renderTrackedTitles({ reopened: true });
 });
 function adultPreferenceKey(userId) { return `negev:show-adult:${userId}`; }
 function readAdultPreference(userId) {
@@ -189,6 +191,21 @@ function applyAdultVisibility() {
   search.updateChineseSearchNotices();
 }
 
+function alignGenres(menu) {
+  const panel = menu.querySelector('.genre-popover');
+  if (!panel || !menu.open) return;
+  panel.style.left = '0px';
+  const box = panel.getBoundingClientRect();
+  const right = document.documentElement.clientWidth - 12;
+  panel.style.left = Math.max(12 - box.left, Math.min(0, right - box.right)) + 'px';
+}
+for (const menu of document.querySelectorAll('.genre-picker')) {
+  menu.addEventListener('toggle', () => alignGenres(menu));
+}
+window.addEventListener('resize', () => {
+  for (const menu of document.querySelectorAll('.genre-picker[open]')) alignGenres(menu);
+});
+
 function renderRoute() {
   client.cancelSupersededCatalogueReads?.();
   if (!state.user) return;
@@ -203,6 +220,10 @@ function renderRoute() {
     !freshBrowseNavigation;
   const page = route.page === 'admin' && state.user.role !== 'admin'
     ? 'discover' : route.page;
+  if (renderedHash !== location.hash && previousRoute?.page === 'requests' && !previousRoute.requestId) {
+    state.requestOrigin = { scope:state.requestScope, watching: !byId('request-watching').hidden,
+      link: document.activeElement?.closest?.('.request-number')?.getAttribute('href') };
+  }
   // Capture the activating element while its originating disclosure is open.
   routeFocus.navigate({hash:location.hash,page,anidbId:route.anidbId});
   if (renderedHash !== location.hash) {
@@ -305,6 +326,15 @@ function renderRoute() {
       byId('request-watching').hidden=true;
       for(const tab of document.querySelectorAll('[data-request-tab]'))
         tab.setAttribute('aria-pressed',String(tab.dataset.requestTab!=='watching'));
+    } else if (state.requestOrigin) {
+      const {scope,watching,link} = state.requestOrigin;
+      state.requestScope = state.user.role === 'admin' ? scope : 'mine';
+      updateRequestScopeButtons();
+      byId('request-history').hidden = watching;
+      byId('request-watching').hidden = !watching;
+      for (const tab of document.querySelectorAll('[data-request-tab]'))
+        tab.setAttribute('aria-pressed',String((tab.dataset.requestTab === 'watching') === watching));
+      if (previousRoute?.requestId && link) state.requestOrigin.restore = link;
     }
     void loadRequests();
   } else if (page === 'airing') {
@@ -320,6 +350,8 @@ for (const tab of document.querySelectorAll('[data-request-tab]')) {
   tab.addEventListener('click', () => {
     if (state.focusedRequestId) location.hash='#/requests';
     const watching = tab.dataset.requestTab === 'watching';
+    if (state.focusedRequestId && state.requestOrigin) state.requestOrigin.watching = watching;
+    if (state.requestFeedback && byId('message').textContent === state.requestFeedback) message('');
     byId('request-history').hidden = watching;
     byId('request-watching').hidden = !watching;
     for (const button of document.querySelectorAll('[data-request-tab]')) {
@@ -338,6 +370,8 @@ for (const button of document.querySelectorAll('[data-request-scope]')) {
   button.addEventListener('click', () => {
     if (state.user?.role !== 'admin' || state.requestScope === button.dataset.requestScope) return;
     state.requestScope = button.dataset.requestScope;
+    state.requestReturn = null;
+    if (state.requestFeedback && byId('message').textContent === state.requestFeedback) message('');
     state.requestHistoryExpanded = false;
     invalidateRequestResponses();
     updateRequestScopeButtons();
@@ -518,6 +552,7 @@ byId('english-title-toggle').addEventListener('click', () => {
   try { localStorage.setItem(englishTitlePreferenceKey(state.user.id),
     state.preferEnglish ? 'on' : 'off'); } catch { /* Applies for this session. */ }
   applyTitlePreference();
+  updateTrackControls();
 });
 const search = createSearchController({ displayPacer,
   api: (...args) => api(...args),

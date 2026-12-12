@@ -116,6 +116,8 @@ export function createRequestController({ api, byId, element, message, posterIma
     const focused = state.focusedRequestId;
     const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
     const retained = watching ? watchPages : historyPages;
+    const resume = !focused && retained.key !== key && state.requestReturn && state.requestReturn.scope === scope
+      ? state.requestReturn[view] : null;
     const sameWindow = retained.key === key;
     const loaded = sameWindow && retained.loaded;
     const inFlight = retained.read !== null && responseEpoch.isCurrent(retained.read);
@@ -150,8 +152,8 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
     const beforeId = append ? state.nextBeforeId[view] : null;
     const suffix = beforeId === null ? '' : `&beforeId=${beforeId}`;
-    const through = !append && !focused && (watching || state.requestHistoryExpanded)
-      ? retained.oldestId : null;
+    const through = !append && !focused ? resume ??
+      ((watching || state.requestHistoryExpanded) ? retained.oldestId : null) : null;
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
       const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
@@ -357,7 +359,17 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (focusedControl) restoreRequestFocus(list, focusedControl);
       state.nextBeforeId[view] = page.nextBeforeId;
       rememberPage(retained, page.items, append, through);
-      if (append && !watching) state.requestHistoryExpanded = true;
+      if ((append || resume) && !watching) state.requestHistoryExpanded = true;
+      if (!focused) {
+        if (!state.requestReturn || state.requestReturn.scope !== scope) state.requestReturn = {scope};
+        state.requestReturn[view] = watching || state.requestHistoryExpanded ? retained.oldestId : null;
+        if (state.requestOrigin?.restore && watching === state.requestOrigin.watching) {
+          const target = [...list.querySelectorAll('.request-number')].find(a => a.getAttribute('href') === state.requestOrigin.restore);
+          delete state.requestOrigin.restore;
+          if (state.routePage === 'requests' && target && (!document.activeElement || document.activeElement === document.body))
+            target.focus({preventScroll:true});
+        }
+      }
       more.hidden = state.nextBeforeId[view] === null;
       if (watching && state.requestHistoryExpanded) {
         const watched = new Set(page.items.map((item) => item.id));
@@ -372,9 +384,13 @@ export function createRequestController({ api, byId, element, message, posterIma
         }
         updateHistoryGroupCounts(history);
       }
-      if (append && !watching && !silent) message(page.items.length
+      if (append && !watching && !silent) {
+        retained.feedback = page.items.length
         ? `Loaded ${page.items.length} older request${page.items.length === 1 ? '' : 's'}. Section counts show loaded requests.`
-        : 'No more older requests.');
+        : 'No more older requests.';
+        state.requestFeedback = retained.feedback;
+        message(retained.feedback);
+      }
       else if (retained.error && byId('message').textContent === retained.error) message('');
       retained.error = null;
     } catch (error) {

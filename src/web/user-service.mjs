@@ -1094,13 +1094,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ]);
         if (!Array.isArray(schedule.items)) return schedule;
         const tracked = new Set(airingPreference?.trackedAnidbIds ?? []);
-        const libraryTitles = airingPreference?.mode === 'library'
-          ? new Set(fileProofs?.getCurrentTitleIds() ?? []) : null;
-        const items = schedule.items.filter(item => airingPreference?.mode === 'custom'
-          ? tracked.has(item.anidbId) : !libraryTitles || libraryTitles.has(item.anidbId)).map((item) => ({ ...item,
+        // Inspect only scheduled titles, once per ID, with the same trusted proof reader.
+        const present = new Map();
+        const items = schedule.items.filter(item => {
+          if (airingPreference?.mode === 'custom') return tracked.has(item.anidbId);
+          if (airingPreference?.mode !== 'library') return true;
+          if (!present.has(item.anidbId)) present.set(item.anidbId, libraryPresenceForTitle(item.anidbId));
+          return present.get(item.anidbId).state === 'in_library';
+        }).map((item) => ({ ...item,
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
           chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
-          libraryPresence: libraryPresenceForTitle(item.anidbId) }));
+          libraryPresence: present.get(item.anidbId) ?? libraryPresenceForTitle(item.anidbId) }));
         return { ...schedule, items };
       },
       listSeasonalTitles: async ({ airingPreference, ...input }) => {

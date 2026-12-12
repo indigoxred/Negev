@@ -1011,7 +1011,11 @@ export function openAcquisitionLedger(dbPath) {
         WHERE a.id=? ORDER BY t.episode_id LIMIT 1`).get(attemptId);
       if(!row)return null;
       return {run:row.run,episodeId:row.episodeId,nextDueMs:row.nextDueMs,
-        canSearch:!!replacementClaim(attemptId,row.anime,row.episodeId,row.requestId)?.private_hold};
+        canSearch:!!replacementClaim(attemptId,row.anime,row.episodeId,row.requestId)?.private_hold &&
+          hasTable('acquisition_request_checks') && !!db.prepare(`SELECT 1 FROM acquisition_request_checks q
+            JOIN requests r ON r.id=q.request_id WHERE q.request_id=? AND q.state='held'
+            AND q.recovery_hold=0 AND q.next_due_ms IS NOT NULL AND r.cancelled_ms IS NULL
+            AND r.status='held' AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'`).get(row.requestId)};
     },
     searchPrivateAlternative({attemptId,actorId,nowMs}) {
       if(!validId(actorId)||!validTime(nowMs))return held('not_in_review');
