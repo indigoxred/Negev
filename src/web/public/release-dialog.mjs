@@ -24,6 +24,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
   const closeActive = () => { if(active)closeDialog(active); };
   const errorText = (e) =>
     ({
+      metadata_reader_busy: 'Another release is being checked. Wait a moment, then retry inspection.',
+      provider_unavailable: 'Release evidence is temporarily unavailable. Retry inspection shortly.',
       torrent_preflight_unavailable:
         'File details could not be checked. Retry inspection.',
       release_search_unavailable: 'Indexers could not be reached. Retry search.',
@@ -656,7 +658,10 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                   ? api(
                       `${basePath()}/release-inspection?token=${encodeURIComponent(c.token)}`,
                     )
-                  : command({ action: 'inspect', token: c.token }),
+                  : evidenceQueue.explicit(async () => {
+                      if (!current()) throw new Error('Release picker closed.');
+                      return command({ action: 'inspect', token: c.token });
+                    }),
               choose: async () => {
                 const revision = control.revision;
                 await refresh();

@@ -260,14 +260,17 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
         ...(requests.getRequest(id)?.packOwnedEpisodeIds??[])]);
       const preferPack=found.releaseState==='completed'&&request.kind==='series'&&request.episodeIds.filter(x=>!available.has(x)).length>1;
       const inspected=[],transient=[];
-      for(const c of found.items.filter(c=>c.eligible).sort((a,b)=>compareReleases(
-        receipt(id,a.token).candidate,receipt(id,b.token).candidate,{preferSeasonPack:preferPack})).slice(0,3)) {
+      const eligible=found.items.filter(c=>c.eligible).map(c=>({...c,entry:receipt(id,c.token)}));
+      if(eligible.some(c=>!c.entry))return held('release_search_expired');
+      for(const c of eligible.sort((a,b)=>compareReleases(
+        a.entry.candidate,b.entry.candidate,{preferSeasonPack:preferPack})).slice(0,3)) {
         const preview=await inspect(id,c.token,coverage);
-        if(transientInspectionFailure(preview))transient.push(receipt(id,c.token).candidate);
+        if(eligible.some(row=>receipt(id,row.token)!==row.entry))return held('release_search_expired');
+        if(transientInspectionFailure(preview))transient.push(c.entry.candidate);
         if(preview?.state!=='preflight'||preview.episodeIds.every(x=>available.has(x))||
           preview.episodeIds.some(x=>(coverage.uncertainEpisodeIds??[]).includes(x))) continue;
         if(preferPack&&request.episodeIds.some(x=>!available.has(x)&&!preview.episodeIds.includes(x))) continue;
-        inspected.push({candidate:receipt(id,c.token).candidate,preview});
+        inspected.push({candidate:c.entry.candidate,preview});
       }
       const proposal=chooseReleaseProposal(inspected);
       const proposed=proposal.selection??proposal.registered;
