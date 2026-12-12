@@ -18,7 +18,7 @@ export async function readShokoPoster({ baseUrl, apiKey, uid,
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status !== 200) await cancelResponseBody(response);
-    if (response.status !== 200) return { state: 'unavailable' };
+    if (response.status !== 200) return { state: [404,410].includes(response.status) ? 'unavailable' : 'temporary' };
     const type = response.headers?.get('content-type')?.split(';')[0]?.trim().toLowerCase();
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) {
       await cancelResponseBody(response);
@@ -42,5 +42,5 @@ export async function readShokoPoster({ baseUrl, apiKey, uid,
       chunks.push(chunk);
     }
     return { state: 'image', type, bytes: Buffer.concat(chunks, total) };
-  } catch { return { state: 'unavailable' }; }
+  } catch { return { state: 'temporary' }; }
 }

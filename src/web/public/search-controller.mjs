@@ -156,11 +156,21 @@ export function createSearchController({
       });
       results.append(button);
     };
+    // Deep Back restores a recent, same-session snapshot. Explicit search always refreshes.
+    if (refreshWindow && preserveResults && previous.pages > 2 &&
+        Date.now() - previous.loadedAt < 60_000 && !results.querySelector('.search-refresh-error')) {
+      previous.more?.remove();
+      addMore(previous);
+      void classifySearchCards(token);
+      restoreRoutePosition();
+      message(`${previous.total} catalogue results.`);
+      return;
+    }
     try {
       const data = await readPage();
       if (!current()) return;
       const pager = createSearchPager(data);
-      const resultWindow = { session, query, pager, pages: 1, more: null };
+      const resultWindow = { session, query, pager, loadedAt: Date.now(), total: data.total, pages: 1, more: null };
       // Keep the previous cards and cursor together until every requested page
       // is valid in the refreshed search. Never mix two catalogue snapshots.
       const pageCount = refreshWindow && preserveResults ? previous.pages : 1;

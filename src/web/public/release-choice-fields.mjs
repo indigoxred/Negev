@@ -45,7 +45,7 @@ export function releaseFacts(title = '') {
   const audio = other && !explicitJapanese ? 'other' :
     (dual || english && explicitJapanese) ? 'dual' : english ? 'english' : explicitJapanese ? 'japanese' : 'unknown';
   const bracket = [...title.matchAll(/\[([^\]]{1,80})\]/g)].map(m => m[1].trim()).find(value =>
-    !/^[a-f0-9]{8}$/i.test(value) &&
+    !/^(?:[a-f0-9]{8}|(?:19|20)\d{2}|\d{3,4}x\d{3,4}|4K|HDR10?\+?|WEB-DL)$/i.test(value) &&
     !/^(?:\d{3,4}p|BD|Blu[ ._-]?ray|DVD|WEB|HEVC|AVC|AV1|x26[45]|H[ .]?26[45]|AAC|FLAC|OPUS|AC3|DTS|dual|multi|eng(?:lish)?|jpn|japanese|subs?|[0-9]+bit)(?:\b|[ ._-])/i.test(value));
   const suffix = /-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(title)?.[1];
   const group = bracket ?? suffix ?? null;

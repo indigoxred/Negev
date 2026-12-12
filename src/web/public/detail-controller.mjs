@@ -487,6 +487,28 @@ export function createDetailController({
             const note = gaps ? `${gaps} ${count === 1 ? 'has' : 'have'} no verified Plex match`
               : `${count} episode${count === 1 ? '' : 's'} with no verified Plex match`;
             summary.append(element('span', note, 'availability-note'));
+            if (gaps) {
+              const numbers = data.regularEpisodeGaps[countMatch[3] ? 'aired' : 'all'];
+              const jump = element('button', 'Show ' + (numbers.length === 1 ? 'episode ' + numbers[0] : 'first missing episode'), 'text-link');
+              jump.type = 'button';
+              jump.addEventListener('click', async () => {
+                jump.disabled = true;
+                const find = () => pager.episodes.find(ep => ep.type === 'Episode' && Number(ep.number) === numbers[0]);
+                try {
+                  for (let pages = 0; !find() && pages < 8 && pager.nextPage !== null; pages++) {
+                    if (!isCurrentDetail() || !await loadNextEpisodePage?.()) break;
+                  }
+                  if (!isCurrentDetail()) return;
+                  const episode = find();
+                  const row = episode && panel.querySelector(`[data-episode-id="${episode.id}"]`);
+                  if (!row) { message('Show more episodes to continue looking for episode ' + numbers[0] + '.'); return; }
+                  row.tabIndex = -1;
+                  row.focus();
+                  row.scrollIntoView({block:'center'});
+                } finally { jump.disabled = false; }
+              });
+              summary.append(jump);
+            }
           }
           summary.className = `presence ${headline.state}`;
         };
@@ -526,7 +548,7 @@ export function createDetailController({
           ? 'AniDB has no exact film entry listed yet. You can save a request; Negev will wait for an exact film entry before any download.'
           : 'AniDB has no episodes listed yet. An airing-series request can watch for future episodes.',
         'muted'));
-      const related = createDetailRelated({ franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel });
+      const related = createDetailRelated({ preferredDisplayTitle, franchise, item, data, api, isCurrentDetail, element, posterImage, state, panel });
       const { family, relatedDetails, loadRelated, relatedHeading } = related;
       if (!pager) return;
       let filmChoiceSelect = null;

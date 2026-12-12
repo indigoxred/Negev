@@ -189,3 +189,8 @@ test('joined and spaced words find catalogue aliases at token boundaries', () =>
   assert.deepEqual(searchAniDbTitleIndex(index, { query: 'high school dxd' }).items
     .map(item => item.anidbId), [10, 11, 12, 13, 14]);
 });
+
+test('a repeated token needs distinct words even in unordered matches',()=>{
+ const index=parseAniDbTitleDump('10|1|x-jat|Hunter x\n11|1|x-jat|Hunter x Hunter');
+ assert.deepEqual(searchAniDbTitleIndex(index,{query:'hunter hunter'}).items.map(x=>x.anidbId),[11]);
+});

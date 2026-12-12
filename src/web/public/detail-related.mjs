@@ -5,6 +5,7 @@ import { titleRoute } from './consumer-route.mjs';
 import { embeddedSeasonWorks } from './season-extra-catalogue.mjs';
 
 export function createDetailRelated({
+  preferredDisplayTitle,
   franchise,
   item,
   data,
@@ -21,15 +22,34 @@ export function createDetailRelated({
 }) {
   const family = franchise ?? createFranchiseExplorer({ anidbId: item.anidbId,
     title: data.title || item.title });
-  const relatedDetails = createRelatedDetailCache({ read: (anidbId) =>
+  const relatedDetails = createRelatedDetailCache({ shouldContinue: isCurrentDetail, read: (anidbId) =>
     api(`/api/catalogue/${anidbId}`,
       { signal: AbortSignal.timeout(5_000) }) });
+  const cards = new Map();
+  function hydrate(id, detail) {
+    const card = cards.get(id);
+    if (!card || !detail) return;
+    const { open, heading, presence } = card;
+    if (detail.state === 'details') {
+      open.dataset.chineseProduction = String(detail.chineseProduction === true);
+      open.dataset.adult = String(Boolean(detail.adult || detail.restricted));
+      open.hidden = Boolean(state.showChinese === false && detail.chineseProduction ||
+        state.showAdult === false && (detail.adult || detail.restricted));
+      if (detail.title) open.title = heading.textContent = preferredDisplayTitle?.(detail) || detail.title;
+    }
+    const label = relatedAvailabilityText(detail);
+    presence.textContent = label;
+    presence.className = 'related-presence ' + (label.startsWith('Available') ? 'available' :
+      label.startsWith('Partial') ? 'partial' : 'unconfirmed');
+  }
   const checkedCards = new Set();
   const checkCard = (anidbId) => {
     if (checkedCards.has(anidbId)) return;
     checkedCards.add(anidbId);
-    void relatedDetails.get(anidbId).then(() => {
-      if (isCurrentDetail()) renderFamily();
+    void relatedDetails.get(anidbId).then(detail => {
+      if (!isCurrentDetail()) return;
+      hydrate(anidbId, detail);
+      syncSeasonRows();
     });
   };
   const relatedObserver = new IntersectionObserver((entries) => {
@@ -83,6 +103,7 @@ export function createDetailRelated({
   const renderFamily = () => {
     relatedObserver.disconnect();
     relatedList.replaceChildren();
+    cards.clear();
     const groups = groupFranchiseItems(family.items(), item.anidbId);
     const capacity = relatedRowCapacity();
     const allRelated = groups.flatMap((group) => group.items);
@@ -112,7 +133,8 @@ export function createDetailRelated({
           : titles.get(installment.relatedFrom);
         copy.append(element('small', source
           ? `${relation} · via ${source}` : relation, 'related-relation'));
-        copy.append(element('strong', installment.title));
+        const heading = element('strong', installment.title);
+        copy.append(heading);
         const relatedDetail = relatedDetails.peek(installment.anidbId);
         const knownCount = installment.libraryPresence?.state === 'in_library'
           ? installment.libraryPresence.verifiedEpisodeCount : 0;
@@ -120,10 +142,13 @@ export function createDetailRelated({
           ? relatedAvailabilityText(relatedDetail) : knownCount > 0
             ? `${knownCount} verified item${knownCount === 1 ? '' : 's'} in library · loading details…`
             : 'Loading title details…';
-        copy.append(element('span', availabilityText,
+        const presence = element('span', availabilityText,
           `related-presence ${availabilityText.startsWith('Available')
             ? 'available' : availabilityText.startsWith('Partial')
-              ? 'partial' : 'unconfirmed'}`));
+              ? 'partial' : 'unconfirmed'}`);
+        copy.append(presence);
+        cards.set(installment.anidbId,{open,heading,presence});
+        hydrate(installment.anidbId, relatedDetail);
         open.append(art, copy);
         open.addEventListener('click', () => {
           state.searchItems.set(installment.anidbId, installment);
@@ -135,6 +160,7 @@ export function createDetailRelated({
         } else relatedObserver.observe(open);
       }
     }
+    if (family.limited?.()) relatedList.append(element('p','Showing up to 49 linked titles. Search for other installments.', 'muted'));
     if (lastRelatedFailure) relatedList.append(element('p', lastRelatedFailure, 'muted related-error'));
     const overflow = allRelated.length > capacity;
     const expandable = family.next() !== null;

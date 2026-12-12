@@ -239,14 +239,14 @@ export function createSeriesRequestController(detailView) {
   const pending = [];
   let active = 0;
   const drain = () => {
-    while (active < 3 && pending.length > 0) {
+    while (isCurrentDetail() && active < 3 && pending.length > 0) {
       const row = pending.shift();
       active++;
       void (async () => {
         try {
           const detail = await relatedDetails.get(row.anidbId);
           if (isCurrentDetail() && rows.get(row.anidbId) === row) {
-            row.detailFailed = detail.state === 'detail_unavailable';
+            row.detailFailed = detail.state !== 'details';
             updateRow(row, detail);
           }
         } catch {
@@ -274,7 +274,7 @@ export function createSeriesRequestController(detailView) {
   const addRow = (entry) => {
     if (rows.has(entry.anidbId)) {
       const row=rows.get(entry.anidbId),cached=relatedDetails.peek(entry.anidbId);
-      if(cached && !row.requested){row.detailFailed=cached.state==='detail_unavailable';updateRow(row,cached);}
+      if(cached && !row.requested){row.detailFailed=cached.state!=='details';updateRow(row,cached);}
       return;
     }
     const row = { alternative: entry.anidbId!==item.anidbId && !!entry.relation && !/^(prequel|sequel)$/i.test(entry.relation), anidbId: entry.anidbId, title: entry.title, englishTitle:entry.englishTitle,
@@ -307,7 +307,7 @@ export function createSeriesRequestController(detailView) {
         nextPage: pager.nextPage });
     } else if (relatedDetails.peek(row.anidbId)) {
       const detail = relatedDetails.peek(row.anidbId);
-      row.detailFailed = detail.state === 'detail_unavailable';
+      row.detailFailed = detail.state !== 'details';
       updateRow(row, detail);
     } else if (action.open || rows.size <= 8) loadRow(row);
   };
