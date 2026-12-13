@@ -1749,14 +1749,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             qbitStagingRoot, verifyStagingRoot };
         }
         if (pureMode && pureMoves && releaseProviders) {
-          verifyRecoveryScope=async({anidbId,episodeIds},hash,proposed)=>{
-            if((await plexObserver.ensureScope()).state!=='ready')return false;
-            const proof=await collectReplacementAbsence({anidbId,episodeIds,kind:'series',
+          const readRecoveryAbsence=async({anidbId,episodeIds})=>{
+            if((await plexObserver.ensureScope()).state!=='ready')return {reason:'availability_unavailable'};
+            return collectReplacementAbsence({anidbId,episodeIds,kind:'series',
               publicLibraryIds:[...plex.publicSections.episode],now,readImportActivity,
               readEpisode: input=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,
                 apiKey:shokoApiKey,...input,purpose:'replacement',fetchImpl})),
               readPlex:(identity,options)=>plexObserver.readReplacementRoster(identity,
                 part=>fileProofs.nominateExactPartFiles(part),options)});
+          };
+          verifyRecoveryScope=async({anidbId,episodeIds},hash,proposed)=>{
+            const proof=await readRecoveryAbsence({anidbId,episodeIds});
             if(proof.importFence?.state!=='settled')return false;
             const session=await sessionGate.get();
             if(session.state!=='authenticated')return false;
@@ -1777,21 +1780,28 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                 ownershipGate.status(anidbId)==='eligible') &&
               (await authorizeRequest({requestId,attemptId:manifest.attemptId,episodeIds})).state==='authorized';
             if (!await allowed()) return null;
+            // Complete both bounded Plex sweeps before paying for another
+            // media read. The checkpoint itself never grants permission.
+            probe.precheck=async()=>{
+              const evidence=await readRecoveryAbsence({anidbId,episodeIds});
+              return evidence.importFence?.state==='settled'?null:evidence.reason??'availability_unavailable';
+            };
             probe.confirm=async ed2k=>{
               const target={animeId:anidbId,episodeIds,ed2k,size:file.size};
-              if ((await inspectCorrespondence.readActualIdentity(target)).state!=='matching')return false;
-              if ((await plexObserver.ensureScope()).state!=='ready')return false;
-              const evidence=await collectReplacementAbsence({anidbId,episodeIds,kind:'series',
-                publicLibraryIds:[...plex.publicSections.episode],now,readImportActivity,
-                readEpisode: input=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,
-                  apiKey:shokoApiKey,...input,purpose:'replacement',fetchImpl})),
-                readPlex:(identity,options)=>plexObserver.readReplacementRoster(identity,
-                  part=>fileProofs.nominateExactPartFiles(part),options)});
-              if(evidence.importFence?.state!=='settled'||!await allowed())return false;
+              if ((await inspectCorrespondence.readActualIdentity(target)).state!=='matching'){
+                probe.hold='registration_unverified';
+                return false;
+              }
+              const evidence=await readRecoveryAbsence({anidbId,episodeIds});
+              if(evidence.importFence?.state!=='settled'){
+                probe.hold=evidence.reason??'availability_unavailable';
+                return false;
+              }
+              if(!await allowed())return false;
               await probe.stopped();
               return !stopping && plexObserver.isScopeCurrent() && now()>=evidence.observedAtMs &&
                 now()-evidence.importFence.beforeObservedAtMs<=25000 &&
-                !fileProofs.getRecentAvailableIds({anidbId}).includes(episodeId);
+                !publicAvailableIdsForTitle(anidbId,now()).has(episodeId);
             };
             return probe;
           };

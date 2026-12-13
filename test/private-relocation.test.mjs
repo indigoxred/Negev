@@ -74,6 +74,25 @@ for(const mode of ['success','wrong bytes','wrong target','race','active','prese
     };
     return probe;
   };
+  if(mode==='success'){
+    const candidate=ledger.prepareRelocation;
+    for(const turn of [0,1]){
+      ledger.prepareRelocation=async manifest=>{
+        const probe=await candidate(manifest);
+        probe.precheck=async()=> 'replacement_scope_check_pending';
+        return probe;
+      };
+      const checkedMs=nowMs+3+turn*60001;
+      const pending=await publishPureMove({ledger,attemptId,holdingRoot,importRoot,nowMs:checkedMs,
+        verifyMainIdentity:true,readPacer:{afterBytes(){throw Error('unexpected hash')}},readExtraIdentity:()=>assert.fail('unexpected lookup')});
+      assert.equal(pending.detailReason,'replacement_scope_check_pending');
+      assert.equal(queue.recordResult({...pending,attemptId,version:2+turn,checkedMs}).state,'recorded');
+      assert.equal(queue.claimNext({nowMs:checkedMs+59999}).state,'idle');
+      assert.equal(queue.claimNext({nowMs:checkedMs+60000}).state,'claimed');
+      assert.ok(ledger.relocationSnapshot(attemptId));
+    }
+    ledger.prepareRelocation=candidate;
+  }
   const outcome=await publishPureMove({ledger,attemptId,holdingRoot,importRoot,nowMs:nowMs+3,
     verifyMainIdentity:true,readExtraIdentity:()=>({state:'accepted',isCorrupted:false,
       coverage:[{episodeId:mode==='wrong target'?555:1001,start:0,end:100}]})});

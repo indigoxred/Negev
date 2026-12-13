@@ -1043,6 +1043,10 @@ export function openAcquisitionLedger(dbPath) {
             AND q.recovery_hold=0 AND q.next_due_ms IS NOT NULL AND r.cancelled_ms IS NULL
             AND r.status='held' AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'`).get(row.requestId);
       const guidance=canSearch?'eligible':
+        row.reason==='manifest_changed' && row.detail==='replacement_scope_check_pending'?'sweep':
+        row.reason==='manifest_changed' && row.detail==='registration_unverified'?'registration':
+        row.reason==='manifest_changed' && row.detail==='target_already_available'?'present':
+        row.reason==='manifest_changed' && row.detail==='import_activity_unverified'?'pending':
         row.reason==='manifest_changed'?'changed':
         replaced?'replaced':
         JSON.parse(row.control??'null')?.mode==='manual'?'manual':

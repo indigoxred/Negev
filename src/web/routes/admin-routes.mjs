@@ -288,6 +288,10 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
 
 const importGuidance = Object.freeze({
   eligible: 'Auto can look for another release. The original stays private.',
+  sweep: 'Negev is checking other Plex entries before verifying the moved file. It will continue automatically.',
+  registration: 'The moved file needs an exact episode registration. It stays private until verified.',
+  present: 'Another Plex copy was detected. Check playback before considering any replacement.',
+  pending: 'Import activity is unresolved. Check the import queue before retrying.',
   changed: 'File identity changed. Verify the original before any retirement.',
   replaced: 'Replacement already attempted. Review required before another release.',
   manual: 'Manual Pick is protected from automatic changes.',

@@ -136,11 +136,11 @@ export function openPureMoveLedger(dbPath) {
   function scheduleLegacyRelocations(nowMs) {
     if (!validTime(nowMs)) throw new TypeError('Invalid check time');
     return transact(()=>{
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='private_relocation_upgrade'").get()) return 0;
-      db.exec(`CREATE TABLE private_relocation_upgrade(
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='private_sweep_upgrade'").get()) return 0;
+      db.exec(`CREATE TABLE private_sweep_upgrade(
         attempt_id INTEGER PRIMARY KEY REFERENCES pure_move_intents(attempt_id) ON DELETE CASCADE,
         version INTEGER NOT NULL,previous_due_ms INTEGER NOT NULL,scheduled_ms INTEGER NOT NULL) STRICT`);
-      db.prepare(`INSERT INTO private_relocation_upgrade
+      db.prepare(`INSERT INTO private_sweep_upgrade
         SELECT p.attempt_id,c.version,c.next_due_ms,? FROM pure_move_intents p
         JOIN pure_move_publish_checks c USING(attempt_id)
         JOIN acquisition_attempts a ON a.id=p.attempt_id
@@ -151,7 +151,7 @@ export function openPureMoveLedger(dbPath) {
           AND NOT EXISTS(SELECT 1 FROM private_recovery_approvals WHERE attempt_id=a.id AND version=c.version)`)
         .run(nowMs,nowMs);
       return db.prepare(`UPDATE pure_move_publish_checks SET next_due_ms=?
-        WHERE attempt_id IN(SELECT attempt_id FROM private_relocation_upgrade)`).run(nowMs).changes;
+        WHERE attempt_id IN(SELECT attempt_id FROM private_sweep_upgrade)`).run(nowMs).changes;
     });
   }
   function relocationSnapshot(attemptId) {
