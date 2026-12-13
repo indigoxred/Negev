@@ -1178,3 +1178,22 @@ test('a review preserves digest work but clears prior nomination progress',async
     assert.deepEqual(x.rescan.getSweep(x.attemptId),{fileIndex:0,digests});
   }finally{await x.close()}
 });
+
+test('private review identifies a failed third file and never guesses on a pack-wide hold',async()=>{
+ const x=await fixture({count:3,physicalFileCount:3});
+ const {openHandoffPublishQueue}=await import('../src/acquisition/handoff-publish-queue.mjs');
+ const queue=openHandoffPublishQueue(x.dbPath,{pureMode:true}), db=new DatabaseSync(x.dbPath);
+ try{
+  db.prepare("UPDATE pure_move_intents SET status='prepared' WHERE attempt_id=?").run(x.attemptId);
+  let nowMs=1_000_000;
+  for(const fileIndex of [2,2,1,null]){
+    const receipt=queue.claimNext({nowMs});
+    assert.equal(queue.recordResult({...receipt,checkedMs:nowMs,state:'held',reason:'extra_identity_unavailable',
+      detailReason:'registry_no_matching_digest',fileIndex}).state,'recorded');
+    const result=x.acquisition.privateImportReview(x.attemptId);
+    assert.equal(result.episodeId,fileIndex===null?null:1001+fileIndex);
+    if(fileIndex===1)assert.equal(result.run,1);
+    nowMs=result.nextDueMs;
+  }
+ }finally{db.close();queue.close();await x.close()}
+});

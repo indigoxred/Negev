@@ -69,7 +69,7 @@ for (const scope of [undefined, 'bonus']) test(`a registered pack requires every
       const result = await publishPureMove({ attemptId: 7, ledger, holdingRoot, importRoot, nowMs: 100 });
       const destination = path.join(importRoot, path.basename(prepared.holdingPath));
       if (!correctSecond) {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'registered_digest_mismatch' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', fileIndex:1, detailReason: 'registered_digest_mismatch' });
         assert.equal(row.status, 'prepared');
         await assert.rejects(stat(destination), { code: 'ENOENT' });
         return;
@@ -330,7 +330,7 @@ test('a regular two-file pack is held atomically when the second inspected diges
       assert.deepEqual(new Set(seen), new Set(['abc', 'def'].map(value => ed2kBuffer(Buffer.from(value)))));
       if (correct) assert.equal(result.state, 'published_observed');
       else {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'wrong_identity' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'wrong_identity', fileIndex:1 });
         assert.equal(row.status, 'prepared');
         await assert.rejects(stat(path.join(importRoot, path.basename(row.manifest.holdingPath))), { code: 'ENOENT' });
       }
@@ -379,7 +379,7 @@ test('the registered byte check still guards a shortened physical file', async (
         assert.equal(result.state, 'published_observed');
         assert.equal(await readFile(path.join(importRoot, path.basename(prepared.holdingPath), mapped.publishedName), 'utf8'), 'def');
       } else {
-        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', detailReason: 'registered_digest_mismatch' });
+        assert.deepEqual(result, { state: 'held', reason: 'file_wrong_identity', fileIndex:1, detailReason: 'registered_digest_mismatch' });
         assert.equal(row.status, 'prepared');
         assert.equal(await readFile(path.join(prepared.holdingPath, mapped.publishedName), 'utf8'), 'def');
       }

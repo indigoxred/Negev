@@ -1004,18 +1004,34 @@ export function openAcquisitionLedger(dbPath) {
     },
     privateImportReview(attemptId) {
       if (!validId(attemptId) || !hasTable('pure_move_publish_checks')) return null;
-      const row=db.prepare(`SELECT a.request_id requestId,a.anidb_id anime,t.episode_id episodeId,
-        c.reason_run run,c.next_due_ms nextDueMs FROM acquisition_attempts a
-        JOIN acquisition_target_claims t ON t.attempt_id=a.id AND t.active=1
+      const row=db.prepare(`SELECT a.request_id requestId,a.anidb_id anime,p.manifest_json manifest,
+        p.status, c.reason,c.detail_reason detail,c.file_index fileIndex,c.checked_ms checkedMs,
+        c.reason_run run,c.next_due_ms nextDueMs,r.release_control control
+        FROM acquisition_attempts a JOIN requests r ON r.id=a.request_id
+        JOIN pure_move_intents p ON p.attempt_id=a.id
         JOIN pure_move_publish_checks c ON c.attempt_id=a.id AND c.state='held'
-        WHERE a.id=? ORDER BY t.episode_id LIMIT 1`).get(attemptId);
+        WHERE a.id=? AND EXISTS(SELECT 1 FROM acquisition_target_claims t WHERE t.attempt_id=a.id AND t.active=1)`).get(attemptId);
       if(!row)return null;
-      return {run:row.run,episodeId:row.episodeId,nextDueMs:row.nextDueMs,
-        canSearch:!!replacementClaim(attemptId,row.anime,row.episodeId,row.requestId)?.private_hold &&
+      const files=JSON.parse(row.manifest).files;
+      const index=row.fileIndex ?? (files.length===1 && ['extra_identity_unavailable','file_wrong_identity'].includes(row.reason)?0:null);
+      const affected=files[index];
+      const episodeIds=affected?.episodeIds ?? [];
+      const episodeId=episodeIds.length===1?episodeIds[0]:null;
+      const replaced=db.prepare('SELECT 1 FROM acquisition_published_claim_replacements WHERE replacement_attempt_id=?').get(attemptId);
+      const canSearch=!!episodeId && !!replacementClaim(attemptId,row.anime,episodeId,row.requestId)?.private_hold &&
           hasTable('acquisition_request_checks') && !!db.prepare(`SELECT 1 FROM acquisition_request_checks q
             JOIN requests r ON r.id=q.request_id WHERE q.request_id=? AND q.state='held'
             AND q.recovery_hold=0 AND q.next_due_ms IS NOT NULL AND r.cancelled_ms IS NULL
-            AND r.status='held' AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'`).get(row.requestId)};
+            AND r.status='held' AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'`).get(row.requestId);
+      const guidance=canSearch?'Auto can look for another release. The original stays private.':
+        row.reason==='manifest_changed'?'File identity changed. Verify the original before any retirement.':
+        replaced?'Replacement already attempted. Review required before another release.':
+        JSON.parse(row.control??'null')?.mode==='manual'?'Manual Pick is protected from automatic changes.':
+        files.length!==1 || episodeIds.length>1?'Shared selections require review as a group.':
+        row.detail==='registry_no_matching_digest' && row.run<=7?'Waiting for registration. Negev checks again before considering another release.':
+        row.nextDueMs?'A check is scheduled. Replacement is not currently eligible.':'Review ownership and identity before retrying.';
+      return {run:row.run,episodeId,episodeIds,fileNumber:affected?index+1:null,checkedMs:row.checkedMs,
+        stage:row.status, nextDueMs:row.nextDueMs,canSearch,guidance};
     },
     searchPrivateAlternative({attemptId,actorId,nowMs}) {
       if(!validId(actorId)||!validTime(nowMs))return held('not_in_review');

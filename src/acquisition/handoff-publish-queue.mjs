@@ -70,6 +70,8 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       .some(column => column.name === 'detail_reason')) {
       db.exec(`ALTER TABLE ${checksTable} ADD COLUMN detail_reason TEXT`);
     }
+    if (!db.prepare(`PRAGMA table_info(${checksTable})`).all().some(column=>column.name==='file_index'))
+      db.exec(`ALTER TABLE ${checksTable} ADD COLUMN file_index INTEGER`);
     if (pureMode) {
       // A same-filesystem move can fail after its durable intent, for example
       // when qBittorrent's staging directory is not writable by Negev. The
@@ -110,12 +112,12 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     FROM ${checksTable} WHERE attempt_id=?`);
   const handoff = db.prepare(`SELECT status FROM ${handoffTable} WHERE attempt_id=?`);
   const save = db.prepare(`UPDATE ${checksTable} SET
-    state=?,reason=?,checked_ms=?,next_due_ms=?,reason_run=?,detail_reason=?,last_reason=?
+    state=?,reason=?,checked_ms=?,next_due_ms=?,reason_run=?,detail_reason=?,last_reason=?,file_index=?
     WHERE attempt_id=? AND version=? AND state IS NULL`);
-  const prior = db.prepare(`SELECT last_reason AS lastReason,reason_run AS run
+  const prior = db.prepare(`SELECT last_reason AS lastReason,reason_run AS run,file_index AS fileIndex
     FROM ${checksTable} WHERE attempt_id=? AND version=? AND state IS NULL`);
   // How many holds in a row (this one included) share this reason.
-  const reasonRun = (attemptId, version, state, reason, detailReason) => {
+  const reasonRun = (attemptId, version, state, reason, detailReason, fileIndex) => {
     if (state !== 'held') return { run: 0, key: null };
     const row = prior.get(attemptId, version);
     // A preflight hold read no files; it neither counts nor breaks a run.
@@ -123,7 +125,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       return { run: row?.run ?? 0, key: row?.lastReason ?? null };
     }
     const key = holdKey(reason, detailReason);
-    return { run: row?.lastReason === key ? row.run + 1 : 1, key };
+    return { run: row?.lastReason === key && row.fileIndex===fileIndex ? row.run + 1 : 1, key };
   };
   const unresolved = db.prepare(`SELECT attempt_id AS attemptId,version
     FROM ${checksTable} WHERE attempt_id>? AND state IS NULL
@@ -164,7 +166,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           version: check.get(row.attemptId).version };
       });
     },
-    recordResult({ attemptId, version, state, reason = null, detailReason = null, checkedMs }) {
+    recordResult({ attemptId, version, state, reason = null, detailReason = null, fileIndex = null, checkedMs }) {
       if (!validId(attemptId) || !validId(version) || !validTime(checkedMs) ||
           !['held', 'publish_unknown', 'published_observed'].includes(state) ||
           (state === 'held' ? !validReason(reason) : reason !== null) ||
@@ -173,7 +175,9 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       }
       if (!validTime(checkedMs + MISSING_REGISTRATION_RECHECK_MS)) throw new TypeError('Invalid publish clock');
       return transact(() => {
-        const { run, key } = reasonRun(attemptId, version, state, reason, detailReason);
+        if (fileIndex!==null && (!pureMode || state!=='held' || !Number.isSafeInteger(fileIndex) || fileIndex<0))
+          throw new TypeError('Invalid publication file');
+        const { run, key } = reasonRun(attemptId, version, state, reason, detailReason, fileIndex);
         const status = handoff.get(attemptId)?.status;
         const due = state === 'publish_unknown' ? checkedMs + 60_000 :
           pureMode && state === 'held' && reason === 'move_outcome_unknown' &&
@@ -196,7 +200,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
               'prepared', 'publish_unknown'].includes(status))) {
           return held('outcome_changed');
         }
-        return save.run(state, reason, checkedMs, due, run, detailReason, key, attemptId, version).changes === 1
+        return save.run(state, reason, checkedMs, due, run, detailReason, key, fileIndex, attemptId, version).changes === 1
           ? { state: 'recorded' } : held('stale_claim');
       });
     },
@@ -239,7 +243,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
               state === 'publish_unknown' ? nowMs : null;
             const { run, key } = reasonRun(row.attemptId, row.version, state, reason, null);
             if ((due !== null && !validTime(due)) ||
-                save.run(state, reason, nowMs, due, run, null, key,
+                save.run(state, reason, nowMs, due, run, null, key, null,
                   row.attemptId, row.version).changes !== 1) {
               remaining.push(row.attemptId); continue;
             }
@@ -282,6 +286,7 @@ export function createHandoffPublishWorker({ queue, processAttempt,
         try {
           const saved = queue.recordResult({ attemptId: receipt.attemptId,
             version: receipt.version, state, reason, checkedMs: now(),
+            ...(state==='held' && Number.isSafeInteger(result?.fileIndex) ? {fileIndex:result.fileIndex} : {}),
             ...(state === 'held' && validReason(result?.detailReason) ? { detailReason: result.detailReason } : {}) });
           if (saved.state !== 'recorded') return held('queue_unavailable');
         } catch (error) { return heldAfter(error, 'queue_unavailable'); }
