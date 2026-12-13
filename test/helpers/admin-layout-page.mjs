@@ -38,14 +38,14 @@ export async function adminLayoutServer() {
         if(url.endsWith('devices'))return {devices:[{current:true},...(disconnected?[]:[{current:false,key:'device'}])]};
         if(url.includes('/events'))return url.includes('before=100')?{events:[{action:'older',outcome:'ok'}]}:{events:[{action:'first',outcome:'ok'}],next:100};
         return {version:'fixture',worker:{bytesHashed:0},issues:[{kind:'Registration',requestId:77}],
-          maintenance:{daily_success:{at:1,outcome:'completed'},backup_success:{at:Date.now(),outcome:'completed'}},providers:[],storage:{blocked:[{requestId:78,required:2048}],reason:'storage_low'},holds:1};
+          providers:[],storage:{blocked:[{requestId:78,required:2048}],reason:'storage_low'},holds:1};
       }});
       const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
       byId('admin-review').hidden=true;
       byId('service-status').open=true;await settle();
       const recovery=[...byId('status-details').querySelectorAll('a')].map(a=>a.hash).sort();
       byId('event-log').querySelector('button')?.click();await settle();
-      const older=byId('status-details').textContent.includes('Scheduled backup overdue')&&byId('event-log').textContent.includes('older');
+      const older=!/scheduled backup|backup and restore/i.test(byId('status-details').textContent)&&!byId('event-category').querySelector('option[value=backup]')&&byId('event-log').textContent.includes('older');
       byId('event-log').querySelector('button')?.click();await settle();
       const newer=byId('event-log').textContent.includes('first');
       byId('manage-devices').click();await settle();

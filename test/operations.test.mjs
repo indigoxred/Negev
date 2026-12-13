@@ -48,12 +48,13 @@ test('Shoko missing exact file is a successful lookup, unknown endpoint is not',
  assert.equal(ops.providers()[0].state,'responding');
  await fetchImpl(baseUrl+'/broken');assert.equal(ops.providers()[0].state,'degraded');
 });
-test('verified restoration survives unrelated retention and migration',()=>{
+test('fresh operations retain storage and event history without backup reporting',()=>{
  const db=new DatabaseSync(':memory:'); db.exec('CREATE TABLE users(id)');
  const o=operations(db);
- o.record('configuration','restore_test',null,null,'verified');
- for(let i=0;i<1001;i++)o.record('account','change',1,1,'ok');
- assert.equal(operations(db).overview().backup?.outcome,'verified');
+ assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='maintenance_status'").get(),undefined);
+ assert.ok(!('maintenance' in o.overview())&&!('backup' in o.overview()));
+ o.record('storage','sample',null,null,'ok');
+ assert.equal(o.events('storage')[0].action,'sample');
  db.close();
 });
 test('a routine storage refresh must not clear a blocked reservation',async()=>{
@@ -107,13 +108,23 @@ test('provider outcomes are scoped to the operation and bounded parser',async()=
  }
 });
 
-test('old restore history is migrated and the latest verified result survives rotation',()=>{
+test('upgrade retires both reporting hooks without touching old receipts or unrelated triggers',()=>{
  const db=new DatabaseSync(':memory:');
- db.exec("CREATE TABLE operational_events(id INTEGER PRIMARY KEY,at INTEGER,category TEXT,action TEXT,actor INTEGER,object INTEGER,outcome TEXT); INSERT INTO operational_events VALUES(1,42,'configuration','restore_test',NULL,NULL,'verified');CREATE TABLE users(id);");
- const o=operations(db);assert.equal(o.overview().backup.at,42);
- o.record('configuration','restore_failed',null,null,'failed');
- assert.equal(o.overview().backup.at,42);
- assert.equal(o.overview().maintenance.restore_failed.outcome,'failed');db.close();
+ db.exec(`CREATE TABLE users(id);
+ CREATE TABLE operational_events(id INTEGER PRIMARY KEY,at INTEGER,category TEXT,action TEXT,actor INTEGER,object INTEGER,outcome TEXT);
+ INSERT INTO operational_events VALUES(1,42,'configuration','restore_test',NULL,NULL,'verified');
+ CREATE TABLE maintenance_status(action TEXT PRIMARY KEY,at INTEGER,outcome TEXT);
+ INSERT INTO maintenance_status VALUES('restore_test',42,'verified');
+ CREATE TRIGGER maintenance_record AFTER INSERT ON operational_events BEGIN SELECT 1; END;
+ CREATE TRIGGER daily_maintenance_record AFTER INSERT ON operational_events BEGIN SELECT 1; END;
+ CREATE TRIGGER unrelated AFTER INSERT ON users BEGIN SELECT 1; END;`);
+ operations(db);
+ const o=operations(db);
+ assert.equal(o.events('configuration')[0].action,'restore_test');
+ assert.equal(db.prepare('SELECT at FROM maintenance_status').get().at,42);
+ assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' ORDER BY name").all().map(r=>r.name),['operational_bound','unrelated']);
+ assert.ok(!('maintenance' in o.overview())&&!('backup' in o.overview()));
+ db.close();
 });
 
 test('dashboard ignores cancelled, retired, started and completed checks but retains live waits',()=>{
