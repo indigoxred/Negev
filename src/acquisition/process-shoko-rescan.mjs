@@ -75,7 +75,21 @@ const exactLink = (item, anidbId, episodeIds,
       id === [...episodeIds].sort((a, b) => a - b)[i]);
 };
 
-export async function processShokoRescan({ item, ledger, importRoot,
+const metrics = {turns:0, elapsedMs:0, bytesHashed:0, providerUnits:0, probes:0, linked:0, lastTurn:null};
+export const recoveryMetrics = () => ({...metrics});
+export async function processShokoRescan(options) {
+  const start=performance.now();
+  try {
+    const result=await runTurn(options);
+    if(result?.state==='linked')metrics.linked++;
+    return result;
+  } finally {
+    metrics.turns++;
+    metrics.lastTurn=Date.now();
+    metrics.elapsedMs+=Math.round(performance.now()-start);
+  }
+}
+async function runTurn({ item, ledger, importRoot,
   shokoMount, shokoSourcePath = null, readQueue, readFile, readFileById, findFileIds, rescan,
   verifyPlex, probeImpl = probePureMovedFile, hydrateMetadata = null, readUnrecognized = null, readMetadata = null, nowMs, now = () => nowMs } = {}) {
   const { attemptId, requestId, anidbId, publishedMs, manifest } = item ?? {};
@@ -131,7 +145,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
   // operation to settle under its own timeout while this worker owns its lane.
   const bounded = fn => typeof fn !== 'function' ? fn : (...args) => {
     if (!canRead()) throw new Error('Shoko recovery turn finished');
-    providerCalls++;
+    providerCalls++; metrics.providerUnits++;
     return fn(...args);
   };
   const pathLookup = readFile;
@@ -154,7 +168,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
   };
   const nominateEpisodes = (episodeIds) => {
     if (!canRead(episodeIds.length)) throw new Error('Shoko recovery turn finished');
-    providerCalls += episodeIds.length;
+    providerCalls += episodeIds.length; metrics.providerUnits += episodeIds.length;
     return readEpisodeNominations(episodeIds);
   };
   // Refresh the nomination pages together even when one read can consume
@@ -162,7 +176,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
   const refreshMovedNominations = ({ basenamePath, sourcePath, episodeIds }) => {
     const calls = episodeIds.length + (sourcePath ? 2 : 1);
     if (!canRead(calls)) return null;
-    providerCalls += calls;
+    providerCalls += calls; metrics.providerUnits += calls;
     return Promise.allSettled([
       Promise.resolve().then(() => readEpisodeNominations(episodeIds)),
       Promise.resolve().then(() => pathLookup({ sourcePath: basenamePath })),
@@ -230,7 +244,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
       }
       let publicResult;
       publicReadStarted = true;
-      providerCalls++;
+      providerCalls++; metrics.providerUnits++;
       try { publicResult = await verifyPlex({ requestId, anidbId,
         episodeId: video.episodeIds[episodeIndex], fileId, storageKey }); }
       catch { publicResult = null; }
@@ -367,7 +381,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
           if (relocationReadStarted || !canRead()) return null;
           relocationReadStarted = true;
           const result = await ed2kFile(filePath, { expectedStat: stat, checkpoint: relocation.checkpoint,
-            maxChunks: 12, pacer: makeBytePacer({ bytesPerSecond: 16 * 1024 ** 2 }) });
+            maxChunks: 12, pacer: measuredPacer() });
           if (await fileRevision(filePath) !== revision || !await sourceAbsent(local)) return null;
           if (result.checkpoint) {
             relocation.checkpoint = result.checkpoint;
@@ -385,7 +399,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
       const filePath = mappedPath(location);
       if (!filePath) return false;
       if (!confirm && cutoff()) return null;
-      physicalProbes++;
+      physicalProbes++; metrics.probes++;
       const probeStarted = performance.now();
       const probeClock = now();
       try {
@@ -732,7 +746,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
     // A successful fresh queue read can finish this file's already-due
     // dispatch. The elapsed limit still prevents starting another file.
     if (!canRead() && !canPairQueueAndSend) { notePending('awaiting_shoko'); continue; }
-    providerCalls++;
+    providerCalls++; metrics.providerUnits++;
     const dispatch = ledger.beginDispatch({ attemptId,
       fileName: video.name, fileId: file.ID, nowMs });
     if (dispatch.state !== 'dispatched') return dispatch;
@@ -773,4 +787,9 @@ export async function processShokoRescan({ item, ledger, importRoot,
   ledger.recordObservation?.({attemptId,state:'linked',reason:'playable',nowMs});
   ledger.endAttempt({ attemptId, review: false, nowMs });
   return { state: 'linked', requestId, attemptId };
+}
+
+function measuredPacer(){
+  const pacer=makeBytePacer({bytesPerSecond:16*1024**2});
+  return {afterBytes(n){metrics.bytesHashed+=n;return pacer.afterBytes(n)}};
 }

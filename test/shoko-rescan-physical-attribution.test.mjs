@@ -1201,3 +1201,32 @@ test('private review identifies a failed third file and never guesses on a pack-
   }
  }finally{db.close();queue.close();await x.close()}
 });
+
+for(const [scenario,indices,expected] of [
+ ['legacy single',[null,null,null,null,null,0],[1,2,3,4,5,6]],
+ ['mount interruption',[0,0,'mount',0],[1,2,2,3]],
+ ['unknown pack',[null,null,0],[1,2,1]],
+ ['changed file',[1,'mount',2],[1,1,1]]
+])test('registration continuity '+scenario,async()=>{
+ const count=scenario==='legacy single'?1:3;
+ const x=await fixture({count,physicalFileCount:count});
+ const {openHandoffPublishQueue}=await import('../src/acquisition/handoff-publish-queue.mjs');
+ const db=new DatabaseSync(x.dbPath);
+ try{
+ db.prepare("UPDATE pure_move_intents SET status='prepared' WHERE attempt_id=?").run(x.attemptId);
+ let nowMs=1000000;const runs=[];
+ for(const fileIndex of indices){
+ const queue=openHandoffPublishQueue(x.dbPath,{pureMode:true});
+ try{
+ const receipt=queue.claimNext({nowMs});
+ const reason=fileIndex==='mount'?{reason:'handoff_mount_unavailable'}:
+ {reason:'extra_identity_unavailable',detailReason:'registry_no_matching_digest',fileIndex};
+ assert.equal(queue.recordResult({...receipt,checkedMs:nowMs,state:'held',...reason}).state,'recorded');
+ const status=x.acquisition.privateImportReview(x.attemptId);
+ if(fileIndex==='mount')assert.equal(status.fileNumber,null);
+ runs.push(status.run);nowMs=status.nextDueMs;
+ }finally{queue.close()}
+ }
+ assert.deepEqual(runs,expected);
+ }finally{db.close();await x.close()}
+});

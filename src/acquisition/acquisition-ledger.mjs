@@ -1014,7 +1014,7 @@ export function openAcquisitionLedger(dbPath) {
       if(!row)return null;
       const files=JSON.parse(row.manifest).files;
       const index=row.fileIndex ?? (files.length===1 && ['extra_identity_unavailable','file_wrong_identity'].includes(row.reason)?0:null);
-      const affected=files[index];
+      const affected=PREFLIGHT_PUBLISH_HOLDS.includes(row.reason)?null:files[index];
       const episodeIds=affected?.episodeIds ?? [];
       const episodeId=episodeIds.length===1?episodeIds[0]:null;
       const replaced=db.prepare('SELECT 1 FROM acquisition_published_claim_replacements WHERE replacement_attempt_id=?').get(attemptId);
@@ -2168,3 +2168,5 @@ export function openAcquisitionLedger(dbPath) {
     close() { db.close(); },
   };
 }
+
+import {PREFLIGHT_PUBLISH_HOLDS} from './stage-hold-policy.mjs';
