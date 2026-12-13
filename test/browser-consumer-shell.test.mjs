@@ -289,7 +289,8 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
       expression: `document.querySelectorAll('#airing-season-list .tracked-title').length`,
     });
     await send('Runtime.evaluate', { expression:
-      'window.scrollTo(0, document.documentElement.scrollHeight)' });
+      // The weekly calendar follows this list and can be taller than a phone viewport.
+      `document.querySelector('#airing-season-list').scrollIntoView({block:'end'})` });
     await wait(1200); await settled();
     await waitForPage("document.querySelectorAll('#airing-season-list .tracked-title').length === 15", 'Airing continuation');
     const airingScrolled = await send('Runtime.evaluate', { returnByValue: true,
@@ -302,7 +303,8 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
     })()` });
     await wait(800); await settled();
     await send('Runtime.evaluate', { expression:
-      'window.scrollTo(0, document.documentElement.scrollHeight)' });
+      // The weekly calendar follows this list and can be taller than a phone viewport.
+      `document.querySelector('#airing-season-list').scrollIntoView({block:'end'})` });
     await wait(800); await settled();
     await waitForPage("document.querySelector('#airing-season-list + .browse-page-marker button')?.textContent === 'Retry loading more titles'", 'Airing retry control');
     const airingRetry = await send('Runtime.evaluate', { returnByValue: true,
