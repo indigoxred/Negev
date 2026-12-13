@@ -1,6 +1,6 @@
 import { requestRoute } from './consumer-route.mjs';
 
-export function createEpisodeRows({ element, entryLabel, scheduleLabel,
+export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLabel,
   availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave, canCheck,
   requestEligible = () => true }) {
   const regular = element('section', undefined, 'episode-regular');
@@ -22,7 +22,12 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     episode.requestEligible !== false &&
     (episode.type === 'Special' || (!scheduleLabel(episode).startsWith('Upcoming') && requestEligible(episode)));
 
-  function renderRow({ episode, note, request, verify }) {
+  function renderRow(entry) {
+    const {episode, note, request, verify,actions}=entry;
+    if(episode.availability==='available'&&!entry.links&&plexChoice){
+      entry.links=plexChoice(()=>episode);actions.append(entry.links);
+    }
+    entry.links?.update();
     const schedule = scheduleLabel(episode);
     const availability = availabilityLabel(episode) ||
       (schedule.startsWith('Upcoming') ? '' : 'No verified Plex match');
@@ -97,7 +102,7 @@ export function createEpisodeRows({ element, entryLabel, scheduleLabel,
     row.append(description, actions, result);
     const list = otherSpecial ? otherList : special ? extrasList : regularList;
     const entries = ordered.get(list);
-    const entry = { episode, note, request, row, verify };
+    const entry = { episode, note, request, row, verify,actions };
     renderRow(entry);
     if (entries.length === 0 || compare(entries.at(-1).episode, episode) <= 0) {
       list.append(row);

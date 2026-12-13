@@ -208,6 +208,11 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   };
   const countRequests = db.prepare('SELECT COUNT(*) AS count FROM requests');
   const countTargets = db.prepare('SELECT COUNT(*) AS count FROM targets');
+  db.exec(`CREATE TABLE IF NOT EXISTS request_monitoring(
+    request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+    paused INTEGER NOT NULL CHECK(paused IN (0,1)), revision INTEGER NOT NULL, cutoff TEXT
+  ) STRICT`);
+  const monitoring=db.prepare('SELECT paused,revision,cutoff FROM request_monitoring WHERE request_id=?');
   const watchRow = db.prepare('SELECT anidb_id,kind,monitor_future,watch_closed,cancelled_ms FROM requests WHERE id=?');
   const closeWatch = db.prepare('UPDATE requests SET watch_closed=1 WHERE id=? AND watch_closed=0');
   const activeAirings = db.prepare(`SELECT r.id,r.anidb_id,r.requester_id FROM requests r
@@ -415,6 +420,27 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     },
     // The original submission episode_key is immutable for idempotency.
     // Later aired episodes are appended as shared targets in one transaction.
+    scheduledTargets(userId){
+      const rows=db.prepare(`SELECT DISTINCT t.anidb_id,t.episode_id FROM requests r
+        JOIN request_targets rt ON rt.request_id=r.id JOIN targets t ON t.id=rt.target_id
+        WHERE r.requester_id=? AND r.cancelled_ms IS NULL AND NOT ${uncertainRequestOwnerSql(db,'r')}`).all(userId);
+      return new Set(rows.map(row=>row.anidb_id+':'+row.episode_id));
+    },
+    monitoring(requestId){return monitoring.get(requestId)??{paused:0,revision:0,cutoff:null}},
+    setMonitoring({requestId,requesterId,revision,action,today}){
+      if(!validFullDate(today)||!['pause','resume','catch-up'].includes(action))return held('invalid_choice');
+      return transact(()=>{
+        const row=get.get(requestId),prior=this.monitoring(requestId);
+        if(!row||row.requester_id!==requesterId||row.cancelled_ms!==null||!row.monitor_future||
+           row.watch_closed||row.status!=='held'||prior.revision!==revision||
+           (action==='pause'&&prior.paused)||(action==='resume'&&!prior.paused)||
+           (action==='catch-up'&&!prior.paused&&!prior.cutoff))return held('watch_changed');
+        const paused=action==='pause';
+        db.prepare('INSERT OR REPLACE INTO request_monitoring VALUES(?,?,?,?)')
+          .run(requestId,Number(paused),revision+1,paused?prior.cutoff:action==='resume'?today:null);
+        return {state:paused?'paused':'watching'};
+      });
+    },
     advanceAiring({ requestId, detail, releaseState, today }) {
       if (!Number.isSafeInteger(requestId) || requestId <= 0 ||
           !validFullDate(today) ||
@@ -440,7 +466,8 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         const eligible = releaseState === 'completed' ? pending : pending.filter((episode) =>
           validFullDate(episode.airDate) &&
           episode.airDate <= today);
-        const selected = eligible.slice(0, 25);
+        const {paused,cutoff}=this.monitoring(requestId);
+        const selected = paused?[]:eligible.filter(e=>!cutoff||validFullDate(e.airDate)&&e.airDate>cutoff).slice(0,25);
         const addedEpisodeIds = [];
         for (const episode of selected) {
           insertTarget.run(watch.anidb_id, episode.id, REASON);
@@ -449,7 +476,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         }
         // An end date can arrive before AniDB lists the final episode. Keep
         // polling until the detail includes its stated regular-episode count.
-        const watchClosed = releaseState === 'completed' &&
+        const watchClosed = !paused && releaseState === 'completed' &&
           hasStatedRegularEpisodes(detail) && selected.length === pending.length;
         if (watchClosed) closeWatch.run(requestId);
         return { state: 'advanced', addedEpisodeIds: addedEpisodeIds.sort((a, b) => a - b),

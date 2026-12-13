@@ -58,10 +58,22 @@ export function createSessionController({
       ? `Negev is in preview. ${currentAcquisitionNotice()} Playable labels reflect verified matches in the shared Plex library.`
       : `Negev is in preview. ${currentAcquisitionNotice()} Public Plex checks are not active.`;
   }
+  function resetManagement(){
+    state.requestFilter=null;
+    const only=document?.getElementById?.('verified-only');if(only)only.checked=false;
+    document?.getElementById?.('history-filter')?.reset?.();
+    const note=document?.getElementById?.('filter-note');if(note)note.hidden=true;
+    document?.getElementById?.('manage-account')?.close?.();
+    const status=document?.getElementById?.('service-status');
+    if(status)status.open=false;
+    for(const id of ['event-log','status-details','active-devices'])document?.getElementById?.(id)?.replaceChildren?.();
+    document?.getElementById?.('change-password')?.reset?.();
+  }
   function showSession(data) {
     if (state.user?.id !== data.user.id ||
         state.user?.adultAllowed !== data.user.adultAllowed ||
         state.user?.role !== data.user.role) {
+      resetManagement();
       dismissRequestDialogs();
       sessionResponses.invalidate();
       invalidateRequestResponses();
@@ -145,6 +157,7 @@ export function createSessionController({
   }
 
   function clearWorkspace({ applyPendingLink = false } = {}) {
+    resetManagement();
     if(document)document.title='Negev';
     resetRoutePosition();
     for (const id of ['results', 'library-search-results']) {

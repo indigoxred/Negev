@@ -178,3 +178,32 @@ test('password checks have a shared concurrency bound and recover after a busy r
       'member');
     } finally { ledger.close(); }
   }));
+
+test('session controls and password rotation reject stale sessions',async()=>withAccounts(async path=>{
+ let clock=100;const ledger=openAccountLedger(path,{now:()=>clock});
+ try{
+ const password='before rotation', user=await ledger.bootstrapAdmin({username:'Owner',password});
+ const open=()=>({userId:user.id,version:user.sessionVersion,...ledger.createSession({userId:user.id})});
+ const current=open(),other=open();
+ const devices=ledger.devices(current);
+ assert.equal(devices.length,2);assert.equal(devices.filter(s=>s.current).length,1);
+ assert.ok(!JSON.stringify(devices).includes(other.sessionId));
+ assert.ok(ledger.disconnect(current,devices.find(s=>!s.current).key));
+ assert.equal(ledger.getSessionUser(other),null);
+ assert.equal(ledger.disconnect(other,'others'),false);
+ const third=open();
+ assert.ok(ledger.disconnect(current,'others'));
+ assert.equal(ledger.getSessionUser(third),null);
+ const next='after rotation';
+ assert.equal(await ledger.changePassword(current,'invalid',next),false);
+ assert.ok(ledger.getSessionUser(current));
+ const pending=ledger.changePassword(current,password,next);
+ ledger.endSession(current);
+ assert.equal(await pending,false);
+ const fresh=open();
+ assert.equal(await ledger.changePassword(fresh,password,next),true);
+ assert.equal(ledger.getSessionUser(fresh),null);
+ assert.equal(await ledger.authenticate({username:'Owner',password}),null);
+ assert.equal((await ledger.authenticate({username:'Owner',password:next})).id,user.id);
+ }finally{ledger.close()}
+}));

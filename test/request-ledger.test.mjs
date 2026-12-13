@@ -563,3 +563,24 @@ test('covering Manual request keeps its chooser and tells the episode caller on 
   }
  }finally{l.close()}
 }));
+
+test('pausing leaves explicit targets alone, resume only or catch up after restart',async()=>withPath(async dbPath=>{
+ const one=openRequestLedger(dbPath);
+ const {requestId}=one.submit({requesterId:7,requestKey:'pausable',intent,nowMs:1000});
+ const detail={state:'details',anidbId:1234,kind:'series',complete:true,total:4,episodes:[1,2,3,4].map(i=>({id:1000+i,type:'Episode',airDate:'2026-01-0'+i}))};
+ const control={requestId,requesterId:7,today:'2026-01-03',revision:0,action:'pause'};
+ const observation={requestId,detail,releaseState:'airing',today:'2026-01-04'};
+ assert.equal(one.setMonitoring({...control,requesterId:8}).state,'held');
+ assert.equal(one.setMonitoring(control).state,'paused');
+ one.close();
+ const two=openRequestLedger(dbPath);
+ try{
+ assert.deepEqual(two.advanceAiring(observation).addedEpisodeIds,[]);
+ assert.deepEqual(two.getRequest(requestId).episodeIds,[1001,1002]);
+ assert.equal(two.setMonitoring({...control,action:'resume'}).state,'held');
+ assert.equal(two.setMonitoring({...control,action:'resume',revision:1}).state,'watching');
+ assert.deepEqual(two.advanceAiring(observation).addedEpisodeIds,[1004]);
+ assert.equal(two.setMonitoring({...control,action:'catch-up',revision:2}).state,'watching');
+ assert.deepEqual(two.advanceAiring(observation).addedEpisodeIds,[1003]);
+ }finally{two.close()}
+}));

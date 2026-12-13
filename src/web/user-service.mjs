@@ -17,6 +17,7 @@ import { openAcquisitionRequestQueue } from '../acquisition/acquisition-request-
 import { openPendingTitleLedger } from '../requests/pending-title-ledger.mjs';
 import { createPendingTitleWorker } from '../requests/pending-title-worker.mjs';
 import { openRequestProgress } from '../requests/request-progress.mjs';
+import { observeProviders } from '../acquisition/operations.mjs';
 import { openAcquisitionLedger } from '../acquisition/acquisition-ledger.mjs';
 import { openHandoffLedger } from '../acquisition/handoff-ledger.mjs';
 import { openPureMoveLedger } from '../acquisition/pure-move-ledger.mjs';
@@ -256,6 +257,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     requests = openRequestLedger(dbPath, { independentExtraRequests: true });
     pendingTitles = openPendingTitleLedger(dbPath);
     acquisitions = openAcquisitionLedger(dbPath);
+    const monitored={Shoko:shokoBaseUrl,Plex:plex?.plexBaseUrl,Prowlarr:prowlarr?.baseUrl,qBittorrent:null};
+    fetchImpl=observeProviders(fetchImpl,monitored,acquisitions.operations);
     if (prowlarr) candidateChecks = openCandidateCheckCache(dbPath, { now });
     handoffs = openHandoffLedger(dbPath);
     if (acquisition?.pureMode === true) pureMoves = openPureMoveLedger(dbPath);
@@ -899,7 +902,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           titleForId: (id) => titleSource?.getTitle(id) ?? null }),
       }),
     });
-    app = await buildUserApp({ accounts, sessionKey, publicOrigin,
+    acquisitions.operations.install();
+    app = await buildUserApp({ operations:acquisitions.operations, accounts, sessionKey, publicOrigin,
       localOrigin, secureCookies, plexWebUrl, logger,
       readImportActivity,
       getAcquisitionStatus: () => acquisitionRuntime && recent && recent.getBaselineState()!=='ready'
@@ -959,6 +963,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         } finally { queue.close(); }
       },
       readRequest: (id) => requests.getRequest(id),
+      setMonitoring: input=>requests.setMonitoring({...input,today:today()}),
       findActiveWatch: (input) => requests.findActiveWatch(input),
       findOtherPausedWatch: input=>requests.findOtherPausedWatch(input),
       findOtherActiveWatch: (input) => requests.findOtherActiveWatch(input),
@@ -1008,6 +1013,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             title: titleSource?.getTitle(item.anidbId) ??
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
             nextAir: watchingSchedules.read(item),
+            ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
+            playableIds:availableEpisodeIds,
+            ...(availableEpisodeIds.length?{episodeLabels:Object.fromEntries((rawLibraryCardIndex(item.anidbId)?.regularEpisodes??[])
+              .filter(e=>e.number!=null&&item.episodeIds.includes(e.id)).map(e=>[e.id,'Episode '+e.number]))}:{}),
+            ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id)}:{}),
             preferredWait:requests.getPreferredWait(item.id,checkedMs),
             releasePreference:item.status==='held'&&item.kind==='series'&&item.monitorFuture&&!item.watchClosed&&releaseControl.preference
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,
@@ -1026,7 +1036,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               ...(scheduledToday ? { scheduledToday } : {}) } };
         }) };
       },
-      searchTitles: async ({ query, page }) => {
+      playbackEntries: async target=>{
+        if(!fileProofs||(await plexObserver?.ensureScope())?.state!=='ready')return null;
+        const server=plexObserver.playbackServer();
+        if(!server)return null;
+        const sections=new Set([...plex.publicSections.episode,...(plex.publicSections.movie??[])]);
+        const entries=fileProofs.destinations(target).filter(row=>sections.has(row.libraryId));
+        return entries.length?{server,entries:entries.map(e=>e.keys)}:null;
+      },
+      searchTitles: async ({ query, page,libraryOnly }) => {
         await plexObserver?.ensureScope();
         const withPublicPresence = (result) => {
           if (result?.state !== 'results' || !Array.isArray(result.items)) {
@@ -1051,7 +1069,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         };
         const sourceStatus = await titleSource?.refresh();
         if (sourceStatus?.state === 'ready' || sourceStatus?.state === 'stale') {
-          const result = titleSource.search({ query, page });
+          const result = titleSource.search({ query, page,...(libraryOnly?{allowedIds:new Set(fileProofs?.getCurrentTitleIds()??[])}:{}) });
           return sourceStatus.state === 'stale'
             ? withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               catalogueStale: true,
@@ -1059,6 +1077,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             : withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               ...(sourceStatus.cacheWriteFailed ? { catalogueCacheWriteFailed: true } : {}) });
         }
+        if(libraryOnly)return {state:'unavailable'};
         // The fallback's approximate paging cannot prove an exact one-letter match.
         if (query.length === 1) return { state: 'results', total: 0, page, items: [],
           catalogueSource: 'shoko_cache', catalogueStale: true };
@@ -1087,7 +1106,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                 `Anime title unavailable (${item.anidbId})` })),
             nextAfterAnidbId: page.nextAfterAnidbId };
         } : undefined,
-      listAiringSchedule: async ({ airingPreference } = {}) => {
+      listAiringSchedule: async ({ airingPreference,requesterId } = {}) => {
         await plexObserver?.ensureScope();
         const [schedule] = await Promise.all([
           weeklySchedule.read(), titleSource?.refresh(),
@@ -1095,13 +1114,22 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (!Array.isArray(schedule.items)) return schedule;
         const tracked = new Set(airingPreference?.trackedAnidbIds ?? []);
         // Inspect only scheduled titles, once per ID, with the same trusted proof reader.
+        const scheduled=requests.scheduledTargets(requesterId);
         const present = new Map();
+        const episodeStatus=item=>{
+          const roster=rawLibraryCardIndex(item.anidbId)?.regularEpisodes??[];
+          const matches=roster.filter(e=>Number(e.number)===Number(item.episodeNumber));
+          if(matches.length!==1)return {};
+          const id=matches[0].id;
+          return {requested:scheduled.has(item.anidbId+':'+id),
+            playable:fileProofs?.getRecentAvailableIds({anidbId:item.anidbId}).includes(id)===true};
+        };
         const items = schedule.items.filter(item => {
           if (airingPreference?.mode === 'custom') return tracked.has(item.anidbId);
           if (airingPreference?.mode !== 'library') return true;
           if (!present.has(item.anidbId)) present.set(item.anidbId, libraryPresenceForTitle(item.anidbId));
           return present.get(item.anidbId).state === 'in_library';
-        }).map((item) => ({ ...item,
+        }).map((item) => ({ ...item,...episodeStatus(item),
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
           chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
           libraryPresence: present.get(item.anidbId) ?? libraryPresenceForTitle(item.anidbId) }));
@@ -1338,9 +1366,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       // through the guarded prestart path (torrent removed without its
       // files, staging proven empty) so its episodes can be acquired again.
       deleteAccount: ({ adminUserId, userId }) => deleteAccountData(dbPath, { adminUserId, userId }),
-      reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction }) => {
+      reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction, confirmation }) => {
         if (stopping) return { state: 'held', reason: 'service_stopping' };
         const nowMs = now();
+        if(stage==='import_hold' && action==='replace' && authorizeAction?.()===true)
+          return acquisitions.confirmPrivateRecovery({attemptId,actorId,nowMs,confirmation});
         if (stage === 'import_hold' && action === 'alternative' && authorizeAction?.() === true)
           return acquisitions.searchPrivateAlternative({attemptId,actorId,nowMs});
         if (stage === 'removal_hold' && action === 'retry') {
@@ -1704,6 +1734,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           releaseProviders = { qbBaseUrl, sessionGate, stagingHostPath,
             qbitStagingRoot, verifyStagingRoot };
         }
+        monitored.qBittorrent=qbBaseUrl;
+        acquisitions.operations.configure([stagingHostPath,holdingRoot,importRoot],pureMode);
         acquisitionRuntime = openAcquisitionRuntime({ enabled: true,
           readinessGate:()=>recent && recent.getBaselineState()!=='ready'?{state:'held',reason:'recent_baseline_required'}:{state:'ready'},
           dbPath, requests, acquisitions, handoffs, pureMoves,

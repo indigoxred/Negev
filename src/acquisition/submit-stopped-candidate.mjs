@@ -146,6 +146,7 @@ async function submitOwnedCandidate({
       const unverified = await verifySelectedIdentity();
       if (unverified) return unverified;
     }
+    const storage=await ledger.operations?.sample();
     const replacement = verifyReplacement ? await verifyReplacement() : null;
     if (replacement?.state === 'held') return replacement;
     const refreshedAccess = await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { attemptId });
@@ -155,7 +156,7 @@ async function submitOwnedCandidate({
       return held('availability_evidence_stale');
     }
     if (refreshedAccess || verifySelectedIdentity || replacement) observedAt = now;
-    const intent = ledger.beginDispatch({ attemptId, nowMs: observedAt(),
+    const intent = ledger.beginDispatch({ storage, attemptId, nowMs: observedAt(),
       futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
       restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
     if (intent.state === 'held') return intent;

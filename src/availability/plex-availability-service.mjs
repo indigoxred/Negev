@@ -127,6 +127,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   const index = openPlexCardIndex(dbPath);
   const scope = enforceScope ? openAvailabilityScope(dbPath) : null;
   const replacementChecks = openPlexReplacementChecks(dbPath);
+  let machineId=null;
   let trustedUntil = -1, retryAfter = 0, scopeRead, closed = false, scopeGeneration = null;
   const scopeAbort = new AbortController();
   const isScopeCurrent = () => !closed && (!enforceScope || (now() >= 0 && now() < trustedUntil));
@@ -173,6 +174,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         shokoMount, plexMounts: plexMounts ?? (plexMount ? [plexMount] : []), observedMs: now(),
       });
       scopeGeneration = reconciled.generation;
+      machineId=machine;
       trustedUntil = now() + 5 * 60_000;
       retryAfter = 0;
       return { state: 'ready' };
@@ -415,6 +417,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     } catch { return changedCard(); }
   };
   return {
+    playbackServer:()=>isScopeCurrent()?machineId:null,
     ensureScope,
     isScopeCurrent,
     getScopeGeneration:()=>isScopeCurrent() ? scopeGeneration : null,

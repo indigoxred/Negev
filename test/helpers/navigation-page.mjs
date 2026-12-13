@@ -65,7 +65,7 @@ export async function navigationPageServer({checkScript,seasonalItems,libraryIte
   }catch(error){res.writeHead(500).end(String(error));}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
- app=await buildUserApp({accounts:{authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false,
+ app=await buildUserApp({accounts:{devices:()=>[{key:'test',current:true,created:1,lastSeen:1}],authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false,
   getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[42]})},sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
   submitRequest:async()=>({state:'held'}),readRequest:()=>null,listRequests:()=>({items:[],nextBeforeId:null}),listPendingTitles:()=>({items:[],nextBeforeId:null}),
   titleRegistry:{observe:()=>true},readCataloguePresence,searchTitles:async({page})=>({state:'results',page,total:2,catalogueSource:'fixture',items:[page===1?{...item,anidbId:41,title:'Earlier fixture'}:item]}),

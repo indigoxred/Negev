@@ -456,6 +456,7 @@ export async function startStoppedCandidate(options) {
     const unverified = await verifySingleLetterEpisode(offlineLookup, request.anidbId, singleLetterFile);
     if (unverified) return unverified;
   }
+  const storage=await ledger.operations?.sample();
   const refreshedAccess = ledger.getStart?.(attemptId) ? null :
     await recheckSelectedAcquisitionAccess(authorizeRequest, ledger, { requestId: request.id, attemptId });
   if (refreshedAccess?.state === 'held') return refreshedAccess;
@@ -480,7 +481,7 @@ export async function startStoppedCandidate(options) {
     savePath: paths.save_path, downloadPath: paths.download_path,
   })).digest('hex');
   const sendToken = randomUUID();
-  const intent = ledger.beginStart({ attemptId, hash: expected.hash,
+  const intent = ledger.beginStart({ storage, attemptId, hash: expected.hash,
     futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
     restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted,
     manifestDigest, nowMs: startMs, sendToken });

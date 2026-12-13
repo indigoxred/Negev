@@ -18,7 +18,7 @@ export const TRANSIENT_START_HOLDS = Object.freeze([
   'attempt_unavailable', 'request_unavailable',
   'sonarr_ownership_unavailable',
   'availability_unavailable', 'availability_clock_invalid',
-  'replacement_scope_unverified',
+  'replacement_scope_unverified', 'storage_low', 'storage_unavailable',
   'staging_root_unverified', 'mount_evidence_unavailable',
   'torrent_unavailable', 'passive_exclusion_unconfirmed',
   'provider_timeout', 'provider_transport', 'provider_http_error',

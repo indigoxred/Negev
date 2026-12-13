@@ -5,6 +5,28 @@ import { watchingNextAirLabel } from './episode-schedule.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 import { renderSeasonExtrasReceipt } from './season-extras-receipt.mjs';
 
+export function matchesRequest(item,filter){
+  if(!filter)return true;
+  const {query,mode,stage}=filter;
+  const p=item.progress??{};
+  if(query&&![item.title,item.englishTitle,'#'+item.id].some(t=>t?.toLowerCase().includes(query)))return false;
+  if(mode&&(item.metadataHidden||(item.releaseSelection?.mode??'auto')!==mode))return false;
+  const cancelled=item.status==='cancelled';
+  const ready=p.targetCount>0&&p.publicAvailability==='verified_recently'&&p.publicVerifiedTargets===p.targetCount;
+  switch(stage){
+    case 'paused':return !!item.monitoring?.paused;
+    case 'cancelled':return cancelled;
+    case 'ready':return !cancelled&&ready;
+    case 'selection':return !cancelled&&requestNeedsReleaseChoice(item);
+    case 'registration':return !cancelled&&p.state==='import_identity_waiting';
+    case 'attention':return !cancelled&&(p.reviewRequired||p.state==='review_needed');
+    case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
+    case 'processing':return !cancelled&&!ready&&(/private|import|identity/.test(p.state)||p.completionChecking);
+    case 'pending':return !cancelled&&!ready;
+    default:return true;
+  }
+}
+
 const requestDateFormat = new Intl.DateTimeFormat(undefined, {
   year: 'numeric', month: 'short', day: 'numeric',
   hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
@@ -114,7 +136,8 @@ export function createRequestController({ api, byId, element, message, posterIma
     const scope = state.requestScope;
     const watching = view === 'watching';
     const focused = state.focusedRequestId;
-    const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
+    const filter=focused?null:state.requestFilter;
+    const key = `${session}:${userId}:${scope}:${focused ?? ''}:${JSON.stringify(filter)}`;
     const retained = watching ? watchPages : historyPages;
     const sameWindow = retained.key === key && retained.visit === state.requestVisit;
     const resume = !focused && !sameWindow && state.requestReturn && state.requestReturn.scope === scope
@@ -159,8 +182,9 @@ export function createRequestController({ api, byId, element, message, posterIma
       ((watching || state.requestHistoryExpanded) ? retained.oldestId : null) : null;
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
-      const page = await readPages(url, focused ? `&requestId=${focused}` : suffix,
-        through, isCurrent, beforeId);
+      const page = await readPages(filter?url+'&limit=50':url, focused ? `&requestId=${focused}` : suffix,
+        filter?0:through, isCurrent, beforeId);
+      if(filter&&page)page.items=page.items.filter(item=>matchesRequest(item,filter));
       if (!page || !isCurrent()) return;
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = loaded && !append ? expandedRequestDetails(list) : new Map();
@@ -176,7 +200,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         list.replaceChildren();
       }
       if (!watching && !append && page.items.length === 0) {
-        list.append(element('p', 'No finished or one-time requests yet. Search for an anime to begin.', 'muted'));
+        list.append(element('p', filter?'No matching requests.':'No finished or one-time requests yet. Search for an anime to begin.', 'muted'));
       }
       for (const item of page.items) {
         if (loadedIds?.has(item.id)) continue;
@@ -192,12 +216,17 @@ export function createRequestController({ api, byId, element, message, posterIma
           `${item.kind === 'movie' ? 'Film' : 'Series'} · AniDB ${item.anidbId}` }),
           element('small', `${item.kind === 'movie' ? 'Film' : 'Series'} · ` +
             `${requestedScope} · ` +
-            `${item.monitorFuture ? (item.watchClosed ? 'Future-episode watch finished' : 'Watching for future episodes') : 'One-time request'}`),
+            `${item.monitorFuture ? (item.watchClosed ? 'Future-episode watch finished' : item.monitoring?.paused?'Future downloads paused':'Watching for future episodes') : 'One-time request'}`),
           element('small', `Requested by ${item.requesterName || `User #${item.requesterId}`}`,
             'request-owner'));
         const number=element('a',`Request #${item.id}`,'text-link request-number');
         number.href=requestRoute(item.id);heading.append(number);
         heading.append(requestTimestamp(item.createdMs));
+        if(item.timing&&!item.metadataHidden&&item.status==='held'){
+          const t=item.timing;
+          heading.append(element('small',t.stage+' · Last checked '+requestDateFormat.format(t.checked)+
+            (t.next>Date.now()?' · Next check '+requestDateFormat.format(t.next):'')));
+        }
         const actions = element('div', undefined, 'request-actions');
         if(!item.metadataHidden){
           const openTitle = element('a', 'View title →', 'text-link');
@@ -334,6 +363,31 @@ export function createRequestController({ api, byId, element, message, posterIma
           else if(item.releasePreference?.group)preference.append(element('small','Preferred group: '+item.releasePreference.group,'muted'));
           details.append(preference);
         }
+        if(!item.metadataHidden&&item.monitoring&&item.requesterId===state.user.id){
+          const m=item.monitoring;
+          details.append(element('small','This affects newly aired episodes only. Tracking, saved selections and downloads continue.'));
+          const choices=m.paused?[['resume','Resume from tomorrow']]:[['pause','Pause future downloads']];
+          if(m.paused||m.cutoff)choices.push(['catch-up','Include missed episodes']);
+          for(const [action,label] of choices){
+            const b=element('button',label,'quiet');b.type='button';
+            b.onclick=async()=>{
+              if(action==='catch-up'&&!window.confirm('Include all missed aired episodes under your existing release settings?'))return;
+              b.disabled=true;
+              try{
+                await api('/api/requests/'+item.id+'/monitoring',{method:'POST',body:JSON.stringify({revision:m.revision,action})});
+                if(isCurrent())loadRequests();
+              }catch(e){if(isCurrent()){message(e.message,true);b.disabled=false}}
+            };
+            details.append(b);
+          }
+        }
+        if(!item.metadataHidden&&item.playableIds?.length&&item.episodeIds?.length){
+          const playable=new Set(item.playableIds);
+          for(const [label,ok] of [['Playable',true],['Outstanding',false]]){
+            const ids=item.episodeIds.filter(id=>playable.has(id)===ok);
+            if(ids.length)details.append(element('small',label+' · '+ids.map(id=>item.episodeLabels?.[id]||'AniDB #'+id).join(', ')));
+          }
+        }
         if (details.childElementCount) {
           const more = element('details', undefined, 'request-more');
           more.append(element('summary', 'Details & options'), details);
@@ -355,7 +409,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (watching) {
         list.querySelector('.watch-list-state')?.remove();
         if (!list.querySelector('.request-row')) list.append(element('p', page.nextBeforeId == null
-          ? 'No Airing shows are being watched.'
+          ? filter?'No matching watches.':'No Airing shows are being watched.'
           : 'Older watches are available. Select Show more watches to view them.', 'muted watch-list-state'));
       } else updateHistoryGroupCounts(list);
       restoreRoutePosition();
@@ -717,7 +771,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   function refreshVisibleRequests() {
     if (!state.user || state.routePage !== 'requests') return;
     refreshRequestStatusAges();
-    if (document.hidden) return;
+    if (document.hidden||state.requestFilter) return;
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };

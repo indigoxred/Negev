@@ -1,3 +1,4 @@
+import { mountManagement } from './management.mjs';
 import { createSessionController } from './session-controller.mjs';
 import { createRouteFocus } from './route-focus.mjs';
 import { createStartupDiagnostics } from './startup-diagnostics.mjs';
@@ -500,6 +501,20 @@ for (const [prefix, ids] of [['season', ['season-year', 'season-name', 'season-k
 }
 
 byId('airing-view-mode').addEventListener('change', tracking.handleViewModeChange);
+const historyFilter=document.getElementById('history-filter');
+if(historyFilter?.reset){
+  const applyFilter=value=>{
+    state.requestFilter=value;state.requestReturn=null;
+    byId('filter-note').hidden=!value;
+    invalidateRequestResponses();loadRequests();
+  };
+  historyFilter.onsubmit=e=>{
+    e.preventDefault();
+    const f=Object.fromEntries(new FormData(historyFilter));f.query=f.query.trim().toLowerCase();
+    applyFilter(f.query||f.stage||f.mode?f:null);
+  };
+  historyFilter.onreset=()=>{if(state.requestFilter)applyFilter(null)};
+}
 byId('refresh-requests').addEventListener('click', () => { void loadRequests(); });
 byId('refresh-library').addEventListener('click', browse.handleLibraryRefresh);
 byId('more-requests').addEventListener('click', () => { void loadRequestView('history', true); });
@@ -582,6 +597,11 @@ const search = createSearchController({ displayPacer,
   state
 });
 const { classifySearchCards, submitInlineSearch, handleSearchSubmit } = search;
+const verifiedOnly=document.getElementById('verified-only');
+if(verifiedOnly)verifiedOnly.onchange=()=>{
+  const route=parseConsumerRoute(location.hash);
+  if(route.page==='library'&&route.query)void search.loadRoutedSearch(route.query,'library');
+};
 // Shows a one-time link with a Copy button. The link is only shown here; the
 // server keeps just a digest, so it cannot be displayed again later.
 // `session` is sessionResponses.current() from before the request: a link
@@ -687,6 +707,7 @@ const session = createSessionController({
   updateRequestScopeButtons: (...args) => updateRequestScopeButtons(...args)
 });
 const { showSession, clearWorkspace, refreshSession } = session;
+mountManagement({api,sessionResponses,byId,clearWorkspace,message});
 const startupDiagnostics = createStartupDiagnostics();
 void refreshSession().finally(() => startupDiagnostics.finish(state.user ? 'signed_in' :
   byId('auth').hidden ? 'retry' : 'signed_out'));

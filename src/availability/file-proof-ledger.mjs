@@ -91,6 +91,9 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         FROM json_each(CASE WHEN json_valid(components_json) THEN components_json ELSE '[]' END) c
         WHERE json_extract(c.value,'$.fileId')=?)
     LIMIT 1`);
+  const playbackRows=prepareCurrentFileProofRead(db,`SELECT library_id,rating_key,components_json
+    FROM file_availability_proofs WHERE anidb_id=? AND episode_id=? AND presentation='exact'
+      AND verified_ms>? AND verified_ms<=? ORDER BY verified_ms DESC LIMIT 16`);
   const positiveForAnime = prepareCurrentFileProofRead(db, `SELECT DISTINCT episode_id AS episodeId
     FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>?
       AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
@@ -235,6 +238,16 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
       return evidenceTrusted() && independentExactProof.get(anidbId, episodeId,
         nowMs - positiveLifetimeMs, nowMs, fileId, fileId)?.found === 1;
+    },
+    destinations({anidbId,episodeId}){
+      if(!validId(anidbId)||!validId(episodeId)||!evidenceTrusted())return [];
+      const at=now(),sets=new Map();
+      for(const row of playbackRows.all(anidbId,episodeId,at-positiveLifetimeMs,at)){
+        const parts=JSON.parse(row.components_json??'[]');
+        const keys=[...new Set(parts.length?parts.map(p=>p.splitEpisode?p.ratingKey:row.rating_key):[row.rating_key])];
+        if(keys.length&&keys.every(validId))sets.set([row.library_id,...keys].join(':'),{libraryId:row.library_id,keys});
+      }
+      return [...sets.values()];
     },
     getRecentAvailableIds({ anidbId } = {}) {
       if (!validId(anidbId)) throw new TypeError('Invalid file proof anime');

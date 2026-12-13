@@ -60,6 +60,8 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          build-args: NEGEV_REVISION=${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           tags: |
             ghcr.io/indigoxred/negev:${{ github.ref_name }}
             ghcr.io/indigoxred/negev:${{ steps.channel.outputs.name }}

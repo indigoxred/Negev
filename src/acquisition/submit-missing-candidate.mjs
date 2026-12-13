@@ -483,11 +483,12 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     const saved=ledger.recordTorrentSelection({attemptId:reserved.attemptId,hash:prepared.expected.hash,
       files:prepared.files,excludedFileNames:excluded,nowMs:now()});
     if(saved.state!=='selection_recorded') return saved;
+    const storage=await ledger.operations?.sample();
     const access=await checkAcquisitionAccess(authorizeRequest,{attemptId:reserved.attemptId});
     if(access.state==='held') return access;
     const identity=await verifySelectedIdentity?.();
     if(identity) return identity;
-    const intent=ledger.beginDispatch({attemptId:reserved.attemptId,nowMs:now(),restricted:access.restricted,
+    const intent=ledger.beginDispatch({storage,attemptId:reserved.attemptId,nowMs:now(),restricted:access.restricted,
       futureOnlyEvidence:access.futureOnlyEvidence});
     if(intent.state!=='dispatch_unknown') return intent;
     return reconcileRetainedPack({...activeQbittorrent,ledger,attemptId:reserved.attemptId,

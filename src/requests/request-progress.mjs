@@ -156,7 +156,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
     if (!activePublishHold) {
       if (!hasPublishChecks.get()) return null;
       activePublishHold = db.prepare(`SELECT CASE
-          WHEN c.next_due_ms IS NULL THEN 'import_held'
+          WHEN c.next_due_ms IS NULL OR (c.reason='manifest_changed' AND c.next_due_ms>=c.checked_ms+86400000) THEN 'import_held'
           WHEN c.reason='extra_identity_unavailable' THEN 'import_identity_waiting'
           ELSE 'import_retrying' END AS progress_state
         FROM acquisition_attempts a
@@ -204,6 +204,18 @@ export function openRequestProgress(dbPath, { now = Date.now,
   };
   const completedOnce = createRequestCompletionReader(db);
   return {
+    timing(requestId){
+      for(const [table,stage] of [[publishTable,'Publication'],[completionTable,'Download verification'],['start_checks','Download start'],['acquisition_request_checks','Release search']]){
+        const columns=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);
+        if(!['checked_ms','next_due_ms','state','reason'].every(c=>columns.includes(c)))continue;
+        const row=db.prepare(`SELECT c.checked_ms checked,c.next_due_ms next FROM ${table} c
+          ${table==='acquisition_request_checks'?'WHERE c.request_id=?':'JOIN acquisition_attempts a ON c.attempt_id=a.id WHERE a.request_id=?'}
+          AND c.state='held' AND c.reason<>'private_replaced' AND c.checked_ms IS NOT NULL
+          ORDER BY c.checked_ms DESC LIMIT 1`).get(requestId);
+        if(row)return {...row,stage};
+      }
+      return null;
+    },
     read(requestId, { availableEpisodeIds = [] } = {}) {
       if (!Number.isSafeInteger(requestId) || requestId < 1) {
         throw new TypeError('Invalid request ID');
@@ -267,7 +279,10 @@ export function openRequestProgress(dbPath, { now = Date.now,
         connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
       const requestCheck = activeRequestCheck?.get(requestId)?.reason;
-      return { state, targetCount: item.target_count,
+      const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
+        state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
+        db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
+      return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired, publicAvailability: 'unverified',
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&

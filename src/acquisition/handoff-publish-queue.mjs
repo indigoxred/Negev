@@ -39,7 +39,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     detail_reason='registry_no_matching_digest' AND attempt_id IN (
       SELECT attempt_id FROM pure_move_intents WHERE status='prepared')`;
   const slowRegistrationRetry = pureMode ?
-    `(${preparedRegistrationHold} AND reason_run>${MISSING_REGISTRATION_FAST_RETRIES})` : '0';
+    `((${preparedRegistrationHold} AND reason_run>${MISSING_REGISTRATION_FAST_RETRIES}) OR reason='manifest_changed')` : '0';
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
   try {
     db.exec('PRAGMA journal_mode=WAL');
@@ -88,6 +88,8 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     // paced turn again. Each revival is logged so it can be undone exactly.
     reviveTransientHolds(db, { stage: pureMode ? 'pure_publish' : 'publish',
       table: checksTable, reasons: ['staging_root_unverified'] });
+    if (pureMode) reviveTransientHolds(db,{stage:'pure_publish',table:checksTable,reasons:['manifest_changed'],
+      extraWhere:`AND attempt_id IN (SELECT attempt_id FROM pure_move_intents WHERE status='prepared' AND json_array_length(manifest_json,'$.files')=1)`,delayMs:MISSING_REGISTRATION_RECHECK_MS});
     if (pureMode) reviveTransientHolds(db, { stage: 'pure_publish', table: checksTable,
       reasons: ['extra_identity_unavailable'], extraWhere: `AND (${preparedRegistrationHold})`,
       delayMs: MISSING_REGISTRATION_RECHECK_MS });
@@ -125,7 +127,13 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       return { run: row?.run ?? 0, key: row?.lastReason ?? null };
     }
     const key = holdKey(reason, detailReason);
-    return { run: row?.lastReason === key && row.fileIndex===fileIndex ? row.run + 1 : 1, key };
+    // Before file numbering a prepared single-file intent could only
+    // report this registration miss against its one immutable file.
+    const legacySingle = pureMode && row?.lastReason === key && row.fileIndex === null &&
+      fileIndex === 0 && registrationMissing(reason,detailReason) &&
+      db.prepare(`SELECT 1 FROM pure_move_intents WHERE attempt_id=? AND status='prepared'
+        AND json_array_length(manifest_json,'$.files')=1`).get(attemptId);
+    return { run: row?.lastReason === key && (row.fileIndex===fileIndex || legacySingle) ? row.run + 1 : 1, key };
   };
   const unresolved = db.prepare(`SELECT attempt_id AS attemptId,version
     FROM ${checksTable} WHERE attempt_id>? AND state IS NULL
@@ -185,6 +193,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           state === 'held' && reason === 'service_stopping' ? checkedMs + UNCERTAIN_RETRY_MS :
           state === 'held' && PREFLIGHT_PUBLISH_HOLDS.includes(reason)
             ? checkedMs + MOUNT_RETRY_MS :
+          pureMode && status==='prepared' && reason==='manifest_changed' && db.prepare("SELECT 1 FROM pure_move_intents WHERE attempt_id=? AND json_array_length(manifest_json,'$.files')=1").get(attemptId) ? checkedMs+MISSING_REGISTRATION_RECHECK_MS :
           pureMode && status === 'prepared' && registrationMissing(reason, detailReason) &&
             run > MISSING_REGISTRATION_FAST_RETRIES ? checkedMs + MISSING_REGISTRATION_RECHECK_MS :
           pureMode && state === 'held' && ['extra_identity_unavailable', 'attempt_unavailable',
@@ -200,7 +209,9 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
               'prepared', 'publish_unknown'].includes(status))) {
           return held('outcome_changed');
         }
-        return save.run(state, reason, checkedMs, due, run, detailReason, key, fileIndex, attemptId, version).changes === 1
+        return save.run(state, reason, checkedMs, due, run, detailReason, key,
+          PREFLIGHT_PUBLISH_HOLDS.includes(reason) ? prior.get(attemptId,version)?.fileIndex ?? null : fileIndex,
+          attemptId, version).changes === 1
           ? { state: 'recorded' } : held('stale_claim');
       });
     },

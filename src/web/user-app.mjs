@@ -54,10 +54,10 @@ const privateLanHost = (hostname) => {
 
 // Account-backed HTTP boundary. Acquisition and availability are injected
 // separately; no browser can supply a requester ID or torrent URL.
-export async function buildUserApp({ accounts, sessionKey, publicOrigin,
+export async function buildUserApp({ operations, accounts, sessionKey, publicOrigin,
   localOrigin = null, secureCookies = true, plexWebUrl = null,
   now = Date.now, submitRequest, queuePendingTitle,
-  cancelRequest, reviewHeldRequest, readRequest, listRequests,
+  cancelRequest, reviewHeldRequest, readRequest, listRequests, setMonitoring,
   findActiveWatch = () => null,
   findOtherActiveWatch = () => false,
   findOtherPausedWatch = () => false,
@@ -65,7 +65,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   readActivePendingTitle,
   storyExtras,
   cancelPendingTitle, listLibraryTitles,
-  listAiringSchedule, listSeasonalTitles, searchTitles,
+  listAiringSchedule, listSeasonalTitles, searchTitles, playbackEntries,
   readPoster, readPosterTitle, readCataloguePoster, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget, readRequestKind,
@@ -350,7 +350,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   // Authorize again after provider awaits. History keeps cancellation identity
   // and pagination even when a title's metadata becomes inaccessible.
   app.addHook('onSend', async (request, reply, payload) => {
-    if (!request.negevUser || request.routeOptions.url === '/api/logout') return payload;
+    if (!request.negevUser || request.routeOptions.url === '/api/logout' || request.routeOptions.url==='/api/account/password'&&reply.statusCode===204) return payload;
     let user = currentUser(request);
     if (!user) return reply.statusCode < 400 ? deniedPayload(reply, 401) : payload;
     reply.header('X-Negev-Adult-Allowed', String(user.adultAllowed === true));
@@ -526,6 +526,24 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   app.get('/health/live', async () => ({ status: 'ok' }));
   app.get('/api/client-revision', async (_request, reply) =>
     reply.header('Cache-Control', 'no-store').send({ revision: clientRevision }));
+  if(operations){
+    app.addHook('onResponse',async(req,reply)=>{
+      const route=req.routeOptions.url;
+      if(req.method==='GET'||!route?.startsWith('/api/'))return;
+      const category=route.startsWith('/api/admin/')?'administration':route.includes('request')?'request':'account';
+      const target=Number(req.params?.id??req.params?.attemptId??req.params?.userId);
+      operations.record(category,route.slice(5),req.negevUser?.id??null,
+        Number.isSafeInteger(target)?target:null,String(reply.statusCode));
+    });
+    app.get('/api/admin/events',{preHandler:requireUser},async(req,reply)=>{
+      reply.header('Cache-Control','no-store');
+      if(req.negevUser.role!=='admin')return reply.code(403).send({error:'Admin required'});
+      const c=req.query.category;
+      if(c!==undefined&&!['account','request','administration','acquisition','configuration','storage'].includes(c))
+        return reply.code(400).send({error:'Invalid category'});
+      return {events:operations.events(c)};
+    });
+  }
   registerAdminRoutes(app, { requireUser, currentUser, writeGuards, allowedBody,
     safeImportReasons, accounts, readImportActivity, listOperationalReview,
     reviewOperationalItem, reviewHeldRequest, deleteAccount, now });
@@ -720,7 +738,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
       request.log.warn({ err: error }, 'Airing preferences unavailable while reading weekly schedule');
     }
     let schedule;
-    try { schedule = await listAiringSchedule({ airingPreference:
+    try { schedule = await listAiringSchedule({ requesterId:request.negevUser.id,airingPreference:
       airingPreference ?? { mode: 'all', trackedAnidbIds: [] } }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Airing schedule unavailable' }); }
     const scheduleProblem = airingScheduleProblem(schedule, now());
@@ -735,6 +753,7 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
         request.negevUser.adultAllowed || !item.adult).map((item) => ({ anidbId: item.anidbId,
         title: item.title, ...(item.englishTitle ? { englishTitle: item.englishTitle } : {}), scheduledDate: item.scheduledDate,
         episodeNumber: item.episodeNumber, adult: item.adult,
+        ...(item.requested?{requested:true}:{}),...(item.playable?{playable:true}:{}),
         chineseProduction: item.chineseProduction === true,
         libraryPresence: item.libraryPresence })) };
   });
@@ -845,6 +864,17 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
           { libraryPresence: item.libraryPresence }) })),
       nextAfter: page.nextAfter };
   });
+  app.get('/api/catalogue/:id/play/:episode',{preHandler:requireUser},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const anidbId=Number(req.params.id),episodeId=Number(req.params.episode);
+    if(![anidbId,episodeId].every(n=>Number.isSafeInteger(n)&&n>0))return reply.code(400).send({error:'Invalid episode'});
+    const denied=await titleAccess(req,anidbId);
+    if(denied)return reply.code(denied).send({error:'Title unavailable'});
+    const data=await playbackEntries?.({anidbId,episodeId});
+    if(!data)return reply.code(404).send({error:'No current direct Plex link. Refresh this title.'});
+    return {destinations:data.entries.map(keys=>keys.map(key=>
+      (playbackUrl??'https://app.plex.tv/desktop/')+'#!/server/'+data.server+'/details?key=%2Flibrary%2Fmetadata%2F'+key))};
+  });
   app.get('/api/catalogue/search', { preHandler: requireUser,
     config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -853,12 +883,13 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     }
     const { q, page: rawPage } = request.query;
     const page = rawPage === undefined ? 1 : Number(rawPage);
-    if (Object.keys(request.query).some((key) => !['q', 'page'].includes(key)) ||
+    if (Object.keys(request.query).some((key) => !['q', 'page','library'].includes(key)) ||
+        (request.query.library!==undefined&&request.query.library!=='1') ||
         typeof q !== 'string' || q.trim().length < 1 || q.trim().length > 120 || /[\x00-\x1f\x7f]/.test(q) ||
         !Number.isSafeInteger(page) || page < 1 || page > 1000) {
       return reply.code(400).send({ error: 'Invalid search' });
     }
-    const result = await searchTitles({ query: q.trim(), page });
+    const result = await searchTitles({ query: q.trim(), page,...(request.query.library?{libraryOnly:true}:{}) });
     if (result.state !== 'results' || !titleRegistry.observe(result)) {
       return reply.code(503).send({ error: 'Catalogue unavailable' });
     }
@@ -1230,6 +1261,29 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   // ends every other session for the account. A cookie issued before
   // per-device sessions has no server record, so it can only be ended by
   // revoking all of the account's sessions, as before.
+  const identity=req=>({userId:req.negevUser.id,version:sessionFor(req).get('version'),sessionId:sessionFor(req).get('sid')});
+  app.get('/api/account/devices',{preHandler:requireUser},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const devices=accounts.devices?.(identity(req));
+    return devices?{devices}:reply.code(409).send({error:'Sign in again to manage devices'});
+  });
+  app.post('/api/account/disconnect',{preHandler:writeGuards},async(req,reply)=>{
+    if(!allowedBody(req.body,['key'])||!accounts.disconnect(identity(req),req.body.key))
+      return reply.code(409).send({error:'Refresh your device list'});
+    return {state:'disconnected'};
+  });
+  app.post('/api/account/password',{preHandler:writeGuards,config:{rateLimit:authRate}},async(req,reply)=>{
+    if(!allowedBody(req.body,['current','password'])||
+       !await accounts.changePassword(identity(req),req.body.current,req.body.password))
+      return reply.code(400).send({error:'Check your current password and use a different password of 12–128 bytes.'});
+    sessionFor(req).delete();
+    return reply.code(204).send();
+  });
+  if(operations)app.get('/api/admin/status',{preHandler:requireUser},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    if(req.negevUser.role!=='admin')return reply.code(403).send({error:'Admin required'});
+    return operations.overview();
+  });
   app.post('/api/logout', { preHandler: writeGuards }, async (request, reply) => {
     const body = request.body ?? {};
     if (!allowedBody(body, ['everywhere']) ||
@@ -1553,6 +1607,19 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
     if(typeof releasePreviews?.close!=='function')return reply.code(503).send({error:'Release preview unavailable'});
     const result=releasePreviews.close(request.params.previewId,request.negevUser.id);
     return reply.code(result.state==='closed'?200:404).send(result);
+  });
+  app.post('/api/requests/:id/monitoring',{preHandler:writeGuards},async(req,reply)=>{
+    const id=Number(req.params.id);
+    if(!Number.isSafeInteger(id)||id<1||!allowedBody(req.body,['action','revision'])||
+       !Number.isSafeInteger(req.body.revision)||!['pause','resume','catch-up'].includes(req.body.action))
+      return reply.code(400).send({error:'Invalid choice'});
+    const saved=readRequest(id);
+    if(!setMonitoring||!saved||saved.ownershipUncertain||saved.requesterId!==req.negevUser.id)
+      return reply.code(404).send({error:'Watch unavailable'});
+    const denied=await titleAccess(req,saved.anidbId,saved.requesterId);
+    if(denied||currentUser(req)?.id!==saved.requesterId)return reply.code(denied||401).send({error:'Watch unavailable'});
+    const result=setMonitoring({requestId:id,requesterId:saved.requesterId,action:req.body.action,revision:req.body.revision});
+    return result.state==='held'?reply.code(409).send({error:'Watch changed. Refresh and try again.'}):result;
   });
   app.post('/api/requests/:id/cancel', { preHandler: writeGuards }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
