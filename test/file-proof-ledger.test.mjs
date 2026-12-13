@@ -23,6 +23,8 @@ test('ordinary proof reads remain read-only while another SQLite connection owns
     assert.equal(ledger.getCurrent({ ...episode, fileId: 7 }).state, 'available');
     assert.equal(ledger.getCurrent({ ...episode, fileId: 8 }).state, 'unknown');
     assert.deepEqual(ledger.getRecentAvailableIds({ anidbId: 42 }), [1001]);
+    assert.deepEqual(ledger.destinations(episode),[{libraryId:102,keys:[500]}]);
+    assert.deepEqual(ledger.destinations({...episode,episodeId:1002}),[]);
     assert.deepEqual(ledger.getCurrentTitleCard({ anidbId: 42 }), { libraryId: 102, ratingKey: 500 });
     assert.deepEqual(ledger.listCurrentTitles().items, [{ anidbId: 42, verifiedEpisodeCount: 1, lastVerifiedMs: 1000 }]);
   } finally { writer.exec('ROLLBACK'); }

@@ -1022,8 +1022,8 @@ export function createBrowseController({
     const available = item.libraryPresence?.state === 'in_library' &&
       item.libraryPresence.verifiedEpisodeCount > 0;
     copy.append(titleLabel(item),
-      element('small', `Episode ${item.episodeNumber} · scheduled ${item.scheduledDate}`),
-      element('span', available ? '✓ Show has playable items' : 'Scheduled episode',
+      element('small', `Episode ${item.episodeNumber} · scheduled ${item.scheduledDate} · Time not listed`),
+      element('span', item.playable?'✓ Episode playable':item.requested?'Episode requested':available ? '✓ Show has playable items' : 'Scheduled episode',
         `presence ${available ? 'available' : 'unknown'}`));
     if (item.adult) copy.append(element('span', '18+', 'badge partial'));
     button.append(art, copy);
@@ -1064,8 +1064,25 @@ export function createBrowseController({
       if (fallback) showWeeklyRetry(scheduleNotice +
         ' Showing all airing titles scheduled this week that your account can access. Saved Airing preferences are unavailable. ');
       else notice.textContent = scheduleNotice;
-      updateAiringRows(list, schedule.items, weeklyCard,
+      const dates=[...schedule.items].sort((a,b)=>a.scheduledDate.localeCompare(b.scheduledDate));
+      updateAiringRows(list, dates, weeklyCard,
         'No regular episodes are listed for this week. This does not mean no series is airing.');
+      const nav=document?.getElementById?.('week-days');
+      if(nav){
+        nav.replaceChildren();
+        const rows=[...list.children];
+        dates.forEach(({scheduledDate:day},i)=>{
+          if(i&&dates[i-1].scheduledDate===day)return;
+          // Date-only provider data is a calendar day, never midnight UTC converted to local time.
+          const when=new Date(day+'T12:00:00');
+          if(!Number.isFinite(+when))return;
+          const heading=element('h3',when.toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'}),'day-heading');
+          heading.tabIndex=-1;list.insertBefore(heading,rows[i]);
+          const jump=element('button',when.toLocaleDateString(undefined,{weekday:'short'}),'quiet');
+          jump.type='button';jump.onclick=()=>{heading.focus({preventScroll:true});heading.scrollIntoView({block:'start'})};
+          nav.append(jump);
+        });
+      }
       restoreRoutePosition();
       return fallback;
     } catch {

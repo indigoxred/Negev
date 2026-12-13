@@ -420,6 +420,12 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     },
     // The original submission episode_key is immutable for idempotency.
     // Later aired episodes are appended as shared targets in one transaction.
+    scheduledTargets(userId){
+      const rows=db.prepare(`SELECT DISTINCT t.anidb_id,t.episode_id FROM requests r
+        JOIN request_targets rt ON rt.request_id=r.id JOIN targets t ON t.id=rt.target_id
+        WHERE r.requester_id=? AND r.cancelled_ms IS NULL AND NOT ${uncertainRequestOwnerSql(db,'r')}`).all(userId);
+      return new Set(rows.map(row=>row.anidb_id+':'+row.episode_id));
+    },
     monitoring(requestId){return monitoring.get(requestId)??{paused:0,revision:0,cutoff:null}},
     setMonitoring({requestId,requesterId,revision,action,today}){
       if(!validFullDate(today)||!['pause','resume','catch-up'].includes(action))return held('invalid_choice');

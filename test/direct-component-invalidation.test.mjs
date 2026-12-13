@@ -104,5 +104,6 @@ test('all saved proof readers hide a legacy scalar pointing at sequential Media'
     assert.equal(direct.getStatus({...target,nowMs:30}).state,expected);
     assert.equal(title.getTargetStatus({...target,nowMs:30}).state,expected);
     assert.equal(proofs.getCurrent(target).state,expected);
+    assert.deepEqual(proofs.destinations(target),i?[{libraryId:102,keys:[500]}]:[]);
   }
 });

@@ -111,7 +111,7 @@ export async function parseAniDbTitleDumpAsync(text, options) {
 }
 
 export function searchAniDbTitleIndex(index, { query, page = 1,
-  pageSize = 20 } = {}) {
+  pageSize = 20, allowedIds } = {}) {
   const term = typeof query === 'string' ? query.trim() : '';
   if (!(index instanceof Map) || term.length < 1 || term.length > 120 ||
       !Number.isSafeInteger(page) || page < 1 || page > 1000 ||
@@ -130,6 +130,7 @@ export function searchAniDbTitleIndex(index, { query, page = 1,
     '(?=$|' + separator + ')', 'u') : null;
   const matches = [];
   for (const entry of index.values()) {
+    if(allowedIds&&!allowedIds.has(entry.anidbId))continue;
     let rank = Infinity;
     for (const alias of entry.aliases) {
       if (alias === needle) { rank = 0; break; }

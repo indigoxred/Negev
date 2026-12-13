@@ -98,8 +98,9 @@ export function createSearchController({
     const current = () => token === state.searchToken && sessionResponses.isCurrent(session) &&
       location.hash === route;
     const results = byId(inLibrary ? 'library-search-results' : 'results');
+    const libraryOnly=!!(inLibrary&&globalThis.document?.getElementById?.('verified-only')?.checked);
     const previous = searchWindows.get(inLibrary);
-    const preserveResults = previous?.session === session && previous.query === query &&
+    const preserveResults = previous?.session === session && previous.libraryOnly===libraryOnly && previous.query === query &&
       results.dataset.query === query && results.dataset.complete === 'true';
     results.dataset.query = query;
     byId(inLibrary ? 'library-search-section' : 'search-results-section').hidden = false;
@@ -115,7 +116,7 @@ export function createSearchController({
       results.dataset.complete = 'false';
       results.replaceChildren(element('p', 'Searching…', 'muted'));
     }
-    const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${page === 1 ? '' : `&page=${page}`}`);
+    const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${libraryOnly?'&library=1':''}${page === 1 ? '' : `&page=${page}`}`);
     const appendItems = (items) => {
       for (const item of items) {
         const known = state.searchItems.get(item.anidbId);
@@ -163,14 +164,14 @@ export function createSearchController({
       addMore(previous);
       void classifySearchCards(token);
       restoreRoutePosition();
-      message(`${previous.total} catalogue results.`);
+      message(`${previous.total} ${libraryOnly?'verified Library':'catalogue'} results.`);
       return;
     }
     try {
       const data = await readPage();
       if (!current()) return;
       const pager = createSearchPager(data);
-      const resultWindow = { session, query, pager, loadedAt: Date.now(), total: data.total, pages: 1, more: null };
+      const resultWindow = { libraryOnly,session, query, pager, loadedAt: Date.now(), total: data.total, pages: 1, more: null };
       // Keep the previous cards and cursor together until every requested page
       // is valid in the refreshed search. Never mix two catalogue snapshots.
       const pageCount = refreshWindow && preserveResults ? previous.pages : 1;
@@ -203,7 +204,7 @@ export function createSearchController({
       searchWindows.set(inLibrary, resultWindow);
       addMore(resultWindow);
       restoreRoutePosition();
-      message(`${data.total} catalogue result${data.total === 1 ? '' : 's'}.`);
+      message(`${data.total} ${libraryOnly?'verified Library':'catalogue'} result${data.total === 1 ? '' : 's'}.`);
     } catch (error) {
       if (!current()) return;
       if (preserveResults) {

@@ -597,6 +597,11 @@ const search = createSearchController({ displayPacer,
   state
 });
 const { classifySearchCards, submitInlineSearch, handleSearchSubmit } = search;
+const verifiedOnly=document.getElementById('verified-only');
+if(verifiedOnly)verifiedOnly.onchange=()=>{
+  const route=parseConsumerRoute(location.hash);
+  if(route.page==='library'&&route.query)void search.loadRoutedSearch(route.query,'library');
+};
 // Shows a one-time link with a Copy button. The link is only shown here; the
 // server keeps just a digest, so it cannot be displayed again later.
 // `session` is sessionResponses.current() from before the request: a link

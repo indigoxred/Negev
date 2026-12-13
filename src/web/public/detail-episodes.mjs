@@ -107,7 +107,34 @@ export function createDetailEpisodeControls(view) {
         return saved.requestId;
       } catch (error) { if (isCurrentDetail()) message(requestFailureMessage(error), true); }
     };
-    const seriesRows = series ? createEpisodeRows({ element, entryLabel, scheduleLabel,
+    function plexChoice(getEpisode){
+      const host=element('span',undefined,'plex-choice');
+      const button=element('button','Plex links','quiet');
+      const output=element('span');output.setAttribute('role','status');
+      button.type='button';
+      let revision=0;
+      button.onclick=async()=>{
+        const episode=getEpisode(),v=++revision;
+        if(!isCurrentDetail()||episode?.availability!=='available')return;
+        button.disabled=true;output.textContent='Finding verified entries…';
+        try{
+          const data=await api('/api/catalogue/'+item.anidbId+'/play/'+episode.id);
+          if(v!==revision||!isCurrentDetail()||getEpisode()!==episode)return;
+          output.replaceChildren();
+          data.destinations.forEach((set,i)=>set.forEach((href,j)=>{
+            const label=(data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex');
+            const link=element('a',label,'text-link');link.href=href;link.target='_blank';link.rel='noopener noreferrer';
+            output.append(link);
+          }));
+        }catch{if(v===revision&&isCurrentDetail())output.textContent='No current direct link. Refresh this title.'}
+        finally{if(v===revision)button.disabled=false}
+      };
+      host.append(button,output);
+      host.update=()=>{revision++;host.hidden=getEpisode()?.availability!=='available';output.textContent='';button.disabled=false};
+      host.update();
+      return host;
+    }
+    const seriesRows = series ? createEpisodeRows({ element, plexChoice, entryLabel, scheduleLabel,
       availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canCheck,
       requestEligible: episode => !['airing', 'upcoming'].includes(data.releaseState) ||
         scheduleLabel(episode).startsWith('Aired'),
@@ -181,6 +208,10 @@ export function createDetailEpisodeControls(view) {
     const primaryCheck = buildAvailabilityCheck(select, 'Check selected film entry');
     const actions = element('div', undefined, 'episode-check-actions');
     if (canCheck) actions.append(primaryCheck.button);
+    if(!series){
+      const links=plexChoice(()=>pager.episodes.find(e=>String(e.id)===select.value));
+      select.addEventListener('change',links.update);actions.append(links);
+    }
     check.append(label, actions, primaryCheck.result);
     if (chooseFilmEntry && typeof data.restricted === 'boolean') {
       const requestSelected = element('button', 'Request selected film entry');

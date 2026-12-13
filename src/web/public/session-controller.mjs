@@ -60,6 +60,7 @@ export function createSessionController({
   }
   function resetManagement(){
     state.requestFilter=null;
+    const only=document?.getElementById?.('verified-only');if(only)only.checked=false;
     document?.getElementById?.('history-filter')?.reset?.();
     const note=document?.getElementById?.('filter-note');if(note)note.hidden=true;
     document?.getElementById?.('manage-account')?.close?.();

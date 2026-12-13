@@ -1036,7 +1036,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               ...(scheduledToday ? { scheduledToday } : {}) } };
         }) };
       },
-      searchTitles: async ({ query, page }) => {
+      playbackEntries: async target=>{
+        if(!fileProofs||(await plexObserver?.ensureScope())?.state!=='ready')return null;
+        const server=plexObserver.playbackServer();
+        if(!server)return null;
+        const sections=new Set([...plex.publicSections.episode,...(plex.publicSections.movie??[])]);
+        const entries=fileProofs.destinations(target).filter(row=>sections.has(row.libraryId));
+        return entries.length?{server,entries:entries.map(e=>e.keys)}:null;
+      },
+      searchTitles: async ({ query, page,libraryOnly }) => {
         await plexObserver?.ensureScope();
         const withPublicPresence = (result) => {
           if (result?.state !== 'results' || !Array.isArray(result.items)) {
@@ -1061,7 +1069,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         };
         const sourceStatus = await titleSource?.refresh();
         if (sourceStatus?.state === 'ready' || sourceStatus?.state === 'stale') {
-          const result = titleSource.search({ query, page });
+          const result = titleSource.search({ query, page,...(libraryOnly?{allowedIds:new Set(fileProofs?.getCurrentTitleIds()??[])}:{}) });
           return sourceStatus.state === 'stale'
             ? withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               catalogueStale: true,
@@ -1069,6 +1077,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             : withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               ...(sourceStatus.cacheWriteFailed ? { catalogueCacheWriteFailed: true } : {}) });
         }
+        if(libraryOnly)return {state:'unavailable'};
         // The fallback's approximate paging cannot prove an exact one-letter match.
         if (query.length === 1) return { state: 'results', total: 0, page, items: [],
           catalogueSource: 'shoko_cache', catalogueStale: true };
@@ -1097,7 +1106,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                 `Anime title unavailable (${item.anidbId})` })),
             nextAfterAnidbId: page.nextAfterAnidbId };
         } : undefined,
-      listAiringSchedule: async ({ airingPreference } = {}) => {
+      listAiringSchedule: async ({ airingPreference,requesterId } = {}) => {
         await plexObserver?.ensureScope();
         const [schedule] = await Promise.all([
           weeklySchedule.read(), titleSource?.refresh(),
@@ -1105,13 +1114,22 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (!Array.isArray(schedule.items)) return schedule;
         const tracked = new Set(airingPreference?.trackedAnidbIds ?? []);
         // Inspect only scheduled titles, once per ID, with the same trusted proof reader.
+        const scheduled=requests.scheduledTargets(requesterId);
         const present = new Map();
+        const episodeStatus=item=>{
+          const roster=rawLibraryCardIndex(item.anidbId)?.regularEpisodes??[];
+          const matches=roster.filter(e=>Number(e.number)===Number(item.episodeNumber));
+          if(matches.length!==1)return {};
+          const id=matches[0].id;
+          return {requested:scheduled.has(item.anidbId+':'+id),
+            playable:fileProofs?.getRecentAvailableIds({anidbId:item.anidbId}).includes(id)===true};
+        };
         const items = schedule.items.filter(item => {
           if (airingPreference?.mode === 'custom') return tracked.has(item.anidbId);
           if (airingPreference?.mode !== 'library') return true;
           if (!present.has(item.anidbId)) present.set(item.anidbId, libraryPresenceForTitle(item.anidbId));
           return present.get(item.anidbId).state === 'in_library';
-        }).map((item) => ({ ...item,
+        }).map((item) => ({ ...item,...episodeStatus(item),
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null,
           chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
           libraryPresence: present.get(item.anidbId) ?? libraryPresenceForTitle(item.anidbId) }));

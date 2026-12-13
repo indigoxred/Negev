@@ -194,3 +194,9 @@ test('a repeated token needs distinct words even in unordered matches',()=>{
  const index=parseAniDbTitleDump('10|1|x-jat|Hunter x\n11|1|x-jat|Hunter x Hunter');
  assert.deepEqual(searchAniDbTitleIndex(index,{query:'hunter hunter'}).items.map(x=>x.anidbId),[11]);
 });
+test('Library scope applies before ranking and pagination',async()=>{
+ const {searchAniDbTitleIndex}=await import('../src/catalogue/anidb-title-index.mjs');
+ const index=new Map([1,2,3].map(anidbId=>[anidbId,{anidbId,title:'Show '+anidbId,aliases:['show']}]));
+ const result=searchAniDbTitleIndex(index,{query:'show',pageSize:1,allowedIds:new Set([3])});
+ assert.equal(result.total,1);assert.equal(result.items[0].anidbId,3);
+});

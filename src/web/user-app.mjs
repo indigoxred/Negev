@@ -65,7 +65,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   readActivePendingTitle,
   storyExtras,
   cancelPendingTitle, listLibraryTitles,
-  listAiringSchedule, listSeasonalTitles, searchTitles,
+  listAiringSchedule, listSeasonalTitles, searchTitles, playbackEntries,
   readPoster, readPosterTitle, readCataloguePoster, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget, readRequestKind,
@@ -738,7 +738,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       request.log.warn({ err: error }, 'Airing preferences unavailable while reading weekly schedule');
     }
     let schedule;
-    try { schedule = await listAiringSchedule({ airingPreference:
+    try { schedule = await listAiringSchedule({ requesterId:request.negevUser.id,airingPreference:
       airingPreference ?? { mode: 'all', trackedAnidbIds: [] } }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Airing schedule unavailable' }); }
     const scheduleProblem = airingScheduleProblem(schedule, now());
@@ -753,6 +753,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         request.negevUser.adultAllowed || !item.adult).map((item) => ({ anidbId: item.anidbId,
         title: item.title, ...(item.englishTitle ? { englishTitle: item.englishTitle } : {}), scheduledDate: item.scheduledDate,
         episodeNumber: item.episodeNumber, adult: item.adult,
+        ...(item.requested?{requested:true}:{}),...(item.playable?{playable:true}:{}),
         chineseProduction: item.chineseProduction === true,
         libraryPresence: item.libraryPresence })) };
   });
@@ -863,6 +864,17 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
           { libraryPresence: item.libraryPresence }) })),
       nextAfter: page.nextAfter };
   });
+  app.get('/api/catalogue/:id/play/:episode',{preHandler:requireUser},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const anidbId=Number(req.params.id),episodeId=Number(req.params.episode);
+    if(![anidbId,episodeId].every(n=>Number.isSafeInteger(n)&&n>0))return reply.code(400).send({error:'Invalid episode'});
+    const denied=await titleAccess(req,anidbId);
+    if(denied)return reply.code(denied).send({error:'Title unavailable'});
+    const data=await playbackEntries?.({anidbId,episodeId});
+    if(!data)return reply.code(404).send({error:'No current direct Plex link. Refresh this title.'});
+    return {destinations:data.entries.map(keys=>keys.map(key=>
+      (playbackUrl??'https://app.plex.tv/desktop/')+'#!/server/'+data.server+'/details?key=%2Flibrary%2Fmetadata%2F'+key))};
+  });
   app.get('/api/catalogue/search', { preHandler: requireUser,
     config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -871,12 +883,13 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     }
     const { q, page: rawPage } = request.query;
     const page = rawPage === undefined ? 1 : Number(rawPage);
-    if (Object.keys(request.query).some((key) => !['q', 'page'].includes(key)) ||
+    if (Object.keys(request.query).some((key) => !['q', 'page','library'].includes(key)) ||
+        (request.query.library!==undefined&&request.query.library!=='1') ||
         typeof q !== 'string' || q.trim().length < 1 || q.trim().length > 120 || /[\x00-\x1f\x7f]/.test(q) ||
         !Number.isSafeInteger(page) || page < 1 || page > 1000) {
       return reply.code(400).send({ error: 'Invalid search' });
     }
-    const result = await searchTitles({ query: q.trim(), page });
+    const result = await searchTitles({ query: q.trim(), page,...(request.query.library?{libraryOnly:true}:{}) });
     if (result.state !== 'results' || !titleRegistry.observe(result)) {
       return reply.code(503).send({ error: 'Catalogue unavailable' });
     }
