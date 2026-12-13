@@ -86,7 +86,7 @@ export function ed2kBuffer(bytes, { mode = 'edonkey' } = {}) {
   });
 }
 
-export async function ed2kFile(path, { pacer, expectedStat,
+export async function ed2kFile(path, { pacer, expectedStat, onBytes,
   yieldCpu = () => setImmediate(), mode = 'edonkey', checkpoint = null, maxChunks = Infinity } = {}) {
   if (!validMode(mode)) throw new TypeError('Invalid ED2K mode');
   if (pacer !== undefined && typeof pacer?.afterBytes !== 'function') {
@@ -124,6 +124,7 @@ export async function ed2kFile(path, { pacer, expectedStat,
         if (bytesRead === 0) throw new Error('File ended during hashing');
         filled += bytesRead;
       }
+      onBytes?.(chunk.subarray(0, wanted));
       digests.push(await md4Cooperative(chunk.subarray(0, wanted), yieldCpu));
       remaining -= BigInt(wanted);
       position += wanted;

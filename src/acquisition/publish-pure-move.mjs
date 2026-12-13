@@ -144,9 +144,15 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   }
   if (reconcileOnly) return held('publish_outcome_unknown');
   if (!from || to || !from.isDirectory() || from.isSymbolicLink() ||
-      from.dev !== (await lstat(roots[0], { bigint: true })).dev ||
-      !await inspectPureMoveTree(manifest.holdingPath, manifest.files)) {
-    return held('manifest_changed');
+      from.dev !== (await lstat(roots[0], { bigint: true })).dev) return held('manifest_changed');
+  let probe, relocation;
+  if (!await inspectPureMoveTree(manifest.holdingPath, manifest.files)) {
+    if(row.status!=='prepared'||!verifyMainIdentity||!ledger.prepareRelocation)return held('manifest_changed');
+    try {
+      probe=await ledger.prepareRelocation(manifest);
+      if(!probe || !await inspectPureMoveTree(manifest.holdingPath,[probe.file]))return held('manifest_changed');
+      manifest.files=[probe.file];
+    } catch {return held('manifest_changed')}
   }
   const checkedFiles = manifest.files.filter(file => needsPublicationIdentity(file, verifyMainIdentity));
   if (checkedFiles.some(file => file.registeredEd2k === undefined) && typeof readExtraIdentity !== 'function') {
@@ -176,7 +182,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
       }
       // Retry provider failures without rereading untouched private media.
       // Previously pinned bytes keep their existing publication rehash.
-      const fingerprint = !file.registeredEd2k
+      const fingerprint = !probe && !file.registeredEd2k
         ? [manifest.torrentHash, pathname, stat.dev, stat.ino, stat.size, stat.mtimeNs,
           stat.ctimeNs, ed2kMode ?? 'edonkey'].join('\0') : null;
       let cachedDigest;
@@ -184,13 +190,15 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
         if (fingerprint) cachedDigest = ledger.getPendingDigest?.(attemptId, file.name, fingerprint);
       } catch (error) { return heldAfter(error, 'attempt_unavailable'); }
       const ed2k = cachedDigest ?? (await ed2kFile(pathname, { expectedStat: stat, pacer: readPacer, mode: ed2kMode,
+        ...(probe ? {onBytes:probe.pieces.accept} : {}),
         yieldCpu: () => yieldToEventLoop(undefined, { signal }) })).ed2k;
       try {
         if (fingerprint && !cachedDigest) ledger.savePendingDigest?.(attemptId, file.name, fingerprint, ed2k);
       } catch (error) { return heldAfter(error, 'attempt_unavailable'); }
       if (file.registeredEd2k !== undefined) {
         if (ed2k !== file.registeredEd2k) return fileHold('file_wrong_identity', 'registered_digest_mismatch');
-      } else {
+      }
+      if (!file.registeredEd2k || probe) {
         const identity = await Promise.resolve().then(() =>
           readExtraIdentity({ file, ed2k })).catch(() => ({ reason: 'provider_unavailable' }));
         if (identity?.state === 'rejected') return fileHold('file_wrong_identity', identity.reason ?? 'wrong_identity');
@@ -200,6 +208,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
             return fileHold('file_wrong_identity', 'partial_episode_coverage');
           }
         }
+        if (probe && identity?.state !== 'accepted') return fileHold('manifest_changed','registration_unverified');
         if (identity?.state !== 'accepted' || identity.isCorrupted !== false ||
             !Array.isArray(identity.coverage) || identity.coverage.length !== file.episodeIds.length ||
             new Set(identity.coverage.map(part => part.episodeId)).size !== file.episodeIds.length ||
@@ -208,16 +217,28 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
             ? identity.reason : identity?.state !== 'accepted' ? 'identity_result_unavailable'
               : identity.isCorrupted !== false ? 'corruption_status_unverified' : 'invalid_episode_coverage');
         }
+        if (probe) {
+          const pieces=probe.pieces.complete();
+          if (probe.stat.ctimeNs!==stat.ctimeNs || stat.nlink!==1n || !await probe.confirm(ed2k))
+            return held('manifest_changed');
+          relocation={snapshot:probe.snapshot,ino:file.ino,pieces,ed2k};
+        }
         if (file.scope !== 'bonus') registrations.push({name:file.name,ed2k});
       }
       witnesses.push({ pathname, stat, file });
     } catch (error) {
+      if(probe)return held('manifest_changed');
       return signal?.aborted ? held('service_stopping') : heldAfter(error, 'file_changed_or_unavailable');
     }
   }
   if (checkedFiles.length && !await inspectPureMoveTree(manifest.holdingPath, manifest.files)) return held('manifest_changed');
   if (checkedFiles.length && signal?.aborted) return held('service_stopping');
-  const begin = ledger.beginPublish({ attemptId, nowMs, registrations });
+  if(relocation){
+    const latest=await pathStatus(witnesses[0].pathname);
+    if(!latest?.isFile() || latest.nlink!==1n ||
+      ['dev','ino','size','mtimeNs','ctimeNs'].some(k=>latest[k]!==witnesses[0].stat[k]))return held('manifest_changed');
+  }
+  const begin = ledger.beginPublish({ attemptId, nowMs, registrations, ...(relocation?{relocation}:{}) });
   if (begin?.state !== 'publish_unknown') return held('publish_outcome_unknown');
   try {
     // The holding parent is private. Each nested directory must be traversable

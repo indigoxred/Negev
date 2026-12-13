@@ -19,7 +19,7 @@ export function encode(value) {
 }
 
 export async function stoppedPack(t, { count = 2, selected = [2], priorityFailure = 'before',
-  reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
+  exactSingle = false, reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-stopped-pack-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -30,7 +30,8 @@ export async function stoppedPack(t, { count = 2, selected = [2], priorityFailur
   const files = ids.map((id, index) => ({ index, name: `Example - ${String(index + 1).padStart(2, '0')}.mkv`,
     size: 100, priority: 1, progress: 0 }));
   for (const extra of [...additionalFiles,...bonusFiles]) files.push({index:files.length,name:extra.name,size:extra.size,priority:1,progress:0});
-  const info = { name: 'Example', files: files.map(file => ({ length: file.size, path: file.name.split('/') })),
+  const info = exactSingle ? { name:files[0].name, length:100, 'piece length':16384,
+    pieces:createHash('sha1').update(Buffer.alloc(100)).digest() } : { name: 'Example', files: files.map(file => ({ length: file.size, path: file.name.split('/') })),
     'piece length': 16384, pieces: Buffer.alloc(20, 97) };
   const bytes = encode({ info }), hash = createHash('sha1').update(encode(info)).digest('hex');
   const saveRoot = '/Downloads/negev', savePath = `${saveRoot}/${hash}`;

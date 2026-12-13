@@ -10,7 +10,7 @@ const REASONS = {
   file_wrong_identity: 'The files are for a different title',
   identity_unavailable: 'The files could not be identified',
   extra_identity_unavailable: 'Waiting to verify the downloaded file’s identity',
-  manifest_changed: 'The private files no longer match the recorded download. Check file identity before retrying.',
+  manifest_changed: 'The private files changed. Retry checks the original torrent, episode registration and library before publishing an eligible relocated file. Other files stay private.',
   registry_no_matching_digest: 'No exact AniDB registration matches the downloaded file',
   subtitle_unavailable: 'The required subtitles could not be confirmed',
   interrupted_before_publish: 'Negev stopped before the files were moved into the library',
