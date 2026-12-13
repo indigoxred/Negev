@@ -992,8 +992,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         } finally { queue.close(); }
       },
       readRequest: (id) => requests.getRequest(id),
-      franchiseWatches: ownerId => requests.franchiseWatches(ownerId),
-      changeFranchiseWatch: input => requests.changeFranchiseWatch({...input,nowMs:now()}),
       setMonitoring: input=>requests.setMonitoring({...input,today:today()}),
       findActiveWatch: (input) => requests.findActiveWatch(input),
       memberRequests: (requesterId,anidbId,episodes) => {

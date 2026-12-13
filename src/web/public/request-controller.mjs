@@ -295,7 +295,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           const cancel = element('button', 'Cancel request', 'quiet');
           cancel.type = 'button';
           cancel.addEventListener('click', async () => {
-            if(!window.confirm('Cancel this request? Existing files stay in place. Future season rules and Airing tracking remain unchanged.'))return;
+            if(!window.confirm('Cancel this request? Existing files stay in place. Airing tracking stays unchanged.'))return;
             cancel.disabled = true;
             try {
               const result = await api(`/api/requests/${item.id}/cancel`, {

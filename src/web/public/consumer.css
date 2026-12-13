@@ -4147,9 +4147,6 @@ main {
   -webkit-line-clamp:unset;
 }
 
-.franchise-rule { display:flex; justify-content:space-between; align-items:center; gap:1rem;
-  border-bottom:1px solid var(--line); padding:.5rem 0; }
-.franchise-rule button { min-height:44px; }
 
 .episode-paging {display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin-block:.75rem;}
 .episode-paging input {flex:1;min-width:9rem;margin:0;}

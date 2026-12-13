@@ -32,7 +32,7 @@ import { startAcquisitionRuntime } from '../acquisition/start-acquisition-runtim
 import { openReleaseFeedLedger } from '../acquisition/release-feed-ledger.mjs';
 import { readProwlarrRss } from '../acquisition/prowlarr-rss.mjs';
 import { createReleaseFeedScheduler } from '../acquisition/release-feed-scheduler.mjs';
-import { startParentWatchRuntime } from '../requests/start-parent-watch-runtime.mjs';
+import { retireFranchiseMonitoring } from '../requests/retire-franchise-monitoring.mjs';
 import { setHeldDiagnostics } from '../runtime/held-diagnostics.mjs';
 
 let service;
@@ -41,7 +41,6 @@ let shokoInventory;
 let shokoProvisional;
 let shokoRecent;
 let airingScheduler;
-let parentWatchRuntime;
 let plexScheduler;
 let fileBackfillScheduler;
 let libraryCardScheduler;
@@ -68,7 +67,6 @@ async function closeAll() {
     ['airing scheduler',()=>airingScheduler?.stop()],
     ['release feed scheduler',()=>releaseFeedScheduler?.stop()],
     ['release feed ledger',()=>releaseFeedLedger?.close()],
-    ['parent watches',()=>parentWatchRuntime?.close()],
     ['Plex scheduler',()=>plexScheduler?.close()],
     ['file backfill scheduler',()=>fileBackfillScheduler?.close()],
     ['library catalogue scheduler',()=>libraryCardScheduler?.close()],
@@ -142,6 +140,7 @@ try {
       shokoRecent?.requestSoon();
     },
     timeZone: config.timeZone, today: () => dateInZone(config.timeZone) });
+  retireFranchiseMonitoring(config.dbPath);
   await startAcquisitionRuntime({ config, service, sessionGate: qbitSessionGate,
     shokoApiKey, ownershipGate: acquisitionOwnershipGate });
   if (config.acquisitionRuntime && prowlarr) {
@@ -206,7 +205,6 @@ try {
       pageDelayMs: 60_000 });
     airingScheduler.start();
   }
-  parentWatchRuntime = startParentWatchRuntime({ config, shokoApiKey });
   if (config.plexIndex) {
     plexScheduler = createPlexIndexScheduler({
       sections: config.plex.publicSections,

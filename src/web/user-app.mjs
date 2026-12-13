@@ -58,7 +58,7 @@ const privateLanHost = (hostname) => {
 export async function buildUserApp({ operations, accounts, sessionKey, publicOrigin,
   localOrigin = null, secureCookies = true, plexWebUrl = null,
   now = Date.now, submitRequest, queuePendingTitle,
-  cancelRequest, reviewHeldRequest, readRequest, listRequests, setMonitoring, franchiseWatches, changeFranchiseWatch,
+  cancelRequest, reviewHeldRequest, readRequest, listRequests, setMonitoring,
   findActiveWatch = () => null,
   findOtherActiveWatch = () => false,
   memberRequests,
@@ -367,7 +367,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     }
     const deniedScope = () => {
       if (user.role !== 'admin' && (route.startsWith('/api/admin/') ||
-          ['/api/requests','/api/franchise-watches'].includes(route) && request.query.scope === 'all')) {
+          route === '/api/requests' && request.query.scope === 'all')) {
         return deniedPayload(reply, 403, 'Admin required');
       }
       if (route.startsWith('/api/requests/:id') && user.role !== 'admin') {
@@ -1674,28 +1674,6 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     if(typeof releasePreviews?.close!=='function')return reply.code(503).send({error:'Release preview unavailable'});
     const result=releasePreviews.close(request.params.previewId,request.negevUser.id);
     return reply.code(result.state==='closed'?200:404).send(result);
-  });
-  app.get('/api/franchise-watches',{preHandler:requireUser},async(req,reply)=>{
-    reply.header('Cache-Control','no-store');
-    const user=currentUser(req);
-    if(!user) return reply.code(401).send({error:'Sign in required'});
-    const all=req.query.scope==='all';
-    if(all && user.role!=='admin')return reply.code(403).send({error:'Admin required'});
-    return {items:franchiseWatches?.(all?null:user.id)??[]};
-  });
-  app.post('/api/franchise-watches/:id',{preHandler:writeGuards},async(req,reply)=>{
-    const user=currentUser(req),tvdbId=Number(req.params.id);
-    if(!user)return reply.code(401).send({error:'Sign in required'});
-    if(!allowedBody(req.body,['revision','ownerId','enabled']) ||
-       typeof req.body.enabled!=='boolean' || !Number.isSafeInteger(req.body.ownerId) ||
-       !Number.isSafeInteger(req.body.revision) || !Number.isSafeInteger(tvdbId) || tvdbId<1)
-      return reply.code(400).send({error:'Invalid watch change'});
-    if(user.role!=='admin' && req.body.ownerId!==user.id)
-      return reply.code(403).send({error:'Owner access required'});
-    if(!changeFranchiseWatch?.({tvdbId,ownerId:req.body.ownerId,
-      revision:req.body.revision,enabled:req.body.enabled}))
-      return reply.code(409).send({error:'Watch changed. Refresh before trying again.'});
-    return {enabled:req.body.enabled};
   });
   app.post('/api/requests/:id/monitoring',{preHandler:writeGuards},async(req,reply)=>{
     const id=Number(req.params.id);

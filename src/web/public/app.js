@@ -393,7 +393,6 @@ for (const button of document.querySelectorAll('[data-request-scope]')) {
   button.addEventListener('click', () => {
     if (state.user?.role !== 'admin' || state.requestScope === button.dataset.requestScope) return;
     state.requestScope = button.dataset.requestScope;
-    if (franchises?.open) void showFranchises();
     state.requestReturn = null;
     if (state.requestFeedback && byId('message').textContent === state.requestFeedback) message('');
     state.requestHistoryExpanded = false;
@@ -722,40 +721,6 @@ const session = createSessionController({
   updateRequestScopeButtons: (...args) => updateRequestScopeButtons(...args)
 });
 const { showSession, clearWorkspace, refreshSession } = session;
-const franchises = document.getElementById('franchise-watches');
-let franchiseRead = 0;
-async function showFranchises() {
-  const list = byId('franchise-list'), token = ++franchiseRead;
-  list.replaceChildren();
-  if (!franchises.open || !state.user) return;
-  const session = sessionResponses.current();
-  const scope = state.requestScope === 'all' && state.user.role === 'admin' ? 'all' : 'mine';
-  const current = () => franchiseRead === token && sessionResponses.isCurrent(session) && franchises.open;
-  list.textContent = 'Loading future seasons…';
-  try {
-    const data = await api('/api/franchise-watches?scope='+scope);
-    if (!current()) return;
-    list.textContent = data.items.length ? '' : 'No automatic season requests.';
-    for (const watch of data.items) {
-      const row = element('div',undefined,'franchise-rule');
-      const label = 'TVDB '+watch.tvdbId + (scope==='all' ? ' · Owner #'+watch.ownerId : '');
-      const button = element('button', watch.enabled?'Pause':'Resume','quiet');
-      button.type='button';
-      button.onclick=async()=>{
-        if (!current() || !window.confirm((watch.enabled?'Pause future seasons for ':'Resume automatic requests for ')+label+'?'))return;
-        button.disabled=true;
-        try{
-          await api('/api/franchise-watches/'+watch.tvdbId,{method:'POST',
-            body:JSON.stringify({revision:watch.revision,ownerId:watch.ownerId,enabled:!watch.enabled})});
-          if(current())void showFranchises();
-        }catch(error){if(current()){button.disabled=false;message(error.message,true)}}
-      };
-      row.append(element('span',label+' · '+(watch.enabled?'Monitoring':'Paused')+' · '+watch.installments+' linked requests'),button);
-      list.append(row);
-    }
-  }catch(error){if(current())list.textContent=error.message}
-}
-franchises?.addEventListener('toggle',showFranchises);
 mountManagement({api,sessionResponses,byId,clearWorkspace,message});
 const startupDiagnostics = createStartupDiagnostics();
 void refreshSession().finally(() => startupDiagnostics.finish(state.user ? 'signed_in' :

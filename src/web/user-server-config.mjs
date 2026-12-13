@@ -527,7 +527,7 @@ export function parseUserServerConfig(env) {
     titleCheck: env.NEGEV_TITLE_CHECK === '1',
     shokoHydration: env.NEGEV_SHOKO_HYDRATION === '1',
     anidbTitleDump: env.NEGEV_ANIDB_TITLE_DUMP === '1',
-    airingWatch, parentWatch, timeZone, plex,
+    airingWatch, parentWatch: false, timeZone, plex,
     ...(plexWebUrl ? { plexWebUrl } : {}),
     prowlarr, qbitSidecar,
     plexIndex: env.NEGEV_PLEX_INDEX === '1',

@@ -82,7 +82,7 @@ test('account-backed listener starts loopback only with explicit mode and data',
     NEGEV_TIME_ZONE: 'Australia/Sydney' }).airingWatch, true);
   assert.equal(parsed.parentWatch, false);
   assert.equal(parseUserServerConfig({ ...valid, NEGEV_PARENT_WATCH: '1',
-    NEGEV_AIRING_WATCH: '1', NEGEV_TIME_ZONE: 'Australia/Sydney' }).parentWatch, true);
+    NEGEV_AIRING_WATCH: '1', NEGEV_TIME_ZONE: 'Australia/Sydney' }).parentWatch, false);
   assert.throws(() => parseUserServerConfig({ ...valid,
     NEGEV_PARENT_WATCH: '1' }), TypeError);
   assert.throws(() => parseUserServerConfig({ ...valid,
