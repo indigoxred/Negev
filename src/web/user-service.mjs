@@ -1339,9 +1339,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       // through the guarded prestart path (torrent removed without its
       // files, staging proven empty) so its episodes can be acquired again.
       deleteAccount: ({ adminUserId, userId }) => deleteAccountData(dbPath, { adminUserId, userId }),
-      reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction }) => {
+      reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction, confirmation }) => {
         if (stopping) return { state: 'held', reason: 'service_stopping' };
         const nowMs = now();
+        if(stage==='import_hold' && action==='replace' && authorizeAction?.()===true)
+          return acquisitions.confirmPrivateRecovery({attemptId,actorId,nowMs,confirmation});
         if (stage === 'import_hold' && action === 'alternative' && authorizeAction?.() === true)
           return acquisitions.searchPrivateAlternative({attemptId,actorId,nowMs});
         if (stage === 'removal_hold' && action === 'retry') {

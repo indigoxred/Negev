@@ -140,6 +140,10 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
           const target=episodeIds?.length ? 'AniDB episode '+episodeIds.join(', ') : episodeId ? 'AniDB episode '+episodeId : 'Attempt-level hold';
           copy.append(element('small',`Attempt #${item.attemptId} · ${fileNumber?'File '+fileNumber+' · ':''}${target} · ${run} consecutive holds · ${nextDueMs ? 'Next check '+new Date(nextDueMs).toLocaleString() : 'No automatic retry'}`));
           if(guidance)copy.append(element('small',`${stage==='prepared'?'Prepared privately':stage==='moving'?'Moving to private storage':'Publication pending'} · Last check ${new Date(checkedMs).toLocaleString()}. ${guidance}`));
+          const d=item.diagnostics;
+          if(d.bytes)copy.append(element('small',d.bytes.toLocaleString()+' bytes · '+(d.pinned?'Registered digest recorded':'No pinned registration')+' · '+d.claims+' active claims'));
+          if(d.confirmation)options.push(['replace','Review replacement',d.manual?'Reopen Manual Pick for episode '+episodeId+'? The member must choose a different verified release. The original stays private.':
+            'Request #'+item.requestId+', attempt #'+item.attemptId+', episode '+episodeId+'. Authorize one different verified Auto release? Negev will recheck availability, imports, the downloader and ownership. Only a verified alternative can take this claim. The old file remains private and will not be deleted.']);
           if(canSearch) options.push(['alternative','Find replacement','Run Auto-Pick now? The original stays private. Its claim transfers only when a different release passes verification.']);
         }
         for (const [action, label, prompt] of options) {
@@ -151,9 +155,9 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
             for (const button of actions.querySelectorAll('button')) button.disabled = true;
             try {
               const result = await api(`/api/admin/review/${item.attemptId}`, {
-                method: 'POST', body: JSON.stringify({ stage: item.stage, action }) });
+                method: 'POST', body: JSON.stringify({ stage: item.stage, action,...(action==='replace'?{confirmation:item.diagnostics.confirmation}:{}) }) });
               if (!isCurrent()) return;
-              message(result.state === 'search_scheduled' ? 'Replacement search scheduled. The existing file stays private.' : result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
+              message(result.state==='search_scheduled'&&item.diagnostics?.manual?'Manual Pick reopened. The original stays private.':result.state === 'search_scheduled' ? 'Replacement search scheduled. The existing file stays private.' : result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
                 ? 'Download released. Its episodes can be picked up again. No media files were removed.'
                 : 'Retry scheduled. Negev will check this item again shortly.');
               void loadOperationalReview();

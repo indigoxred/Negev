@@ -97,12 +97,13 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     }
     const raw = request.params.attemptId;
     const attemptId = Number(raw);
-    const { stage, action } = request.body ?? {};
+    const { stage, action, confirmation } = request.body ?? {};
     if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(attemptId) ||
-        !allowedBody(request.body, ['stage', 'action']) ||
-        Object.keys(request.body).length !== 2 ||
+        !allowedBody(request.body, ['stage', 'action','confirmation']) ||
+        Object.keys(request.body).length !== (action==='replace'?3:2) ||
+        (action==='replace' && (stage!=='import_hold'||typeof confirmation!=='string'||!/^[a-f0-9]{64}$/.test(confirmation))) ||
         !['start_hold', 'import_hold', 'removal_hold'].includes(stage) ||
-        !['retry', 'release', 'alternative'].includes(action) || (action === 'alternative' && stage !== 'import_hold') ||
+        !['retry', 'release', 'alternative','replace'].includes(action) || (action === 'alternative' && stage !== 'import_hold') ||
         (action === 'release' && stage !== 'start_hold')) {
       return reply.code(400).send({ error: 'Invalid review action' });
     }
@@ -112,13 +113,13 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     let result;
     try {
       const actorId=request.negevUser.id;
-      result = await reviewOperationalItem({ stage, attemptId, action, actorId,
+      result = await reviewOperationalItem({ stage, attemptId, action, actorId,...(confirmation?{confirmation}:{}),
         ...(stage === 'removal_hold' || action !== 'retry' ? { authorizeAction: () => {
           const user=currentUser(request);
           return user?.id===actorId && user.role==='admin';
         } } : {}) });
     } catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Review actions unavailable' }); }
-    if (result?.state === 'search_scheduled' && action === 'alternative') return {state:'search_scheduled'};
+    if (result?.state === 'search_scheduled' && ['alternative','replace'].includes(action)) return {state:'search_scheduled'};
     if (result?.state === 'retry_scheduled') return { state: 'retry_scheduled' };
     if (stage === 'removal_hold' && ['retired_prestart_mismatch','retired_stalled'].includes(result?.state)) return {state:'removal_confirmed'};
     if (result?.state === 'retired_prestart_mismatch') return { state: 'released' };
@@ -296,6 +297,8 @@ function reviewDiagnostics(value) {
   if (episodeId !== value.episodeId) return {};
   return { diagnostics: {
     episodeId, episodeIds: value.episodeIds, fileNumber: value.fileNumber,
+    ...(positive(value.bytes)?{bytes:value.bytes,pinned:value.pinned===true,claims:positive(value.claims)?value.claims:null}:{}),
+    ...(episodeId && /^[a-f0-9]{64}$/.test(value.confirmation)?{confirmation:value.confirmation,manual:value.manual===true}:{}),
     run: value.run, checkedMs: value.checkedMs, nextDueMs: value.nextDueMs,
     stage: value.stage, guidance: importGuidance[value.guidance],
     canSearch: value.canSearch === true && episodeId !== null && value.guidance === 'eligible',

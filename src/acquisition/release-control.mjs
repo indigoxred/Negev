@@ -155,10 +155,20 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   // Sent and bound-group choices stay fenced. A new Manual selection releases
   // a proven-unsent reservation only when their episode scopes do not overlap.
   const selectedTargets=next.selection?.preview?.episodeIds??[];
+  const permission=current.mode==='manual' && current.phase==='selecting' && next.mode==='manual' &&
+    next.phase==='chosen' && selectedTargets.length===1 &&
+    db.prepare("SELECT 1 FROM sqlite_master WHERE name='private_recovery_approvals'").get() &&
+    db.prepare("SELECT 1 FROM sqlite_master WHERE name='pure_move_publish_checks'").get() &&
+    db.prepare(`SELECT ok.attempt_id,ok.version FROM private_recovery_approvals ok
+      JOIN acquisition_attempts a ON a.id=ok.attempt_id JOIN pure_move_publish_checks c
+      ON c.attempt_id=a.id AND c.version=ok.version AND c.state='held'
+      JOIN pure_move_intents p ON p.attempt_id=a.id AND p.status='prepared'
+      WHERE a.request_id=? AND ok.episode_id=? AND ok.control=? AND c.reason IN ('manifest_changed','extra_identity_unavailable')`)
+      .get(id,selectedTargets[0],row.release_control);
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get() &&
       db.prepare(`SELECT c.episode_id,a.* FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
         WHERE a.request_id=? AND c.active=1`).all(id).some(row=>
-          row.status === 'torrent_observed' ? selectedTargets.includes(row.episode_id) :
+          row.status === 'torrent_observed' ? selectedTargets.includes(row.episode_id) && permission?.attempt_id!==row.id :
             !isProvablyUnsentReservation(db, row, nowMs) || hasReservationPackBinding(db, row.id))) {
     return {state:'held',reason:'release_already_processing'};
   }
@@ -172,6 +182,8 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   }
   const changed=db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control IS ?')
     .run(JSON.stringify(value),id,row.release_control).changes;
+  if(changed&&permission)db.prepare('UPDATE private_recovery_approvals SET control=? WHERE attempt_id=? AND version=?')
+    .run(JSON.stringify(value),permission.attempt_id,permission.version);
   if (changed) releaseSupersededManualReservations(db, id, value, nowMs);
   return changed ? {state:'updated',control:value} : {state:'held',reason:'stale_release_selection'};
 }

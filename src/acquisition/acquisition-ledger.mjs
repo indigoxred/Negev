@@ -415,6 +415,10 @@ export function openAcquisitionLedger(dbPath) {
     VALUES (?,?,?,?)`);
   // A private file is never treated as published. The same request may
   // exchange its claim only inside the strict replacement transaction.
+  db.exec(`CREATE TABLE IF NOT EXISTS private_recovery_approvals(
+    attempt_id INTEGER NOT NULL REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,actor_id INTEGER NOT NULL,confirmed_ms INTEGER NOT NULL,
+    control TEXT,episode_id INTEGER NOT NULL,PRIMARY KEY(attempt_id,version)) STRICT`);
   let privateClaim;
   function replacementClaim(attemptId, anidbId, episodeId, requestId) {
     const completed = getCompletedClaim(attemptId, anidbId, episodeId);
@@ -427,8 +431,13 @@ export function openAcquisitionLedger(dbPath) {
       WHERE a.id=? AND t.anidb_id=? AND t.episode_id=? AND a.request_id=?
         AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
         AND p.status='prepared' AND p.created_ms>=s.created_ms AND c.checked_ms>=p.updated_ms
-        AND c.state='held' AND c.reason='extra_identity_unavailable'
-        AND c.detail_reason='registry_no_matching_digest' AND c.reason_run>7
+        AND c.state='held' AND (c.reason='manifest_changed' OR
+          (c.reason='extra_identity_unavailable' AND c.detail_reason='registry_no_matching_digest' AND c.reason_run>7))
+        AND ((c.reason='extra_identity_unavailable' AND NOT EXISTS(
+          SELECT 1 FROM acquisition_published_claim_replacements WHERE replacement_attempt_id=a.id))
+          OR EXISTS(SELECT 1 FROM private_recovery_approvals ok JOIN requests req ON req.id=a.request_id
+            WHERE ok.attempt_id=a.id AND ok.version=c.version AND ok.episode_id=t.episode_id
+              AND ok.control IS req.release_control AND req.cancelled_ms IS NULL))
         AND json_array_length(p.manifest_json,'$.files')=1
         AND json_array_length(p.manifest_json,'$.files[0].episodeIds')=1
         AND json_extract(p.manifest_json,'$.files[0].episodeIds[0]')=t.episode_id
@@ -439,7 +448,7 @@ export function openAcquisitionLedger(dbPath) {
         AND NOT EXISTS(SELECT 1 FROM acquisition_rejections WHERE attempt_id=a.id)
         AND NOT EXISTS(SELECT 1 FROM recognition_recoveries WHERE attempt_id=a.id)
         AND NOT EXISTS(SELECT 1 FROM acquisition_published_claim_replacements
-          WHERE previous_attempt_id=a.id OR replacement_attempt_id=a.id)`);
+          WHERE previous_attempt_id=a.id)`);
     return privateClaim.get(attemptId,anidbId,episodeId,requestId);
   }
   let completedClaim;
@@ -1008,7 +1017,7 @@ export function openAcquisitionLedger(dbPath) {
     privateImportReview(attemptId) {
       if (!validId(attemptId) || !hasTable('pure_move_publish_checks')) return null;
       const row=db.prepare(`SELECT a.request_id requestId,a.anidb_id anime,p.manifest_json manifest,
-        p.status, c.reason,c.detail_reason detail,c.file_index fileIndex,c.checked_ms checkedMs,
+        p.status,c.version,a.torrent_hash torrent,p.torrent_hash privateHash,a.expected_hash expected,c.reason,c.detail_reason detail,c.file_index fileIndex,c.checked_ms checkedMs,
         c.reason_run run,c.next_due_ms nextDueMs,r.release_control control
         FROM acquisition_attempts a JOIN requests r ON r.id=a.request_id
         JOIN pure_move_intents p ON p.attempt_id=a.id
@@ -1016,7 +1025,7 @@ export function openAcquisitionLedger(dbPath) {
         WHERE a.id=? AND EXISTS(SELECT 1 FROM acquisition_target_claims t WHERE t.attempt_id=a.id AND t.active=1)`).get(attemptId);
       if(!row)return null;
       const files=JSON.parse(row.manifest).files;
-      const index=row.fileIndex ?? (files.length===1 && ['extra_identity_unavailable','file_wrong_identity'].includes(row.reason)?0:null);
+      const index=row.fileIndex ?? (files.length===1 && ['manifest_changed','extra_identity_unavailable','file_wrong_identity'].includes(row.reason)?0:null);
       const affected=PREFLIGHT_PUBLISH_HOLDS.includes(row.reason)?null:files[index];
       const episodeIds=affected?.episodeIds ?? [];
       const episodeId=episodeIds.length===1?episodeIds[0]:null;
@@ -1033,8 +1042,45 @@ export function openAcquisitionLedger(dbPath) {
         files.length!==1 || episodeIds.length>1?'shared':
         row.detail==='registry_no_matching_digest' && row.run<=7?'waiting':
         row.nextDueMs?'scheduled':'review';
-      return {run:row.run,episodeId,episodeIds,fileNumber:affected?index+1:null,checkedMs:row.checkedMs,
+      const claims=db.prepare('SELECT episode_id,active FROM acquisition_target_claims WHERE attempt_id=?').all(attemptId);
+      const single=claims.length===1 && claims[0].active && claims[0].episode_id===episodeId &&
+        files.length===1 && row.status==='prepared' && row.torrent && row.torrent===row.privateHash &&
+        row.expected===row.torrent && !db.prepare('SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?').get(attemptId);
+      const original=JSON.parse(row.control??'null');
+      const manual=original?.mode==='manual';
+      const eligible=single && !canSearch && (!manual||original.phase==='consumed' &&
+        db.prepare('SELECT count(*) n FROM request_targets WHERE request_id=?').get(row.requestId).n===1 &&
+        !hasReservationPackBinding(db,attemptId)) &&
+        (row.reason==='manifest_changed'||((manual||replaced) && row.detail==='registry_no_matching_digest'&&row.run>7)) &&
+        !db.prepare('SELECT 1 FROM private_recovery_approvals WHERE attempt_id=? AND version=?').get(attemptId,row.version);
+      const confirmation=eligible?createHash('sha256').update(JSON.stringify([attemptId,row,claims])).digest('hex'):null;
+      return {confirmation,manual,bytes:affected?.size??null,claims:claims.filter(x=>x.active).length,
+        pinned:!!affected?.registeredEd2k,version:row.version,control:row.control,
+        run:row.run,episodeId,episodeIds,fileNumber:affected?index+1:null,checkedMs:row.checkedMs,
         stage:row.status, nextDueMs:row.nextDueMs,canSearch,guidance};
+    },
+    confirmPrivateRecovery({attemptId,actorId,nowMs,confirmation}){
+      if(!validId(actorId)||!validTime(nowMs)||!validId(attemptId)||!confirmation)return held('not_in_review');
+      return transact(()=>{
+        const review=this.privateImportReview(attemptId);
+        if(review?.confirmation!==confirmation||review.checkedMs>nowMs)return held('not_in_review');
+        const changed=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
+          WHERE request_id=(SELECT request_id FROM acquisition_attempts WHERE id=?)
+          AND state='held' AND recovery_hold=0 AND next_due_ms IS NOT NULL
+          AND EXISTS (SELECT 1 FROM requests r WHERE r.id=acquisition_request_checks.request_id
+           AND r.cancelled_ms IS NULL AND r.status='held' AND r.release_control IS ?)`).run(nowMs,attemptId,review.control);
+        if(!changed.changes)return held('not_in_review');
+        if(review.manual){
+          const old=JSON.parse(review.control);
+          review.control=JSON.stringify({mode:'manual',phase:'selecting',revision:old.revision+1,preference:old.preference});
+          db.prepare('UPDATE requests SET release_control=? WHERE id=(SELECT request_id FROM acquisition_attempts WHERE id=?)')
+            .run(review.control,attemptId);
+        }
+        db.prepare('INSERT INTO private_recovery_approvals VALUES (?,?,?,?,?,?)')
+          .run(attemptId,review.version,actorId,nowMs,review.control,review.episodeId);
+        ops.record('administration','confirm_replacement',actorId,attemptId,'pending_verification');
+        return {state:'search_scheduled'};
+      });
     },
     searchPrivateAlternative({attemptId,actorId,nowMs}) {
       if(!validId(actorId)||!validTime(nowMs))return held('not_in_review');

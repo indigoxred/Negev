@@ -256,3 +256,86 @@ test('retained private predecessors must remain stopped, complete and in their o
  for(const change of [{hash:'b'.repeat(40)},{state:'uploading'},{progress:0.9},{force_start:true},{category:'other'},{save_path:'/other'},{upspeed:10}])assert.equal((await check(change)).state,'held');
  assert.equal((await check({},[])).state,'held');
 });
+test('confirmed single-file recovery binds to the exact check and remains protected across restart',async t=>{
+ const x=await stoppedPack(t,{selected:[1],priorityFailure:'none'});
+ assert.equal((await x.submit()).state,'stopped_observed');
+ assert.equal((await x.start()).state,'start_unknown');
+ const moves=openPureMoveLedger(x.dbPath);
+ const db=new DatabaseSync(x.dbPath);
+ const {openHandoffPublishQueue}=await import('../src/acquisition/handoff-publish-queue.mjs');
+ const queue=openHandoffPublishQueue(x.dbPath,{pureMode:true});
+ try {
+ const root=await realpath(x.root),stagingRoot=path.join(root,'.staging',x.hash),
+ holdingRoot=path.join(root,'Holding'),importRoot=path.join(root,'Import');
+ for(const dir of [stagingRoot,holdingRoot,importRoot])await mkdir(dir,{recursive:true});
+ const [file]=x.selectedFiles,attemptId=x.attemptId,nowMs=x.state.clock+100;
+ await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size));
+ const result=await preparePureMove({attemptId,torrentHash:x.hash,stagingRoot,holdingRoot,importRoot,
+ files:[file],recordIntent:input=>moves.recordIntent({...input,nowMs})});
+ assert.equal(result.state,'prepared');moves.markPrepared({attemptId,nowMs});
+ db.prepare("INSERT INTO pure_move_publish_checks(attempt_id,version,state,reason,detail_reason,reason_run,checked_ms,next_due_ms) VALUES(?,8,'held','extra_identity_unavailable','registry_no_matching_digest',7,?,?)").run(attemptId,nowMs,nowMs+500);
+ const hash='b'.repeat(40);
+ const input={requestId:x.requestId,episodeIds:file.episodeIds,candidate:{indexerId:9,guid:'other'},plannedFiles:[file],
+ nowMs,claimPreparedTorrent:true,preparedHash:hash,absentTorrentHash:hash,absentTorrentObservedMs:nowMs,missingEvidenceObservedMs:nowMs,absentPredecessorHashes:[x.hash]};
+ assert.equal(x.ledger.reserve(input).state,'held');
+ db.exec("UPDATE pure_move_publish_checks SET reason='manifest_changed',detail_reason=NULL");
+ db.exec("CREATE TABLE IF NOT EXISTS acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,next_due_ms INTEGER,recovery_hold INTEGER)");
+ db.prepare("INSERT OR REPLACE INTO acquisition_request_checks (request_id,state,next_due_ms,recovery_hold) VALUES(?,'held',?,0)").run(x.requestId,nowMs+1);
+ assert.equal(x.ledger.reserve(input).state,'held');
+ const preview=x.ledger.privateImportReview(attemptId);
+ assert.ok(preview.confirmation,JSON.stringify(preview));
+ const action={attemptId,nowMs,actorId:1,confirmation:preview.confirmation};
+ assert.equal(x.ledger.confirmPrivateRecovery({...action,confirmation:'0'.repeat(64)}).state,'held');
+ assert.equal(x.ledger.confirmPrivateRecovery(action).state,'search_scheduled');
+ assert.equal(x.ledger.confirmPrivateRecovery(action).state,'held');
+ x.reopen();
+ assert.equal(x.ledger.reserve({...input,absentPredecessorHashes:[]}).state,'held');
+ assert.equal(x.ledger.reserve({...input,evidencePolicy:'first_time_permissive'}).state,'held');
+ assert.deepEqual(x.ledger.listCompletedClaimHashes(input),[x.hash]);
+ assert.equal(x.ledger.privateImportReview(attemptId)?.run,7);
+ assert.equal(x.ledger.privateImportReview(attemptId)?.episodeId,file.episodeIds[0]);
+ const next=x.ledger.reserve(input);assert.equal(next.state,'reserved',JSON.stringify(next));
+ x.reopen();
+ assert.equal(moves.beginPublish({attemptId,nowMs}).state,'held');
+ assert.equal(queue.claimNext({nowMs:nowMs+1000}).state,'idle');
+ assert.deepEqual(x.ledger.getPublishedReplacementPredecessors(next.attemptId),[x.hash]);
+ } finally { queue.close();db.close();moves.close(); }
+});
+test('Manual recovery opens only the original owner selection and never grants Auto',async t=>{
+ const x=await stoppedPack(t,{count:1,selected:[1],priorityFailure:'none'});
+ assert.equal((await x.submit()).state,'stopped_observed');
+ assert.equal((await x.start()).state,'start_unknown');
+ const moves=openPureMoveLedger(x.dbPath);
+ const db=new DatabaseSync(x.dbPath);
+ const {openHandoffPublishQueue}=await import('../src/acquisition/handoff-publish-queue.mjs');
+ const queue=openHandoffPublishQueue(x.dbPath,{pureMode:true});
+ try {
+ const root=await realpath(x.root),stagingRoot=path.join(root,'.staging',x.hash),
+ holdingRoot=path.join(root,'Holding'),importRoot=path.join(root,'Import');
+ for(const dir of [stagingRoot,holdingRoot,importRoot])await mkdir(dir,{recursive:true});
+ const [file]=x.selectedFiles,attemptId=x.attemptId,nowMs=x.state.clock+100;
+ await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size));
+ const result=await preparePureMove({attemptId,torrentHash:x.hash,stagingRoot,holdingRoot,importRoot,
+ files:[file],recordIntent:input=>moves.recordIntent({...input,nowMs})});
+ assert.equal(result.state,'prepared');moves.markPrepared({attemptId,nowMs});
+ db.prepare("INSERT INTO pure_move_publish_checks(attempt_id,version,state,reason,detail_reason,reason_run,checked_ms,next_due_ms) VALUES(?,8,'held','extra_identity_unavailable','registry_no_matching_digest',7,?,?)").run(attemptId,nowMs,nowMs+500);
+ const hash='b'.repeat(40);
+ const input={requestId:x.requestId,episodeIds:file.episodeIds,candidate:{indexerId:9,guid:'other'},plannedFiles:[file],
+ nowMs,claimPreparedTorrent:true,preparedHash:hash,absentTorrentHash:hash,absentTorrentObservedMs:nowMs,missingEvidenceObservedMs:nowMs,absentPredecessorHashes:[x.hash]};
+ assert.equal(x.ledger.reserve(input).state,'held');
+ db.exec("UPDATE pure_move_publish_checks SET reason='manifest_changed',detail_reason=NULL");
+ db.exec("CREATE TABLE IF NOT EXISTS acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,next_due_ms INTEGER,recovery_hold INTEGER)");
+ db.prepare("INSERT OR REPLACE INTO acquisition_request_checks (request_id,state,next_due_ms,recovery_hold) VALUES(?,'held',?,0)").run(x.requestId,nowMs+1);
+ assert.equal(x.ledger.reserve(input).state,'held');
+ db.prepare("UPDATE requests SET release_control=? WHERE id=?").run(JSON.stringify({mode:'manual',phase:'consumed',revision:4}),x.requestId);
+ const preview=x.ledger.privateImportReview(attemptId);
+ assert.ok(preview.confirmation,JSON.stringify(preview));
+ const action={attemptId,nowMs,actorId:1,confirmation:preview.confirmation};
+ assert.equal(x.ledger.confirmPrivateRecovery({...action,confirmation:'0'.repeat(64)}).state,'held');
+ assert.equal(x.ledger.confirmPrivateRecovery(action).state,'search_scheduled');
+ assert.equal(x.ledger.confirmPrivateRecovery(action).state,'held');
+ const control=JSON.parse(db.prepare('SELECT release_control FROM requests WHERE id=?').get(x.requestId).release_control);
+ assert.equal(control.mode,'manual');assert.equal(control.phase,'selecting');
+ assert.equal(x.ledger.reserve(input).state,'held');
+ } finally {queue.close();db.close();moves.close();}
+});
