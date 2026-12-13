@@ -110,19 +110,9 @@ export function operations(db,readStorage=sample){
   CREATE TRIGGER IF NOT EXISTS operational_bound AFTER INSERT ON operational_events
   BEGIN DELETE FROM operational_events WHERE id<=NEW.id-1000; END;`);
   db.exec(`CREATE TABLE IF NOT EXISTS storage_waits(attempt_id INTEGER PRIMARY KEY) STRICT;
-    CREATE TABLE IF NOT EXISTS maintenance_status(action TEXT PRIMARY KEY,at INTEGER NOT NULL,outcome TEXT NOT NULL) STRICT;
-    CREATE TRIGGER IF NOT EXISTS maintenance_record AFTER INSERT ON operational_events
-    WHEN NEW.category='configuration' AND NEW.action IN ('restore_test','backup_attempt','backup_success','backup_integrity','backup_failed','restore_failed')
-    BEGIN INSERT INTO maintenance_status VALUES(NEW.action,NEW.at,NEW.outcome)
-      ON CONFLICT(action) DO UPDATE SET at=excluded.at,outcome=excluded.outcome WHERE excluded.at>maintenance_status.at;
-    END;
-    CREATE TRIGGER IF NOT EXISTS daily_maintenance_record AFTER INSERT ON operational_events
-    WHEN NEW.category='configuration' AND NEW.action IN ('daily_attempt','daily_integrity','daily_success','daily_failed','daily_restore_failed','daily_retention_failed')
-    BEGIN INSERT INTO maintenance_status VALUES(NEW.action,NEW.at,NEW.outcome)
-      ON CONFLICT(action) DO UPDATE SET at=excluded.at,outcome=excluded.outcome WHERE excluded.at>maintenance_status.at;
-    END;
-    INSERT OR IGNORE INTO maintenance_status SELECT action,max(at),outcome FROM operational_events
-      WHERE category='configuration' AND action='restore_test' AND outcome='verified' GROUP BY action;`);
+    -- Retire only the v424/v426 event hooks. Keep existing status and audit rows for rollback.
+    DROP TRIGGER IF EXISTS maintenance_record;
+    DROP TRIGGER IF EXISTS daily_maintenance_record;`);
   const record=(category,action,actor,object,outcome)=>db.prepare(
     'INSERT INTO operational_events(at,category,action,actor,object,outcome) VALUES(?,?,?,?,?,?)')
     .run(Date.now(),category,action,actor,object,outcome);
@@ -145,9 +135,6 @@ export function operations(db,readStorage=sample){
         record('configuration','build',null,null,build);
     },
     events(category,before=null){
-      if(category==='backup')return db.prepare(`SELECT * FROM operational_events WHERE category='configuration'
-        AND action IN ('daily_attempt','daily_integrity','daily_success','daily_failed','daily_restore_failed','daily_retention_failed','restore_test','backup_attempt','backup_success','backup_integrity','backup_failed','restore_failed')
-        AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 100`).all(before,before);
       return db.prepare('SELECT * FROM operational_events WHERE (? IS NULL OR category=?) AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 100')
         .all(category||null,category||null,before,before);
     },
@@ -187,8 +174,6 @@ export function operations(db,readStorage=sample){
         database:db.prepare('SELECT count(*) n FROM users').get()?'readable':'unknown',
         issues,providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
         holds:issues.filter(i=>i.due===null).length,
-        backup:db.prepare("SELECT at,outcome FROM maintenance_status WHERE action='restore_test'").get()??null,
-        maintenance:Object.fromEntries(db.prepare('SELECT * FROM maintenance_status').all().map(row=>[row.action,row])),
         progress:db.prepare("SELECT at,action,outcome FROM operational_events WHERE category='acquisition' AND outcome IN ('done','published_observed','torrent_observed','prepared') ORDER BY id DESC LIMIT 1").get()??null};
     },
     configure(roots,pure){

@@ -543,7 +543,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       reply.header('Cache-Control','no-store');
       if(req.negevUser.role!=='admin')return reply.code(403).send({error:'Admin required'});
       const c=req.query.category;
-      if(c!==undefined&&!['account','request','administration','acquisition','configuration','storage','backup'].includes(c))
+      if(c!==undefined&&!['account','request','administration','acquisition','configuration','storage'].includes(c))
         return reply.code(400).send({error:'Invalid category'});
       const cursor=req.query.before;
       if(cursor!==undefined&&(typeof cursor!=='string'||!/^\d+$/.test(cursor)||!Number.isSafeInteger(+cursor)||+cursor<1))

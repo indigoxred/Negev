@@ -68,26 +68,6 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
         const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;parent.append(b);
       };
       const history=filter=>{byId('event-category').value=filter;pages=[null];void overview().then(()=>events.scrollIntoView({block:'start'}))};
-      const mnt=d.maintenance??{};
-      const daily=mnt.daily_success;
-      line(panel,'Last scheduled backup · '+(daily?time(daily.at):'No scheduled success recorded'));
-      if(!daily||Date.now()-daily.at>36*3600000)
-        line(panel,daily?'Scheduled backup overdue · Check the host schedule and logs.':'Awaiting the first scheduled backup. Check the host schedule.');
-      const fault=[mnt.daily_failed,mnt.daily_restore_failed,mnt.daily_retention_failed].filter(Boolean).sort((a,b)=>b.at-a.at)[0];
-      if(fault&&fault.at>=(daily?.at??0))
-        line(panel,'Scheduled job failed · '+fault.action.replaceAll('_',' ')+' · '+time(fault.at)+' · Check the host log.');
-      if(mnt.daily_attempt)line(panel,'Scheduled attempt · '+time(mnt.daily_attempt.at));
-      if(mnt.daily_integrity)line(panel,'Scheduled integrity verified · '+time(mnt.daily_integrity.at));
-      line(panel,'Manual and pre-upgrade backups');
-      for(const [key,label] of [['backup_attempt','Last backup attempt'],['backup_success','Last successful backup'],['backup_integrity','Integrity check'],['restore_test','Latest restore test (all runs)']]){
-        const r=mnt[key]??(key==='restore_test'?d.backup:null);
-        const due=key==='restore_test'&&r&&Date.now()-r.at>36*3600000;
-        line(panel,label+' · '+(r?r.outcome+' '+time(r.at)+(due?' · Overdue':''):'No recorded result'));
-      }
-      const failure=[mnt.backup_failed,mnt.restore_failed].filter(Boolean).sort((a,b)=>b.at-a.at)[0];
-      if(failure&&failure.at>(mnt.backup_success?.at??0))line(panel,'Maintenance failed. Check the host job log, available space and snapshot permissions.');
-      if(failure)line(panel,'Last failed maintenance · '+failure.action.replaceAll('_',' ')+' · '+time(failure.at));
-      button(panel,'Review backup and restore events',()=>history('backup'));
       line(panel,'Last worker progress · '+(d.progress?d.progress.outcome+' '+time(d.progress.at):'No recent receipt')+' · '+d.holds+' parked checks');
       for(const p of d.providers)line(panel,p.name+' · '+p.state+(p.reason&&p.state!=='stale'?' · '+p.reason.replaceAll('_',' '):'')+(p.at?' · '+time(p.at):''));
       const m=d.worker;
