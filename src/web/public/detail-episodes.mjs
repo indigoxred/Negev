@@ -197,7 +197,7 @@ export function createDetailEpisodeControls(view) {
         button.disabled = true;
         picker.disabled = true;
         try {
-          await checkAvailability(episode, result, () => { option.textContent = optionText(episode); });
+          await checkAvailability(episode, result, () => { option.textContent = optionText(episode);filmLinks?.update(); });
         } finally {
           button.disabled = !picker.value;
           picker.disabled = false;
@@ -208,9 +208,10 @@ export function createDetailEpisodeControls(view) {
     const primaryCheck = buildAvailabilityCheck(select, 'Check selected film entry');
     const actions = element('div', undefined, 'episode-check-actions');
     if (canCheck) actions.append(primaryCheck.button);
+    let filmLinks;
     if(!series){
-      const links=plexChoice(()=>pager.episodes.find(e=>String(e.id)===select.value));
-      select.addEventListener('change',links.update);actions.append(links);
+      const links=filmLinks=plexChoice(()=>pager.episodes.find(e=>String(e.id)===select.value));
+      select.addEventListener('change',links.update);
     }
     check.append(label, actions, primaryCheck.result);
     if (chooseFilmEntry && typeof data.restricted === 'boolean') {
@@ -239,6 +240,7 @@ export function createDetailEpisodeControls(view) {
       });
       actions.append(requestSelected);
     }
+    if(filmLinks)actions.append(filmLinks);
     const advanced = element(series ? 'section' : 'details', undefined, 'episode-tools');
     const supplementalCheck = element('div', undefined, 'availability-check');
     const supplementalLabel = element('label', 'Credit or preview');

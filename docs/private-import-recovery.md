@@ -2,6 +2,12 @@
 
 Find replacement asks the normal Auto worker to search sooner. It never retires or publishes a file. Only a prepared private single file with one selected target, one claim, eight consecutive missing registration matches and no conflicting history qualifies. The worker must verify ownership, absence, a different release and downloader state. Manual choices, shared work and uncertain sends remain protected. A replacement may recover on later registration, but a second automatic replacement is blocked.
 
+## Review replacement
+
+On a prepared single-target private attempt, the administrator can review a changed manifest, or an exhausted registration hold on a previous replacement. Check the affected request, file size, claim count and episode before confirming. A confirmation only lets the ordinary worker consider a different strictly verified candidate. No file or claim is released by the button. The exchange occurs inside the guarded reservation transaction. The old attempt is then barred from publication. A new check version invalidates the previous authorization.
+
+For a consumed, independent Manual request with exactly one target, this reopens the member's picker. An admin cannot choose Auto on their behalf. An inseparable transfer, ambiguous mapping or conflicting registration must stay protected. Rechecking a changed manifest never authorizes changing its saved identity. The existing private file is retained even after successful replacement.
+
 ## Operator procedure for an ineligible attempt
 
 1. Record request, attempt, affected targets, last check and exact reason. Treat a pack-wide failure as unassigned. Verify current library coverage, ownership and pending imports. Stop on uncertainty.

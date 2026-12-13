@@ -22,8 +22,12 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
     episode.requestEligible !== false &&
     (episode.type === 'Special' || (!scheduleLabel(episode).startsWith('Upcoming') && requestEligible(episode)));
 
-  function renderRow({ episode, note, request, verify,links }) {
-    links?.update();
+  function renderRow(entry) {
+    const {episode, note, request, verify,actions}=entry;
+    if(episode.availability==='available'&&!entry.links&&plexChoice){
+      entry.links=plexChoice(()=>episode);actions.append(entry.links);
+    }
+    entry.links?.update();
     const schedule = scheduleLabel(episode);
     const availability = availabilityLabel(episode) ||
       (schedule.startsWith('Upcoming') ? '' : 'No verified Plex match');
@@ -63,8 +67,6 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
     const result = element('p', '', 'muted episode-check-result');
     result.setAttribute('role', 'status');
     const actions = element('div', undefined, 'episode-check-actions');
-    const links=plexChoice?.(()=>episode);
-    if(links)actions.append(links);
     if (canCheck) actions.append(verify);
     verify.addEventListener('click', async () => {
       if (checking || !isCurrentDetail()) return;
@@ -100,7 +102,7 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
     row.append(description, actions, result);
     const list = otherSpecial ? otherList : special ? extrasList : regularList;
     const entries = ordered.get(list);
-    const entry = { episode, note, request, row, verify,links };
+    const entry = { episode, note, request, row, verify,actions };
     renderRow(entry);
     if (entries.length === 0 || compare(entries.at(-1).episode, episode) <= 0) {
       list.append(row);

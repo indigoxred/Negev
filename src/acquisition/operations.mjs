@@ -1,3 +1,9 @@
+import {readFileSync} from 'node:fs';
+let revision=null;
+try{
+  const built=readFileSync(new URL('../../build-revision.txt',import.meta.url),'utf8');
+  if(/^[a-f0-9]{40}$/.test(built))revision=built;
+}catch{/* Local source checkouts have no image revision. */}
 import {recoveryMetrics} from './process-shoko-rescan.mjs';
 import pkg from '../../package.json' with {type:'json'};
 
@@ -100,7 +106,9 @@ export function operations(db){
           CAST(unixepoch('subsec')*1000 AS INTEGER),'acquisition','${table}',NEW.${key},
           CASE WHEN NEW.${column} NOT GLOB '*[^a-z_0-9]*' THEN substr(NEW.${column},1,64) ELSE 'changed' END); END;`);
       }
-      record('configuration','service_start',null,null,'loaded');
+      const build=revision??pkg.version;
+      if(db.prepare("SELECT outcome FROM operational_events WHERE category='configuration' AND action='build' ORDER BY id DESC LIMIT 1").get()?.outcome!==build)
+        record('configuration','build',null,null,build);
     },
     events(category){
       return db.prepare('SELECT * FROM operational_events WHERE (? IS NULL OR category=?) ORDER BY id DESC LIMIT 100')
@@ -110,7 +118,7 @@ export function operations(db){
       const count=table=>db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)?
         db.prepare("SELECT count(*) n FROM "+table+" WHERE state='held' AND next_due_ms IS NULL AND reason<>'private_replaced'").get().n:0;
       const storage=this.storage();
-      return {version:pkg.version,revision:/^[a-f0-9]{40}$/.test(process.env.NEGEV_BUILD_REVISION)?process.env.NEGEV_BUILD_REVISION:null,
+      return {version:pkg.version,revision,
         database:db.prepare('SELECT count(*) n FROM users').get()?'readable':'unknown',
         providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
         holds:count('start_checks')+count('pure_move_publish_checks')+count('handoff_publish_checks'),

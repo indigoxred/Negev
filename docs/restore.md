@@ -18,3 +18,9 @@ Before rollback stop all writers and preserve the current data. If the prior ima
 Review weekly dependency proposals individually. Require frozen installation, production audit, unit, browser, Windows hashing, image smoke tests and historical upgrades before merge. Match release tag to Git commit and compare image and runtime source blob hashes, pin the deployed digest in the receipt, check public assets and integrity. Never auto-deploy a dependency proposal.
 
 For reconstructed acceptance use Node 24, pnpm 11 and a complete git checkout with tags. Run pnpm install --frozen-lockfile, pnpm test and node tools/qualify-reconstructed-acceptance.mjs .superpowers/acceptance-evidence. Keep reports separate from original archives. The later handover regressions run in the normal test suite.
+
+## What the dashboard measures
+
+Provider times reflect real HTTP responses from the running process. A response cannot prove a particular title is available. Idle providers can show unknown or stale. The service samples the staging, holding and import filesystems every five minutes and again at send boundaries. The floor is one percent of the volume bounded between 1 and 20 GiB. Partial transfers are charged at full selected size until handoff. Space already occupied is reflected in filesystem free bytes. Each pure move requires one shared device. Unraid share free space does not guarantee placement on a specific member disk. Existing mount, identity and publication checks still apply. Storage pressure waits for a normal queue retry.
+
+The latest 1,000 operator events are retained. The UI shows the newest 100 in a selected category. A missing restore receipt means that the running database has no recent recorded rehearsal. Keep the external checksum and restore evidence alongside each backup.
