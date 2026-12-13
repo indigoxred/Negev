@@ -44,3 +44,27 @@ test('WAL snapshot restores independently and refuses collisions, drift and alte
  assert.throws(()=>verify(dest));
  }finally{db.close()}
 });
+
+
+test('manual operations cannot reset daily backup status after rotation and restart',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'daily-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const {operations}=await import('../src/acquisition/operations.mjs');
+ const {mark}=await import('../src/admin/maintenance.mjs');
+ const open=()=>new DatabaseSync(path.join(root,'negev.sqlite'));
+ let db=open();
+ try{
+  db.exec("CREATE TABLE users(id); CREATE TABLE operational_events(id INTEGER PRIMARY KEY,at INTEGER,category TEXT,action TEXT,actor INTEGER,object INTEGER,outcome TEXT);CREATE TRIGGER maintenance_record AFTER INSERT ON operational_events BEGIN SELECT 1; END;");
+  const ops=operations(db);
+  mark(root,'daily_success');
+  const at=ops.overview().maintenance.daily_success.at;
+  for(const key of ['daily_attempt','daily_integrity','daily_failed','daily_restore_failed','daily_retention_failed','backup_success'])mark(root,key);
+  assert.equal(ops.events('backup').length,7);
+  for(let i=0;i<1001;i++)ops.record('request','updated',1,2,'ok');
+  db.close();db=open();
+  const state=operations(db).overview().maintenance;
+  assert.equal(state.daily_success.at,at);
+  assert.equal(state.daily_retention_failed.outcome,'failed');
+  assert.equal(state.daily_restore_failed.outcome,'failed');
+ }finally{db.close()}
+});

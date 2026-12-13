@@ -116,6 +116,11 @@ export function operations(db,readStorage=sample){
     BEGIN INSERT INTO maintenance_status VALUES(NEW.action,NEW.at,NEW.outcome)
       ON CONFLICT(action) DO UPDATE SET at=excluded.at,outcome=excluded.outcome WHERE excluded.at>maintenance_status.at;
     END;
+    CREATE TRIGGER IF NOT EXISTS daily_maintenance_record AFTER INSERT ON operational_events
+    WHEN NEW.category='configuration' AND NEW.action IN ('daily_attempt','daily_integrity','daily_success','daily_failed','daily_restore_failed','daily_retention_failed')
+    BEGIN INSERT INTO maintenance_status VALUES(NEW.action,NEW.at,NEW.outcome)
+      ON CONFLICT(action) DO UPDATE SET at=excluded.at,outcome=excluded.outcome WHERE excluded.at>maintenance_status.at;
+    END;
     INSERT OR IGNORE INTO maintenance_status SELECT action,max(at),outcome FROM operational_events
       WHERE category='configuration' AND action='restore_test' AND outcome='verified' GROUP BY action;`);
   const record=(category,action,actor,object,outcome)=>db.prepare(
@@ -141,7 +146,7 @@ export function operations(db,readStorage=sample){
     },
     events(category,before=null){
       if(category==='backup')return db.prepare(`SELECT * FROM operational_events WHERE category='configuration'
-        AND action IN ('restore_test','backup_attempt','backup_success','backup_integrity','backup_failed','restore_failed')
+        AND action IN ('daily_attempt','daily_integrity','daily_success','daily_failed','daily_restore_failed','daily_retention_failed','restore_test','backup_attempt','backup_success','backup_integrity','backup_failed','restore_failed')
         AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 100`).all(before,before);
       return db.prepare('SELECT * FROM operational_events WHERE (? IS NULL OR category=?) AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 100')
         .all(category||null,category||null,before,before);
