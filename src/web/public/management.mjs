@@ -64,6 +64,8 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
       if(!valid())return;
       panel.replaceChildren();
       line(panel,'Negev '+d.version+' · '+(d.revision??'Unknown build')+' · Database '+d.database);
+      const art = log.artworkSinceStart;
+      if (art) line(panel, `Artwork since startup · ${art.reads} reads · ${art.transientFailures} temporary failures · ${art.missing} missing`);
       const button=(parent,label,fn)=>{
         const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;parent.append(b);
       };

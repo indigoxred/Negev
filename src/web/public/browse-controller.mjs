@@ -304,6 +304,52 @@ export function createBrowseController({
       }
     }
     try {
+      // An ID cursor can revalidate a saved viewport directly, even after a
+      // long visit. Never walk every preceding page to find its origin.
+      if (!append && fromTitle && previous?.pages > 2 && !previous.partial &&
+          Number.isSafeInteger(originId) && originId > 0 && retryPages === 1) {
+        const cards = [...list.querySelectorAll('.tracked-title')];
+        const anchor = cards.findIndex(card => Number(card.dataset.anidbId) === originId);
+        if (anchor >= 0) {
+          const visible = cards.filter(card => {
+            const rect = card.getBoundingClientRect();
+            return rect.bottom > 0 && rect.top < window.innerHeight;
+          });
+          const pending = new Set([cards[anchor], ...visible]);
+          const age = now() - previous.firstCheckedMs;
+          if (age < 0 || age >= LIBRARY_WINDOW_MAX_AGE_MS) {
+            for (const card of cards) {
+              const badge = card.querySelector('.presence');
+              if (badge) { badge.textContent = 'Saved result · open to refresh'; badge.className = 'presence unknown'; }
+            }
+          }
+          // Resolve the origin first. Limited visibility pages can have
+          // fewer than 20 results, so only invalidate inside the read range.
+          for (let reads = 0; pending.size && reads < 3; reads++) {
+            const first = Number(pending.values().next().value.dataset.anidbId);
+            const page = await readPage(first - 1);
+            if (!current()) return;
+            if (page.classificationStatus === 'partial') throw Error('Incomplete classification');
+            const live = new Map(page.items.map(item => [item.anidbId, item]));
+            for (const card of [...pending]) {
+              const id = Number(card.dataset.anidbId);
+              if (id < first || id > (page.nextAfterAnidbId ?? Infinity)) continue;
+              pending.delete(card);
+              const item = live.get(id);
+              if (!item) { card.remove(); continue; }
+              const focused = card.contains(document.activeElement);
+              const fresh = trackedCard(discoveryCard(item, item.type || '', 'In library', true), item);
+              card.replaceWith(fresh);
+              if (focused) fresh.querySelector('.poster-card')?.focus({preventScroll:true});
+            }
+          }
+          notice.textContent = pending.size ? 'Some saved titles still need refreshing.' : '';
+          list.querySelector('.library-page-marker')?.remove();
+          if (previous.nextAfter !== null) nextPage = appendLibraryPageMarker(list);
+          restoreRoutePosition();
+          return;
+        }
+      }
       const firstCheckedMs = append ? previous.firstCheckedMs : now();
       let after = append ? state.libraryAfter : 0;
       let page = await readPage(after);

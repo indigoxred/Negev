@@ -11,6 +11,9 @@ export function createSeriesRequestController(detailView) {
   availableButton.type = 'button';
   availableButton.disabled = true;
   availableButton.hidden = true;
+  const missingTrigger = element('button', 'Review missing episodes', 'primary missing-review');
+  missingTrigger.type = 'button';
+  missingTrigger.hidden = true;
   const trigger = element('button', 'Request series', 'primary season-request-trigger');
   trigger.type = 'button';
   const extrasTrigger = element('button', 'Request extras', 'quiet season-extras-trigger');
@@ -28,7 +31,7 @@ export function createSeriesRequestController(detailView) {
   if (data.requestsOpen === false) panel.insertBefore(element('p',
     'Anime requests for this title are temporarily unavailable in Negev. Please try again later.',
     'muted request-preview-gate'), relatedHeading);
-  if(data.futureEpisodesPaused)panel.insertBefore(element('p',requestFailureMessage({reason:'watch_paused_elsewhere'}),'muted'),relatedHeading);
+  if(data.futureEpisodesPaused)panel.insertBefore(element('p',requestFailureMessage({reason:data.manualPause?'watch_manually_paused':'watch_paused_elsewhere'}),'muted'),relatedHeading);
   const action = element('dialog', undefined,
     'request-action season-request-action season-request-dialog');
   detailView.openSeasonDialog = action;
@@ -114,8 +117,14 @@ export function createSeriesRequestController(detailView) {
   extrasSelection.hidden = true;
   extrasSelection.setAttribute('role', 'status');
   extrasSelection.append(extrasCount, extrasPlan);
-  action.append(chooser, scopeHint, element('p','Auto-Pick saves your request. Manual Pick previews releases. Extras and titles awaiting details are saved before release selection.','muted'), extras.chooser, extrasSelection, review, ...(modeActions?[modeActions.element]:[]),
-    extras.manualReview, submit, feedback, extras.receiptSlot, view);
+  const footer = element('div', undefined, 'season-decision');
+  const dismiss = element('button', 'Cancel', 'quiet');
+  dismiss.type = 'button';
+  dismiss.addEventListener('click', () => { if (!saving) action.close(); });
+  scopeHint.setAttribute('aria-live', 'polite');
+  footer.append(scopeHint, extrasSelection, ...(modeActions ? [modeActions.element] : []), submit, dismiss);
+  action.append(chooser, element('p','Auto-Pick saves your request. Manual Pick previews releases. Extras and titles awaiting details are saved before release selection.','muted'),
+    extras.chooser, review, extras.manualReview, feedback, extras.receiptSlot, view, footer);
   const reviewSaved=element('button','Review saved requests','quiet');reviewSaved.type='button';reviewSaved.hidden=true;
   reviewSaved.addEventListener('click',()=>deliverReviews());
   const rows = new Map();
@@ -160,12 +169,21 @@ export function createSeriesRequestController(detailView) {
       ? `${seasonSelectionScope(selected)} Select one season to include extras.` : seasonSelectionScope(selected);
     extrasSelection.hidden = !useGroup;
     if (useGroup) {
-      const count = `${selectedExtras.length} selected extra${selectedExtras.length === 1 ? '' : 's'}`;
+      const requests = extras.requestSelection(selectedExtras).requestCount;
+      const count = `${requests} extra request${requests === 1 ? '' : 's'} · ${selectedExtras.length} episode${selectedExtras.length === 1 ? '' : 's'}`;
       extrasCount.textContent = extrasOnly ? count : `${preferredDisplayTitle(anchor)} + ${count}`;
       extrasPlan.textContent = extrasOnly ? 'Request the selected extras on their own.' :
         'Save separate requests for the season and each selected extra.';
     }
-    closePopup.disabled=saving;
+    closePopup.disabled = dismiss.disabled = saving;
+    dismiss.hidden = reviewing;
+    const schedule = current?.detail?.regularSchedule;
+    const gaps = current?.detail?.regularEpisodeGaps?.[
+      schedule?.aired > 0 && schedule.aired < schedule.total ? 'aired' : 'all'];
+    missingTrigger.hidden = !current || !eligible(current) || !gaps?.length ||
+      current.futureEpisodesMonitored === true;
+    missingTrigger.disabled = saving;
+    missingTrigger.textContent = gaps?.length === 1 ? 'Review missing episode' : 'Review missing episodes';
     const selectable = [...rows.values()].filter(row=>eligible(row)&&mainSeason(row));
     const presentation = seasonTriggerPresentation([...rows.values()],
       item.anidbId, family.next() !== null);
@@ -184,9 +202,9 @@ export function createSeriesRequestController(detailView) {
       : !presentation.showTrigger;
     trigger.textContent = currentMonitored
       ? otherRequestable ? 'Request another installment' : 'Find other installments'
-      : presentation.triggerText;
-    trigger.classList.toggle('primary', !currentMonitored && !presentation.showAvailable);
-    trigger.classList.toggle('quiet', currentMonitored || presentation.showAvailable);
+      : missingTrigger.hidden ? presentation.triggerText : 'Choose seasons';
+    trigger.classList.toggle('primary', missingTrigger.hidden && !currentMonitored && !presentation.showAvailable);
+    trigger.classList.toggle('quiet', !missingTrigger.hidden || currentMonitored || presentation.showAvailable);
     trigger.disabled = saving || (rows.size > 0 &&
       !canOpenSeasonRequest([...rows.values()], family.next() !== null));
     selectAll.disabled = saving || selectable.length === 0 || useGroup;
@@ -233,9 +251,9 @@ export function createSeriesRequestController(detailView) {
       : seasonRequestStatus(detail);
     if (status === null) { row.element.remove(); rows.delete(row.anidbId); refresh(); return; }
     row.activeWatchRequestId = detail?.activeWatchRequestId ?? null;
-    row.futureEpisodesMonitored = detail?.futureEpisodesMonitored === true ||
+    row.futureEpisodesMonitored = detail?.futureEpisodesPaused === true || detail?.futureEpisodesMonitored === true ||
       row.activeWatchRequestId > 0;
-    const watchText = detail?.futureEpisodesPaused ? requestFailureMessage({reason:'watch_paused_elsewhere'}) : 'Future episodes already monitored';
+    const watchText = detail?.futureEpisodesPaused ? requestFailureMessage({reason:detail.manualPause?'watch_manually_paused':'watch_paused_elsewhere'}) : 'Future episodes already monitored';
     row.status = row.futureEpisodesMonitored
       ? { state: 'watching', text: watchText,
         selectable: false } : status;
@@ -352,7 +370,19 @@ export function createSeriesRequestController(detailView) {
     feedback.textContent = '';
     refresh();
   });
+  missingTrigger.addEventListener('click', () => {
+    const current = rows.get(item.anidbId);
+    if (!isCurrentDetail() || !state.user || saving || !current || !eligible(current)) return;
+    for (const row of rows.values()) row.input.checked = row === current;
+    extrasOnly = false;
+    extras.clearReceipt();
+    feedback.textContent = '';
+    chooser.open = false;
+    action.showModal();
+    refresh();
+  });
   trigger.addEventListener('click', () => {
+    chooser.open = true;
     extrasOnly = false;
     extras.clearReceipt();
     action.showModal();
@@ -569,7 +599,7 @@ export function createSeriesRequestController(detailView) {
             text: 'Future episodes already monitored', selectable: false };
           row.statusText.textContent = 'Future episodes already monitored';
           alreadyMonitored++;
-        } else if (payload.reason === 'watch_paused_elsewhere') {
+        } else if (['watch_manually_paused','watch_paused_elsewhere'].includes(payload.reason)) {
           row.statusText.textContent = requestFailureMessage(payload);
           failed.push(row.title);
         } else if (payload.reason === 'title_not_in_cutover') {
@@ -638,7 +668,7 @@ export function createSeriesRequestController(detailView) {
     continueCheck.addEventListener('click', () => { void checkPages(); });
     void checkPages();
   }
-  panel.insertBefore(detailActionRow(availableButton, trigger,
+  panel.insertBefore(detailActionRow(availableButton, missingTrigger, trigger,
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
   return {refreshCapabilities:refresh};

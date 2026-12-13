@@ -141,7 +141,7 @@ try {
       if (fullDebtStarted) shokoInventory?.requestSoon();
       shokoRecent?.requestSoon();
     },
-    today: () => dateInZone(config.timeZone) });
+    timeZone: config.timeZone, today: () => dateInZone(config.timeZone) });
   await startAcquisitionRuntime({ config, service, sessionGate: qbitSessionGate,
     shokoApiKey, ownershipGate: acquisitionOwnershipGate });
   if (config.acquisitionRuntime && prowlarr) {

@@ -12,7 +12,7 @@ export function incompleteRegularRoster(episodeCount, listed) {
   return Number.isSafeInteger(episodeCount) && episodeCount > listed;
 }
 
-export function seasonAvailabilityText(season, schedule) {
+function validSchedule(season, schedule) {
   const valid = Number.isSafeInteger(season?.total) &&
     Number.isSafeInteger(season?.verified) &&
     Number.isSafeInteger(schedule?.total) && schedule.total === season.total &&
@@ -22,7 +22,21 @@ export function seasonAvailabilityText(season, schedule) {
     schedule.aired + schedule.upcoming + schedule.undated === season.total &&
     Number.isSafeInteger(schedule.verifiedAired) &&
     schedule.verifiedAired >= 0 && schedule.verifiedAired <= schedule.aired;
-  if (!valid || schedule.upcoming === 0 && schedule.undated === 0) {
+  return valid && schedule.aired >= 0 && schedule.upcoming >= 0 && schedule.undated >= 0 &&
+    schedule.verifiedAired <= season.verified;
+}
+
+export function episodeCoverage(season, schedule) {
+  if (!Number.isSafeInteger(season?.total) || !Number.isSafeInteger(season?.verified) ||
+      season.verified < 0 || season.verified > season.total || season.total <= 0) return null;
+  if (validSchedule(season, schedule) && schedule.aired > 0 && schedule.aired < season.total) {
+    return { verified: schedule.verifiedAired, total: schedule.aired, aired: true };
+  }
+  return { verified: season.verified, total: season.total, aired: false };
+}
+
+export function seasonAvailabilityText(season, schedule) {
+  if (!validSchedule(season, schedule) || schedule.upcoming === 0 && schedule.undated === 0) {
     return `${season.verified} of ${season.total} regular episodes verified playable in Plex. Specials are separate.`;
   }
   if (schedule.aired === 0 && schedule.upcoming === 0) {
@@ -96,7 +110,9 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
         season.verified < season.total && !regularSchedule?.upcoming && !regularSchedule?.undated
         ? ` ${season.total - season.verified} episode${season.total - season.verified === 1 ? ' has' : 's have'} no verified Plex match.` : '';
       const incomplete = nextPage === null && incompleteRegularRoster(episodeCount, season.total);
-      const description = incomplete
+      const description = incomplete && episodeCoverage(season, regularSchedule)?.aired
+        ? seasonAvailabilityText(season, regularSchedule) + ' The catalogue lists '+season.total+' of '+episodeCount+' expected episodes.'
+        : incomplete
         ? season.verified+' of '+season.total+' listed episodes playable. The catalogue lists '+episodeCount+' expected episodes.'
         : completeCount
         ? seasonAvailabilityText(season, regularSchedule).replace(

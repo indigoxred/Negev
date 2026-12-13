@@ -206,12 +206,11 @@
           </label>
           <button id="library-search-button" class="primary" type="button">Search</button>
         </div>
-        <label><input id="verified-only" type="checkbox"> Search verified Library titles only</label>
         <p id="library-state" class="muted" role="status"></p>
         <section id="library-search-section" class="section" hidden><div class="section-head"><h2>Search Negev’s Library</h2>
           <p>Matches use the same anime search as Discover. Only verified playable files count as in the library.</p></div>
           <div id="library-search-results" class="results poster-grid" aria-live="polite"></div>
-          <p><a id="search-all-catalogue" class="text-link" href="#/discover">Browse all catalogue matches →</a></p>
+          <p><a id="search-all-catalogue" class="text-link" href="#/discover">Search full catalogue →</a></p>
         </section>
         <div id="library-browse">
           <div id="library-list" class="empty-state">The public-library browse index is being prepared. Search results show verified library matches now.</div>
@@ -222,7 +221,7 @@
         <header class="page-head requests-page-head"><h1 id="requests-heading">Requests</h1>
           <p id="requests-description">Follow your anime requests.</p><button id="refresh-requests" class="quiet" type="button">Refresh</button></header>
         <div class="request-toolbar">
-        <form id="history-filter" class="request-actions">
+        <form id="history-filter">
           <label>Find requests <input type="search" name="query" maxlength="200" placeholder="Title or #request"></label>
           <label>Pick <select name="mode"><option value="">Any</option><option value="auto">Auto</option><option value="manual">Manual</option></select></label>
           <label>Status <select name="stage"><option value="">All</option>

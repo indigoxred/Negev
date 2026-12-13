@@ -4088,3 +4088,45 @@ main {
 .request-plex-link a { display:block; padding:.4rem; }
 #status-details, #event-log { overflow-wrap:anywhere; }
 #status-details button, #event-log button { white-space:normal; max-width:100%; }
+
+.request-toolbar #history-filter {
+  grid-column: 1 / -1;
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) auto auto auto auto;
+  min-width: 0;
+}
+#history-filter label { display:grid; gap:.3rem; min-width:0; }
+#history-filter :is(input,select,button) { width:100%; min-width:0; }
+#filter-note { grid-column:1 / -1; }
+@media (max-width: 900px) {
+  .request-toolbar #history-filter { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #history-filter label:first-child { grid-column:1 / -1; }
+  #history-filter :is(input,select,button) { min-height:44px; }
+}
+
+.season-request-dialog .season-decision {
+  position:sticky;
+  bottom:0;
+  z-index:2;
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:.55rem;
+  border-top:1px solid var(--line);
+  background:#1b202c;
+  padding:.75rem;
+  border-radius:12px;
+  box-shadow:0 -8px 18px #0002;
+}
+.season-decision > p, .season-decision > .season-extra-selection {
+  flex-basis:100%;
+  margin:0;
+  max-height: min(7rem, 20dvh);
+  overflow:auto;
+  overflow-wrap:anywhere;
+}
+.season-decision .release-mode-actions { flex:1; margin:0; }
+@media (max-height: 400px) {
+  .season-request-dialog .season-decision { position:static; }
+}

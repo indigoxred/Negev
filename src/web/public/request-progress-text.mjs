@@ -1,3 +1,10 @@
+function scheduleDay(now, zone) {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', {timeZone: zone ?? 'UTC', year:'numeric',
+      month:'2-digit', day:'2-digit'}).format(now);
+  } catch { return null; }
+}
+
 // The primary member view separates a short stage from its evidence. It never
 // infers a live transfer or delivery ETA from an old qBittorrent start intent.
 export function requestPresentation(progress, kind,
@@ -140,7 +147,7 @@ export function requestPresentation(progress, kind,
   const todayNumbers = scheduledToday?.pendingEpisodeNumbers;
   if (watching && !attention && progress.state === 'saved' &&
       progress.waitingForRelease === true && Number.isSafeInteger(nowMs) && nowMs >= 0 &&
-      scheduledToday?.asOf === new Date(nowMs).toISOString().slice(0,10) &&
+      scheduledToday?.asOf === scheduleDay(nowMs, scheduledToday?.timeZone) &&
       scheduledToday.targetCount === progress.targetCount &&
       scheduledToday.verifiedTargets === publicCount &&
       Array.isArray(todayNumbers) && todayNumbers.length > 0 &&

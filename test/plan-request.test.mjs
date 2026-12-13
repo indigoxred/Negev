@@ -133,3 +133,13 @@ test('trailer-only targets and movie future monitoring hold', () => {
   assert.deepEqual(planRequest({ detail: movie, releaseState: 'airing', scope: 'installment' }),
     { state: 'held', reason: 'release_state_unknown' });
 });
+
+test('completed mixed-date series does not silently include unresolved episodes', () => {
+  const series = {...detail, episodeCount: 2, episodes: detail.episodes.map(ep =>
+    ep.id === 1002 ? {...ep, airDate: null} : ep)};
+  const options = {detail: series, today: '2026-12-14', releaseState: 'completed'};
+  assert.deepEqual(planRequest({...options, scope:'installment'}).episodeIds, [1001]);
+  assert.deepEqual(planRequest({...options, scope:'episodes',episodeIds:[1002]}).episodeIds,[1002]);
+  const legacy = {...series, episodes:series.episodes.map(ep=>({...ep,airDate:null}))};
+  assert.deepEqual(planRequest({...options,detail:legacy,scope:'installment'}).episodeIds,[1001,1002]);
+});

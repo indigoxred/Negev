@@ -1321,10 +1321,36 @@ test('operational pages use exclusive cursors and enforce admin role on every re
  const cookie=login.headers['set-cookie'].split(';')[0];
  const read=s=>app.inject({url:'/api/admin/events?category=storage'+s,headers:{cookie}});
  for(let i=0;i<120;i++)ops.record('storage','waiting',null,i,'storage_low');
+ const previous=ops.events('account',null);
+ for(let i=0;i<1000;i++) await app.inject({method:'HEAD',url:'/api/catalogue/posters/anidb/13',headers:{cookie}});
+ assert.deepEqual(ops.events('account',null),previous);
  const first=(await read('')).json();assert.equal(first.events.length,100);
+ assert.equal(first.artworkSinceStart.reads,1000);
  ops.record('storage','waiting',null,121,'storage_low');
  const second=(await read('&before='+first.next)).json();assert.equal(second.events.length,20);
  assert.equal(second.next,null);assert.equal((await read('&before=0')).statusCode,400);
  user.role='member';assert.equal((await read('&before='+first.next)).statusCode,403);
  }finally{await app.close();db.close()}
+});
+
+test('member history searches inside the scoped ledger before matching pagination',async()=>{
+ const user={id:7,username:'Member',role:'member',adultAllowed:true,sessionVersion:1};
+ const accounts={authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false};
+ const history=Array.from({length:63},(_,i)=>({id:63-i,requesterId:7,anidbId:63-i,
+    episodeIds:[1],title:i<58?'Other':'Needle',status:'held'}));
+ const app=await buildUserApp({accounts,submitRequest:async()=>null,readRequest:()=>null,
+   listRequests:({requesterId,beforeId,limit,scope})=>{
+    assert.equal(requesterId,7);assert.equal(scope,'mine');
+    const rest=history.filter(r=>r.id<beforeId);
+    return {items:rest.slice(0,limit),nextBeforeId:rest.length>limit?rest[limit-1].id:null};
+   },sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false});
+ try{
+   const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Member',password:'long-passphrase'}});
+   const cookie=login.headers['set-cookie'].split(';')[0];
+   const read=async param=>(await app.inject({url:'/api/requests?limit=2&query='+param,headers:{cookie}})).json();
+   const first=await read('needle');
+   assert.deepEqual(first.items.map(x=>x.id),[5,4]);
+   assert.deepEqual((await read('needle&beforeId='+first.nextBeforeId)).items.map(x=>x.id),[3,2]);
+   assert.deepEqual((await read('1')).items.map(x=>x.id),[1]);
+ } finally {await app.close()}
 });

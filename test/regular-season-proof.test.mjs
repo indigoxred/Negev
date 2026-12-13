@@ -30,3 +30,10 @@ test('identifies an exact gap for the whole roster and its aired subset', () => 
   assert.equal(summarizeRegularEpisodeGaps([episodes[0], { ...episodes[0], id: 99 }],
     new Set([99]), '2026-12-11'), null);
 });
+
+test('long rosters keep exact numbers across page boundaries', () => {
+  const episodes = Array.from({length:1180}, (_,i)=>({id:i+1,number:i+1,airDate:'2020-01-01'}));
+  const missing = episodes.slice(837).map(ep=>ep.number);
+  assert.deepEqual(summarizeRegularEpisodeGaps(episodes,new Set(episodes.slice(0,837).map(ep=>ep.id)),
+    '2026-12-14'), {all:missing,aired:missing});
+});

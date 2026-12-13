@@ -98,7 +98,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   function updatePlexLink(actions,item){
     actions.querySelector('.request-plex-link')?.remove();
     if(item.metadataHidden||item.status==='cancelled')return;
-    const ids=[...new Set(item.playableIds??[])].filter(id=>item.episodeIds?.includes(id));
+    const ids=[...new Set(item.directIds ?? item.playableIds??[])].filter(id=>item.episodeIds?.includes(id));
     if(!ids.length)return;
     const epoch=sessionResponses.current();
     const host=element('div',undefined,'request-plex-link');
@@ -187,7 +187,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const through = !append && !focused ? resume ??
       ((watching || state.requestHistoryExpanded) ? retained.oldestId : null) : null;
     try {
-      const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
+      const url = `/api/requests?view=${focused || filter && !watching ? 'all' : view}&scope=${scope}`;
       const params=filter?'&limit=50&'+new URLSearchParams(filter):'';
       const page = await readPages(url+params, focused ? `&requestId=${focused}` : suffix,
         through, isCurrent, beforeId);
@@ -388,10 +388,10 @@ export function createRequestController({ api, byId, element, message, posterIma
             details.append(b);
           }
         }
-        if(!item.metadataHidden&&item.playableIds?.length&&item.episodeIds?.length){
+        if(!item.metadataHidden&&item.playableIds&&item.episodeIds?.length){
           const playable=new Set(item.playableIds);
           for(const [label,ok] of [['Playable',true],['Outstanding',false]]){
-            const ids=item.episodeIds.filter(id=>playable.has(id)===ok);
+            const ids=(item.displayEpisodeIds ?? item.episodeIds).filter(id=>playable.has(id)===ok);
             if(ids.length)details.append(element('small',label+' · '+ids.map(id=>item.episodeLabels?.[id]||'AniDB #'+id).join(', ')));
           }
         }
@@ -586,6 +586,10 @@ export function createRequestController({ api, byId, element, message, posterIma
       return {stage:item.preferredWait.groupHidden?'Waiting for your saved group':`Waiting for ${item.preferredWait.group}`,
         detail:`Until ${new Date(item.preferredWait.deadlineMs).toLocaleString()}`,
         note:'Another release is available. Negev will use a suitable alternative if the preferred group does not arrive.',group:'active'};
+    }
+    if (item.monitoring?.paused && item.status !== 'cancelled' && !requestHasPendingAcquisition(item)) {
+      return {stage:'Future episodes paused', detail:'No new episodes will be added.',
+        note:'Resume to watch future releases, or catch up on missed episodes.',group:'watching'};
     }
     return item.status === 'cancelled'
       ? { stage: 'Cancelled', detail: 'No further downloads or episode monitoring.',

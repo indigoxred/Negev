@@ -1,3 +1,4 @@
+import { mixesNumberedEditions } from '../catalogue/episode-editions.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { activeRequestOwnerSql, requestAccessHold, uncertainRequestOwnerSql } from '../acquisition/request-owner.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
@@ -146,6 +147,10 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   const otherActiveWatch = db.prepare(`SELECT 1 FROM requests
     WHERE anidb_id=? AND requester_id<>? AND kind='series' AND monitor_future=1
       AND watch_closed=0 AND cancelled_ms IS NULL LIMIT 1`);
+  const manualPauseQuery = () => db.prepare(`SELECT count(*) AS watches, sum(coalesce(m.paused,0)) AS paused
+    FROM requests r LEFT JOIN request_monitoring m ON m.request_id=r.id
+    WHERE r.anidb_id=? AND r.monitor_future=1 AND r.kind='series'
+      AND r.watch_closed=0 AND r.cancelled_ms IS NULL`);
   const otherWatchPaused = (requesterId,anidbId,restricted) => {
     if (typeof restricted === 'boolean') {
       const watches = db.prepare(`SELECT id FROM requests WHERE anidb_id=? AND requester_id<>?
@@ -212,6 +217,11 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
     paused INTEGER NOT NULL CHECK(paused IN (0,1)), revision INTEGER NOT NULL, cutoff TEXT
   ) STRICT`);
+  const manualCounts = manualPauseQuery();
+  const allManuallyPaused = id => {
+    const {watches,paused} = manualCounts.get(id);
+    return watches > 0 && watches === paused;
+  };
   const monitoring=db.prepare('SELECT paused,revision,cutoff FROM request_monitoring WHERE request_id=?');
   const watchRow = db.prepare('SELECT anidb_id,kind,monitor_future,watch_closed,cancelled_ms FROM requests WHERE id=?');
   const closeWatch = db.prepare('UPDATE requests SET watch_closed=1 WHERE id=? AND watch_closed=0');
@@ -298,6 +308,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         requestId: watch.id,
         targetIds: findLinks.all(watch.id).map((row) => row.id), created: false };
       if (otherActiveWatch.get(item.anidbId, requesterId)) {
+        if (allManuallyPaused(item.anidbId)) return held('watch_manually_paused');
         return held(otherWatchPaused(requesterId,item.anidbId,item.restricted)?'watch_paused_elsewhere':'already_monitored_elsewhere');
       }
       const completed = findCompletedWatch({ requesterId, anidbId: item.anidbId,
@@ -470,6 +481,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
           validFullDate(episode.airDate) &&
           episode.airDate <= today);
         const selected = paused?[]:eligible.filter(e=>!cutoff||validFullDate(e.airDate)&&e.airDate>cutoff).slice(0,25);
+        if (mixesNumberedEditions(detail,[...linked,...selected.map(e=>e.id)])) return held('invalid_episode_selection');
         const addedEpisodeIds = [];
         for (const episode of selected) {
           insertTarget.run(watch.anidb_id, episode.id, REASON);
@@ -508,6 +520,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       }
       return activeWatch.get(requesterId, anidbId)?.id ?? null;
     },
+    allManuallyPaused,
     findOtherPausedWatch({requesterId,anidbId,restricted}) {
       if (![requesterId,anidbId].every(id=>Number.isSafeInteger(id)&&id>0)) throw new TypeError('Invalid watch lookup');
       return otherWatchPaused(requesterId,anidbId,restricted);

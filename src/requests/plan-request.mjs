@@ -22,11 +22,15 @@ export function planRequest({ detail, releaseState, scope, episodeIds, today } =
   if (!['installment', 'episodes'].includes(scope)) return held('invalid_scope');
   if (['airing', 'upcoming'].includes(releaseState) && !fullDate(today)) return held('invalid_current_date');
 
+  // A series end date cannot establish that an isolated, undated slot aired.
+  const datedRoster = detail.kind === 'series' && detail.episodes.some(ep =>
+    ep.type === 'Episode' && fullDate(ep.airDate));
+  const released = episode => releaseState === 'completed' && !datedRoster ||
+    fullDate(episode.airDate) && (fullDate(today) ? episode.airDate <= today : releaseState === 'completed');
   let selected;
   if (scope === 'installment') {
     selected = detail.episodes.filter((episode) => episode.type === 'Episode' &&
-      (releaseState === 'completed' ||
-        (fullDate(episode.airDate) && episode.airDate <= today))).map((episode) => episode.id);
+      released(episode)).map((episode) => episode.id);
   } else {
     if (!Array.isArray(episodeIds) || episodeIds.length === 0 ||
         episodeIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
@@ -35,14 +39,14 @@ export function planRequest({ detail, releaseState, scope, episodeIds, today } =
     if (episodeIds.some((id) => !selectable.has(byId.get(id)?.type))) {
       return held('invalid_episode_selection');
     }
-    if (mixesNumberedEditions(detail,episodeIds)) return held('invalid_episode_selection');
-    if (['airing', 'upcoming'].includes(releaseState) && episodeIds.some((id) => {
+    if (episodeIds.some((id) => {
       const episode = byId.get(id);
-      return episode.type === 'Episode' &&
-        (!fullDate(episode.airDate) || episode.airDate > today);
+      // Explicit requests retain the verified completed-series exception.
+      return episode.type === 'Episode' && releaseState !== 'completed' && !released(episode);
     })) return held('episode_not_aired');
     selected = episodeIds;
   }
+  if (mixesNumberedEditions(detail,selected)) return held('invalid_episode_selection');
   if (detail.kind === 'movie') {
     const main = detail.episodes.filter(episode => episode.type === 'Episode');
     // A whole-film intent must wait if AniDB only lists one known part.

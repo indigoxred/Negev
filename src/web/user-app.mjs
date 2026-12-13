@@ -61,6 +61,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   cancelRequest, reviewHeldRequest, readRequest, listRequests, setMonitoring,
   findActiveWatch = () => null,
   findOtherActiveWatch = () => false,
+  allManuallyPaused = () => false,
   findOtherPausedWatch = () => false,
   listPendingTitles, readPendingTitle, readPendingTitleByKey,
   readActivePendingTitle,
@@ -501,8 +502,36 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       requiresAdultAccess = false;
     }
     // Filtering hidden titles earlier would disclose their names through matching.
-    if(route==='/api/requests' && request.historyFilter && Array.isArray(data?.items))
-      data={...data,items:data.items.filter(row=>matchesRequest(row,request.historyFilter))};
+    if (route === '/api/requests' && request.historyFilter && Array.isArray(data?.items)) {
+      const match = row => matchesRequest(row, request.historyFilter);
+      const items = data.items.filter(match);
+      const limit = Number(request.query.limit ?? 20);
+      const restricted = user.adultAllowed !== true;
+      let before = data.nextBeforeId;
+      // One bounded scan across scoped ledger pages. Only project visible
+      // fields before matching, including for all subsequent pages.
+      for (let page = 1; page < 8 && before && items.length < limit; page++) {
+        const next = await listRequests({requesterId:user.id, beforeId:before, limit:50,
+          view:request.query.view ?? 'all', scope:request.query.scope ?? 'mine'});
+        const rows = restricted ? await Promise.all(next.items.map(async row =>
+          await listingClassification.classify(row.anidbId,()=>Boolean(currentUser(request))) === true
+            ? restrictedHistoryReleaseView(row) : safeHistory(row))) : next.items;
+        user = currentUser(request);
+        if (!user) return deniedPayload(reply,401);
+        if (deniedScope() || restricted !== (user.adultAllowed !== true)) return deniedPayload(reply,403);
+        if (next.nextBeforeId && next.nextBeforeId >= before) return deniedPayload(reply,503);
+        before = next.nextBeforeId;
+        for (const row of rows) {
+          if (!match(row)) continue;
+          items.push(row);
+          if (items.length === limit) {
+            if (row !== rows.at(-1)) before = row.id;
+            break;
+          }
+        }
+      }
+      data = {...data, items, nextBeforeId: before};
+    }
     const accessError = finalAccessError();
     if (accessError) return accessError;
     // A successfully opened detail establishes the same server-observed ID as
@@ -531,9 +560,15 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   app.get('/api/client-revision', async (_request, reply) =>
     reply.header('Cache-Control', 'no-store').send({ revision: clientRevision }));
   if(operations){
+    const artwork = { reads: 0, transientFailures: 0, missing: 0 };
     app.addHook('onResponse',async(req,reply)=>{
       const route=req.routeOptions.url;
-      if(req.method==='GET'||!route?.startsWith('/api/'))return;
+      if (route?.startsWith('/api/catalogue/posters/') && ['GET','HEAD'].includes(req.method)) {
+        artwork.reads++;
+        if (reply.statusCode === 404) artwork.missing++;
+        if (reply.statusCode >= 500 || reply.statusCode === 429) artwork.transientFailures++;
+      }
+      if (['GET','HEAD','OPTIONS'].includes(req.method) || !route?.startsWith('/api/')) return;
       const category=route.startsWith('/api/admin/')?'administration':route.includes('request')?'request':'account';
       const target=Number(req.params?.id??req.params?.attemptId??req.params?.userId);
       operations.record(category,route.slice(5),req.negevUser?.id??null,
@@ -550,7 +585,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         return reply.code(400).send({error:'Invalid event page'});
       const events=operations.events(c,cursor?+cursor:null);
       const end=events.at(-1)?.id;
-      return {events,next:events.length===100&&operations.events(c,end).length?end:null};
+      return {events, artworkSinceStart: {...artwork}, next:events.length===100&&operations.events(c,end).length?end:null};
     });
   }
   registerAdminRoutes(app, { requireUser, currentUser, writeGuards, allowedBody,
@@ -1043,19 +1078,20 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       ownershipGate.status(id) === 'eligible';
     const activeWatchRequestId = findActiveWatch({
       requesterId: request.negevUser.id, anidbId: id });
-    const futureEpisodesPaused = activeWatchRequestId === null && findOtherPausedWatch({requesterId:request.negevUser.id,anidbId:id,restricted:result.restricted});
-    const futureEpisodesMonitored = activeWatchRequestId !== null ||
-      findOtherActiveWatch({ requesterId: request.negevUser.id, anidbId: id });
+    const manualPause = allManuallyPaused(id);
+    const futureEpisodesPaused = manualPause || activeWatchRequestId === null && findOtherPausedWatch({requesterId:request.negevUser.id,anidbId:id,restricted:result.restricted});
+    const futureEpisodesMonitored = !manualPause && (activeWatchRequestId !== null ||
+      findOtherActiveWatch({ requesterId: request.negevUser.id, anidbId: id }));
     if (result.state === 'detail_pending') return { state: 'detail_pending',
       anidbId: id, requestable: false,
-      activeWatchRequestId, futureEpisodesMonitored, futureEpisodesPaused,
+      activeWatchRequestId, futureEpisodesMonitored, futureEpisodesPaused, ...(manualPause ? {manualPause:true} : {}),
       requestsOpen: requestsOpen && ownershipOpen };
     if (result.state !== 'details') return reply.code(503).send({ error: 'Catalogue unavailable' });
     if (!request.negevUser.adultAllowed && result.restricted !== false) {
       return reply.code(403).send({ error: '18+ access is disabled for this account' });
     }
     return { ...result, requestable: false, activeWatchRequestId,
-      futureEpisodesMonitored, futureEpisodesPaused,
+      futureEpisodesMonitored, futureEpisodesPaused, ...(manualPause ? {manualPause:true} : {}),
       requestsOpen: requestsOpen && ownershipOpen };
   });
   app.get('/api/catalogue/:id/related', { preHandler: requireUser,
@@ -1560,7 +1596,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         return reply.code(404).send({ error: 'Request not found' });
     }
     // Seek to a numbered request in the scoped ledger without exposing another owner's record.
-    const exact=/^#([1-9]\d{0,14})$/.exec(query.trim());
+    const exact=/^#?([1-9]\d{0,14})$/.exec(query.trim());
     if(exact&&requestId===null){
       const id=Number(exact[1]);
       if(id>=beforeId)return {items:[],nextBeforeId:null};
