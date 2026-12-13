@@ -10,3 +10,10 @@ test('history filters combine and retain distinct waiting and ready states',()=>
  assert.ok(matchesRequest({...item,status:'cancelled'},{stage:'cancelled'}));
  assert.ok(matchesRequest({...item,progress:{targetCount:1,publicVerifiedTargets:1,publicAvailability:'verified_recently'}},{stage:'ready'}));
 });
+
+test('archived and future-only items stay out of outstanding work',()=>{
+ const archived={archived:true,status:'held',progress:{targetCount:1}};
+ assert.equal(matchesRequest(archived,{stage:'pending'}),false);
+ assert.equal(matchesRequest({...archived,progress:{targetCount:1,publicAvailability:'verified_recently',publicVerifiedTargets:1}},{stage:'ready'}),false);
+ assert.equal(matchesRequest({monitorFuture:true,episodeIds:[]},{stage:'pending'}),false);
+});

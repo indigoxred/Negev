@@ -66,17 +66,19 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
   function requestSelection(choices = selected()) {
     const targets = new Set(choices);
     const whole = new Set();
+    let wholeCount = 0;
     const selectedSet = new Set(choices);
     for (const { members } of works.values()) {
       if (!members.some(({ option }) => selectedSet.has(option)) ||
           !members.every(({ option }) => option.availability === 'available' || selectedSet.has(option))) continue;
+      wholeCount++;
       for (const { option } of members) whole.add(option);
     }
     const individual = choices.filter(option => !whole.has(option)).length;
     if (choices.length > MAX_INDIVIDUAL_EXTRAS) {
       for (const option of whole) targets.add(option);
     }
-    return { targets: rows.map(({ option }) => option).filter(option => targets.has(option)),
+    return { requestCount: individual + wholeCount, targets: rows.map(({ option }) => option).filter(option => targets.has(option)),
       individual, valid: individual <= MAX_INDIVIDUAL_EXTRAS &&
       targets.size <= MAX_STORY_GROUP_EXTRAS };
   }
@@ -210,6 +212,7 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
         if (linked) addWork(option, group);
         else addOption(option, group);
       }
+      more.open = featured.children.length === 1;
       for (const group of [featured, more]) {
         if (group.children.length > 1) optionsList.append(group);
       }

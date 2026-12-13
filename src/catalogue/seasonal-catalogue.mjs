@@ -289,7 +289,14 @@ export function createSeasonalCatalogue({ fetchImpl = fetch, now = Date.now,
       return value;
     } catch { return { kind: 'unknown' }; }
   }
-  return { isChineseProduction(anidbId) {
+  let knownSnapshot, byId;
+  return { libraryFormats() {
+    if (!byId || knownSnapshot!==cached) {
+      knownSnapshot=cached;
+      byId=new Map((cached?.allEntries??[]).map(entry=>[entry.anidbId,entry]));
+    }
+    return byId;
+  }, isChineseProduction(anidbId) {
     return chineseIds.has(anidbId);
   }, hasVerifiedTitle(anidbId) {
     return cachedDetail(anidbId, now())?.kind === 'verified';

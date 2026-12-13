@@ -39,3 +39,50 @@ export function attachPosterRecovery(image, { schedule = setTimeout,
     }, delay);
   });
 }
+
+// Native lazy loading can release an entire grid at once. Admit only nearby
+// cards, share in-flight URLs through the browser cache and bound distinct reads.
+export function createPosterQueue({Observer=globalThis.IntersectionObserver, limit=4,
+  height=()=>globalThis.innerHeight}={}) {
+  const sources = new WeakMap(), waiting = new Map(), active = new Set();
+  function drain() {
+    const queue = [...waiting].sort((a,b)=>a[1]-b[1]);
+    for (const [image] of queue) {
+      const source = sources.get(image);
+      if (!image.isConnected) {waiting.delete(image);continue;}
+      if (active.size >= limit && !active.has(source)) continue;
+      waiting.delete(image);
+      observer.unobserve(image);
+      if (!active.has(source)) {
+        active.add(source);
+        let done=false;
+        const finish=()=>{
+          if(done)return;
+          done=true;
+          clearTimeout(deadline);
+          active.delete(source);
+          drain();
+        };
+        const deadline=setTimeout(finish,30000);
+        image.addEventListener('load',finish,{once:true});
+        image.addEventListener('error',finish,{once:true});
+      }
+      image.loading='eager';
+      image.src=source;
+    }
+  }
+  let observer;
+  return (image,source)=>{
+    if (!Observer || typeof image.getBoundingClientRect!=='function') {image.src=source; return;}
+    sources.set(image,source);
+    observer ??= new Observer(entries=>{
+      for(const {target,isIntersecting,boundingClientRect:rect} of entries) {
+        if (!sources.has(target) || target.getAttribute('src')) continue;
+        if (!isIntersecting) waiting.delete(target);
+        else waiting.set(target,Math.max(0,-rect.bottom,rect.top-height()));
+      }
+      drain();
+    },{rootMargin:'180px 0px'});
+    observer.observe(image);
+  };
+}

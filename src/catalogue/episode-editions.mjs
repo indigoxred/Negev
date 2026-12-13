@@ -38,7 +38,7 @@ function deriveSplitAliases(detail, regular, proofs) {
 
 function numberedGroups(detail, regular) {
   if (!/^TV[ -]?Special$/i.test(detail.format ?? detail.type ?? '') || regular.length<3 ||
-      regular.length>32 || !fullSpecial.test(regular[0].title) ||
+      regular.length>32 || new Set(regular.map(e=>e.id)).size!==regular.length || !fullSpecial.test(regular[0].title) ||
       regular.some((row,i)=>!validId(row.id) || row.number!==i+1)) return null;
   const groups=[[regular[0].id]];
   for (let offset=1;offset<regular.length;) {
@@ -83,12 +83,17 @@ export function isEditionCandidate(detail) {
 
 // Playback evidence establishes the edition once. Its roster is independent
 // from future availability: a withdrawn file must appear as missing.
+function validDeclaration(detail,regular){
+  return detail.episodeCount==null || detail.episodeCount===regular.length ||
+    (detail.episodeCount===1 && !!numberedGroups(detail,regular));
+}
+
 export function deriveEpisodeEdition(detail, proofs) {
   if (!isEditionCandidate(detail) || !Array.isArray(proofs)) return null;
   const regular=regularRows(detail);
   if (!regular.length || regular.some((row,i)=>!validId(row.id) || row.number!==i+1) ||
-      Number.isSafeInteger(detail.episodeCount) && detail.episodeCount!==regular.length) return null;
-  const split=deriveSplitAliases(detail,regular,proofs);
+      !validDeclaration(detail,regular) || new Set(detail.episodes.map(e=>e.id)).size!==detail.episodes.length) return null;
+  const split=numberedGroups(detail,regular) ? null : deriveSplitAliases(detail,regular,proofs);
   const episodeIds=split ?? deriveNamedParts(detail,regular,proofs);
   if (!episodeIds) return null;
   const chosen=new Set(episodeIds);
@@ -100,7 +105,7 @@ export function deriveEpisodeEdition(detail, proofs) {
 
 function rowsForEdition(detail, edition) {
   if (!edition || !isEditionCandidate(detail)) return null;
-  if (JSON.stringify(regularRows(detail).map(coordinate))!==JSON.stringify(edition.canonical)) return null;
+  if (!validDeclaration(detail,regularRows(detail)) || JSON.stringify(regularRows(detail).map(coordinate))!==JSON.stringify(edition.canonical)) return null;
   const chosen=new Set(edition.episodeIds);
   const found=detail.episodes.filter(row=>chosen.has(row.id));
   const source=new Map(edition.selected.map(row=>[row[0],JSON.stringify(row)]));
@@ -156,7 +161,7 @@ export function projectEpisodeEdition(detail, edition, { selectedIds, request=fa
 export function indexEpisodeEdition(index, edition) {
   if (!index || !edition) return index;
   if (edition.kind === 'numbered_parts') {
-    if (JSON.stringify(index.numberedRoster)!==JSON.stringify(edition.canonical)) return index;
+    if ((index.episodeCount!=null && index.episodeCount!==1 && index.episodeCount!==index.numberedRoster?.length) || JSON.stringify(index.numberedRoster)!==JSON.stringify(edition.canonical)) return index;
     const groups=numberedGroups({format:'TV Special'},index.numberedRoster.map(([id,type,number,title])=>({id,type,number,title})));
     if (!groups?.some(ids=>JSON.stringify(ids)===JSON.stringify(edition.episodeIds))) return index;
   } else if (edition.kind !== 'registered_split' || !edition.episodeIds.every(id=>index.alternateIds?.includes(id)) ||

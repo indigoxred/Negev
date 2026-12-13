@@ -100,3 +100,21 @@ test('the reconciliation cursor advances durably and rejects stale writers', asy
     try { assert.equal(second.getCursor(), 123); }
     finally { second.close(); }
   }));
+
+test('retiring inherited rules leaves a consented upcoming season and monitoring intact on restart', async()=>withPath(async dbPath=>{
+  const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
+  const {retireFranchiseMonitoring}=await import('../src/requests/retire-franchise-monitoring.mjs');
+  const ledger=openRequestLedger(dbPath);
+  const parents=openParentWatchLedger(dbPath);
+  try {
+    for (const id of [123,456]) parents.adopt({tvdbId:id,requesterId:7,sourceSeriesId:id,nowMs:1000});
+    const saved=ledger.submit({requesterId:7,requestKey:'parent-123-20052',intent:{
+      state:'ready',kind:'series',anidbId:20052,episodeIds:[],monitorFuture:true,restricted:false},nowMs:1100});
+    const before=ledger.getRequest(saved.requestId);
+    assert.equal(before.monitorFuture,true);
+    assert.equal(retireFranchiseMonitoring(dbPath),2);
+    assert.deepEqual(parents.listActive(),[]);
+    assert.equal(retireFranchiseMonitoring(dbPath),0);
+    assert.deepEqual(ledger.getRequest(saved.requestId),before);
+  } finally {ledger.close();parents.close();}
+}));

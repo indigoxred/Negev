@@ -491,3 +491,41 @@ test('a superseded Library response stays stale after leaving and reentering the
   assert.doesNotMatch(f.byId('library-state').textContent, /could not be refreshed/i);
   assert.equal(f.byId('library-state').children.length, 0);
 });
+
+test('deep Library Back rechecks the viewport without replaying 48 pages',async t=>{
+  const prior=globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver=class{observe(){} disconnect(){}};
+  t.after(()=>{globalThis.IntersectionObserver=prior});
+  let reads=0, withdrawn=false;
+  const f=createBrowseFixture({
+    api:async url=>{
+      reads++;
+      const start=Number(new URL(url,'https://fixture.test').searchParams.get('afterAnidbId'));
+      const items=[];
+      for(let id=start+1;id<=957 && items.length<20;id++){
+        if(!withdrawn || id!==952)items.push({anidbId:id,title:'Show '+id,verifiedEpisodeCount:1});
+      }
+      return {items,nextAfterAnidbId:items.at(-1)?.anidbId<957?items.at(-1).anidbId:null};
+    },
+    markAdult:node=>node, titleLabel:item=>f.deps.element('span',item.title),
+    posterImage:()=>f.deps.element('img'),restoreRoutePosition(){},
+    trackedCard:(node,item)=>{
+      node.className='tracked-title poster-card';
+      node.dataset.anidbId=String(item.anidbId);
+      node.getBoundingClientRect=()=>item.anidbId>=948?{top:10,bottom:220}:{top:-300,bottom:-20};
+      node.replaceWith=function(next){this.parentNode.insertBefore(next,this);this.remove()};
+      return node;
+    }
+  });
+  await f.controller.loadLibrary(false,null,{retryPages:48});
+  const list=f.byId('library-list');
+  assert.equal(list.children.length,957);
+  const before=list.children[0];
+  assert.equal(reads,48);
+  withdrawn=true;
+  await f.controller.loadLibrary(false,null,{fromTitle:true,originId:951});
+  assert.ok(reads>=49 && reads<=51);
+  assert.equal(list.children[0],before);
+  assert.equal(list.children.some(x=>x.dataset.anidbId==='952'),false);
+  assert.equal(list.children.length,956);
+});

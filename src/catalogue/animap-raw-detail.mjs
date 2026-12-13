@@ -131,6 +131,12 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
   };
   return {
     readRecord,
+    episodeDirectory(anidbId) {
+      const hit = cache.get(anidbId);
+      if (!hit?.value || hit.expiresMs <= now()) return null;
+      return hit.value.episodes.flatMap((ep,i) => ep.type === 'Episode' ?
+        [[ep.number,ep.id,Math.floor(i/pageSize)+1]] : []);
+    },
     cachedEpisodeIndex(anidbId, {includeSpecials=false} = {}) {
       const hit = cache.get(anidbId);
       if (!hit?.value || hit.expiresMs <= now()) return null;

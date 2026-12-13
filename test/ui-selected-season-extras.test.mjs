@@ -98,7 +98,7 @@ test('a single-season Auto request saves only the explicitly selected exact extr
   assert.equal(x.option(301).disabled, true, 'already playable OVA stays visible and cannot be selected');
   await choose(x.option(201));
   await choose(x.option(501));
-  assert.match(x.find('.season-extra-selection').textContent, /2 selected extras/);
+  assert.match(x.find('.season-extra-selection').textContent, /2 extra requests · 2 episodes/);
   assert.match(x.find('.season-extra-selection').textContent, /separate requests for the season and each selected extra/);
   assert.equal(x.find('.season-request-row[data-anidb-id="44"]').children[0].disabled, true);
   await x.button('Auto-Pick').click();

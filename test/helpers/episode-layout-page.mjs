@@ -22,7 +22,7 @@ export async function episodeLayoutServer(){
     {id:2,type:'Special',number:1,title:'An unusually long special title that must remain readable without horizontal scrolling'},
     {id:3,type:'Credit',number:3,title:'Ending 1a'},{id:4,type:'Trailer',number:7,title:'The Next Chapter Preview'}];
    const commands=[];
-   const view={api:async(url,init)=>{
+   const view={confirmRequest:prompt=>prompt.includes("Auto-Pick") && prompt.includes("only this entry"),api:async(url,init)=>{
      commands.push({url,body:init?.body?JSON.parse(init.body):null});
      if(init?.method==='POST')return {requestId:72};
      if(url.endsWith('?page=2'))return {episodes:[{id:5,type:'Episode',number:2,title:'A paged episode'}]};

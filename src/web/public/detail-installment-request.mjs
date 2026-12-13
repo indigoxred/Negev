@@ -30,6 +30,7 @@ export function createInstallmentRequestControls(view) {
   const filmEntryState = () => {
     if (needsFilmChoice) return stateFor(Number(view.filmChoiceSelect?.value));
     if (data.requestsOpen === false) return 'requests_closed';
+    if (initialEntries.length === 1) return stateFor(initialEntries[0].id);
     return installmentRequestState({ kind: 'movie', episodes: pager.episodes, nextPage: pager.nextPage });
   };
   const allAvailable = () => needsFilmChoice
@@ -93,6 +94,9 @@ export function createInstallmentRequestControls(view) {
     for (const episode of filmEntries()) {
       if (filmOptionIds.has(episode.id)) continue;
       const option = element('option', episode.title || `Film entry ${episode.number}`);
+      if (episode.requestEligible === false && episode.availability !== 'available') {
+        option.textContent += episode.releaseHold === 'selected_extra_not_released' ? ' · Upcoming' : ' · Release date unknown';
+      }
       option.value = String(episode.id);
       view.filmChoiceSelect.append(option);
       filmOptionIds.add(episode.id);
@@ -104,15 +108,18 @@ export function createInstallmentRequestControls(view) {
     const blocked = allAvailable();
     const filmState = filmEntryState();
     const filmBlocked = filmState === 'requests_closed' || filmState === 'no_entries';
-    button.disabled = blocked || filmBlocked;
+    button.disabled = blocked || filmBlocked || (!needsFilmChoice && ['date_unknown','upcoming'].includes(filmState));
     const cannotSave = filmState !== 'requestable';
     if(filmActions){filmActions.auto.disabled=cannotSave;filmActions.manual.disabled=cannotSave;}
     automaticRequest.disabled = cannotSave;
-    choiceStatus.textContent = !needsFilmChoice ? '' : filmState === 'already_available'
+    choiceStatus.textContent = filmState === 'upcoming' ? 'This film has not been released yet.'
+      : filmState === 'date_unknown' ? 'Requests open when the release date is confirmed.'
+      : !needsFilmChoice ? '' : filmState === 'already_available'
       ? 'This film entry is already playable in Plex.'
       : filmState === 'entry_unavailable' ? 'Choose one main film entry.' : '';
     choiceStatus.hidden = choiceStatus.textContent === '';
-    button.textContent = blocked ? 'Already available' : filmState === 'requests_closed'
+    button.textContent = !needsFilmChoice && filmState==='date_unknown' ? 'Release date unknown'
+      : !needsFilmChoice && filmState==='upcoming' ? 'Film not yet released' : blocked ? 'Already available' : filmState === 'requests_closed'
       ? 'Requests not open' : filmState === 'no_entries' ? 'Film entry unavailable' :
       reviewingRequest ? 'Confirm request' : requestLabel();
     if (blocked) requestStatus.textContent = 'This installment is already verified in Negev’s Library.';

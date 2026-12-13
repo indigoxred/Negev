@@ -12,7 +12,7 @@ export function incompleteRegularRoster(episodeCount, listed) {
   return Number.isSafeInteger(episodeCount) && episodeCount > listed;
 }
 
-export function seasonAvailabilityText(season, schedule) {
+function validSchedule(season, schedule) {
   const valid = Number.isSafeInteger(season?.total) &&
     Number.isSafeInteger(season?.verified) &&
     Number.isSafeInteger(schedule?.total) && schedule.total === season.total &&
@@ -22,7 +22,21 @@ export function seasonAvailabilityText(season, schedule) {
     schedule.aired + schedule.upcoming + schedule.undated === season.total &&
     Number.isSafeInteger(schedule.verifiedAired) &&
     schedule.verifiedAired >= 0 && schedule.verifiedAired <= schedule.aired;
-  if (!valid || schedule.upcoming === 0 && schedule.undated === 0) {
+  return valid && schedule.aired >= 0 && schedule.upcoming >= 0 && schedule.undated >= 0 &&
+    schedule.verifiedAired <= season.verified;
+}
+
+export function episodeCoverage(season, schedule) {
+  if (!Number.isSafeInteger(season?.total) || !Number.isSafeInteger(season?.verified) ||
+      season.verified < 0 || season.verified > season.total || season.total <= 0) return null;
+  if (validSchedule(season, schedule) && schedule.aired > 0 && schedule.aired < season.total) {
+    return { verified: schedule.verifiedAired, total: schedule.aired, aired: true };
+  }
+  return { verified: season.verified, total: season.total, aired: false };
+}
+
+export function seasonAvailabilityText(season, schedule) {
+  if (!validSchedule(season, schedule) || schedule.upcoming === 0 && schedule.undated === 0) {
     return `${season.verified} of ${season.total} regular episodes verified playable in Plex. Specials are separate.`;
   }
   if (schedule.aired === 0 && schedule.upcoming === 0) {
@@ -45,6 +59,16 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
   const titleHasProof = verifiedTitleItems > 0 || pageCount > 0;
   if (kind === 'movie') {
     const film = summarizeFilmAvailability({ kind, episodes, nextPage });
+    const waiting = episodes.filter(e=>e.type==='Episode' && e.requestEligible === false &&
+      e.availability !== 'available');
+    if (film.collection && waiting.length) {
+      const released = film.total - waiting.length;
+      const upcoming = waiting.filter(e=>e.releaseHold==='selected_extra_not_released').length;
+      const note = [upcoming && upcoming+' upcoming', waiting.length > upcoming &&
+        (waiting.length-upcoming)+' without a confirmed date'].filter(Boolean).join(' · ');
+      return {text: (released ? `${film.verified}/${released} released films available` : 'No released films') +
+        ' · ' + note, available:film.verified>0, state:film.verified===released&&released?'available':'partial'};
+    }
     if (film.collection && film.verified > 0) return {
       text: `${filmCollectionLabel(film.verified, film.total)} · Verified playable in Plex.`,
       available: true, state: film.verified === film.total ? 'available' : 'partial' };
@@ -96,7 +120,9 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
         season.verified < season.total && !regularSchedule?.upcoming && !regularSchedule?.undated
         ? ` ${season.total - season.verified} episode${season.total - season.verified === 1 ? ' has' : 's have'} no verified Plex match.` : '';
       const incomplete = nextPage === null && incompleteRegularRoster(episodeCount, season.total);
-      const description = incomplete
+      const description = incomplete && episodeCoverage(season, regularSchedule)?.aired
+        ? seasonAvailabilityText(season, regularSchedule) + ' The catalogue lists '+season.total+' of '+episodeCount+' expected episodes.'
+        : incomplete
         ? season.verified+' of '+season.total+' listed episodes playable. The catalogue lists '+episodeCount+' expected episodes.'
         : completeCount
         ? seasonAvailabilityText(season, regularSchedule).replace(
@@ -148,5 +174,22 @@ export function filmEntryRequestState({ episodes, nextPage, selectedId, requests
   if (nextPage === null && !episodes?.some(episode => episode.type === 'Episode')) return 'no_entries';
   const selected = episodes?.find((episode) => episode.id === selectedId);
   if (selected?.type !== 'Episode') return 'entry_unavailable';
-  return selected.availability === 'available' ? 'already_available' : 'requestable';
+  if (selected.availability === 'available') return 'already_available';
+  if (selected.requestEligible === false) return selected.releaseHold === 'selected_extra_not_released'
+    ? 'upcoming' : 'date_unknown';
+  return 'requestable';
+}
+
+// A complete, independently numbered recap sequence is a display breakdown.
+// It never removes a regular target or supplies playback evidence.
+export function recapBreakdown(episodes, total) {
+  const rows = episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
+  if (rows.length!==total || rows.some((e,i)=>e.number!==i+1)) return null;
+  const recaps = rows.filter(e=>/^(?:Summary|Recap) [1-9]\d*$/i.test(e.title));
+  if (recaps.length<2 || recaps.length*2>=total || recaps.some((ep,i)=>
+    Number(ep.title.split(' ')[1])!==i+1 || ep.number<=1 ||
+    (i>0 && ep.number<=recaps[i-1].number+1))) return null;
+  const count = entries=>entries.filter(e=>e.availability==='available').length;
+  return {story:total-recaps.length, storyVerified:count(rows)-count(recaps),
+    recap:recaps.length,recapVerified:count(recaps),numbers:recaps.map(e=>e.number)};
 }

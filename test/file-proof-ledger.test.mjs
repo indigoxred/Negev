@@ -180,6 +180,13 @@ test('library browse pages only exact current title proofs without duplicate fil
       proof: { ...proof, fileId: 44 }, checkedMs: 1_450 });
     ledger.observe({ anidbId: 43, episodeId: 301,
       proof: { ...proof, fileId: 45 }, checkedMs: 1_000 });
+    assert.deepEqual(ledger.browseEvidence().map(row=>[row.anidbId,row.addedMs]),[[41,null],[42,null]]);
+    const dates=new DatabaseSync(path.join(dir,'state.sqlite'));
+    try {
+      dates.exec('CREATE TABLE plex_library_dates(library_id INTEGER,rating_key INTEGER,added_ms INTEGER); INSERT INTO plex_library_dates VALUES(102,500,1010)');
+      assert.deepEqual(ledger.browseEvidence().map(row=>[row.anidbId,row.addedMs,JSON.parse(row.ids).sort()]),
+        [[41,1010,[101]],[42,1010,[201,202]]]);
+    } finally { dates.close(); }
     assert.deepEqual(ledger.listCurrentTitles({ limit: 1 }), {
       items: [{ anidbId: 41, verifiedEpisodeCount: 1, lastVerifiedMs: 1_400 }],
       nextAfterAnidbId: 41,
@@ -207,6 +214,8 @@ test('a Plex link chooses a current public card and disappears when proof expire
     ledger.observe({ anidbId: 42, episodeId: 1002,
       proof: { ...proof, fileId: 8, ratingKey: 502, partId: 902 },
       checkedMs: 1_400 });
+    assert.deepEqual([...ledger.playableEntries(42, new Set([proof.libraryId])).keys()], [1002]);
+    assert.equal(ledger.playableEntries(42, new Set()).size, 0);
     assert.deepEqual(ledger.getCurrentTitleCard({ anidbId: 42 }),
       { libraryId: 102, ratingKey: 502 });
     clock = 1_800;

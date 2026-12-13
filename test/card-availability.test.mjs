@@ -33,3 +33,21 @@ test('the card shows regular coverage without advertising a generic Special coun
  assert.equal(regularCoverage.specialVerified,1);
  assert.deepEqual(badge,{text:'Partial · 1/2 episodes',state:'partial'});
 });
+
+test('incomplete schedule leads with aired availability',()=>{
+ const badge=catalogueAvailability({state:'in_library',regularCoverage:{kind:'series',total:12,
+  declaredTotal:13,verified:10,aired:10,verifiedAired:10,upcoming:2,undated:0}});
+ assert.equal(badge.text,'10/10 aired available · 12 of 13 listed');
+});
+
+test('a complete numbered recap sequence stays separate from ordinary titles',async()=>{
+ const {recapBreakdown}=await import('../src/web/public/season-availability-presentation.mjs');
+ const rows=Array.from({length:26},(_,i)=>{
+   const n=[6,11,16].indexOf(i+1);
+   return {type:'Episode',number:i+1,title:n<0?'Story Summary':'Summary '+(n+1),availability:n<0?'available':'unknown'};
+ });
+ assert.deepEqual(recapBreakdown(rows,26),{story:23,storyVerified:23,recap:3,recapVerified:0,numbers:[6,11,16]});
+ assert.equal(recapBreakdown(rows.slice(1),26),null);
+ rows[10].title='Summary of the day';
+ assert.equal(recapBreakdown(rows,26),null);
+});

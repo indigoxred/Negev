@@ -51,7 +51,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     if (!requestId && !group) return;
     const container = requestId ? list.querySelector(`.request-row[data-request-id="${requestId}"]`)
       : list.querySelector(`.request-group[data-request-group="${group}"]`);
-    const matching = [...container?.querySelectorAll('a, button, summary') ?? []].find(node =>
+    const matching = [...container?.querySelectorAll('a, button, summary, select') ?? []].find(node =>
       node.tagName === active.tagName && node.className === active.className &&
       node.getAttribute('href') === active.getAttribute('href') &&
       (node.tagName === 'SUMMARY' ? node.parentElement.className === active.parentElement.className
@@ -95,21 +95,31 @@ export function createRequestController({ api, byId, element, message, posterIma
     retained.loaded = true;
   }
 
-  function updatePlexLink(actions,item){
+  function updatePlexLink(actions,item,prior){
     actions.querySelector('.request-plex-link')?.remove();
     if(item.metadataHidden||item.status==='cancelled')return;
-    const ids=[...new Set(item.playableIds??[])].filter(id=>item.episodeIds?.includes(id));
-    if(!ids.length)return;
+    const ids=[...new Set(item.directIds ?? item.playableIds??[])].filter(id=>item.episodeIds?.includes(id));
+    if(!ids.length){
+      if (item.playableIds?.length) actions.append(element('small','Verified in Plex · direct link unavailable','muted'));
+      return;
+    }
+    if (item.linkRevision && prior?.dataset.linkRevision === item.linkRevision) {
+      actions.append(prior);
+      return;
+    }
     const epoch=sessionResponses.current();
     const host=element('div',undefined,'request-plex-link');
     const output=element('div');output.setAttribute('aria-live','polite');
-    let id=ids[0],revision=0;
+    const saved = Number(prior?.querySelector('select')?.value);
+    let id=ids.includes(saved)?saved:ids[0],revision=0;
+    host.dataset.linkRevision = item.linkRevision ?? '';
     if(ids.length>1){
       const select=element('select');select.setAttribute('aria-label','Playable episodes for request #'+item.id);
       for(const key of ids){
         const option=element('option',item.episodeLabels?.[key]??'AniDB episode '+key);
         option.value=String(key);select.append(option);
       }
+      select.value = String(id);
       select.addEventListener('change',()=>{id=Number(select.value);revision++;output.replaceChildren();button.disabled=false});
       host.append(select);
     }
@@ -187,7 +197,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const through = !append && !focused ? resume ??
       ((watching || state.requestHistoryExpanded) ? retained.oldestId : null) : null;
     try {
-      const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
+      const url = `/api/requests?view=${focused || filter && !watching ? 'all' : view}&scope=${scope}`;
       const params=filter?'&limit=50&'+new URLSearchParams(filter):'';
       const page = await readPages(url+params, focused ? `&requestId=${focused}` : suffix,
         through, isCurrent, beforeId);
@@ -199,6 +209,12 @@ export function createRequestController({ api, byId, element, message, posterIma
           .filter(group=>!group.negevFocusForced && (!focused || group.negevFocusedRequestId===focused))
           .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
       const active = loaded && !append ? document?.activeElement : null;
+      const priorLinks = new Map();
+      if (loaded && !append) {
+        for (const row of list.querySelectorAll('.request-row[data-request-id]')) {
+          priorLinks.set(row.dataset.requestId,row.querySelector('.request-plex-link'));
+        }
+      }
       const focusedControl = active && list.contains?.(active) ? active : null;
       const loadedIds = append ? new Set([...list.querySelectorAll('.request-row[data-request-id]')]
         .map(row => Number(row.dataset.requestId))) : null;
@@ -247,7 +263,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           details.append(technical);
         }
         const presentation = requestItemPresentation(item);
-        updatePlexLink(actions, item, presentation);
+        updatePlexLink(actions, item, priorLinks.get(String(item.id)));
         const status = element('div', undefined,
           `request-status status-${presentation.group}`);
         status.negevRequest = item;
@@ -279,7 +295,7 @@ export function createRequestController({ api, byId, element, message, posterIma
           const cancel = element('button', 'Cancel request', 'quiet');
           cancel.type = 'button';
           cancel.addEventListener('click', async () => {
-            if(!window.confirm('Cancel this request? Existing files stay in place.'))return;
+            if(!window.confirm('Cancel this request? Existing files stay in place. Airing tracking stays unchanged.'))return;
             cancel.disabled = true;
             try {
               const result = await api(`/api/requests/${item.id}/cancel`, {
@@ -388,10 +404,10 @@ export function createRequestController({ api, byId, element, message, posterIma
             details.append(b);
           }
         }
-        if(!item.metadataHidden&&item.playableIds?.length&&item.episodeIds?.length){
+        if(!item.metadataHidden&&item.playableIds&&item.episodeIds?.length){
           const playable=new Set(item.playableIds);
           for(const [label,ok] of [['Playable',true],['Outstanding',false]]){
-            const ids=item.episodeIds.filter(id=>playable.has(id)===ok);
+            const ids=(item.displayEpisodeIds ?? item.episodeIds).filter(id=>playable.has(id)===ok);
             if(ids.length)details.append(element('small',label+' · '+ids.map(id=>item.episodeLabels?.[id]||'AniDB #'+id).join(', ')));
           }
         }
@@ -405,7 +421,14 @@ export function createRequestController({ api, byId, element, message, posterIma
           section.open = expanded.has(section.className);
         }
         if (watching) list.append(row);
-        else requestGroupRows(list, presentation.group, expandedGroups).append(row);
+        else {
+          let group = presentation.group;
+          if (item.archived) group='archived';
+          else if (group==='watching') group=item.progress?.targetCount===0?'upcoming':'waiting';
+          else if (group==='active' && (item.progress?.waitingForRelease ||
+              item.progress?.state==='import_identity_waiting')) group='waiting';
+          requestGroupRows(list,group,expandedGroups).append(row);
+        }
       }
       if (focused) for(const group of list.querySelectorAll('details.request-group')) {
         group.negevFocusedRequestId=focused;
@@ -476,10 +499,10 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
   }
 
-  const historyGroupOrder = ['attention', 'active', 'completed', 'archived', 'cancelled'];
+  const historyGroupOrder = ['attention', 'active', 'waiting', 'upcoming', 'completed', 'archived', 'cancelled'];
 
   const historyGroupTitles = {
-    attention: 'Needs attention', active: 'Active', completed: 'Completed',
+    attention: 'Needs attention', active: 'Active', waiting:'Waiting for release or verification', upcoming:'Upcoming', completed: 'Completed',
     archived: 'Archived', cancelled: 'Cancelled',
   };
 
@@ -586,6 +609,10 @@ export function createRequestController({ api, byId, element, message, posterIma
       return {stage:item.preferredWait.groupHidden?'Waiting for your saved group':`Waiting for ${item.preferredWait.group}`,
         detail:`Until ${new Date(item.preferredWait.deadlineMs).toLocaleString()}`,
         note:'Another release is available. Negev will use a suitable alternative if the preferred group does not arrive.',group:'active'};
+    }
+    if (item.monitoring?.paused && item.status !== 'cancelled' && !requestHasPendingAcquisition(item)) {
+      return {stage:'Future episodes paused', detail:'No new episodes will be added.',
+        note:'Resume to watch future releases, or catch up on missed episodes.',group:'watching'};
     }
     return item.status === 'cancelled'
       ? { stage: 'Cancelled', detail: 'No further downloads or episode monitoring.',
@@ -778,7 +805,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   function refreshVisibleRequests() {
     if (!state.user || state.routePage !== 'requests') return;
     refreshRequestStatusAges();
-    if (document.hidden||state.requestFilter||document.querySelector?.('.request-plex-link a, .request-plex-link :focus')) return;
+    if (document.hidden||state.requestFilter) return;
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };

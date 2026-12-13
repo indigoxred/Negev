@@ -16,7 +16,6 @@ export function summarizeRegularEpisodeGaps(episodes, verifiedIds, asOf) {
   const counts = new Map();
   for (const { number } of episodes) counts.set(number, (counts.get(number) ?? 0) + 1);
   const numbers = rows => {
-    if (rows.length > 12) return null;
     const values = rows.map(row => row.number);
     return values.every(number => Number.isSafeInteger(number) && number > 0 && counts.get(number) === 1)
       ? values.sort((a, b) => a - b) : null;

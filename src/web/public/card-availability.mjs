@@ -23,6 +23,11 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
     coverage.alternateVerified<=10000;
   if ((coverage.kind??kind)==='movie') {
     if (coverage.filmCollection === true && total > 1 && verified > 0) {
+      if (aired > 0 && aired < total && verified === verifiedAired) {
+        const pending = [upcoming && upcoming+' upcoming',coverage.undated && coverage.undated+' undated'].filter(Boolean);
+        return {text: `${verified}/${aired} released films available · ${pending.join(' · ')}`,
+          state:verified===aired?'available':'partial'};
+      }
       return {text:filmCollectionLabel(verified,total),state:verified===total?'available':'partial'};
     }
     if (coverage.filmAvailable === true ||
@@ -35,6 +40,8 @@ export function catalogueAvailability(presence, releaseStatus='', kind=null) {
   }
   const ongoing=['ongoing','airing','releasing','currentlyairing'].includes(String(releaseStatus).replace(/[^a-z]/gi,'').toLowerCase());
   if (Number.isSafeInteger(coverage.declaredTotal) && coverage.declaredTotal > total) {
+    if (aired > 0 && (upcoming || coverage.undated)) return {
+      text: `${verifiedAired}/${aired} aired available · ${total} of ${coverage.declaredTotal} listed`, state:'partial'};
     return {text: 'Episode list incomplete · '+verified+'/'+total+' listed playable',state:'partial'};
   }
   if (coverage.legacyRoster === true && verified > 0) {

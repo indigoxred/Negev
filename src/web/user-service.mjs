@@ -1,3 +1,5 @@
+import { libraryBrowse } from './library-browse.mjs';
+import { createHash } from 'node:crypto';
 import { closeInOrder } from '../runtime/close-in-order.mjs';
 import { createAcquisitionAccess } from '../acquisition/acquisition-access.mjs';
 import { queueCompositeObservation } from '../availability/queue-composite-observation.mjs';
@@ -34,7 +36,7 @@ import { deleteAccount as deleteAccountData } from '../auth/delete-account.mjs';
 import { createHeldRequestSubmitter, requestReleaseState } from '../requests/submit-held-request.mjs';
 import { regularEpisodeCanRelease } from '../requests/regular-episode-release.mjs';
 import { checkDirectStoryRelease, checkStoryExtraRelease, createStoryExtrasReader, readLargeExactEpisode, readRequestedReleaseDate,
-  readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
+  checkDatedFilmRelease, readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
 import { checkSelectedExtraOwnership, createStoryExtrasService } from './story-extras-service.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { openHydrationLedger } from '../catalogue/hydration-ledger.mjs';
@@ -163,7 +165,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
   onShokoReconciliationNeeded,
   readShokoConnectionState = () => ({ state: 'disconnected' }),
   importFenceTrace,
-  now = Date.now, today = () => new Date().toISOString().slice(0, 10) } = {}) {
+  now = Date.now, timeZone, today = () => new Date().toISOString().slice(0, 10) } = {}) {
   if (typeof dbPath !== 'string' || !dbPath ||
       typeof shokoBaseUrl !== 'string' || !shokoBaseUrl ||
       typeof shokoApiKey !== 'string' || !shokoApiKey ||
@@ -860,8 +862,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...(titleChecks?.getRecentAvailableIds({ anidbId, nowMs: checkedMs }) ?? []),
         ...(fileProofs?.getRecentAvailableIds({ anidbId }) ?? []),
       ]) : new Set();
+    const linkedEpisodes = id => plexObserver?.playbackServer() && fileProofs
+      ? fileProofs.playableEntries(id, new Set([...plex.publicSections.episode, ...(plex.publicSections.movie ?? [])]))
+      : new Map();
     const watchingSchedules = createWatchingScheduleReader({
-      cachedIndex: (anidbId) => rawDetailReader.cachedEpisodeIndex(anidbId),
+      cachedIndex: (anidbId) => libraryCardIndex(anidbId),
       readDetail: (input) => rawDetailReader.read(input), today, now,
       verifiedIds: (anidbId) => publicAvailableIdsForTitle(anidbId, now()),
     });
@@ -888,7 +893,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     };
     const libraryCardIndex=anidbId=>{
       const index=rawLibraryCardIndex(anidbId);
-      return index && indexEpisodeEdition(index,episodeEditions?.get(anidbId));
+      if (!index) return index;
+      const saved=episodeEditions?.get(anidbId);
+      const projected=indexEpisodeEdition(index,saved);
+      if(projected!==index || !index.numberedRoster || !episodeEditions || !plexObserver?.isScopeCurrent())return projected;
+      // Cold Library reads have the validated catalogue coordinates, even before opening a title.
+      const rows=index.regularEpisodes;
+      if(!rows || rows.length!==index.numberedRoster.length ||
+        rows.some((e,i)=>e.id!==index.numberedRoster[i][0]||e.number!==index.numberedRoster[i][2]))return projected;
+      const episodes=rows.map((e,i)=>({...e,type:'Episode',title:index.numberedRoster[i][3]}));
+      return indexEpisodeEdition(index,learnEpisodeEdition({anidbId,kind:'series',format:'TV Special',
+        episodeCount:index.episodeCount,episodes}));
     };
     const refreshLibraryCards = libraryEpisodeIndex && fileProofs ? createLibraryEpisodeIndexRefresh({
       index: libraryEpisodeIndex, list: input => fileProofs.listCurrentTitles(input),
@@ -979,6 +994,20 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readRequest: (id) => requests.getRequest(id),
       setMonitoring: input=>requests.setMonitoring({...input,today:today()}),
       findActiveWatch: (input) => requests.findActiveWatch(input),
+      memberRequests: (requesterId,anidbId,episodes) => {
+        const visible = new Set(episodes.filter(ep=>ep.availability!=='available').map(ep=>ep.id));
+        const statuses = new Map(), result = new Map();
+        for (const {episodeId,requestId} of requests.ownTargets(requesterId,anidbId)) {
+          if (!visible.has(episodeId)) continue;
+          if (!statuses.has(requestId)) statuses.set(requestId,progress.read(requestId)?.state);
+          const state = statuses.get(requestId);
+          // A former completed request cannot prevent intentional replacement.
+          if (['saved','review_needed','import_identity_waiting','download_unverified',
+            'download_started','private_verification'].includes(state)) result.set(episodeId,{requestId,state});
+        }
+        return result;
+      },
+      allManuallyPaused: id=>requests.allManuallyPaused(id),
       findOtherPausedWatch: input=>requests.findOtherPausedWatch(input),
       findOtherActiveWatch: (input) => requests.findOtherActiveWatch(input),
       listRequests: async (input) => {
@@ -1005,6 +1034,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                   anidbId: item.anidbId, nowMs: checkedMs }),
                 titleIds: titleChecks?.getRecentAvailableIds({
                   anidbId: item.anidbId, nowMs: checkedMs }) ?? [],
+                entries: linkedEpisodes(item.anidbId),
                 fileIds: fileProofs?.getRecentAvailableIds({
                   anidbId: item.anidbId }) ?? [],
               });
@@ -1014,6 +1044,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           }
           const releaseControl=requests.getReleaseControl(item.id,checkedMs);
           const availableEpisodeIds = coverage?.availableEpisodeIds ?? [];
+          const requested = new Set(item.episodeIds);
+          const roster = libraryCardIndex(item.anidbId)?.regularEpisodes ?? [];
+          const labels = new Map(roster.filter(ep=>requested.has(ep.id) && Number.isSafeInteger(ep.number))
+            .map(ep=>[ep.id,ep.number]));
+          const displayEpisodeIds = [...requested].sort((a,b)=>
+            (labels.get(a) ?? Infinity) - (labels.get(b) ?? Infinity));
+          const entries = positivesByTitle.get(item.anidbId)?.entries;
+          const directIds = displayEpisodeIds.filter(id=>entries?.has(id));
+          const linkRevision = directIds.length ? createHash('sha256').update(JSON.stringify([
+            plexObserver.playbackServer(), directIds.map(id=>[id,entries.get(id)])])).digest('hex') : null;
           const local = progress.read(item.id,{availableEpisodeIds});
           const scheduledToday = watchingSchedules.pendingToday(item, availableEpisodeIds);
           if(coverage){const {availableEpisodeIds,...publicCoverage}=coverage;coverage=publicCoverage;}
@@ -1028,10 +1068,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
             nextAir: watchingSchedules.read(item),
             ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
-            playableIds:availableEpisodeIds,
-            ...(availableEpisodeIds.length?{episodeLabels:Object.fromEntries((rawLibraryCardIndex(item.anidbId)?.regularEpisodes??[])
-              .filter(e=>e.number!=null&&item.episodeIds.includes(e.id)).map(e=>[e.id,'Episode '+e.number]))}:{}),
-            ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id)}:{}),
+            playableIds:availableEpisodeIds, directIds, displayEpisodeIds, linkRevision,
+            episodeLabels:Object.fromEntries([...labels].map(([id,number])=>[id,'Episode '+number])),
+            ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id, availableEpisodeIds)}:{}),
             preferredWait:requests.getPreferredWait(item.id,checkedMs),
             releasePreference:item.status==='held'&&item.kind==='series'&&item.monitorFuture&&!item.watchClosed&&releaseControl.preference
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,
@@ -1047,7 +1086,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             progress: { ...local,
               ...(coverage?.verifiedTargets > 0 ? { publicAvailability: 'verified_recently',
                 publicVerifiedTargets: coverage.verifiedTargets } : {}),
-              ...(scheduledToday ? { scheduledToday } : {}) } };
+              ...(scheduledToday ? { scheduledToday: {...scheduledToday, timeZone} } : {}) } };
         }) };
       },
       playbackEntries: async target=>{
@@ -1101,18 +1140,23 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return withPublicPresence({ ...result, catalogueSource: 'shoko_cache' });
       },
       listLibraryTitles: plexObserver && fileProofs ?
-        async ({ afterAnidbId, limit }) => {
+        async ({ afterAnidbId, limit, sort='id', filter='all' }) => {
           // Demand renewal keeps saved evidence usable without periodic workers.
           // Account/configuration reads do not wait for this public boundary.
           await plexObserver.ensureScope();
           // Title artwork and names are optional display data. A temporary
           // AniDB outage must not hide already verified public Plex files.
           void titleSource?.refresh().catch(() => {});
-          const page = fileProofs.listCurrentTitles({ afterAnidbId, limit });
+          const asOf=today();
+          const page = sort==='id' && filter==='all' ? fileProofs.listCurrentTitles({afterAnidbId,limit})
+            : libraryBrowse({afterAnidbId,limit,sort,filter,evidence:fileProofs.browseEvidence(),
+              formats:seasonalCatalogue.libraryFormats(),
+              title:id=>titleSource?.getTitle(id)??titleRegistry.getTitle({anidbId:id})??String(id),
+              coverage:(id,verifiedIds)=>cachedRegularCoverage({index:libraryCardIndex(id),verifiedIds,asOf})});
           const englishTitles = page.items.map((item) => cachedEnglishTitleFor(item.anidbId));
           return { state: 'current_proofs',
             items: page.items.map((item, index) => ({ ...item,
-              regularCoverage:libraryPresenceForTitle(item.anidbId).regularCoverage,
+              regularCoverage:item.regularCoverage ?? libraryPresenceForTitle(item.anidbId).regularCoverage,
               englishTitle: englishTitles[index],
               chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
               title: titleSource?.getTitle(item.anidbId) ??
@@ -1239,6 +1283,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         let releaseState = requestReleaseState(detail, scheduleAsOf);
         let monitoringKnown = detail.complete === true || releaseState === 'upcoming';
         const scheduledEpisodes = detail.episodes.map(episode => {
+          if (detail.kind === 'movie' && episode.type === 'Episode') {
+            const check = checkDatedFilmRelease(detail, episode, scheduleAsOf);
+            return {...episode, requestEligible:check?.state === 'authorized',
+              ...(check?.state==='held' ? {releaseHold:check.reason} : {})};
+          }
           if (episode.type === 'Special') return { ...episode,
             requestReleaseDate: storyExtraReleaseDate(detail, episode, scheduleAsOf) };
           if (detail.kind !== 'series' || episode.type !== 'Episode') return episode;
@@ -1326,12 +1375,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const specialCoverage = specials?.length ? {
           total: specials.length, verified: specials.filter(episode => verifiedIds.has(episode.id)).length,
         } : null;
+        const directory = input.page===1 && recentRegularEpisodes?.length>100 &&
+          !authoritativeRosterFallback ? rawDetailReader.episodeDirectory(detail.anidbId) : null;
+        const destinations = linkedEpisodes(detail.anidbId);
         const alternateEditions=describeNumberedEditions(sourceDetail,preferredEdition,verifiedIds);
         return { ...detail, originalTitle, releaseState, ...requestMode(),
           scheduleAsOf,
           ...(alternateEditions.length ? {alternateEditions} : {}),
           ...(regularSeason === null ? {} : { regularSeason }),
           ...(regularSchedule === null ? {} : { regularSchedule }),
+          ...(directory?.length ? {episodeDirectory:directory} : {}),
           ...(regularEpisodeGaps === null ? {} : { regularEpisodeGaps }),
           ...(savedRegularSeason === null ? {} : { savedRegularSeason, savedRegularSchedule }),
           ...(specialCoverage === null ? {} : { specialCoverage }),
@@ -1343,7 +1396,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const directStatus = directAvailability.getStatus(target);
           const title = titleChecks?.getTargetStatus(target).state;
           const file = fileProofs?.getCurrent(target);
-          return { ...episode, ...episodeDisplayAvailability({
+          return { ...episode, directLink: destinations.has(episode.id), ...episodeDisplayAvailability({
             direct: directStatus.state,
             directPresentation: directStatus.presentation,
             title, file: acquisitionProofs.get(episode.id) ?? file }) };

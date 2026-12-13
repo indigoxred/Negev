@@ -36,7 +36,7 @@ for(const viewport of ['375,812','1360,810'])test('manage devices, weekly date j
     const focused=document.activeElement.classList.contains('day-heading');
     location.hash='#/library';
     await until(()=>!by('view-library').hidden);
-    by('verified-only').checked=true;
+    if (by('verified-only')) throw Error('Library must always use verified results');
     by('library-query').value='fixture';
     by('library-search-button').click();
     await until(()=>by('library-search-results').dataset.complete==='true');

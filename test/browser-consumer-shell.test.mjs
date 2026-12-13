@@ -43,7 +43,7 @@ const dump = async (url, profile, captureName, viewport = '1440,900', virtualTim
   });
 });
 
-async function inspectMobile(url, profile, width = 390, posterOnly = false, trackedOnly = false) {
+async function inspectMobile(url, profile, width = 390, posterOnly = false, trackedOnly = false, desktopContinuation = false) {
   const child = spawn(browser, ['--headless=new', '--no-first-run',
     '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
@@ -106,9 +106,17 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
     };
     await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', {
-      width, height: 844, deviceScaleFactor: 1, mobile: !trackedOnly || width < 800,
+      width, height: desktopContinuation ? 900 : 844, deviceScaleFactor: 1, mobile: !desktopContinuation && (!trackedOnly || width < 800),
     });
     await send('Page.navigate', { url });
+    if (desktopContinuation) {
+      // Chromium's virtual-time dump can finish before IntersectionObserver
+      // delivers its first frame. Require an actual unassisted continuation.
+      await waitForPage("document.querySelectorAll('a.poster-card').length > 18", 'desktop Discover continuation');
+      const page = await send('Runtime.evaluate', { returnByValue: true,
+        expression: 'document.documentElement.outerHTML' });
+      return page.result.value;
+    }
     if (trackedOnly) {
       const evaluate = async expression => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value;
       const pointerClick = async selector => {
@@ -132,6 +140,11 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
       await waitForPage("document.querySelector('#airing-list button.result') && document.querySelector('#airing-season-list a.poster-card')",
         'initial Airing lists');
       await send('Runtime.evaluate', {expression:'document.fonts.ready',awaitPromise:true});
+      const calendarLabels = await evaluate(`[...document.querySelectorAll('#airing-list .result-copy small')]
+        .filter(el=>el.getClientRects().length)
+        .map(el=>({text:el.textContent,clipped:el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1}))`);
+      assert.ok(calendarLabels.length && calendarLabels.every(label=>!label.clipped && label.text.includes('scheduled')),
+        'weekly schedule dates and time labels must fit their cards');
       await pointerClick('#tracked-titles > summary');
       await waitForPage("document.querySelector('#tracked-titles[open] #tracked-titles-list a')?.textContent === 'Tracked fixture 1'",
         'open tracked panel and resolve its first title');
@@ -1876,8 +1889,8 @@ test('signed-in consumer routes render real shell with search, library and reque
       assert.match(season, /The Garden of Words/);
       assert.match(season, /18\+/);
       assert.match(season, /class="presence available">\d+ items? verified in Plex/);
-      const pageOne = await dump(`${base}/#/discover?year=2025&season=ALL`,
-        join(dir, 'page-one'));
+      const pageOne = await inspectMobile(`${base}/#/discover?year=2025&season=ALL`,
+        join(dir, 'page-one'), 1440, false, false, true);
       assert.equal((pageOne.match(/<a\b[^>]*class="poster-card"[^>]*href="#\/title\/[1-9]\d*"/g) ?? []).length,
         25, 'desktop Discover fills the short page ahead while browsing');
       assert.doesNotMatch(pageOne, /class="browse-page-marker/);

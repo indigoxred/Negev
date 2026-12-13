@@ -36,3 +36,10 @@ test('unknown, future and Special dates do not establish a pending-today regular
  assert.equal(reader.pendingToday(watch,[1,2,3,4,5,6,7]),null);
  }
 });
+
+test('uses the configured local day and rolls over at local midnight',()=>{
+ const local = {...progress, scheduledToday:{...progress.scheduledToday,timeZone:'Australia/Sydney'}};
+ const stage=nowMs=>requestPresentation(local,'series',{...options,nowMs}).stage;
+ assert.equal(stage(Date.UTC(2026,10,22,13)), "Waiting for today's episode");
+ assert.notEqual(stage(Date.UTC(2026,10,23,13)), "Waiting for today's episode");
+});

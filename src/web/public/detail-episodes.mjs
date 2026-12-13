@@ -88,6 +88,12 @@ export function createDetailEpisodeControls(view) {
     };
     const saveEpisode = async (episode, selection, description) => {
       if (!isCurrentDetail() || !state.user) return;
+      const confirmRequest = view.confirmRequest ?? globalThis.confirm?.bind(globalThis);
+      if (confirmRequest) {
+        const label = [item.title ?? data.title, description, episode.title].filter(Boolean).join(' · ');
+        if (!confirmRequest(label+'\n\nRequest only this entry with Auto-Pick? No other episodes or future seasons will be requested.')) return;
+        if (!isCurrentDetail() || !state.user || episode.availability==='available') return;
+      }
       const scope = { userId: state.user.id, anidbId: item.anidbId, selection };
       try {
         const requestKey = requestKeys.pending(scope);
@@ -130,7 +136,7 @@ export function createDetailEpisodeControls(view) {
         finally{if(v===revision)button.disabled=false}
       };
       host.append(button,output);
-      host.update=()=>{revision++;host.hidden=getEpisode()?.availability!=='available';output.textContent='';button.disabled=false};
+      host.update=()=>{revision++;host.hidden=getEpisode()?.availability!=='available'||getEpisode()?.directLink===false;output.textContent='';button.disabled=false};
       host.update();
       return host;
     }
@@ -144,6 +150,9 @@ export function createDetailEpisodeControls(view) {
       seriesRows?.refresh();
       for (const [episode, option] of optionsByEpisode) option.textContent = optionText(episode);
     };
+    const alternatives = element('section',undefined,'playable-alternatives');
+    alternatives.append(element('h3','Other playable entries'));
+    alternatives.hidden = true;
     const appendOptions = (episodes, page = data) => {
       for (const episode of episodes) {
         const airedRegular = series && episode.type === 'Episode' &&
@@ -154,6 +163,14 @@ export function createDetailEpisodeControls(view) {
         const promotional = classification.presentation === 'catalogue_only';
         if (seriesRows && !promotional && (episode.type === 'Episode' || episode.type === 'Special')) {
           seriesRows.append(episode, classification.presentation === 'other_special');
+          continue;
+        }
+        if (episode.type==='Other' && episode.availability==='available' && episode.directLink &&
+            !/\b(?:trailer|preview|commercial|opening|ending|promo|credits?)\b/i.test(episode.title??'')) {
+          const entry = element('div',undefined,'playable-alternate');
+          entry.append(element('span',episode.title || 'Other entry '+episode.number),plexChoice(()=>episode));
+          alternatives.append(entry);
+          alternatives.hidden=false;
           continue;
         }
         const option = element('option', optionText(episode));
@@ -222,6 +239,9 @@ export function createDetailEpisodeControls(view) {
         selectedId: Number(select.value), requestsOpen: data.requestsOpen,
       });
       const updateSelection = () => {
+        const status = selectedFilmState();
+        requestSelected.textContent = status === 'upcoming' ? 'Film not yet released'
+          : status === 'date_unknown' ? 'Release date unknown' : 'Request selected film entry';
         requestSelected.disabled = requesting ||
           selectedFilmState() !== 'requestable';
       };
@@ -254,8 +274,50 @@ export function createDetailEpisodeControls(view) {
       supplemental.hidden = supplementalGroups.size === 0;
     };
     syncGroups();
+    if (seriesRows && Array.isArray(data.episodeDirectory)) {
+      const form = element('form',undefined,'episode-paging');
+      const input = element('input');
+      input.type='number';input.min='1';input.required=true;
+      input.placeholder='Episode number';
+      input.setAttribute('aria-label','Episode number');
+      const go=element('button','Find episode','quiet');go.type='submit';
+      const output=element('div');
+      output.setAttribute('aria-live','polite');
+      let search=0;
+      const locateEpisode=async number=>{
+        const token=++search;
+        input.value=String(number);
+        output.replaceChildren();
+        const candidates=data.episodeDirectory.filter(entry=>entry[0]===number);
+        if(candidates.length!==1){output.textContent='No unique episode with that number.';return;}
+        const [,id,page]=candidates[0];
+        let row=seriesRows.locate(id);
+        if(!row){
+          output.textContent='Finding episode…';
+          try{
+            const response=await api('/api/catalogue/'+item.anidbId+'?page='+page);
+            if(!isCurrentDetail()||token!==search)return;
+            const episode=response.episodes?.find(ep=>ep.id===id&&ep.number===number&&ep.type==='Episode');
+            if(response.anidbId!==item.anidbId || response.page!==page || !episode) throw Error();
+            const result=createEpisodeRows({element,plexChoice,entryLabel,scheduleLabel,
+              availabilityLabel,checkAvailability,saveEpisode,isCurrentDetail,canCheck,
+              canSave:typeof data.restricted==='boolean'&&data.requestsOpen!==false,
+              requestEligible:ep=>!['airing','upcoming'].includes(data.releaseState)||scheduleLabel(ep).startsWith('Aired')});
+            result.append(episode);result.finishPage();
+            output.replaceChildren(result.sections[0]);
+            row=result.locate(id);
+          }catch{if(isCurrentDetail()&&token===search)output.textContent='Episode unavailable. Refresh the title and try again.';return;}
+        }
+        row.tabIndex=-1;row.focus();row.scrollIntoView({block:'center'});
+      };
+      view.locateEpisode=locateEpisode;
+      form.addEventListener('submit',event=>{event.preventDefault();void locateEpisode(Number(input.value))});
+      form.append(input,go);
+      advanced.append(form,output);
+    }
     if (seriesRows) advanced.append(...seriesRows.sections, supplemental);
     else advanced.append(element('summary', 'Film entries and extras'), check, supplemental);
+    panel.insertBefore(alternatives, relatedHeading ?? null);
     panel.insertBefore(advanced, relatedHeading ?? null);
     if (pager.nextPage !== null) {
       const more = element('button', 'Show more episodes');

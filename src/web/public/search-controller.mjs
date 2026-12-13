@@ -98,7 +98,7 @@ export function createSearchController({
     const current = () => token === state.searchToken && sessionResponses.isCurrent(session) &&
       location.hash === route;
     const results = byId(inLibrary ? 'library-search-results' : 'results');
-    const libraryOnly=!!(inLibrary&&globalThis.document?.getElementById?.('verified-only')?.checked);
+    const libraryOnly = Boolean(inLibrary);
     const previous = searchWindows.get(inLibrary);
     const preserveResults = previous?.session === session && previous.libraryOnly===libraryOnly && previous.query === query &&
       results.dataset.query === query && results.dataset.complete === 'true';

@@ -193,7 +193,7 @@
         </section>
         <section class="section" aria-labelledby="weekly-title"><div class="section-head"><h2 id="weekly-title" tabindex="-1">Titles scheduled this week</h2></div>
         <p class="muted">One entry per title, showing its earliest scheduled episode this week. Availability is checked separately.</p><div id="airing-state" class="muted"></div>
-        <nav id="week-days" class="request-actions" aria-label="Jump to day"></nav>
+        <nav id="week-days" aria-label="Jump to day"></nav>
         <div id="airing-list" class="poster-grid"><p class="muted">Loading this week's schedule…</p></div>
         </section>
       </section>
@@ -206,14 +206,25 @@
           </label>
           <button id="library-search-button" class="primary" type="button">Search</button>
         </div>
-        <label><input id="verified-only" type="checkbox"> Search verified Library titles only</label>
         <p id="library-state" class="muted" role="status"></p>
         <section id="library-search-section" class="section" hidden><div class="section-head"><h2>Search Negev’s Library</h2>
           <p>Matches use the same anime search as Discover. Only verified playable files count as in the library.</p></div>
           <div id="library-search-results" class="results poster-grid" aria-live="polite"></div>
-          <p><a id="search-all-catalogue" class="text-link" href="#/discover">Browse all catalogue matches →</a></p>
+          <p><a id="search-all-catalogue" class="text-link" href="#/discover">Search full catalogue →</a></p>
         </section>
         <div id="library-browse">
+          <div class="library-tools">
+            <label>Sort by <select id="library-sort">
+              <option value="id">Catalogue ID</option><option value="alpha">Alphabetical</option>
+              <option value="recent">Recently added</option></select></label>
+            <label>Show <select id="library-filter">
+              <option value="all">All titles</option><option value="complete">Complete</option>
+              <option value="partial">Partial</option><option value="airing">Airing</option>
+              <option value="film">Films</option><option value="series">Series</option>
+              <option value="ova">OVAs</option><option value="ona">ONAs</option>
+            </select></label>
+            <small id="added-info" hidden>Sorted by Plex addition date. Titles without a recorded date follow in alphabetical order.</small>
+          </div>
           <div id="library-list" class="empty-state">The public-library browse index is being prepared. Search results show verified library matches now.</div>
         </div>
       </section>
@@ -222,7 +233,7 @@
         <header class="page-head requests-page-head"><h1 id="requests-heading">Requests</h1>
           <p id="requests-description">Follow your anime requests.</p><button id="refresh-requests" class="quiet" type="button">Refresh</button></header>
         <div class="request-toolbar">
-        <form id="history-filter" class="request-actions">
+        <form id="history-filter">
           <label>Find requests <input type="search" name="query" maxlength="200" placeholder="Title or #request"></label>
           <label>Pick <select name="mode"><option value="">Any</option><option value="auto">Auto</option><option value="manual">Manual</option></select></label>
           <label>Status <select name="stage"><option value="">All</option>
@@ -265,7 +276,7 @@
         <p id="service-notice" class="notice">Negev is in preview. Sign in to see acquisition status.</p>
         <details id="service-status" class="panel"><summary>Service status and event history</summary>
           <button id="refresh-status" type="button">Refresh status</button><div id="status-details" aria-live="polite"></div>
-          <label>Event history <select id="event-category"><option value="">All</option>
+          <h3>Event history</h3><label>Category <select id="event-category"><option value="">All</option>
           <option value="account">account</option><option value="administration">administration</option><option value="acquisition">acquisition</option><option value="request">request</option><option value="storage">storage</option><option value="configuration">configuration</option></select></label>
           <div id="event-log"></div>
         </details>

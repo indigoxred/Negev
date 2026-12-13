@@ -510,6 +510,11 @@ byId('airing-view-mode').addEventListener('change', tracking.handleViewModeChang
 const historyFilter=document.getElementById('history-filter');
 if(historyFilter?.reset){
   const applyFilter=value=>{
+    if (state.focusedRequestId) {
+      history.replaceState(history.state, '', '#/requests');
+      state.focusedRequestId = null;
+      byId('request-focus').hidden = true;
+    }
     state.requestFilter=value;state.requestReturn=null;
     byId('filter-note').hidden=!value;
     invalidateRequestResponses();loadRequests();
@@ -522,6 +527,14 @@ if(historyFilter?.reset){
   historyFilter.onreset=()=>{if(state.requestFilter)applyFilter(null)};
 }
 byId('refresh-requests').addEventListener('click', () => { void loadRequests(); });
+for (const id of ['library-sort','library-filter']) {
+  const control = document.getElementById(id);
+  if (control) control.onchange=()=>{
+    byId('added-info').hidden = byId('library-sort').value!=='recent';
+    browse.leaveLibraryVisit();
+    void loadLibrary(false,null,{freshNavigation:true});
+  };
+}
 byId('refresh-library').addEventListener('click', browse.handleLibraryRefresh);
 byId('more-requests').addEventListener('click', () => { void loadRequestView('history', true); });
 byId('more-preparations').addEventListener('click', () => { void loadPreparations(false, true); });
@@ -603,11 +616,6 @@ const search = createSearchController({ displayPacer,
   state
 });
 const { classifySearchCards, submitInlineSearch, handleSearchSubmit } = search;
-const verifiedOnly=document.getElementById('verified-only');
-if(verifiedOnly)verifiedOnly.onchange=()=>{
-  const route=parseConsumerRoute(location.hash);
-  if(route.page==='library'&&route.query)void search.loadRoutedSearch(route.query,'library');
-};
 // Shows a one-time link with a Copy button. The link is only shown here; the
 // server keeps just a digest, so it cannot be displayed again later.
 // `session` is sessionResponses.current() from before the request: a link

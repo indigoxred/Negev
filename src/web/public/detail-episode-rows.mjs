@@ -48,7 +48,36 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
   }
 
   function refresh() { for (const row of rows) renderRow(row); }
+  let page = 0;
+  const paging = element('div', undefined, 'episode-paging');
+  const previous = element('button','Previous episodes','quiet');
+  const next = element('button','Next episodes','quiet');
+  const indicator = element('span');
+  previous.type = next.type = 'button';
+  paging.append(previous,indicator,next);
+  paging.hidden = true;
+  regular.append(paging);
+  function showPage(index) {
+    const all = ordered.get(regularList);
+    page = Math.min(Math.max(index,0),Math.max(0,Math.ceil(all.length/100)-1));
+    const visible = all.slice(page*100,page*100+100);
+    if (all.length > 100) regularList.replaceChildren(...visible.map(entry=>entry.row));
+    paging.hidden = all.length <= 100;
+    previous.disabled = page===0;
+    next.disabled = page*100+100 >= all.length;
+    indicator.textContent = `${page*100+1}–${page*100+visible.length} of ${all.length} loaded`;
+  }
+  previous.addEventListener('click',()=>showPage(page-1));
+  next.addEventListener('click',()=>showPage(page+1));
+  function locate(id) {
+    const entries = ordered.get(regularList);
+    const index = entries.findIndex(entry=>entry.episode.id===id);
+    if(index<0)return null;
+    showPage(Math.floor(index/100));
+    return entries[index].row;
+  }
   function finishPage() {
+    showPage(Math.floor((ordered.get(regularList).length-1)/100));
     regular.hidden = regularList.children.length === 0;
     extras.hidden = extrasList.children.length === 0;
     other.hidden = otherList.children.length === 0;
@@ -78,7 +107,14 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
 
     const special = episode.type === 'Special';
     let request;
-    if (canSave) {
+    if (episode.existingRequest?.requestId > 0) {
+      const {requestId,state} = episode.existingRequest;
+      const label = state === 'import_identity_waiting' ? 'Waiting for registration'
+        : state === 'review_needed' ? 'Needs review' : 'Requested';
+      const link = element('a', label+' · View request #'+requestId, 'text-link');
+      link.href = requestRoute(requestId);
+      actions.append(link);
+    } else if (canSave) {
       request = element('button', special ? 'Request Special' : 'Request episode', 'quiet');
       request.type = 'button';
       request.setAttribute('aria-label', `Request ${title}`);
@@ -114,11 +150,12 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
         if (compare(entries[middle].episode, episode) <= 0) low = middle + 1;
         else high = middle;
       }
-      list.insertBefore(row, entries[low]?.row ?? null);
+      const before = entries[low]?.row;
+      list.insertBefore(row, before?.parentNode===list ? before : null);
       entries.splice(low, 0, entry);
     }
     rows.push(entry);
   }
 
-  return { sections: [regular, extras, other], append, finishPage, refresh };
+  return { sections: [regular, extras, other], append, finishPage, refresh, locate };
 }

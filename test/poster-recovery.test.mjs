@@ -30,3 +30,26 @@ test('real missing artwork is not retried and invalid far-future cooldowns canno
   const date=fixture(503,'Thu, 01 Jan 1970 00:01:31 GMT');await date.events.error();assert.equal(date.delay,90000);
   const available=fixture(200,null);await available.events.error();assert.equal(available.delay,0);available.run();assert.equal(available.writes,1);
 });
+
+test('60 nearby posters prioritize the visible row and never exceed four reads',async()=>{
+ const {createPosterQueue}=await import('../src/web/public/poster-recovery.mjs');
+ let deliver;
+ const enqueue=createPosterQueue({height:()=>700,Observer:class {
+   constructor(fn){deliver=fn} observe(){} unobserve(){}
+ }});
+ const cards=Array.from({length:60},(_,i)=>{
+   const node={isConnected:true,getBoundingClientRect(){},getAttribute(){return this.src},
+     addEventListener(type,fn){this[type]=fn}};
+   enqueue(node,'/poster/'+i);
+   return node;
+ });
+ deliver(cards.map((target,i)=>({target,isIntersecting:true,boundingClientRect:{top:i<56?750:50,bottom:800}})));
+ assert.equal(cards.filter(x=>x.src).length,4);
+ assert.ok(cards.slice(-4).every(x=>x.src));
+ const done=new Set();
+ while(done.size<60){
+   const pending=cards.filter(x=>x.src&&!done.has(x));
+   assert.ok(pending.length>0&&pending.length<=4);
+   pending.forEach(node=>{done.add(node);node.load()});
+ }
+});
