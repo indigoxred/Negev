@@ -373,6 +373,45 @@ export function openAccountLedger(dbPath, { now = Date.now } = {}) {
       if (touched) touchSession.run(at, idHash);
       return { ...publicUser(row), sessionTouched: touched };
     },
+    devices(identity){
+      if(!validSessionId(identity.sessionId)||!this.getSessionUser(identity))return null;
+      const at=now(),current=digest(identity.sessionId);
+      return db.prepare('SELECT * FROM user_sessions WHERE user_id=? ORDER BY last_seen_ms DESC')
+        .all(identity.userId).filter(row=>!sessionExpired(row,at)).map(row=>({
+          key:digest('device:'+row.id_hash),current:row.id_hash===current,
+          created:row.created_ms,lastSeen:row.last_seen_ms
+        }));
+    },
+    disconnect(identity,key){
+      return transact(()=>{
+        const devices=this.devices(identity);
+        if(!devices)return false;
+        const own=digest(identity.sessionId);
+        if(key==='others'){
+          db.prepare('DELETE FROM user_sessions WHERE user_id=? AND id_hash<>?').run(identity.userId,own);
+          return true;
+        }
+        if(!devices.some(d=>!d.current&&d.key===key))return false;
+        const other=db.prepare('SELECT id_hash FROM user_sessions WHERE user_id=? AND id_hash<>?')
+          .all(identity.userId,own).find(row=>digest('device:'+row.id_hash)===key);
+        return !!other&&deleteSession.run(other.id_hash).changes===1;
+      });
+    },
+    async changePassword(identity,current,password){
+      if(!validSessionId(identity.sessionId)||!validPassword(password)||current===password)return false;
+      const user=this.getSessionUser(identity);
+      if(!user||(await this.authenticate({username:user.username,password:current}))?.id!==user.id)return false;
+      const salt=randomBytes(16).toString('hex');
+      const hash=await boundedPasswordHash(password,salt);
+      if(!hash)return false;
+      return transact(()=>{
+        if(!this.getSessionUser(identity))return false;
+        updatePassword.run(salt,hash,user.id);
+        deleteUserSessions.run(user.id);
+        dropOpenResets.run(user.id);
+        return true;
+      });
+    },
     createSession({ userId }) {
       if (!validId(userId)) throw new TypeError('Invalid user ID');
       const at = now();

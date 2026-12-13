@@ -1277,3 +1277,31 @@ test('admin review preserves safe attempt and file guidance without exposing pat
     user={...user,role:'user'};assert.equal((await read()).statusCode,403);
   }finally{await app.close()}
 });
+
+test('two real cookies, scoped device revocation, password change and protected status',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'devices-'));
+ const accounts=openAccountLedger(path.join(dir,'state.sqlite'));
+ const events=[];
+ const app=await buildUserApp({accounts,operations:{record:(...e)=>events.push(e),overview:()=>({ok:true})},
+   submitRequest:async()=>null,readRequest:()=>null,sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false});
+ try{
+  const creds={username:'Owner',password:'first password'};
+  await accounts.bootstrapAdmin(creds);
+  async function login(){
+    const r=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:creds});
+    assert.equal(r.statusCode,200);
+    const cookie=r.headers['set-cookie'].split(';')[0];
+    const get=url=>app.inject({url,headers:{cookie}});
+    const csrf=(await get('/api/session')).json().csrfToken;
+    return {get,post:(url,payload)=>app.inject({method:'POST',url,headers:{origin,cookie,'x-negev-csrf':csrf},payload})};
+  }
+  const a=await login(),b=await login();
+  const other=(await a.get('/api/account/devices')).json().devices.find(x=>!x.current);
+  assert.equal((await a.post('/api/account/disconnect',{key:other.key})).statusCode,200);
+  assert.equal((await b.get('/api/admin/status')).statusCode,401);
+  assert.equal((await a.get('/api/admin/status')).statusCode,200);
+  assert.equal((await a.post('/api/account/password',{current:creds.password,password:'second password'})).statusCode,204);
+  assert.equal((await a.get('/api/account/devices')).statusCode,401);
+  assert.ok(!JSON.stringify(events).includes('first password'));
+ }finally{await app.close();accounts.close();await rm(dir,{recursive:true,force:true})}
+});

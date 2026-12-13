@@ -350,7 +350,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   // Authorize again after provider awaits. History keeps cancellation identity
   // and pagination even when a title's metadata becomes inaccessible.
   app.addHook('onSend', async (request, reply, payload) => {
-    if (!request.negevUser || request.routeOptions.url === '/api/logout') return payload;
+    if (!request.negevUser || request.routeOptions.url === '/api/logout' || request.routeOptions.url==='/api/account/password'&&reply.statusCode===204) return payload;
     let user = currentUser(request);
     if (!user) return reply.statusCode < 400 ? deniedPayload(reply, 401) : payload;
     reply.header('X-Negev-Adult-Allowed', String(user.adultAllowed === true));
@@ -1248,6 +1248,29 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   // ends every other session for the account. A cookie issued before
   // per-device sessions has no server record, so it can only be ended by
   // revoking all of the account's sessions, as before.
+  const identity=req=>({userId:req.negevUser.id,version:sessionFor(req).get('version'),sessionId:sessionFor(req).get('sid')});
+  app.get('/api/account/devices',{preHandler:requireUser},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const devices=accounts.devices?.(identity(req));
+    return devices?{devices}:reply.code(409).send({error:'Sign in again to manage devices'});
+  });
+  app.post('/api/account/disconnect',{preHandler:writeGuards},async(req,reply)=>{
+    if(!allowedBody(req.body,['key'])||!accounts.disconnect(identity(req),req.body.key))
+      return reply.code(409).send({error:'Refresh your device list'});
+    return {state:'disconnected'};
+  });
+  app.post('/api/account/password',{preHandler:writeGuards,config:{rateLimit:authRate}},async(req,reply)=>{
+    if(!allowedBody(req.body,['current','password'])||
+       !await accounts.changePassword(identity(req),req.body.current,req.body.password))
+      return reply.code(400).send({error:'Check your current password and use a different password of 12–128 bytes.'});
+    sessionFor(req).delete();
+    return reply.code(204).send();
+  });
+  if(operations)app.get('/api/admin/status',{preHandler:requireUser},async(req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    if(req.negevUser.role!=='admin')return reply.code(403).send({error:'Admin required'});
+    return operations.overview();
+  });
   app.post('/api/logout', { preHandler: writeGuards }, async (request, reply) => {
     const body = request.body ?? {};
     if (!allowedBody(body, ['everywhere']) ||

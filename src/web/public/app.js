@@ -1,3 +1,4 @@
+import { mountManagement } from './management.mjs';
 import { createSessionController } from './session-controller.mjs';
 import { createRouteFocus } from './route-focus.mjs';
 import { createStartupDiagnostics } from './startup-diagnostics.mjs';
@@ -687,6 +688,7 @@ const session = createSessionController({
   updateRequestScopeButtons: (...args) => updateRequestScopeButtons(...args)
 });
 const { showSession, clearWorkspace, refreshSession } = session;
+mountManagement({api,sessionResponses,byId,clearWorkspace,message});
 const startupDiagnostics = createStartupDiagnostics();
 void refreshSession().finally(() => startupDiagnostics.finish(state.user ? 'signed_in' :
   byId('auth').hidden ? 'retry' : 'signed_out'));

@@ -1,3 +1,30 @@
+import {recoveryMetrics} from './process-shoko-rescan.mjs';
+import pkg from '../../package.json' with {type:'json'};
+
+export function observeProviders(send,origins,ops){
+  const reports={};
+  const fetchImpl=async(...args)=>{
+    let key;
+    try{
+      const url=new URL(args[0]?.url??args[0]);
+      key=Object.keys(origins).find(k=>origins[k]&&new URL(origins[k]).origin===url.origin);
+    }catch{}
+    const save=state=>{
+      if(!key)return;
+      reports[key]={state,at:Date.now()};
+    };
+    try{
+      const result=await send(...args);
+      save(result.ok?'responding':'degraded');
+      return result;
+    }catch(e){save('unavailable');throw e}
+  };
+  ops.providers=()=>Object.entries(origins).map(([name,url])=>{
+    const last=reports[name];
+    return {name,state:!url?'disabled':!last?'unknown':Date.now()-last.at>900000?'stale':last.state,at:last?.at};
+  });
+  return fetchImpl;
+}
 import {stat,statfs,realpath,readFile} from 'node:fs/promises';
 
 export function capacity(sample,required,now,pure){
@@ -79,10 +106,27 @@ export function operations(db){
       return db.prepare('SELECT * FROM operational_events WHERE (? IS NULL OR category=?) ORDER BY id DESC LIMIT 100')
         .all(category||null,category||null);
     },
-    configure(roots,pure){config={roots,pure}},
+    overview(){
+      const count=table=>db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)?
+        db.prepare("SELECT count(*) n FROM "+table+" WHERE state='held' AND next_due_ms IS NULL AND reason<>'private_replaced'").get().n:0;
+      const storage=this.storage();
+      return {version:pkg.version,revision:/^[a-f0-9]{40}$/.test(process.env.NEGEV_BUILD_REVISION)?process.env.NEGEV_BUILD_REVISION:null,
+        database:db.prepare('SELECT count(*) n FROM users').get()?'readable':'unknown',
+        providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
+        holds:count('start_checks')+count('pure_move_publish_checks')+count('handoff_publish_checks'),
+        backup:db.prepare("SELECT at,outcome FROM operational_events WHERE category='configuration' AND action='restore_test' ORDER BY id DESC LIMIT 1").get()??null,
+        progress:db.prepare("SELECT at,action,outcome FROM operational_events WHERE category='acquisition' AND outcome IN ('done','published_observed','torrent_observed','prepared') ORDER BY id DESC LIMIT 1").get()??null};
+    },
+    configure(roots,pure){
+      config={roots,pure};
+      void this.sample();
+      this.timer=setInterval(()=>{if(!this.pending)void this.sample()},300000);
+      this.timer.unref();
+    },
     async sample(){
       if(!config)return null;
-      try{return latest=await sample(config.roots)}catch{return latest=null}
+      this.pending=true;
+      try{return latest=await sample(config.roots)}catch{return latest=null}finally{this.pending=false}
     },
     check(id,reading){
       if(!config)return null;

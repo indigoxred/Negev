@@ -17,6 +17,7 @@ import { openAcquisitionRequestQueue } from '../acquisition/acquisition-request-
 import { openPendingTitleLedger } from '../requests/pending-title-ledger.mjs';
 import { createPendingTitleWorker } from '../requests/pending-title-worker.mjs';
 import { openRequestProgress } from '../requests/request-progress.mjs';
+import { observeProviders } from '../acquisition/operations.mjs';
 import { openAcquisitionLedger } from '../acquisition/acquisition-ledger.mjs';
 import { openHandoffLedger } from '../acquisition/handoff-ledger.mjs';
 import { openPureMoveLedger } from '../acquisition/pure-move-ledger.mjs';
@@ -256,6 +257,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     requests = openRequestLedger(dbPath, { independentExtraRequests: true });
     pendingTitles = openPendingTitleLedger(dbPath);
     acquisitions = openAcquisitionLedger(dbPath);
+    const monitored={Shoko:shokoBaseUrl,Plex:plex?.plexBaseUrl,Prowlarr:prowlarr?.baseUrl,qBittorrent:null};
+    fetchImpl=observeProviders(fetchImpl,monitored,acquisitions.operations);
     if (prowlarr) candidateChecks = openCandidateCheckCache(dbPath, { now });
     handoffs = openHandoffLedger(dbPath);
     if (acquisition?.pureMode === true) pureMoves = openPureMoveLedger(dbPath);
@@ -1707,6 +1710,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           releaseProviders = { qbBaseUrl, sessionGate, stagingHostPath,
             qbitStagingRoot, verifyStagingRoot };
         }
+        monitored.qBittorrent=qbBaseUrl;
         acquisitions.operations.configure([stagingHostPath,holdingRoot,importRoot],pureMode);
         acquisitionRuntime = openAcquisitionRuntime({ enabled: true,
           readinessGate:()=>recent && recent.getBaselineState()!=='ready'?{state:'held',reason:'recent_baseline_required'}:{state:'ready'},

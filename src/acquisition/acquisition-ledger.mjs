@@ -2218,7 +2218,7 @@ export function openAcquisitionLedger(dbPath) {
         expectedHash: row.expected_hash, torrentHash: row.torrent_hash,
         ...(rejection ? { rejectionReason: rejection.reason } : {}) } : null;
     },
-    close() { db.close(); },
+    close() { clearInterval(ops.timer);db.close(); },
   };
 }
 
