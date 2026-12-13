@@ -118,6 +118,14 @@ export async function readBoundedBytes(response, maxBytes) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   return bytes;
 }
+const observers=new WeakMap();
+export function observeJsonFailure(response,onFailure){
+  observers.set(response,onFailure);
+}
+export function malformedResponse(response){
+  observers.get(response)?.();
+}
 export async function readBoundedJson(response, maxBytes) {
-  return JSON.parse(await readBoundedText(response, maxBytes));
+  try{return JSON.parse(await readBoundedText(response, maxBytes));}
+  catch(error){malformedResponse(response);throw error;}
 }

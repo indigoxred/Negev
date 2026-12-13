@@ -60,6 +60,9 @@ test('an exact request history link retains the existing owner and admin boundar
     assert.equal((await read('requestId=999')).statusCode,404);
     assert.equal((await read('requestId=1&scope=all')).statusCode,403);
     assert.equal((await read('requestId=1e2')).statusCode,400);
+    assert.equal((await read('query=secret')).json().items.length,0);
+    assert.equal((await read('stage=bogus')).statusCode,400);
+    assert.equal((await read('mode=manual&scope=all')).statusCode,403);
   }finally{await app.close();}
 });
 
@@ -1304,4 +1307,24 @@ test('two real cookies, scoped device revocation, password change and protected 
   assert.equal((await a.get('/api/account/devices')).statusCode,401);
   assert.ok(!JSON.stringify(events).includes('first password'));
  }finally{await app.close();accounts.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('operational pages use exclusive cursors and enforce admin role on every read',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {operations}=await import('../src/acquisition/operations.mjs');
+ const db=new DatabaseSync(':memory:'),ops=operations(db);
+ const user={id:7,username:'Owner',role:'admin',sessionVersion:1,adultAllowed:true};
+ const accounts={authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false};
+ const app=await buildUserApp({accounts,operations:ops,submitRequest:async()=>null,readRequest:()=>null,sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false});
+ try{
+ const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Owner',password:'long-passphrase'}});
+ const cookie=login.headers['set-cookie'].split(';')[0];
+ const read=s=>app.inject({url:'/api/admin/events?category=storage'+s,headers:{cookie}});
+ for(let i=0;i<120;i++)ops.record('storage','waiting',null,i,'storage_low');
+ const first=(await read('')).json();assert.equal(first.events.length,100);
+ ops.record('storage','waiting',null,121,'storage_low');
+ const second=(await read('&before='+first.next)).json();assert.equal(second.events.length,20);
+ assert.equal(second.next,null);assert.equal((await read('&before=0')).statusCode,400);
+ user.role='member';assert.equal((await read('&before='+first.next)).statusCode,403);
+ }finally{await app.close();db.close()}
 });

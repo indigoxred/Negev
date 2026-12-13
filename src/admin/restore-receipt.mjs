@@ -27,7 +27,7 @@ export function record(root,{fields,signature},expected){
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='operational_events'").get())throw Error('Missing audit log');
     db.prepare(`INSERT INTO operational_events(at,category,action,outcome)
       SELECT ?,'configuration','restore_test','verified'
-      WHERE NOT EXISTS(SELECT 1 FROM operational_events WHERE action='restore_test' AND at>=?)`)
+      WHERE NOT EXISTS(SELECT 1 FROM maintenance_status WHERE action='restore_test' AND at>=?)`)
       .run(fields[2],fields[2]);
   }finally{db.close()}
 }

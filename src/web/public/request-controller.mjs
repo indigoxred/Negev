@@ -5,27 +5,7 @@ import { watchingNextAirLabel } from './episode-schedule.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 import { renderSeasonExtrasReceipt } from './season-extras-receipt.mjs';
 
-export function matchesRequest(item,filter){
-  if(!filter)return true;
-  const {query,mode,stage}=filter;
-  const p=item.progress??{};
-  if(query&&![item.title,item.englishTitle,'#'+item.id].some(t=>t?.toLowerCase().includes(query)))return false;
-  if(mode&&(item.metadataHidden||(item.releaseSelection?.mode??'auto')!==mode))return false;
-  const cancelled=item.status==='cancelled';
-  const ready=p.targetCount>0&&p.publicAvailability==='verified_recently'&&p.publicVerifiedTargets===p.targetCount;
-  switch(stage){
-    case 'paused':return !!item.monitoring?.paused;
-    case 'cancelled':return cancelled;
-    case 'ready':return !cancelled&&ready;
-    case 'selection':return !cancelled&&requestNeedsReleaseChoice(item);
-    case 'registration':return !cancelled&&p.state==='import_identity_waiting';
-    case 'attention':return !cancelled&&(p.reviewRequired||p.state==='review_needed');
-    case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
-    case 'processing':return !cancelled&&!ready&&(/private|import|identity/.test(p.state)||p.completionChecking);
-    case 'pending':return !cancelled&&!ready;
-    default:return true;
-  }
-}
+export { matchesRequest } from './request-match.mjs';
 
 const requestDateFormat = new Intl.DateTimeFormat(undefined, {
   year: 'numeric', month: 'short', day: 'numeric',
@@ -115,17 +95,43 @@ export function createRequestController({ api, byId, element, message, posterIma
     retained.loaded = true;
   }
 
-  function updatePlexLink(actions, item, presentation) {
-    const existing = actions.querySelector('.request-plex-link');
-    if (item.metadataHidden || !state.plexWebUrl || presentation.stage !== 'Ready to watch') {
-      existing?.remove();
-      return;
+  function updatePlexLink(actions,item){
+    actions.querySelector('.request-plex-link')?.remove();
+    if(item.metadataHidden||item.status==='cancelled')return;
+    const ids=[...new Set(item.playableIds??[])].filter(id=>item.episodeIds?.includes(id));
+    if(!ids.length)return;
+    const epoch=sessionResponses.current();
+    const host=element('div',undefined,'request-plex-link');
+    const output=element('div');output.setAttribute('aria-live','polite');
+    let id=ids[0],revision=0;
+    if(ids.length>1){
+      const select=element('select');select.setAttribute('aria-label','Playable episodes for request #'+item.id);
+      for(const key of ids){
+        const option=element('option',item.episodeLabels?.[key]??'AniDB episode '+key);
+        option.value=String(key);select.append(option);
+      }
+      select.addEventListener('change',()=>{id=Number(select.value);revision++;output.replaceChildren();button.disabled=false});
+      host.append(select);
     }
-    const link = existing ?? element('a', 'Open in Plex', 'text-link request-plex-link');
-    link.href = state.plexWebUrl;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    if (!existing) actions.append(link);
+    const button=element('button','Find in Plex','quiet');button.type='button';
+    button.addEventListener('click',async()=>{
+      if(!ids.includes(id)||!sessionResponses.isCurrent(epoch))return;
+      const seq=++revision,valid=()=>revision===seq&&sessionResponses.isCurrent(epoch);
+      button.disabled=true;output.textContent='Finding verified entries…';
+      try{
+        const data=await api('/api/catalogue/'+item.anidbId+'/play/'+id);
+        if(!valid())return;
+        output.replaceChildren();
+        if(!data.destinations?.length||data.destinations.some(set=>!Array.isArray(set)||!set.length))throw Error();
+        data.destinations.forEach((set,i)=>set.forEach((href,j)=>{
+          const label=(data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex');
+          const link=element('a',label,'text-link');
+          link.href=href;link.target='_blank';link.rel='noopener noreferrer';output.append(link);
+        }));
+      }catch{if(valid())output.textContent='No current Plex link. Refresh requests.'}
+      finally{if(valid())button.disabled=false}
+    });
+    host.append(button,output);actions.append(host);
   }
 
   async function loadRequestView(view, append = false, silent = false) {
@@ -182,9 +188,9 @@ export function createRequestController({ api, byId, element, message, posterIma
       ((watching || state.requestHistoryExpanded) ? retained.oldestId : null) : null;
     try {
       const url = `/api/requests?view=${focused?'all':view}&scope=${scope}`;
-      const page = await readPages(filter?url+'&limit=50':url, focused ? `&requestId=${focused}` : suffix,
-        filter?0:through, isCurrent, beforeId);
-      if(filter&&page)page.items=page.items.filter(item=>matchesRequest(item,filter));
+      const params=filter?'&limit=50&'+new URLSearchParams(filter):'';
+      const page = await readPages(url+params, focused ? `&requestId=${focused}` : suffix,
+        through, isCurrent, beforeId);
       if (!page || !isCurrent()) return;
       // Read at commit time: respect sections toggled while the poll was pending.
       const openDetails = loaded && !append ? expandedRequestDetails(list) : new Map();
@@ -199,8 +205,9 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (!append) {
         list.replaceChildren();
       }
-      if (!watching && !append && page.items.length === 0) {
-        list.append(element('p', filter?'No matching requests.':'No finished or one-time requests yet. Search for an anime to begin.', 'muted'));
+      list.querySelector('.history-empty')?.remove();
+      if (!watching && !list.querySelector('.request-row') && page.items.length === 0) {
+        list.append(element('p', filter?(page.nextBeforeId?'No match in this page. Show older requests to continue.':'No matching requests.'):'No finished or one-time requests yet. Search for an anime to begin.', 'muted history-empty'));
       }
       for (const item of page.items) {
         if (loadedIds?.has(item.id)) continue;
@@ -771,7 +778,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   function refreshVisibleRequests() {
     if (!state.user || state.routePage !== 'requests') return;
     refreshRequestStatusAges();
-    if (document.hidden||state.requestFilter) return;
+    if (document.hidden||state.requestFilter||document.querySelector?.('.request-plex-link a, .request-plex-link :focus')) return;
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };

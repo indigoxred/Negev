@@ -584,3 +584,34 @@ test('pausing leaves explicit targets alone, resume only or catch up after resta
  assert.deepEqual(two.advanceAiring(observation).addedEpisodeIds,[1003]);
  }finally{two.close()}
 }));
+
+for(const mode of ['resume','catch-up']) test('completed watch closes after '+mode+' without losing explicit selections',async()=>withPath(async dbPath=>{
+ let l=openRequestLedger(dbPath);
+ const {requestId}=l.submit({requesterId:7,requestKey:'completion',intent,nowMs:1000});
+ const detail={state:'details',anidbId:1234,kind:'series',complete:true,total:4,episodes:[1,2,3,4].map(i=>({id:1000+i,type:'Episode',airDate:'2026-01-0'+i}))};
+ detail.episodeCount=4;
+ const advance=()=>l.advanceAiring({requestId,detail,releaseState:'completed',today:'2026-01-04'});
+ const control={requestId,requesterId:7,today:'2026-01-03'};
+ try{
+ for(const rev of [0,2]){
+ assert.equal(l.setMonitoring({...control,action:'pause',revision:rev}).state,'paused');
+ assert.equal(advance().watchClosed,false);
+ assert.equal(l.setMonitoring({...control,action:mode,revision:rev+1}).state,'watching');
+ }
+ if(mode==='resume'){
+ delete detail.episodes[2].airDate;
+ assert.equal(advance().watchClosed,false);
+ detail.episodes[2].airDate='2026-01-03';
+ }
+ l.close();l=openRequestLedger(dbPath);
+ assert.equal(advance().watchClosed,true);
+ assert.deepEqual(l.getRequest(requestId).episodeIds,mode==='resume'?[1001,1002,1004]:[1001,1002,1003,1004]);
+ assert.equal(advance().reason,'watch_closed');
+ assert.equal(l.listRequests({requesterId:7,view:'watching'}).items.length,0);
+ assert.equal(l.listRequests({requesterId:7,view:'history'}).items[0].watchClosed,true);
+ if(mode==='resume'){
+ const skipped=l.submit({requesterId:7,requestKey:'skipped',intent:{...intent,monitorFuture:false,episodeIds:[1003]},nowMs:2000});
+ assert.deepEqual(l.getRequest(skipped.requestId).episodeIds,[1003]);
+ }
+ }finally{l.close()}
+}));

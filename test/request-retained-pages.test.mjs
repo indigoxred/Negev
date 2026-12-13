@@ -291,7 +291,7 @@ for (const view of ['watching', 'preparing']) {
   });
 }
 
-test('ready requests link to the configured Plex app and hidden or unconfirmed requests do not', async () => {
+test('ready requests resolve only verified Plex destinations and hidden or unconfirmed requests do not', async () => {
   const f = fixture();
   f.state.plexWebUrl = 'https://plex.example.test/web/';
   const load = async () => {
@@ -299,19 +299,21 @@ test('ready requests link to the configured Plex app and hidden or unconfirmed r
     const progress = { state: 'saved', targetCount: 1, publicVerifiedTargets: 1,
       publicAvailability: 'verified_recently' };
     f.calls.shift().resolve(page([
-      requestItem(3, 'Verified', { progress }),
+      requestItem(3, 'Verified', { progress, playableIds:[1001] }),
       requestItem(2, 'Hidden', { progress, metadataHidden: true }),
       requestItem(1, 'Waiting'),
     ]));
     await pending;
-    return f.byId('request-list').querySelectorAll('a').filter(link => link.textContent === 'Open in Plex');
+    return f.byId('request-list').querySelectorAll('button').filter(link => link.textContent === 'Find in Plex');
   };
   const links = await load();
   assert.equal(links.length, 1);
-  assert.equal(links[0].href, f.state.plexWebUrl);
-  assert.equal(links[0].rel, 'noopener noreferrer');
-  f.state.plexWebUrl = null;
-  assert.equal((await load()).length, 0);
+  const pending=links[0].click();
+  const call=f.calls.shift();assert.equal(call.url,'/api/catalogue/42/play/1001');
+  const target=f.state.plexWebUrl+'#!/server/abc/details?key=%2Flibrary%2Fmetadata%2F123';
+  call.resolve({destinations:[[target,target+'4'],[target+'5']]});await pending;
+  const parts=f.byId('request-list').querySelectorAll('a').filter(a=>a.href?.startsWith(target));
+  assert.equal(parts.length,3);assert.equal(parts[0].rel,'noopener noreferrer');
 });
 
 test('expanded history adds and removes the Plex link as playback verification changes', async () => {
@@ -320,7 +322,7 @@ test('expanded history adds and removes the Plex link as playback verification c
   const ready = { state: 'saved', targetCount: 1, publicVerifiedTargets: 1,
     publicAvailability: 'verified_recently' };
   const entries = Array.from({ length: 21 }, (_, offset) => requestItem(21 - offset, 'Title ' + offset));
-  const link = () => f.byId('request-list').querySelectorAll('a').find(a => a.textContent === 'Open in Plex');
+  const link = () => f.byId('request-list').querySelectorAll('button').find(a => a.textContent === 'Find in Plex');
   let pending = f.controller.loadRequestView('history');
   f.calls.shift().resolve(page(entries.slice(0, 20), 2)); await pending;
   pending = f.controller.loadRequestView('history', true);
@@ -329,8 +331,8 @@ test('expanded history adds and removes the Plex link as playback verification c
   assert.equal(link(), undefined);
 
   pending = f.controller.loadRequestView('history', false, true);
-  f.calls.shift().resolve(page([{ ...entries[0], progress: ready }, ...entries.slice(1)])); await pending;
-  assert.equal(link()?.href, f.state.plexWebUrl);
+  f.calls.shift().resolve(page([{ ...entries[0], playableIds:[1001], progress: ready }, ...entries.slice(1)])); await pending;
+  assert.ok(link());
 
   pending = f.controller.loadRequestView('history', false, true);
   f.calls.shift().resolve(page(entries)); await pending;
@@ -368,4 +370,11 @@ test('a clicked older page still loads from the retained cursor when its refresh
   f.calls.shift().resolve(historyPage(20, 1, null));
   await settle();
   assert.equal(historyRows(f).length, 60);
+});
+
+test('history sends filters and stops after a bounded server page',async()=>{
+ const f=fixture();f.state.requestFilter={query:'needle',mode:'manual',stage:'paused'};
+ const p=f.controller.loadRequestView('history');const first=f.calls.shift();
+ assert.match(first.url,/query=needle/);first.resolve(page([],30));await p;
+ assert.equal(f.calls.length,0);assert.equal(f.state.nextBeforeId.history,30);
 });

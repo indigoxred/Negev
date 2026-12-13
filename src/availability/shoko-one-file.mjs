@@ -1,7 +1,7 @@
 import { localRangeRelease, normalizeShokoCoverage } from './shoko-coverage.mjs';
 import { createHash } from 'node:crypto';
 import {normalizeManagedRelativePath} from './shoko-folder-path.mjs';
-import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
+import { cancelResponseBody, malformedResponse, readBoundedJson } from '../http/bounded-response.mjs';
 import { normalizeShokoFile } from './shoko-file-page.mjs';
 import { matchingShokoReleaseReferences, normalizeShokoFileCandidate } from './shoko-file-candidate.mjs';
 
@@ -32,6 +32,7 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
     }
     const raw=await readBoundedJson(response,100_000);
     const item = normalizeShokoFile(raw);
+    if(!item)malformedResponse(response);
     let metadataHint;
     // A targeted XRefs response can contradict a proof without changing
     // Shoko's Updated field. Retain a canonical fingerprint of the metadata

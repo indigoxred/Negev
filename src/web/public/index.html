@@ -223,7 +223,7 @@
           <p id="requests-description">Follow your anime requests.</p><button id="refresh-requests" class="quiet" type="button">Refresh</button></header>
         <div class="request-toolbar">
         <form id="history-filter" class="request-actions">
-          <label>Find requests <input type="search" name="query" placeholder="Title or #request"></label>
+          <label>Find requests <input type="search" name="query" maxlength="200" placeholder="Title or #request"></label>
           <label>Pick <select name="mode"><option value="">Any</option><option value="auto">Auto</option><option value="manual">Manual</option></select></label>
           <label>Status <select name="stage"><option value="">All</option>
           <option value="pending">Outstanding</option><option value="selection">Needs pick</option><option value="registration">Registration</option><option value="downloading">Downloading</option><option value="processing">Processing</option><option value="ready">Ready</option><option value="attention">Needs attention</option><option value="cancelled">Cancelled</option><option value="paused">Paused</option></select></label>
@@ -265,8 +265,8 @@
         <p id="service-notice" class="notice">Negev is in preview. Sign in to see acquisition status.</p>
         <details id="service-status" class="panel"><summary>Service status and event history</summary>
           <button id="refresh-status" type="button">Refresh status</button><div id="status-details" aria-live="polite"></div>
-          <label>Recent events <select id="event-category"><option value="">All</option>
-          <option value="account">account</option><option value="administration">administration</option><option value="acquisition">acquisition</option><option value="request">request</option><option value="storage">storage</option><option value="configuration">configuration</option></select></label>
+          <label>Event history <select id="event-category"><option value="">All</option>
+          <option value="account">account</option><option value="administration">administration</option><option value="acquisition">acquisition</option><option value="request">request</option><option value="backup">backups and restores</option><option value="storage">storage</option><option value="configuration">configuration</option></select></label>
           <div id="event-log"></div>
         </details>
         <section id="admin-review" class="panel" hidden><div class="section-head"><h2>Needs attention</h2><button id="refresh-review" class="quiet" type="button">Refresh</button></div>

@@ -38,3 +38,80 @@ test('event history is bounded, filterable and omits payloads',()=>{
  assert.ok(!JSON.stringify(ops.events()).includes('secret'));
  db.close();
 });
+
+import {observeProviders} from '../src/acquisition/operations.mjs';
+import {readShokoOneFile} from '../src/availability/shoko-one-file.mjs';
+test('Shoko missing exact file is a successful lookup, unknown endpoint is not',async()=>{
+ const ops={},baseUrl='http://shoko';
+ const fetchImpl=observeProviders(async()=>new Response(null,{status:404}),{Shoko:baseUrl},ops);
+ assert.equal((await readShokoOneFile({baseUrl,fileId:42,apiKey:'fixture',includeMissing:true,fetchImpl})).state,'not_found');
+ assert.equal(ops.providers()[0].state,'responding');
+ await fetchImpl(baseUrl+'/broken');assert.equal(ops.providers()[0].state,'degraded');
+});
+test('verified restoration survives unrelated retention and migration',()=>{
+ const db=new DatabaseSync(':memory:'); db.exec('CREATE TABLE users(id)');
+ const o=operations(db);
+ o.record('configuration','restore_test',null,null,'verified');
+ for(let i=0;i<1001;i++)o.record('account','change',1,1,'ok');
+ assert.equal(operations(db).overview().backup?.outcome,'verified');
+ db.close();
+});
+test('a routine storage refresh must not clear a blocked reservation',async()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec(`CREATE TABLE acquisition_attempts(id,status,request_id);
+ CREATE TABLE acquisition_torrent_selections(attempt_id,torrent_hash,manifest_json,excluded_json);
+ INSERT INTO acquisition_attempts VALUES(1,'reserved',1),(2,'reserved',2);
+ INSERT INTO acquisition_torrent_selections VALUES(1,'a','[{"name":"a","size":800}]','[]'),(2,'b','[{"name":"a","size":900}]','[]');`);
+ let free=500;
+ const read=async()=>({at:Date.now(),paths:[1,2,3].map(()=>({device:'shared',free,headroom:100}))});
+ for(const restart of [false,true]){
+ const o=operations(db,read);o.configure(['a','b','c'],true);clearInterval(o.timer);
+ if(!restart)for(const i of [1,2])assert.equal(o.check(i,await read()),'storage_low');
+ await o.sample();assert.equal(o.storage().reason,'storage_low');
+ assert.equal(o.storage().blocked.length,2);
+ if(restart){
+ free=950;await o.sample();assert.equal(o.storage().blocked.length,1);
+ free=1100;await o.sample();assert.equal(o.storage().reason,null);
+ }
+ }
+ db.close();
+});
+
+test('event pages retain a stable boundary during insertion and rotation',()=>{
+ const db=new DatabaseSync(':memory:');const o=operations(db);
+ for(let i=0;i<1000;i++)o.record('storage','waiting',null,i,'storage_low');
+ let rows=o.events('storage');o.record('request','changed',null,1,'ok');
+ let before=rows.at(-1).id;
+ for(let i=0;i<10;i++){
+ const next=o.events('storage',before);if(!next.length)break;
+ assert.ok(next.every(e=>e.id<before));rows.push(...next);before=next.at(-1).id;
+ }
+ assert.equal(rows.length,999);assert.equal(new Set(rows.map(r=>r.id)).size,999);db.close();
+});
+
+import {readBoundedJson} from '../src/http/bounded-response.mjs';
+test('provider outcomes are scoped to the operation and bounded parser',async()=>{
+ for(const [name,path] of Object.entries({Shoko:'/api/v3/Episode/AniDB/1/Episode',Plex:'/library/metadata/1',qBittorrent:'/api/v2/torrents/files',Prowlarr:'/1/download?link=abc&file=abc'})){
+ const ops={},url='http://local';
+ let status=404;
+ const send=observeProviders(async()=>{if(!status)throw new DOMException('timeout','TimeoutError');return new Response('invalid',{status})},{[name]:url},ops);
+ const state=()=>ops.providers()[0];
+ assert.equal(state().state,'unknown');await send(url+path);assert.equal(state().state,'responding');
+ await send(url+'/wrong');assert.equal(state().state,'degraded');
+ for(const [code,reason] of [[401,'authentication'],[429,'rate_limited'],[503,'outage']]){
+ status=code;await send(url+path);assert.equal(state().reason,reason);
+ }
+ status=200;await assert.rejects(readBoundedJson(await send(url+path),100));
+ assert.equal(state().reason,'malformed_response');
+ status=0;await assert.rejects(send(url+path));assert.equal(state().reason,'timeout');
+ }
+});
+
+test('old restore history is migrated and the latest verified result survives rotation',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE operational_events(id INTEGER PRIMARY KEY,at INTEGER,category TEXT,action TEXT,actor INTEGER,object INTEGER,outcome TEXT); INSERT INTO operational_events VALUES(1,42,'configuration','restore_test',NULL,NULL,'verified');CREATE TABLE users(id);");
+ const o=operations(db);assert.equal(o.overview().backup.at,42);
+ o.record('configuration','restore_failed',null,null,'failed');
+ assert.equal(o.overview().backup.at,42);
+ assert.equal(o.overview().maintenance.restore_failed.outcome,'failed');db.close();
+});

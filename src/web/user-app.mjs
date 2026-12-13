@@ -1,3 +1,4 @@
+import {matchesRequest} from './public/request-match.mjs';
 import { STATUS_CODES } from 'node:http';
 import { registerAdminRoutes } from './routes/admin-routes.mjs';
 import { registerRequestGroupRoutes } from './routes/request-group-routes.mjs';
@@ -499,6 +500,9 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
           ? { classificationStatus: 'partial' } : {}) };
       requiresAdultAccess = false;
     }
+    // Filtering hidden titles earlier would disclose their names through matching.
+    if(route==='/api/requests' && request.historyFilter && Array.isArray(data?.items))
+      data={...data,items:data.items.filter(row=>matchesRequest(row,request.historyFilter))};
     const accessError = finalAccessError();
     if (accessError) return accessError;
     // A successfully opened detail establishes the same server-observed ID as
@@ -539,9 +543,14 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       reply.header('Cache-Control','no-store');
       if(req.negevUser.role!=='admin')return reply.code(403).send({error:'Admin required'});
       const c=req.query.category;
-      if(c!==undefined&&!['account','request','administration','acquisition','configuration','storage'].includes(c))
+      if(c!==undefined&&!['account','request','administration','acquisition','configuration','storage','backup'].includes(c))
         return reply.code(400).send({error:'Invalid category'});
-      return {events:operations.events(c)};
+      const cursor=req.query.before;
+      if(cursor!==undefined&&(typeof cursor!=='string'||!/^\d+$/.test(cursor)||!Number.isSafeInteger(+cursor)||+cursor<1))
+        return reply.code(400).send({error:'Invalid event page'});
+      const events=operations.events(c,cursor?+cursor:null);
+      const end=events.at(-1)?.id;
+      return {events,next:events.length===100&&operations.events(c,end).length?end:null};
     });
   }
   registerAdminRoutes(app, { requireUser, currentUser, writeGuards, allowedBody,
@@ -1528,7 +1537,11 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     const requestId = rawRequestId === undefined ? null : Number(rawRequestId);
     const beforeId = rawBefore === undefined ? Number.MAX_SAFE_INTEGER : Number(rawBefore);
     const limit = rawLimit === undefined ? 20 : Number(rawLimit);
-    if (Object.keys(request.query).some((key) => !['beforeId', 'limit', 'view', 'scope', 'requestId'].includes(key)) ||
+    const {query='',mode='',stage=''}=request.query;
+    if(query||stage||mode)request.historyFilter={query:typeof query==='string'?query.trim().toLowerCase():'',mode,stage};
+    if (Object.keys(request.query).some((key) => !['beforeId', 'limit', 'view', 'scope', 'requestId','query','mode','stage'].includes(key)) ||
+        typeof query!=='string'||query.length>200||!['','manual','auto'].includes(mode)||
+        !['','paused','ready','pending','registration','selection','downloading','attention','processing','cancelled'].includes(stage)||
         rawRequestId !== undefined && (typeof rawRequestId !== 'string' || !/^[1-9]\d*$/.test(rawRequestId) || !Number.isSafeInteger(requestId)) ||
         !['all', 'watching', 'history'].includes(view) ||
         !['mine', 'all'].includes(scope) ||
@@ -1545,6 +1558,14 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       const target = readRequest(requestId);
       if (!target || (request.negevUser.role !== 'admin' && target.requesterId !== request.negevUser.id))
         return reply.code(404).send({ error: 'Request not found' });
+    }
+    // Seek to a numbered request in the scoped ledger without exposing another owner's record.
+    const exact=/^#([1-9]\d{0,14})$/.exec(query.trim());
+    if(exact&&requestId===null){
+      const id=Number(exact[1]);
+      if(id>=beforeId)return {items:[],nextBeforeId:null};
+      const result=await listRequests({requesterId:request.negevUser.id,beforeId:id+1,limit:1,view,scope});
+      return {items:result.items.filter(r=>r.id===id),nextBeforeId:null};
     }
     return listRequests({ requesterId: request.negevUser.id, beforeId, limit, view, scope,
       ...(requestId === null ? {} : { requestId }) });
