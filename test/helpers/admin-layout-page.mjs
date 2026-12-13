@@ -28,7 +28,42 @@ export async function adminLayoutServer() {
       const width = document.documentElement.clientWidth;
       const rows=[...byId('admin-users').children];
       const aligned=[1,2].every(column=>rows.every(row=>Math.abs(row.children[column].getBoundingClientRect().left-rows[0].children[column].getBoundingClientRect().left)<1));
-      const result = {width,aligned,
+      import {mountManagement} from '/management.mjs';
+      import {createRequestController} from '/request-controller.mjs';
+      const sessionResponses=createResponseEpoch();
+      let disconnected=false, password=false;
+      mountManagement({byId,sessionResponses,message(){},clearWorkspace(){},api:async url=>{
+        if(url.endsWith('disconnect')){disconnected=true;return {}}
+        if(url.endsWith('password')){password=true;return {}}
+        if(url.endsWith('devices'))return {devices:[{current:true},...(disconnected?[]:[{current:false,key:'device'}])]};
+        if(url.includes('/events'))return url.includes('before=100')?{events:[{action:'older',outcome:'ok'}]}:{events:[{action:'first',outcome:'ok'}],next:100};
+        return {version:'fixture',worker:{bytesHashed:0},issues:[{kind:'Registration',requestId:77}],
+          providers:[],storage:{blocked:[{requestId:78,required:2048}],reason:'storage_low'},holds:1};
+      }});
+      const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
+      byId('admin-review').hidden=true;
+      byId('service-status').open=true;await settle();
+      const recovery=[...byId('status-details').querySelectorAll('a')].map(a=>a.hash).sort();
+      byId('event-log').querySelector('button')?.click();await settle();
+      const older=byId('event-log').textContent.includes('older');
+      byId('event-log').querySelector('button')?.click();await settle();
+      const newer=byId('event-log').textContent.includes('first');
+      byId('manage-devices').click();await settle();
+      byId('active-devices').querySelector('button')?.click();await settle();
+      const devices=disconnected&&byId('active-devices').textContent.includes('This device')&&!byId('active-devices').textContent.includes('Other session');
+      byId('change-password').dispatchEvent(new Event('submit',{cancelable:true}));await settle();
+      Object.assign(state,{nextBeforeId:{},requestScope:'mine',routePage:'requests'});
+      const requests=createRequestController({state,sessionResponses,byId,element,titleLabel,
+        requestResponses:{history:createResponseEpoch()},restoreRoutePosition(){},posterImage:()=>element('img'),
+        message(){},api:async url=>url.includes('/play/')?{destinations:[['https://plex.invalid/1','https://plex.invalid/2']]}:
+        {items:[{id:77,requesterId:1,anidbId:42,title:'Two episodes',kind:'series',status:'held',
+          episodeIds:[10,11],playableIds:[10,11],createdMs:1000,progress:{state:'saved',targetCount:2,publicVerifiedTargets:2,publicAvailability:'verified_recently'}}],nextBeforeId:null}});
+      byId('view-requests').hidden=false;
+      await requests.loadRequestView('history');
+      const picker=byId('request-list').querySelector('.request-plex-link select');
+      if(picker){picker.value='11';picker.dispatchEvent(new Event('change'));byId('request-list').querySelector('.request-plex-link button').click();await settle()}
+      const parts=[...byId('request-list').querySelectorAll('.request-plex-link a')].map(a=>a.textContent);
+      const result = {width,aligned,recovery,older,newer,devices,password,parts,
         scrollWidth:document.documentElement.scrollWidth,
         controls:controls.map(button=>{const box=button.getBoundingClientRect();return {
           label:button.textContent,left:box.left,right:box.right,width:box.width,height:box.height};}),

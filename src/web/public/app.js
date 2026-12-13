@@ -226,7 +226,7 @@ function renderRoute() {
   if (renderedHash !== location.hash && previousRoute?.page === 'requests' && !previousRoute.requestId) {
     state.requestOrigin = { scope:state.requestScope, watching: !byId('request-watching').hidden,
       link: document.activeElement?.closest?.('.request-number')?.getAttribute('href') };
-    requestVisits.leave({...state.requestOrigin,pages:state.requestReturn,y:routePositions.get(renderedHash)??0});
+    requestVisits.leave({...state.requestOrigin,pages:state.requestReturn,filter:state.requestFilter,y:routePositions.get(renderedHash)??0});
   }
   if(renderedHash!==location.hash && page==='requests' && !route.requestId){
     const visit=requestVisits.enter(globalThis.history);
@@ -234,6 +234,12 @@ function renderRoute() {
     if(visit){
       state.requestOrigin=visit;
       state.requestReturn=visit.pages;
+      state.requestFilter=visit.filter??null;
+      const form=byId('history-filter');
+      if(form?.elements){
+        for(const key of ['query','mode','stage'])form.elements.namedItem(key).value=state.requestFilter?.[key]??'';
+        byId('filter-note').hidden=!state.requestFilter;
+      }
       routePositions.set(location.hash,visit.y);
     } else if (!previousRoute?.requestId) {
       state.requestReturn=null;

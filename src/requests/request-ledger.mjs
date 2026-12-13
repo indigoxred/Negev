@@ -463,10 +463,12 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         if (linked.some((id) => !byId.has(id))) return held('catalogue_regression');
         const linkedIds = new Set(linked);
         const pending = regular.filter((episode) => !linkedIds.has(episode.id));
-        const eligible = releaseState === 'completed' ? pending : pending.filter((episode) =>
+        const {paused,cutoff}=this.monitoring(requestId);
+        // A missing date cannot establish either side of a resume cutoff.
+        const outstanding=pending.filter(e=>!cutoff||!validFullDate(e.airDate)||e.airDate>cutoff);
+        const eligible = releaseState === 'completed' ? outstanding : outstanding.filter((episode) =>
           validFullDate(episode.airDate) &&
           episode.airDate <= today);
-        const {paused,cutoff}=this.monitoring(requestId);
         const selected = paused?[]:eligible.filter(e=>!cutoff||validFullDate(e.airDate)&&e.airDate>cutoff).slice(0,25);
         const addedEpisodeIds = [];
         for (const episode of selected) {
@@ -477,10 +479,10 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         // An end date can arrive before AniDB lists the final episode. Keep
         // polling until the detail includes its stated regular-episode count.
         const watchClosed = !paused && releaseState === 'completed' &&
-          hasStatedRegularEpisodes(detail) && selected.length === pending.length;
+          hasStatedRegularEpisodes(detail) && selected.length === outstanding.length;
         if (watchClosed) closeWatch.run(requestId);
         return { state: 'advanced', addedEpisodeIds: addedEpisodeIds.sort((a, b) => a - b),
-          deferredEpisodeIds: pending.filter((episode) => !selected.includes(episode))
+          deferredEpisodeIds: outstanding.filter((episode) => !selected.includes(episode))
             .map((episode) => episode.id).sort((a, b) => a - b), watchClosed };
       });
     },

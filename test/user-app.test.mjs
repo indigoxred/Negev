@@ -60,6 +60,9 @@ test('an exact request history link retains the existing owner and admin boundar
     assert.equal((await read('requestId=999')).statusCode,404);
     assert.equal((await read('requestId=1&scope=all')).statusCode,403);
     assert.equal((await read('requestId=1e2')).statusCode,400);
+    assert.equal((await read('query=secret')).json().items.length,0);
+    assert.equal((await read('stage=bogus')).statusCode,400);
+    assert.equal((await read('mode=manual&scope=all')).statusCode,403);
   }finally{await app.close();}
 });
 

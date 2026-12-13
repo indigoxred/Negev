@@ -4082,3 +4082,9 @@ main {
 #week-days, #history-filter { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; }
 #history-filter label { max-width:100%; }
 #history-filter input { max-width:100%; }
+
+.request-plex-link { display:grid; gap:.5rem; min-width:0; max-width:100%; }
+.request-plex-link select { max-width:100%; min-width:0; }
+.request-plex-link a { display:block; padding:.4rem; }
+#status-details, #event-log { overflow-wrap:anywhere; }
+#status-details button, #event-log button { white-space:normal; max-width:100%; }

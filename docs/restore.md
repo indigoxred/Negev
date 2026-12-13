@@ -34,3 +34,13 @@ After restoring and verifying a new snapshot, run `node src/admin/restore-receip
 Retry verifies the same file. If it moved, a single-episode v1 torrent can be reconciled only with its stopped original transfer, every original piece, matching registration, exclusive ownership and fresh absence checks. Negev journals both manifests before publication. A missing descriptor, competing claim or ambiguous pack stays private.
 
 Review replacement checks up to six eligible listings per search. Compare the episode, size, indexer, reported seeders and torrent hash. Auto confirmation expires after two minutes and permits only the displayed hash. The worker checks access, library state, downloads and claims again. Manual recovery returns the decision to the member. No action deletes the old private file.
+
+## Unraid job for this installation
+
+Install tools/negev-backup.sh as /boot/config/plugins/negev-backup/negev-backup.sh on the host. Use a root-only snapshot directory at /mnt/cachev/appdata/negev-snapshots. The script checks the installed data mount. It needs Docker on the host. Never mount the Docker socket into Negev.
+
+With host approval install negev.cron next to the script and run update_cron. Verify the installed line in crontab -l. Server time is JST.
+
+    30 2 * * * /bin/bash /boot/config/plugins/negev-backup/negev-backup.sh daily
+
+Before an upgrade run the same script with preupgrade and stop on nonzero exit. For the initial upgrade from 423 use the previous isolated snapshot procedure. A job snapshots data and protected host configuration, verifies hashes, restores into tmpfs without networking or provider mounts, opens the queue and submits the signed receipt. Only verified scheduled snapshots are rotated after seven successes. The job never removes pre-upgrade or pre-existing snapshots. A failed run reports to syslog and, if Negev is running, to Admin → Service status and event history → backups and restores. After 36 hours without success, investigate the scheduler, permissions and capacity. A missing result is unknown. Keep a separate protected off-host copy. To disable, remove only this cron file and run update_cron again.

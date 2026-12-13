@@ -26,6 +26,9 @@ for (const width of [360,375,709,1200]) test(`Admin controls fit at ${width}px w
       assert.ok(match,'rendered current Admin controller');
       const result=JSON.parse(match[1].replaceAll('&quot;','"'));
       assert.ok(result.width<=width&&result.width>=width-20,'fixture uses the requested iframe viewport');
+      assert.deepEqual(result.recovery,['#/requests?requestId=77','#/requests?requestId=78']);
+      assert.deepEqual(result.parts,['Part 1','Part 2']);
+      assert.ok(result.devices&&result.password&&result.older&&result.newer,JSON.stringify(result));
       assert.equal(result.controls.length,9,'self two, member three, disabled member four actions');
       assert.deepEqual(result.selfControls,['18+ allowed','Reset password']);
       assert.equal(result.aligned,true,'owner/member action columns align');
