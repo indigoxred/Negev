@@ -12,8 +12,8 @@ importers:
         specifier: 11.2.1
         version: 11.2.1
       '@fastify/secure-session':
-        specifier: 8.4.1
-        version: 8.4.1(bare-events@2.9.2)
+        specifier: 8.4.2
+        version: 8.4.2(bare-events@2.9.2)
       '@microsoft/signalr':
         specifier: 10.0.11
         version: 10.0.11
@@ -50,8 +50,8 @@ packages:
   '@fastify/rate-limit@11.2.1':
     resolution: {integrity: sha512-uTQjii3tJUnb6ZyEMcunuvKE3FDKNZEaPpxdyWADDgthHnUV1swdvwuiZfi3DDDgxm1iBrhOkQ/w0yDBQ8qJtA==}
 
-  '@fastify/secure-session@8.4.1':
-    resolution: {integrity: sha512-V9khuSlcbpupL3ZVKvAsnPtxFWDj41946W17vmRYvL4Ov57lh7ZVyYYioB4SYNf7xdV8qa+ZRQ86Ni9sBE2oQQ==}
+  '@fastify/secure-session@8.4.2':
+    resolution: {integrity: sha512-qPOwhnHhKxrWE/p8lYuB/UZRuZMo7HXOJ6tSGD5fMkyTNrCbuljJHVRibIpTshMKeWwwFxistDtLj/R7+G++6Q==}
     hasBin: true
 
   '@lukeed/ms@2.0.2':
@@ -418,7 +418,7 @@ snapshots:
       ip-address: 10.7.5
       toad-cache: 3.7.4
 
-  '@fastify/secure-session@8.4.1(bare-events@2.9.2)':
+  '@fastify/secure-session@8.4.2(bare-events@2.9.2)':
     dependencies:
       '@fastify/cookie': 11.1.5
       fastify-plugin: 6.0.1
