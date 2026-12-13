@@ -88,6 +88,12 @@ export function createDetailEpisodeControls(view) {
     };
     const saveEpisode = async (episode, selection, description) => {
       if (!isCurrentDetail() || !state.user) return;
+      const confirmRequest = view.confirmRequest ?? globalThis.confirm?.bind(globalThis);
+      if (confirmRequest) {
+        const label = [item.title ?? data.title, description, episode.title].filter(Boolean).join(' · ');
+        if (!confirmRequest(label+'\n\nRequest only this entry with Auto-Pick? No other episodes or future seasons will be requested.')) return;
+        if (!isCurrentDetail() || !state.user || episode.availability==='available') return;
+      }
       const scope = { userId: state.user.id, anidbId: item.anidbId, selection };
       try {
         const requestKey = requestKeys.pending(scope);

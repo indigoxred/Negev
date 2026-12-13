@@ -46,3 +46,16 @@ test('a direct positive without a matching catalogue read leaves the aggregate a
   assert.match(panel.querySelector('.episode-entry-description').textContent, /Current Plex result unavailable/);
   assert.doesNotMatch(panel.querySelector('.episode-entry-description').textContent, /Playable in Plex/);
 });
+
+test('single-row Auto-Pick discloses its scope before saving and cancel never posts', async () => {
+  const calls=[], prompts=[];
+  const {panel}=fixture({confirmRequest:prompt=>{prompts.push(prompt);return prompts.length>1;},
+    api:async(path,options)=>{calls.push([path,JSON.parse(options.body)]);return {requestId:12};}});
+  const button=panel.querySelectorAll('button').filter(b=>b.textContent==='Request episode')[1];
+  await button.click();
+  assert.match(prompts[0],/episode 2.*Auto-Pick/s);
+  assert.equal(button.disabled,false);
+  assert.deepEqual(calls,[]);
+  await button.click();
+  assert.deepEqual(calls,[['/api/requests',{anidbId:42,scope:'episodes',episodeIds:[2],requestKey:'key'}]]);
+});
