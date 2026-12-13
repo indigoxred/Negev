@@ -19,6 +19,14 @@ test('WAL snapshot restores independently and refuses collisions, drift and alte
  db.exec('delete from requests');
  assert.equal(verify(dest).counts.requests,1);
  restore(dest,copy);
+ const {attest,record}=await import('../src/admin/restore-receipt.mjs');
+ const {operations}=await import('../src/acquisition/operations.mjs');
+ operations(db);
+ const receipt=attest(copy);
+ assert.throws(()=>record(src,{...receipt,signature:'0'.repeat(64)},receipt.fields[0]));
+ assert.throws(()=>record(src,receipt,'wrong'));
+ record(src,receipt,receipt.fields[0]);record(src,receipt,receipt.fields[0]);
+ assert.equal(db.prepare("SELECT count(*) n FROM operational_events WHERE action='restore_test'").get().n,1);
  assert.throws(()=>restore(dest,copy));
  assert.throws(()=>restore(dest,src));
  await assert.rejects(snapshot(src,dest));

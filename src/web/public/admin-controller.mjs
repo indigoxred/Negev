@@ -150,12 +150,27 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
           const control = element('button', label, action === 'retry' ? 'primary' : 'quiet');
           control.type = 'button';
           control.addEventListener('click', async () => {
-            if (!window.confirm(prompt)) return;
+            const preview=action==='replace' && !item.diagnostics.manual;
+            if (!preview && !window.confirm(prompt)) return;
             const isCurrent = currentAdminSession();
             for (const button of actions.querySelectorAll('button')) button.disabled = true;
             try {
+              let confirmation=item.diagnostics?.confirmation;
+              if(preview){
+                control.textContent='Checking releases…';
+                const p=await api(`/api/admin/review/${item.attemptId}`,{
+                  method:'POST',body:JSON.stringify({stage:item.stage,action:'preview',confirmation})});
+                if(!isCurrent())return;
+                if(p?.state!=='preview'||!p.confirmation)throw Error('Release preview unavailable.');
+                control.textContent=label;
+                if(!window.confirm(`Request #${item.requestId} · attempt #${item.attemptId} · episode ${item.diagnostics.episodeId}\nIndexer ${p.indexerId} · ${p.seeders} reported seeders · ${p.bytes.toLocaleString()} bytes\nTorrent ${p.hash}\n\nAuthorize Auto-Pick for only this release? After fresh checks, the episode claim will transfer and the original file will stay private.`)){
+                  for(const button of actions.querySelectorAll('button'))button.disabled=false;
+                  return;
+                }
+                confirmation=p.confirmation;
+              }
               const result = await api(`/api/admin/review/${item.attemptId}`, {
-                method: 'POST', body: JSON.stringify({ stage: item.stage, action,...(action==='replace'?{confirmation:item.diagnostics.confirmation}:{}) }) });
+                method: 'POST', body: JSON.stringify({ stage: item.stage, action,...(action==='replace'?{confirmation}:{}) }) });
               if (!isCurrent()) return;
               message(result.state==='search_scheduled'&&item.diagnostics?.manual?'Manual Pick reopened. The original stays private.':result.state === 'search_scheduled' ? 'Replacement search scheduled. The existing file stays private.' : result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
                 ? 'Download released. Its episodes can be picked up again. No media files were removed.'
@@ -163,6 +178,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
               void loadOperationalReview();
             } catch (error) {
               if (!isCurrent()) return;
+              control.textContent=label;
               message(error.message, true);
               for (const button of actions.querySelectorAll('button')) button.disabled = false;
             }

@@ -36,7 +36,7 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       if(response.ok && (!body || typeof body!=='object' ||
           url==='/api/airing/preferences' && !Array.isArray(data.trackedAnidbIds) ||
           fetchOptions.method==='POST' && /^\/api\/admin\/review\/\d+$/.test(url) &&
-            !['removal_confirmed','released','retry_scheduled','search_scheduled'].includes(data.state))) {
+            !validReviewReceipt(fetchOptions.body,data))) {
         throw new Error('The response was incomplete. Refresh to confirm the result.');
       }
       const adultAllowed = response.headers?.get('x-negev-adult-allowed');
@@ -80,4 +80,13 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
   }
   api.cancelSupersededCatalogueReads=cancelSupersededCatalogueReads;
   return { api, cancelSupersededCatalogueReads };
+}
+
+function validReviewReceipt(body,data) {
+  let action;
+  try { action=JSON.parse(body).action; } catch { return false; }
+  if(action==='preview')return data.state==='preview' && /^[a-f0-9]{40}$/.test(data.hash) &&
+    /^[a-f0-9]{64}$/.test(data.confirmation) &&
+    [data.bytes,data.seeders,data.indexerId].every(n=>Number.isSafeInteger(n)&&n>0);
+  return ['removal_confirmed','released','retry_scheduled','search_scheduled'].includes(data.state);
 }

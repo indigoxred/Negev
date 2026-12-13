@@ -70,6 +70,14 @@ for(const ids of [[20],[21,22],[31,32,33]])test('authenticated Library retains n
  assert.deepEqual(response.json().regularSeason,expected);
  assert.deepEqual(response.json().episodes.map(e=>e.id),pass==='changed'?current.map(e=>e.id):ids);
  assert.equal(reads,1,'the actual AniMap archive was parsed');
+ for(const id of pass==='changed'?current.map(e=>e.id):ids){
+   const link=await get('/api/catalogue/13/play/'+id);
+   if(pass==='changed'){assert.equal(link.statusCode,404);continue}
+   assert.equal(link.statusCode,200,link.body);
+   const links=link.json().destinations;
+   assert.equal(links.length,1);
+   assert.ok(links[0][0].endsWith('/details?key=%2Flibrary%2Fmetadata%2F'+(500+id)));
+ }
  assert.deepEqual(coverage(after),expected);
  assert.deepEqual(coverage((await get('/api/library')).json()),expected);
  assert.equal(reads,1,'the warm index is reused');
