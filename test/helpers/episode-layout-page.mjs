@@ -65,7 +65,7 @@ export async function episodeLayoutServer(){
      if(url==='/api/catalogue/1/extras')return {state:'extras',options:[extra]};
      const command=JSON.parse(init.body);
      result.extraCommand={url,...command};
-     return {state:'saved',group:{id:10,extras:[{...extra,requestId:40,status:'queued'}]}};
+     return {state:'saved',group:{id:10,anidbId:1,parentNeedsReleaseChoice:false,extras:[{...extra,mode:"auto",requestId:40,status:'queued'}]}};
     }};
    createSeriesRequestController(seasonView);
    panel.querySelector('.season-extras-trigger').click();
@@ -90,7 +90,7 @@ export async function episodeLayoutServer(){
       const command=JSON.parse(init.body);
       (result.seasonCommands??=[]).push({url,...command});
       if(url==='/api/requests/seasons')return {items:[{anidbId:1,status:503,result:{reason:'provider_unavailable'}}]};
-      return {state:'saved',group:{id:11,parentRequestId:80,extras:[{...extra,requestId:41,status:'queued'}]}};
+      return {state:'saved',group:{id:11,anidbId:1,parentNeedsReleaseChoice:false,parentRequestId:80,extras:[{...extra,mode:"auto",requestId:41,status:'queued'}]}};
      }};
     createSeriesRequestController(combined);
     panel.querySelector('.season-request-trigger').click();
@@ -113,7 +113,7 @@ export async function episodeLayoutServer(){
    const completeSeason={...seasonView,api:async(url,init)=>{
     if(url==='/api/catalogue/1/extras')return {state:'extras',options:miniSeries};
     result.wholeWorkCommand=JSON.parse(init.body);
-    return {state:'saved',group:{id:12,extras:[]}};
+    return {state:'saved',group:{id:12,anidbId:1,parentNeedsReleaseChoice:false,extras:miniSeries.map((e,i)=>({...e,mode:"auto",requestId:i?42:null,status:i?"queued":"available"}))}};
    }};
    createSeriesRequestController(completeSeason);
    panel.querySelector('.season-extras-trigger').click();

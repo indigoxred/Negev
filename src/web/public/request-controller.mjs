@@ -116,10 +116,12 @@ export function createRequestController({ api, byId, element, message, posterIma
     const focused = state.focusedRequestId;
     const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
     const retained = watching ? watchPages : historyPages;
-    const resume = !focused && retained.key !== key && state.requestReturn && state.requestReturn.scope === scope
+    const sameWindow = retained.key === key && retained.visit === state.requestVisit;
+    const resume = !focused && !sameWindow && state.requestReturn && state.requestReturn.scope === scope
       ? state.requestReturn[view] : null;
-    const sameWindow = retained.key === key;
-    const loaded = sameWindow && retained.loaded;
+    // A new visit changes the pagination boundary. Keep the same member's
+    // existing view visible until its replacement arrives.
+    const loaded = retained.key === key && retained.loaded;
     const inFlight = retained.read !== null && responseEpoch.isCurrent(retained.read);
     if (sameWindow && inFlight && append) {
       if (!retained.appending && loaded) retained.appendAfterRefresh = true;
@@ -129,13 +131,14 @@ export function createRequestController({ api, byId, element, message, posterIma
     if (append && (!loaded || state.nextBeforeId[view] == null)) return;
     const listRequest = responseEpoch.invalidate();
     if (!sameWindow) {
-      retained.loaded = false;
-      retained.oldestId = null;
+      retained.loaded = loaded;
+      retained.oldestId = resume ?? null;
       retained.error = null;
       retained.appendAfterRefresh = false;
-      if (!watching) state.requestHistoryExpanded = false;
+      if (!watching) state.requestHistoryExpanded = resume != null;
     }
     retained.key = key;
+    retained.visit = state.requestVisit;
     retained.read = listRequest;
     retained.appending = append;
     const isCurrent = () => sessionResponses.isCurrent(session) &&
@@ -718,4 +721,29 @@ export function createRequestController({ api, byId, element, message, posterIma
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };
+}
+
+export function createRequestVisits() {
+  const saved=new Map();
+  let active=null, sequence=0;
+  return {
+    enter(history) {
+      const previous=history?.state?.negevVisit;
+      if(previous && saved.has(previous)){
+        active=previous;
+        return structuredClone(saved.get(active));
+      }
+      active=++sequence;
+      try { history?.replaceState({...history.state,negevVisit:active},''); } catch { active=null; }
+      return null;
+    },
+    leave(snapshot) {
+      if(active!==null){
+        saved.set(active,structuredClone(snapshot));
+        if(saved.size>100)saved.delete(saved.keys().next().value);
+      }
+      active=null;
+    },
+    clear(){saved.clear();active=null;}
+  };
 }

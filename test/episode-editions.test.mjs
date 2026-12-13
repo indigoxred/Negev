@@ -138,3 +138,23 @@ test('short cut names separate film versions',()=>{
  for(const a of cuts)for(const b of cuts)assert.equal(completeFilmComponentGroups([
  row(1,1,'Part 1 of 2: '+a),row(2,2,'Part 2 of 2: '+b)]).length,Number(a===b));
 });
+import {openLibraryEpisodeIndex} from '../src/catalogue/library-episode-index.mjs';
+test('numbered presentations retain their own denominator after both indexes restart',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'numbered-')),file=join(dir,'db');
+ let store=openEpisodeEditions(file),compact=openLibraryEpisodeIndex(file);
+ try{
+  const episodes=[row(20,1,'TV Special'),row(21,2,'Part 1 of 2'),row(22,3,'Part 2 of 2'),
+    row(31,4,'Part 1 of 3'),row(32,5,'Part 2 of 3'),row(33,6,'Part 3 of 3')];
+  for(const ids of [[20],[21,22],[31,32,33]]){
+    const id=ids[0],d={...shokoFixture(),anidbId:id,format:'TV Special',episodes,total:6,episodeCount:6};
+    store.observe(d,ids.map(episodeId=>({episodeId})));
+    assert.equal(compact.put(id,d),true);
+    store.close();compact.close();store=openEpisodeEditions(file);compact=openLibraryEpisodeIndex(file);
+    const learned=store.get(id);
+    assert.equal(projectEpisodeEdition(d,learned).episodeCount,ids.length);
+    assert.deepEqual(indexEpisodeEdition(compact.get(id),learned).regularIds,ids);
+    compact.put(id,{...d,episodes:[{...episodes[0],title:'different'},...episodes.slice(1)]},Date.now(),true);
+    assert.equal(indexEpisodeEdition(compact.get(id),learned).episodeCount,6);
+  }
+ }finally{store.close();compact.close();await rm(dir,{recursive:true,force:true})}
+});

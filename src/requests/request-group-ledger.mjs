@@ -94,7 +94,6 @@ export function activeEpisodeRequest(db, requesterId, anidbId, episodeId) {
     JOIN targets t ON t.id=rt.target_id
     WHERE r.requester_id=? AND r.anidb_id=? AND r.kind='series' AND t.anidb_id=r.anidb_id
     AND t.episode_id=? AND r.cancelled_ms IS NULL AND r.status='held'
-    AND (r.monitor_future=0 OR r.watch_closed=0)
     AND ${unfinishedRequestSql(db)} AND NOT ${uncertainRequestOwnerSql(db,'r')}
     AND NOT ${fulfilledPackChildSql(db,'r')}
     ORDER BY r.id LIMIT 1`).get(requesterId,anidbId,episodeId)?.id??null;

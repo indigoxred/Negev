@@ -275,7 +275,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
     return true;
   };
   files: for (; index < videos.length && index - first < FILES_PER_TURN && canRead(); index++) {
-    if (index > first && digests.has(index) && !canRead(12 + videos[index].episodeIds.length * 2)) break;
+    if (index > first && !canRead(12 + videos[index].episodeIds.length * 2)) break;
     if (catchUp && !recovery.has(index) && !(index === first && sweep?.resume)) continue;
     const video = videos[index];
     const prior = ledger.getFile(attemptId, video.name);
@@ -738,11 +738,11 @@ export async function processShokoRescan({ item, ledger, importRoot,
       ? { state: 'awaiting_shoko', reason: 'shoko_recovery_continuation' }
       : { state: pending ?? 'awaiting_shoko' })), requestId, attemptId };
   }
-  ledger.clearSweep?.(attemptId);
   if (review) {
-    ledger.endAttempt({ attemptId, review: true, nowMs });
+    ledger.endAttempt({ attemptId, review: true, nowMs, digests:[...digests] });
     return { state: 'rescan_unresolved', requestId, attemptId };
   }
+  ledger.clearSweep?.(attemptId);
   if (deferred) return delay(deferred.state,deferred.reason);
   if (pending) {
     ledger.delayAttempt({attemptId,nextDueMs:nowMs+60_000,nowMs});

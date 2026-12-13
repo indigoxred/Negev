@@ -91,6 +91,7 @@ export function createFranchiseExplorer(seed, maxItems = 50) {
       for (const item of newItems.slice(0, maxItems - members.size)) members.set(item.anidbId, {
         anidbId: item.anidbId, title: item.title.trim(),
         relation: item.relation.trim(), relatedFrom: result.anidbId,
+        ...(item.chineseProduction===true ? {chineseProduction:true} : {}),
         ...(item.libraryPresence ? { libraryPresence: item.libraryPresence } : {}) });
       deferred.delete(result.anidbId);
       if (!result.incomplete) expanded.add(result.anidbId);

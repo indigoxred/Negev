@@ -30,7 +30,7 @@ function fixture({ entries, data, releaseSearch = true, save, read } = {}) {
     posts.push({ url, body });
     if (url === '/api/requests/seasons') return { items: [] };
     if (save) return save(body);
-    return { state: 'saved', group: { id: 7, parentRequestId: body.includeSeason ? 90 : null,
+    return { state: 'saved', group: { id: 7, anidbId:body.anidbId, parentNeedsReleaseChoice:body.includeSeason && body.releaseMode==='manual', parentRequestId: body.includeSeason ? 90 : null,
       packState: 'pending', extras: body.extras.map(entry => ({
         ...options.find(choice => choice.episodeId === entry.episodeId), requestId: 91,
         mode: body.releaseMode, status: entry.episodeId === 401 ? 'upcoming' :
@@ -501,3 +501,33 @@ test('select all cannot select a hidden adaptation',async()=>{
  const button=x.all().find(n=>n.textContent==='Select all shown');await button.click();
  assert.equal(row.children[0].checked,false);
 });
+test('bulk selection follows continuity and retains a classification absent from details',async()=>{
+ const x=seriesFixture({entries:[42,43,44,45,46],relations:{
+  43:{relatedFrom:42,relation:'AlternativeVersion'},44:{relatedFrom:43,relation:'Sequel'},
+  45:{relatedFrom:42,relation:'Sequel',chineseProduction:true},46:{relatedFrom:42,relation:'Sequel'}}});
+ x.view.state.showChinese=false;
+ await x.find('.season-request-trigger').click();await settle();
+ await x.button('Select main seasons').click();
+ const row=id=>x.find('.season-request-row[data-anidb-id="'+id+'"]');
+ assert.deepEqual([42,43,44,45,46].map(id=>row(id).children[0].checked),[true,false,false,false,true]);
+ assert.equal(row(45).hidden,true);
+});
+test('a cancelled Manual group never opens the parent chooser',async()=>{
+ const x=fixture({save:()=>({state:'saved',group:{id:1,anidbId:42,parentRequestId:90,
+  parentCancelled:true,parentNeedsReleaseChoice:true,outcome:'cancelled',
+  extras:[{anidbId:42,episodeId:201,requestId:91,status:'cancelled',mode:'manual'}]}})});
+ await x.chooseSeason();await x.showOptions();await choose(x.option(201));
+ await x.button('Manual Pick').click();await x.button('Save and choose release').click();await settle();
+ assert.deepEqual(x.opened,[]);
+});
+
+for(const group of [{id:12},{id:12,anidbId:42,parentRequestId:1,parentNeedsReleaseChoice:true,
+ extras:[{anidbId:42,episodeId:999,status:'manual_required',requestId:777,mode:'manual'}]}]){
+ test('incomplete or mismatched selection receipt keeps the retry key '+group.extras?.length,async()=>{
+ const x=fixture({save:()=>({state:'saved',group})});let cleared=0;
+ x.view.requestKeys.saved=()=>cleared++;
+ await x.chooseSeason();await x.showOptions();await choose(x.option(201));
+ await x.button('Manual Pick').click();await x.button('Save and choose release').click();await settle();
+ assert.equal(cleared,0);assert.deepEqual(x.opened,[]);
+ });
+}

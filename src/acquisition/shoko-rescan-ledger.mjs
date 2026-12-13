@@ -1,3 +1,4 @@
+import { installRegistrations, restoreRegistrations } from './publication-registration.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -61,6 +62,8 @@ export function openShokoRescanLedger(dbPath) {
     db.prepare(`INSERT OR IGNORE INTO shoko_rescan_policy(id,minimum_attempt_id)
       SELECT 1,COALESCE(MAX(id),0)+1 FROM acquisition_attempts`).run();
   } catch (error) { db.close(); throw error; }
+  installRegistrations(db);
+  const registration = db.prepare('SELECT * FROM pure_move_registrations WHERE attempt_id=?');
   const due = db.prepare(`SELECT a.id AS attemptId,r.id AS requestId,
     r.anidb_id AS anidbId,p.manifest_json AS manifestJson,
     p.updated_ms AS publishedMs
@@ -191,6 +194,7 @@ export function openShokoRescanLedger(dbPath) {
         nowMs, preferUrgent ? 1 : 0, Math.max(0,nowMs-86_400_000), limit).map((row) => {
         try {
           const manifest = JSON.parse(row.manifestJson);
+          restoreRegistrations(manifest,row.manifestJson,registration.get(row.attemptId));
           const videos = manifest?.files?.filter((file) =>
             file.scope !== 'bonus' && Array.isArray(file.episodeIds));
           return videos?.length > 0 && videos.length <= MAX_ACQUISITION_VIDEOS &&
@@ -300,13 +304,17 @@ export function openShokoRescanLedger(dbPath) {
       }
       upsertAttempt.run(attemptId, nextDueMs, nowMs);
     },
-    endAttempt({ attemptId, review, nowMs }) {
+    endAttempt({ attemptId, review, nowMs, digests = [] }) {
       if (!validId(attemptId) || typeof review !== 'boolean' ||
           !validTime(nowMs) || !eligible.get(attemptId)) {
         throw new TypeError('Invalid rescan completion');
       }
-      endAttempt.run(attemptId, review ? 'review' : 'done',
-        review ? nowMs + 300_000 : nowMs, nowMs);
+      transact(() => {
+        if (review && digests.length) writeSweep.run(attemptId,JSON.stringify({fileIndex:0,digests}));
+        else clearSweep.run(attemptId);
+        endAttempt.run(attemptId, review ? 'review' : 'done',
+          review ? nowMs + 300_000 : nowMs, nowMs);
+      });
     },
     close() { db.close(); },
   };

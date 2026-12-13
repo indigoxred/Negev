@@ -68,7 +68,7 @@ export const REQUEST_SESSION_RETRY_HOLDS = Object.freeze([
   'provider_http_403', 'authentication_backoff',
   'authentication_unavailable', 'release_search_incomplete',
   'import_quiet_window_unverified', 'torrent_hash_in_use',
-  'service_stopping', 'metadata_reader_busy', 'release_preflight_unavailable',
+  'service_stopping', 'metadata_reader_busy', 'release_search_expired', 'release_preflight_unavailable',
   'availability_evidence_stale', 'import_activity_unverified', 'file_selection_changed',
   'replacement_scope_unverified', 'replacement_scope_check_pending',
   'provider_unavailable', 'release_selection_pending', 'compatible_transfer_pending',

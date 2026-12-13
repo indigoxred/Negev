@@ -47,3 +47,14 @@ for(const requestedReview of [false,true])test('review intent follows the submit
  assert.equal(sent.seasons[0].releaseMode,requestedReview?'auto_review':undefined);assert.equal(x.opened.length,0);
  if(requestedReview){x.view.state.releaseSearch=true;x.controller.refreshCapabilities();const review=x.button('Review saved requests');assert.ok(review&&!review.hidden&&!review.disabled);await review.click();assert.deepEqual(x.opened[0].jobs.map(j=>j.requestId),[1]);await x.controller.refreshCapabilities();assert.equal(x.opened.length,1);}
 });
+
+for(const mode of ['Manual Pick','Auto-Pick'])test(mode+' only submits the main continuity',async()=>{
+ let submitted;
+ const x=seriesFixture({entries:[42,43,44,45],relations:{
+  43:{relatedFrom:42,relation:'SideStory'},44:{relatedFrom:43,relation:'Sequel'},45:{relatedFrom:42,relation:'Prequel'}},
+  releaseSearch:true,api:async(url,init)=>{if(init?.method==='POST')submitted=JSON.parse(init.body).seasons;return {items:[]}}});
+ await x.find('.season-request-trigger').click();await settle();
+ await x.button('Select main seasons').click();await x.button(mode).click();await settle();
+ const jobs=mode==='Manual Pick'?x.opened[0]?.jobs.map(job=>job.body):submitted;
+ assert.deepEqual(jobs?.map(job=>job.anidbId),[42,45]);
+});

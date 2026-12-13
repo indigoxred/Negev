@@ -179,7 +179,7 @@ export function openAcquisitionRequestQueue(dbPath,
     }
     db.exec(`UPDATE acquisition_request_checks SET
       next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),checked_ms+60000)
-      WHERE state='held' AND reason IN ('metadata_reader_busy',
+      WHERE state='held' AND reason IN ('metadata_reader_busy','release_search_expired',
         'provider_unavailable','release_preflight_unavailable',
         'availability_evidence_stale','import_activity_unverified') AND checked_ms IS NOT NULL
         AND (next_due_ms IS NULL OR next_due_ms>checked_ms+60000)`);

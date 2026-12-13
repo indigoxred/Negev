@@ -7,3 +7,8 @@ export function findTestBrowser({platform=process.platform,browser=process.env.N
 }
 
 export const browserSkipReason=process.platform==='win32' ? 'Native browser fixtures disabled on Windows; run them in Linux CI' : 'No supported test browser installed';
+
+export function debugPort(value) {
+  const match=/^([1-9]\d{0,4})\r?\n/.exec(value);
+  return match && Number(match[1])<=65535 ? Number(match[1]) : null;
+}

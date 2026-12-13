@@ -10,7 +10,7 @@ import { createBrowseController } from './browse-controller.mjs';
 import { createTrackingController } from './tracking-controller.mjs';
 import { createCatalogueReadPacer } from './search-pages.mjs';
 import { createAuthController } from './auth-controller.mjs';
-import { createRequestController } from './request-controller.mjs';
+import { createRequestController, createRequestVisits } from './request-controller.mjs';
 import { createAdminController } from './admin-controller.mjs';
 import { createViewHelpers } from './view-helpers.mjs';
 
@@ -72,9 +72,11 @@ let renderedHash = null;
 let titleOrigin = null;
 let freshBrowseNavigation = false;
 let pendingScrollRestore = null;
+const requestVisits=createRequestVisits();
 function resetRoutePosition() {
   routeFocus.reset();
   routePositions.clear();
+  requestVisits.clear();
   state.requestReturn = null;
   state.requestOrigin = null;
   pendingScrollRestore = null;
@@ -223,6 +225,20 @@ function renderRoute() {
   if (renderedHash !== location.hash && previousRoute?.page === 'requests' && !previousRoute.requestId) {
     state.requestOrigin = { scope:state.requestScope, watching: !byId('request-watching').hidden,
       link: document.activeElement?.closest?.('.request-number')?.getAttribute('href') };
+    requestVisits.leave({...state.requestOrigin,pages:state.requestReturn,y:routePositions.get(renderedHash)??0});
+  }
+  if(renderedHash!==location.hash && page==='requests' && !route.requestId){
+    const visit=requestVisits.enter(globalThis.history);
+    state.requestVisit=(state.requestVisit??0)+1;
+    if(visit){
+      state.requestOrigin=visit;
+      state.requestReturn=visit.pages;
+      routePositions.set(location.hash,visit.y);
+    } else if (!previousRoute?.requestId) {
+      state.requestReturn=null;
+      state.requestOrigin=null;
+      routePositions.delete(location.hash);
+    }
   }
   // Capture the activating element while its originating disclosure is open.
   routeFocus.navigate({hash:location.hash,page,anidbId:route.anidbId});

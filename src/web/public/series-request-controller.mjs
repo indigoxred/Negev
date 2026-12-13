@@ -127,6 +127,15 @@ export function createSeriesRequestController(detailView) {
     if(saving||!state.releaseSearch||!isCurrentDetail()||!pendingReviewJobs.size)return;
     const jobs=[...pendingReviewJobs.values()];pendingReviewJobs.clear();reviewSaved.hidden=true;action.close();void openSavedReleaseRequests(jobs,'auto');
   }
+  function mainSeason(row) {
+    const seen = new Set();
+    while (row && row.anidbId !== item.anidbId) {
+      if (row.alternative || seen.has(row.anidbId) || !row.detail || row.detail.kind !== 'series') return false;
+      seen.add(row.anidbId);
+      row = rows.get(row.relatedFrom ?? item.anidbId);
+    }
+    return !!row;
+  }
   const eligible = row => !row.element.hidden && row.detail?.kind==='series' &&
     row.status?.selectable && !row.requested &&
     !(state.showChinese===false && row.detail.chineseProduction) &&
@@ -157,7 +166,7 @@ export function createSeriesRequestController(detailView) {
         'Save separate requests for the season and each selected extra.';
     }
     closePopup.disabled=saving;
-    const selectable = [...rows.values()].filter(row=>eligible(row)&&!row.alternative);
+    const selectable = [...rows.values()].filter(row=>eligible(row)&&mainSeason(row));
     const presentation = seasonTriggerPresentation([...rows.values()],
       item.anidbId, family.next() !== null);
     const currentMonitored = rows.get(item.anidbId)?.futureEpisodesMonitored === true;
@@ -204,11 +213,12 @@ export function createSeriesRequestController(detailView) {
     reviewSummary.textContent = seasonSelectionSummary(selected.map(row=>({...row,title:preferredDisplayTitle(row)})));
   };
   const updateRow = (row, detail) => {
+    if (detail && (row.chineseProduction || row.detail?.chineseProduction)) detail={...detail,chineseProduction:true};
     row.detail=detail;
     row.element.dataset.chineseProduction=String(detail?.chineseProduction===true);
     row.element.dataset.adult=String(detail?.adult===true||detail?.restricted===true);
     if(detail?.state==='details'){
-      row.alternative ||= row.anidbId!==item.anidbId && /^(ova|ona|web|movie|tv special)$/i.test(detail.format??'');
+      row.alternative ||= row.anidbId!==item.anidbId && /^(ova|ona|web|movie|tv[ -]?special|special|pilot)$/i.test(detail.format??'');
       if(state.showChinese===false&&detail.chineseProduction || state.showAdult===false&&(detail.adult||detail.restricted))row.element.hidden=true;
     }
     if(detail?.state==='details' && (detail.originalTitle || detail.title)) {
@@ -277,7 +287,7 @@ export function createSeriesRequestController(detailView) {
       if(cached && !row.requested){row.detailFailed=cached.state!=='details';updateRow(row,cached);}
       return;
     }
-    const row = { alternative: entry.anidbId!==item.anidbId && !!entry.relation && !/^(prequel|sequel)$/i.test(entry.relation), anidbId: entry.anidbId, title: entry.title, englishTitle:entry.englishTitle,
+    const row = { relatedFrom:entry.relatedFrom, chineseProduction:entry.chineseProduction, alternative: entry.anidbId!==item.anidbId && !!entry.relation && !/^(prequel|sequel)$/i.test(entry.relation), anidbId: entry.anidbId, title: entry.title, englishTitle:entry.englishTitle,
       status: null, requested: false, detailFailed: false, loading: false };
     const label = element('label', undefined, 'season-request-row');
     label.dataset.anidbId = String(entry.anidbId);
@@ -328,7 +338,7 @@ export function createSeriesRequestController(detailView) {
       nextPage: pager.nextPage });
   };
   selectAll.addEventListener('click', () => {
-    const selectable = [...rows.values()].filter(row=>eligible(row)&&!row.alternative);
+    const selectable = [...rows.values()].filter(row=>eligible(row)&&mainSeason(row));
     const select = !selectable.every((row) => row.input.checked);
     for (const row of selectable) row.input.checked = select;
     reviewing = false;
@@ -400,7 +410,7 @@ export function createSeriesRequestController(detailView) {
       }) });
       if (!responseIsCurrent()) return;
       const group = response.group;
-      if (response.state !== 'saved' || !Number.isSafeInteger(group?.id) || group.id < 1) {
+      if (response.state !== 'saved' || !validReceipt(group,anchor.anidbId,includeSeason,identities)) {
         throw new Error('Invalid request receipt');
       }
       requestKeys.saved(keyScope, requestKey);
@@ -419,11 +429,11 @@ export function createSeriesRequestController(detailView) {
           .filter(extra => extra.mode === 'manual' && Number.isSafeInteger(extra.requestId) &&
             extra.status === 'manual_required')
           .map(extra => [extra.requestId, { requestId: extra.requestId, title: extra.title }]));
-        if (group.parentRequestId && group.parentNeedsReleaseChoice !== false) {
+        if (!group.parentCancelled && group.outcome!=='cancelled' && group.parentRequestId && group.parentNeedsReleaseChoice !== false) {
           manualJobs.push({ requestId: group.parentRequestId,
             title: anchor.title, englishTitle: anchor.englishTitle });
         }
-        manualJobs.push(...extraJobs.values());
+        if (group.outcome!=='cancelled') manualJobs.push(...extraJobs.values());
       }
     } catch (error) {
       if (!responseIsCurrent()) return;
@@ -632,4 +642,23 @@ export function createSeriesRequestController(detailView) {
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
   return {refreshCapabilities:refresh};
+}
+
+function validReceipt(group,root,includeSeason,identities) {
+  const validId=id=>Number.isSafeInteger(id)&&id>0;
+  if (!validId(group?.id) || group.anidbId!==root || !Array.isArray(group.extras) ||
+      group.extras.length!==identities.length || typeof group.parentNeedsReleaseChoice!=='boolean' ||
+      (group.parentRequestId!=null && (!includeSeason || !validId(group.parentRequestId))) ||
+      (group.parentNeedsReleaseChoice && !group.parentRequestId)) return false;
+  const remaining=new Set(identities);
+  const statuses=['manual_required','queued','cancelled','available','upcoming','pending_verification','in_progress','awaiting_release_details'];
+  for(const extra of group.extras){
+    if (!validId(extra?.anidbId) || !validId(extra.episodeId) ||
+        !remaining.delete(`${extra.anidbId}_${extra.episodeId}`) ||
+        !statuses.includes(extra.status) || !['auto','manual'].includes(extra.mode) ||
+        (extra.requestId!=null && !validId(extra.requestId)) ||
+        (['manual_required','queued'].includes(extra.status) && !validId(extra.requestId)) ||
+        (extra.status==='manual_required' && extra.mode!=='manual')) return false;
+  }
+  return remaining.size===0;
 }

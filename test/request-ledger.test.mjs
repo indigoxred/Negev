@@ -540,3 +540,26 @@ test('an Auto episode request can reuse only the same member’s unfinished seas
  assert.notEqual(ledger.submit({...one,requesterId:8}).requestId,parent.requestId);
  }finally{ledger.close()}
 }));
+test('a closed but unfinished watch still covers a missing episode',()=>withPath(async p=>{
+ const l=openRequestLedger(p);
+ try{
+  const parent=l.submit({requesterId:7,requestKey:'watch',intent,nowMs:100});
+  const detail={state:'details',kind:'series',anidbId:1234,complete:true,total:3,episodeCount:3,
+    episodes:[1001,1002,1003].map(id=>({id,type:'Episode'}))};
+  assert.equal(l.advanceAiring({requestId:parent.requestId,detail,releaseState:'completed',today:'2026-02-01'}).watchClosed,true);
+  const single=l.submit({requesterId:7,requestKey:'after',intent:{...intent,monitorFuture:false,episodeIds:[1002]},reuseActiveEpisode:true,nowMs:103});
+  assert.equal(single.requestId,parent.requestId);
+ }finally{l.close()}
+}));
+
+test('covering Manual request keeps its chooser and tells the episode caller on replay',()=>withPath(async p=>{
+ const l=openRequestLedger(p);
+ try{
+  const parent=l.submit({requesterId:7,requestKey:'manual',intent:{...intent,monitorFuture:false},releaseMode:'manual',nowMs:100});
+  const one={requesterId:7,requestKey:'one',commandKey:'test',intent:{...intent,monitorFuture:false,episodeIds:[1002]},reuseActiveEpisode:true,nowMs:101};
+  for(const r of [l.submit(one),l.submit(one),l.findSubmission(one)]){
+   assert.equal(r.requestId,parent.requestId);
+   assert.equal(r.manualChoiceRequired,true);
+  }
+ }finally{l.close()}
+}));

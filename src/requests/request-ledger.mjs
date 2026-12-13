@@ -125,6 +125,10 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     }
   } catch (error) { db.close(); throw error; }
 
+  function choiceNotice(id) {
+    const control = readReleaseControl(db,id,Date.now());
+    return control.mode==='manual' && control.phase==='selecting' ? {manualChoiceRequired:true} : {};
+  }
   const findRequest = db.prepare(`SELECT id,anidb_id,kind,episode_key,monitor_future,command_key,cancelled_ms,eligible_after_ms,NULL AS alias_episode
     FROM requests WHERE requester_id=?1 AND request_key=?2
     UNION ALL SELECT r.id,r.anidb_id,r.kind,COALESCE(CAST(a.episode_id AS TEXT),r.episode_key),CASE WHEN a.episode_id IS NULL THEN r.monitor_future ELSE 0 END,a.command_key,r.cancelled_ms,r.eligible_after_ms,a.episode_id
@@ -263,6 +267,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         return { state: 'held', reason: 'idempotency_key_conflict' };
       }
       return { state: 'held', reason: REASON, requestId: existing.id,
+        ...(existing.alias_episode ? choiceNotice(existing.id) : {}),
         ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
         targetIds: findLinks.all(existing.id).filter(t=>!existing.alias_episode||t.episode_id===existing.alias_episode).map((row) => row.id), created: false };
     }
@@ -278,6 +283,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       const savedDue = db.prepare('SELECT eligible_after_ms FROM requests WHERE id = ?')
         .get(groupRequestId).eligible_after_ms;
       return { state: 'held', reason: REASON, requestId: groupRequestId,
+        ...(reuseExact ? choiceNotice(groupRequestId) : {}),
         ...(savedDue === null ? {} : { eligibleAfterMs: savedDue }),
         targetIds: findLinks.all(groupRequestId).filter(t=>!reuseExact||t.episode_id===item.episodeIds[0]).map(row => row.id), created: false };
     }
@@ -463,6 +469,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       if (existing.cancelled_ms !== null) return held('request_cancelled');
       if (existing.command_key !== commandKey) return held('idempotency_key_conflict');
       return { state: 'held', reason: REASON, requestId: existing.id,
+        ...(existing.alias_episode ? choiceNotice(existing.id) : {}),
         ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
         targetIds: findLinks.all(existing.id).filter(t=>!existing.alias_episode||t.episode_id===existing.alias_episode).map((row) => row.id), created: false };
     },

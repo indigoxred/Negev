@@ -136,8 +136,10 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         if(!item.metadataHidden){const openTitle=element('a','View title →','text-link');openTitle.href=titleRoute(item.anidbId);actions.append(openTitle);}
         const options=reviewActionsFor(item.stage,item.reason);
         if(item.diagnostics && !item.metadataHidden){
-          const {episodeId,run,nextDueMs,canSearch}=item.diagnostics;
-          copy.append(element('small',`Attempt #${item.attemptId} · AniDB episode ${episodeId} · ${run} consecutive holds · ${nextDueMs ? 'Next check '+new Date(nextDueMs).toLocaleString() : 'No automatic retry'}`));
+          const {episodeId,episodeIds,fileNumber,checkedMs,stage,guidance,run,nextDueMs,canSearch}=item.diagnostics;
+          const target=episodeIds?.length ? 'AniDB episode '+episodeIds.join(', ') : episodeId ? 'AniDB episode '+episodeId : 'Attempt-level hold';
+          copy.append(element('small',`Attempt #${item.attemptId} · ${fileNumber?'File '+fileNumber+' · ':''}${target} · ${run} consecutive holds · ${nextDueMs ? 'Next check '+new Date(nextDueMs).toLocaleString() : 'No automatic retry'}`));
+          if(guidance)copy.append(element('small',`${stage==='prepared'?'Prepared privately':stage==='moving'?'Moving to private storage':'Publication pending'} · Last check ${new Date(checkedMs).toLocaleString()}. ${guidance}`));
           if(canSearch) options.push(['alternative','Find replacement','Run Auto-Pick now? The original stays private. Its claim transfers only when a different release passes verification.']);
         }
         for (const [action, label, prompt] of options) {
@@ -213,7 +215,11 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     return true;
   }
 
-  const linkFor = (kind, code) => `${location.origin}/#${kind}=${code}`;
+  const linkFor = (kind, code) => {
+    if (typeof code!=='string' || !/^[a-f0-9]{64}$/.test(code))
+      throw new Error('Link unavailable. Refresh the account or invitation list before trying again.');
+    return `${location.origin}/#${kind}=${code}`;
+  };
 
   let invitePending = null;
   async function createInviteLink() {
@@ -359,6 +365,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
             const session = sessionResponses.current();
             const result = await api(`/api/admin/users/${user.id}/password-reset`,
               { method: 'POST', body: '{}' });
+            if(result?.username!==user.username) throw new Error('Could not confirm the reset recipient.');
             showShareLink(`Password reset link for ${result.username}`, linkFor('reset', result.code),
               'Works once and expires in 24 hours. Using it signs that account out everywhere.' +
               (user.disabled ? ' The account stays disabled until you enable it.' : ''), session);

@@ -99,7 +99,7 @@ export function createDetailEpisodeControls(view) {
         const releaseDate = Number.isSafeInteger(saved.eligibleAfterMs) &&
           saved.eligibleAfterMs > (Date.parse(data.scheduleAsOf) || Date.now())
           ? new Date(saved.eligibleAfterMs).toISOString().slice(0, 10) : null;
-        message(Number.isSafeInteger(saved.requestId)
+        message(saved.manualChoiceRequired ? `Already covered by request #${saved.requestId}. Open that request to finish Manual Pick.` : Number.isSafeInteger(saved.requestId)
           ? `Request #${saved.requestId} saved for ${description}. ${releaseDate
             ? `Waiting for release on ${releaseDate}.` : currentAcquisitionNotice()}`
           : savedRequestMessage(saved));
