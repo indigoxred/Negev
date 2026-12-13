@@ -431,6 +431,33 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     },
     // The original submission episode_key is immutable for idempotency.
     // Later aired episodes are appended as shared targets in one transaction.
+    franchiseWatches(ownerId) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parent_watches'").get()) return [];
+      return db.prepare(`SELECT p.tvdb_id AS tvdbId,p.requester_id AS ownerId,p.enabled,
+        p.updated_ms AS revision, count(i.request_id) AS installments
+        FROM parent_watches p LEFT JOIN parent_watch_installments i ON p.tvdb_id=i.tvdb_id
+        WHERE (? IS NULL OR p.requester_id=?) GROUP BY p.tvdb_id ORDER BY p.tvdb_id`).all(ownerId,ownerId);
+    },
+    changeFranchiseWatch({tvdbId,ownerId,revision,enabled,nowMs}) {
+      if (![tvdbId,ownerId].every(n=>Number.isSafeInteger(n)&&n>0) ||
+          !Number.isSafeInteger(revision) || revision<0 || !Number.isSafeInteger(nowMs) ||
+          typeof enabled!=='boolean') return false;
+      return transact(()=>{
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parent_watches'").get()) return false;
+        return db.prepare(`UPDATE parent_watches SET enabled=?,updated_ms=MAX(updated_ms+1,?)
+          WHERE tvdb_id=? AND requester_id=? AND updated_ms=? AND enabled<>?`)
+          .run(Number(enabled),nowMs,tvdbId,ownerId,revision,Number(enabled)).changes===1;
+      });
+    },
+    ownTargets(requesterId, anidbId) {
+      if (![requesterId,anidbId].every(id=>Number.isSafeInteger(id)&&id>0)) return [];
+      return db.prepare(`SELECT t.episode_id AS episodeId, MAX(r.id) AS requestId
+        FROM requests r JOIN request_targets rt ON rt.request_id=r.id
+        JOIN targets t ON t.id=rt.target_id
+        WHERE r.requester_id=? AND r.anidb_id=? AND t.anidb_id=r.anidb_id
+        AND r.cancelled_ms IS NULL AND NOT ${uncertainRequestOwnerSql(db,'r')}
+        GROUP BY t.episode_id`).all(requesterId,anidbId);
+    },
     scheduledTargets(userId){
       const rows=db.prepare(`SELECT DISTINCT t.anidb_id,t.episode_id FROM requests r
         JOIN request_targets rt ON rt.request_id=r.id JOIN targets t ON t.id=rt.target_id

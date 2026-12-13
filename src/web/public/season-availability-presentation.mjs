@@ -59,6 +59,16 @@ export function titleAvailabilitySummary({ kind, episodes, nextPage,
   const titleHasProof = verifiedTitleItems > 0 || pageCount > 0;
   if (kind === 'movie') {
     const film = summarizeFilmAvailability({ kind, episodes, nextPage });
+    const waiting = episodes.filter(e=>e.type==='Episode' && e.requestEligible === false &&
+      e.availability !== 'available');
+    if (film.collection && waiting.length) {
+      const released = film.total - waiting.length;
+      const upcoming = waiting.filter(e=>e.releaseHold==='selected_extra_not_released').length;
+      const note = [upcoming && upcoming+' upcoming', waiting.length > upcoming &&
+        (waiting.length-upcoming)+' without a confirmed date'].filter(Boolean).join(' · ');
+      return {text: (released ? `${film.verified}/${released} released films available` : 'No released films') +
+        ' · ' + note, available:film.verified>0, state:film.verified===released&&released?'available':'partial'};
+    }
     if (film.collection && film.verified > 0) return {
       text: `${filmCollectionLabel(film.verified, film.total)} · Verified playable in Plex.`,
       available: true, state: film.verified === film.total ? 'available' : 'partial' };
@@ -164,5 +174,8 @@ export function filmEntryRequestState({ episodes, nextPage, selectedId, requests
   if (nextPage === null && !episodes?.some(episode => episode.type === 'Episode')) return 'no_entries';
   const selected = episodes?.find((episode) => episode.id === selectedId);
   if (selected?.type !== 'Episode') return 'entry_unavailable';
-  return selected.availability === 'available' ? 'already_available' : 'requestable';
+  if (selected.availability === 'available') return 'already_available';
+  if (selected.requestEligible === false) return selected.releaseHold === 'selected_extra_not_released'
+    ? 'upcoming' : 'date_unknown';
+  return 'requestable';
 }

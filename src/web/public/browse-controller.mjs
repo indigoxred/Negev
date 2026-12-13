@@ -1124,7 +1124,10 @@ export function createBrowseController({
           if(!Number.isFinite(+when))return;
           const heading=element('h3',when.toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'}),'day-heading');
           heading.tabIndex=-1;list.insertBefore(heading,rows[i]);
-          const jump=element('button',when.toLocaleDateString(undefined,{weekday:'short'}),'quiet');
+          const isToday = when.toDateString() === new Date(now()).toDateString();
+          const jump=element('button',isToday ? 'Today' : when.toLocaleDateString(undefined,{weekday:'short'}),
+            isToday ? 'primary' : 'quiet');
+          jump.setAttribute?.('aria-label','Jump to ' + (isToday ? 'today, ' : '') + heading.textContent);
           jump.type='button';jump.onclick=()=>{heading.focus({preventScroll:true});heading.scrollIntoView({block:'start'})};
           nav.append(jump);
         });

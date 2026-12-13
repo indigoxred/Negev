@@ -207,6 +207,8 @@ test('a Plex link chooses a current public card and disappears when proof expire
     ledger.observe({ anidbId: 42, episodeId: 1002,
       proof: { ...proof, fileId: 8, ratingKey: 502, partId: 902 },
       checkedMs: 1_400 });
+    assert.deepEqual([...ledger.playableEntries(42, new Set([proof.libraryId])).keys()], [1002]);
+    assert.equal(ledger.playableEntries(42, new Set()).size, 0);
     assert.deepEqual(ledger.getCurrentTitleCard({ anidbId: 42 }),
       { libraryId: 102, ratingKey: 502 });
     clock = 1_800;

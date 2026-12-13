@@ -60,6 +60,9 @@ export function createSessionController({
   }
   function resetManagement(){
     state.requestFilter=null;
+    const franchises = document?.getElementById?.('franchise-watches');
+    if (franchises) franchises.open = false;
+    document?.getElementById?.('franchise-list')?.replaceChildren?.();
     document?.getElementById?.('history-filter')?.reset?.();
     const note=document?.getElementById?.('filter-note');if(note)note.hidden=true;
     document?.getElementById?.('manage-account')?.close?.();

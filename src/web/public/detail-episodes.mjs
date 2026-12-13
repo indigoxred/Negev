@@ -130,7 +130,7 @@ export function createDetailEpisodeControls(view) {
         finally{if(v===revision)button.disabled=false}
       };
       host.append(button,output);
-      host.update=()=>{revision++;host.hidden=getEpisode()?.availability!=='available';output.textContent='';button.disabled=false};
+      host.update=()=>{revision++;host.hidden=getEpisode()?.availability!=='available'||getEpisode()?.directLink===false;output.textContent='';button.disabled=false};
       host.update();
       return host;
     }
@@ -222,6 +222,9 @@ export function createDetailEpisodeControls(view) {
         selectedId: Number(select.value), requestsOpen: data.requestsOpen,
       });
       const updateSelection = () => {
+        const status = selectedFilmState();
+        requestSelected.textContent = status === 'upcoming' ? 'Film not yet released'
+          : status === 'date_unknown' ? 'Release date unknown' : 'Request selected film entry';
         requestSelected.disabled = requesting ||
           selectedFilmState() !== 'requestable';
       };

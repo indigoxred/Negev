@@ -94,6 +94,10 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
   const playbackRows=prepareCurrentFileProofRead(db,`SELECT library_id,rating_key,components_json
     FROM file_availability_proofs WHERE anidb_id=? AND episode_id=? AND presentation='exact'
       AND verified_ms>? AND verified_ms<=? ORDER BY verified_ms DESC LIMIT 16`);
+  const directForAnime = prepareCurrentFileProofRead(db, `SELECT episode_id AS episodeId,
+    library_id, rating_key, components_json FROM file_availability_proofs
+    WHERE anidb_id=? AND presentation='exact' AND verified_ms>? AND verified_ms<=?
+    ORDER BY episode_id,verified_ms DESC LIMIT 10001`);
   const positiveForAnime = prepareCurrentFileProofRead(db, `SELECT DISTINCT episode_id AS episodeId
     FROM file_availability_proofs WHERE anidb_id=? AND verified_ms>?
       AND verified_ms<=? ORDER BY episode_id LIMIT 10001`);
@@ -248,6 +252,25 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
         if(keys.length&&keys.every(validId))sets.set([row.library_id,...keys].join(':'),{libraryId:row.library_id,keys});
       }
       return [...sets.values()];
+    },
+    playableEntries(anidbId, sections) {
+      if (!validId(anidbId) || !evidenceTrusted()) return new Map();
+      const at = now();
+      const rows = directForAnime.all(anidbId, at - positiveLifetimeMs, at);
+      const entries = new Map(), seen = new Map();
+      if (rows.length > 10000) return entries;
+      for (const row of rows) {
+        const id = row.episodeId;
+        seen.set(id, (seen.get(id) ?? 0) + 1);
+        if (seen.get(id) > 16 || !sections.has(row.library_id)) continue;
+        const parts = JSON.parse(row.components_json ?? '[]');
+        const keys = [...new Set(parts.length ? parts.map(part => part.splitEpisode ?
+          part.ratingKey : row.rating_key) : [row.rating_key])];
+        if (!keys.length || !keys.every(validId)) continue;
+        if (!entries.has(id)) entries.set(id, []);
+        entries.get(id).push([row.library_id, ...keys]);
+      }
+      return entries;
     },
     getRecentAvailableIds({ anidbId } = {}) {
       if (!validId(anidbId)) throw new TypeError('Invalid file proof anime');

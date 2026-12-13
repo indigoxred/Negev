@@ -78,7 +78,14 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
 
     const special = episode.type === 'Special';
     let request;
-    if (canSave) {
+    if (episode.existingRequest?.requestId > 0) {
+      const {requestId,state} = episode.existingRequest;
+      const label = state === 'import_identity_waiting' ? 'Waiting for registration'
+        : state === 'review_needed' ? 'Needs review' : 'Requested';
+      const link = element('a', label+' · View request #'+requestId, 'text-link');
+      link.href = requestRoute(requestId);
+      actions.append(link);
+    } else if (canSave) {
       request = element('button', special ? 'Request Special' : 'Request episode', 'quiet');
       request.type = 'button';
       request.setAttribute('aria-label', `Request ${title}`);

@@ -193,7 +193,7 @@
         </section>
         <section class="section" aria-labelledby="weekly-title"><div class="section-head"><h2 id="weekly-title" tabindex="-1">Titles scheduled this week</h2></div>
         <p class="muted">One entry per title, showing its earliest scheduled episode this week. Availability is checked separately.</p><div id="airing-state" class="muted"></div>
-        <nav id="week-days" class="request-actions" aria-label="Jump to day"></nav>
+        <nav id="week-days" aria-label="Jump to day"></nav>
         <div id="airing-list" class="poster-grid"><p class="muted">Loading this week's schedule…</p></div>
         </section>
       </section>
@@ -241,6 +241,11 @@
           <button type="button" data-request-tab="watching" aria-pressed="false">Watching</button>
         </div></div>
         </div>
+        <details id="franchise-watches" class="request-group">
+          <summary>Future seasons</summary>
+          <p>These imported rules request new seasons automatically. Tracking on Airing only changes your list. Pausing a rule leaves existing requests and their episode watches alone.</p>
+          <div id="franchise-list"></div>
+        </details>
         <section id="request-history" aria-labelledby="history-title"><h2 id="history-title" class="sr-only">Your requests</h2>
           <details id="request-extras" class="request-group">
             <summary>Your season extras</summary>

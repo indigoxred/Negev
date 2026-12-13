@@ -575,6 +575,8 @@ test('pausing leaves explicit targets alone, resume only or catch up after resta
  one.close();
  const two=openRequestLedger(dbPath);
  try{
+ assert.deepEqual(two.ownTargets(7,1234).map(t=>t.episodeId),[1001,1002]);
+ assert.deepEqual(two.ownTargets(8,1234),[]);
  assert.equal(two.allManuallyPaused(1234),true);
  assert.equal(two.submit({requesterId:8,requestKey:'another-watch',intent,nowMs:1200}).reason,'watch_manually_paused');
  assert.deepEqual(two.advanceAiring(observation).addedEpisodeIds,[]);

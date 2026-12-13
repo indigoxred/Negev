@@ -100,3 +100,23 @@ test('the reconciliation cursor advances durably and rejects stale writers', asy
     try { assert.equal(second.getCursor(), 123); }
     finally { second.close(); }
   }));
+
+test('franchise controls isolate owners and reject stale changes after restart', async()=>withPath(async dbPath=>{
+ const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
+ const parents=openParentWatchLedger(dbPath);
+ parents.adopt({tvdbId:123,requesterId:7,sourceSeriesId:42,nowMs:1000});
+ let ledger=openRequestLedger(dbPath);
+ try{
+   const change={tvdbId:123,ownerId:7,revision:1000,enabled:false,nowMs:1000};
+   assert.deepEqual(ledger.franchiseWatches(8),[]);
+   assert.equal(ledger.changeFranchiseWatch({...change,ownerId:8}),false);
+   assert.equal(ledger.changeFranchiseWatch(change),true);
+   assert.deepEqual(parents.listActive(),[]);
+   ledger.close();ledger=openRequestLedger(dbPath);
+   assert.equal(ledger.changeFranchiseWatch({...change,enabled:true}),false);
+   const [saved]=ledger.franchiseWatches(7);
+   assert.equal(saved.enabled,0);
+   assert.equal(ledger.changeFranchiseWatch({...change,revision:saved.revision,enabled:true}),true);
+   assert.equal(parents.listActive().length,1);
+ }finally{ledger.close();parents.close()}
+}));

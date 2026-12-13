@@ -4130,3 +4130,23 @@ main {
 @media (max-height: 400px) {
   .season-request-dialog .season-decision { position:static; }
 }
+
+#history-filter label, #history-filter input, #history-filter select, #history-filter button {
+  margin:0;
+}
+#history-filter label { align-content:end; }
+#history-filter :is(button, input, select), .request-toolbar button { min-height:44px; }
+.request-toolbar { align-items:center; }
+#week-days { margin: .5rem 0 1rem; gap:.4rem; }
+#week-days button { min-height:44px; padding:.45rem .75rem; }
+#airing-list .poster-card :is(small,.presence,.meta) {
+  white-space:normal;
+  overflow:visible;
+  overflow-wrap:anywhere;
+  max-height:none;
+  -webkit-line-clamp:unset;
+}
+
+.franchise-rule { display:flex; justify-content:space-between; align-items:center; gap:1rem;
+  border-bottom:1px solid var(--line); padding:.5rem 0; }
+.franchise-rule button { min-height:44px; }

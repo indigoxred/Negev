@@ -494,7 +494,7 @@ export function createDetailController({
             const firstGap = data.regularEpisodeGaps?.[coverage.aired ? 'aired' : 'all']?.[0];
             const title = count === 1 && pager.episodes.find(ep =>
               ep.type === 'Episode' && ep.number === firstGap)?.title;
-            const note = title && gaps ? `${gaps} · ${title} · No verified Plex match` : gaps ? `${gaps} ${count === 1 ? 'has' : 'have'} no verified Plex match`
+            const note = title && gaps ? `${gaps} has no verified Plex match · ${title}` : gaps ? `${gaps} ${count === 1 ? 'has' : 'have'} no verified Plex match`
               : `${count} episode${count === 1 ? '' : 's'} with no verified Plex match`;
             summary.append(element('span', note, 'availability-note'));
             if (gaps) {

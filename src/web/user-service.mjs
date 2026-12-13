@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeInOrder } from '../runtime/close-in-order.mjs';
 import { createAcquisitionAccess } from '../acquisition/acquisition-access.mjs';
 import { queueCompositeObservation } from '../availability/queue-composite-observation.mjs';
@@ -34,7 +35,7 @@ import { deleteAccount as deleteAccountData } from '../auth/delete-account.mjs';
 import { createHeldRequestSubmitter, requestReleaseState } from '../requests/submit-held-request.mjs';
 import { regularEpisodeCanRelease } from '../requests/regular-episode-release.mjs';
 import { checkDirectStoryRelease, checkStoryExtraRelease, createStoryExtrasReader, readLargeExactEpisode, readRequestedReleaseDate,
-  readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
+  checkDatedFilmRelease, readStoryExtraReleaseChecks, storyExtraReleaseDate } from '../requests/story-extras.mjs';
 import { checkSelectedExtraOwnership, createStoryExtrasService } from './story-extras-service.mjs';
 import { autoTrackSavedAiringRequest } from './auto-track-request.mjs';
 import { openHydrationLedger } from '../catalogue/hydration-ledger.mjs';
@@ -860,6 +861,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...(titleChecks?.getRecentAvailableIds({ anidbId, nowMs: checkedMs }) ?? []),
         ...(fileProofs?.getRecentAvailableIds({ anidbId }) ?? []),
       ]) : new Set();
+    const linkedEpisodes = id => plexObserver?.playbackServer() && fileProofs
+      ? fileProofs.playableEntries(id, new Set([...plex.publicSections.episode, ...(plex.publicSections.movie ?? [])]))
+      : new Map();
     const watchingSchedules = createWatchingScheduleReader({
       cachedIndex: (anidbId) => libraryCardIndex(anidbId),
       readDetail: (input) => rawDetailReader.read(input), today, now,
@@ -987,8 +991,23 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         } finally { queue.close(); }
       },
       readRequest: (id) => requests.getRequest(id),
+      franchiseWatches: ownerId => requests.franchiseWatches(ownerId),
+      changeFranchiseWatch: input => requests.changeFranchiseWatch({...input,nowMs:now()}),
       setMonitoring: input=>requests.setMonitoring({...input,today:today()}),
       findActiveWatch: (input) => requests.findActiveWatch(input),
+      memberRequests: (requesterId,anidbId,episodes) => {
+        const visible = new Set(episodes.filter(ep=>ep.availability!=='available').map(ep=>ep.id));
+        const statuses = new Map(), result = new Map();
+        for (const {episodeId,requestId} of requests.ownTargets(requesterId,anidbId)) {
+          if (!visible.has(episodeId)) continue;
+          if (!statuses.has(requestId)) statuses.set(requestId,progress.read(requestId)?.state);
+          const state = statuses.get(requestId);
+          // A former completed request cannot prevent intentional replacement.
+          if (['saved','review_needed','import_identity_waiting','download_unverified',
+            'download_started','private_verification'].includes(state)) result.set(episodeId,{requestId,state});
+        }
+        return result;
+      },
       allManuallyPaused: id=>requests.allManuallyPaused(id),
       findOtherPausedWatch: input=>requests.findOtherPausedWatch(input),
       findOtherActiveWatch: (input) => requests.findOtherActiveWatch(input),
@@ -1016,6 +1035,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                   anidbId: item.anidbId, nowMs: checkedMs }),
                 titleIds: titleChecks?.getRecentAvailableIds({
                   anidbId: item.anidbId, nowMs: checkedMs }) ?? [],
+                entries: linkedEpisodes(item.anidbId),
                 fileIds: fileProofs?.getRecentAvailableIds({
                   anidbId: item.anidbId }) ?? [],
               });
@@ -1031,8 +1051,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             .map(ep=>[ep.id,ep.number]));
           const displayEpisodeIds = [...requested].sort((a,b)=>
             (labels.get(a) ?? Infinity) - (labels.get(b) ?? Infinity));
-          const proofs = new Set(positivesByTitle.get(item.anidbId)?.fileIds ?? []);
-          const directIds = plexObserver?.playbackServer() ? displayEpisodeIds.filter(id=>proofs.has(id)) : [];
+          const entries = positivesByTitle.get(item.anidbId)?.entries;
+          const directIds = displayEpisodeIds.filter(id=>entries?.has(id));
+          const linkRevision = directIds.length ? createHash('sha256').update(JSON.stringify([
+            plexObserver.playbackServer(), directIds.map(id=>[id,entries.get(id)])])).digest('hex') : null;
           const local = progress.read(item.id,{availableEpisodeIds});
           const scheduledToday = watchingSchedules.pendingToday(item, availableEpisodeIds);
           if(coverage){const {availableEpisodeIds,...publicCoverage}=coverage;coverage=publicCoverage;}
@@ -1047,7 +1069,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
             nextAir: watchingSchedules.read(item),
             ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
-            playableIds:availableEpisodeIds, directIds, displayEpisodeIds,
+            playableIds:availableEpisodeIds, directIds, displayEpisodeIds, linkRevision,
             episodeLabels:Object.fromEntries([...labels].map(([id,number])=>[id,'Episode '+number])),
             ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id, availableEpisodeIds)}:{}),
             preferredWait:requests.getPreferredWait(item.id,checkedMs),
@@ -1257,6 +1279,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         let releaseState = requestReleaseState(detail, scheduleAsOf);
         let monitoringKnown = detail.complete === true || releaseState === 'upcoming';
         const scheduledEpisodes = detail.episodes.map(episode => {
+          if (detail.kind === 'movie' && episode.type === 'Episode') {
+            const check = checkDatedFilmRelease(detail, episode, scheduleAsOf);
+            return {...episode, requestEligible:check?.state === 'authorized',
+              ...(check?.state==='held' ? {releaseHold:check.reason} : {})};
+          }
           if (episode.type === 'Special') return { ...episode,
             requestReleaseDate: storyExtraReleaseDate(detail, episode, scheduleAsOf) };
           if (detail.kind !== 'series' || episode.type !== 'Episode') return episode;
@@ -1344,6 +1371,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const specialCoverage = specials?.length ? {
           total: specials.length, verified: specials.filter(episode => verifiedIds.has(episode.id)).length,
         } : null;
+        const destinations = linkedEpisodes(detail.anidbId);
         const alternateEditions=describeNumberedEditions(sourceDetail,preferredEdition,verifiedIds);
         return { ...detail, originalTitle, releaseState, ...requestMode(),
           scheduleAsOf,
@@ -1361,7 +1389,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const directStatus = directAvailability.getStatus(target);
           const title = titleChecks?.getTargetStatus(target).state;
           const file = fileProofs?.getCurrent(target);
-          return { ...episode, ...episodeDisplayAvailability({
+          return { ...episode, directLink: destinations.has(episode.id), ...episodeDisplayAvailability({
             direct: directStatus.state,
             directPresentation: directStatus.presentation,
             title, file: acquisitionProofs.get(episode.id) ?? file }) };
