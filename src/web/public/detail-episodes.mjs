@@ -167,7 +167,7 @@ export function createDetailEpisodeControls(view) {
         }
         if (episode.type==='Other' && episode.availability==='available' && episode.directLink &&
             !/\b(?:trailer|preview|commercial|opening|ending|promo|credits?)\b/i.test(episode.title??'')) {
-          const entry = element('div',undefined,'franchise-rule');
+          const entry = element('div',undefined,'playable-alternate');
           entry.append(element('span',episode.title || 'Other entry '+episode.number),plexChoice(()=>episode));
           alternatives.append(entry);
           alternatives.hidden=false;

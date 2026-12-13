@@ -4137,9 +4137,12 @@ main {
 #history-filter label { align-content:end; }
 #history-filter :is(button, input, select), .request-toolbar button { min-height:44px; }
 .request-toolbar { align-items:center; }
-#week-days { margin: .5rem 0 1rem; gap:.4rem; }
+#week-days { display:flex; flex-wrap:wrap; margin:.5rem 0 1rem; gap:.4rem; }
+.playable-alternate { display:flex; align-items:center; justify-content:space-between;
+  gap:1rem; flex-wrap:wrap; border-bottom:1px solid var(--line); padding:.5rem 0; }
+.playable-alternate button { min-height:44px; }
 #week-days button { min-height:44px; padding:.45rem .75rem; }
-#airing-list .poster-card :is(small,.presence,.meta) {
+#airing-list .result-copy :is(small,.presence,.meta) {
   white-space:normal;
   overflow:visible;
   overflow-wrap:anywhere;

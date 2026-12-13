@@ -140,6 +140,11 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
       await waitForPage("document.querySelector('#airing-list button.result') && document.querySelector('#airing-season-list a.poster-card')",
         'initial Airing lists');
       await send('Runtime.evaluate', {expression:'document.fonts.ready',awaitPromise:true});
+      const calendarLabels = await evaluate(`[...document.querySelectorAll('#airing-list .result-copy small')]
+        .filter(el=>el.getClientRects().length)
+        .map(el=>({text:el.textContent,clipped:el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1}))`);
+      assert.ok(calendarLabels.length && calendarLabels.every(label=>!label.clipped && label.text.includes('scheduled')),
+        'weekly schedule dates and time labels must fit their cards');
       await pointerClick('#tracked-titles > summary');
       await waitForPage("document.querySelector('#tracked-titles[open] #tracked-titles-list a')?.textContent === 'Tracked fixture 1'",
         'open tracked panel and resolve its first title');
