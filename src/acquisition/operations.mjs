@@ -11,10 +11,11 @@ import pkg from '../../package.json' with {type:'json'};
 export function observeProviders(send,origins,ops){
   const reports={};
   const fetchImpl=async(...args)=>{
-    let key,path;
+    let key,path,descriptor;
     try{
       const url=new URL(args[0]?.url??args[0]);
       path=url.pathname;
+      descriptor=url.searchParams.has('file')&&url.searchParams.has('link');
       key=Object.keys(origins).find(k=>origins[k]&&new URL(origins[k]).origin===url.origin);
     }catch{}
     const save=(state,reason)=>{
@@ -24,12 +25,12 @@ export function observeProviders(send,origins,ops){
     try{
       const result=await send(...args);
       const lookup=(args[1]?.method??args[0]?.method??'GET')==='GET';
-      const absent=lookup && result.status===404 && (
+      const absent=lookup && (result.status===404 || key==='Prowlarr' && result.status===410) && (
         key==='Shoko' && /^\/api\/v3\/(Episode|Series)\/AniDB\/\d+(\/Episode)?$/i.test(path) ||
         key==='Shoko' && /^\/api\/v3\/(?:File|Episode|Series|Anime)\/\d+(?:\/Files?)?$/i.test(path) ||
         key==='Plex' && /^\/library\/metadata\/\d+$/.test(path) ||
-        key==='qBittorrent' && /^\/api\/v2\/torrents\/(files|properties|trackers)$/.test(path) ||
-        key==='Prowlarr' && /^\/api\/v1\/indexer\/\d+\/download$/.test(path));
+        key==='qBittorrent' && /^\/api\/v2\/torrents\/(files|properties|trackers|export)$/.test(path) ||
+        key==='Prowlarr' && descriptor && /\/\d+\/download$/.test(path));
       const problem=absent?null:result.status===401||result.status===403?'authentication':
         result.status===429?'rate_limited':result.status>=500?'outage':!result.ok?'unexpected_response':null;
       save(problem?'degraded':'responding',problem);
@@ -167,7 +168,7 @@ export function operations(db,readStorage=sample){
       const storage=this.storage();
       return {version:pkg.version,revision,
         database:db.prepare('SELECT count(*) n FROM users').get()?'readable':'unknown',
-        issues:this.issues(),providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
+        issues:this.issues().filter(i=>i.kind!=='Storage'||!storage||storage.reason),providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
         holds:count('start_checks')+count('pure_move_publish_checks')+count('handoff_publish_checks'),
         backup:db.prepare("SELECT at,outcome FROM maintenance_status WHERE action='restore_test'").get()??null,
         maintenance:Object.fromEntries(db.prepare('SELECT * FROM maintenance_status').all().map(row=>[row.action,row])),
@@ -209,7 +210,8 @@ export function operations(db,readStorage=sample){
         const reason=capacity(latest,required,latest?.at,config.pure);
         if(reason)blocked.push({id,required,reason,requestId:db.prepare('SELECT request_id FROM acquisition_attempts WHERE id=?').get(id)?.request_id});
       }
-      const reason=blocked[0]?.reason??capacity(latest,Math.max(1,committed??0),latest?.at,config.pure);
+      const reason=blocked[0]?.reason??(committed===null?'storage_unavailable':
+        capacity(latest,Math.max(1,committed),latest?.at,config.pure));
       return {...latest,committed,blocked,reason};
     }
   };

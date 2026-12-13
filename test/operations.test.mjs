@@ -91,7 +91,7 @@ test('event pages retain a stable boundary during insertion and rotation',()=>{
 
 import {readBoundedJson} from '../src/http/bounded-response.mjs';
 test('provider outcomes are scoped to the operation and bounded parser',async()=>{
- for(const [name,path] of Object.entries({Shoko:'/api/v3/Episode/AniDB/1/Episode',Plex:'/library/metadata/1',qBittorrent:'/api/v2/torrents/files',Prowlarr:'/api/v1/indexer/1/download'})){
+ for(const [name,path] of Object.entries({Shoko:'/api/v3/Episode/AniDB/1/Episode',Plex:'/library/metadata/1',qBittorrent:'/api/v2/torrents/files',Prowlarr:'/1/download?link=abc&file=abc'})){
  const ops={},url='http://local';
  let status=404;
  const send=observeProviders(async()=>{if(!status)throw new DOMException('timeout','TimeoutError');return new Response('invalid',{status})},{[name]:url},ops);
@@ -105,4 +105,13 @@ test('provider outcomes are scoped to the operation and bounded parser',async()=
  assert.equal(state().reason,'malformed_response');
  status=0;await assert.rejects(send(url+path));assert.equal(state().reason,'timeout');
  }
+});
+
+test('old restore history is migrated and the latest verified result survives rotation',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE operational_events(id INTEGER PRIMARY KEY,at INTEGER,category TEXT,action TEXT,actor INTEGER,object INTEGER,outcome TEXT); INSERT INTO operational_events VALUES(1,42,'configuration','restore_test',NULL,NULL,'verified');CREATE TABLE users(id);");
+ const o=operations(db);assert.equal(o.overview().backup.at,42);
+ o.record('configuration','restore_failed',null,null,'failed');
+ assert.equal(o.overview().backup.at,42);
+ assert.equal(o.overview().maintenance.restore_failed.outcome,'failed');db.close();
 });

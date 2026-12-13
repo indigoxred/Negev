@@ -122,7 +122,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         const data=await api('/api/catalogue/'+item.anidbId+'/play/'+id);
         if(!valid())return;
         output.replaceChildren();
-        if(!data.destinations?.length)throw Error();
+        if(!data.destinations?.length||data.destinations.some(set=>!Array.isArray(set)||!set.length))throw Error();
         data.destinations.forEach((set,i)=>set.forEach((href,j)=>{
           const label=(data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex');
           const link=element('a',label,'text-link');

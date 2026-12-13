@@ -75,6 +75,7 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
         line(panel,label+' · '+(r?r.outcome+' '+time(r.at)+(due?' · Overdue':''):'No recorded result'));
       }
       const failure=[mnt.backup_failed,mnt.restore_failed].filter(Boolean).sort((a,b)=>b.at-a.at)[0];
+      if(failure&&failure.at>Math.max(mnt.backup_success?.at??0,mnt.restore_test?.at??0))line(panel,'Maintenance failed. Check the host job log, available space and snapshot permissions.');
       if(failure)line(panel,'Last failed maintenance · '+failure.action.replaceAll('_',' ')+' · '+time(failure.at));
       button(panel,'Review backup and restore events',()=>history('backup'));
       line(panel,'Last worker progress · '+(d.progress?d.progress.outcome+' '+time(d.progress.at):'No recent receipt')+' · '+d.holds+' parked checks');
@@ -99,7 +100,7 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
       }
       if(disk?.reason)button(panel,'Storage events',()=>history('storage'));
       if(d.holds||d.issues?.some(r=>r.kind==='Overdue work'))button(panel,'Worker events',()=>history('acquisition'));
-      if(pages.length>1)button(events,'Newer events',()=>{pages.pop();void overview()});
+      if(pages.length>1)button(events,'Newer events',()=>{pages.pop();void overview().then(()=>events.scrollIntoView({block:'start'}))});
       for(const event of log.events)line(events,time(event.at)+' · '+event.action+' · '+event.outcome+(event.actor?' · Account #'+event.actor:'')+(event.object?' · Object #'+event.object:''));
       if(!log.events.length)line(events,pages.length>1?'This page has expired. Return to newer events.':'No matching events');
       if(log.next)button(events,'Older events',()=>{pages.push(log.next);void overview().then(()=>events.scrollIntoView({block:'start'}))});
