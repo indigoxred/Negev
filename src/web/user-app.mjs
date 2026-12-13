@@ -54,7 +54,7 @@ const privateLanHost = (hostname) => {
 
 // Account-backed HTTP boundary. Acquisition and availability are injected
 // separately; no browser can supply a requester ID or torrent URL.
-export async function buildUserApp({ accounts, sessionKey, publicOrigin,
+export async function buildUserApp({ operations, accounts, sessionKey, publicOrigin,
   localOrigin = null, secureCookies = true, plexWebUrl = null,
   now = Date.now, submitRequest, queuePendingTitle,
   cancelRequest, reviewHeldRequest, readRequest, listRequests,
@@ -526,6 +526,24 @@ export async function buildUserApp({ accounts, sessionKey, publicOrigin,
   app.get('/health/live', async () => ({ status: 'ok' }));
   app.get('/api/client-revision', async (_request, reply) =>
     reply.header('Cache-Control', 'no-store').send({ revision: clientRevision }));
+  if(operations){
+    app.addHook('onResponse',async(req,reply)=>{
+      const route=req.routeOptions.url;
+      if(req.method==='GET'||!route?.startsWith('/api/'))return;
+      const category=route.startsWith('/api/admin/')?'administration':route.includes('request')?'request':'account';
+      const target=Number(req.params?.id??req.params?.attemptId??req.params?.userId);
+      operations.record(category,route.slice(5),req.negevUser?.id??null,
+        Number.isSafeInteger(target)?target:null,String(reply.statusCode));
+    });
+    app.get('/api/admin/events',{preHandler:requireUser},async(req,reply)=>{
+      reply.header('Cache-Control','no-store');
+      if(req.negevUser.role!=='admin')return reply.code(403).send({error:'Admin required'});
+      const c=req.query.category;
+      if(c!==undefined&&!['account','request','administration','acquisition','configuration','storage'].includes(c))
+        return reply.code(400).send({error:'Invalid category'});
+      return {events:operations.events(c)};
+    });
+  }
   registerAdminRoutes(app, { requireUser, currentUser, writeGuards, allowedBody,
     safeImportReasons, accounts, readImportActivity, listOperationalReview,
     reviewOperationalItem, reviewHeldRequest, deleteAccount, now });

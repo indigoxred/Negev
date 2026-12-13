@@ -73,6 +73,7 @@ function canonicalFilePlan(plannedFiles) {
 
 // Durable intent only. A future dispatcher must write dispatch_unknown before
 // any external call and reconcile an uncertain response without re-sending.
+import {operations} from './operations.mjs';
 export function openAcquisitionLedger(dbPath) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:') {
     throw new TypeError('A durable request database path is required');
@@ -773,7 +774,9 @@ export function openAcquisitionLedger(dbPath) {
     return targets.length > 0 && available.size === targets.length && targets.every(target => available.has(target.episode_id));
   }
 
+  const ops=operations(db);
   return {
+    operations:ops,
     ...bonuses,
     ...selections,
     getRequestGroupPack(requestId, nowMs) { return getRequestGroupPack(db, requestId, nowMs); },
@@ -1986,7 +1989,7 @@ export function openAcquisitionLedger(dbPath) {
           attemptEpisodes.all(attemptId).map((item) => item.episode_id)) ? plan.files : null;
       } catch { return null; }
     },
-    beginDispatch({ attemptId, nowMs, restricted, futureOnlyEvidence }) {
+    beginDispatch({ attemptId, storage, nowMs, restricted, futureOnlyEvidence }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid dispatch intent');
       return transact(() => {
         const row = findAttempt.get(attemptId);
@@ -2001,6 +2004,8 @@ export function openAcquisitionLedger(dbPath) {
           if (accessHold) return held(accessHold);
           const consentHold = dispatchReleaseHold(row, nowMs, futureOnlyEvidence);
           if (consentHold) return held(consentHold);
+          const capacityHold=ops.check(attemptId,storage);
+          if(capacityHold)return held(capacityHold);
           begin.run(nowMs, attemptId);
           return { state: 'dispatch_unknown', sendNow: true };
         }
@@ -2043,7 +2048,7 @@ export function openAcquisitionLedger(dbPath) {
         return { state: 'torrent_observed' };
       });
     },
-    beginStart({ attemptId, hash, manifestDigest, nowMs, sendToken = null, restricted, futureOnlyEvidence }) {
+    beginStart({ attemptId, storage, hash, manifestDigest, nowMs, sendToken = null, restricted, futureOnlyEvidence }) {
       if (!validId(attemptId) || typeof hash !== 'string' ||
           !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(hash) ||
           typeof manifestDigest !== 'string' || !/^[0-9a-f]{64}$/i.test(manifestDigest) ||
@@ -2078,6 +2083,8 @@ export function openAcquisitionLedger(dbPath) {
           const consentHold = futureOnlyDispatchHold(control, episodes, futureOnlyEvidence);
           if (consentHold) return held(consentHold);
         }
+        const capacityHold=ops.check(attemptId,storage);
+        if(capacityHold)return held(capacityHold);
         insertStart.run(attemptId, normalizedHash, normalizedDigest, nowMs, nowMs);
         db.prepare('UPDATE acquisition_starts SET send_token=? WHERE attempt_id=?').run(sendToken,attemptId);
         return { state: 'start_unknown', sendNow: true };

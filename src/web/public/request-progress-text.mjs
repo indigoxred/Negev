@@ -10,6 +10,7 @@ export function requestPresentation(progress, kind,
       !Number.isSafeInteger(progress.targetCount) || progress.targetCount < 0) {
     return unavailable;
   }
+  if(progress.storageWait)return {stage:'Waiting for storage',detail:'Negev will check disk space again automatically.',note:'',group:'active'};
   const watching = monitorFuture && !watchClosed;
   const attention = ['review_needed', 'request_interrupted',
     'owner_review_pending', 'import_held'].includes(progress.state);

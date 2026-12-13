@@ -899,7 +899,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           titleForId: (id) => titleSource?.getTitle(id) ?? null }),
       }),
     });
-    app = await buildUserApp({ accounts, sessionKey, publicOrigin,
+    acquisitions.operations.install();
+    app = await buildUserApp({ operations:acquisitions.operations, accounts, sessionKey, publicOrigin,
       localOrigin, secureCookies, plexWebUrl, logger,
       readImportActivity,
       getAcquisitionStatus: () => acquisitionRuntime && recent && recent.getBaselineState()!=='ready'
@@ -1704,6 +1705,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           releaseProviders = { qbBaseUrl, sessionGate, stagingHostPath,
             qbitStagingRoot, verifyStagingRoot };
         }
+        acquisitions.operations.configure([stagingHostPath,holdingRoot,importRoot],pureMode);
         acquisitionRuntime = openAcquisitionRuntime({ enabled: true,
           readinessGate:()=>recent && recent.getBaselineState()!=='ready'?{state:'held',reason:'recent_baseline_required'}:{state:'ready'},
           dbPath, requests, acquisitions, handoffs, pureMoves,

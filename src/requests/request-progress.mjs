@@ -267,7 +267,10 @@ export function openRequestProgress(dbPath, { now = Date.now,
         connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
       const requestCheck = activeRequestCheck?.get(requestId)?.reason;
-      return { state, targetCount: item.target_count,
+      const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
+        state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
+        db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
+      return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired, publicAvailability: 'unverified',
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
