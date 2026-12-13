@@ -62,6 +62,7 @@ import { readAniDbRelatedTitles } from '../catalogue/shoko-related-titles.mjs';
 import { readAniDbRelatedTitles as readArchiveRelatedTitles,
   createCachedDisplayRelations, readDisplayRelations } from
   '../catalogue/anidb-related-titles.mjs';
+import { beginRelocation } from '../acquisition/private-relocation.mjs';
 import { loadAniDbDetail, readAniDbEpisode } from '../catalogue/shoko-detail.mjs';
 import { createStoryRelationReader } from '../catalogue/story-relations.mjs';
 import { requestAniDbHydration } from '../catalogue/shoko-hydration.mjs';
@@ -1733,6 +1734,37 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (typeof verifyStagingRoot === 'function') {
           releaseProviders = { qbBaseUrl, sessionGate, stagingHostPath,
             qbitStagingRoot, verifyStagingRoot };
+        }
+        if (pureMode && pureMoves && releaseProviders) {
+          pureMoves.scheduleLegacyRelocations(now());
+          pureMoves.prepareRelocation=async manifest=>{
+            const probe=await beginRelocation({manifest,ledger:pureMoves,providers:releaseProviders,fetchImpl});
+            if (!probe) return null;
+            const {snapshot:{anidbId,episodeId,requestId},file}=probe;
+            const episodeIds=[episodeId];
+            const allowed=async()=>!stopping && (!allowedAnidbIds || allowedAnidbIds.includes(anidbId)) &&
+              (!ownershipGate || (await ownershipGate.refresh())?.state==='ready' &&
+                ownershipGate.status(anidbId)==='eligible') &&
+              (await authorizeRequest({requestId,attemptId:manifest.attemptId,episodeIds})).state==='authorized';
+            if (!await allowed()) return null;
+            probe.confirm=async ed2k=>{
+              const target={animeId:anidbId,episodeIds,ed2k,size:file.size};
+              if ((await inspectCorrespondence.readActualIdentity(target)).state!=='matching')return false;
+              if ((await plexObserver.ensureScope()).state!=='ready')return false;
+              const evidence=await collectReplacementAbsence({anidbId,episodeIds,kind:'series',
+                publicLibraryIds:[...plex.publicSections.episode],now,readImportActivity,
+                readEpisode: input=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,
+                  apiKey:shokoApiKey,...input,purpose:'replacement',fetchImpl})),
+                readPlex:(identity,options)=>plexObserver.readReplacementRoster(identity,
+                  part=>fileProofs.nominateExactPartFiles(part),options)});
+              if(evidence.importFence?.state!=='settled'||!await allowed())return false;
+              await probe.stopped();
+              return !stopping && plexObserver.isScopeCurrent() && now()>=evidence.observedAtMs &&
+                now()-evidence.importFence.beforeObservedAtMs<=25000 &&
+                !fileProofs.getRecentAvailableIds({anidbId}).includes(episodeId);
+            };
+            return probe;
+          };
         }
         monitored.qBittorrent=qbBaseUrl;
         acquisitions.operations.configure([stagingHostPath,holdingRoot,importRoot],pureMode);

@@ -82,6 +82,11 @@ export function openPureMoveLedger(dbPath) {
       files_json TEXT NOT NULL,
       observed_ms INTEGER NOT NULL CHECK(observed_ms>=0)
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS pure_move_reconciliations(
+      attempt_id INTEGER PRIMARY KEY REFERENCES pure_move_intents(attempt_id) ON DELETE CASCADE,
+      check_version INTEGER NOT NULL, original_digest TEXT NOT NULL, original_json TEXT NOT NULL,
+      current_digest TEXT NOT NULL, current_json TEXT NOT NULL, ed2k TEXT NOT NULL,
+      verified_pieces INTEGER NOT NULL, verified_ms INTEGER NOT NULL) STRICT`);
     installRegistrations(db);
     db.exec(`CREATE TABLE IF NOT EXISTS pure_move_pending_digests (
       attempt_id INTEGER NOT NULL REFERENCES pure_move_intents(attempt_id) ON DELETE CASCADE,
@@ -128,7 +133,61 @@ export function openPureMoveLedger(dbPath) {
     try { const result = fn(); db.exec('COMMIT'); return result; }
     catch (error) { db.exec('ROLLBACK'); throw error; }
   };
+  function scheduleLegacyRelocations(nowMs) {
+    if (!validTime(nowMs)) throw new TypeError('Invalid check time');
+    return transact(()=>{
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='private_relocation_upgrade'").get()) return 0;
+      db.exec(`CREATE TABLE private_relocation_upgrade(
+        attempt_id INTEGER PRIMARY KEY REFERENCES pure_move_intents(attempt_id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,previous_due_ms INTEGER NOT NULL,scheduled_ms INTEGER NOT NULL) STRICT`);
+      db.prepare(`INSERT INTO private_relocation_upgrade
+        SELECT p.attempt_id,c.version,c.next_due_ms,? FROM pure_move_intents p
+        JOIN pure_move_publish_checks c USING(attempt_id)
+        JOIN acquisition_attempts a ON a.id=p.attempt_id
+        WHERE p.status='prepared' AND c.state='held' AND c.reason='manifest_changed'
+          AND c.next_due_ms>? AND json_array_length(p.manifest_json,'$.files')=1
+          AND json_array_length(p.manifest_json,'$.files[0].episodeIds')=1
+          AND NOT EXISTS(SELECT 1 FROM acquisition_request_suspensions WHERE request_id=a.request_id)
+          AND NOT EXISTS(SELECT 1 FROM private_recovery_approvals WHERE attempt_id=a.id AND version=c.version)`)
+        .run(nowMs,nowMs);
+      return db.prepare(`UPDATE pure_move_publish_checks SET next_due_ms=?
+        WHERE attempt_id IN(SELECT attempt_id FROM private_relocation_upgrade)`).run(nowMs).changes;
+    });
+  }
+  function relocationSnapshot(attemptId) {
+    // Only an outstanding single-owner pure publication, with a claimed check.
+    return db.prepare(`SELECT p.manifest_digest digest,r.id requestId,r.requester_id owner,
+      r.anidb_id anidbId,r.release_control control,u.session_version session,u.adult_allowed adult,
+      c.version,t.episode_id episodeId,p.updated_ms updated
+      FROM pure_move_intents p JOIN acquisition_attempts a ON a.id=p.attempt_id
+      JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=a.torrent_hash
+      JOIN requests r ON r.id=a.request_id AND r.anidb_id=a.anidb_id
+      JOIN users u ON u.id=r.requester_id AND u.disabled=0
+      JOIN acquisition_target_claims t ON t.attempt_id=a.id AND t.active=1 AND t.anidb_id=a.anidb_id
+      JOIN pure_move_publish_checks c ON c.attempt_id=a.id
+      WHERE a.id=? AND p.status='prepared' AND a.status='torrent_observed'
+        AND a.expected_hash=a.torrent_hash AND a.torrent_hash=p.torrent_hash
+        AND r.kind='series' AND r.status='held' AND r.cancelled_ms IS NULL
+        AND c.state IS NULL AND c.last_reason='manifest_changed'
+        AND (SELECT count(*) FROM acquisition_target_claims WHERE attempt_id=a.id)=1
+        AND NOT EXISTS(SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_request_suspensions WHERE request_id=r.id)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_retirements WHERE attempt_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_releases WHERE attempt_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_rejections WHERE attempt_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM recognition_recoveries WHERE attempt_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM private_recovery_approvals WHERE attempt_id=a.id AND version>=c.version-1)
+        AND NOT EXISTS(SELECT 1 FROM acquisition_published_claim_replacements WHERE previous_attempt_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM pure_move_reconciliations WHERE attempt_id=a.id)
+        AND EXISTS(SELECT 1 FROM request_targets rt JOIN targets x ON x.id=rt.target_id
+          WHERE rt.request_id=r.id AND x.anidb_id=a.anidb_id AND x.episode_id=t.episode_id)
+        AND NOT EXISTS(SELECT 1 FROM request_targets rt JOIN targets x ON x.id=rt.target_id
+          JOIN requests other ON other.id=rt.request_id WHERE other.id<>r.id AND other.cancelled_ms IS NULL
+          AND x.anidb_id=a.anidb_id AND x.episode_id=t.episode_id)
+      `).get(attemptId);
+  }
   return {
+    relocationSnapshot, scheduleLegacyRelocations,
     recordIntent(input) {
       const evidence = canonical(input);
       if (!evidence || !validTime(input.nowMs)) {
@@ -203,7 +262,7 @@ export function openPureMoveLedger(dbPath) {
           ? { state: 'prepared' } : held('move_state_conflict');
       });
     },
-    beginPublish({ attemptId, nowMs, registrations = [] }) {
+    beginPublish({ attemptId, nowMs, registrations = [], relocation }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid publish state');
       return transact(() => {
         const row = get.get(attemptId);
@@ -215,8 +274,30 @@ export function openPureMoveLedger(dbPath) {
         if (row.status === 'publish_unknown') {
           return { state: 'publish_unknown', sendNow: false };
         }
-        if (transition.run('publish_unknown', nowMs, attemptId, 'prepared').changes !== 1)
+        if (relocation) {
+          const {snapshot,ino,ed2k,pieces}=relocation;
+          const old=JSON.parse(row.manifestJson);
+          if (!snapshot || snapshot.digest!==row.manifestDigest || canonical(old)?.digest!==snapshot.digest ||
+              old.files.length!==1 || old.files[0].episodeIds?.length!==1 ||
+              old.files[0].episodeIds[0]!==snapshot.episodeId || old.files[0].scope ||
+              old.files[0].ino===ino || !digits(ino) || !validRegisteredEd2k(ed2k) || !validId(pieces) ||
+              registrations.length!==1 || registrations[0].ed2k!==ed2k || registrations[0].name!==old.files[0].name ||
+              JSON.stringify(snapshot)!==JSON.stringify(relocationSnapshot(attemptId))) return held('move_state_conflict');
+          const next=canonical({...old,files:[{...old.files[0],ino}]});
+          if (!next || row.status!=='prepared') return held('move_state_conflict');
+          // Keep the exact original and new revisions together. Publish intent,
+          // the current pointer and provenance all commit or roll back together.
+          db.prepare('INSERT INTO pure_move_reconciliations VALUES(?,?,?,?,?,?,?,?,?)')
+            .run(attemptId,snapshot.version,row.manifestDigest,row.manifestJson,next.digest,
+              JSON.stringify(next.manifest),ed2k,pieces,nowMs);
+          db.prepare('UPDATE pure_move_intents SET manifest_json=?,manifest_digest=? WHERE attempt_id=?')
+            .run(JSON.stringify(next.manifest),next.digest,attemptId);
+          row.manifestDigest=next.digest;
+        }
+        if (transition.run('publish_unknown', nowMs, attemptId, 'prepared').changes !== 1) {
+          if (relocation) throw Error('Reconciliation transaction lost ownership');
           return held('move_state_conflict');
+        }
         if (registrations.length) {
           db.prepare('INSERT INTO pure_move_registrations VALUES (?,?,?)')
             .run(attemptId,row.manifestDigest,JSON.stringify(registrations));

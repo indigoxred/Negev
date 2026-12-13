@@ -216,7 +216,7 @@ function v2Files(info) {
 
 // Structural preflight only. qBittorrent must still validate torrent piece
 // hashes and v2 Merkle layers; Shoko must later verify the actual video ED2K.
-export function inspectTorrentMetainfo({ bytes }) {
+export function inspectTorrentMetainfo({ bytes, includeSinglePieces = false }) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2 || bytes.length > MAX_TORRENT_METAINFO_BYTES) {
     return held('invalid_metainfo');
   }
@@ -263,7 +263,9 @@ export function inspectTorrentMetainfo({ bytes }) {
     const hash = isV2 ? createHash('sha256').update(rawInfo).digest('hex').slice(0, 40)
       : createHash('sha1').update(rawInfo).digest('hex');
     return { state: 'metainfo_checked', version: isV2 ? (hasV1 ? 'hybrid' : 'v2') : 'v1',
-      hash, totalBytes, files };
+      hash, totalBytes, files,
+      ...(includeSinglePieces && !isV2 && field(info,'length') && files.length===1
+        ? {pieces,pieceLength} : {}) };
   } catch (error) {
     return held(error instanceof TypeError && error.message === 'Unsafe torrent path'
       ? 'unsafe_file_path' : 'invalid_metainfo');
