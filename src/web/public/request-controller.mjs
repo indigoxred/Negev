@@ -114,12 +114,14 @@ export function createRequestController({ api, byId, element, message, posterIma
     const scope = state.requestScope;
     const watching = view === 'watching';
     const focused = state.focusedRequestId;
-    const key = `${session}:${userId}:${scope}:${focused ?? ''}:${state.requestVisit ?? 0}`;
+    const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
     const retained = watching ? watchPages : historyPages;
-    const resume = !focused && retained.key !== key && state.requestReturn && state.requestReturn.scope === scope
+    const sameWindow = retained.key === key && retained.visit === state.requestVisit;
+    const resume = !focused && !sameWindow && state.requestReturn && state.requestReturn.scope === scope
       ? state.requestReturn[view] : null;
-    const sameWindow = retained.key === key;
-    const loaded = sameWindow && retained.loaded;
+    // A new visit changes the pagination boundary. Keep the same member's
+    // existing view visible until its replacement arrives.
+    const loaded = retained.key === key && retained.loaded;
     const inFlight = retained.read !== null && responseEpoch.isCurrent(retained.read);
     if (sameWindow && inFlight && append) {
       if (!retained.appending && loaded) retained.appendAfterRefresh = true;
@@ -136,6 +138,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (!watching) state.requestHistoryExpanded = false;
     }
     retained.key = key;
+    retained.visit = state.requestVisit;
     retained.read = listRequest;
     retained.appending = append;
     const isCurrent = () => sessionResponses.isCurrent(session) &&
