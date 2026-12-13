@@ -421,7 +421,14 @@ export function createRequestController({ api, byId, element, message, posterIma
           section.open = expanded.has(section.className);
         }
         if (watching) list.append(row);
-        else requestGroupRows(list, presentation.group, expandedGroups).append(row);
+        else {
+          let group = presentation.group;
+          if (item.archived) group='archived';
+          else if (group==='watching') group=item.progress?.targetCount===0?'upcoming':'waiting';
+          else if (group==='active' && (item.progress?.waitingForRelease ||
+              item.progress?.state==='import_identity_waiting')) group='waiting';
+          requestGroupRows(list,group,expandedGroups).append(row);
+        }
       }
       if (focused) for(const group of list.querySelectorAll('details.request-group')) {
         group.negevFocusedRequestId=focused;
@@ -492,10 +499,10 @@ export function createRequestController({ api, byId, element, message, posterIma
     }
   }
 
-  const historyGroupOrder = ['attention', 'active', 'completed', 'archived', 'cancelled'];
+  const historyGroupOrder = ['attention', 'active', 'waiting', 'upcoming', 'completed', 'archived', 'cancelled'];
 
   const historyGroupTitles = {
-    attention: 'Needs attention', active: 'Active', completed: 'Completed',
+    attention: 'Needs attention', active: 'Active', waiting:'Waiting for release or verification', upcoming:'Upcoming', completed: 'Completed',
     archived: 'Archived', cancelled: 'Cancelled',
   };
 

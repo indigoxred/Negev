@@ -1371,6 +1371,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const specialCoverage = specials?.length ? {
           total: specials.length, verified: specials.filter(episode => verifiedIds.has(episode.id)).length,
         } : null;
+        const directory = input.page===1 && recentRegularEpisodes?.length>100 &&
+          !authoritativeRosterFallback ? rawDetailReader.episodeDirectory(detail.anidbId) : null;
         const destinations = linkedEpisodes(detail.anidbId);
         const alternateEditions=describeNumberedEditions(sourceDetail,preferredEdition,verifiedIds);
         return { ...detail, originalTitle, releaseState, ...requestMode(),
@@ -1378,6 +1380,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ...(alternateEditions.length ? {alternateEditions} : {}),
           ...(regularSeason === null ? {} : { regularSeason }),
           ...(regularSchedule === null ? {} : { regularSchedule }),
+          ...(directory?.length ? {episodeDirectory:directory} : {}),
           ...(regularEpisodeGaps === null ? {} : { regularEpisodeGaps }),
           ...(savedRegularSeason === null ? {} : { savedRegularSeason, savedRegularSchedule }),
           ...(specialCoverage === null ? {} : { specialCoverage }),

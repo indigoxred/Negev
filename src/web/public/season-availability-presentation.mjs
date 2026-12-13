@@ -179,3 +179,17 @@ export function filmEntryRequestState({ episodes, nextPage, selectedId, requests
     ? 'upcoming' : 'date_unknown';
   return 'requestable';
 }
+
+// A complete, independently numbered recap sequence is a display breakdown.
+// It never removes a regular target or supplies playback evidence.
+export function recapBreakdown(episodes, total) {
+  const rows = episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
+  if (rows.length!==total || rows.some((e,i)=>e.number!==i+1)) return null;
+  const recaps = rows.filter(e=>/^(?:Summary|Recap) [1-9]\d*$/i.test(e.title));
+  if (recaps.length<2 || recaps.length*2>=total || recaps.some((ep,i)=>
+    Number(ep.title.split(' ')[1])!==i+1 || ep.number<=1 ||
+    (i>0 && ep.number<=recaps[i-1].number+1))) return null;
+  const count = entries=>entries.filter(e=>e.availability==='available').length;
+  return {story:total-recaps.length, storyVerified:count(rows)-count(recaps),
+    recap:recaps.length,recapVerified:count(recaps),numbers:recaps.map(e=>e.number)};
+}

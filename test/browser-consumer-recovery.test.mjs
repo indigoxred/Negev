@@ -621,7 +621,11 @@ test('title and library controls recover from pending and failed reads without d
         const geometry=await evaluate("(() => { const group=document.querySelector('#request-scope');const buttons=[...group.querySelectorAll('button')];const nodes=[group.querySelector('.toolbar-label'),...buttons];return {buttons:buttons.map(x=>({top:x.getBoundingClientRect().top,height:x.getBoundingClientRect().height})),textCentres:nodes.map(x=>{const range=document.createRange();range.selectNodeContents(x);const r=range.getBoundingClientRect();return r.top+r.height/2;})};})()");
         assert.equal(geometry.buttons.length,2);
         assert.ok(Math.abs(geometry.buttons[0].top-geometry.buttons[1].top)<0.5,'owner buttons share their top edge');
-        assert.deepEqual(geometry.buttons.map(x=>x.height),[36,36]);
+        assert.deepEqual(geometry.buttons.map(x=>x.height),[44,44]);
+        const hits=await evaluate(`[...document.querySelectorAll('.request-toolbar button')].filter(b=>b.getClientRects().length).map(b=>{
+          const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        })`);
+        assert.ok(hits.length>=4 && hits.every(Boolean),'all visible toolbar actions receive centre clicks');
         assert.ok(Math.max(...geometry.textCentres)-Math.min(...geometry.textCentres)<2,'owner label and both button texts are centred');
       };
       for(const width of [1280,390]) {

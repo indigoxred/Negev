@@ -10,7 +10,7 @@ import { createEpisodePager } from './episode-pages.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
 import { createResponseEpoch } from './response-epoch.mjs';
 
-import { episodeCoverage, titleAvailabilitySummary, installmentRequestState } from './season-availability-presentation.mjs';
+import { recapBreakdown, episodeCoverage, titleAvailabilitySummary, installmentRequestState } from './season-availability-presentation.mjs';
 
 import { detailOriginalTitle } from './title-preference.mjs';
 import { requestRoute } from './consumer-route.mjs';
@@ -488,6 +488,12 @@ export function createDetailController({
             : headline.text.startsWith('Episode list incomplete · ')
               ? headline.text.slice('Episode list incomplete · '.length)
               : headline.text.split(' · ')[0];
+          const counts = coverage && !coverage.aired && pager.nextPage===null &&
+            recapBreakdown(pager.episodes,coverage.total);
+          if (counts && counts.storyVerified+counts.recapVerified===coverage.verified) {
+            summary.textContent = `${counts.storyVerified}/${counts.story} story episodes available`;
+            summary.append(element('span', `${counts.recapVerified}/${counts.recap} recaps available · Episodes ${counts.numbers.join(', ')}`, 'availability-note'));
+          }
           if (coverage?.verified > 0 && coverage.verified < coverage.total) {
             const count = coverage.total - coverage.verified;
             const gaps = data.kind === 'series' ? regularEpisodeGapLabel(data, count, Boolean(coverage.aired)) : null;
@@ -503,6 +509,10 @@ export function createDetailController({
               jump.type = 'button';
               jump.addEventListener('click', async () => {
                 jump.disabled = true;
+                if (locateEpisode) {
+                  try { await locateEpisode(numbers[0]); } finally { jump.disabled=false; }
+                  return;
+                }
                 const find = () => pager.episodes.find(ep => ep.type === 'Episode' && Number(ep.number) === numbers[0]);
                 try {
                   for (let pages = 0; !find() && pages < 8 && pager.nextPage !== null; pages++) {
@@ -575,6 +585,7 @@ export function createDetailController({
         data.libraryPresence.verifiedEpisodeCount >= data.episodeCount &&
         pager.nextPage !== null;
       let checkingCompleteSeries = Boolean(likelyCompleteSeries);
+      let locateEpisode;
       let loadNextEpisodePage = null;
       const refreshEpisodeEvidence = async (episode, revision) => {
         const page = pager.pageFor(episode.id);
@@ -592,6 +603,7 @@ export function createDetailController({
         } catch { return false; }
       };
       createDetailEpisodeControls({
+        set locateEpisode(value) {locateEpisode=value;},
         api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, relatedHeading, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
         beginExplicitEvidence: () => ++availabilityRevision, isEvidenceCurrent,
         set refreshEpisodeRows(value) { refreshEpisodeRows = value; },

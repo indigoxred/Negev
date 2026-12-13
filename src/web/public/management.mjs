@@ -63,6 +63,12 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
       const [d,log]=await Promise.all([api('/api/admin/status'),api('/api/admin/events'+(params.size?'?'+params:''))]);
       if(!valid())return;
       panel.replaceChildren();
+      const heading = text => {
+        const h = document.createElement('h3');
+        h.textContent=text;
+        panel.append(h);
+      };
+      heading('Service health');
       line(panel,'Negev '+d.version+' · '+(d.revision??'Unknown build')+' · Database '+d.database);
       const art = log.artworkSinceStart;
       if (art) line(panel, `Artwork since startup · ${art.reads} reads · ${art.transientFailures} temporary failures · ${art.missing} missing`);
@@ -81,6 +87,7 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
         line(panel,'Storage checked '+time(disk.at)+' · Committed '+gib(disk.committed)+(disk.reason?' · Waiting for storage':''));
         disk.paths.forEach((p,i)=>line(panel,['Staging','Holding','Import'][i]+' · Device '+p.device+' · '+gib(p.free)+' free · '+gib(p.headroom)+' reserved'));
       }
+      heading('Actions and holds');
       const seen=new Set();
       for(const issue of [...(disk?.blocked??[]).map(r=>({...r,kind:'Storage'})),...(d.issues??[])]){
         if(!issue.requestId||seen.has(issue.kind+issue.requestId))continue;

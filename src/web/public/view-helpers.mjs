@@ -1,4 +1,4 @@
-import { attachPosterRecovery } from './poster-recovery.mjs';
+import { attachPosterRecovery, createPosterQueue } from './poster-recovery.mjs';
 import { detailAliasText, displayTitlePunctuation } from './title-preference.mjs';
 
 // Owns DOM construction, title presentation and poster rendering. Construction does not register event handlers.
@@ -55,13 +55,14 @@ export function createViewHelpers({ onTitlePreferenceChange,byId, state, documen
     ? `/api/catalogue/posters/${item.posterUid}`
     : `/api/catalogue/posters/anidb/${item.anidbId}`;
 
+  const queuePoster = createPosterQueue();
   function posterImage(item, className = '') {
     const poster = document.createElement('img');
     poster.alt = '';
     poster.loading = 'lazy';
     if (className) poster.className = className;
     attachPosterRecovery(poster);
-    poster.src = posterUrl(item);
+    queuePoster(poster,posterUrl(item));
     return poster;
   }
   return { message, element, preferredDisplayTitle, titleLabel, applyTitlePreference, posterImage };
