@@ -215,7 +215,11 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     return true;
   }
 
-  const linkFor = (kind, code) => `${location.origin}/#${kind}=${code}`;
+  const linkFor = (kind, code) => {
+    if (typeof code!=='string' || !/^[a-f0-9]{64}$/.test(code))
+      throw new Error('Link unavailable. Refresh the account or invitation list before trying again.');
+    return `${location.origin}/#${kind}=${code}`;
+  };
 
   let invitePending = null;
   async function createInviteLink() {
@@ -361,6 +365,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
             const session = sessionResponses.current();
             const result = await api(`/api/admin/users/${user.id}/password-reset`,
               { method: 'POST', body: '{}' });
+            if(result?.username!==user.username) throw new Error('Could not confirm the reset recipient.');
             showShareLink(`Password reset link for ${result.username}`, linkFor('reset', result.code),
               'Works once and expires in 24 hours. Using it signs that account out everywhere.' +
               (user.disabled ? ' The account stays disabled until you enable it.' : ''), session);

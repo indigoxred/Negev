@@ -1,4 +1,4 @@
-import { findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
+import { debugPort, findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -55,8 +55,8 @@ async function inspectMobile(url, profile, width = 390, posterOnly = false, trac
     let port;
     for (let attempt = 0; attempt < 80; attempt++) {
       try {
-        port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-        break;
+        port = debugPort((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')));
+        if(port) break; await wait(100);
       } catch { await wait(100); }
     }
     if (!port) throw new Error('Browser debugging port unavailable');

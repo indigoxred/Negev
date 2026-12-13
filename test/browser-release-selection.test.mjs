@@ -1,4 +1,4 @@
-import { findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
+import { debugPort, findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
 import { preferenceEditorReady, preferenceSaveReady } from './helpers/preference-readiness.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -216,7 +216,7 @@ const tick=()=>new Promise(r=>setTimeout(r,20));const until=async fn=>{for(let i
   const file=join(dir,'test.html');writeFileSync(file,html);
   child=spawn(browser,['--headless=new','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--no-sandbox','--remote-debugging-port=0','--user-data-dir='+join(dir,'profile'),pathToFileURL(file).href],{stdio:'ignore',windowsHide:true});
   closed=new Promise(r=>child.once('close',r));let port;
-  for(let i=0;i<80;i++){try{port=Number(readFileSync(join(dir,'profile','DevToolsActivePort'),'utf8').split('\n')[0]);break;}catch{await wait(100);}}
+  for(let i=0;i<80;i++){try{port=debugPort(readFileSync(join(dir,'profile','DevToolsActivePort'),'utf8'));if(port) break; await wait(100);}catch{await wait(100);}}
   assert.ok(port,'Browser debugging port unavailable');
   const pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();socket=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
   await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});

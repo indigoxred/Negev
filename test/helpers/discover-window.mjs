@@ -26,7 +26,7 @@ async function debuggerPage(profile, origin, signal) {
   while (!port) {
     try {
       const endpoint = await readFile(path.join(profile, 'DevToolsActivePort'), { encoding: 'utf8', signal });
-      port = Number(endpoint.split('\n')[0]);
+      port = debugPort(endpoint);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
@@ -172,3 +172,5 @@ export async function checkDiscoverWindow(browser, check, {
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
+
+import {debugPort} from './browser-executable.mjs';

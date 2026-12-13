@@ -280,3 +280,9 @@ test('account rows keep matching action columns without self-disable or self-del
  assert.equal(rows[0].children[3].children.length,0);assert.equal(button(rows[0],'Disable account'),undefined);assert.equal(button(rows[0],'Delete account'),undefined);
  assert.ok(button(rows[1],'Disable account'));assert.equal(button(rows[1],'Delete account').hidden,true);
 });
+
+test('incomplete invitation receipt never displays a share link',async()=>{
+ const f=fixture(),invite=f.controller.createInviteLink();
+ f.pending[0].finish({});await invite;
+ assert.equal(f.byId('invite-code').children.length,0);
+});

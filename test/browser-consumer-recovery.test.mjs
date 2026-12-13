@@ -1,4 +1,4 @@
-import { findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
+import { debugPort, findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
 import { preferenceEditorReady, preferenceSaveReady } from './helpers/preference-readiness.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -238,8 +238,8 @@ test('title and library controls recover from pending and failed reads without d
       let port;
       for (let attempt = 0; attempt < 80; attempt++) {
         try {
-          port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-          break;
+          port = debugPort((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')));
+          if(port) break; await wait(100);
         } catch { await wait(100); }
       }
       assert.ok(port, 'Browser debugging port unavailable');

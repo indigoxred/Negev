@@ -30,7 +30,7 @@ function fixture({ entries, data, releaseSearch = true, save, read } = {}) {
     posts.push({ url, body });
     if (url === '/api/requests/seasons') return { items: [] };
     if (save) return save(body);
-    return { state: 'saved', group: { id: 7, parentRequestId: body.includeSeason ? 90 : null,
+    return { state: 'saved', group: { id: 7, anidbId:body.anidbId, parentNeedsReleaseChoice:body.includeSeason && body.releaseMode==='manual', parentRequestId: body.includeSeason ? 90 : null,
       packState: 'pending', extras: body.extras.map(entry => ({
         ...options.find(choice => choice.episodeId === entry.episodeId), requestId: 91,
         mode: body.releaseMode, status: entry.episodeId === 401 ? 'upcoming' :
@@ -520,3 +520,14 @@ test('a cancelled Manual group never opens the parent chooser',async()=>{
  await x.button('Manual Pick').click();await x.button('Save and choose release').click();await settle();
  assert.deepEqual(x.opened,[]);
 });
+
+for(const group of [{id:12},{id:12,anidbId:42,parentRequestId:1,parentNeedsReleaseChoice:true,
+ extras:[{anidbId:42,episodeId:999,status:'manual_required',requestId:777,mode:'manual'}]}]){
+ test('incomplete or mismatched selection receipt keeps the retry key '+group.extras?.length,async()=>{
+ const x=fixture({save:()=>({state:'saved',group})});let cleared=0;
+ x.view.requestKeys.saved=()=>cleared++;
+ await x.chooseSeason();await x.showOptions();await choose(x.option(201));
+ await x.button('Manual Pick').click();await x.button('Save and choose release').click();await settle();
+ assert.equal(cleared,0);assert.deepEqual(x.opened,[]);
+ });
+}

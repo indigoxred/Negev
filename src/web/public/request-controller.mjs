@@ -114,7 +114,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const scope = state.requestScope;
     const watching = view === 'watching';
     const focused = state.focusedRequestId;
-    const key = `${session}:${userId}:${scope}:${focused ?? ''}`;
+    const key = `${session}:${userId}:${scope}:${focused ?? ''}:${state.requestVisit ?? 0}`;
     const retained = watching ? watchPages : historyPages;
     const resume = !focused && retained.key !== key && state.requestReturn && state.requestReturn.scope === scope
       ? state.requestReturn[view] : null;
@@ -718,4 +718,29 @@ export function createRequestController({ api, byId, element, message, posterIma
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };
+}
+
+export function createRequestVisits() {
+  const saved=new Map();
+  let active=null, sequence=0;
+  return {
+    enter(history) {
+      const previous=history?.state?.negevVisit;
+      if(previous && saved.has(previous)){
+        active=previous;
+        return structuredClone(saved.get(active));
+      }
+      active=++sequence;
+      try { history?.replaceState({...history.state,negevVisit:active},''); } catch { active=null; }
+      return null;
+    },
+    leave(snapshot) {
+      if(active!==null){
+        saved.set(active,structuredClone(snapshot));
+        if(saved.size>100)saved.delete(saved.keys().next().value);
+      }
+      active=null;
+    },
+    clear(){saved.clear();active=null;}
+  };
 }

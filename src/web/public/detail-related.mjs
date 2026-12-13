@@ -48,16 +48,11 @@ export function createDetailRelated({
     presence.className = 'related-presence ' + (label.startsWith('Available') ? 'available' :
       label.startsWith('Partial') ? 'partial' : 'unconfirmed');
   }
-  const checkedCards = new Set();
-  const checkCard = (anidbId) => {
-    if (checkedCards.has(anidbId)) return;
-    checkedCards.add(anidbId);
-    void relatedDetails.get(anidbId).then(detail => {
-      if (!isCurrentDetail()) return;
-      hydrate(anidbId, detail);
-      syncSeasonRows();
-    });
-  };
+  const checkCard = createCardReader(id=>relatedDetails.get(id), (id,detail)=>{
+    if (!isCurrentDetail()) return;
+    hydrate(id,detail);
+    syncSeasonRows();
+  });
   const relatedObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (entry.isIntersecting) {
@@ -129,6 +124,7 @@ export function createDetailRelated({
         const open = element('button', undefined, 'related-card');
         open.title = installment.title;
         open.dataset.anidbId = String(installment.anidbId);
+        open.addEventListener('focus',()=>checkCard(installment.anidbId));
         if (installment.chineseProduction) {
           open.dataset.chineseProduction='true';
           open.hidden=state.showChinese===false;
@@ -271,4 +267,19 @@ export function createDetailRelated({
     get lastRelatedFailure() { return lastRelatedFailure; }, set lastRelatedFailure(value) { lastRelatedFailure = value; },
     get syncSeasonLookup() { return syncSeasonLookup; }, set syncSeasonLookup(value) { syncSeasonLookup = value; },
     get openSeasonDialog() { return openSeasonDialog; }, set openSeasonDialog(value) { openSeasonDialog = value; } };
+}
+
+export function createCardReader(read,display) {
+  const completed=new Set(), pending=new Map(), attempts=new Map();
+  return id=>{
+    if (pending.has(id)) return pending.get(id);
+    if (completed.has(id) || attempts.get(id)>=3) return;
+    attempts.set(id,(attempts.get(id)??0)+1);
+    const job=read(id).then(detail=>{
+      if (detail?.state==='details') completed.add(id);
+      display(id,detail);
+    }).finally(()=>pending.delete(id));
+    pending.set(id,job);
+    return job;
+  };
 }

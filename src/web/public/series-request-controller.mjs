@@ -410,7 +410,7 @@ export function createSeriesRequestController(detailView) {
       }) });
       if (!responseIsCurrent()) return;
       const group = response.group;
-      if (response.state !== 'saved' || !Number.isSafeInteger(group?.id) || group.id < 1) {
+      if (response.state !== 'saved' || !validReceipt(group,anchor.anidbId,includeSeason,identities)) {
         throw new Error('Invalid request receipt');
       }
       requestKeys.saved(keyScope, requestKey);
@@ -642,4 +642,23 @@ export function createSeriesRequestController(detailView) {
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
   return {refreshCapabilities:refresh};
+}
+
+function validReceipt(group,root,includeSeason,identities) {
+  const validId=id=>Number.isSafeInteger(id)&&id>0;
+  if (!validId(group?.id) || group.anidbId!==root || !Array.isArray(group.extras) ||
+      group.extras.length!==identities.length || typeof group.parentNeedsReleaseChoice!=='boolean' ||
+      (group.parentRequestId!=null && (!includeSeason || !validId(group.parentRequestId))) ||
+      (group.parentNeedsReleaseChoice && !group.parentRequestId)) return false;
+  const remaining=new Set(identities);
+  const statuses=['manual_required','queued','cancelled','available','upcoming','pending_verification','in_progress','awaiting_release_details'];
+  for(const extra of group.extras){
+    if (!validId(extra?.anidbId) || !validId(extra.episodeId) ||
+        !remaining.delete(`${extra.anidbId}_${extra.episodeId}`) ||
+        !statuses.includes(extra.status) || !['auto','manual'].includes(extra.mode) ||
+        (extra.requestId!=null && !validId(extra.requestId)) ||
+        (['manual_required','queued'].includes(extra.status) && !validId(extra.requestId)) ||
+        (extra.status==='manual_required' && extra.mode!=='manual')) return false;
+  }
+  return remaining.size===0;
 }
