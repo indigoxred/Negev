@@ -115,3 +115,31 @@ test('old restore history is migrated and the latest verified result survives ro
  assert.equal(o.overview().backup.at,42);
  assert.equal(o.overview().maintenance.restore_failed.outcome,'failed');db.close();
 });
+
+test('dashboard ignores cancelled, retired, started and completed checks but retains live waits',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec(`CREATE TABLE requests(id,status,cancelled_ms,requester_id);
+ INSERT INTO requests VALUES(1,'held',1,1),(2,'held',NULL,1),(3,'held',NULL,1),(4,'held',NULL,1),(5,'held',NULL,1);
+ CREATE TABLE acquisition_attempts(id,request_id,status);
+ INSERT INTO acquisition_attempts SELECT id,id,'torrent_observed' FROM requests;
+ CREATE TABLE acquisition_retirements(attempt_id);
+ INSERT INTO acquisition_retirements VALUES(2);
+ CREATE TABLE acquisition_starts(attempt_id);
+ INSERT INTO acquisition_starts VALUES(3);
+ CREATE TABLE acquisition_releases(attempt_id);
+ CREATE TABLE acquisition_rejections(attempt_id);
+ CREATE TABLE acquisition_stall_retirement_intents(attempt_id,satisfied_checked_ms);
+ CREATE TABLE acquisition_request_suspensions(request_id);
+ CREATE TABLE start_checks(attempt_id,state,reason,next_due_ms);
+ INSERT INTO start_checks SELECT id,'held','metadata_reader_busy',1 FROM requests WHERE id<=4;
+ CREATE TABLE acquisition_request_checks(request_id,state,reason,next_due_ms);
+ INSERT INTO acquisition_request_checks VALUES(5,'held','request_fully_available',1),(1,'held','provider_unavailable',1);
+ CREATE TABLE pure_move_publish_checks(attempt_id,state,reason,next_due_ms);
+ CREATE TABLE pure_move_intents(attempt_id,status);
+ INSERT INTO pure_move_intents VALUES(5,'prepared');
+ INSERT INTO pure_move_publish_checks VALUES(5,'held','extra_identity_unavailable',9223372036854);`);
+ const o=operations(db);
+ assert.deepEqual(o.issues().map(r=>r.requestId).sort(),[4,5]);
+ db.exec("UPDATE pure_move_intents SET status='published_observed'; INSERT INTO acquisition_request_suspensions VALUES(4)");
+ assert.deepEqual(o.issues(),[]);db.close();
+});

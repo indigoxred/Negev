@@ -1,3 +1,5 @@
+import {START_ATTEMPTS} from './live-attempts.mjs';
+import {activeRequestOwnerSql} from './request-owner.mjs';
 import {observeJsonFailure} from '../http/bounded-response.mjs';
 import {readFileSync} from 'node:fs';
 let revision=null;
@@ -149,9 +151,20 @@ export function operations(db,readStorage=sample){
       for(const table of ['pure_move_publish_checks','handoff_publish_checks','start_checks','acquisition_request_checks']){
         if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
         const intake=table==='acquisition_request_checks';
-        const rows=db.prepare(`SELECT ${intake?'c':'a'}.request_id AS requestId,c.reason,c.next_due_ms AS due
-          FROM ${table} c ${intake?'':'JOIN acquisition_attempts a ON a.id=c.attempt_id'}
-          WHERE c.state='held' AND c.reason IS NOT NULL AND c.reason NOT IN ('private_replaced','request_cancelled')
+        // Journals retain old deadlines. Only surface work still admitted by its stage.
+        const start=table==='start_checks';
+        const source=intake?'JOIN requests r ON r.id=c.request_id':
+          start?`JOIN ${START_ATTEMPTS} a ON a.id=c.attempt_id JOIN requests r ON r.id=a.request_id`:
+          `JOIN acquisition_attempts a ON a.id=c.attempt_id JOIN requests r ON r.id=a.request_id
+           JOIN ${table==='pure_move_publish_checks'?'pure_move_intents':'handoff_intents'} h ON h.attempt_id=a.id`;
+        const scope=intake||start?`r.status='held' AND r.cancelled_ms IS NULL AND ${activeRequestOwnerSql(db,'r.id')}
+          AND NOT EXISTS(SELECT 1 FROM acquisition_request_suspensions s WHERE s.request_id=r.id)
+          ${start?"AND a.status IN ('dispatch_unknown','torrent_observed') AND NOT EXISTS(SELECT 1 FROM acquisition_starts x WHERE x.attempt_id=a.id)":""}`:
+          "h.status IN ('moving','prepared','publish_unknown')";
+        const rows=db.prepare(`SELECT r.id AS requestId,c.reason,c.next_due_ms AS due
+          FROM ${table} c ${source}
+          WHERE ${scope} AND c.state='held' AND c.reason IS NOT NULL
+          AND c.reason NOT IN ('private_replaced','request_cancelled','request_fully_available')
           ORDER BY c.next_due_ms IS NULL DESC,c.next_due_ms LIMIT 100`).all();
         for(const r of rows){
           const kind=/storage/.test(r.reason)?'Storage':/identity_unavailable|registration/.test(r.reason)?'Registration':
@@ -163,13 +176,12 @@ export function operations(db,readStorage=sample){
       return result;
     },
     overview(){
-      const count=table=>db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)?
-        db.prepare("SELECT count(*) n FROM "+table+" WHERE state='held' AND next_due_ms IS NULL AND reason<>'private_replaced'").get().n:0;
       const storage=this.storage();
+      const issues=this.issues().filter(i=>i.kind!=='Storage'||!storage||storage.reason);
       return {version:pkg.version,revision,
         database:db.prepare('SELECT count(*) n FROM users').get()?'readable':'unknown',
-        issues:this.issues().filter(i=>i.kind!=='Storage'||!storage||storage.reason),providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
-        holds:count('start_checks')+count('pure_move_publish_checks')+count('handoff_publish_checks'),
+        issues,providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
+        holds:issues.filter(i=>i.due===null).length,
         backup:db.prepare("SELECT at,outcome FROM maintenance_status WHERE action='restore_test'").get()??null,
         maintenance:Object.fromEntries(db.prepare('SELECT * FROM maintenance_status').all().map(row=>[row.action,row])),
         progress:db.prepare("SELECT at,action,outcome FROM operational_events WHERE category='acquisition' AND outcome IN ('done','published_observed','torrent_observed','prepared') ORDER BY id DESC LIMIT 1").get()??null};
