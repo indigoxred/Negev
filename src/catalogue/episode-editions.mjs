@@ -59,6 +59,15 @@ function numberedGroups(detail, regular) {
   return new Set(groups.map(group=>group.length)).size===groups.length ? groups : null;
 }
 
+// Use the same catalogue coordinates before and after an archive read.
+// Both callers have parsed and validated the complete set of episode rows.
+export function numberedIndexFields(record) {
+  if (!isEditionCandidate(record) || !/^TV[ -]?Special$/i.test(record.format ?? record.type ?? '')) return {};
+  const regular = regularRows(record);
+  if (!numberedGroups(record, regular)) return {};
+  return { numberedRoster: regular.map(coordinate) };
+}
+
 function deriveNamedParts(detail, regular, proofs) {
   const groups=numberedGroups(detail,regular);
   if (!groups) return null;

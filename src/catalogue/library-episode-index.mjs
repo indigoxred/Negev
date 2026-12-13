@@ -1,3 +1,4 @@
+import { numberedIndexFields } from './episode-editions.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 const day = 24 * 60 * 60_000;
@@ -84,11 +85,8 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
         if (type === 'Credit' || type === 'Trailer') supplementalIds.push(id);
         if (type === 'Other') alternateIds.push(id);
       }
-      const numbered = record.kind==='series' && /^TV[ -]?Special$/i.test(record.format ?? record.type ?? '') &&
-        regularEpisodes.length >= 3 && regularEpisodes.length <= 32;
       const index = { kind: record.kind,
-        ...(numbered ? {numberedRoster:record.episodes.filter(e=>e.type==='Episode')
-          .sort((a,b)=>a.number-b.number).map(e=>[e.id,e.type,e.number,e.title?.slice(0,500)])} : {}),
+        ...numberedIndexFields(record),
         episodeCount: Number.isSafeInteger(record.episodeCount) ? record.episodeCount : null,
         totalEntries: record.episodes.length, regularEpisodes, specialEpisodes,
         regularIds: regularEpisodes.map(episode => episode.id), supplementalIds,

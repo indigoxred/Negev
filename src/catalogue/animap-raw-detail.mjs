@@ -1,3 +1,4 @@
+import { numberedIndexFields } from './episode-editions.mjs';
 import { cancelResponseBody, readBoundedJson, ResponseByteLimitError } from '../http/bounded-response.mjs';
 
 const kindFor = (value) => value === 'Movie' ? 'movie' :
@@ -135,7 +136,7 @@ export function createAniMapRawDetailReader({ fetchImpl = fetch,
       if (!hit?.value || hit.expiresMs <= now()) return null;
       const alternateIds=hit.value.episodes.filter(row=>row.type==='Other').map(row=>row.id);
       return { totalEntries: hit.value.episodes.length,
-        ...(includeSpecials ? { kind: hit.value.kind, episodeCount: hit.value.episodeCount,
+        ...(includeSpecials ? { ...numberedIndexFields(hit.value), kind: hit.value.kind, episodeCount: hit.value.episodeCount,
           ...(hit.value.kind === 'series' && hit.value.episodeCount === null ? { legacyRoster: true } : {}),
           specialEpisodes: hit.value.episodes.filter(episode => episode.type === 'Special'),
           ...(alternateIds.length ? { alternateIds } : {}),
