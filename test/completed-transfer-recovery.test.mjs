@@ -286,12 +286,16 @@ test('confirmed single-file recovery binds to the exact check and remains protec
  assert.ok(preview.confirmation,JSON.stringify(preview));
  const action={attemptId,nowMs,actorId:1,confirmation:preview.confirmation};
  assert.equal(x.ledger.confirmPrivateRecovery({...action,confirmation:'0'.repeat(64)}).state,'held');
- assert.equal(x.ledger.confirmPrivateRecovery(action).state,'search_scheduled');
+ assert.equal(x.ledger.confirmPrivateRecovery(action).state,'held');
+ await confirmAdminRecovery({x,attemptId,preview,nowMs,file,hash});
  assert.equal(x.ledger.confirmPrivateRecovery(action).state,'held');
  x.reopen();
  assert.equal(x.ledger.reserve({...input,absentPredecessorHashes:[]}).state,'held');
  assert.equal(x.ledger.reserve({...input,evidencePolicy:'first_time_permissive'}).state,'held');
  assert.deepEqual(x.ledger.listCompletedClaimHashes(input),[x.hash]);
+ assert.equal(x.ledger.approvedPrivateHash(x.requestId,file.episodeIds[0]),hash);
+ const substitute='c'.repeat(40);
+ assert.equal(x.ledger.reserve({...input,preparedHash:substitute,absentTorrentHash:substitute}).state,'held');
  assert.equal(x.ledger.privateImportReview(attemptId)?.run,7);
  assert.equal(x.ledger.privateImportReview(attemptId)?.episodeId,file.episodeIds[0]);
  const next=x.ledger.reserve(input);assert.equal(next.state,'reserved',JSON.stringify(next));
@@ -332,10 +336,12 @@ test('Manual recovery opens only the original owner selection and never grants A
  assert.ok(preview.confirmation,JSON.stringify(preview));
  const action={attemptId,nowMs,actorId:1,confirmation:preview.confirmation};
  assert.equal(x.ledger.confirmPrivateRecovery({...action,confirmation:'0'.repeat(64)}).state,'held');
- assert.equal(x.ledger.confirmPrivateRecovery(action).state,'search_scheduled');
+ await confirmAdminRecovery({x,attemptId,preview,nowMs,file,hash});
  assert.equal(x.ledger.confirmPrivateRecovery(action).state,'held');
  const control=JSON.parse(db.prepare('SELECT release_control FROM requests WHERE id=?').get(x.requestId).release_control);
  assert.equal(control.mode,'manual');assert.equal(control.phase,'selecting');
  assert.equal(x.ledger.reserve(input).state,'held');
  } finally {queue.close();db.close();moves.close();}
 });
+
+import {confirmAdminRecovery} from './helpers/confirm-recovery.mjs';

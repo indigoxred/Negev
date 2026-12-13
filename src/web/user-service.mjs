@@ -62,6 +62,8 @@ import { readAniDbRelatedTitles } from '../catalogue/shoko-related-titles.mjs';
 import { readAniDbRelatedTitles as readArchiveRelatedTitles,
   createCachedDisplayRelations, readDisplayRelations } from
   '../catalogue/anidb-related-titles.mjs';
+import { createPrivateReview } from '../acquisition/private-review.mjs';
+import { confirmReplacementDownloader } from '../acquisition/confirm-replacement-downloader.mjs';
 import { beginRelocation } from '../acquisition/private-relocation.mjs';
 import { loadAniDbDetail, readAniDbEpisode } from '../catalogue/shoko-detail.mjs';
 import { createStoryRelationReader } from '../catalogue/story-relations.mjs';
@@ -841,6 +843,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       } : null;
     // Set once acquisition workers open; an admin release needs qBittorrent.
     let releaseProviders = null;
+    let verifyRecoveryScope;
+    const reviewPrivate=createPrivateReview({
+      ledger:acquisitions, discover:discoverCandidates, inspect:previewCandidate, registered:readRegisteredIdentity, now,
+      authorize:async input=>!stopping && !!verifyRecoveryScope &&
+        (!acquisitionAllowedAnidbIds || acquisitionAllowedAnidbIds.includes(input.anidbId)) &&
+        (!acquisitionOwnershipGate || (await acquisitionOwnershipGate.refresh())?.state==='ready' &&
+          acquisitionOwnershipGate.status(input.anidbId)==='eligible') &&
+        (await authorizeRequest(input)).state==='authorized',
+      verifyScope:(...args)=>verifyRecoveryScope(...args),
+    });
+
     const publicAvailableIdsForTitle = (anidbId, checkedMs) =>
       plexObserver ? new Set([
         ...directAvailability.getRecentAvailableIds({ anidbId, nowMs: checkedMs }),
@@ -1370,8 +1383,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction, confirmation }) => {
         if (stopping) return { state: 'held', reason: 'service_stopping' };
         const nowMs = now();
-        if(stage==='import_hold' && action==='replace' && authorizeAction?.()===true)
-          return acquisitions.confirmPrivateRecovery({attemptId,actorId,nowMs,confirmation});
+        if(stage==='import_hold' && ['preview','replace'].includes(action) && authorizeAction?.()===true)
+          return track(reviewPrivate({attemptId,actorId,authorizeAction,action,confirmation}));
         if (stage === 'import_hold' && action === 'alternative' && authorizeAction?.() === true)
           return acquisitions.searchPrivateAlternative({attemptId,actorId,nowMs});
         if (stage === 'removal_hold' && action === 'retry') {
@@ -1736,6 +1749,23 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             qbitStagingRoot, verifyStagingRoot };
         }
         if (pureMode && pureMoves && releaseProviders) {
+          verifyRecoveryScope=async({anidbId,episodeIds},hash,proposed)=>{
+            if((await plexObserver.ensureScope()).state!=='ready')return false;
+            const proof=await collectReplacementAbsence({anidbId,episodeIds,kind:'series',
+              publicLibraryIds:[...plex.publicSections.episode],now,readImportActivity,
+              readEpisode: input=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,
+                apiKey:shokoApiKey,...input,purpose:'replacement',fetchImpl})),
+              readPlex:(identity,options)=>plexObserver.readReplacementRoster(identity,
+                part=>fileProofs.nominateExactPartFiles(part),options)});
+            if(proof.importFence?.state!=='settled')return false;
+            const session=await sessionGate.get();
+            if(session.state!=='authenticated')return false;
+            const conflict=await confirmReplacementDownloader({baseUrl:qbBaseUrl,sessionId:session.sessionId,
+              hashes:[hash,proposed],privateHashes:[hash],saveRoot:qbitStagingRoot,fetchImpl});
+            return !conflict && !stopping && plexObserver.isScopeCurrent() && now()>=proof.observedAtMs &&
+              now()-proof.importFence.beforeObservedAtMs<=25000 &&
+              !publicAvailableIdsForTitle(anidbId,now()).has(episodeIds[0]);
+          };
           pureMoves.scheduleLegacyRelocations(now());
           pureMoves.prepareRelocation=async manifest=>{
             const probe=await beginRelocation({manifest,ledger:pureMoves,providers:releaseProviders,fetchImpl});
@@ -1800,7 +1830,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           observePublicTarget: (target) =>
             observeCurrentPublic(target, undefined, true),
           readPublicCoverage: readRequestCoverage,
-          discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity, inspectCorrespondence,
+          discoverCandidates, previewCandidate:previewCandidate && (async input=>{
+            const p=await previewCandidate(input);
+            if(p?.state==='preflight' && p.episodeIds.some(id=>{
+              const hash=acquisitions.approvedPrivateHash(input.requestId,id);
+              return hash && hash!==p.torrentHash;
+            }))return {state:'held',reason:'replacement_changed'};
+            return p;
+          }), releaseQueries, readRegisteredIdentity, inspectCorrespondence,
           recordDecision: candidateChecks?.recordDecision,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,

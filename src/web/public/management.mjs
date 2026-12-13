@@ -70,6 +70,16 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
         line(panel,'Storage checked '+time(disk.at)+' · Committed '+gib(disk.committed)+(disk.reason?' · Waiting for storage':''));
         disk.paths.forEach((p,i)=>line(panel,['Staging','Holding','Import'][i]+' · Device '+p.device+' · '+gib(p.free)+' free · '+gib(p.headroom)+' reserved'));
       }
+      if(d.holds || d.providers.some(p=>['degraded','unavailable'].includes(p.state)) || disk?.reason){
+        const review=byId('admin-review');
+        if(review && !review.hidden){
+          const jump=document.createElement('button');
+          jump.type='button';jump.textContent='Review affected requests';
+          jump.onclick=()=>{review.scrollIntoView({block:'start'});byId('refresh-review')?.focus({preventScroll:true})};
+          panel.append(jump);
+        }
+        line(panel,'Check provider connectivity and available space before retrying a held request.');
+      }
       for(const event of log.events)line(events,time(event.at)+' · '+event.action+' · '+event.outcome+(event.actor?' · Account #'+event.actor:'')+(event.object?' · Object #'+event.object:''));
       if(!log.events.length)line(events,'No matching events');
     }catch(e){if(valid())panel.textContent=e.message}
