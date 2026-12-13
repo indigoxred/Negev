@@ -501,6 +501,20 @@ for (const [prefix, ids] of [['season', ['season-year', 'season-name', 'season-k
 }
 
 byId('airing-view-mode').addEventListener('change', tracking.handleViewModeChange);
+const historyFilter=document.getElementById('history-filter');
+if(historyFilter?.reset){
+  const applyFilter=value=>{
+    state.requestFilter=value;state.requestReturn=null;
+    byId('filter-note').hidden=!value;
+    invalidateRequestResponses();loadRequests();
+  };
+  historyFilter.onsubmit=e=>{
+    e.preventDefault();
+    const f=Object.fromEntries(new FormData(historyFilter));f.query=f.query.trim().toLowerCase();
+    applyFilter(f.query||f.stage||f.mode?f:null);
+  };
+  historyFilter.onreset=()=>{if(state.requestFilter)applyFilter(null)};
+}
 byId('refresh-requests').addEventListener('click', () => { void loadRequests(); });
 byId('refresh-library').addEventListener('click', browse.handleLibraryRefresh);
 byId('more-requests').addEventListener('click', () => { void loadRequestView('history', true); });

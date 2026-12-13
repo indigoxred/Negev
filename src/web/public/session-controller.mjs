@@ -59,6 +59,9 @@ export function createSessionController({
       : `Negev is in preview. ${currentAcquisitionNotice()} Public Plex checks are not active.`;
   }
   function resetManagement(){
+    state.requestFilter=null;
+    document?.getElementById?.('history-filter')?.reset?.();
+    const note=document?.getElementById?.('filter-note');if(note)note.hidden=true;
     document?.getElementById?.('manage-account')?.close?.();
     const status=document?.getElementById?.('service-status');
     if(status)status.open=false;

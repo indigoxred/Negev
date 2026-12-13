@@ -963,6 +963,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         } finally { queue.close(); }
       },
       readRequest: (id) => requests.getRequest(id),
+      setMonitoring: input=>requests.setMonitoring({...input,today:today()}),
       findActiveWatch: (input) => requests.findActiveWatch(input),
       findOtherPausedWatch: input=>requests.findOtherPausedWatch(input),
       findOtherActiveWatch: (input) => requests.findOtherActiveWatch(input),
@@ -1012,6 +1013,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             title: titleSource?.getTitle(item.anidbId) ??
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
             nextAir: watchingSchedules.read(item),
+            ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
+            playableIds:availableEpisodeIds,
+            ...(availableEpisodeIds.length?{episodeLabels:Object.fromEntries((rawLibraryCardIndex(item.anidbId)?.regularEpisodes??[])
+              .filter(e=>e.number!=null&&item.episodeIds.includes(e.id)).map(e=>[e.id,'Episode '+e.number]))}:{}),
+            ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id)}:{}),
             preferredWait:requests.getPreferredWait(item.id,checkedMs),
             releasePreference:item.status==='held'&&item.kind==='series'&&item.monitorFuture&&!item.watchClosed&&releaseControl.preference
               ?{group:releaseControl.preference.group,audio:releaseControl.preference.audio}:null,

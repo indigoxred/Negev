@@ -57,7 +57,7 @@ const privateLanHost = (hostname) => {
 export async function buildUserApp({ operations, accounts, sessionKey, publicOrigin,
   localOrigin = null, secureCookies = true, plexWebUrl = null,
   now = Date.now, submitRequest, queuePendingTitle,
-  cancelRequest, reviewHeldRequest, readRequest, listRequests,
+  cancelRequest, reviewHeldRequest, readRequest, listRequests, setMonitoring,
   findActiveWatch = () => null,
   findOtherActiveWatch = () => false,
   findOtherPausedWatch = () => false,
@@ -1594,6 +1594,19 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     if(typeof releasePreviews?.close!=='function')return reply.code(503).send({error:'Release preview unavailable'});
     const result=releasePreviews.close(request.params.previewId,request.negevUser.id);
     return reply.code(result.state==='closed'?200:404).send(result);
+  });
+  app.post('/api/requests/:id/monitoring',{preHandler:writeGuards},async(req,reply)=>{
+    const id=Number(req.params.id);
+    if(!Number.isSafeInteger(id)||id<1||!allowedBody(req.body,['action','revision'])||
+       !Number.isSafeInteger(req.body.revision)||!['pause','resume','catch-up'].includes(req.body.action))
+      return reply.code(400).send({error:'Invalid choice'});
+    const saved=readRequest(id);
+    if(!setMonitoring||!saved||saved.ownershipUncertain||saved.requesterId!==req.negevUser.id)
+      return reply.code(404).send({error:'Watch unavailable'});
+    const denied=await titleAccess(req,saved.anidbId,saved.requesterId);
+    if(denied||currentUser(req)?.id!==saved.requesterId)return reply.code(denied||401).send({error:'Watch unavailable'});
+    const result=setMonitoring({requestId:id,requesterId:saved.requesterId,action:req.body.action,revision:req.body.revision});
+    return result.state==='held'?reply.code(409).send({error:'Watch changed. Refresh and try again.'}):result;
   });
   app.post('/api/requests/:id/cancel', { preHandler: writeGuards }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');

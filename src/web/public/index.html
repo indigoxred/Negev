@@ -220,6 +220,14 @@
         <header class="page-head requests-page-head"><h1 id="requests-heading">Requests</h1>
           <p id="requests-description">Follow your anime requests.</p><button id="refresh-requests" class="quiet" type="button">Refresh</button></header>
         <div class="request-toolbar">
+        <form id="history-filter" class="request-actions">
+          <label>Find requests <input type="search" name="query" placeholder="Title or #request"></label>
+          <label>Pick <select name="mode"><option value="">Any</option><option value="auto">Auto</option><option value="manual">Manual</option></select></label>
+          <label>Status <select name="stage"><option value="">All</option>
+          <option value="pending">Outstanding</option><option value="selection">Needs pick</option><option value="registration">Registration</option><option value="downloading">Downloading</option><option value="processing">Processing</option><option value="ready">Ready</option><option value="attention">Needs attention</option><option value="cancelled">Cancelled</option><option value="paused">Paused</option></select></label>
+          <button type="submit">Filter history</button><button type="reset">Clear</button>
+          <small id="filter-note" hidden>Filtered history is a snapshot. Refresh to update.</small>
+        </form>
         <div id="request-scope" class="request-scope" aria-label="Request owners" hidden>
           <span class="toolbar-label" id="request-owner-label">Requested by</span>
           <div class="request-scope-options" role="group" aria-labelledby="request-owner-label">
