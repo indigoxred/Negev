@@ -80,9 +80,7 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
       items: result.items.map(({ attemptId, requestId, anidbId,
         stage, reason, observedMs, title, englishTitle, diagnostics }) =>
         ({ attemptId, requestId, anidbId, stage, reason, observedMs,
-          ...(Number.isSafeInteger(diagnostics?.episodeId) ? { diagnostics: {
-            episodeId: diagnostics.episodeId, run: diagnostics.run, nextDueMs: diagnostics.nextDueMs,
-            canSearch: diagnostics.canSearch === true } } : {}),
+          ...(stage === 'import_hold' ? reviewDiagnostics(diagnostics) : {}),
           title: typeof title === 'string' && title.trim() && title.length <= 500 &&
             !/[\x00-\x1f\x7f]/.test(title) ? title : `Anime ${anidbId}`,
           englishTitle: typeof englishTitle === 'string' && englishTitle.trim() &&
@@ -272,4 +270,34 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     return reply.code(409).send({ error: 'This request can no longer be reviewed here',
       reason: result.reason });
   });
+}
+
+const importGuidance = Object.freeze({
+  eligible: 'Auto can look for another release. The original stays private.',
+  changed: 'File identity changed. Verify the original before any retirement.',
+  replaced: 'Replacement already attempted. Review required before another release.',
+  manual: 'Manual Pick is protected from automatic changes.',
+  shared: 'Shared selections require review as a group.',
+  waiting: 'Waiting for registration. Negev checks again before considering another release.',
+  scheduled: 'A check is scheduled. Replacement is not currently eligible.',
+  review: 'Review ownership and identity before retrying.',
+});
+
+function reviewDiagnostics(value) {
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  const time = n => Number.isSafeInteger(n) && n >= 0 && n <= 8640000000000000;
+  if (!value || !Array.isArray(value.episodeIds) || !value.episodeIds.every(positive) ||
+      !positive(value.run) || !time(value.checkedMs) ||
+      (value.nextDueMs !== null && !time(value.nextDueMs)) ||
+      (value.fileNumber !== null && !positive(value.fileNumber)) ||
+      !['moving', 'prepared', 'publish_unknown'].includes(value.stage) ||
+      typeof value.guidance !== 'string' || !Object.hasOwn(importGuidance, value.guidance)) return {};
+  const episodeId = value.episodeIds.length === 1 ? value.episodeIds[0] : null;
+  if (episodeId !== value.episodeId) return {};
+  return { diagnostics: {
+    episodeId, episodeIds: value.episodeIds, fileNumber: value.fileNumber,
+    run: value.run, checkedMs: value.checkedMs, nextDueMs: value.nextDueMs,
+    stage: value.stage, guidance: importGuidance[value.guidance],
+    canSearch: value.canSearch === true && episodeId !== null && value.guidance === 'eligible',
+  } };
 }

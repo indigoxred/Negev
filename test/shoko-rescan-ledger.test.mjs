@@ -1,7 +1,7 @@
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -18,7 +18,7 @@ const processShokoRescan = options => runShokoRescan(withRescanPublicProof({...o
     ({...file,dev:'1',ino:'2',mtimeNs:'3'}))}},
   probeImpl:async ({expectedSize})=>({state:'candidate',candidateKey:`1:2:${expectedSize}:3`})}));
 
-async function fixture({ policyBeforeAttempt = true } = {}) {
+async function fixture({ policyBeforeAttempt = true, physicalRoute } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-rescan-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -37,6 +37,16 @@ async function fixture({ policyBeforeAttempt = true } = {}) {
     size: 1000 + i, episodeIds: [1001 + i],
     dev: '1', ino: String(i + 2), mtimeNs: '3',
   }));
+  if (physicalRoute) {
+    const file = files[0];
+    const name = physicalRoute === 'basename' ? path.posix.basename(file.name) : 'renamed.mkv';
+    const directory = path.join(root, 'Library', '81');
+    await mkdir(directory, {recursive:true});
+    const target = path.join(directory, name);
+    await writeFile(target, Buffer.alloc(file.size));
+    const physical = await stat(target, {bigint:true});
+    Object.assign(file, {dev:String(physical.dev), ino:String(physical.ino), mtimeNs:String(physical.mtimeNs)});
+  }
   const { attemptId } = acquisition.reserve({ requestId: submitted.requestId,
     candidate, episodeIds: files.flatMap((file) => file.episodeIds),
     evidencePolicy: 'first_time_permissive', nowMs: 200 });
@@ -187,7 +197,7 @@ test('a turn cutoff cannot turn partly checked moved candidates into a unique Sh
 
 for (const route of ['basename', 'renamed unique', 'renamed ambiguous']) {
   test(`slow successful discovery resumes through ${route} after reopening`, async () => {
-    const saved = await fixture();
+    const saved = await fixture({physicalRoute:route});
     let ledger = saved.rescan;
     try {
       let clock = 400_000;

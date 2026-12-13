@@ -1246,3 +1246,34 @@ for(const revoked of ['role','session'])test(`removal authorization follows the 
   finish();const result=await action;assert.notEqual(result.statusCode,200);assert.equal(confirmed,0);
  }finally{finish();await app.close();}
 });
+
+test('admin review preserves safe attempt and file guidance without exposing paths',async()=>{
+  let user={id:1,username:'Owner',role:'admin',sessionVersion:1,adultAllowed:true};
+  const accounts={authenticate:async()=>user,getSessionUser:()=>user,registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false};
+  const items=[[],[1001,1002],[1003]].map((episodeIds,i)=>({
+    attemptId:7+i,requestId:9,anidbId:42,stage:'import_hold',reason:i?'extra_identity_unavailable':'manifest_changed',observedMs:100,
+    diagnostics:{episodeIds,episodeId:i===2?1003:null,fileNumber:i?i+1:null,stage:'prepared',run:2,checkedMs:100,
+      nextDueMs:i?200:null,canSearch:false,privatePath:'/private/file',guidance:i?'shared':'changed'}
+  }));
+  const app=await buildUserApp({accounts,sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
+    submitRequest:async()=>null,readRequest:()=>null,
+    listOperationalReview:async()=>({state:'review',items,nextAfterAttemptId:null})});
+  try{
+    const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Owner',password:'long-owner-passphrase'}});
+    const cookie=login.headers['set-cookie'].split(';')[0];
+    const read=()=>app.inject({method:'GET',url:'/api/admin/review',headers:{cookie}});
+    const result=await read();
+    assert.equal(result.statusCode,200);
+    assert.doesNotMatch(result.body,/privatePath|private\/file/);
+    const [a,b,c]=result.json().items.map(item=>item.diagnostics);
+    assert.equal(a.episodeId,null);assert.equal(a.checkedMs,100);assert.equal(a.stage,'prepared');
+    assert.match(a.guidance,/identity changed/);
+    assert.deepEqual(b.episodeIds,[1001,1002]);assert.equal(b.fileNumber,2);
+    assert.equal(c.episodeId,1003);assert.equal(c.nextDueMs,200);
+    Object.assign(items[2].diagnostics,{guidance:'eligible',run:8,canSearch:true});
+    assert.equal((await read()).json().items[2].diagnostics.canSearch,true);
+    items[2].diagnostics.guidance='/private/file';
+    assert.doesNotMatch((await read()).body,/private\/file/);
+    user={...user,role:'user'};assert.equal((await read()).statusCode,403);
+  }finally{await app.close()}
+});

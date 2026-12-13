@@ -1023,13 +1023,13 @@ export function openAcquisitionLedger(dbPath) {
             JOIN requests r ON r.id=q.request_id WHERE q.request_id=? AND q.state='held'
             AND q.recovery_hold=0 AND q.next_due_ms IS NOT NULL AND r.cancelled_ms IS NULL
             AND r.status='held' AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'`).get(row.requestId);
-      const guidance=canSearch?'Auto can look for another release. The original stays private.':
-        row.reason==='manifest_changed'?'File identity changed. Verify the original before any retirement.':
-        replaced?'Replacement already attempted. Review required before another release.':
-        JSON.parse(row.control??'null')?.mode==='manual'?'Manual Pick is protected from automatic changes.':
-        files.length!==1 || episodeIds.length>1?'Shared selections require review as a group.':
-        row.detail==='registry_no_matching_digest' && row.run<=7?'Waiting for registration. Negev checks again before considering another release.':
-        row.nextDueMs?'A check is scheduled. Replacement is not currently eligible.':'Review ownership and identity before retrying.';
+      const guidance=canSearch?'eligible':
+        row.reason==='manifest_changed'?'changed':
+        replaced?'replaced':
+        JSON.parse(row.control??'null')?.mode==='manual'?'manual':
+        files.length!==1 || episodeIds.length>1?'shared':
+        row.detail==='registry_no_matching_digest' && row.run<=7?'waiting':
+        row.nextDueMs?'scheduled':'review';
       return {run:row.run,episodeId,episodeIds,fileNumber:affected?index+1:null,checkedMs:row.checkedMs,
         stage:row.status, nextDueMs:row.nextDueMs,canSearch,guidance};
     },

@@ -927,6 +927,7 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses, slowDire
   ['rejects a hardlink introduced during the last positive probe', true, false, 'positive'],
   ['rejects a hardlink introduced during the last source-absence check', true, false, 'source'],
   ['waits when the source reappears during the last positive probe', false, false, 'source-return'],
+  ['detects a hardlink even with coarse directory timestamps', true, false, 'positive', true],
   ['closes the final ambiguity check with one quick negative', true, false, 'positive', true],
   ['links normally with one quick negative and no competitor', false, false, null, true],
   ['finishes after restarting with a consistently slow directory', false, false, null, false, true],
@@ -946,6 +947,8 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses, slowDire
       const firstMiss = path.join(x.root, dirs[0], name);
       const firstMissDirectory = path.dirname(firstMiss);
       await mkdir(firstMissDirectory);
+      const frozenDirectory = scenario.includes('coarse directory')
+        ? await originalLstat(firstMissDirectory,{bigint:true}) : null;
       const competingDirectories = new Set(dirs.map(dir => path.join(x.root, dir)));
       const row = (id, directories) => ({
         ID: id, Size: video.size,
@@ -974,6 +977,7 @@ for (const [scenario, addHardlink, slowLast, lateHardlink, shortMisses, slowDire
         linkedDuringCheck = true;
       };
       fs.lstat = async (file, ...args) => {
+        if (frozenDirectory && file === firstMissDirectory) return frozenDirectory;
         if (positiveProbes === 2 && file.startsWith(path.join(x.root, 'Import') + path.sep)) {
           await raceAt('source');
         }

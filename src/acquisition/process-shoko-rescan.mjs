@@ -424,19 +424,37 @@ export async function processShokoRescan({ item, ledger, importRoot,
       return matched ? (!fresh && checkedHere.has(matched.key)) ||
         await probeLocation(matched.location, ignoreCutoff) : false;
     };
-    const checkMisses = async () => {
+    const checkMisses = async (fileId) => {
       const locations = [...missedLocations].flatMap(([key, paths]) =>
         paths.map(location => ({ key, filePath: mappedPath(location) }))).filter(row => row.filePath);
       if (!locations.length) return true;
       const checkStarted = performance.now();
       const checkClock = now();
-      const checkpointKey = createHash('sha256').update(JSON.stringify(locations)).digest('hex');
+      // Directory timestamps can alias on a fast hardlink creation. Bind the
+      // checkpoint to the positive file's link count across turns and again
+      // after the last source and candidate probes. No extra media reads.
+      const selectedPath = mappedPath(matchesHere.get(fileId)?.location);
+      const readLinks = async () => {
+        try {
+          const file = await lstat(selectedPath, { bigint: true });
+          return file.isFile() && String(file.dev) === video.dev &&
+            String(file.ino) === video.ino && file.nlink > 0n ? String(file.nlink) : null;
+        } catch { return null; }
+      };
+      const links = await readLinks();
+      if (!links) {
+        probeProgress.clear();
+        return false;
+      }
+      const checkpointKey = createHash('sha256').update(JSON.stringify([locations, fileId])).digest('hex');
       const priorMisses = movedResume?.missCheckpoint?.key === checkpointKey
         ? movedResume.missCheckpoint.witnesses : null;
       const witnesses = Array.isArray(priorMisses) && priorMisses.length <= locations.length
         ? [...priorMisses] : [];
-      const witnessFor = ({ filePath }, reads) =>
-        directoryWitness(filePath === local ? sourceRoot : shokoMount.localRoot, filePath, reads);
+      const witnessFor = async ({ filePath }, reads) => {
+        const revision = await directoryWitness(filePath === local ? sourceRoot : shokoMount.localRoot, filePath, reads);
+        return revision && createHash('sha256').update(revision + ':' + links).digest('hex');
+      };
       const snapshot = (batch, reads) => Promise.all(batch.map(row => witnessFor(row, reads)));
       const exclude = async ({ filePath }) => {
         try {
@@ -496,6 +514,10 @@ export async function processShokoRescan({ item, ledger, importRoot,
             current[offset] = await witnessFor(locations[offset], replayReads);
           }
         }));
+        if (await readLinks() !== links) {
+          probeProgress.clear();
+          return restartWitnesses();
+        }
         if (current.some((signature, i) => !signature || signature !== witnesses[i])) {
           locations.forEach(({ key }, i) => {
             if (current[i] !== witnesses[i]) probeProgress.delete(key);
@@ -557,7 +579,7 @@ export async function processShokoRescan({ item, ledger, importRoot,
       if (moved.state === 'ambiguous' ||
           (moved.state === 'linked' && (includeSource || !prior || prior.fileId === moved.fileId))) {
         if (moved.relocation) missedLocations.clear(); // Sole nomination, rechecked by digest and revision.
-        if (moved.state === 'linked' && !await checkMisses()) {
+        if (moved.state === 'linked' && !await checkMisses(moved.fileId)) {
           continueLookup(moved.progress);
           continue files;
         }
