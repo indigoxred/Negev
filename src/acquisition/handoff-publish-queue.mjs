@@ -193,7 +193,10 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
           state === 'held' && reason === 'service_stopping' ? checkedMs + UNCERTAIN_RETRY_MS :
           state === 'held' && PREFLIGHT_PUBLISH_HOLDS.includes(reason)
             ? checkedMs + MOUNT_RETRY_MS :
-          pureMode && status==='prepared' && reason==='manifest_changed' && db.prepare("SELECT 1 FROM pure_move_intents WHERE attempt_id=? AND json_array_length(manifest_json,'$.files')=1").get(attemptId) ? checkedMs+MISSING_REGISTRATION_RECHECK_MS :
+          pureMode && status==='prepared' && reason==='manifest_changed' && db.prepare("SELECT 1 FROM pure_move_intents WHERE attempt_id=? AND json_array_length(manifest_json,'$.files')=1").get(attemptId) ?
+              checkedMs+(detailReason==='replacement_scope_check_pending'?60_000:
+                ['import_activity_unverified','metadata_reader_busy','availability_unavailable','availability_evidence_stale'].includes(detailReason)?
+                  MOUNT_RETRY_MS:MISSING_REGISTRATION_RECHECK_MS) :
           pureMode && status === 'prepared' && registrationMissing(reason, detailReason) &&
             run > MISSING_REGISTRATION_FAST_RETRIES ? checkedMs + MISSING_REGISTRATION_RECHECK_MS :
           pureMode && state === 'held' && ['extra_identity_unavailable', 'attempt_unavailable',

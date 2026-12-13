@@ -151,6 +151,8 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
     try {
       probe=await ledger.prepareRelocation(manifest);
       if(!probe || !await inspectPureMoveTree(manifest.holdingPath,[probe.file]))return held('manifest_changed');
+      const pending=await probe.precheck?.();
+      if(pending)return held('manifest_changed',pending);
       manifest.files=[probe.file];
     } catch {return held('manifest_changed')}
   }
@@ -220,7 +222,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
         if (probe) {
           const pieces=probe.pieces.complete();
           if (probe.stat.ctimeNs!==stat.ctimeNs || stat.nlink!==1n || !await probe.confirm(ed2k))
-            return held('manifest_changed');
+            return held('manifest_changed',probe.hold??'relocation_verification_failed');
           relocation={snapshot:probe.snapshot,ino:file.ino,pieces,ed2k};
         }
         if (file.scope !== 'bonus') registrations.push({name:file.name,ed2k});
