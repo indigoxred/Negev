@@ -1,3 +1,4 @@
+import { libraryBrowse } from './library-browse.mjs';
 import { createHash } from 'node:crypto';
 import { closeInOrder } from '../runtime/close-in-order.mjs';
 import { createAcquisitionAccess } from '../acquisition/acquisition-access.mjs';
@@ -1141,18 +1142,23 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return withPublicPresence({ ...result, catalogueSource: 'shoko_cache' });
       },
       listLibraryTitles: plexObserver && fileProofs ?
-        async ({ afterAnidbId, limit }) => {
+        async ({ afterAnidbId, limit, sort='id', filter='all' }) => {
           // Demand renewal keeps saved evidence usable without periodic workers.
           // Account/configuration reads do not wait for this public boundary.
           await plexObserver.ensureScope();
           // Title artwork and names are optional display data. A temporary
           // AniDB outage must not hide already verified public Plex files.
           void titleSource?.refresh().catch(() => {});
-          const page = fileProofs.listCurrentTitles({ afterAnidbId, limit });
+          const asOf=today();
+          const page = sort==='id' && filter==='all' ? fileProofs.listCurrentTitles({afterAnidbId,limit})
+            : libraryBrowse({afterAnidbId,limit,sort,filter,evidence:fileProofs.browseEvidence(),
+              formats:seasonalCatalogue.libraryFormats(),
+              title:id=>titleSource?.getTitle(id)??titleRegistry.getTitle({anidbId:id})??String(id),
+              coverage:(id,verifiedIds)=>cachedRegularCoverage({index:libraryCardIndex(id),verifiedIds,asOf})});
           const englishTitles = page.items.map((item) => cachedEnglishTitleFor(item.anidbId));
           return { state: 'current_proofs',
             items: page.items.map((item, index) => ({ ...item,
-              regularCoverage:libraryPresenceForTitle(item.anidbId).regularCoverage,
+              regularCoverage:item.regularCoverage ?? libraryPresenceForTitle(item.anidbId).regularCoverage,
               englishTitle: englishTitles[index],
               chineseProduction: seasonalCatalogue.isChineseProduction(item.anidbId),
               title: titleSource?.getTitle(item.anidbId) ??

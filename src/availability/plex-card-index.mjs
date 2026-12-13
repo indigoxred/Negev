@@ -76,6 +76,11 @@ export function openPlexCardIndex(dbPath) {
       .some((column) => column.name === 'identity_signature')) {
       db.exec('ALTER TABLE plex_card_observations ADD COLUMN identity_signature TEXT');
     }
+    db.exec(`CREATE TABLE IF NOT EXISTS plex_library_dates (
+      library_id INTEGER NOT NULL, rating_key INTEGER NOT NULL, added_ms INTEGER NOT NULL,
+      PRIMARY KEY(library_id,rating_key),
+      FOREIGN KEY(library_id,rating_key) REFERENCES plex_card_observations(library_id,rating_key) ON DELETE CASCADE
+    ) STRICT`);
     db.exec(`CREATE INDEX IF NOT EXISTS plex_oldest_card
       ON plex_card_observations(library_id,kind,observed_ms,rating_key)`);
     db.exec(`CREATE TABLE IF NOT EXISTS plex_part_candidates (
@@ -409,6 +414,15 @@ export function openPlexCardIndex(dbPath) {
         }
         const changed = !old || old.identity_signature !== signature;
         saveCard.run(libraryId, ratingKey, kind, observedMs, signature);
+        const addedMs = parts[0]?.addedAt * 1000;
+        if (Number.isSafeInteger(addedMs) && addedMs>0 && addedMs<=observedMs &&
+            parts.every(part=>part.addedAt===parts[0].addedAt)) {
+          db.prepare(`INSERT INTO plex_library_dates VALUES(?,?,?)
+            ON CONFLICT(library_id,rating_key) DO UPDATE SET added_ms=excluded.added_ms
+            WHERE added_ms<>excluded.added_ms`).run(libraryId,ratingKey,addedMs);
+        } else if (changed) {
+          db.prepare('DELETE FROM plex_library_dates WHERE library_id=? AND rating_key=?').run(libraryId,ratingKey);
+        }
         if (changed && exact) {
           invalidateFileProof.reconcileCardParts(libraryId, ratingKey, exact.changed,
             old.identity_signature, signature);

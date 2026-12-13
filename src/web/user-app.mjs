@@ -722,7 +722,9 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const raw = request.query.afterAnidbId;
-    if (Object.keys(request.query).some((key) => key !== 'afterAnidbId' && key !== 'hideAdult') ||
+    const {sort='id', filter='all'}=request.query;
+    if (!['id','alpha','recent'].includes(sort) || !['all','complete','partial','airing','film','series','ova','ona'].includes(filter) ||
+        Object.keys(request.query).some(key=>!['afterAnidbId','hideAdult','sort','filter'].includes(key)) ||
         request.query.hideAdult !== undefined && request.query.hideAdult !== 'true' ||
         raw !== undefined && (typeof raw !== 'string' ||
           !/^(0|[1-9]\d*)$/.test(raw))) {
@@ -736,13 +738,15 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       return reply.code(503).send({ error: 'Library browse unavailable' });
     }
     let page;
-    try { page = await listLibraryTitles({ afterAnidbId, limit: 20 }); }
+    try { page = await listLibraryTitles({ afterAnidbId, limit: 20, ...(sort!=='id'||filter!=='all'?{sort,filter}:{}) }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Library browse unavailable' }); }
     if (page?.state !== 'current_proofs' || !Array.isArray(page.items) ||
         page.items.length > 20 ||
         page.items.some((item, index) =>
           !Number.isSafeInteger(item?.anidbId) ||
-          item.anidbId <= (index ? page.items[index - 1].anidbId : afterAnidbId) ||
+          item.anidbId<1 || item.anidbId===afterAnidbId ||
+          page.items.slice(0,index).some(row=>row.anidbId===item.anidbId) ||
+          sort==='id' && item.anidbId <= (index ? page.items[index - 1].anidbId : afterAnidbId) ||
           typeof item.title !== 'string' || !item.title.trim() ||
           item.title.length > 500 ||
           item.englishTitle != null &&
@@ -764,6 +768,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       englishTitle: item.englishTitle ?? null,
       verifiedEpisodeCount: item.verifiedEpisodeCount,
       ...(validRegularCoverage(item.regularCoverage)?{regularCoverage:item.regularCoverage}:{}),
+      ...(Number.isSafeInteger(item.addedMs)?{addedMs:item.addedMs}:{}),
       lastVerifiedMs: item.lastVerifiedMs,
       chineseProduction: item.chineseProduction === true,
     })), nextAfterAnidbId: page.nextAfterAnidbId };

@@ -297,6 +297,18 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       if (!validTime(nowMs)) throw new TypeError('Invalid file proof clock');
       return currentTitleIds.all(nowMs - positiveLifetimeMs, nowMs).map(row => row.anidbId);
     },
+    browseEvidence() {
+      if (!evidenceTrusted()) return [];
+      const time = now();
+      const dates = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plex_library_dates'").get();
+      const statement = prepareCurrentFileProofRead(db, `SELECT anidb_id AS anidbId,
+        json_group_array(DISTINCT episode_id) AS ids, MAX(verified_ms) AS lastVerifiedMs,
+        ${dates ? 'MAX(d.added_ms)' : 'NULL'} AS addedMs
+        FROM file_availability_proofs f
+        ${dates ? 'LEFT JOIN plex_library_dates d USING(library_id,rating_key)' : ''}
+        WHERE verified_ms>? AND verified_ms<=? GROUP BY anidb_id ORDER BY anidb_id`);
+      return statement.all(time-positiveLifetimeMs,time);
+    },
     listCurrentTitles({ afterAnidbId = 0, limit = 20 } = {}) {
       if (!evidenceTrusted()) return {items:[],nextAfterAnidbId:null};
       const nowMs = now();

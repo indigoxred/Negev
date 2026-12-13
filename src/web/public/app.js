@@ -528,6 +528,14 @@ if(historyFilter?.reset){
   historyFilter.onreset=()=>{if(state.requestFilter)applyFilter(null)};
 }
 byId('refresh-requests').addEventListener('click', () => { void loadRequests(); });
+for (const id of ['library-sort','library-filter']) {
+  const control = document.getElementById(id);
+  if (control) control.onchange=()=>{
+    byId('added-info').hidden = byId('library-sort').value!=='recent';
+    browse.leaveLibraryVisit();
+    void loadLibrary(false,null,{freshNavigation:true});
+  };
+}
 byId('refresh-library').addEventListener('click', browse.handleLibraryRefresh);
 byId('more-requests').addEventListener('click', () => { void loadRequestView('history', true); });
 byId('more-preparations').addEventListener('click', () => { void loadPreparations(false, true); });

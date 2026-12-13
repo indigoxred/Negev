@@ -253,9 +253,12 @@ export function createBrowseController({
     const hideAdult = state.showAdult === false || adultAllowed === false;
     const list = byId('library-list');
     const notice=byId('library-state');
+    const sort = document?.getElementById?.('library-sort')?.value || 'id';
+    const filter = document?.getElementById?.('library-filter')?.value || 'all';
+    const custom = sort!=='id' || filter!=='all';
     const prior = libraryWindow;
     const retained = state.libraryLoaded && prior?.session === session && prior.userId === userId &&
-      prior.route === route && prior.hideAdult === hideAdult && prior.adultAllowed === adultAllowed
+      prior.sort===sort && prior.filter===filter && prior.route === route && prior.hideAdult === hideAdult && prior.adultAllowed === adultAllowed
       ? prior : null;
     const previous = freshNavigation ? null : retained;
     if (append && (!previous || previous.partial || state.libraryAfter == null)) return;
@@ -278,6 +281,7 @@ export function createBrowseController({
     };
     const readPage = (after) => {
       const params = new URLSearchParams();
+      if (custom) {params.set('sort',sort);params.set('filter',filter);}
       if (after) params.set('afterAnidbId', String(after));
       if (hideAdult) params.set('hideAdult', 'true');
       return api(`/api/library${params.size ? `?${params}` : ''}`, {
@@ -315,7 +319,7 @@ export function createBrowseController({
             const rect = card.getBoundingClientRect();
             return rect.bottom > 0 && rect.top < window.innerHeight;
           });
-          const pending = new Set([cards[anchor], ...visible]);
+          const pending = new Set(custom ? [...visible, cards[anchor]] : [cards[anchor], ...visible]);
           const age = now() - previous.firstCheckedMs;
           if (age < 0 || age >= LIBRARY_WINDOW_MAX_AGE_MS) {
             for (const card of cards) {
@@ -327,13 +331,14 @@ export function createBrowseController({
           // fewer than 20 results, so only invalidate inside the read range.
           for (let reads = 0; pending.size && reads < 3; reads++) {
             const first = Number(pending.values().next().value.dataset.anidbId);
-            const page = await readPage(first - 1);
+            const index = cards.indexOf(pending.values().next().value);
+            const page = await readPage(custom ? Number(cards[index-1]?.dataset.anidbId ?? 0) : first - 1);
             if (!current()) return;
             if (page.classificationStatus === 'partial') throw Error('Incomplete classification');
             const live = new Map(page.items.map(item => [item.anidbId, item]));
             for (const card of [...pending]) {
               const id = Number(card.dataset.anidbId);
-              if (id < first || id > (page.nextAfterAnidbId ?? Infinity)) continue;
+              if (custom ? id!==first && !live.has(id) : id < first || id > (page.nextAfterAnidbId ?? Infinity)) continue;
               pending.delete(card);
               const item = live.get(id);
               if (!item) { card.remove(); continue; }
@@ -357,14 +362,14 @@ export function createBrowseController({
       const items = [...page.items];
       let pages = 1;
       const pageCount = fromTitle && previous ? Math.max(previous.pages, retryPages) : retryPages;
-      const followOrigin = !append && fromTitle && previous && Number.isSafeInteger(originId) &&
+      const followOrigin = !custom && !append && fromTitle && previous && Number.isSafeInteger(originId) &&
         originId <= previous.tailId;
       let tailId = page.nextAfterAnidbId ?? page.items.at(-1)?.anidbId ?? 0;
       // Library IDs are ordered. Once the cursor reaches the former origin,
       // it was either returned in the live page or is no longer eligible.
       while (page.classificationStatus !== 'partial' && page.nextAfterAnidbId !== null &&
           (pages < pageCount || followOrigin && page.nextAfterAnidbId < originId)) {
-        if (page.nextAfterAnidbId <= after) throw new Error('Library page could not advance.');
+        if (sort==='id' ? page.nextAfterAnidbId <= after : page.nextAfterAnidbId===after) throw new Error('Library page could not advance.');
         after = page.nextAfterAnidbId;
         page = await readPage(after);
         if (!current()) return;
@@ -384,7 +389,7 @@ export function createBrowseController({
           'In library', true), item));
       }
       state.libraryAfter = page.nextAfterAnidbId;
-      libraryWindow = { session, userId, route, hideAdult, adultAllowed, firstCheckedMs, partial,
+      libraryWindow = { session, userId, route, sort, filter, hideAdult, adultAllowed, firstCheckedMs, partial,
         pages: append ? previous.pages + 1 : pages, nextAfter: page.nextAfterAnidbId,
         tailId: append ? Math.max(previous.tailId, tailId) : tailId };
       if (partial) {

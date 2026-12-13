@@ -213,6 +213,18 @@
           <p><a id="search-all-catalogue" class="text-link" href="#/discover">Search full catalogue →</a></p>
         </section>
         <div id="library-browse">
+          <div class="library-tools">
+            <label>Sort by <select id="library-sort">
+              <option value="id">Catalogue ID</option><option value="alpha">Alphabetical</option>
+              <option value="recent">Recently added</option></select></label>
+            <label>Show <select id="library-filter">
+              <option value="all">All titles</option><option value="complete">Complete</option>
+              <option value="partial">Partial</option><option value="airing">Airing</option>
+              <option value="film">Films</option><option value="series">Series</option>
+              <option value="ova">OVAs</option><option value="ona">ONAs</option>
+            </select></label>
+            <small id="added-info" hidden>Sorted by Plex addition date. Titles without a recorded date follow in alphabetical order.</small>
+          </div>
           <div id="library-list" class="empty-state">The public-library browse index is being prepared. Search results show verified library matches now.</div>
         </div>
       </section>
