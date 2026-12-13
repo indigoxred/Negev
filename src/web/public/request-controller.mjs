@@ -131,11 +131,11 @@ export function createRequestController({ api, byId, element, message, posterIma
     if (append && (!loaded || state.nextBeforeId[view] == null)) return;
     const listRequest = responseEpoch.invalidate();
     if (!sameWindow) {
-      retained.loaded = false;
-      retained.oldestId = null;
+      retained.loaded = loaded;
+      retained.oldestId = resume ?? null;
       retained.error = null;
       retained.appendAfterRefresh = false;
-      if (!watching) state.requestHistoryExpanded = false;
+      if (!watching) state.requestHistoryExpanded = resume != null;
     }
     retained.key = key;
     retained.visit = state.requestVisit;
