@@ -53,8 +53,10 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
     button.disabled=true;
     try{
       await post('password',Object.fromEntries(new FormData(form)));
-      if(!owns())return;
-      resetPassword();dialog.close();clearWorkspace();message('Password changed. Sign in again on each device.');
+      // The server revoked the session even if the form has since closed.
+      if(!sessionResponses.isCurrent(s))return;
+      if(owns()){resetPassword();dialog.close()}
+      clearWorkspace();message('Password changed. Sign in again on each device.');
     }catch(e){if(owns())byId('device-feedback').textContent=e.message}
     finally{if(owns())resetPassword()}
   };

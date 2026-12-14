@@ -182,6 +182,7 @@ export function requestPresentation(progress, kind,
 // A saved choice and a group deadline cannot override completed availability.
 export function requestHasPendingAcquisition(item) {
   const p=item?.progress;
+  if(item?.monitorFuture && !item.watchClosed && (p?.targetCount ?? item.episodeIds?.length) === 0) return false;
   return item?.status!=='cancelled'&&p?.oneTimeAcquisitionComplete!==true&&
     !(p?.publicAvailability==='verified_recently'&&Number.isSafeInteger(p.targetCount)&&
       p.targetCount>0&&p.publicVerifiedTargets===p.targetCount);
