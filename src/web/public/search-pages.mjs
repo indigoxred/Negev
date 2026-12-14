@@ -124,9 +124,12 @@ export function createCatalogueReadPacer({ now = Date.now, burst = 2,
       const parsed = /^\d+$/.test(value ?? '') ? time + Number(value) * 1000 : Date.parse(value);
       blockedUntil = Math.max(blockedUntil, Number.isFinite(parsed) && parsed > time ? parsed : time + fallbackMs);
     },
-    run(read, current = () => true, { foreground = false } = {}) {
+    run(read, current = () => true, { foreground = false, background = false } = {}) {
       cancelSuperseded();
-      const job={current,controller:new AbortController()};jobs.add(job);
+      if(background && jobs.size)return Promise.reject(Error('Automatic refresh deferred'));
+      if(!background)for(const pending of jobs)if(pending.background)
+        pending.controller.abort(Error('Catalogue read superseded'));
+      const job={current,background,controller:new AbortController()};jobs.add(job);
       const result = tail.then(async () => {
         const signal=job.controller.signal;
         const check=()=>{if(!current())job.controller.abort(new Error('Catalogue read superseded'));signal.throwIfAborted();};
@@ -141,6 +144,8 @@ export function createCatalogueReadPacer({ now = Date.now, burst = 2,
           while (starts.length && starts[0] <= time - 60_000) starts.shift();
           const due = Math.max(blockedUntil, starts.length >= 10 ? starts[0] + 60_000 : 0,
             !foreground && starts.length >= burst ? starts.at(-1) + 6000 : 0);
+          // Never park speculative work in the interactive queue.
+          if(background && (starts.length>=6 || due>time))throw Error('Automatic refresh deferred');
           if (due <= time) {
             return await Promise.race([Promise.resolve().then(() => {
               check();

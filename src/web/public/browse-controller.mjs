@@ -1,4 +1,4 @@
-import { librarySpan, visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
+import { librarySpan, visibleTurns, visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
 import { catalogueAvailability } from './card-availability.mjs';
 import { observeCatalogueContinuation, createCataloguePrefetchBudget } from './search-pages.mjs';
 import { parseConsumerRoute, titleRoute, seasonRoute } from './consumer-route.mjs';
@@ -240,6 +240,7 @@ export function createBrowseController({
     browsePageObservers[view] = { observer, marker };
   }
 
+  const nextLibraryCards=visibleTurns();
   let libraryReading = 0;
   async function refreshVisibleLibrary(read, alive) {
     const saved = libraryWindow;
@@ -248,7 +249,7 @@ export function createBrowseController({
         saved.session !== sessionResponses.current()) return;
     const list = byId('library-list');
     const all = [...list.querySelectorAll('.tracked-title')];
-    const visible = visibleCards(all);
+    const visible = nextLibraryCards(visibleCards(all,window.innerHeight,Infinity),20-(saved.seekBack ?? 2));
     const start = Math.max(0, all.indexOf(visible[0]) - (saved.seekBack ?? 2));
     const after = start ? Number(all[start-1].dataset.anidbId) : 0;
     const params = new URLSearchParams({sort:saved.sort, filter:saved.filter, live:'1'});

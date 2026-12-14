@@ -122,7 +122,10 @@ export function createSeriesRequestController(detailView) {
   dismiss.type = 'button';
   dismiss.addEventListener('click', () => { if (!saving) action.close(); });
   scopeHint.setAttribute('aria-live', 'polite');
-  footer.append(scopeHint, extrasSelection, ...(modeActions ? [modeActions.element] : []), submit, dismiss);
+  const notice=element('p','','muted roster-change');
+  notice.setAttribute('role','status');
+  notice.hidden=true;
+  footer.append(notice,scopeHint, extrasSelection, ...(modeActions ? [modeActions.element] : []), submit, dismiss);
   action.append(chooser, element('p','Auto-Pick saves your request. Manual Pick previews releases. Extras and titles awaiting details are saved before release selection.','muted'),
     extras.chooser, review, extras.manualReview, feedback, extras.receiptSlot, view, footer);
   const reviewSaved=element('button','Review saved requests','quiet');reviewSaved.type='button';reviewSaved.hidden=true;
@@ -130,6 +133,20 @@ export function createSeriesRequestController(detailView) {
   const rows = new Map();
   const pendingReviewJobs = new Map();
   let saving = false;
+  let validating=false, uncertain=false, reconfirm=false, draftGeneration=0;
+  function ready(){
+    if (validating || uncertain || saving) return false;
+    if (!reconfirm) return true;
+    reconfirm=false;
+    notice.textContent='Check the updated selection, then choose your request option again to confirm.';
+    notice.hidden=false;
+    return false;
+  }
+  function guardDraft(){
+    if (validating || uncertain) {
+      submit.disabled=modeActions.auto.disabled=modeActions.manual.disabled=extras.confirm.disabled=true;
+    }
+  }
   let reviewing = false;
   let extrasOnly = false;
   function deliverReviews(){
@@ -228,6 +245,7 @@ export function createSeriesRequestController(detailView) {
         ? `Request ${selected.length} seasons` : selected[0].status.state === 'partial'
           ? 'Request episodes' : selected[0].status.state === 'watching'
             ? 'Watch future episodes' : 'Request season';
+    guardDraft();
     reviewSummary.textContent = seasonSelectionSummary(selected.map(row=>({...row,title:preferredDisplayTitle(row)})));
   };
   const updateRow = (row, detail) => {
@@ -405,6 +423,9 @@ export function createSeriesRequestController(detailView) {
     refresh();
   });
   action.addEventListener('close', () => {
+    draftGeneration++;
+    validatedSeasons.clear();
+    validating=false;
     reviewing = false;
     review.hidden = true;
     extras.setManualReview(false);
@@ -486,10 +507,11 @@ export function createSeriesRequestController(detailView) {
   }
 
   extras.confirm.addEventListener('click', () => {
-    if (!state.releaseSearch) return;
+    if (!state.releaseSearch || !ready()) return;
     void saveExtras(extrasOnly ? rows.get(item.anidbId) : selectedRows()[0], extras.selected(), 'manual');
   });
   submit.addEventListener('click', async () => {
+    if(!ready())return;
     const selected = selectedRows();
     const selectedExtras = extras.selected();
     if ((extrasOnly || selected.length === 1) && selectedExtras.length) {
@@ -675,7 +697,81 @@ export function createSeriesRequestController(detailView) {
   panel.insertBefore(detailActionRow(availableButton, missingTrigger, trigger,
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
   panel.append(action);
-  return {refreshCapabilities:refresh};
+  // Keep the actual controls mounted. A response can never click submit,
+  // and an unresolved identity or scope change cannot approve a request.
+  const validatedSeasons=new Map();
+  function selectedTitles(){
+    return [...new Set([...selectedRows(),...extras.selected()].map(entry=>entry.anidbId))];
+  }
+  async function reconcileOpen(detail, read, current, revisions=new Map()) {
+    if (!action.open || saving) return false;
+    const generation=++draftGeneration;
+    const live=()=>generation===draftGeneration && action.open && !saving &&
+      isCurrentDetail() && current();
+    validating=true;
+    uncertain=true;
+    guardDraft();
+    try {
+      if (detail.kind!=='series' || detail.requestsOpen===false || detail.anidbId!==item.anidbId ||
+          state.showChinese===false && detail.chineseProduction ||
+          state.showAdult===false && (detail.adult || detail.restricted)) throw Error('Title unavailable');
+      const extrasChanged=await extras.revalidate(read,live);
+      if(!live())return true;
+      const row=rows.get(item.anidbId);
+      if(!row)throw Error('Season unavailable');
+      const scope=d=>JSON.stringify([d.releaseState,d.regularSeason,d.regularEpisodeGaps,
+        d.episodes?.filter(e=>e.type==='Episode').map(e=>[e.id,e.number,e.availability,e.requestEligible])]);
+      // Refresh selected related seasons in bounded groups. Hold submission
+      // until each current revision has been checked for this dialog.
+      const pending=selectedRows().filter(r=>r!==row && revisions.has(r.anidbId) &&
+        (!validatedSeasons.has(r.anidbId) || validatedSeasons.get(r.anidbId)!==revisions.get(r.anidbId)));
+      let relatedChanged=false;
+      for(const target of pending.slice(0,2)){
+        const latest=await read('/api/catalogue/'+target.anidbId);
+        if(!live())return true;
+        if(latest?.state!=='details'||latest.anidbId!==target.anidbId||latest.kind!=='series'||
+            latest.restricted!==target.detail.restricted)throw Error('Season unavailable');
+        if(!selectedRows().includes(target))continue;
+        relatedChanged ||= scope(latest)!==scope(target.detail);
+        updateRow(target,latest);
+        relatedChanged ||= !eligible(target);
+        validatedSeasons.set(target.anidbId,revisions.get(target.anidbId));
+      }
+      const selected=selectedRows().includes(row);
+      const seasonChanged=selected && scope(row.detail)!==scope(detail);
+      const keepExtras=selected && extras.selected().length && (!seasonRequestStatus(detail)?.selectable ||
+        detail.futureEpisodesPaused || detail.futureEpisodesMonitored || detail.activeWatchRequestId>0);
+      if (keepExtras) { extrasOnly=true; extras.keepExtrasOnly(); }
+      updateRow(row,detail);
+      uncertain=pending.length>2;
+      if (relatedChanged || extrasChanged || seasonChanged || selected && !eligible(row)) {
+        reconfirm=true;
+        reviewing=false;
+        review.hidden=true;
+        extras.setManualReview(false);
+        notice.hidden=false;
+        notice.textContent=extrasChanged ?
+          'The extras changed. Unavailable or remapped selections were cleared. Review the remaining choices.' :
+          keepExtras ? 'The season is no longer requestable. Review the remaining extras.' :
+          'The season’s episodes changed. Review the updated selection before confirming.';
+      } else if (uncertain) {
+        notice.hidden=false;
+        notice.textContent='Checking the remaining selected seasons before saving.';
+      } else if (!reconfirm) notice.hidden=true;
+    } catch {
+      if(live()){
+        notice.hidden=false;
+        notice.textContent='The episode list changed. Waiting to verify your choices before saving.';
+      }
+    } finally {
+      if(generation===draftGeneration && isCurrentDetail()){
+        validating=false;
+        refresh();
+      }
+    }
+    return true;
+  }
+  return {refreshCapabilities:refresh, selectedTitles, reconcileOpen, open:()=>action.open, verified:()=>!uncertain};
 }
 
 function validReceipt(group,root,includeSeason,identities) {

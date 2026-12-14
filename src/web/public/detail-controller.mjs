@@ -1,5 +1,5 @@
 import { changedRoster, replacementPager, captureTitleView } from './detail-roster.mjs';
-import { visibleCards } from './visible-availability.mjs';
+import { visibleTurns, visibleCards } from './visible-availability.mjs';
 import { catalogueAvailability } from './card-availability.mjs';
 import { createInstallmentRequestControls } from './detail-installment-request.mjs';
 import { regularEpisodeGapLabel } from './season-request-selection.mjs';
@@ -620,16 +620,22 @@ export function createDetailController({
         get refreshSelectedRequestAction() { return refreshSelectedRequestAction; }, set refreshSelectedRequestAction(value) { refreshSelectedRequestAction = value; },
         get loadNextEpisodePage() { return loadNextEpisodePage; }, set loadNextEpisodePage(value) { loadNextEpisodePage = value; }
       });
+      let draft, deferred=false;
       let lastSignal = replacement?.signal;
       let lastRosterRead = Date.now();
+      const nextRelated=visibleTurns(), nextEpisodes=visibleTurns();
       const pageSignals = new Map();
       visibleDetail = async (read, alive) => {
         if (!isCurrentDetail() || explicitRead || !pager) return;
         const revision = availabilityRevision;
         const current = () => alive() && isEvidenceCurrent(revision) && !explicitRead;
         const id = item.anidbId;
-        const relatedNodes = visibleCards(panel.querySelectorAll('.related-card[data-anidb-id]'));
-        const ids = [...new Set([id,...relatedNodes.map(n=>Number(n.dataset.anidbId))])].slice(0,24);
+        const relatedNodes = visibleCards(panel.querySelectorAll('.related-card[data-anidb-id]'),window.innerHeight,Infinity);
+        const selected=draft?.open() ? draft.selectedTitles().filter(n=>n!==id) : [];
+        const priority=selected.slice(0,20);
+        const remaining=[...new Set(relatedNodes.map(n=>Number(n.dataset.anidbId)))]
+          .filter(n=>n!==id&&!priority.includes(n));
+        const ids=[id,...priority,...nextRelated(remaining,23-priority.length)];
         const snapshot = await read('/api/catalogue/visible?view=title&ids='+ids.join(','));
         if (!current()) return;
         const status = snapshot.items.find(x=>x.anidbId===id)?.presence;
@@ -647,11 +653,16 @@ export function createDetailController({
         }
         // Compare exact episode membership too. One loss and one arrival
         // can cancel out in the aggregate count.
-        const signal = JSON.stringify(status);
-        const visible = visibleCards(panel.querySelectorAll('.episode-entry[data-episode-id]'));
+        const revisions=new Map(snapshot.items.map(entry=>[entry.anidbId,entry.presence?.revision]));
+        const signal = JSON.stringify([status,...priority.map(n=>[n,revisions.get(n)])]);
+        const visible = visibleCards(panel.querySelectorAll('.episode-entry[data-episode-id]'),window.innerHeight,Infinity);
         const pages = new Set(visible.map(row=>pager.pageFor(Number(row.dataset.episodeId))));
-        const page = [...pages].find(n=>n>1 && pageSignals.get(n)!==signal) ?? 1;
-        if (signal === lastSignal && page === 1 && Date.now()-lastRosterRead < 300000) return;
+        const later=[...pages].filter(n=>n>1);
+        const page = nextEpisodes(later.filter(n=>{
+          const last=pageSignals.get(n);
+          return last?.signal!==signal || Date.now()-last.at>=300000;
+        }),1)[0] ?? 1;
+        if ((!deferred || draft?.open() && draft.verified()) && signal === lastSignal && page === 1 && Date.now()-lastRosterRead < 300000) return;
         const path = '/api/catalogue/'+id;
         const before = pager.episodes.length;
         const aggregate = await read(path);
@@ -662,10 +673,26 @@ export function createDetailController({
         const firstChanged = changedRoster(data,pager,aggregate);
         const extra = page===1 || firstChanged ? aggregate : await read(path+'?page='+page);
         if (!valid(extra,extra===aggregate?1:page) || extra.total!==aggregate.total) return;
-        if (firstChanged || changedRoster(data,pager,extra)) {
+        const structural=firstChanged || changedRoster(data,pager,extra);
+        if (panel.querySelector('[data-saving="true"]')) return;
+        if (draft?.open()) {
+          deferred=true;
+          const detail=aggregate;
+          // The open controller owns the draft. Rebuild the underlying page
+          // after dismissal, even if no further availability signal arrives.
+          const accepted=await draft.reconcileOpen(detail,read,current,revisions);
+          if (current() && accepted && draft.open() && draft.verified()) {
+            pageSignals.set(page,{signal,at:Date.now()});
+            lastSignal=signal;
+            lastRosterRead=Date.now();
+          }
+          return;
+        }
+        deferred=false;
+        if (structural) {
           const fresh = await replacementPager(aggregate,pager,
             n=>n===extra.page?extra:read(path+'?page='+n),current);
-          if (!fresh || !valid(aggregate,1) || panel.querySelector('[data-saving="true"]')) return;
+          if (!fresh || draft?.open() || !valid(aggregate,1) || panel.querySelector('[data-saving="true"]')) return;
           const restore = captureTitleView(panel,pager,fresh);
           const next = showDetail(item,franchise,0,{aggregate,pager:fresh,signal});
           const epoch = detailResponses.current();
@@ -684,7 +711,7 @@ export function createDetailController({
                 .every(key=>e[key]===next[key]);
           });
         lastSignal = signal;
-        pageSignals.set(page,signal);
+        pageSignals.set(page,{signal,at:Date.now()});
         if (unchanged) return;
         availabilityRevision++;
         applyEpisodeEvidence(aggregate,extra);
@@ -734,6 +761,7 @@ export function createDetailController({
           get lastRelatedFailure() { return related.lastRelatedFailure; }, set lastRelatedFailure(value) { related.lastRelatedFailure = value; },
           get expandForOpenPopup() { return related.expandForOpenPopup; }, set expandForOpenPopup(value) { related.expandForOpenPopup = value; }
         });
+        draft=seriesRequests;
         const editions=createAlternateEditionRequests({data,state,element,isCurrentDetail,requestKeys,api,
           openPreviewReleaseRequests,loadRequests});
         if (editions) panel.insertBefore(editions.element,relatedHeading);

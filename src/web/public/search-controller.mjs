@@ -1,4 +1,4 @@
-import { visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
+import { visibleTurns, visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
 import { createSearchPager } from './search-pages.mjs';
 import { createAdultSearchVerifier } from './adult-search-visibility.mjs';
 import { hideChineseProduction } from './chinese-visibility.mjs';
@@ -8,7 +8,7 @@ import { parseConsumerRoute, searchRoute, librarySearchRoute } from './consumer-
 // Reconstruct a strict pager before committing the DOM or the displayed
 // count. A trailing empty response is evidence of contraction, not a page.
 const repairs = new WeakMap();
-export async function refreshedSearchWindow(saved, number, read) {
+export async function refreshedSearchWindow(saved, number, read, visible = []) {
   const page = await read(number);
   if (page?.page !== number || page.state !== 'results' ||
       !Number.isSafeInteger(page.total) || page.total < 0 || !Array.isArray(page.items)) return;
@@ -49,6 +49,10 @@ export async function refreshedSearchWindow(saved, number, read) {
       if (!await refresh(n)) return;
     }
   }
+  for (const n of visible) {
+    if (reads>=3 || repair) break;
+    if (n<=pages && !touched.has(n) && !await refresh(n)) return;
+  }
   // Resolve only boundaries where a new page collides with an old one.
   while (true) {
     const freshIds = new Set([...touched].flatMap(n=>snapshots.get(n)?.items.map(i=>i.anidbId)??[]));
@@ -56,7 +60,7 @@ export async function refreshedSearchWindow(saved, number, read) {
       p.items.some(x=>freshIds.has(x.anidbId)));
     if (!conflict) break;
     if (reads>=3) {
-      repairs.set(saved,{key,snapshots,touched});
+      repairs.set(saved,{key,snapshots,touched,number});
       return;
     }
     if (!await refresh(conflict[0])) return;
@@ -182,7 +186,7 @@ export function createSearchController({
       results.dataset.complete = 'false';
       results.replaceChildren(element('p', 'Searching…', 'muted'));
     }
-    const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${libraryOnly?'&library=1':''}${page === 1 ? '' : `&page=${page}`}`);
+    const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${libraryOnly?'&library=1':''}${page === 1 ? '' : `&page=${page}`}`,{catalogueCurrent:current});
     const pageByTitle = new Map();
     const remember = page => page.items.forEach(x=>pageByTitle.set(x.anidbId,page.page));
     const appendItems = (items) => {
@@ -280,17 +284,21 @@ export function createSearchController({
         : 'The first results are hidden for your account. Show more to keep looking.', 'muted search-empty'));
       appendItems(items);
       results.dataset.complete = 'true';
+      const nextPages=visibleTurns();
       resultWindow.refreshVisible = async (read, alive) => {
         if (resultWindow.more?.disabled || !libraryOnly || results.dataset.query !== query) return;
         const all = [...results.querySelectorAll('.tracked-title')];
-        const visible = visibleCards(all);
-        const pageNumber = Number(visible[0]?.dataset.resultPage || 1);
+        const visible = visibleCards(all,window.innerHeight,Infinity);
+        const pages = [...new Set(visible.map(node=>Number(node.dataset.resultPage || 1)))];
+        const turn = nextPages(pages,3);
+        const pending = repairs.get(resultWindow);
+        const pageNumber = pending && pages.includes(pending.number) ? pending.number : turn[0] ?? 1;
         const count = resultWindow.pages;
         const currentWindow = () => alive() && resultWindow === searchWindows.get(true) &&
           count === resultWindow.pages && !resultWindow.more?.disabled;
         const next = await refreshedSearchWindow(resultWindow,pageNumber,n => currentWindow()
           ? read('/api/catalogue/search?q='+encodeURIComponent(query)+'&library=1&live=1&page='+n)
-          : null);
+          : null,turn);
         if (!next || !currentWindow()) return;
         const numbers = new Map();
         for (const [n,p] of next.snapshots) for (const item of p.items) numbers.set(item.anidbId,n);
