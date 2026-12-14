@@ -128,6 +128,7 @@ export async function liveScenario() {
     await wait('last search page refresh',()=>tail()?.textContent.includes('12/12'));
     assert(search.querySelectorAll('.tracked-title').length===40,'retained search pages');
     report.visibilityFilterSearch=true;
+    rows=[row(42,12)];
     location.hash='#/discover';
     await wait('Discover',()=>!el('#view-discover').hidden&&el('#season-list .poster-card'));
     el('#season-list .poster-card').scrollIntoView({block:'center'});
