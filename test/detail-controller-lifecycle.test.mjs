@@ -390,6 +390,15 @@ test('automatic title refresh follows exact roster growth, replacement, removal 
   assert.deepEqual(ids(),['105']);
   await refresh(seriesPage([],{releaseState:'upcoming'}));
   assert.ok(x.panel.querySelector('.detail-release-note'));
+  const label={textContent:'In library'};
+  const related={dataset:{anidbId:'2'},querySelector:()=>label,
+    getBoundingClientRect:()=>({height:30,top:0,bottom:30})};
+  x.panel.querySelectorAll=s=>s.startsWith('.related-card')?[related]:[];
+  await x.controller.refreshVisibleDetail(async url=>url.includes('visible?')?
+    {items:[{anidbId:1,presence:{revision:++revision}},
+      {anidbId:2,presence:{state:'in_library',verifiedEpisodeCount:3}}]}:
+      seriesPage([],{releaseState:'upcoming'}),()=>true);
+  assert.equal(label.textContent,'3 items verified in Plex');
   await refresh(seriesPage([one]));
   assert.deepEqual(ids(),['101']);
   const checking=x.panel.descendants().find(n=>n.textContent==='Check in Plex').listeners.click();

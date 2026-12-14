@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { librarySpan, reconcileSlice } from '../src/web/public/visible-availability.mjs';
 import { refreshedSearchWindow } from '../src/web/public/search-controller.mjs';
 import { parseAniDbTitleDump, searchAniDbTitleIndex } from '../src/catalogue/anidb-title-index.mjs';
-import { changedRoster, sameEntry, replacementPager } from '../src/web/public/detail-roster.mjs';
+import { captureTitleView, changedRoster, sameEntry, replacementPager } from '../src/web/public/detail-roster.mjs';
 import { createEpisodePager } from '../src/web/public/episode-pages.mjs';
 
 const ids = n => Array.from({length:n},(_,i)=>i+1);
@@ -87,4 +87,42 @@ test('changed rosters validate later pages, cancellation, release and identity',
   assert.deepEqual(fresh.episodes.map(e=>e.id),[10,30]);
   assert.equal(await replacementPager(first,old,()=>page(2,10),()=>true),undefined);
   assert.equal(await replacementPager(first,old,()=>second,()=>false),undefined);
+});
+
+test('a five-page shift repairs across bounded turns without committing duplicates',async()=>{
+  const make=(page,offset)=>({page,state:'results',total:100,
+    items:ids(20).map(i=>item((page-1)*20+i+offset))});
+  for(const [number,offset] of [[1,1],[5,-1]]){
+    const saved={pages:5,total:100,snapshots:new Map(ids(5).map(n=>[n,make(n,1)]))};
+    let reads=0;
+    const run=()=>refreshedSearchWindow(saved,number,n=>{reads++;return make(n,1+offset)});
+    assert.equal(await run(),undefined);
+    assert.equal(reads,3);
+    assert.equal(saved.snapshots.get(1).items[0].anidbId,2);
+    reads=0;
+    const repaired=await run();
+    assert.equal(reads,3);
+    assert.deepEqual(repaired.pager.items.map(x=>x.anidbId),ids(100).map(i=>i+1+offset));
+  }
+});
+
+test('retain an exact selected edition and invalidate a changed identity with review feedback',t=>{
+  const globals={window:globalThis.window,document:globalThis.document};
+  t.after(()=>Object.assign(globalThis,globals));
+  const active={dataset:{entryPicker:'edition'},value:'10',closest:()=>null};
+  Object.assign(globalThis,{window:{scrollY:77,scrollTo(x,y){assert.equal(y,77);}},
+    document:{activeElement:active,createElement:()=>({setAttribute(){}})}});
+  for(const fresh of [episode(10,1),episode(11,1),episode(10,2)]){
+    let note, focused=false;
+    const select={options:[{value:'10'}],dispatchEvent(){},focus(){focused=true;}};
+    const details={className:'picker'};
+    const panel={contains:()=>true,prepend:n=>{note=n.textContent;},
+      querySelectorAll:s=>s.startsWith('select')?[active]:s.startsWith('details')?[details]:[],
+      querySelector:s=>s.startsWith('select')?select:s.startsWith('dialog')?{}:null};
+    captureTitleView(panel,{episodes:[episode(10,1)]},{episodes:[fresh]})();
+    const valid=fresh.id===10&&fresh.number===1;
+    assert.equal(select.value,valid?'10':'');
+    assert.match(note,valid?/Review your request/:/choose again/);
+    assert.ok(focused&&details.open);
+  }
 });

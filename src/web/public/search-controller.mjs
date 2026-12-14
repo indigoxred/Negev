@@ -7,19 +7,37 @@ import { parseConsumerRoute, searchRoute, librarySearchRoute } from './consumer-
 // Owns search requests, response classification and session-scoped metadata hydration. Construction does not register event handlers.
 // Reconstruct a strict pager before committing the DOM or the displayed
 // count. A trailing empty response is evidence of contraction, not a page.
+const repairs = new WeakMap();
 export async function refreshedSearchWindow(saved, number, read) {
   const page = await read(number);
   if (page?.page !== number || page.state !== 'results' ||
       !Number.isSafeInteger(page.total) || page.total < 0 || !Array.isArray(page.items)) return;
-  const snapshots = new Map(saved.snapshots);
+  // A shift may cross more than three loaded pages. Keep unfinished work
+  // private to this result window until the strict pager accepts it.
+  const key = JSON.stringify([saved.pages,number,page.total,page.catalogueSource,page.hidden,
+    page.items.map(x=>[x.anidbId,!!x.title])]);
+  const pending = repairs.get(saved);
+  const repair = pending?.key === key ? pending : null;
+  repairs.delete(saved);
+  const snapshots = new Map(repair?.snapshots ?? saved.snapshots);
   const pages = Math.max(1, Math.min(saved.pages, Math.ceil(page.total / 20)));
   for (const n of snapshots.keys()) if (n > pages) snapshots.delete(n);
   const changed = (a,b) => a?.hidden !== b.hidden || a?.items.length !== b.items.length ||
     b.items.some((x,i)=>a.items[i]?.anidbId!==x.anidbId || !!a.items[i].title!==!!x.title);
   const dirty = saved.total !== page.total || changed(snapshots.get(number),page);
   if (number <= pages) snapshots.set(number,page);
-  const touched = new Set([number]);
-  if (dirty) {
+  const touched = new Set(repair?.touched ?? [number]);
+  let reads=1;
+  async function refresh(n) {
+    const extra = await read(n);
+    reads++;
+    if (extra?.page!==n || extra.total!==page.total || extra.catalogueSource!==page.catalogueSource ||
+        extra.state!=='results' || !Array.isArray(extra.items)) return false;
+    snapshots.set(n,extra);
+    touched.add(n);
+    return true;
+  }
+  if (dirty && !repair) {
     // Repair a shifted edge and a changed partial tail. Limit reads even
     // for a result with hundreds of loaded pages.
     const adjacent = number > pages ? [pages] : [number-1,number+1];
@@ -27,12 +45,21 @@ export async function refreshedSearchWindow(saved, number, read) {
     if (tail && tail.items.length+(tail.hidden??0)!==Math.min(20,page.total-(pages-1)*20))
       adjacent.unshift(pages);
     for (const n of new Set(adjacent)) {
-      if (n < 1 || n > pages || touched.has(n) || touched.size >= 3) continue;
-      const extra = await read(n);
-      if (extra?.page!==n || extra.total!==page.total || extra.catalogueSource!==page.catalogueSource) return;
-      snapshots.set(n,extra);
-      touched.add(n);
+      if (n < 1 || n > pages || touched.has(n) || reads >= 3) continue;
+      if (!await refresh(n)) return;
     }
+  }
+  // Resolve only boundaries where a new page collides with an old one.
+  while (true) {
+    const freshIds = new Set([...touched].flatMap(n=>snapshots.get(n)?.items.map(i=>i.anidbId)??[]));
+    const conflict = [...snapshots].find(([n,p])=>!touched.has(n) &&
+      p.items.some(x=>freshIds.has(x.anidbId)));
+    if (!conflict) break;
+    if (reads>=3) {
+      repairs.set(saved,{key,snapshots,touched});
+      return;
+    }
+    if (!await refresh(conflict[0])) return;
   }
   const snapshot = n => ({...snapshots.get(n),total:page.total});
   const pager = createSearchPager(snapshot(1));
