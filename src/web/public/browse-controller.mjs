@@ -1,4 +1,4 @@
-import { visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
+import { librarySpan, visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
 import { catalogueAvailability } from './card-availability.mjs';
 import { observeCatalogueContinuation, createCataloguePrefetchBudget } from './search-pages.mjs';
 import { parseConsumerRoute, titleRoute, seasonRoute } from './consumer-route.mjs';
@@ -268,12 +268,12 @@ export function createBrowseController({
         page.classificationStatus === 'partial' || !Array.isArray(page.items) ||
         !Object.hasOwn(page,'nextAfterAnidbId')) return;
     const marker = list.querySelector('.library-page-marker');
-    const old = all.slice(start);
+    const remaining = all.slice(start);
     const end = page.nextAfterAnidbId === null;
-    // Never amputate a retained tail on an inconsistent or partial page.
-    if (end && old.length > 40) return;
-    const tail = end || old.length <= 20;
-    reconcileSlice({list,old,items:page.items,all,end,before:marker,
+    const span = librarySpan(remaining.map(n=>Number(n.dataset.anidbId)),page.items,page.nextAfterAnidbId,saved.sort);
+    const tail = span === remaining.length;
+    const old = remaining.slice(0,span);
+    reconcileSlice({list,old,items:page.items,all,before:remaining[span] ?? marker,
       make: item => trackedCard(discoveryCard(item,item.type || '', 'In library',true),item),
       patch(node,item) {
         patchBadge(node,{ ...item,state:'in_library' },item);
@@ -436,7 +436,10 @@ export function createBrowseController({
       else continuation?.marker.remove();
       state.libraryLoaded = true;notice.replaceChildren();
       if(items.length)for(const empty of list.querySelectorAll('.empty-state'))empty.remove();
+      const retainedIds = new Set([...list.querySelectorAll('.tracked-title')].map(n=>Number(n.dataset.anidbId)));
       for (const item of items) {
+        if (retainedIds.has(item.anidbId)) continue;
+        retainedIds.add(item.anidbId);
         list.append(trackedCard(discoveryCard(item,
           item.type||'',
           'In library', true), item));

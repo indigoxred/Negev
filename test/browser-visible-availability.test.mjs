@@ -9,10 +9,12 @@ import {findTestBrowser,browserSkipReason} from './helpers/browser-executable.mj
 import {navigationPageServer} from './helpers/navigation-page.mjs';
 import {liveScenario} from './helpers/live-availability-scenario.mjs';
 
+import {boundaries} from './helpers/availability-boundaries.mjs';
 const browser=findTestBrowser();
-test('visible Library reconciles in place through arrivals, loss, recovery, filtering and navigation',
+for (const scenario of [null,boundaries])
+test(scenario?'Library cursor, returning search page and changing episode roster':'visible Library reconciles in place through arrivals, loss, recovery, filtering and navigation',
   {skip:browser?false:browserSkipReason},async()=>{
-    const server=await navigationPageServer({checkScript:'('+liveScenario.toString()+')()'});
+    const server=await navigationPageServer({checkScript:'('+liveScenario.toString()+')('+(scenario?.toString()??'')+')'});
     const profile=await mkdtemp(path.join(tmpdir(),'negev-live-library-'));
     try {
       const {stdout}=await promisify(execFile)(browser,['--headless=new','--no-first-run','--disable-gpu',
@@ -21,6 +23,15 @@ test('visible Library reconciles in place through arrivals, loss, recovery, filt
       const text=stdout.match(/<pre id="availability-test">([^<]+)<\/pre>/)?.[1];
       assert.ok(text && !text.startsWith('ERROR'), text ?? 'browser scenario timed out');
       const result=JSON.parse(text.replaceAll('&quot;','"'));
+      console.log('availability browser metrics '+JSON.stringify(result));
+      if(scenario){
+        const expected=Array.from({length:40},(_,i)=>i+1).filter(n=>n!==20);
+        assert.deepEqual(result.first,expected.slice(0,20));
+        assert.deepEqual(result.more,expected);
+        assert.equal(result.shrank,20);
+        assert.ok(result.restored&&result.growth&&result.withdrawn,JSON.stringify(result));
+        return;
+      }
       assert.ok(result.badgesAndMembership&&result.failureRecovery&&result.visibilityFilterSearch&&result.navigation&&result.detail);
       assert.equal(result.deep.cards,400);
       assert.equal(result.deep.reads,1);

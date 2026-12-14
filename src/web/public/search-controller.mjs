@@ -5,6 +5,70 @@ import { hideChineseProduction } from './chinese-visibility.mjs';
 import { parseConsumerRoute, searchRoute, librarySearchRoute } from './consumer-route.mjs';
 
 // Owns search requests, response classification and session-scoped metadata hydration. Construction does not register event handlers.
+// Reconstruct a strict pager before committing the DOM or the displayed
+// count. A trailing empty response is evidence of contraction, not a page.
+const repairs = new WeakMap();
+export async function refreshedSearchWindow(saved, number, read) {
+  const page = await read(number);
+  if (page?.page !== number || page.state !== 'results' ||
+      !Number.isSafeInteger(page.total) || page.total < 0 || !Array.isArray(page.items)) return;
+  // A shift may cross more than three loaded pages. Keep unfinished work
+  // private to this result window until the strict pager accepts it.
+  const key = JSON.stringify([saved.pages,number,page.total,page.catalogueSource,page.hidden,
+    page.items.map(x=>[x.anidbId,!!x.title])]);
+  const pending = repairs.get(saved);
+  const repair = pending?.key === key ? pending : null;
+  repairs.delete(saved);
+  const snapshots = new Map(repair?.snapshots ?? saved.snapshots);
+  const pages = Math.max(1, Math.min(saved.pages, Math.ceil(page.total / 20)));
+  for (const n of snapshots.keys()) if (n > pages) snapshots.delete(n);
+  const changed = (a,b) => a?.hidden !== b.hidden || a?.items.length !== b.items.length ||
+    b.items.some((x,i)=>a.items[i]?.anidbId!==x.anidbId || !!a.items[i].title!==!!x.title);
+  const dirty = saved.total !== page.total || changed(snapshots.get(number),page);
+  if (number <= pages) snapshots.set(number,page);
+  const touched = new Set(repair?.touched ?? [number]);
+  let reads=1;
+  async function refresh(n) {
+    const extra = await read(n);
+    reads++;
+    if (extra?.page!==n || extra.total!==page.total || extra.catalogueSource!==page.catalogueSource ||
+        extra.state!=='results' || !Array.isArray(extra.items)) return false;
+    snapshots.set(n,extra);
+    touched.add(n);
+    return true;
+  }
+  if (dirty && !repair) {
+    // Repair a shifted edge and a changed partial tail. Limit reads even
+    // for a result with hundreds of loaded pages.
+    const adjacent = number > pages ? [pages] : [number-1,number+1];
+    const tail = snapshots.get(pages);
+    if (tail && tail.items.length+(tail.hidden??0)!==Math.min(20,page.total-(pages-1)*20))
+      adjacent.unshift(pages);
+    for (const n of new Set(adjacent)) {
+      if (n < 1 || n > pages || touched.has(n) || reads >= 3) continue;
+      if (!await refresh(n)) return;
+    }
+  }
+  // Resolve only boundaries where a new page collides with an old one.
+  while (true) {
+    const freshIds = new Set([...touched].flatMap(n=>snapshots.get(n)?.items.map(i=>i.anidbId)??[]));
+    const conflict = [...snapshots].find(([n,p])=>!touched.has(n) &&
+      p.items.some(x=>freshIds.has(x.anidbId)));
+    if (!conflict) break;
+    if (reads>=3) {
+      repairs.set(saved,{key,snapshots,touched});
+      return;
+    }
+    if (!await refresh(conflict[0])) return;
+  }
+  const snapshot = n => ({...snapshots.get(n),total:page.total});
+  const pager = createSearchPager(snapshot(1));
+  for (let n=2; n<=pages; n++) {
+    if (pager.append(snapshot(n)).state!=='appended') return;
+  }
+  return {pages, snapshots, pager, total:page.total, touched};
+}
+
 export function createSearchController({
   verifier,
   displayPacer,
@@ -146,7 +210,10 @@ export function createSearchController({
           if (!current()) return;
           const appended = resultWindow.pager.append(page);
           if (appended.state !== 'appended') {
-            button.textContent = 'Results changed. Search again.';
+            if (libraryOnly) {
+              button.disabled = false;
+              button.textContent = 'Results changed. Try again.';
+            } else button.textContent = 'Results changed. Search again.';
             return;
           }
           button.remove();
@@ -219,52 +286,53 @@ export function createSearchController({
         const visible = visibleCards(all);
         const pageNumber = Number(visible[0]?.dataset.resultPage || 1);
         const count = resultWindow.pages;
-        const page = await read('/api/catalogue/search?q='+encodeURIComponent(query)+
-          '&library=1&live=1&page='+pageNumber);
-        if (!alive() || resultWindow !== searchWindows.get(true) ||
-            resultWindow.pages !== count || resultWindow.more?.disabled ||
-            page.state !== 'results' || page.page !== pageNumber || !Array.isArray(page.items)) return;
-        const old = all.filter(n => Number(n.dataset.resultPage) === pageNumber);
-        const before = old.at(-1)?.nextElementSibling ?? resultWindow.more;
-        const tag = node => {node.dataset.resultPage = String(pageNumber); return node;};
-        reconcileSlice({list:results,old,all,before,end:true,items:page.items,
+        const currentWindow = () => alive() && resultWindow === searchWindows.get(true) &&
+          count === resultWindow.pages && !resultWindow.more?.disabled;
+        const next = await refreshedSearchWindow(resultWindow,pageNumber,n => currentWindow()
+          ? read('/api/catalogue/search?q='+encodeURIComponent(query)+'&library=1&live=1&page='+n)
+          : null);
+        if (!next || !currentWindow()) return;
+        const numbers = new Map();
+        for (const [n,p] of next.snapshots) for (const item of p.items) numbers.set(item.anidbId,n);
+        const items = next.pager.items;
+        let classify=false;
+        const tag = (node,item) => {
+          const pageTag=String(numbers.get(item.anidbId));
+          if (node.dataset.resultPage!==pageTag) node.dataset.resultPage=pageTag;
+          return node;
+        };
+        reconcileSlice({list:results,old:all,all,before:resultWindow.more,items,
           make(item) {
             state.searchItems.set(item.anidbId,item);
-            return tag(searchResultCard(item,true));
+            if (!item.title) classify=true;
+            return tag(searchResultCard(item,true),item);
           },
           patch(node,item) {
-            if (!item.title) return;
+            tag(node,item);
+            if (!next.touched.has(numbers.get(item.anidbId))) return;
+            if (!item.title || node.dataset.adult==='unknown' && !node.querySelector('a')) {
+              state.searchItems.set(item.anidbId,item);
+              const fresh=searchResultCard(item,true);
+              node.replaceChildren(...fresh.childNodes);
+              Object.assign(node.dataset,fresh.dataset);
+              node.hidden=fresh.hidden;
+              if (!item.title) classify=true;
+              return;
+            }
             patchBadge(node,item.verifiedLibraryPresence,item);
             state.searchItems.set(item.anidbId,item);
           }});
-        if (page.items.length) results.querySelector('.muted.search-empty')?.remove();
-        else if (!page.total && !results.querySelector('.search-empty'))
-          results.append(element('p','No matching anime titles found.','muted search-empty'));
-        if (page.total !== resultWindow.total) {
-          resultWindow.total = page.total;
-          message(page.total+' verified Library results.');
-        }
-        // Keep the continuation consistent without replaying earlier reads.
-        // Reject duplicate boundary IDs and changed catalogue sources as usual.
-        resultWindow.snapshots.set(pageNumber,page);
-        if (page.total === 0) {
-          for (const node of all) node.remove();
-          resultWindow.snapshots = new Map([[1,{...page,page:1}]]);
-          resultWindow.pages = 1;
-        }
-        if (pageNumber === count || !page.total) {
-          const snapshot = n => ({...resultWindow.snapshots.get(n),total:page.total});
-          const next = createSearchPager(snapshot(1));
-          for (let n=2; n<=resultWindow.pages; n++) {
-            if (next.append(snapshot(n)).state !== 'appended') return;
-          }
-          resultWindow.pager = next;
-          if (resultWindow.pager.nextPage === null) {
-            resultWindow.more?.remove();
-            resultWindow.more = null;
-          } else if (!resultWindow.more) resultWindow.addMore(resultWindow);
-        }
-        if (page.items.some(x=>!x.title)) void classifySearchCards(state.searchToken);
+        if (items.length) results.querySelector('.search-empty')?.remove();
+        else if (!results.querySelector('.search-empty'))
+          results.append(element('p',next.total ? 'Results hidden for this account.' :
+            'No matching anime titles found.','muted search-empty'));
+        if (next.total !== resultWindow.total) message(next.total+' verified Library results.');
+        Object.assign(resultWindow,next);
+        if (next.pager.nextPage === null) {
+          resultWindow.more?.remove();
+          resultWindow.more = null;
+        } else if (!resultWindow.more) resultWindow.addMore(resultWindow);
+        if (classify) void classifySearchCards(state.searchToken);
       };
       searchWindows.set(inLibrary, resultWindow);
       addMore(resultWindow);

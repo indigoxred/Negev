@@ -25,6 +25,8 @@ export function createDetailEpisodeControls(view) {
     const supplemental = element('details', undefined, 'episode-supplemental');
     supplemental.append(element('summary', 'Credits and previews'));
     const supplementalSelect = element('select');
+    if (select.dataset) select.dataset.entryPicker='main';
+    if (supplementalSelect.dataset) supplementalSelect.dataset.entryPicker='credits';
     const supplementalGroups = new Map();
     const chooseFilmEntry = data.kind === 'movie' && data.total > 1;
     if (chooseFilmEntry) {
@@ -269,10 +271,11 @@ export function createDetailEpisodeControls(view) {
         if (requesting || selectedFilmState() !== 'requestable' ||
             episode?.type !== 'Episode') return;
         requesting = true;
+        if (requestSelected.dataset) requestSelected.dataset.saving='true';
         updateSelection();
         try {
           await saveEpisode(episode, `film-entry-${episode.id}`, `film entry ${episode.number}`);
-        } finally { requesting = false; updateSelection(); }
+        } finally { requesting = false; if (requestSelected.dataset) requestSelected.dataset.saving='false'; updateSelection(); }
       });
       actions.append(requestSelected);
     }

@@ -121,6 +121,7 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
       request.addEventListener('click', async () => {
         if (requesting !== null || !request.parentNode || !canRequest(episode) || !isCurrentDetail()) return;
         requesting = episode.id;
+        row.dataset.saving='true';
         refresh();
         try {
           const requestId = await saveEpisode(episode, `episode-${episode.id}`,
@@ -131,7 +132,7 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
             request.replaceWith(link);
             link.focus?.({ preventScroll: true });
           }
-        } finally { requesting = null; refresh(); }
+        } finally { requesting = null; row.dataset.saving='false'; refresh(); }
       });
       actions.append(request);
     }
