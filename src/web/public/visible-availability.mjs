@@ -2,14 +2,26 @@ import { catalogueAvailability } from './card-availability.mjs';
 
 // Only read mounted cards in the viewport. A saved, off-screen result is
 // reconciled when it scrolls back into view, without replaying its ancestors.
-export function visibleCards(nodes, height = window.innerHeight) {
+export function visibleCards(nodes, height = window.innerHeight, limit = 24) {
   const visible = [];
   for (const node of nodes) {
     const rect = node.getBoundingClientRect();
     if (rect.bottom > 0 && rect.top < height && rect.height > 0) visible.push(node);
-    if (visible.length === 24 || rect.top >= height && visible.length) break;
+    if (visible.length === limit || rect.top >= height && visible.length) break;
   }
   return visible;
+}
+
+// Keep a cursor per mounted view. A stationary viewport can span more
+// entries than one server call, particularly at reduced zoom.
+export function visibleTurns() {
+  let offset=0;
+  return (entries,size) => {
+    if (entries.length<=size || offset>=entries.length) offset=0;
+    const slice=entries.slice(offset,offset+size);
+    offset+=slice.length;
+    return slice;
+  };
 }
 
 export function patchBadge(node, presence, item) {
@@ -82,6 +94,7 @@ export function reconcileSlice({list, old, items, make, patch, before, all}) {
 
 export function createVisibleRefresh({state, api, browse, search, detail, epochs,
   document, window, location, now = Date.now}) {
+  const nextCards=visibleTurns();
   let active, serial = 0, last = now(), timer, previous;
   const stamp = () => JSON.stringify([location.hash, state.routePage, state.searchToken,
     state.user?.id, state.user?.adultAllowed, state.showAdult, state.showChinese,
@@ -120,8 +133,8 @@ export function createVisibleRefresh({state, api, browse, search, detail, epochs
           !browse.discoverReady()) return;
       const nodes = visibleCards(document.querySelectorAll(view === 'airing'
         ? '#airing-season-list .tracked-title, #airing-list .tracked-title'
-        : '#season-list .tracked-title, #results .tracked-title'));
-      const ids = [...new Set(nodes.map(n => Number(n.dataset.anidbId)).filter(Boolean))];
+        : '#season-list .tracked-title, #results .tracked-title'), window.innerHeight, Infinity);
+      const ids = nextCards([...new Set(nodes.map(n => Number(n.dataset.anidbId)).filter(Boolean))],24);
       if (!ids.length) return;
       const page = await read('/api/catalogue/visible?view='+view+'&ids='+ids.join(','));
       if (!current()) return;

@@ -180,6 +180,72 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
     work.members.push(addOption(option, work.disclosure, true));
   }
 
+  function render(response,hideAdult) {
+    relatedIncomplete = response.relatedIncomplete === true;
+    const featured = element('section', undefined, 'season-extra-group');
+    featured.append(element('h3', 'Season-linked OVAs and ONAs'));
+    const more = element('details', undefined, 'season-extra-group season-extra-more');
+    more.append(element('summary', 'More extras'));
+    for (const option of response.options) {
+      if (!Object.hasOwn(seasonExtraKinds, option.kind) || option.kind === 'movie' ||
+          option.presentation === 'catalogue_only' || hideAdult && option.restricted !== false) continue;
+      const linked = seasonExtraWorkKey(option);
+      const group = isFeaturedExtra(option) ? featured : more;
+      if (linked) addWork(option, group);
+      else addOption(option, group);
+    }
+    more.open = featured.children.length === 1;
+    for (const group of [featured, more]) {
+      if (group.children.length > 1) optionsList.append(group);
+    }
+    status.textContent = rows.length ? '' : relatedIncomplete
+      ? 'Related titles could not be checked. Try again.' : 'There are no requestable extras listed for this season.';
+    retry.hidden = !relatedIncomplete;
+    updateInputs();
+  }
+
+  const identity = o=>JSON.stringify([o.anidbId,o.episodeId,o.kind,o.relation,
+    seasonExtraWorkKey(o),o.number,o.type]);
+  async function revalidate(fetchPage,current) {
+    if (!anchorId || !rows.length) return false;
+    const id=anchorId, original=rows, attempt=read;
+    const response=await fetchPage('/api/catalogue/'+id+'/extras');
+    if (!current() || original!==rows || read!==attempt || anchorId!==id ||
+        response?.state!=='extras' || response.anidbId!=null && response.anidbId!==id ||
+        !Array.isArray(response.options)) throw Error('Extras could not be verified');
+    const selectedIds=new Set(selected().map(identity));
+    const visible=response.options.filter(o=>Object.hasOwn(seasonExtraKinds,o.kind) &&
+      o.kind!=='movie' && o.presentation!=='catalogue_only' &&
+      (state.showAdult!==false || o.restricted===false));
+    if (response.relatedIncomplete && [...selectedIds].some(key=>!visible.some(o=>identity(o)===key)))
+      throw Error('Incomplete catalogue');
+    if (rows.length===visible.length && rows.every(({option},i)=>
+        JSON.stringify(option)===JSON.stringify(visible[i]))) return false;
+    const expanded=new Set([...works].filter(([,w])=>w.disclosure.open).map(([key])=>key));
+    const more=optionsList.querySelector('.season-extra-more')?.open;
+    const active=rows.find(r=>r.input===globalThis.document?.activeElement);
+    const focused=active && identity(active.option);
+    const before=JSON.stringify(selected().map(o=>[identity(o),o.availability,o.airDate]));
+    const wasManual=!manualReview.hidden;
+    rows=[];
+    works=new Map();
+    optionsList.textContent='';
+    render(response,state.showAdult===false);
+    const group=optionsList.querySelector('.season-extra-more');
+    if(group && more!=null)group.open=more;
+    for(const [key,w] of works)w.disclosure.open=expanded.has(key);
+    for(const {option,input} of rows){
+      const key=identity(option);
+      if (!input.disabled && selectedIds.has(key) && option.requestEligible!==false &&
+          visible.filter(o=>identity(o)===key).length===1) input.checked=true;
+    }
+    updateInputs();
+    const changed=before!==JSON.stringify(selected().map(o=>[identity(o),o.availability,o.airDate]));
+    setManualReview(wasManual && !changed);
+    if (focused) rows.find(r=>identity(r.option)===focused)?.input.focus({preventScroll:true});
+    return changed;
+  }
+
   async function load() {
     if (!anchorId || !chooser.open || read || !isCurrentDetail()) return;
     const id = anchorId;
@@ -199,27 +265,7 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
       });
       if (!isCurrent()) return;
       if (response.state !== 'extras' || !Array.isArray(response.options)) throw new Error('Extras unavailable');
-      relatedIncomplete = response.relatedIncomplete === true;
-      const featured = element('section', undefined, 'season-extra-group');
-      featured.append(element('h3', 'Season-linked OVAs and ONAs'));
-      const more = element('details', undefined, 'season-extra-group season-extra-more');
-      more.append(element('summary', 'More extras'));
-      for (const option of response.options) {
-        if (!Object.hasOwn(seasonExtraKinds, option.kind) || option.kind === 'movie' ||
-            option.presentation === 'catalogue_only' || hideAdult && option.restricted !== false) continue;
-        const linked = seasonExtraWorkKey(option);
-        const group = isFeaturedExtra(option) ? featured : more;
-        if (linked) addWork(option, group);
-        else addOption(option, group);
-      }
-      more.open = featured.children.length === 1;
-      for (const group of [featured, more]) {
-        if (group.children.length > 1) optionsList.append(group);
-      }
-      status.textContent = rows.length ? '' : relatedIncomplete
-        ? 'Related titles could not be checked. Try again.' : 'There are no requestable extras listed for this season.';
-      retry.hidden = !relatedIncomplete;
-      updateInputs();
+      render(response,hideAdult);
     } catch {
       if (!isCurrent()) return;
       read = null;
@@ -277,6 +323,6 @@ export function createSeasonExtrasControls({ api, element, state, isCurrentDetai
     receiptSlot.textContent = '';
   }
 
-  return { chooser, manualReview, confirm, receiptSlot, selected, setScope,
+  return { keepExtrasOnly(){includeSeason=false;}, revalidate, chooser, manualReview, confirm, receiptSlot, selected, setScope,
     requestSelection, setManualReview, savedReceipt, clearReceipt };
 }
