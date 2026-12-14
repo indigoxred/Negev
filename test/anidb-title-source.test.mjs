@@ -212,3 +212,26 @@ test('a single-character catalogue search matches exact aliases only', () => {
   assert.equal(result.total, 2);
   assert.deepEqual(result.items.map(item => item.anidbId).sort(), [1, 3]);
 });
+
+test('concurrent Library reads share a local parse and never wait for the provider', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'library-names-'));
+  cleanup.push(dir);
+  const cachePath = path.join(dir, 'titles.gz');
+  await writeFile(cachePath, dump);
+  let release, started;
+  const pending = new Promise(resolve => { release = resolve; });
+  const network = new Promise(resolve => { started = resolve; });
+  const source = createAniDbTitleSource({cachePath, fetchImpl: () => { started(); return pending; }});
+  const refresh = source.refresh();
+  try {
+    const first = source.loadLocal();
+    assert.equal(source.loadLocal(), first);
+    await first;
+    await network;
+    assert.equal(source.getTitle(17), 'Main Name');
+    assert.equal(source.getEnglishTitle(17), 'English Name');
+  } finally {
+    release(response(null, 503));
+    await refresh;
+  }
+});

@@ -1150,6 +1150,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           await plexObserver.ensureScope();
           // Title artwork and names are optional display data. A temporary
           // AniDB outage must not hide already verified public Plex files.
+          await titleSource?.loadLocal();
           void titleSource?.refresh().catch(() => {});
           const asOf=today();
           const page = sort==='id' && filter==='all' ? fileProofs.listCurrentTitles({afterAnidbId,limit})

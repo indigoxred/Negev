@@ -57,7 +57,7 @@ export function createAniDbTitleSource({ fetchImpl = fetch, now = Date.now,
     throw new TypeError('Invalid AniDB title cache path');
   }
   let index = null;
-  let cacheLoaded = false;
+  let cacheRead;
   let cacheWriteFailed = false;
   let lastSuccessMs = null;
   let lastAttemptMs = null;
@@ -68,8 +68,7 @@ export function createAniDbTitleSource({ fetchImpl = fetch, now = Date.now,
     return parseAniDbTitleDumpAsync(text, { maxBytes: maxExpandedBytes });
   };
   const readCache = async () => {
-    if (cacheLoaded || cachePath === null) return;
-    cacheLoaded = true;
+    if (cachePath === null) return;
     let handle;
     try {
       handle = await open(cachePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -89,6 +88,9 @@ export function createAniDbTitleSource({ fetchImpl = fetch, now = Date.now,
     } catch { /* The live source can still refresh a bad or absent cache. */ }
     finally { try { await handle?.close(); } catch { /* Cache remains optional. */ } }
   };
+  // Readers can share the initial local parse without waiting for a
+  // subsequent network refresh. readCache absorbs optional cache failures.
+  const loadLocal = () => cacheRead ??= readCache();
   const saveCache = async (bytes) => {
     if (cachePath === null) return true;
     const temporary = `${cachePath}.${randomUUID()}.tmp`;
@@ -111,7 +113,7 @@ export function createAniDbTitleSource({ fetchImpl = fetch, now = Date.now,
     ...(index ? { titles: index.size } : {}),
     ...(cacheWriteFailed ? { cacheWriteFailed: true } : {}) });
   async function load() {
-    await readCache();
+    await loadLocal();
     const started = now();
     if (!Number.isSafeInteger(started) || started < 0) {
       return status(index ? 'stale' : 'unavailable');
@@ -143,6 +145,7 @@ export function createAniDbTitleSource({ fetchImpl = fetch, now = Date.now,
     }
   }
   return {
+    loadLocal,
     refresh() {
       if (!inflight) {
         inflight = load().finally(() => { inflight = null; });
