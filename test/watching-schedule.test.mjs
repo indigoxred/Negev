@@ -39,6 +39,8 @@ test('closed, cancelled, one-time and movie requests do not fetch or display an 
 
 test('unknown and invalid dates are explicit; no weekday recurrence is invented',()=>{
  assert.equal(watchingNextAirLabel(watch),'Next air date unknown');
+ assert.equal(watchingNextAirLabel({...watch,scheduleState:'loading'}),'Loading schedule…');
+ assert.equal(watchingNextAirLabel({...watch,scheduleState:'unavailable'}),'Schedule temporarily unavailable');
  assert.equal(watchingNextAirLabel({...watch,nextAir:{nextAirDate:'2026-02-30'}}),'Next air date unknown');
  assert.equal(watchingNextAirLabel({...watch,nextAir:{nextAirDate:'2026-11-29',nextEpisodeNumber:null}}),'Next: 2026-11-29');
 });

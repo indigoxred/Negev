@@ -158,3 +158,40 @@ test('numbered presentations retain their own denominator after both indexes res
   }
  }finally{store.close();compact.close();await rm(dir,{recursive:true,force:true})}
 });
+
+import { openRequestLedger } from '../src/requests/request-ledger.mjs';
+import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
+
+for (const releaseMode of ['auto','manual']) test('real broadcast shape and mixed dates survive the request queue restart · '+releaseMode,async()=>{
+  const root=await mkdtemp(join(tmpdir(),'negev-broadcast-'));
+  const db=join(root,'requests.sqlite');
+  let ledger=openRequestLedger(db), queue;
+  try {
+    const base={...shokoFixture(),anidbId:13,format:'TV Special',episodeCount:1,total:6,
+      episodes:[row(20,1,'TV Special'),row(21,2,'Part 1 of 2'),row(22,3,'Part 2 of 2'),
+        row(31,4,'Part 1 of 3'),row(32,5,'Part 2 of 3'),row(33,6,'Part 3 of 3')]};
+    const season={...base,anidbId:14,format:'TV Series',episodeCount:193,total:193,
+      episodes:Array.from({length:193},(_,i)=>({...row(1001+i,i+1,'Episode '+(i+1)),
+        airDate:i===100?null:'2020-08-12'}))};
+    const preferred=deriveEpisodeEdition(base,[31,32,33].map(episodeId=>({episodeId})));
+    const submit=createHeldRequestSubmitter({ledger,authorizeRequester:()=>({active:true,adultAllowed:true}),
+      confirmKnownTitle:()=>true,loadDetail:async({anidbId})=>anidbId===13?base:season,
+      recentlyAvailable:({episodeId:id})=>id>=1001?![1101,1121].includes(id):preferred.episodeIds.includes(id),
+      projectEdition:(detail,{episodeIds})=>projectEpisodeEdition(detail,preferred,{selectedIds:episodeIds,request:true}),
+      now:()=>1000,today:()=> '2026-12-14'});
+    const cmd={anidbId:13,requesterId:1,releaseMode,scope:'installment',requestKey:'all'};
+    assert.equal((await submit(cmd)).reason,'already_available');
+    assert.equal((await submit({...cmd,scope:'episodes',episodeIds:[20,22],requestKey:'mix'})).reason,'invalid_episode_selection');
+    const alt=await submit({...cmd,scope:'episodes',episodeIds:[21,22],requestKey:'alt'});
+    const aired=await submit({...cmd,anidbId:14,requestKey:'dated'});
+    ledger.close();
+    ledger=openRequestLedger(db);
+    assert.deepEqual(ledger.getRequest(alt.requestId).episodeIds,[21,22]);
+    assert.deepEqual(ledger.getRequest(aired.requestId).episodeIds,[1121]);
+    queue=openAcquisitionRequestQueue(db);
+    assert.equal(queue.claimNext({nowMs:2000,priorityRequestId:aired.requestId}).requestId,aired.requestId);
+  } finally {
+    queue?.close(); ledger.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});

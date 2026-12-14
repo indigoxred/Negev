@@ -18,8 +18,8 @@ test('authenticated Watching responses expose warmed schedule without delaying t
  }});
  try{
   const login=await service.app.inject({method:'POST',url:'/api/login',headers:{origin:'http://localhost:3000'},payload:{username:'Owner',password:'long-owner-passphrase'}});const cookie=login.headers['set-cookie'].split(';')[0];
-  const cold=await service.app.inject({method:'GET',url:'/api/requests?view=watching',headers:{cookie}});assert.equal(cold.statusCode,200,cold.body);assert.equal(cold.json().items.length,1);assert.equal(cold.json().items[0].nextAir,null);assert.equal(reads,1);
+  const cold=await service.app.inject({method:'GET',url:'/api/requests?view=watching',headers:{cookie}});assert.equal(cold.statusCode,200,cold.body);assert.equal(cold.json().items.length,1);assert.equal(cold.json().items[0].nextAir,null);assert.equal(cold.json().items[0].scheduleState,'loading');assert.equal(reads,1);
   finish();let item;for(let i=0;i<20;i++){await new Promise(r=>setImmediate(r));const r=await service.app.inject({method:'GET',url:'/api/requests?view=watching',headers:{cookie}});item=r.json().items[0];if(item.nextAir)break;}
-  assert.deepEqual(item.nextAir,{nextAirDate:'2026-11-29',nextEpisodeNumber:2});assert.equal(reads,1);assert.equal(item.monitorFuture,true);
+  assert.equal(item.scheduleState,'ready');assert.deepEqual(item.nextAir,{nextAirDate:'2026-11-29',nextEpisodeNumber:2});assert.equal(reads,1);assert.equal(item.monitorFuture,true);
  }finally{finish();await service.close();await rm(dir,{recursive:true,force:true});}
 });

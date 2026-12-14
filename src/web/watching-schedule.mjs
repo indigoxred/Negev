@@ -32,6 +32,11 @@ export function createWatchingScheduleReader({ cachedIndex, readDetail, today,
       return { asOf, targetCount: item.episodeIds.length, verifiedTargets: available.size,
         pendingEpisodeNumbers: pending.map(e => e.number).sort((a,b) => a-b) };
     },
+    status(item, schedule) {
+      if (!isWatching(item)) return undefined;
+      if (schedule) return 'ready';
+      return pending.has(item.anidbId) ? 'loading' : 'unavailable';
+    },
     read(item) {
       if (!isWatching(item)) return null;
       const index = cachedIndex(item.anidbId);
