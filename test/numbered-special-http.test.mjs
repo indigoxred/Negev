@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {gzipSync} from 'node:zlib';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';
 import {openAccountLedger} from '../src/auth/account-ledger.mjs';
 import {openFileProofLedger} from '../src/availability/file-proof-ledger.mjs';
@@ -14,6 +15,7 @@ for(const declared of [1,6])for(const ids of [[20],[21,22],[31,32,33]])test('aut
  const root=await mkdtemp(path.join(os.tmpdir(),'numbered-api-'));
  const dbPath=path.join(root,'state.sqlite');
  try{
+ await writeFile(path.join(root,'anime-titles.dat.gz'),gzipSync('13|1|x-jat|Local Library Name\n'));
  const accounts=openAccountLedger(dbPath);
  try{await accounts.bootstrapAdmin({username:'Owner',password:'long-owner-passphrase'})}finally{accounts.close()}
  const episodes=[20,21,22,31,32,33].map((id,i)=>({id,type:'Episode',number:i+1,
@@ -25,7 +27,7 @@ for(const declared of [1,6])for(const ids of [[20],[21,22],[31,32,33]])test('aut
  for(const pass of ['cold','restart','changed']){
  let reads=0;
  const current=episodes.map(e=>({...e,id:e.id+(pass==='changed'?100:0)}));
- const service=await createUserService({dbPath,shokoBaseUrl:'http://shoko:8111/',shokoApiKey:'synthetic',sessionKey:key,publicOrigin:origin,secureCookies:false,now:()=>clock,fileProofLifetimeMs:1800000,
+ const service=await createUserService({dbPath,dataDir:root,anidbTitleDump:true,shokoBaseUrl:'http://shoko:8111/',shokoApiKey:'synthetic',sessionKey:key,publicOrigin:origin,secureCookies:false,now:()=>clock,fileProofLifetimeMs:1800000,
  plex:{plexBaseUrl:'http://plex:32400/',plexToken:'synthetic',publicSections:{episode:[102],movie:[]},shokoMount:{appRoot:'/pure',localRoot:root},plexMount:{appRoot:'/source-pure',localRoot:root}},
  fetchImpl:async input=>{
  const url=new URL(input);
@@ -54,6 +56,7 @@ for(const declared of [1,6])for(const ids of [[20],[21,22],[31,32,33]])test('aut
  const get=url=>service.app.inject({method:'GET',url,headers:{cookie}});
 
  const before=(await get('/api/library')).json();
+ assert.equal(before.items[0].title,'Local Library Name');
  const response=await get('/api/catalogue/13');
  const after=(await get('/api/library')).json();
  const coverage=body=>{
