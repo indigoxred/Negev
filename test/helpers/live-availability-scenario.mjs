@@ -67,6 +67,7 @@ export async function liveScenario(scenario) {
       if(u.pathname==='/api/catalogue/search'&&params.has('library')){
         calls++;
         const page=Number(params.get('page')||1);
+        if(params.has('live') && delay)await delay;
         return send({state:'results',items:rows.slice((page-1)*20,page*20).map(x=>({...x,verifiedLibraryPresence:presence(x)})),total:rows.length,page});
       }
       if(u.pathname==='/api/catalogue/visible') {
@@ -78,7 +79,7 @@ export async function liveScenario(scenario) {
     await wait('startup',()=>el('#season-list .poster-card'));
     if(scenario){
       out.textContent=JSON.stringify(await scenario({el,row,refresh,wait,advance:()=>{elapsed+=61000;},
-        extra:id=>{bonus=id;},stats:()=>calls,set:(items,count=12,selected)=>{rows=items;roster=count;only=selected;}}));
+        hold:p=>{delay=p;},extra:id=>{bonus=id;},stats:()=>calls,set:(items,count=12,selected)=>{rows=items;roster=count;only=selected;}}));
       document.body.append(out);
       return;
     }
@@ -168,14 +169,23 @@ export async function liveScenario(scenario) {
       if(!card(page*20)) listNode.querySelector('.library-page-marker button')?.click();
       await wait('library page '+page,()=>card(page*20));
     }
+    // Measure only the change caused by refresh. Let pending font and
+    // navigation layout work finish before taking the baseline.
+    listNode.getBoundingClientRect();
+    await document.fonts.ready;
+    await new Promise(r=>setTimeout(r,100));
     const deep=card(271);
     deep.scrollIntoView({block:'start'});
     deep.querySelector('a').focus({preventScroll:true});
+    const top=deep.getBoundingClientRect().top;
     const y=scrollY, focus=document.activeElement, start=calls;
     rows[270]=row(271,12);
     refresh();
     await wait('deep update',()=>count(271,12));
-    assert(scrollY===y&&y>1000&&focus===document.activeElement&&card(271)===deep,'deep position');
+    assert(y>1000,'deep initial scroll '+y);
+    assert(card(271)===deep,'deep card replaced');
+    assert(focus===document.activeElement,'deep focus moved');
+    assert(scrollY===y,'deep scroll '+y+' to '+scrollY+' card top '+top+' to '+deep.getBoundingClientRect().top);
     assert(listNode.querySelectorAll('.tracked-title').length===400,'deep count');
     assert(calls-start===1&&Number(lastQuery.get('afterAnidbId'))>200,'bounded read');
     report.deep={cards:400,reads:calls-start,scroll:y,after:Number(lastQuery.get('afterAnidbId'))};

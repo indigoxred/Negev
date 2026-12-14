@@ -1,4 +1,4 @@
-export async function drafts({el,row,refresh,wait,advance,stats,set,extra}) {
+export async function drafts({el,row,refresh,wait,advance,stats,set,extra,hold}) {
   const pause=()=>new Promise(r=>setTimeout(r,120));
   const result={};
   const update=async()=>{
@@ -29,8 +29,15 @@ export async function drafts({el,row,refresh,wait,advance,stats,set,extra}) {
   grid.style.gridTemplateColumns='repeat(10,minmax(0,1fr))';
   const wide=n=>Array.from({length:41},(_,i)=>row(i+1,n));
   set(wide(10));await update();
+  let release;
+  hold(new Promise(resolve=>{release=resolve;}));
+  const prior=stats();
+  refresh();await wait('pending visible page',()=>stats()>prior);
   advance();el(list+' > button').click();
   await wait('third page',()=>card(41));
+  hold(null);release();await pause();
+  const loaded=[...grid.querySelectorAll('.tracked-title')].map(n=>Number(n.dataset.anidbId));
+  result.concurrent=loaded.length===41&&loaded.every((n,i)=>n===i+1);
   grid.scrollIntoView({block:'start'});
   const visible=n=>card(n).getBoundingClientRect().bottom>0 &&
     card(n).getBoundingClientRect().top<innerHeight;
