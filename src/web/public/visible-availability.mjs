@@ -115,7 +115,7 @@ export function createVisibleRefresh({state, api, browse, search, detail, epochs
     active = controller;
     const current = () => !controller.signal.aborted && !document.hidden && serial === generation && stamp() === key;
     const deadline = setTimeout(() => controller.abort(), 15000);
-    const read = url => api(url, {signal:controller.signal, catalogueCurrent:current});
+    const read = url => api(url, {catalogueBackground:true,signal:controller.signal, catalogueCurrent:current});
     last = now();
     try {
       if (view === 'library') {

@@ -4170,3 +4170,6 @@ main {
 @media (max-width:700px) {
   .request-entry .request-more > summary { min-height:44px; padding-block:.55rem; }
 }
+
+/* Reconciliation restores its own visible anchor after membership edits. */
+#library-list, #library-search-results { overflow-anchor: none; }

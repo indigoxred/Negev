@@ -182,6 +182,32 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   };
   // A tunnel presents one peer IP for many users. Signed-in accounts get
   // separate route budgets. Login also uses account and bounded peer budgets.
+  // Reject surplus automatic work before it consumes the ordinary route
+  // allowance. Keep the existing account and peer limits for all admitted reads.
+  const refreshStarts=new Map();
+  app.addHook('onRequest',async(request,reply)=>{
+    if(request.method!=='GET')return;
+    const route=request.routeOptions.url;
+    if(!['/api/catalogue/search','/api/catalogue/visible','/api/library',
+        '/api/catalogue/:id','/api/catalogue/:id/extras'].includes(route))return;
+    const account=accountRateKey(request);
+    if(!account.startsWith('account:'))return;
+    const automatic=request.headers['x-negev-refresh']==='1'||
+      (route==='/api/library'||route==='/api/catalogue/search')&&request.query.live==='1';
+    const key=account+route, time=now();
+    const starts=(refreshStarts.get(key)??[]).filter(entry=>entry.time>time-60000);
+    const background=starts.filter(entry=>entry.automatic);
+    const limit=route==='/api/catalogue/:id'?60:20;
+    if(automatic&&(background.length>=6||starts.length>=limit-4)){
+      const oldest=background.length>=6?background[0]:starts[0];
+      return reply.code(429).header('Cache-Control','no-store').header('X-Negev-Refresh','deferred')
+        .header('Retry-After',String(Math.max(1,Math.ceil((oldest.time+60000-time)/1000))))
+        .send({error:'Automatic refresh deferred'});
+    }
+    starts.push({time,automatic});
+    if(refreshStarts.size>=4096&&!refreshStarts.has(key))refreshStarts.delete(refreshStarts.keys().next().value);
+    refreshStarts.set(key,starts.slice(-limit));
+  });
   await app.register(rateLimit, { global: false, keyGenerator: accountRateKey });
   // Every page, script and stylesheet in public/ is served; a new module needs
   // no registration here. index.html is read first so it anchors the revision.

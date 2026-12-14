@@ -1,18 +1,36 @@
+import { catalogueBucket, createReadBudget } from './catalogue-read-budget.mjs';
 import { createCatalogueReadPacer } from './search-pages.mjs';
 import { isSavedRequestReceipt } from './request-feedback.mjs';
 
 // Owns authenticated API requests and catalogue pacing. Construction does not register event handlers.
-export function createApiClient({ clearWorkspace, requestKeys, sessionResponses, state, refreshSession, fetch = globalThis.fetch }) {
+export function createApiClient({ clearWorkspace, requestKeys, sessionResponses, state, refreshSession, budget = globalThis.window ? createReadBudget() : null, fetch = globalThis.fetch }) {
   const cataloguePacers = { seasons: createCatalogueReadPacer(), library: createCatalogueReadPacer() };
   const cancelSupersededCatalogueReads=()=>{for(const pacer of Object.values(cataloguePacers))pacer.cancelSuperseded();};
 
-  async function api(url, options = {}) {
+  const pending=new Map();
+  async function api(url,options={}) {
+    // Only identical, interactive GETs may share a response. A foreground
+    // search never joins or waits on a background refresh.
+    if(!budget || catalogueBucket(url)!=='search' || options.signal || options.method ||
+        options.catalogueBackground) return request(url,options);
+    const key=JSON.stringify([state.user?.id,sessionResponses.current(),state.showAdult,state.showChinese,url]);
+    const prior=pending.get(key);
+    if(prior && prior.current())return structuredClone(await prior.result);
+    const job={current:options.catalogueCurrent??(()=>true),result:request(url,options)};
+    pending.set(key,job);
+    try{return await job.result;}finally{if(pending.get(key)===job)pending.delete(key);}
+  }
+
+  async function request(url, options) {
     cancelSupersededCatalogueReads();
-    const { catalogueCurrent, catalogueForeground = false, catalogueOnStart, ...fetchOptions } = options;
+    const { catalogueBackground=false, catalogueCurrent, catalogueForeground = false, catalogueOnStart, ...fetchOptions } = options;
     const pacer = /^\/api\/seasons(?:\?|$)/.test(url) ? cataloguePacers.seasons :
       /^\/api\/library(?:\?|$)/.test(url) ? cataloguePacers.library : null;
     const userId = state.user?.id;
     const session = sessionResponses.current();
+    const bucket=budget && userId && (!fetchOptions.method || fetchOptions.method==='GET') && catalogueBucket(url);
+    const current=()=>sessionResponses.isCurrent(session) && state.user?.id===userId &&
+      !fetchOptions.signal?.aborted && (!catalogueCurrent || catalogueCurrent());
     const read = async (pacerSignal) => {
       const headers = { Accept: 'application/json', ...fetchOptions.headers };
       if (fetchOptions.body !== undefined) headers['Content-Type'] = 'application/json';
@@ -23,9 +41,18 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       const signals=[fetchOptions.signal,pacerSignal,sessionDeadline,pacer?AbortSignal.timeout(30_000):null].filter(Boolean);
       const signal=signals.length>1?AbortSignal.any(signals):signals[0];
       signal?.throwIfAborted();
+      if(bucket){
+        if(catalogueBackground)headers['X-Negev-Refresh']='1';
+        await budget.reserve(userId,bucket,catalogueBackground,current);
+        signal?.throwIfAborted();
+        if(!current())throw Error('Catalogue read superseded');
+      }
       const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, headers, signal });
       // Provider budgets apply even when an obsolete body read is cancelled.
-      if (pacer && [429, 503].includes(response.status)) pacer.defer(response.headers.get('Retry-After'), response.status === 429 ? 60_000 : 5000);
+      const quiet=catalogueBackground && response.headers?.get('X-Negev-Refresh')==='deferred';
+      if(bucket && (response.status===429 || response.status===503))
+        await budget.defer(userId,bucket,response.headers?.get('Retry-After'),response.status===429?60000:5000,quiet);
+      if (!quiet && pacer && [429, 503].includes(response.status)) pacer.defer(response.headers.get('Retry-After'), response.status === 429 ? 60_000 : 5000);
       const body = response.status===204 ? {} : await response.json().catch(error => {
         if(response.ok && !(url==='/api/requests' && fetchOptions.method==='POST'))throw new Error('The response was interrupted. Refresh to confirm the result.');
         if (signal?.aborted) throw error;

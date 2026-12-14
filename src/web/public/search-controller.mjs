@@ -186,7 +186,7 @@ export function createSearchController({
       results.dataset.complete = 'false';
       results.replaceChildren(element('p', 'Searching…', 'muted'));
     }
-    const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${libraryOnly?'&library=1':''}${page === 1 ? '' : `&page=${page}`}`);
+    const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${libraryOnly?'&library=1':''}${page === 1 ? '' : `&page=${page}`}`,{catalogueCurrent:current});
     const pageByTitle = new Map();
     const remember = page => page.items.forEach(x=>pageByTitle.set(x.anidbId,page.page));
     const appendItems = (items) => {
