@@ -18,7 +18,7 @@ export function matchesRequest(item,filter){
     case 'attention':return !cancelled&&(p.reviewRequired||p.state==='review_needed');
     case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
     case 'processing':return !cancelled&&!ready&&(/private|import|identity/.test(p.state)||p.completionChecking);
-    case 'pending':return requestHasPendingAcquisition(item) && !(item.monitorFuture && !item.watchClosed && (p.targetCount ?? item.episodeIds?.length) === 0);
+    case 'pending':return requestHasPendingAcquisition(item);
     default:return true;
   }
 }

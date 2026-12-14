@@ -36,3 +36,23 @@ test('paused monitoring does not conceal selected work or reopen a completed req
  assert.equal(matchesRequest(item,{stage:'pending'}),true);
  assert.equal(matchesRequest({...item,progress:{targetCount:1,oneTimeAcquisitionComplete:true}},{stage:'pending'}),false);
 });
+
+test('paused empty watch is paused in either list and never outstanding or awaiting a choice',async()=>{
+ const {createRequestController}=await import('../src/web/public/request-controller.mjs');
+ const {requestItemPresentation:present}=createRequestController({});
+ const item={status:'held',kind:'series',monitorFuture:true,watchClosed:false,monitoring:{paused:true},
+  episodeIds:[],progress:{state:'saved',targetCount:0,publicAvailability:'unverified'}};
+ for(const row of [item,{...item,releaseSelection:{mode:'manual',phase:'selecting'}}]){
+   assert.equal(present(row).stage,'Future episodes paused');
+   assert.equal(present(row).group,'watching');
+   assert.equal(matchesRequest(row,{stage:'paused'}),true);
+   assert.equal(matchesRequest(row,{stage:'pending'}),false);
+   assert.equal(matchesRequest(row,{stage:'selection'}),false);
+ }
+ assert.equal(present({...item,monitoring:{paused:false}}).stage,'Watching for the first episode');
+ assert.equal(present({...item,status:'cancelled'}).group,'cancelled');
+ const busy={...item,episodeIds:[42],progress:{...item.progress,targetCount:1,state:'download_unverified',
+   transfer:{transferState:'active',observedMs:Date.now(),progressBasisPoints:2000}}};
+ assert.equal(present(busy).stage,'Downloading');
+ assert.equal(matchesRequest(busy,{stage:'pending'}),true);
+});

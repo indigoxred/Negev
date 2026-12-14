@@ -85,3 +85,16 @@ test('poster cache stays within its byte budget and evicts older images', async 
   await reader.read({ anidbId: 1 });
   assert.equal(calls, 6, 'older image was evicted');
 });
+
+test('queue reports actual pressure, coalescing and bounded refusal',async()=>{
+  const hold=Promise.withResolvers();
+  const reader=createPosterReader({concurrency:1,fetchImpl:async()=>{await hold.promise;throw Error('offline')}});
+  const reads=Array.from({length:42},(_,i)=>reader.read({anidbId:i+1}));
+  assert.equal(reader.read({anidbId:1}),reads[0]);
+  assert.deepEqual(reader.pressure(),{active:1,waiting:40,highWater:40,rejected:1,started:1});
+  assert.equal((await reads[41]).retryable,true);
+  hold.resolve();
+  await Promise.all(reads);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(reader.pressure(),{active:0,waiting:0,highWater:40,rejected:1,started:41});
+});

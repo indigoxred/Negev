@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mountManagement} from '../src/web/public/management.mjs';
 import {element} from './helpers/controller-dom.mjs';
 
-for(const outcome of ['success','failure'])for(const action of ['close','switch','overlap']){
+for(const outcome of ['success','failure'])for(const action of ['closed','close','switch','overlap']){
   test('late password '+outcome+' leaves the new operation alone after '+action,async t=>{
     const nodes=new Map(),byId=id=>{
       if(!nodes.has(id))nodes.set(id,element());
@@ -12,28 +12,30 @@ for(const outcome of ['success','failure'])for(const action of ['close','switch'
     const dialog=byId('manage-account'),form=byId('change-password'),button=element('button');
     form.append(button);
     form.reset=()=>{form.draft=''};
-    const calls=[];
+    const calls=[],messages=[];
     let session=1,cleared=0;
     t.mock.method(globalThis,'FormData',function(){return []});
     mountManagement({byId,sessionResponses:{current:()=>session,isCurrent:id=>id===session},
-      message(){},clearWorkspace(){cleared++},api:async path=>path.endsWith('devices')?{devices:[]}:
+      message(text){messages.push(text)},clearWorkspace(){cleared++;session++},api:async path=>path.endsWith('devices')?{devices:[]}:
       new Promise((resolve,reject)=>calls.push({resolve,reject}))});
     const submit=()=>form.onsubmit({preventDefault(){},currentTarget:form});
     byId('manage-devices').onclick();
     await Promise.resolve();
     const first=submit();
     if(action==='switch')session++;
-    if(action!=='overlap'){dialog.close();dialog.onclose();byId('manage-devices').onclick();await Promise.resolve();}
+    if(action!=='overlap'){dialog.close();dialog.onclose();if(action!=='closed')byId('manage-devices').onclick();await Promise.resolve();}
     form.draft='new input';
-    const second=action==='close'?null:submit();
+    const second=action.startsWith('close')?null:submit();
     if(outcome==='success')calls[0].resolve();else calls[0].reject(new Error('stale'));
     await first;
     assert.equal(form.draft,'new input');
-    assert.equal(dialog.open,true);
+    assert.equal(dialog.open,action!=='closed');
     assert.equal(button.disabled,!!second);
-    assert.equal(cleared,0);
+    const revoked=outcome==='success'&&action!=='switch';
+    assert.equal(cleared,revoked?1:0);
+    assert.deepEqual(messages,revoked?['Password changed. Sign in again on each device.']:[]);
     assert.doesNotMatch(byId('device-feedback').textContent,/stale/);
     if(second){calls[1].reject(new Error('current'));await second;
-      assert.equal(button.disabled,false);assert.equal(form.draft,'');}
+      assert.equal(button.disabled,revoked);assert.equal(form.draft,revoked?'new input':'');}
   });
 }

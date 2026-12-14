@@ -53,8 +53,10 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
     button.disabled=true;
     try{
       await post('password',Object.fromEntries(new FormData(form)));
-      if(!owns())return;
-      resetPassword();dialog.close();clearWorkspace();message('Password changed. Sign in again on each device.');
+      // The server revoked the session even if the form has since closed.
+      if(!sessionResponses.isCurrent(s))return;
+      if(owns()){resetPassword();dialog.close()}
+      clearWorkspace();message('Password changed. Sign in again on each device.');
     }catch(e){if(owns())byId('device-feedback').textContent=e.message}
     finally{if(owns())resetPassword()}
   };
@@ -82,6 +84,12 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
       heading('Service health');
       line(panel,'Negev '+d.version+' · '+(d.revision??'Unknown build')+' · Database '+d.database);
       const art = log.artworkSinceStart;
+      if (art?.queues) {
+        line(panel, `Poster traffic since startup: ${art.unavailable503} HTTP 503, ${art.throttled429} HTTP 429, ${art.probes} probes, ${art.repeatedGets} repeat reads (last 2,048 posters)`);
+        for (const [name,q] of Object.entries(art.queues)) {
+          line(panel, `${name} posters: ${q.active} active, ${q.waiting} waiting, ${q.highWater} peak waiting, ${q.rejected} refused, ${q.started} lookups`);
+        }
+      }
       if (art) line(panel, `Artwork since startup · ${art.reads} reads · ${art.transientFailures} temporary failures · ${art.missing} missing`);
       const button=(parent,label,fn)=>{
         const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;parent.append(b);
