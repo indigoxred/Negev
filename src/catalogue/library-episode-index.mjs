@@ -79,7 +79,7 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
               !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(airDate)))) return false;
         ids.add(id);
         const compact = {id, type, number, airDate: airDate ?? null,
-          ...(record.kind === 'movie' && typeof title === 'string' ? {title:title.slice(0,500)} : {})};
+          ...(typeof title === 'string' && (record.kind === 'movie' || type === 'Episode' && title.trim()) ? {title:title.slice(0,500)} : {})};
         if (type === 'Episode') regularEpisodes.push(compact);
         if (type === 'Special') specialEpisodes.push(compact);
         if (type === 'Credit' || type === 'Trailer') supplementalIds.push(id);

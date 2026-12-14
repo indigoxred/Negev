@@ -343,6 +343,12 @@ function renderRoute() {
     if (state.focusedRequestId) {
       state.requestScope = state.user.role === 'admin' ? 'all' : 'mine';
       updateRequestScopeButtons();
+      state.requestFilter=null;
+      const filterForm=byId('history-filter');
+      if(filterForm?.elements) {
+        for(const key of ['query','mode','stage'])filterForm.elements.namedItem(key).value='';
+        byId('filter-note').hidden=true;
+      }
       const clear = element('a','Show all requests','text-link');clear.href='#/requests';
       focus.append(element('span',`Request #${state.focusedRequestId} · `),clear);
       byId('request-history').hidden=false;
@@ -511,9 +517,13 @@ const historyFilter=document.getElementById('history-filter');
 if(historyFilter?.reset){
   const applyFilter=value=>{
     if (state.focusedRequestId) {
-      history.replaceState(history.state, '', '#/requests');
-      state.focusedRequestId = null;
-      byId('request-focus').hidden = true;
+      history.pushState({}, '', '#/requests');
+      state.requestOrigin = {scope:state.requestScope, watching:false};
+      state.requestFilter=value;
+      state.requestReturn=null;
+      byId('filter-note').hidden=!value;
+      renderRoute();
+      return;
     }
     state.requestFilter=value;state.requestReturn=null;
     byId('filter-note').hidden=!value;

@@ -63,6 +63,16 @@ test('publication holds distinguish retry, administrator review, and completed p
     const first = queue.claimNext({ nowMs: 207 });
     assert.deepEqual(queue.recordResult({ ...first, state: 'held',
       reason: 'manifest_changed', checkedMs: 207 }), { state: 'recorded' });
+    const search = openAcquisitionRequestQueue(dbPath);
+    try {
+      const check = search.claimNext({nowMs:209});
+      search.recordResult({requestId,pass:check.pass,state:'held',reason:'no_safe_release',checkedMs:209});
+      assert.equal(progress.timing(requestId).stage,'Release search');
+      assert.equal(progress.timing(requestId).checked,209);
+      assert.equal(progress.timing(requestId,[1001]).stage,'Publication');
+      assert.equal(progress.timing(requestId,[1001]).checked,207);
+      assert.equal(progress.timing(requestId,[1001,1002]),null);
+    } finally {search.close()}
     assert.equal(read().reviewRequired, true);
     assert.deepEqual(present(), { stage: 'Partly available',
       detail: '1 of 2 requested episodes playable in Plex.',

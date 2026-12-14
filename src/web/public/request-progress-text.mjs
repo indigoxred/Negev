@@ -8,7 +8,7 @@ function scheduleDay(now, zone) {
 // The primary member view separates a short stage from its evidence. It never
 // infers a live transfer or delivery ETA from an old qBittorrent start intent.
 export function requestPresentation(progress, kind,
-  { monitorFuture = false, watchClosed = false, nowMs = Date.now() } = {}) {
+  { monitorFuture = false, watchClosed = false, compact = false, nowMs = Date.now() } = {}) {
   const unavailable = { stage: 'Status unavailable',
     detail: 'Negev could not check this request right now.',
     note: '', group: 'active' };
@@ -63,6 +63,7 @@ export function requestPresentation(progress, kind,
       : '';
     return { stage: { active: 'Downloading', stalled: 'Waiting for peers',
       queued: 'Download queued', paused: 'Download paused' }[transfer.transferState],
+    ...(compact ? { shortDetail: (eta+' '+checked).trim() } : {}),
     detail: `One release is ${percent}% downloaded.${eta} ${checked}`,
     note: '' };
   };

@@ -418,7 +418,14 @@ export function openTitleCheckLedger(dbPath, { requireProof = false, evidenceTru
         lastVerifiedAvailableCount: evidenceTrusted() ? retained.count : 0 };
     },
     listWork(nowMs) {
-      return db.prepare(`SELECT j.anidb_id AS anidbId, j.state, COUNT(t.episode_id) AS totalCount,
+      return db.prepare(`SELECT j.anidb_id AS anidbId, j.state, j.requested_ms AS requestedMs,
+        COUNT(t.episode_id) AS totalCount,
+        COUNT(*) FILTER (WHERE t.scope_known=1 AND t.priority=1) AS regularTotal,
+        COUNT(*) FILTER (WHERE t.scope_known=1 AND t.priority=0) AS specialTotal,
+        COUNT(*) FILTER (WHERE t.scope_known=1 AND t.priority=1 AND t.state<>'pending') AS regularChecked,
+        COUNT(*) FILTER (WHERE t.scope_known=1 AND t.priority=0 AND t.state<>'pending') AS specialChecked,
+        COUNT(*) FILTER (WHERE t.scope_known=1 AND t.priority=1 AND t.state='unknown') AS regularMisses,
+        COUNT(*) FILTER (WHERE t.scope_known=1 AND t.priority=0 AND t.state='unknown') AS specialMisses,
         COUNT(*) FILTER (WHERE t.state<>'pending') AS checkedCount,
         COUNT(*) FILTER (WHERE t.state='pending' AND t.checked_ms>?) AS retrying,
         COUNT(*) FILTER (WHERE t.state='unknown' AND t.scope_known=1) AS withoutProof,

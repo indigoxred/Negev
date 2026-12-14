@@ -8,7 +8,7 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
     const p=document.createElement('p');p.textContent=text;parent.append(p);
     return p;
   };
-  let deviceSeq=0,overviewSeq=0;
+  let deviceSeq=0,overviewSeq=0,passwordSeq=0;
   const post=(endpoint,body)=>api('/api/account/'+endpoint,{method:'POST',body:JSON.stringify(body)});
   async function devices(key){
     const seq=++deviceSeq,s=sessionResponses.current();
@@ -23,29 +23,40 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
       if(!valid())return;
       feedback.textContent=key?'Signed out.':'';
       for(const item of result.devices){
-        const row=line(list,(item.current?'This device':'Other session')+' · Signed in '+time(item.created)+' · Last active '+time(item.lastSeen));
+        // An opaque session reference distinguishes identical timestamps without fingerprinting.
+        const label=item.current?'This device':'Other session '+item.key.slice(0,8).toUpperCase();
+        const row=line(list,label+' · Signed in '+time(item.created)+' · Last active '+time(item.lastSeen));
         if(!item.current){
           const revoke=document.createElement('button');revoke.type='button';revoke.textContent='Sign out';
+          revoke.setAttribute('aria-label','Sign out '+label+' signed in '+time(item.created));
           revoke.onclick=()=>void devices(item.key);row.append(' ',revoke);
         }
       }
       byId('disconnect-others').hidden=result.devices.length<2;
     }catch(e){if(valid())feedback.textContent=e.message}
   }
-  byId('manage-devices').onclick=()=>{dialog.showModal();void devices()};
+  function resetPassword(){
+    passwordSeq++;
+    const form=byId('change-password');
+    form.reset();
+    form.querySelector('button').disabled=false;
+  }
+  byId('manage-devices').onclick=()=>{resetPassword();dialog.showModal();void devices()};
   byId('disconnect-others').onclick=()=>void devices('others');
   byId('close-management').onclick=()=>dialog.close();
-  dialog.onclose=()=>{deviceSeq++;byId('change-password').reset();byId('active-devices').replaceChildren();byId('device-feedback').textContent=''};
+  dialog.onclose=()=>{if(dialog.open)return;deviceSeq++;resetPassword();byId('active-devices').replaceChildren();byId('device-feedback').textContent=''};
   byId('change-password').onsubmit=async e=>{
     e.preventDefault();
     const s=sessionResponses.current(),form=e.currentTarget,button=form.querySelector('button');
+    const operation=++passwordSeq;
+    const owns=()=>operation===passwordSeq&&dialog.open&&sessionResponses.isCurrent(s);
     button.disabled=true;
     try{
       await post('password',Object.fromEntries(new FormData(form)));
-      if(!sessionResponses.isCurrent(s))return;
-      dialog.close();clearWorkspace();message('Password changed. Sign in again on each device.');
-    }catch(e){if(sessionResponses.isCurrent(s))byId('device-feedback').textContent=e.message}
-    finally{form.reset();button.disabled=false}
+      if(!owns())return;
+      resetPassword();dialog.close();clearWorkspace();message('Password changed. Sign in again on each device.');
+    }catch(e){if(owns())byId('device-feedback').textContent=e.message}
+    finally{if(owns())resetPassword()}
   };
   let eventSession,category='',pages=[null];
   async function overview(){

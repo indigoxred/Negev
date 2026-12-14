@@ -103,7 +103,9 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (item.playableIds?.length) actions.append(element('small','Verified in Plex · direct link unavailable','muted'));
       return;
     }
-    if (item.linkRevision && prior?.dataset.linkRevision === item.linkRevision) {
+    const labelsKey = JSON.stringify(ids.map(id=>[id,item.episodeLabels?.[id]]));
+    if (item.linkRevision && prior?.dataset.linkRevision === item.linkRevision &&
+        prior.negevLabels === labelsKey) {
       actions.append(prior);
       return;
     }
@@ -112,6 +114,7 @@ export function createRequestController({ api, byId, element, message, posterIma
     const output=element('div');output.setAttribute('aria-live','polite');
     const saved = Number(prior?.querySelector('select')?.value);
     let id=ids.includes(saved)?saved:ids[0],revision=0;
+    host.negevLabels = labelsKey;
     host.dataset.linkRevision = item.linkRevision ?? '';
     if(ids.length>1){
       const select=element('select');select.setAttribute('aria-label','Playable episodes for request #'+item.id);
@@ -209,6 +212,12 @@ export function createRequestController({ api, byId, element, message, posterIma
           .filter(group=>!group.negevFocusForced && (!focused || group.negevFocusedRequestId===focused))
           .map(group=>[group.dataset.requestGroup,group.open])) : new Map();
       const active = loaded && !append ? document?.activeElement : null;
+      const anchor = silent && loaded && !append && list.getBoundingClientRect ?
+        [...list.querySelectorAll('.request-row[data-request-id]')].find(row => {
+          const bounds = row.getBoundingClientRect();
+          return bounds.bottom > 0 && bounds.top < window.innerHeight;
+        }) : null;
+      const anchorTop = anchor?.getBoundingClientRect().top;
       const priorLinks = new Map();
       if (loaded && !append) {
         for (const row of list.querySelectorAll('.request-row[data-request-id]')) {
@@ -223,7 +232,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       }
       list.querySelector('.history-empty')?.remove();
       if (!watching && !list.querySelector('.request-row') && page.items.length === 0) {
-        list.append(element('p', filter?(page.nextBeforeId?'No match in this page. Show older requests to continue.':'No matching requests.'):'No finished or one-time requests yet. Search for an anime to begin.', 'muted history-empty'));
+        list.append(element('p', filter?(page.nextBeforeId?'No match in this page. Show older requests to continue.':'No matching requests. Check Watching, the owner selection or clear the filters.'):'No finished or one-time requests yet. Search for an anime to begin.', 'muted history-empty'));
       }
       for (const item of page.items) {
         if (loadedIds?.has(item.id)) continue;
@@ -232,7 +241,11 @@ export function createRequestController({ api, byId, element, message, posterIma
         row.append(requestArtwork(item));
         const heading = element('div',undefined,'request-heading');
         const targetCount = item.metadataHidden ? item.targetCount ?? item.progress?.targetCount ?? 0 : item.episodeIds.length;
-        const requestedScope = item.kind === 'movie'
+        const verifiedCount = !item.metadataHidden && item.kind==='series' && targetCount &&
+          Array.isArray(item.playableIds) ? new Set(item.playableIds).size : null;
+        const requestedScope = verifiedCount !== null && verifiedCount > 0 && verifiedCount <= targetCount
+          ? verifiedCount + '/' + targetCount + ' requested episodes playable'
+          : item.kind === 'movie'
           ? targetCount === 1 ? 'Film requested' : `${targetCount} film parts requested`
           : `${targetCount} episode${targetCount === 1 ? '' : 's'} requested`;
         heading.append(titleLabel({ ...item, title: item.title ||
@@ -245,17 +258,17 @@ export function createRequestController({ api, byId, element, message, posterIma
         const number=element('a',`Request #${item.id}`,'text-link request-number');
         number.href=requestRoute(item.id);heading.append(number);
         heading.append(requestTimestamp(item.createdMs));
+        const details = element('div', undefined, 'request-details');
         if(item.timing&&!item.metadataHidden&&item.status==='held'){
           const t=item.timing;
-          heading.append(element('small',t.stage+' · Last checked '+requestDateFormat.format(t.checked)+
+          details.append(element('small',t.stage+' · Last checked '+requestDateFormat.format(t.checked)+
             (t.next>Date.now()?' · Next check '+requestDateFormat.format(t.next):'')));
         }
         const actions = element('div', undefined, 'request-actions');
         if(!item.metadataHidden){
-          const openTitle = element('a', 'View title →', 'text-link');
+          const openTitle = element('a', item.watchClosed ? 'View title and choose missed episodes →' : 'View title →', 'text-link');
           openTitle.href = titleRoute(item.anidbId);actions.append(openTitle);
         }
-        const details = element('div', undefined, 'request-details');
         if (state.user?.role === 'admin' && !item.metadataHidden) {
           const technical = element('details', undefined, 'request-technical');
           technical.append(element('summary', 'Technical details'),
@@ -408,7 +421,10 @@ export function createRequestController({ api, byId, element, message, posterIma
           const playable=new Set(item.playableIds);
           for(const [label,ok] of [['Playable',true],['Outstanding',false]]){
             const ids=(item.displayEpisodeIds ?? item.episodeIds).filter(id=>playable.has(id)===ok);
-            if(ids.length)details.append(element('small',label+' · '+ids.map(id=>item.episodeLabels?.[id]||'AniDB #'+id).join(', ')));
+            if(ids.length)details.append(element('small',label+' · '+ids.map(id=>{
+              const name = item.episodeNames?.[id];
+              return (item.episodeLabels?.[id] || 'AniDB #'+id) + (name && !ok ? ' · '+name : '');
+            }).join(', ')));
           }
         }
         if (details.childElementCount) {
@@ -439,11 +455,15 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (watching) {
         list.querySelector('.watch-list-state')?.remove();
         if (!list.querySelector('.request-row')) list.append(element('p', page.nextBeforeId == null
-          ? filter?'No matching watches.':'No Airing shows are being watched.'
+          ? filter?'No matching watches. Try Recent or clear the filters.':'No Airing shows are being watched.'
           : 'Older watches are available. Select Show more watches to view them.', 'muted watch-list-state'));
       } else updateHistoryGroupCounts(list);
       restoreRoutePosition();
       if (focusedControl) restoreRequestFocus(list, focusedControl);
+      if (anchor) {
+        const replacement = list.querySelector('.request-row[data-request-id="'+anchor.dataset.requestId+'"]');
+        if (replacement) window.scrollBy({top:replacement.getBoundingClientRect().top-anchorTop,behavior:'instant'});
+      }
       state.nextBeforeId[view] = page.nextBeforeId;
       rememberPage(retained, page.items, append, through);
       if ((append || resume) && !watching) state.requestHistoryExpanded = true;
@@ -551,9 +571,12 @@ export function createRequestController({ api, byId, element, message, posterIma
   function renderRequestStatus(status, presentation) {
     status.className = `request-status status-${presentation.group}`;
     let detail=presentation.detail,note=presentation.note;
-    if(presentation.stage==='Needs attention'&&note){detail=note;note='';}
-    if(presentation.stage==='Awaiting owner review'&&note){detail=note;note='';}
-    if(presentation.stage==='Downloading')detail=detail.replace(/^One release is [0-9.]+% downloaded\. /,'One release · ');
+    const progress = status.negevRequest?.progress;
+    if (['request_interrupted','review_needed'].includes(progress?.state) && note &&
+        presentation.group==='attention' && !requestNeedsReleaseChoice(status.negevRequest)) {
+      detail=note; note='';
+    }
+    if(presentation.shortDetail && Number.isFinite(presentation.progressPercent)) detail=presentation.shortDetail;
     status.replaceChildren(element('strong', presentation.stage, 'request-stage'),element('span',detail,'request-detail'));
     const nextAir = watchingNextAirLabel(status.negevRequest);
     if (nextAir) status.append(element('span', nextAir, 'request-next-air'));
@@ -618,7 +641,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       ? { stage: 'Cancelled', detail: 'No further downloads or episode monitoring.',
         note: 'Existing files remain in your library.', group: 'cancelled' }
       : requestPresentation(item.progress, item.kind,
-        { monitorFuture: item.monitorFuture, watchClosed: item.watchClosed });
+        { monitorFuture: item.monitorFuture && !item.monitoring?.paused, watchClosed: item.watchClosed, compact: true });
   }
 
   function refreshRequestStatusAges() {
@@ -805,7 +828,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   function refreshVisibleRequests() {
     if (!state.user || state.routePage !== 'requests') return;
     refreshRequestStatusAges();
-    if (document.hidden||state.requestFilter) return;
+    if (document.hidden) return;
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };

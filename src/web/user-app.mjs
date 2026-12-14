@@ -1328,8 +1328,11 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     return {state:'disconnected'};
   });
   app.post('/api/account/password',{preHandler:writeGuards,config:{rateLimit:authRate}},async(req,reply)=>{
-    if(!allowedBody(req.body,['current','password'])||
-       !await accounts.changePassword(identity(req),req.body.current,req.body.password))
+    const result=allowedBody(req.body,['current','password']) &&
+      await accounts.changePassword(identity(req),req.body.current,req.body.password);
+    if(result?.state==='busy')return reply.header('Retry-After','5').code(503)
+      .send({error:'Password service is busy. Try again in a few seconds.'});
+    if(result!==true)
       return reply.code(400).send({error:'Check your current password and use a different password of 12–128 bytes.'});
     sessionFor(req).delete();
     return reply.code(204).send();

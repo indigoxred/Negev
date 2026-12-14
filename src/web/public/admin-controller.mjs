@@ -1,6 +1,22 @@
 import { reviewReasonText } from './review-reason.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 
+export function checkSummary(item) {
+  if (item.state === 'loading') return 'Loading entry list';
+  if (item.state === 'held') return 'Catalogue unavailable · waiting to retry';
+  if (item.unscopedEntries || item.regularTotal + item.specialTotal !== item.totalCount)
+    return 'Earlier check · separate episode and Special counts unavailable';
+  const sections = [];
+  for (const [label, total, checked, misses] of [
+    ['Episodes', item.regularTotal, item.regularChecked, item.regularMisses],
+    ['Specials', item.specialTotal, item.specialChecked, item.specialMisses],
+  ]) {
+    if (total) sections.push(label + ' ' + checked + '/' + total + ' checked' +
+      (misses ? ' (' + misses + ' without a match)' : ''));
+  }
+  return sections.join(' · ') || 'No eligible entries';
+}
+
 // Owns account tools, invitation links and operational review pagination. Construction does not register event handlers.
 export function createAdminController({ api, applyAdultVisibility, byId, element, message, titleLabel, readAdultPreference, reviewResponses, sessionResponses, state, window = globalThis.window, location = globalThis.location, navigator = globalThis.navigator }) {
   let nextReviewAttemptId = null;
@@ -66,10 +82,10 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         for (const item of items) {
           const row=element('p'), link=element('a',item.title ?? `AniDB ${item.anidbId}`,'text-link');
           link.href=titleRoute(item.anidbId);
-          const detail=item.state==='loading'?'Loading entry list':item.state==='held'?'Catalogue needs another try':
-            item.unscopedEntries ? 'Earlier check · rerun to count episodes and Specials' :
-            `${item.checkedCount}/${item.totalCount} checked · ${item.withoutProof} without a Plex match`;
-          row.append(link,element('span',` · ${detail}${item.retrying?` · ${item.retrying} waiting on another provider check`:''}`));
+          const started = item.requestedMs ? new Date(item.requestedMs).toLocaleString() : 'unknown';
+          row.append(link, element('span',' · '+checkSummary(item)),
+            element('small','Check started '+started+' · Results from this check only'+
+              (item.retrying ? ' · '+item.retrying+' waiting on a provider' : '')));
           list.append(row);
         }
       } catch { if (current()) list.replaceChildren(element('p','Check status is unavailable.','muted')); }
@@ -120,7 +136,9 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       for (const item of page.items) {
         const row = element('div', undefined, 'request-row');
         row.classList.add('operational-review-row');
-        const label = item.stage === 'release_rejected'
+        const label = item.reason === 'registry_no_matching_digest' && item.diagnostics?.nextDueMs
+          ? 'Waiting for AniDB registration · automatic retry scheduled'
+          : item.stage === 'release_rejected'
           ? 'Downloaded file rejected' : item.stage === 'removal_hold' ? 'Download removal needs confirmation' : item.stage === 'start_hold'
             ? 'Download start needs review' :
             item.stage === 'completion_interrupted'

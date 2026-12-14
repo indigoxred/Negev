@@ -1303,6 +1303,13 @@ test('two real cookies, scoped device revocation, password change and protected 
   assert.equal((await a.post('/api/account/disconnect',{key:other.key})).statusCode,200);
   assert.equal((await b.get('/api/admin/status')).statusCode,401);
   assert.equal((await a.get('/api/admin/status')).statusCode,200);
+  const originalChange=accounts.changePassword;
+  accounts.changePassword=async()=>({state:'busy'});
+  try{
+    const busy=await a.post('/api/account/password',{current:creds.password,password:'second password'});
+    assert.equal(busy.statusCode,503);assert.equal(busy.headers['retry-after'],'5');
+    assert.equal((await a.get('/api/account/devices')).statusCode,200);
+  }finally{accounts.changePassword=originalChange;}
   assert.equal((await a.post('/api/account/password',{current:creds.password,password:'second password'})).statusCode,204);
   assert.equal((await a.get('/api/account/devices')).statusCode,401);
   assert.ok(!JSON.stringify(events).includes('first password'));

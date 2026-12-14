@@ -317,3 +317,27 @@ test('historical checks with no saved scope do not count unclassified misses as 
     assert.equal(reopened.getProgress({ anidbId: 42, nowMs: 6 }).unscopedEntries, 1);
   } finally { reopened.close(); }
 });
+
+test('admin separates regular checks from Specials, excludes credits and dates the run', async () => {
+  const {job}=await ledger();
+  try {
+    job.start({anidbId:42,nowMs:100});
+    const page=job.claimNext({nowMs:101});
+    const roster=detail({ids:[1001,1002,1003]});
+    roster.episodes.forEach((e,i)=>{e.type=['Episode','Special','Credits'][i];});
+    job.recordPage({claim:page,detail:roster,checkedMs:102});
+    const claim=job.claimNext({nowMs:103});
+    job.recordTarget({claim,status:'unknown',checkedMs:104});
+    const [view]=job.listWork(105);
+    assert.deepEqual([view.requestedMs,view.totalCount,view.regularTotal,view.specialTotal,
+      view.specialChecked,view.regularChecked,view.specialMisses,view.regularMisses],[100,2,1,1,1,0,1,0]);
+  } finally { job.close(); }
+});
+
+test('Admin distinguishes a historical check from current episode coverage', async()=>{
+  const {checkSummary}=await import('../src/web/public/admin-controller.mjs');
+  const record={state:'complete',totalCount:53,regularTotal:28,regularChecked:28,
+    specialTotal:25,specialChecked:25,specialMisses:25,regularMisses:0};
+  assert.equal(checkSummary(record),'Episodes 28/28 checked · Specials 25/25 checked (25 without a match)');
+  assert.match(checkSummary({...record,unscopedEntries:53}),/separate episode and Special counts unavailable/);
+});

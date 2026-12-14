@@ -1164,11 +1164,19 @@ if(mixed==='all'||mixed===i||(mixed==='even'&&i%2===0)){
 hashes.push(ed2kBuffer(data));
 files.push({ID:i+81,Size:v.size,Locations:[{AbsolutePath:'/pure/Anime/'+b,IsAccessible:true}],SeriesIDs:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:1001+i}]}]})}
 
-let result;
+let result,turns=0,calls=0,firstProof=null;const start=performance.now();
 for(let j=0;j<75;j++){let nowMs=1000000+j*60000;let [item]=ledger.listDue({nowMs});if(!item)break;
+turns++;
 assert.deepEqual(item.manifest.files.map(v=>v.registeredEd2k),hashes);
-result=await runShokoRescan({item,ledger,nowMs,importRoot:path.join(x.root,'Import'),shokoMount:{localRoot:x.root,appRoot:'/pure'},readQueue:async()=>({state:'queue_idle_unverified'}),readFile:async({sourcePath})=>files.filter(f=>'/'+path.basename(f.Locations[0].AbsolutePath)===sourcePath),findFileIds:async({episodeId})=>[episodeId-920],readFileById:async({fileId})=>files[fileId-81],rescan:async()=>assert.fail(),verifyPlex:async({fileId,storageKey})=>{reads.push(fileId);return delayed&&j<5&&fileId===81?{state:'unknown'}:{state:'available',fileId,proof:{fileId,storageKey}}}});
+result=await runShokoRescan({item,ledger,nowMs,importRoot:path.join(x.root,'Import'),shokoMount:{localRoot:x.root,appRoot:'/pure'},readQueue:async()=>({state:'queue_idle_unverified'}),readFile:async({sourcePath})=>(calls++,files).filter(f=>'/'+path.basename(f.Locations[0].AbsolutePath)===sourcePath),findFileIds:async({episodeId})=>(calls++,[episodeId-920]),readFileById:async({fileId})=>(calls++,files[fileId-81]),rescan:async()=>assert.fail(),verifyPlex:async({fileId,storageKey})=>{firstProof??=turns;reads.push(fileId);return delayed&&j<5&&fileId===81?{state:'unknown'}:{state:'available',fileId,proof:{fileId,storageKey}}}});
 if(j===0||mixed!=='all'){ledger.close();ledger=openShokoRescanLedger(x.dbPath)}
+}
+if (mixed==='all' && !delayed) {
+  if(count===25) {
+    assert.ok(turns<=20, 'bounded small-file pack must progress across restart');
+    assert.ok(calls<=600);
+  }
+  console.log({count,turns,calls,firstProof,plex:reads.length,elapsedMs:Math.round(performance.now()-start)});
 }
 assert.equal(result.state,'linked');assert.equal(new Set(reads).size,count);if(delayed)assert.ok(reads.indexOf(82)<4);assert.ok(reads.length<=count*3+8);
 }finally{if(ledger!==x.rescan)ledger.close();if(ledger===x.rescan)await x.close();else{x.moves.close();x.acquisition.close();await rm(x.root,{recursive:true,force:true})}}

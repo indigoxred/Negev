@@ -1059,6 +1059,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if(coverage){const {availableEpisodeIds,...publicCoverage}=coverage;coverage=publicCoverage;}
           const preparedMs = item.ownershipUncertain ? null : pendingTitles.getRequestCreatedMs({ requestId: item.id,
             requesterId: item.requesterId, anidbId: item.anidbId });
+          const nextAir = watchingSchedules.read(item);
           const archived = input.scope==='all' && item.watchClosed && !item.canCancel &&
             !item.ownershipUncertain && !ownerNames.has(item.requesterId);
           return { ...item,
@@ -1066,9 +1067,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             createdMs: preparedMs === null ? item.createdMs : Math.min(item.createdMs, preparedMs),
             title: titleSource?.getTitle(item.anidbId) ??
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
-            nextAir: watchingSchedules.read(item),
+            nextAir, scheduleState: watchingSchedules.status(item, nextAir),
             ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
             playableIds:availableEpisodeIds, directIds, displayEpisodeIds, linkRevision,
+            episodeNames:Object.fromEntries(roster.filter(ep=>requested.has(ep.id) &&
+              typeof ep.title==='string' && ep.title.trim() && ep.title.length<=300 &&
+              ep.title!==('Episode '+ep.number)).map(ep=>[ep.id,ep.title])),
             episodeLabels:Object.fromEntries([...labels].map(([id,number])=>[id,'Episode '+number])),
             ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id, availableEpisodeIds)}:{}),
             preferredWait:requests.getPreferredWait(item.id,checkedMs),

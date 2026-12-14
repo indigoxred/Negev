@@ -55,6 +55,9 @@ export function nextAirDateLabel({ kind, releaseState, releaseStatus, schedule }
 export function watchingNextAirLabel(item) {
   if (item?.status !== 'held' || item.kind !== 'series' ||
       item.monitorFuture !== true || item.watchClosed === true) return null;
+  if (item.monitoring?.paused) return null;
+  if (item.scheduleState === 'loading') return 'Loading schedule…';
+  if (item.scheduleState === 'unavailable') return 'Schedule temporarily unavailable';
   const schedule = item.nextAir;
   if (!fullDate(schedule?.nextAirDate)) return 'Next air date unknown';
   const number = Number.isSafeInteger(schedule.nextEpisodeNumber) &&
