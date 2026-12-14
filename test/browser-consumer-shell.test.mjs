@@ -21,13 +21,18 @@ const assets = new Map([
 ]);
 
 const dump = async (url, profile, captureName, viewport = '1440,900', virtualTimeMs = 6000) => new Promise((resolve, reject) => {
+  // Dump-only fixtures advance timers virtually and use one isolated page.
+  // Serialise reservations on its microtask queue. Real-time navigation and
+  // refresh scenarios exercise native Chromium locks.
+  const pageUrl=new URL(url);
+  pageUrl.searchParams.set('virtualClock','1');
   const screenshot = process.env.NEGEV_UI_CAPTURE_DIR && captureName
     ? join(process.env.NEGEV_UI_CAPTURE_DIR, `${captureName}.png`) : null;
   const child = spawn(browser, ['--headless=new', '--no-first-run',
     '--disable-gpu', '--disable-dev-shm-usage', '--no-sandbox',
     `--user-data-dir=${profile}`, `--virtual-time-budget=${virtualTimeMs}`,
     `--window-size=${viewport}`, ...(screenshot ? [`--screenshot=${screenshot}`] : []),
-    '--dump-dom', url], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    '--dump-dom', pageUrl.href], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   let output = '';
   const timeout = setTimeout(() => { child.kill(); reject(new Error('Browser timed out')); }, 30_000);
   child.stdout.setEncoding('utf8');
@@ -1592,7 +1597,14 @@ test('signed-in consumer routes render real shell with search, library and reque
       if (!asset) { response.writeHead(404); response.end(); return; }
       try {
         response.setHeader('Content-Type', asset[1]);
-        const body = await readFile(new URL(asset[0], staticRoot));
+        let body = await readFile(new URL(asset[0], staticRoot));
+        if(path==='/' && new URL(request.url,'http://localhost').searchParams.has('virtualClock'))
+          body=body.toString().replace('</head>', `<script>{
+            let tail=Promise.resolve();
+            Object.defineProperty(navigator,'locks',{value:{request(key,fn){
+              const job=tail.then(fn);tail=job.catch(()=>{});return job;
+            }}});
+          }</script></head>`);
         response.end(path === '/' && new URL(request.url, 'http://localhost')
           .searchParams.has('english')
           ? body.toString().replace('</head>',

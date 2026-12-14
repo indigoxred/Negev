@@ -38,8 +38,8 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       // The signed-out form stays hidden until this read settles. Bound both
       // headers and body, even when the caller supplies a cancellation signal.
       const sessionDeadline = url === '/api/session' ? AbortSignal.timeout(15_000) : null;
-      const signals=[fetchOptions.signal,pacerSignal,sessionDeadline,pacer?AbortSignal.timeout(30_000):null].filter(Boolean);
-      const signal=signals.length>1?AbortSignal.any(signals):signals[0];
+      const signals=[fetchOptions.signal,pacerSignal,sessionDeadline].filter(Boolean);
+      let signal=signals.length>1?AbortSignal.any(signals):signals[0];
       signal?.throwIfAborted();
       if(bucket){
         if(catalogueBackground)headers['X-Negev-Refresh']='1';
@@ -47,6 +47,8 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
         signal?.throwIfAborted();
         if(!current())throw Error('Catalogue read superseded');
       }
+      // Budget waits (including Retry-After) are outside the network deadline.
+      if(pacer)signal=AbortSignal.any([signal,AbortSignal.timeout(30_000)]);
       const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, headers, signal });
       // Provider budgets apply even when an obsolete body read is cancelled.
       const quiet=catalogueBackground && response.headers?.get('X-Negev-Refresh')==='deferred';
@@ -103,7 +105,7 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       return read(signal);
     }, catalogueCurrent ??
       (() => sessionResponses.isCurrent(session) && state.user?.id === userId),
-    { foreground: catalogueForeground }) : read();
+    { foreground: catalogueForeground, background:catalogueBackground }) : read();
   }
   api.cancelSupersededCatalogueReads=cancelSupersededCatalogueReads;
   return { api, cancelSupersededCatalogueReads };

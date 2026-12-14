@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
+import {runNavigationBrowser} from './helpers/discover-window.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -18,12 +17,9 @@ test(scenario===drafts?'visible search pages and an open extras draft survive ro
     const server=await navigationPageServer({checkScript:'('+liveScenario.toString()+')('+(scenario?.toString()??'')+')'});
     const profile=await mkdtemp(path.join(tmpdir(),'negev-live-library-'));
     try {
-      const {stdout}=await promisify(execFile)(browser,['--window-size='+width+','+(width===800?600:1000),'--headless=new','--no-first-run','--disable-gpu',
-        '--disable-dev-shm-usage','--no-sandbox','--user-data-dir='+profile,
-        '--virtual-time-budget=30000','--dump-dom',server.url],{timeout:60000,maxBuffer:8*1024*1024});
-      const text=stdout.match(/<pre id="availability-test">([^<]+)<\/pre>/)?.[1];
-      assert.ok(text && !text.startsWith('ERROR'), text ?? 'browser scenario timed out');
-      const result=JSON.parse(text.replaceAll('&quot;','"'));
+      // Native cross-tab locks progress on wall time, outside Chromium's virtual timer.
+      const result=await runNavigationBrowser(browser,profile,new URL(server.url),{
+        viewport:width===800?'800,600':'1600,1000',resultId:'availability-test'});
       console.log('availability browser metrics '+JSON.stringify(result));
       if(scenario===drafts){
         assert.match(result.last,/12\/12/);

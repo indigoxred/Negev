@@ -120,3 +120,25 @@ test('installed routes reserve interactive searches and count actual provider tr
     }finally{await service.close()}
   }finally{await rm(root,{recursive:true,force:true})}
 });
+
+test('a slow automatic Library read yields immediately to interactive pagination',async()=>{
+  let started,release,signal;
+  const ready=new Promise(resolve=>started=resolve);
+  const client=createApiClient({state:{user:{id:1}},sessionResponses:createResponseEpoch(),
+    budget:createReadBudget(),fetch:async(url,options)=>{
+      if(!url.includes('live'))return Response.json({items:[21]});
+      signal=options.signal;
+      started();
+      await new Promise(resolve=>release=resolve);
+      return Response.json({items:[1]});
+    }});
+  const background=client.api('/api/library?live=1',{catalogueBackground:true}).catch(e=>e);
+  await ready;
+  const more=client.api('/api/library?after=20');
+  try {
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(signal.aborted);
+    assert.deepEqual(await more,{items:[21]});
+    assert.match((await background).message,/superseded/);
+  } finally {release();await Promise.allSettled([background,more]);}
+});
