@@ -69,7 +69,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   storyExtras,
   cancelPendingTitle, listLibraryTitles,
   listAiringSchedule, listSeasonalTitles, searchTitles, playbackEntries,
-  readPoster, readPosterTitle, readCataloguePoster, readDisplayMetadata, readTitleClassification, titleRegistry,
+  readPoster, readPosterTitle, readCataloguePoster, artworkPressure, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget, readRequestKind,
   startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget, readCataloguePresence,
@@ -561,11 +561,25 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   app.get('/api/client-revision', async (_request, reply) =>
     reply.header('Cache-Control', 'no-store').send({ revision: clientRevision }));
   if(operations){
-    const artwork = { reads: 0, transientFailures: 0, missing: 0 };
+    const artwork = { reads: 0, transientFailures: 0, missing: 0, probes: 0,
+      unavailable503: 0, throttled429: 0, repeatedGets: 0 };
+    // Bounded process-local sample. No per-user tracking or URLs in the admin response.
+    const recentPosters = new Set();
     app.addHook('onResponse',async(req,reply)=>{
       const route=req.routeOptions.url;
       if (route?.startsWith('/api/catalogue/posters/') && ['GET','HEAD'].includes(req.method)) {
         artwork.reads++;
+        if (reply.statusCode === 503) artwork.unavailable503++;
+        if (reply.statusCode === 429) artwork.throttled429++;
+        if (req.method === 'HEAD') artwork.probes++;
+        else {
+          const key = req.params.uid ?? req.params.id;
+          if (typeof key === 'string' && key.length <= 36) {
+            if (recentPosters.delete(key)) artwork.repeatedGets++;
+            recentPosters.add(key);
+            if (recentPosters.size > 2048) recentPosters.delete(recentPosters.values().next().value);
+          }
+        }
         if (reply.statusCode === 404) artwork.missing++;
         if (reply.statusCode >= 500 || reply.statusCode === 429) artwork.transientFailures++;
       }
@@ -586,7 +600,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         return reply.code(400).send({error:'Invalid event page'});
       const events=operations.events(c,cursor?+cursor:null);
       const end=events.at(-1)?.id;
-      return {events, artworkSinceStart: {...artwork}, next:events.length===100&&operations.events(c,end).length?end:null};
+      return {events, artworkSinceStart: {...artwork, queues: artworkPressure?.()}, next:events.length===100&&operations.events(c,end).length?end:null};
     });
   }
   registerAdminRoutes(app, { requireUser, currentUser, writeGuards, allowedBody,

@@ -1333,6 +1333,12 @@ test('operational pages use exclusive cursors and enforce admin role on every re
  assert.deepEqual(ops.events('account',null),previous);
  const first=(await read('')).json();assert.equal(first.events.length,100);
  assert.equal(first.artworkSinceStart.reads,1000);
+ assert.equal(first.artworkSinceStart.probes,1000);
+ assert.equal(first.artworkSinceStart.repeatedGets,0);
+ for(let i=0;i<2;i++)await app.inject({url:'/api/catalogue/posters/anidb/13',headers:{cookie}});
+ const artwork=(await read('')).json().artworkSinceStart;
+ assert.equal(artwork.repeatedGets,1);
+ assert.equal(artwork.reads,1002);
  ops.record('storage','waiting',null,121,'storage_low');
  const second=(await read('&before='+first.next)).json();assert.equal(second.events.length,20);
  assert.equal(second.next,null);assert.equal((await read('&before=0')).statusCode,400);

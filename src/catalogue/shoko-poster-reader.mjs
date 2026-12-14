@@ -16,6 +16,8 @@ export function createShokoPosterReader({ baseUrl, apiKey,
   const inflight = new Map();
   const pending = [];
   let active = 0;
+  let highWater = 0, rejected = 0, started = 0;
+  const pressure = () => ({ active, waiting: pending.length, highWater, rejected, started });
   let cacheBytes = 0;
   const drop = (id) => {
     const old = cache.get(id);
@@ -26,6 +28,7 @@ export function createShokoPosterReader({ baseUrl, apiKey,
     while (active < concurrency && pending.length) {
       const job = pending.shift();
       active++;
+      started++;
       Promise.resolve().then(() => readShokoPoster({ baseUrl, apiKey,
         uid: job.uid, fetchImpl })).catch(() => ({ state: 'temporary' }))
         .then((value) => {
@@ -44,7 +47,7 @@ export function createShokoPosterReader({ baseUrl, apiKey,
         }).finally(() => { active--; pump(); });
     }
   };
-  return { read({ uid }) {
+  return { pressure, read({ uid }) {
     if (!validPosterUid(uid)) throw new TypeError('Invalid Shoko poster UID');
     const hit = cache.get(uid);
     if (hit && hit.expiresMs > now()) {
@@ -54,9 +57,13 @@ export function createShokoPosterReader({ baseUrl, apiKey,
     }
     if (hit) drop(uid);
     if (inflight.has(uid)) return inflight.get(uid);
-    if (pending.length >= 40) return Promise.resolve({ state: 'temporary' });
+    if (pending.length >= 40) {
+      rejected++;
+      return Promise.resolve({ state: 'temporary' });
+    }
     const result = new Promise((resolve) => {
       pending.push({ uid, resolve }); pump();
+      highWater = Math.max(highWater, pending.length);
     });
     inflight.set(uid, result);
     return result;

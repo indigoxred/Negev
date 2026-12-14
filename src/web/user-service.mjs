@@ -1222,6 +1222,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             titleSource?.getEnglishTitle(item.anidbId) ?? null,
           libraryPresence: presence(item.anidbId) })) };
       },
+      artworkPressure: () => ({ catalogue: cataloguePosters.pressure(), shoko: shokoPosters.pressure() }),
       readPoster: ({ uid }) => shokoPosters.read({ uid }),
       readCataloguePoster: ({ anidbId }) => cataloguePosters.read({ anidbId }),
       // Classification uses the validated raw record, not optional map facts.

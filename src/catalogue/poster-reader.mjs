@@ -16,6 +16,8 @@ export function createPosterReader({ fetchImpl = fetch, now = Date.now,
   const pending = [];
   let cacheBytes = 0;
   let active = 0;
+  let highWater = 0, rejected = 0, started = 0;
+  const pressure = () => ({ active, waiting: pending.length, highWater, rejected, started });
   const drop = (id) => {
     const old = cache.get(id);
     if (old) cacheBytes -= old.size;
@@ -25,6 +27,7 @@ export function createPosterReader({ fetchImpl = fetch, now = Date.now,
     while (active < concurrency && pending.length > 0) {
       const job = pending.shift();
       active++;
+      started++;
       Promise.resolve().then(() => readAniDbPoster({
         anidbId: job.anidbId, fetchImpl, now,
       })).then((result) => {
@@ -48,7 +51,7 @@ export function createPosterReader({ fetchImpl = fetch, now = Date.now,
         .finally(() => { active--; pump(); });
     }
   };
-  return {
+  return { pressure,
     read({ anidbId }) {
       if (!Number.isSafeInteger(anidbId) || anidbId < 1) {
         throw new TypeError('Invalid AniDB poster ID');
@@ -61,10 +64,14 @@ export function createPosterReader({ fetchImpl = fetch, now = Date.now,
       }
       if (hit) drop(anidbId);
       if (inflight.has(anidbId)) return inflight.get(anidbId);
-      if (pending.length >= 40) return Promise.resolve(withCatalogueRetry(
-        { state: 'unavailable', retryable: true }, now() + 15_000));
+      if (pending.length >= 40) {
+        rejected++;
+        return Promise.resolve(withCatalogueRetry(
+          { state: 'unavailable', retryable: true }, now() + 15_000));
+      }
       const result = new Promise((resolve) => {
         pending.push({ anidbId, resolve }); pump();
+        highWater = Math.max(highWater, pending.length);
       });
       inflight.set(anidbId, result);
       return result;
