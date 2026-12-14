@@ -60,7 +60,8 @@ export async function liveScenario() {
       }
       if(u.pathname==='/api/catalogue/search'&&params.has('library')){
         calls++;
-        return send({state:'results',items:rows.map(x=>({...x,verifiedLibraryPresence:presence(x)})),total:rows.length,page:1});
+        const page=Number(params.get('page')||1);
+        return send({state:'results',items:rows.slice((page-1)*20,page*20).map(x=>({...x,verifiedLibraryPresence:presence(x)})),total:rows.length,page});
       }
       if(u.pathname==='/api/catalogue/visible') {
         calls++;
@@ -114,6 +115,18 @@ export async function liveScenario() {
     rows=[row(42,12)];refresh();
     await wait('query refresh',()=>el('#library-search-results').textContent.includes('12/12'));
     assert(el('#library-query').value==='fixture','search retained');
+    const search=el('#library-search-results');
+    rows=Array.from({length:40},(_,i)=>row(i+1,11));
+    refresh();
+    await wait('search continuation',()=>search.querySelector(':scope > button'));
+    search.querySelector(':scope > button').click();
+    const tail=()=>search.querySelector('[data-anidb-id="40"]');
+    await wait('search end',tail);
+    tail().scrollIntoView({block:'end'});
+    rows[39]=row(40,12);
+    refresh();
+    await wait('last search page refresh',()=>tail()?.textContent.includes('12/12'));
+    assert(search.querySelectorAll('.tracked-title').length===40,'retained search pages');
     report.visibilityFilterSearch=true;
     location.hash='#/discover';
     await wait('Discover',()=>!el('#view-discover').hidden&&el('#season-list .poster-card'));

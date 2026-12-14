@@ -150,7 +150,9 @@ export function createSearchController({
             return;
           }
           button.remove();
+          resultWindow.more = null;
           resultWindow.pages++;
+          if (libraryOnly) resultWindow.snapshots.set(page.page,page);
           remember(page);
           appendItems(appended.items);
           restoreRoutePosition();
@@ -168,6 +170,7 @@ export function createSearchController({
     if (refreshWindow && preserveResults && previous.pages > 2 &&
         Date.now() - previous.loadedAt < 60_000 && !results.querySelector('.search-refresh-error')) {
       previous.more?.remove();
+      previous.addMore = addMore;
       addMore(previous);
       void classifySearchCards(token);
       restoreRoutePosition();
@@ -178,7 +181,7 @@ export function createSearchController({
       const data = await readPage();
       if (!current()) return;
       const pager = createSearchPager(data);
-      const resultWindow = { libraryOnly,session, query, pager, loadedAt: Date.now(), total: data.total, pages: 1, more: null };
+      const resultWindow = { libraryOnly,session, query, pager, addMore, snapshots:new Map([[1,data]]), loadedAt: Date.now(), total: data.total, pages: 1, more: null };
       // Keep the previous cards and cursor together until every requested page
       // is valid in the refreshed search. Never mix two catalogue snapshots.
       const pageCount = refreshWindow && preserveResults ? previous.pages : 1;
@@ -192,6 +195,7 @@ export function createSearchController({
         if (!current()) return;
         if (pager.append(page).state !== 'appended') throw new Error('Search results changed. Try again.');
         originFound ||= page.items.some(item => item.anidbId === originId);
+        if (libraryOnly) resultWindow.snapshots.set(page.page,page);
         remember(page);
         resultWindow.pages++;
       }
@@ -240,14 +244,27 @@ export function createSearchController({
           resultWindow.total = page.total;
           message(page.total+' verified Library results.');
         }
-        if (count === 1) {
-          resultWindow.pager = createSearchPager(page);
+        // Keep the continuation consistent without replaying earlier reads.
+        // Reject duplicate boundary IDs and changed catalogue sources as usual.
+        resultWindow.snapshots.set(pageNumber,page);
+        if (page.total === 0) {
+          for (const node of all) node.remove();
+          resultWindow.snapshots = new Map([[1,{...page,page:1}]]);
+          resultWindow.pages = 1;
+        }
+        if (pageNumber === count || !page.total) {
+          const snapshot = n => ({...resultWindow.snapshots.get(n),total:page.total});
+          const next = createSearchPager(snapshot(1));
+          for (let n=2; n<=resultWindow.pages; n++) {
+            if (next.append(snapshot(n)).state !== 'appended') return;
+          }
+          resultWindow.pager = next;
           if (resultWindow.pager.nextPage === null) {
             resultWindow.more?.remove();
             resultWindow.more = null;
-          } else if (!resultWindow.more) addMore(resultWindow);
+          } else if (!resultWindow.more) resultWindow.addMore(resultWindow);
         }
-        if (page.items.some(x=>!x.title)) void classifySearchCards(token);
+        if (page.items.some(x=>!x.title)) void classifySearchCards(state.searchToken);
       };
       searchWindows.set(inLibrary, resultWindow);
       addMore(resultWindow);
