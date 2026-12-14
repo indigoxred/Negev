@@ -205,11 +205,23 @@ export function openRequestProgress(dbPath, { now = Date.now,
   const completedOnce = createRequestCompletionReader(db);
   return {
     timing(requestId, availableEpisodeIds = []){
+      if (!db.prepare('SELECT 1 FROM requests WHERE id=? AND cancelled_ms IS NULL').get(requestId)
+          || completedOnce(requestId)) return null;
+      // Compare holds for different outstanding targets by check time. Later
+      // pipeline stages win ties, but never override newer work by position.
+      let latest = null;
       for(const [table,stage] of [[publishTable,'Publication'],[completionTable,'Download verification'],['start_checks','Download start'],['acquisition_request_checks','Release search']]){
         const columns=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);
         if(!['checked_ms','next_due_ms','state','reason'].every(c=>columns.includes(c)))continue;
         const row=db.prepare(`SELECT c.checked_ms checked,c.next_due_ms next FROM ${table} c
-          ${table==='acquisition_request_checks'?'WHERE c.request_id=?':`JOIN acquisition_attempts a ON c.attempt_id=a.id WHERE a.request_id=?
+          ${table==='acquisition_request_checks'?`WHERE c.request_id=? AND EXISTS (
+            SELECT 1 FROM request_targets rt JOIN targets t ON rt.target_id=t.id
+            WHERE rt.request_id=c.request_id AND t.episode_id NOT IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM acquisition_attempts own
+                JOIN acquisition_target_claims tc ON tc.attempt_id=own.id
+                WHERE own.request_id=c.request_id AND tc.active=1 AND tc.episode_id=t.episode_id))`:`JOIN acquisition_attempts a ON c.attempt_id=a.id WHERE a.request_id=?
+            AND NOT EXISTS (SELECT 1 FROM ${handoffTable} h WHERE h.attempt_id=a.id
+              AND (h.status<>'prepared' OR ${table===publishTable?0:1}))
             AND NOT EXISTS (SELECT 1 FROM acquisition_retirements t WHERE t.attempt_id=a.id)
             AND NOT EXISTS (SELECT 1 FROM acquisition_releases x WHERE x.attempt_id=a.id)
             AND NOT EXISTS (SELECT 1 FROM acquisition_rejections j WHERE j.attempt_id=a.id)
@@ -217,10 +229,10 @@ export function openRequestProgress(dbPath, { now = Date.now,
               AND claim.active=1 AND claim.episode_id NOT IN (SELECT value FROM json_each(?)))`}
           AND c.state='held' AND c.reason<>'private_replaced' AND c.checked_ms IS NOT NULL
           ORDER BY c.checked_ms DESC LIMIT 1`).get(requestId,
-            ...(table==='acquisition_request_checks'?[]:[JSON.stringify(availableEpisodeIds)]));
-        if(row)return {...row,stage};
+            JSON.stringify(availableEpisodeIds));
+        if(row && (!latest || row.checked>latest.checked))latest={...row,stage};
       }
-      return null;
+      return latest;
     },
     read(requestId, { availableEpisodeIds = [] } = {}) {
       if (!Number.isSafeInteger(requestId) || requestId < 1) {

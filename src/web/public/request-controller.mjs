@@ -232,7 +232,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       }
       list.querySelector('.history-empty')?.remove();
       if (!watching && !list.querySelector('.request-row') && page.items.length === 0) {
-        list.append(element('p', filter?(page.nextBeforeId?'No match in this page. Show older requests to continue.':'No matching requests.'):'No finished or one-time requests yet. Search for an anime to begin.', 'muted history-empty'));
+        list.append(element('p', filter?(page.nextBeforeId?'No match in this page. Show older requests to continue.':'No matching requests. Check Watching, the owner selection or clear the filters.'):'No finished or one-time requests yet. Search for an anime to begin.', 'muted history-empty'));
       }
       for (const item of page.items) {
         if (loadedIds?.has(item.id)) continue;
@@ -266,7 +266,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         }
         const actions = element('div', undefined, 'request-actions');
         if(!item.metadataHidden){
-          const openTitle = element('a', 'View title →', 'text-link');
+          const openTitle = element('a', item.watchClosed ? 'View title and choose missed episodes →' : 'View title →', 'text-link');
           openTitle.href = titleRoute(item.anidbId);actions.append(openTitle);
         }
         if (state.user?.role === 'admin' && !item.metadataHidden) {
@@ -455,7 +455,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       if (watching) {
         list.querySelector('.watch-list-state')?.remove();
         if (!list.querySelector('.request-row')) list.append(element('p', page.nextBeforeId == null
-          ? filter?'No matching watches.':'No Airing shows are being watched.'
+          ? filter?'No matching watches. Try Recent or clear the filters.':'No Airing shows are being watched.'
           : 'Older watches are available. Select Show more watches to view them.', 'muted watch-list-state'));
       } else updateHistoryGroupCounts(list);
       restoreRoutePosition();
@@ -641,7 +641,7 @@ export function createRequestController({ api, byId, element, message, posterIma
       ? { stage: 'Cancelled', detail: 'No further downloads or episode monitoring.',
         note: 'Existing files remain in your library.', group: 'cancelled' }
       : requestPresentation(item.progress, item.kind,
-        { monitorFuture: item.monitorFuture, watchClosed: item.watchClosed, compact: true });
+        { monitorFuture: item.monitorFuture && !item.monitoring?.paused, watchClosed: item.watchClosed, compact: true });
   }
 
   function refreshRequestStatusAges() {
@@ -828,7 +828,7 @@ export function createRequestController({ api, byId, element, message, posterIma
   function refreshVisibleRequests() {
     if (!state.user || state.routePage !== 'requests') return;
     refreshRequestStatusAges();
-    if (document.hidden||state.requestFilter) return;
+    if (document.hidden) return;
     loadRequests({ silent: true });
   }
   return { expandedRequestDetails, loadRequestView, requestGroupRows, renderRequestStatus, requestItemPresentation, refreshRequestStatusAges, loadRequests, loadPreparations, refreshVisibleRequests, loadExtrasReceipts, clearExtrasReceipts };

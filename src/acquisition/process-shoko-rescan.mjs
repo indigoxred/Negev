@@ -218,7 +218,10 @@ async function runTurn({ item, ledger, importRoot,
   let index = first;
   let resume = null;
   let publicReadStarted = false;
-  let relocationReadStarted = false;
+  // Reserve before I/O, including failed reads. Small files can share the
+  // previous twelve-chunk ceiling without letting a pack monopolise a turn.
+  let relocationChunks = 12;
+  let relocationFiles = 4;
   // Keep digest progress separate from provider continuations. A successful
   // file must not lose its byte witness while another file uses its turn.
   const digests = new Map(sweep?.digests ?? []);
@@ -378,10 +381,12 @@ async function runTurn({ item, ledger, importRoot,
               relocation.revision !== revision) relocation = { fileId: file.ID, path: filePath, revision, storageKey };
           digests.set(index, { name: video.name, identity, digest: video.registeredEd2k, value: relocation });
           if (relocation.matched !== undefined) return relocation;
-          if (relocationReadStarted || !canRead()) return null;
-          relocationReadStarted = true;
+          if (!relocationChunks || !relocationFiles || !canRead()) return null;
+          const maxChunks = Math.min(relocationChunks, Math.ceil(video.size / ED2K_CHUNK_SIZE));
+          relocationChunks -= maxChunks;
+          relocationFiles--;
           const result = await ed2kFile(filePath, { expectedStat: stat, checkpoint: relocation.checkpoint,
-            maxChunks: 12, pacer: measuredPacer() });
+            maxChunks, pacer: measuredPacer() });
           if (await fileRevision(filePath) !== revision || !await sourceAbsent(local)) return null;
           if (result.checkpoint) {
             relocation.checkpoint = result.checkpoint;
