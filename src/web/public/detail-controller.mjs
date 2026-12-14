@@ -1,3 +1,4 @@
+import { changedRoster, replacementPager, captureTitleView } from './detail-roster.mjs';
 import { visibleCards } from './visible-availability.mjs';
 import { catalogueAvailability } from './card-availability.mjs';
 import { createInstallmentRequestControls } from './detail-installment-request.mjs';
@@ -222,10 +223,10 @@ export function createDetailController({
   }
 
   let visibleDetail;
-  async function showDetail(item, franchise = null, refreshAttempt = 0) {
+  async function showDetail(item, franchise = null, refreshAttempt = 0, replacement = null) {
     visibleDetail = null;
     validatedTabTitle=null;document.title='Negev · Title';
-    const previousAction = state.selected === item.anidbId ? activePendingAction : null;
+    const previousAction = !replacement && state.selected === item.anidbId ? activePendingAction : null;
     if (detailPollTimer !== null) clearTimeout(detailPollTimer);
     detailPollTimer = null;
     requestCapabilities = null;
@@ -315,7 +316,7 @@ export function createDetailController({
     });
     let requestAccess = null;
     try {
-      const data = await api(`/api/catalogue/${item.anidbId}`)
+      const data = await (replacement ? Promise.resolve(replacement.aggregate) : api(`/api/catalogue/${item.anidbId}`))
         .finally(() => { if (fallbackTimer !== null) clearTimeout(fallbackTimer); });
       if (!isCurrentDetail()) return;
       requestAccess = data.requestsOpen !== false;
@@ -417,7 +418,7 @@ export function createDetailController({
       } else {
         state.detailHydrationQueued.delete(item.anidbId);
       }
-      const pager = data.state === 'detail_pending' ? null : createEpisodePager(data);
+      const pager = data.state === 'detail_pending' ? null : replacement?.pager ?? createEpisodePager(data);
       let explicitRead = false;
       let availabilityRevision = 0;
       let refreshEpisodeRows = () => {};
@@ -612,17 +613,18 @@ export function createDetailController({
         set locateEpisode(value) {locateEpisode=value;},
         api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, relatedHeading, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
         beginExplicitEvidence: () => { explicitRead = true; return ++availabilityRevision; },
-        endExplicitEvidence: revision => { if (revision === availabilityRevision) { explicitRead = false; availabilityRevision++; } }, isEvidenceCurrent,
+        endExplicitEvidence: revision => { if (revision === availabilityRevision) { lastSignal = undefined; explicitRead = false; availabilityRevision++; } }, isEvidenceCurrent,
         set refreshEpisodeRows(value) { refreshEpisodeRows = value; },
         get filmChoiceSelect() { return filmChoiceSelect; }, set filmChoiceSelect(value) { filmChoiceSelect = value; },
         get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; },
         get refreshSelectedRequestAction() { return refreshSelectedRequestAction; }, set refreshSelectedRequestAction(value) { refreshSelectedRequestAction = value; },
         get loadNextEpisodePage() { return loadNextEpisodePage; }, set loadNextEpisodePage(value) { loadNextEpisodePage = value; }
       });
-      let lastSignal;
+      let lastSignal = replacement?.signal;
+      let lastRosterRead = Date.now();
       const pageSignals = new Map();
       visibleDetail = async (read, alive) => {
-        if (!isCurrentDetail() || explicitRead || !pager || notReleased) return;
+        if (!isCurrentDetail() || explicitRead || !pager) return;
         const revision = availabilityRevision;
         const current = () => alive() && isEvidenceCurrent(revision) && !explicitRead;
         const id = item.anidbId;
@@ -649,18 +651,30 @@ export function createDetailController({
         const visible = visibleCards(panel.querySelectorAll('.episode-entry[data-episode-id]'));
         const pages = new Set(visible.map(row=>pager.pageFor(Number(row.dataset.episodeId))));
         const page = [...pages].find(n=>n>1 && pageSignals.get(n)!==signal) ?? 1;
-        if (signal === lastSignal && page === 1) return;
+        if (signal === lastSignal && page === 1 && Date.now()-lastRosterRead < 300000) return;
         const path = '/api/catalogue/'+id;
+        const before = pager.episodes.length;
         const aggregate = await read(path);
-        if (!current() || !matchingEvidencePage(aggregate,1)) return;
-        const extra = page === 1 ? aggregate : await read(path+'?page='+page);
-        if (!current() || !matchingEvidencePage(extra,page)) return;
+        const valid = (p,n)=>current() && before===pager.episodes.length && p?.state==='details' &&
+          p.anidbId===data.anidbId && p.restricted===data.restricted &&
+          p.page===n && Array.isArray(p.episodes);
+        if (!valid(aggregate,1)) return;
+        const firstChanged = changedRoster(data,pager,aggregate);
+        const extra = page===1 || firstChanged ? aggregate : await read(path+'?page='+page);
+        if (!valid(extra,extra===aggregate?1:page) || extra.total!==aggregate.total) return;
+        if (firstChanged || changedRoster(data,pager,extra)) {
+          const fresh = await replacementPager(aggregate,pager,
+            n=>n===extra.page?extra:read(path+'?page='+n),current);
+          if (!fresh || !valid(aggregate,1) || panel.querySelector('[data-saving="true"]')) return;
+          const restore = captureTitleView(panel,pager,fresh);
+          const next = showDetail(item,franchise,0,{aggregate,pager:fresh,signal});
+          const epoch = detailResponses.current();
+          await next;
+          if (alive() && detailResponses.isCurrent(epoch) && state.selected===id) restore();
+          return;
+        }
+        lastRosterRead = Date.now();
         const updates = new Map([...aggregate.episodes,...extra.episodes].map(e=>[e.id,e]));
-        if (pager.episodes.some(e=>{
-          const next = updates.get(e.id);
-          return [1,page].includes(pager.pageFor(e.id)) &&
-            (!next || e.type!==next.type || e.number!==next.number);
-        })) return;
         const unchanged = ['regularSeason','regularSchedule','regularEpisodeGaps','savedRegularSeason',
           'savedRegularSchedule','libraryPresence'].every(key=>JSON.stringify(data[key])===JSON.stringify(aggregate[key])) &&
           pager.episodes.every(e=>{

@@ -428,6 +428,7 @@ export function createSeriesRequestController(detailView) {
     const keyScope = { userId: requesterId, anidbId: anchor.anidbId,
       selection: `group-${Number(includeSeason)}-${mode}-${residualMode}-${identities.join('.')}` };
     saving = true;
+    action.dataset.saving='true';
     feedback.textContent = 'Saving your selections…';
     refresh();
     let requestKey;
@@ -472,6 +473,7 @@ export function createSeriesRequestController(detailView) {
     } finally {
       if (responseIsCurrent()) {
         saving = false;
+        action.dataset.saving='false';
         reviewing = false;
         review.hidden = true;
         refresh();
@@ -530,6 +532,7 @@ export function createSeriesRequestController(detailView) {
       return;
     }
     saving = true;
+    action.dataset.saving='true';
     refresh();
     const saved = [];
     let savedRequestId = null;
@@ -621,6 +624,7 @@ export function createSeriesRequestController(detailView) {
       }
     }
     saving = false;
+    action.dataset.saving='false';
     reviewing = false;
     review.hidden = true;
     feedback.textContent = saved.length

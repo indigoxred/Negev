@@ -1,4 +1,4 @@
-export async function liveScenario() {
+export async function liveScenario(scenario) {
   const el = s => document.querySelector(s);
   const wait = async (label,f) => {
     for(let i=0;i<450;i++){
@@ -16,7 +16,7 @@ export async function liveScenario() {
     const clock=Date.now;
     let elapsed=0;
     Date.now=()=>clock()+elapsed;
-    let titleReads=0, rows=[], calls=0, failed=false, delay, hidden=false;
+    let roster=12, only, titleReads=0, rows=[], calls=0, failed=false, delay, hidden=false;
     const row = (id,count) => ({anidbId:id,title:'Fixture '+id,adult:false,
       verifiedEpisodeCount:count,lastVerifiedMs:1,regularCoverage:{
         kind:'series',total:12,verified:count,aired:12,verifiedAired:count,upcoming:0,undated:0}});
@@ -43,10 +43,10 @@ export async function liveScenario() {
         titleReads++;
         const n=rows[0].verifiedEpisodeCount;
         return send({anidbId:42,title:'Navigation fixture',restricted:false,state:'details',kind:'series',
-          episodeCount:12,page:1,nextPage:null,total:12,releaseState:'finished',libraryPresence:presence(rows[0]),
-          regularSeason:rows[0].regularCoverage,episodes:Array.from({length:12},(_,i)=>({
+          episodeCount:scenario?2:12,page:1,nextPage:null,total:roster,releaseState:scenario?'airing':'finished',libraryPresence:presence(rows[0]),
+          regularSeason:scenario?{...rows[0].regularCoverage,total:2,aired:roster}:rows[0].regularCoverage,episodes:Array.from({length:roster},(_,i)=>({
             number:i+1,id:100+i,type:'Episode',title:'Episode '+(i+1),airDate:'2020-01-01',
-            availability:i<n?'available':'unknown',directLink:false}))});
+            availability:(only?100+i===only:i<n)?'available':'unknown',directLink:false}))});
       }
       if(u.pathname==='/api/library'){
         const after=Number(params.get('afterAnidbId')||0);
@@ -67,11 +67,17 @@ export async function liveScenario() {
       }
       if(u.pathname==='/api/catalogue/visible') {
         calls++;
-        return send({items:rows.map(x=>({anidbId:x.anidbId,presence:presence(x)}))});
+        return send({items:rows.map(x=>({anidbId:x.anidbId,presence:{...presence(x),revision:JSON.stringify([roster,only,x.verifiedEpisodeCount])}}))});
       }
       return fetchReal(url,...args);
     };
     await wait('startup',()=>el('#season-list .poster-card'));
+    if(scenario){
+      out.textContent=JSON.stringify(await scenario({el,row,refresh,wait,advance:()=>{elapsed+=61000;},
+        stats:()=>calls,set:(items,count=12,selected)=>{rows=items;roster=count;only=selected;}}));
+      document.body.append(out);
+      return;
+    }
     const list='#library-list ', card=id=>el(list+'[data-anidb-id="'+id+'"]');
     const count=(id,n)=>card(id)?.textContent.includes(n+'/12');
     rows=[row(42,10)];

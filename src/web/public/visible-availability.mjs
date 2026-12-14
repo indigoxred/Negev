@@ -36,36 +36,44 @@ export function patchBadge(node, presence, item) {
   if (label.textContent !== badge.text) label.textContent = badge.text;
 }
 
-// Replace membership, never the surrounding list. The slice ends at an
-// overlapping card. Rows beyond a full response remain owned by later pages.
-export function reconcileSlice({list, old, items, make, patch, before, all, end}) {
+// A cursor page owns the complete loaded tail when that tail fits in one
+// response. Further up the list preserve the suffix beyond the new boundary.
+export function librarySpan(ids, items, next, sort) {
+  if (next === null || ids.length <= 20) return ids.length;
+  if (sort === 'id') {
+    const beyond = ids.findIndex(id => id > next);
+    return beyond < 0 ? ids.length : beyond;
+  }
+  const exact = ids.indexOf(next);
+  if (exact >= 0) return exact + 1;
+  const fresh = new Set(items.map(item => item.anidbId));
+  const last = ids.findLastIndex(id => fresh.has(id));
+  return Math.max(20, last+1);
+}
+
+export function reconcileSlice({list, old, items, make, patch, before, all}) {
   const id = n => Number(n.dataset.anidbId);
   const existing = new Map(all.map(n => [id(n), n]));
   const fresh = new Set(items.map(x => x.anidbId));
-  const overlap = old.findLastIndex(n => fresh.has(id(n)));
-  const cut = end ? old.length : overlap + 1;
-  const boundary = old[cut] ?? before ?? null;
   const focus = document.activeElement;
   const anchor = visibleCards(old).find(n => fresh.has(id(n)));
   const top = anchor?.getBoundingClientRect().top;
-  const removed = old.slice(0, cut).filter(n => !fresh.has(id(n)));
+  const removed = old.filter(n => !fresh.has(id(n)));
   const lostFocus = removed.some(n => n.contains(focus));
   for (const n of removed) n.remove();
-  let cursor = boundary;
+  let cursor = before ?? null;
   for (const item of [...items].reverse()) {
     let node = existing.get(item.anidbId);
-    if (node) {
-      patch(node, item);
-      // Existing rows retain their relative order under a stable sort.
-      if (old.includes(node)) cursor = node;
-    } else {
-      node = make(item);
+    if (node) patch(node,item);
+    else node = make(item);
+    if (node !== cursor && (!existing.has(item.anidbId) || node.parentNode !== list || node.nextElementSibling !== cursor))
       list.insertBefore(node, cursor);
-      cursor = node;
-    }
+    cursor = node;
   }
-  if (lostFocus) (anchor ?? cursor ?? list.querySelector('.tracked-title'))
+  if (lostFocus) (anchor ?? cursor ?? before ?? list.querySelector('.tracked-title'))
     ?.querySelector('a, button')?.focus({preventScroll:true});
+  else if (focus?.isConnected && document.activeElement !== focus && list.contains(focus))
+    focus.focus({preventScroll:true});
   if (anchor?.isConnected) {
     const dy = anchor.getBoundingClientRect().top - top;
     if (dy) window.scrollBy(0, dy);

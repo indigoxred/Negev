@@ -1417,7 +1417,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const durable = view === 'airing';
         const ids = durable ? new Set(fileProofs?.getRecentAvailableIds({anidbId}) ?? [])
           : publicAvailableIdsForTitle(anidbId, now());
-        const index = ids.size ? libraryCardIndex(anidbId) : null;
+        const index = ids.size || view==='title' ? libraryCardIndex(anidbId) : null;
         const presence = {state: ids.size ? 'in_library' : 'unknown',
           verifiedEpisodeCount: ids.size,
           regularCoverage: index ? cachedRegularCoverage({index,verifiedIds:ids,asOf:today()}) : undefined};
@@ -1431,7 +1431,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           presence.playableNumbers = [...unique].filter(([n,id]) =>
             Number.isSafeInteger(n) && ids.has(id)).map(([n])=>n).slice(0,1000);
         }
-        if (view === 'title') presence.revision = presenceDigest([...ids].sort((a,b)=>a-b));
+        if (view === 'title') presence.revision = presenceDigest([[...ids].sort((a,b)=>a-b),
+          today(),index?.episodeCount,index?.regularEpisodes,index?.numberedRoster]);
         return {anidbId,presence};
       },
       readCataloguePresence: anidbId => publicPresenceForTitle(anidbId, now()),

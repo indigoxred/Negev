@@ -135,6 +135,7 @@ export function createInstallmentRequestControls(view) {
     const collection = pager.nextPage === null && hasDistinctFilmTitles(initialEntries);
     const label = element('label', collection ? 'Choose a film' : 'Choose the film version or part');
     view.filmChoiceSelect = element('select');
+    if (view.filmChoiceSelect.dataset) view.filmChoiceSelect.dataset.entryPicker='edition';
     view.filmChoiceSelect.addEventListener('change', () => {
       reviewingRequest = false;
       requestReview.hidden = true;
@@ -198,6 +199,7 @@ export function createInstallmentRequestControls(view) {
       return;
     }
     requestSaving = true;
+    if (requestAction.dataset) requestAction.dataset.saving='true';
     if(filmActions){filmActions.auto.disabled=true;filmActions.manual.disabled=true;filmClose.disabled=true;filmFeedback.textContent='Saving request…';}
     if (view.filmChoiceSelect) view.filmChoiceSelect.disabled = true;
     button.disabled = true;
@@ -234,13 +236,16 @@ export function createInstallmentRequestControls(view) {
         ? 'Request saved. Follow it under My Requests.'
         : `Request #${saved.requestId} saved. ${currentAcquisitionNotice()}`);
       loadRequests();
-      requestSaving=false;deliverReview();reviewSaved.hidden=!state.releaseSearch||!pendingReview;
+      requestSaving=false;
+      if (requestAction.dataset) delete requestAction.dataset.saving;
+      deliverReview();reviewSaved.hidden=!state.releaseSearch||!pendingReview;
     } catch (error) {
       const feedback = requestFailureMessage(error);
       filmFeedback.textContent=feedback;if(filmClose)filmClose.disabled=false;
       requestStatus.textContent = feedback;
       message(feedback, true);
       requestSaving = false;
+      if (requestAction.dataset) delete requestAction.dataset.saving;
       if (view.filmChoiceSelect) view.filmChoiceSelect.disabled = false;
       view.refreshRequestAction();
     }

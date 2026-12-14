@@ -368,3 +368,37 @@ test('a late English display updates tracking and an incomplete roster still sho
  assert.ok(x.nodes.some(n=>n.textContent?.includes('1 of 2 listed episodes playable')), 'shows positive count');
  assert.ok(x.nodes.some(n=>n.textContent?.includes('3 expected episodes')), 'does not imply a complete roster');
 });
+test('automatic title refresh follows exact roster growth, replacement, removal and release',async t=>{
+  const x=fixture();
+  const globals={window:globalThis.window,document:globalThis.document};
+  Object.assign(globalThis,{window:{innerHeight:700,scrollY:0,scrollTo(){}},document:x.document});
+  t.after(()=>Object.assign(globalThis,globals));
+  x.state.user={id:1,role:'admin'};
+  const one=firstEpisode('available'), two={...one,id:102,number:2};
+  const initial=seriesPage([one],{episodeCount:2,releaseState:'airing'});
+  await openSeries(t,x,initial);
+  const ids=()=>x.panel.descendants().filter(n=>n.cls==='episode-entry').map(n=>n.dataset.episodeId);
+  let revision=0;
+  const refresh=page=>x.controller.refreshVisibleDetail(async url=>url.includes('visible?')?
+    {items:[{anidbId:1,presence:{revision:++revision}}]}:page,()=>true);
+  const expanded=seriesPage([firstEpisode('unknown'),two],{episodeCount:2,releaseState:'airing'});
+  await refresh(expanded);
+  assert.deepEqual(ids(),['101','102']);
+  assert.equal(x.panel.descendants().filter(n=>n.cls==='episode-entry')[0].descendants()
+    .some(n=>String(n.textContent).includes('Playable in Plex')),false);
+  await refresh(seriesPage([{...two,id:105,number:1}]));
+  assert.deepEqual(ids(),['105']);
+  await refresh(seriesPage([],{releaseState:'upcoming'}));
+  assert.ok(x.panel.querySelector('.detail-release-note'));
+  await refresh(seriesPage([one]));
+  assert.deepEqual(ids(),['101']);
+  const checking=x.panel.descendants().find(n=>n.textContent==='Check in Plex').listeners.click();
+  await refresh(expanded);
+  assert.deepEqual(ids(),['101']);
+  x.reads.get('/api/catalogue/1/episodes/101/availability?kind=series').resolve({state:'unknown'});
+  await new Promise(resolve=>setImmediate(resolve));
+  x.reads.get('/api/catalogue/1').resolve(seriesPage([one]));
+  await checking;
+  await refresh(expanded);
+  assert.deepEqual(ids(),['101','102']);
+});
