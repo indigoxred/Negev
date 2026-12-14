@@ -1593,18 +1593,22 @@ test('signed-in consumer routes render real shell with search, library and reque
           title: 'Pending title', restricted: false }));
         return;
       }
+      if(path==='/virtual-locks.js'){
+        response.writeHead(200,{'Content-Type':'text/javascript'});
+        response.end(`{
+            let tail=Promise.resolve();
+            Object.defineProperty(navigator,'locks',{value:{request(key,fn){
+              const job=tail.then(fn);tail=job.catch(()=>{});return job;
+            }}});
+          }`);return;
+      }
       const asset = assets.get(path);
       if (!asset) { response.writeHead(404); response.end(); return; }
       try {
         response.setHeader('Content-Type', asset[1]);
         let body = await readFile(new URL(asset[0], staticRoot));
         if(path==='/' && new URL(request.url,'http://localhost').searchParams.has('virtualClock'))
-          body=body.toString().replace('</head>', `<script>{
-            let tail=Promise.resolve();
-            Object.defineProperty(navigator,'locks',{value:{request(key,fn){
-              const job=tail.then(fn);tail=job.catch(()=>{});return job;
-            }}});
-          }</script></head>`);
+          body=body.toString().replace('</head>', '<script src="/virtual-locks.js"></script></head>');
         response.end(path === '/' && new URL(request.url, 'http://localhost')
           .searchParams.has('english')
           ? body.toString().replace('</head>',

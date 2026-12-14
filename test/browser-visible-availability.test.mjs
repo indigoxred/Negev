@@ -41,6 +41,6 @@ test(scenario===drafts?'visible search pages and an open extras draft survive ro
       assert.ok(result.drawMs.length>0);
     } finally {
       await server.close();
-      await rm(profile,{recursive:true,force:true});
+      await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:150});
     }
   });

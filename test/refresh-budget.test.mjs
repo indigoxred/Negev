@@ -142,3 +142,16 @@ test('a slow automatic Library read yields immediately to interactive pagination
     assert.match((await background).message,/superseded/);
   } finally {release();await Promise.allSettled([background,more]);}
 });
+
+test('unavailable episode page without Retry-After delays only automatic title reads',async()=>{
+  let time=1000,calls=0;
+  const client=createApiClient({state:{user:{id:1}},sessionResponses:createResponseEpoch(),
+    budget:createReadBudget({clock:()=>time,sleep:async ms=>{time+=ms}}),
+    fetch:async()=>Response.json({},{status:++calls===1?503:200})});
+  const page='/api/catalogue/50?page=2';
+  await assert.rejects(client.api(page));
+  await assert.rejects(client.api(page,{catalogueBackground:true}));
+  await client.api(page);
+  assert.equal(time,1000);
+  assert.equal(calls,2);
+});

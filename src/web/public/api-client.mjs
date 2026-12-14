@@ -52,8 +52,14 @@ export function createApiClient({ clearWorkspace, requestKeys, sessionResponses,
       const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, headers, signal });
       // Provider budgets apply even when an obsolete body read is cancelled.
       const quiet=catalogueBackground && response.headers?.get('X-Negev-Refresh')==='deferred';
-      if(bucket && (response.status===429 || response.status===503))
-        await budget.defer(userId,bucket,response.headers?.get('Retry-After'),response.status===429?60000:5000,quiet);
+      if(bucket && (response.status===429 || response.status===503)){
+        const retry=response.headers?.get('Retry-After');
+        // A single unavailable episode page is not a route-wide rate limit.
+        // Back off automatic reads but allow an explicit retry. Any provider
+        // Retry-After and all ordinary 429s still gate interactive reads.
+        const localFailure=bucket==='title' && response.status===503 && !retry;
+        await budget.defer(userId,bucket,retry,response.status===429?60000:5000,quiet||localFailure);
+      }
       if (!quiet && pacer && [429, 503].includes(response.status)) pacer.defer(response.headers.get('Retry-After'), response.status === 429 ? 60_000 : 5000);
       const body = response.status===204 ? {} : await response.json().catch(error => {
         if(response.ok && !(url==='/api/requests' && fetchOptions.method==='POST'))throw new Error('The response was interrupted. Refresh to confirm the result.');
