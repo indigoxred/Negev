@@ -17,3 +17,22 @@ test('archived and future-only items stay out of outstanding work',()=>{
  assert.equal(matchesRequest({...archived,progress:{targetCount:1,publicAvailability:'verified_recently',publicVerifiedTargets:1}},{stage:'ready'}),false);
  assert.equal(matchesRequest({monitorFuture:true,episodeIds:[]},{stage:'pending'}),false);
 });
+
+test('Outstanding follows actual acquisition intent even after public evidence expires',()=>{
+ for(const [name,patch,expected] of [
+   ['expired',{oneTimeAcquisitionComplete:true},false],
+   ['partial',{oneTimeAcquisitionComplete:true,publicVerifiedTargets:1},false],
+   ['ready',{publicAvailability:'verified_recently',publicVerifiedTargets:2},false],
+   ['pending',{},true],
+ ]){
+   const item={status:'held',progress:{targetCount:2,...patch}};
+   assert.equal(matchesRequest(item,{stage:'pending'}),expected,name);
+   assert.equal(matchesRequest({...item,status:'cancelled'},{stage:'pending'}),false);
+ }
+});
+
+test('paused monitoring does not conceal selected work or reopen a completed request',()=>{
+ const item={status:'held',monitorFuture:true,monitoring:{paused:true},progress:{targetCount:1}};
+ assert.equal(matchesRequest(item,{stage:'pending'}),true);
+ assert.equal(matchesRequest({...item,progress:{targetCount:1,oneTimeAcquisitionComplete:true}},{stage:'pending'}),false);
+});

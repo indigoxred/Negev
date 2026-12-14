@@ -1,4 +1,4 @@
-import {requestNeedsReleaseChoice} from './request-progress-text.mjs';
+import {requestHasPendingAcquisition, requestNeedsReleaseChoice} from './request-progress-text.mjs';
 export function matchesRequest(item,filter){
   if(!filter)return true;
   const {query,mode,stage}=filter;
@@ -18,7 +18,7 @@ export function matchesRequest(item,filter){
     case 'attention':return !cancelled&&(p.reviewRequired||p.state==='review_needed');
     case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
     case 'processing':return !cancelled&&!ready&&(/private|import|identity/.test(p.state)||p.completionChecking);
-    case 'pending':return !cancelled&&!ready && !(item.monitorFuture && !item.watchClosed && (p.targetCount ?? item.episodeIds?.length) === 0);
+    case 'pending':return requestHasPendingAcquisition(item) && !(item.monitorFuture && !item.watchClosed && (p.targetCount ?? item.episodeIds?.length) === 0);
     default:return true;
   }
 }

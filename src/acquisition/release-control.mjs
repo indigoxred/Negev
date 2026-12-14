@@ -204,6 +204,19 @@ export function updateReleasePreference(db,id,revision,preference,nowMs) {
         (SELECT id FROM acquisition_attempts WHERE request_id=?)`)
       .run(control.revision,current.revision,JSON.stringify(current.selection),id);
   }
+  // A preference-only edit cannot change the owner, selection, or publication
+  // check. Advance only an approval bound to the exact control we just read.
+  if (current.mode==='manual' && ['selecting','chosen'].includes(current.phase) &&
+      db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('private_recovery_approvals','pure_move_publish_checks')").get().n===2) {
+    db.prepare(`UPDATE private_recovery_approvals AS ok SET control=?
+      WHERE ok.control=? AND EXISTS (
+        SELECT 1 FROM acquisition_attempts a
+        JOIN pure_move_publish_checks c ON c.attempt_id=a.id AND c.version=ok.version AND c.state='held'
+        JOIN pure_move_intents p ON p.attempt_id=a.id AND p.status='prepared'
+        JOIN acquisition_target_claims t ON t.attempt_id=a.id AND t.active=1 AND t.episode_id=ok.episode_id
+        WHERE a.id=ok.attempt_id AND a.request_id=?)`)
+      .run(JSON.stringify(control),JSON.stringify(current),id);
+  }
   db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify(control),id);
   if(preference===null)db.prepare('UPDATE preferred_release_waits SET closed_ms=? WHERE request_id=? AND closed_ms IS NULL AND first_seen_ms<=?').run(nowMs,id,nowMs);
   return {state:'updated',control};

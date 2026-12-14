@@ -400,9 +400,13 @@ export function openAccountLedger(dbPath, { now = Date.now } = {}) {
     async changePassword(identity,current,password){
       if(!validSessionId(identity.sessionId)||!validPassword(password)||current===password)return false;
       const user=this.getSessionUser(identity);
-      if(!user||(await this.authenticate({username:user.username,password:current}))?.id!==user.id)return false;
+      if(!user)return false;
+      const authenticated=await this.authenticate({username:user.username,password:current});
+      if(authenticated?.state==='busy')return authenticated;
+      if(authenticated?.id!==user.id)return false;
       const salt=randomBytes(16).toString('hex');
       const hash=await boundedPasswordHash(password,salt);
+      if(hash===null)return {state:'busy'};
       if(!hash)return false;
       return transact(()=>{
         if(!this.getSessionUser(identity))return false;

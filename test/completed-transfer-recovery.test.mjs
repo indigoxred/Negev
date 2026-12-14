@@ -305,7 +305,8 @@ test('confirmed single-file recovery binds to the exact check and remains protec
  assert.deepEqual(x.ledger.getPublishedReplacementPredecessors(next.attemptId),[x.hash]);
  } finally { queue.close();db.close();moves.close(); }
 });
-test('Manual recovery opens only the original owner selection and never grants Auto',async t=>{
+for(const scenario of ['control','edit','clear','repeat','stranded','changed check','cancelled'])
+test('Manual recovery opens only the original owner selection and never grants Auto · '+scenario,async t=>{
  const x=await stoppedPack(t,{count:1,selected:[1],priorityFailure:'none'});
  assert.equal((await x.submit()).state,'stopped_observed');
  assert.equal((await x.start()).state,'start_unknown');
@@ -341,6 +342,43 @@ test('Manual recovery opens only the original owner selection and never grants A
  const control=JSON.parse(db.prepare('SELECT release_control FROM requests WHERE id=?').get(x.requestId).release_control);
  assert.equal(control.mode,'manual');assert.equal(control.phase,'selecting');
  assert.equal(x.ledger.reserve(input).state,'held');
+ const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
+ let requests=openRequestLedger(x.dbPath);
+ try{
+   const before=db.prepare('SELECT control FROM private_recovery_approvals WHERE attempt_id=?').get(attemptId);
+   const pref={group:'Example',audio:'japanese',createdMs:nowMs,knownEpisodeIds:file.episodeIds};
+   let revision=control.revision;
+   for(const preference of scenario==='control'?[]:scenario==='repeat'?[pref,null,pref]:[scenario==='clear'?null:pref]){
+     const changed=requests.updateReleasePreference(x.requestId,revision++,preference,nowMs);
+     assert.equal(changed.state,'updated');
+   }
+   if(scenario==='stranded')db.prepare('UPDATE private_recovery_approvals SET control=? WHERE attempt_id=?').run(before.control,attemptId);
+   if(scenario==='changed check')db.exec('UPDATE pure_move_publish_checks SET version=version+1');
+   if(scenario==='cancelled')db.prepare('UPDATE requests SET cancelled_ms=? WHERE id=?').run(nowMs,x.requestId);
+   requests.close();requests=openRequestLedger(x.dbPath);
+   const choose=()=>requests.updateReleaseControl(x.requestId,revision,{mode:'manual',phase:'chosen',
+     selection:{candidate:input.candidate,preview:{torrentHash:hash,episodeIds:file.episodeIds,files:[file]}}},nowMs);
+   assert.equal(x.ledger.confirmPrivateRecovery(action).state,'held');
+   if(scenario==='stranded'){
+     assert.equal(choose().reason,'release_already_processing');
+     const fresh=x.ledger.privateImportReview(attemptId);
+     assert.ok(fresh.confirmation);
+     assert.notEqual(fresh.confirmation,preview.confirmation);
+     await confirmAdminRecovery({x,attemptId,preview:fresh,nowMs,file,hash});
+     assert.equal(choose().reason,'stale_release_selection');
+     revision=requests.getReleaseControl(x.requestId,nowMs).revision;
+   }
+   const selected=choose();
+   if(['changed check','cancelled'].includes(scenario)){assert.equal(selected.state,'held');return;}
+   assert.equal(selected.state,'updated',JSON.stringify(selected));
+   assert.equal(choose().state,'held');
+   assert.equal(requests.getReleaseControl(x.requestId,nowMs).mode,'manual');
+   const reservation=x.ledger.reserve(input);
+   assert.equal(reservation.state,'reserved',JSON.stringify(reservation));
+   assert.equal(db.prepare('SELECT count(*) n FROM acquisition_attempts WHERE request_id=?').get(x.requestId).n,2);
+   assert.notEqual(x.ledger.reserve(input).created,true);
+   assert.equal(db.prepare('SELECT count(*) n FROM acquisition_attempts WHERE request_id=?').get(x.requestId).n,2);
+ }finally{requests.close();}
  } finally {queue.close();db.close();moves.close();}
 });
 

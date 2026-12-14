@@ -164,6 +164,8 @@ test('password checks have a shared concurrency bound and recover after a busy r
         password: 'long-owner-passphrase' });
       const second = ledger.authenticate({ username: 'Owner',
         password: 'long-owner-passphrase' });
+      const active=ledger.createSession({userId:owner.id});
+      assert.deepEqual(await ledger.changePassword({userId:owner.id,version:owner.sessionVersion,...active},'long-owner-passphrase','another-owner-passphrase'),{state:'busy'});
       assert.deepEqual(await ledger.authenticate({ username: 'Owner',
         password: 'long-owner-passphrase' }), { state: 'busy' });
       assert.deepEqual(await ledger.registerInvite({ code: invite.code,

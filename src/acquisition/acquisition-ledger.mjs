@@ -1059,11 +1059,20 @@ export function openAcquisitionLedger(dbPath) {
         row.expected===row.torrent && !db.prepare('SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?').get(attemptId);
       const original=JSON.parse(row.control??'null');
       const manual=original?.mode==='manual';
-      const eligible=single && !canSearch && (!manual||original.phase==='consumed' &&
+      const prior=db.prepare('SELECT control,episode_id FROM private_recovery_approvals WHERE attempt_id=? AND version=?')
+        .get(attemptId,row.version);
+      // Older releases stranded approval on the pre-preference revision.
+      // Require a fresh admin review instead of silently trusting stale consent.
+      const priorControl=JSON.parse(prior?.control??'null');
+      const recheck=manual && original.phase==='selecting' && prior?.episode_id===episodeId &&
+        priorControl?.mode==='manual' && priorControl.phase==='selecting' &&
+        Number.isSafeInteger(priorControl.revision) && original.revision>priorControl.revision &&
+        !db.prepare('SELECT 1 FROM private_recovery_choices WHERE attempt_id=? AND version=?').get(attemptId,row.version);
+      const eligible=single && !canSearch && (!manual||(original.phase==='consumed'||recheck) &&
         db.prepare('SELECT count(*) n FROM request_targets WHERE request_id=?').get(row.requestId).n===1 &&
         !hasReservationPackBinding(db,attemptId)) &&
         (row.reason==='manifest_changed'||((manual||replaced) && row.detail==='registry_no_matching_digest'&&row.run>7)) &&
-        !db.prepare('SELECT 1 FROM private_recovery_approvals WHERE attempt_id=? AND version=?').get(attemptId,row.version);
+        (!prior||recheck);
       const confirmation=eligible?createHash('sha256').update(JSON.stringify([attemptId,row,claims])).digest('hex'):null;
       return {confirmation,manual,requestId:row.requestId,anidbId:row.anime,torrent:row.torrent,bytes:affected?.size??null,claims:claims.filter(x=>x.active).length,
         pinned:!!affected?.registeredEd2k,version:row.version,control:row.control,
@@ -1096,7 +1105,9 @@ export function openAcquisitionLedger(dbPath) {
           db.prepare('UPDATE requests SET release_control=? WHERE id=(SELECT request_id FROM acquisition_attempts WHERE id=?)')
             .run(review.control,attemptId);
         }
-        db.prepare('INSERT INTO private_recovery_approvals VALUES (?,?,?,?,?,?)')
+        db.prepare(`INSERT INTO private_recovery_approvals VALUES (?,?,?,?,?,?)
+          ON CONFLICT(attempt_id,version) DO UPDATE SET actor_id=excluded.actor_id,
+          confirmed_ms=excluded.confirmed_ms,control=excluded.control`)
           .run(attemptId,review.version,actorId,nowMs,review.control,review.episodeId);
         if(!review.manual)db.prepare('INSERT INTO private_recovery_choices VALUES (?,?,?)')
           .run(attemptId,review.version,torrentHash);
