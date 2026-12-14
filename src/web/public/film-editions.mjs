@@ -91,3 +91,18 @@ export function filmEditionAvailable(episodes, verifiedIds, { completeList = tru
   return completeList && completeFilmComponentGroups(episodes)
     .some(episodeIds => episodeIds.every(id => verifiedIds.has(id)));
 }
+
+// Only promote a complete presentation. Collections retain per-film actions.
+export function playableFilmEdition(episodes, nextPage) {
+  if (nextPage !== null) return [];
+  const entries = episodes.filter(e => e.type === 'Episode');
+  if (hasDistinctFilmTitles(entries)) return [];
+  const verified = e => e.availability === 'available';
+  const singles = entries.filter(e => verified(e) && !filmComponent(e) &&
+    (e.title?.trim() || entries.length === 1));
+  const byId = new Map(entries.map(e => [e.id,e]));
+  const sets = completeFilmComponentGroups(entries)
+    .map(ids => ids.map(id => byId.get(id))).filter(group => group.every(verified));
+  const choices = [...singles.map(e => [e]), ...sets];
+  return choices.find(group => group.every(e => e.directLink === true)) ?? choices[0] ?? [];
+}

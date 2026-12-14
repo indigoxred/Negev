@@ -1,3 +1,4 @@
+import { playableFilmEdition } from './film-editions.mjs';
 import { filmEntryRequestState } from './season-availability-presentation.mjs';
 import { episodeScheduleLabel } from './episode-schedule.mjs';
 import { createEpisodeRows } from './detail-episode-rows.mjs';
@@ -113,9 +114,9 @@ export function createDetailEpisodeControls(view) {
         return saved.requestId;
       } catch (error) { if (isCurrentDetail()) message(requestFailureMessage(error), true); }
     };
-    function plexChoice(getEpisode){
+    function plexChoice(getEpisode, caption = 'Plex links'){
       const host=element('span',undefined,'plex-choice');
-      const button=element('button','Plex links','quiet');
+      const button=element('button',caption,'quiet');
       const output=element('span');output.setAttribute('role','status');
       button.type='button';
       let revision=0;
@@ -146,7 +147,22 @@ export function createDetailEpisodeControls(view) {
         scheduleLabel(episode).startsWith('Aired'),
       canSave: typeof data.restricted === 'boolean' && data.requestsOpen !== false }) : null;
     const optionsByEpisode = new Map();
+    const filmLead = series ? null : element('div',undefined,'playable-alternatives');
+    function updateFilmLead() {
+      if (!filmLead) return;
+      const chosen = playableFilmEdition(pager.episodes, pager.nextPage);
+      filmLead.hidden = !chosen.length;
+      filmLead.replaceChildren();
+      chosen.forEach((entry,i) => {
+        const part = chosen.length > 1 ? ' part ' + (i+1) : '';
+        filmLead.append(entry.directLink === true
+          ? plexChoice(() => pager.episodes.find(e => e.id === entry.id && e.directLink === true),
+            'Find' + part + ' in Plex')
+          : element('span', 'Playable in Plex' + part + ' (direct link unavailable)', 'muted'));
+      });
+    }
     view.refreshEpisodeRows = () => {
+      updateFilmLead();
       seriesRows?.refresh();
       for (const [episode, option] of optionsByEpisode) option.textContent = optionText(episode);
     };
@@ -214,7 +230,7 @@ export function createDetailEpisodeControls(view) {
         button.disabled = true;
         picker.disabled = true;
         try {
-          await checkAvailability(episode, result, () => { option.textContent = optionText(episode);filmLinks?.update(); });
+          await checkAvailability(episode, result, () => { option.textContent = optionText(episode);filmLinks?.update(); updateFilmLead(); });
         } finally {
           button.disabled = !picker.value;
           picker.disabled = false;
@@ -318,6 +334,10 @@ export function createDetailEpisodeControls(view) {
     if (seriesRows) advanced.append(...seriesRows.sections, supplemental);
     else advanced.append(element('summary', 'Film entries and extras'), check, supplemental);
     panel.insertBefore(alternatives, relatedHeading ?? null);
+    if (filmLead) {
+      updateFilmLead();
+      panel.insertBefore(filmLead, relatedHeading ?? null);
+    }
     panel.insertBefore(advanced, relatedHeading ?? null);
     if (pager.nextPage !== null) {
       const more = element('button', 'Show more episodes');
@@ -332,6 +352,7 @@ export function createDetailEpisodeControls(view) {
           const hadSelection = !!select.value;
           const hadSupplementalSelection = !!supplementalSelect.value;
           appendOptions(added.episodes, page);
+          updateFilmLead();
           syncGroups();
           if (!hadSelection && select.value) select.dispatchEvent(new Event('change'));
           if (!hadSupplementalSelection && supplementalSelect.value) supplementalSelect.dispatchEvent(new Event('change'));
