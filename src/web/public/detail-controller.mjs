@@ -631,7 +631,11 @@ export function createDetailController({
         const current = () => alive() && isEvidenceCurrent(revision) && !explicitRead;
         const id = item.anidbId;
         const relatedNodes = visibleCards(panel.querySelectorAll('.related-card[data-anidb-id]'),window.innerHeight,Infinity);
-        const ids = [id,...nextRelated([...new Set(relatedNodes.map(n=>Number(n.dataset.anidbId)))].filter(n=>n!==id),23)];
+        const selected=draft?.open() ? draft.selectedTitles().filter(n=>n!==id) : [];
+        const priority=selected.slice(0,20);
+        const remaining=[...new Set(relatedNodes.map(n=>Number(n.dataset.anidbId)))]
+          .filter(n=>n!==id&&!priority.includes(n));
+        const ids=[id,...priority,...nextRelated(remaining,23-priority.length)];
         const snapshot = await read('/api/catalogue/visible?view=title&ids='+ids.join(','));
         if (!current()) return;
         const status = snapshot.items.find(x=>x.anidbId===id)?.presence;
@@ -649,12 +653,16 @@ export function createDetailController({
         }
         // Compare exact episode membership too. One loss and one arrival
         // can cancel out in the aggregate count.
-        const signal = JSON.stringify(status);
+        const revisions=new Map(snapshot.items.map(entry=>[entry.anidbId,entry.presence?.revision]));
+        const signal = JSON.stringify([status,...priority.map(n=>[n,revisions.get(n)])]);
         const visible = visibleCards(panel.querySelectorAll('.episode-entry[data-episode-id]'),window.innerHeight,Infinity);
         const pages = new Set(visible.map(row=>pager.pageFor(Number(row.dataset.episodeId))));
         const later=[...pages].filter(n=>n>1);
-        const page = nextEpisodes(later.filter(n=>pageSignals.get(n)!==signal),1)[0] ?? 1;
-        if ((!deferred || draft?.open()) && signal === lastSignal && page === 1 && Date.now()-lastRosterRead < 300000) return;
+        const page = nextEpisodes(later.filter(n=>{
+          const last=pageSignals.get(n);
+          return last?.signal!==signal || Date.now()-last.at>=300000;
+        }),1)[0] ?? 1;
+        if ((!deferred || draft?.open() && draft.verified()) && signal === lastSignal && page === 1 && Date.now()-lastRosterRead < 300000) return;
         const path = '/api/catalogue/'+id;
         const before = pager.episodes.length;
         const aggregate = await read(path);
@@ -669,11 +677,12 @@ export function createDetailController({
         if (panel.querySelector('[data-saving="true"]')) return;
         if (draft?.open()) {
           deferred=true;
-          const detail={...aggregate,episodes:aggregate.episodes};
+          const detail=aggregate;
           // The open controller owns the draft. Rebuild the underlying page
           // after dismissal, even if no further availability signal arrives.
-          const accepted=await draft.reconcileOpen(detail,read,current);
+          const accepted=await draft.reconcileOpen(detail,read,current,revisions);
           if (current() && accepted && draft.open() && draft.verified()) {
+            pageSignals.set(page,{signal,at:Date.now()});
             lastSignal=signal;
             lastRosterRead=Date.now();
           }
@@ -683,7 +692,7 @@ export function createDetailController({
         if (structural) {
           const fresh = await replacementPager(aggregate,pager,
             n=>n===extra.page?extra:read(path+'?page='+n),current);
-          if (!fresh || !valid(aggregate,1) || panel.querySelector('[data-saving="true"]')) return;
+          if (!fresh || draft?.open() || !valid(aggregate,1) || panel.querySelector('[data-saving="true"]')) return;
           const restore = captureTitleView(panel,pager,fresh);
           const next = showDetail(item,franchise,0,{aggregate,pager:fresh,signal});
           const epoch = detailResponses.current();
@@ -702,7 +711,7 @@ export function createDetailController({
                 .every(key=>e[key]===next[key]);
           });
         lastSignal = signal;
-        pageSignals.set(page,signal);
+        pageSignals.set(page,{signal,at:Date.now()});
         if (unchanged) return;
         availabilityRevision++;
         applyEpisodeEvidence(aggregate,extra);

@@ -96,3 +96,55 @@ test('season growth keeps the selected seasons but requires review again',async(
   assert.match(x.find('.roster-change').textContent,/changed/);
   assert.deepEqual(x.opened,[]);
 });
+
+test('Manual review stays open on an unrelated edit and an in-flight save is never replayed',async()=>{
+  let release;
+  const calls=[];
+  const x=seriesFixture({releaseSearch:true,api:async(url,args)=>{
+    if(args?.method!=='POST')return {state:'extras',options:[special]};
+    calls.push(JSON.parse(args.body));
+    await new Promise(r=>{release=r});
+    throw Error('fixture stop');
+  }});
+  await x.find('.season-extras-trigger').click();
+  await settle();
+  const input=x.find('.season-extra-option').children[0];
+  input.checked=true;await input.emit('change');
+  await x.button('Manual Pick').click();
+  const review=x.find('.season-extra-manual-review');
+  assert.equal(review.hidden,false);
+  await x.controller.reconcileOpen(details(42),async()=>({state:'extras',options:[special]}),()=>true);
+  assert.equal(review.hidden,false);
+  await x.button('Save and choose release').click();
+  assert.equal(await x.controller.reconcileOpen(details(42),async()=>{},()=>true),false);
+  await x.button('Save and choose release').click();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].releaseMode,'manual');
+  assert.deepEqual(calls[0].extras,[{anidbId:42,episodeId:123}]);
+  release();await settle();
+  assert.equal(calls.length,1);
+});
+
+test('unrelated season changes check two related selections per turn and hold until complete',async()=>{
+  const entries=[42,43,44,45];
+  const x=seriesFixture({entries});
+  await x.selectAll();
+  const revisions=new Map(entries.map(id=>[id,'v1']));
+  const reads=[];
+  const read=path=>{
+    const id=Number(path.split('/').at(-1));reads.push(id);
+    return details(id);
+  };
+  const check=()=>x.controller.reconcileOpen(details(42),read,()=>true,revisions);
+  await check();
+  assert.deepEqual(reads,[43,44]);
+  assert.equal(x.controller.verified(),false);
+  await check();
+  assert.deepEqual(reads,[43,44,45]);
+  assert.equal(x.controller.verified(),true);
+  assert.deepEqual(x.controller.selectedTitles(),entries);
+  revisions.set(44,'v2');
+  await x.controller.reconcileOpen(details(42),()=>details(44,{regularSeason:{verified:1,total:1}}),()=>true,revisions);
+  assert.deepEqual(x.controller.selectedTitles(),[42,43,45]);
+  assert.match(x.find('.roster-change').textContent,/changed/);
+});

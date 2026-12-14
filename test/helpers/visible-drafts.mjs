@@ -22,6 +22,27 @@ export async function drafts({el,row,refresh,wait,advance,stats,set,extra}) {
   result.last=card(21).textContent;
   result.reads=stats()-start;
   result.same=original===card(21);
+  // Exercise an actual zoomed grid too, with three visible pages.
+  for(let i=1;i<=21;i++) delete card(i).getBoundingClientRect;
+  const grid=el(list);
+  document.body.style.zoom='0.15';
+  grid.style.gridTemplateColumns='repeat(10,minmax(0,1fr))';
+  const wide=n=>Array.from({length:41},(_,i)=>row(i+1,n));
+  set(wide(10));await update();
+  advance();el(list+' > button').click();
+  await wait('third page',()=>card(41));
+  grid.scrollIntoView({block:'start'});
+  const visible=n=>card(n).getBoundingClientRect().bottom>0 &&
+    card(n).getBoundingClientRect().top<innerHeight;
+  if(![1,21,41].every(visible))throw Error('zoom layout did not span three pages');
+  const img=card(21).querySelector('img');
+  const focus=card(21).querySelector('a');
+  focus.focus({preventScroll:true});
+  const y=scrollY;
+  set(wide(12));await update();
+  result.wide=[1,21,41].every(i=>card(i).textContent.includes('12/12'));
+  result.stable=scrollY===y&&document.activeElement===focus&&img===card(21).querySelector('img');
+  document.body.style.zoom='';
   extra(303);
   set([row(42,1)],1);
   location.hash='#/title/42';

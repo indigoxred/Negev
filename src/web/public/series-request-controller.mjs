@@ -424,6 +424,7 @@ export function createSeriesRequestController(detailView) {
   });
   action.addEventListener('close', () => {
     draftGeneration++;
+    validatedSeasons.clear();
     validating=false;
     reviewing = false;
     review.hidden = true;
@@ -698,7 +699,11 @@ export function createSeriesRequestController(detailView) {
   panel.append(action);
   // Keep the actual controls mounted. A response can never click submit,
   // and an unresolved identity or scope change cannot approve a request.
-  async function reconcileOpen(detail, read, current) {
+  const validatedSeasons=new Map();
+  function selectedTitles(){
+    return [...new Set([...selectedRows(),...extras.selected()].map(entry=>entry.anidbId))];
+  }
+  async function reconcileOpen(detail, read, current, revisions=new Map()) {
     if (!action.open || saving) return false;
     const generation=++draftGeneration;
     const live=()=>generation===draftGeneration && action.open && !saving &&
@@ -716,14 +721,30 @@ export function createSeriesRequestController(detailView) {
       if(!row)throw Error('Season unavailable');
       const scope=d=>JSON.stringify([d.releaseState,d.regularSeason,d.regularEpisodeGaps,
         d.episodes?.filter(e=>e.type==='Episode').map(e=>[e.id,e.number,e.availability,e.requestEligible])]);
+      // Refresh selected related seasons in bounded groups. Hold submission
+      // until each current revision has been checked for this dialog.
+      const pending=selectedRows().filter(r=>r!==row && revisions.has(r.anidbId) &&
+        (!validatedSeasons.has(r.anidbId) || validatedSeasons.get(r.anidbId)!==revisions.get(r.anidbId)));
+      let relatedChanged=false;
+      for(const target of pending.slice(0,2)){
+        const latest=await read('/api/catalogue/'+target.anidbId);
+        if(!live())return true;
+        if(latest?.state!=='details'||latest.anidbId!==target.anidbId||latest.kind!=='series'||
+            latest.restricted!==target.detail.restricted)throw Error('Season unavailable');
+        if(!selectedRows().includes(target))continue;
+        relatedChanged ||= scope(latest)!==scope(target.detail);
+        updateRow(target,latest);
+        relatedChanged ||= !eligible(target);
+        validatedSeasons.set(target.anidbId,revisions.get(target.anidbId));
+      }
       const selected=selectedRows().includes(row);
       const seasonChanged=selected && scope(row.detail)!==scope(detail);
       const keepExtras=selected && extras.selected().length && (!seasonRequestStatus(detail)?.selectable ||
         detail.futureEpisodesPaused || detail.futureEpisodesMonitored || detail.activeWatchRequestId>0);
       if (keepExtras) { extrasOnly=true; extras.keepExtrasOnly(); }
       updateRow(row,detail);
-      uncertain=false;
-      if (extrasChanged || seasonChanged || selected && !eligible(row)) {
+      uncertain=pending.length>2;
+      if (relatedChanged || extrasChanged || seasonChanged || selected && !eligible(row)) {
         reconfirm=true;
         reviewing=false;
         review.hidden=true;
@@ -733,6 +754,9 @@ export function createSeriesRequestController(detailView) {
           'The extras changed. Unavailable or remapped selections were cleared. Review the remaining choices.' :
           keepExtras ? 'The season is no longer requestable. Review the remaining extras.' :
           'The season’s episodes changed. Review the updated selection before confirming.';
+      } else if (uncertain) {
+        notice.hidden=false;
+        notice.textContent='Checking the remaining selected seasons before saving.';
       } else if (!reconfirm) notice.hidden=true;
     } catch {
       if(live()){
@@ -747,7 +771,7 @@ export function createSeriesRequestController(detailView) {
     }
     return true;
   }
-  return {refreshCapabilities:refresh, reconcileOpen, open:()=>action.open, verified:()=>!uncertain};
+  return {refreshCapabilities:refresh, selectedTitles, reconcileOpen, open:()=>action.open, verified:()=>!uncertain};
 }
 
 function validReceipt(group,root,includeSeason,identities) {
