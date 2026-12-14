@@ -1070,6 +1070,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             nextAir, scheduleState: watchingSchedules.status(item, nextAir),
             ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
             playableIds:availableEpisodeIds, directIds, displayEpisodeIds, linkRevision,
+            episodeNames:Object.fromEntries(roster.filter(ep=>requested.has(ep.id) &&
+              typeof ep.title==='string' && ep.title.trim() && ep.title.length<=300 &&
+              ep.title!==('Episode '+ep.number)).map(ep=>[ep.id,ep.title])),
             episodeLabels:Object.fromEntries([...labels].map(([id,number])=>[id,'Episode '+number])),
             ...(item.status==='held'&&availableEpisodeIds.length<item.episodeIds.length?{timing:progress.timing(item.id, availableEpisodeIds)}:{}),
             preferredWait:requests.getPreferredWait(item.id,checkedMs),

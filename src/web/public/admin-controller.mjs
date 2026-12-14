@@ -136,7 +136,9 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       for (const item of page.items) {
         const row = element('div', undefined, 'request-row');
         row.classList.add('operational-review-row');
-        const label = item.stage === 'release_rejected'
+        const label = item.reason === 'registry_no_matching_digest' && item.diagnostics?.nextDueMs
+          ? 'Waiting for AniDB registration · automatic retry scheduled'
+          : item.stage === 'release_rejected'
           ? 'Downloaded file rejected' : item.stage === 'removal_hold' ? 'Download removal needs confirmation' : item.stage === 'start_hold'
             ? 'Download start needs review' :
             item.stage === 'completion_interrupted'

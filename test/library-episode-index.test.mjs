@@ -215,3 +215,15 @@ for (const failure of ['invalid roster', 'invalid JSON', 'oversize body', 'body 
     assert.equal(await newWorker()(), 1);
   });
 }
+
+test('episode names for outstanding requests survive a roster restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'negev-request-labels-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const dbPath=join(dir,'library.sqlite');
+  const index=openLibraryEpisodeIndex(dbPath);
+  try { assert.ok(index.put(77,{kind:'series',episodeCount:1,episodes:[regular(333,1,'Homecoming')]},100)); }
+  finally { index.close(); }
+  const cold=openLibraryEpisodeIndex(dbPath,{now:()=>101});
+  try {assert.equal(cold.get(77).regularEpisodes[0].title,'Homecoming');}
+  finally {cold.close();}
+});

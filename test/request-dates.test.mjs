@@ -9,7 +9,11 @@ function fixture(item) {
     if (!nodes.has(id)) nodes.set(id, element());
     return nodes.get(id);
   };
-  const controller = createRequestController({ byId, element,
+  const controller = createRequestController({ byId, element:(...args)=>{
+      const node=element(...args);
+      Object.defineProperty(node,'childElementCount',{get:()=>node.children.length});
+      return node;
+    },
     state: { user: { id: 7, role: 'member' }, requestScope: 'mine', nextBeforeId: {} },
     sessionResponses: createResponseEpoch(),
     requestResponses: Object.fromEntries(['history', 'watching', 'preparing'].map(v => [v, createResponseEpoch()])),
@@ -60,4 +64,17 @@ test('epoch zero is a real creation timestamp', async () => {
   const f = fixture({ ...saved, createdMs: 0 });
   await f.controller.loadRequestView('history');
   assert.equal(f.byId('request-list').querySelector('time.request-date')?.dateTime, '1970-01-01T00:00:00.000Z');
+});
+
+test('a saved request keeps its date visible and moves check timestamps into details',async()=>{
+  const f=fixture({...saved,episodeIds:[1,2],playableIds:[1],directIds:[],
+    episodeLabels:{1:'Episode 1',2:'Episode 2'},episodeNames:{2:'Homecoming'},
+    timing:{checked:createdMs,stage:'Download verification'}});
+  await f.controller.loadRequestView('history');
+  const list=f.byId('request-list');
+  assert.match(list.querySelector('.request-details').textContent,/Last checked/);
+  assert.match(list.querySelector('.request-details').textContent,/Episode 2 · Homecoming/);
+  assert.doesNotMatch(list.querySelector('.request-heading').textContent,/Last checked/);
+  assert.match(list.querySelector('.request-heading').textContent,/1\/2 requested episodes playable/);
+  assert.equal(list.querySelector('.request-plex-link'),null);
 });
