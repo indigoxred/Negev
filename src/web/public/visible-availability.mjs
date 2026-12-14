@@ -107,6 +107,9 @@ export function createVisibleRefresh({state, api, browse, search, detail, epochs
         await detail.refreshVisibleDetail(read, current);
         return;
       }
+      // The previous Discover grid remains mounted until its replacement arrives.
+      if (view === 'discover' && document.getElementById('search-results-section').hidden &&
+          !browse.discoverReady()) return;
       const nodes = visibleCards(document.querySelectorAll(view === 'airing'
         ? '#airing-season-list .tracked-title, #airing-list .tracked-title'
         : '#season-list .tracked-title, #results .tracked-title'));
