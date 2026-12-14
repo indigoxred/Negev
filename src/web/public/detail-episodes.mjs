@@ -85,7 +85,7 @@ export function createDetailEpisodeControls(view) {
             : 'Playable in Plex' : 'No current Plex match for this entry.';
       } catch {
         if (current()) result.textContent = 'Availability check is temporarily unavailable';
-      }
+      } finally { view.endExplicitEvidence?.(revision); }
     };
     const saveEpisode = async (episode, selection, description) => {
       if (!isCurrentDetail() || !state.user) return;

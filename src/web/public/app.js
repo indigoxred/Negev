@@ -210,6 +210,7 @@ window.addEventListener('resize', () => {
 });
 
 function renderRoute() {
+  liveAvailability.cancel();
   client.cancelSupersededCatalogueReads?.();
   if (!state.user) return;
   const route = parseConsumerRoute(location.hash);
@@ -732,11 +733,19 @@ const session = createSessionController({
 });
 const { showSession, clearWorkspace, refreshSession } = session;
 mountManagement({api,sessionResponses,byId,clearWorkspace,message});
+import { createVisibleRefresh } from './visible-availability.mjs';
+const liveAvailability = createVisibleRefresh({state,api,browse,search,detail,document,window,location,
+  epochs:[sessionResponses,libraryResponses,seasonalResponses,airingResponses,airingSeasonResponses]});
+setInterval(() => liveAvailability.tick(false), 45000);
+window.addEventListener('scroll', liveAvailability.scroll, {passive:true});
 const startupDiagnostics = createStartupDiagnostics();
 void refreshSession().finally(() => startupDiagnostics.finish(state.user ? 'signed_in' :
   byId('auth').hidden ? 'retry' : 'signed_out'));
 setInterval(() => session.refreshVisibleSession(), 60_000);
-document.addEventListener('visibilitychange', () => session.refreshVisibleSession());
+document.addEventListener('visibilitychange', () => {
+  void session.refreshVisibleSession();
+  liveAvailability.visibility();
+});
 const loadedClientRevision = document.querySelector(
   'meta[name="negev-client-revision"]')?.content;
 let checkingClientRevision = false;

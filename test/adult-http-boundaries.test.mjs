@@ -13,7 +13,7 @@ const rawGet=(port,path,headers)=>new Promise((resolve,reject)=>{
 async function fixture(run) {
  let allowed=false, valid=true; const classes=new Map([[1,false],[2,true],[3,null]]);
  const user=()=>({id:7,username:'Viewer',role:'admin',adultAllowed:allowed,sessionVersion:1});
- const accounts={getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[]}),authenticate:async()=>user(),getSessionUser:()=>valid?user():null,getActiveUser:({userId})=>userId===7?user():{id:8,adultAllowed:false},registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false};
+ const accounts={getAiringPreferences:()=>({mode:'all',trackedAnidbIds:[]}),authenticate:async()=>user(),getSessionUser:({userId})=>valid&&userId===7?user():null,getActiveUser:({userId})=>userId===7?user():{id:8,adultAllowed:false},registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false};
  const items=[1,2,3].map(anidbId=>({anidbId,title:`SECRET-${anidbId}`,relation:'sequel',id:anidbId,requesterId:7,status:'held',canCancel:true,kind:'series',episodeIds:[10],progress:{state:'saved',targetCount:1,publicAvailability:'unverified'},state:'held',reason:'pending',nowMs:1}));
  const selection={search:async()=>({state:'candidates',items:[{title:'SECRET-release'}]}),snapshot:()=>null,context:async()=>({title:'SECRET-context'}),begin:()=>({state:'updated'})};
  const submissions=[]; const gate={refresh:async()=>({state:'ready'}),status:()=> 'eligible'};
@@ -25,6 +25,7 @@ async function fixture(run) {
  readPoster:async()=>({state:'image',type:'image/jpeg',bytes:Buffer.from('SECRET-image')}),readPosterTitle:async()=>2,
  getTitleCheck:async()=>({state:'done',generation:1,totalCount:1,checkedCount:1,recentAvailableCount:1}),observePublicTarget:async()=>({state:'available'}),releaseSelection:selection};
  options.releasePreviews={selection,access:(previewId,userId)=>previewId==='synthetic-preview'&&userId===7?1:null,readRequest:id=>items[id-1],command:(_previewId,_userId,body)=>selection.inspect(1,body.token)};
+ options.readVisiblePresence=anidbId=>({anidbId,presence:{state:'in_library',verifiedEpisodeCount:1}});
  const app=await buildUserApp(options);
  try {const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Viewer',password:'long-passphrase'}});const cookie=login.headers['set-cookie'].split(';')[0];const session=await app.inject({url:'/api/session',headers:{cookie}});await run({app,headers:{cookie,origin,'x-negev-csrf':session.json().csrfToken},classes,selection,options,gate,submissions,items,allow:value=>{allowed=value},revoke:()=>{valid=false}});}finally{await app.close();}
 }
@@ -207,4 +208,19 @@ test('the same completed request keeps safe lifecycle history while its title is
   const item=result.json();assert.equal(item.progress.oneTimeAcquisitionComplete,true);
   assert.equal(item.metadataHidden===true,!visible);if(!visible)assert.equal(result.body.includes('SECRET-2'),false);
  }
+}));
+
+test('visible coverage is bounded, private and subject to current account classification',()=>fixture(async({app,headers,allow,revoke})=>{
+  const url='/api/catalogue/visible?view=discover&ids=1,2,3';
+  assert.equal((await app.inject({url})).statusCode,401);
+  for(const ids of ['0','1,1','2147483648','1,2,x',Array.from({length:25},(_,i)=>i+1).join(',')])
+    assert.equal((await app.inject({url:'/api/catalogue/visible?view=discover&ids='+ids,headers})).statusCode,400);
+  const visible=await app.inject({url,headers});
+  assert.equal(visible.statusCode,200);
+  assert.equal(visible.headers['cache-control'],'no-store');
+  assert.deepEqual(visible.json().items.map(x=>x.anidbId),[1]);
+  allow(true);
+  assert.equal((await app.inject({url,headers})).json().items.length,3);
+  revoke();
+  assert.equal((await app.inject({url,headers})).statusCode,401);
 }));

@@ -1,3 +1,4 @@
+import { visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
 import { catalogueAvailability } from './card-availability.mjs';
 import { observeCatalogueContinuation, createCataloguePrefetchBudget } from './search-pages.mjs';
 import { parseConsumerRoute, titleRoute, seasonRoute } from './consumer-route.mjs';
@@ -50,7 +51,7 @@ export function createBrowseController({
       const item = state.searchItems.get(originId);
       const anchor = card?.querySelector('.catalogue-card-note');
       if (item && anchor) void api(`/api/catalogue/${originId}/presence`).then(presence => {
-        if (!list.contains(card) || saved.route !== location.hash || saved.visibility !== visibility() ||
+        if (item !== state.searchItems.get(originId) || !list.contains(card) || saved.route !== location.hash || saved.visibility !== visibility() ||
             !sessionResponses.isCurrent(saved.session) || saved.userId !== state.user?.id ||
             !['in_library','unknown'].includes(presence?.state)) return;
         card.querySelector('.presence')?.remove();
@@ -92,7 +93,7 @@ export function createBrowseController({
     const coverage=available?catalogueAvailability({state:'in_library',
       verifiedEpisodeCount:item.verifiedEpisodeCount??item.libraryPresence?.verifiedEpisodeCount,
       regularCoverage:item.regularCoverage??item.libraryPresence?.regularCoverage},item.releaseStatus):null;
-    if(badge){const label=element('span',coverage?.text??badge,`badge ${coverage?.state==='partial'?'partial':coverage?.state==='unknown'?'unknown':available?'ready':'unknown'}`);
+    if(badge){const label=element('span',coverage?.text??badge,`badge live-coverage ${coverage?.state==='partial'?'partial':coverage?.state==='unknown'?'unknown':available?'ready':'unknown'}`);
       copy.append(label);}
     if (item.rating) {
       const members = new Intl.NumberFormat('en', { notation: 'compact',
@@ -239,6 +240,57 @@ export function createBrowseController({
     browsePageObservers[view] = { observer, marker };
   }
 
+  let libraryReading = 0;
+  async function refreshVisibleLibrary(read, alive) {
+    const saved = libraryWindow;
+    if (!saved || libraryReading || libraryRefresh || saved.partial || !state.libraryLoaded ||
+        saved.route !== location.hash || saved.userId !== state.user?.id ||
+        saved.session !== sessionResponses.current()) return;
+    const list = byId('library-list');
+    const all = [...list.querySelectorAll('.tracked-title')];
+    const visible = visibleCards(all);
+    const start = Math.max(0, all.indexOf(visible[0]) - (saved.seekBack ?? 2));
+    const after = start ? Number(all[start-1].dataset.anidbId) : 0;
+    const params = new URLSearchParams({sort:saved.sort, filter:saved.filter, live:'1'});
+    if (after) params.set('afterAnidbId', String(after));
+    if (saved.hideAdult) params.set('hideAdult','true');
+    let page;
+    try { page = await read('/api/library?' + params); }
+    catch (error) {
+      // A sorted cursor can itself leave the Library. Seek from a nearby
+      // surviving predecessor on the next turn instead of retrying it forever.
+      if (alive() && start && saved.sort !== 'id' && error.status === 503)
+        saved.seekBack = Math.min(18, (saved.seekBack ?? 2) + 1);
+      throw error;
+    }
+    saved.seekBack = 2;
+    if (!alive() || libraryWindow !== saved || libraryReading ||
+        page.classificationStatus === 'partial' || !Array.isArray(page.items) ||
+        !Object.hasOwn(page,'nextAfterAnidbId')) return;
+    const marker = list.querySelector('.library-page-marker');
+    const old = all.slice(start);
+    const end = page.nextAfterAnidbId === null;
+    // Never amputate a retained tail on an inconsistent or partial page.
+    if (end && old.length > 40) return;
+    const tail = end || old.length <= 20;
+    reconcileSlice({list,old,items:page.items,all,end,before:marker,
+      make: item => trackedCard(discoveryCard(item,item.type || '', 'In library',true),item),
+      patch(node,item) {
+        patchBadge(node,{ ...item,state:'in_library' },item);
+        state.searchItems.set(item.anidbId,{...state.searchItems.get(item.anidbId),...item});
+      }});
+    if (list.querySelector('.tracked-title')) list.querySelector('.empty-state')?.remove();
+    else if (end && !list.querySelector('.empty-state')) list.append(element('p',
+      'Nothing is confirmed available here yet. Try searching the catalogue.','empty-state'));
+    if (tail && (end || !list.querySelector('.tracked-title') ||
+        Number([...list.querySelectorAll('.tracked-title')].at(-1)?.dataset.anidbId) === page.nextAfterAnidbId)) {
+      state.libraryAfter = saved.nextAfter = page.nextAfterAnidbId;
+      saved.tailId = saved.nextAfter ?? page.items.at(-1)?.anidbId ?? after;
+      if (end) { stopLibraryPageObserver(); marker?.remove(); }
+      else if (!marker) appendLibraryPageMarker(list);
+    }
+  }
+
   async function loadLibrary(append = false, continuation = null,
     { fromTitle = false, originId, retryPages = 1, freshNavigation = false, fromSearch = false } = {}) {
     if (libraryRefresh?.current()) {
@@ -263,6 +315,7 @@ export function createBrowseController({
     const previous = freshNavigation ? null : retained;
     if (append && (!previous || previous.partial || state.libraryAfter == null)) return;
     const epoch = libraryResponses.invalidate();
+    libraryReading = epoch;
     const current = () => sessionResponses.isCurrent(session) &&
       libraryResponses.isCurrent(epoch) && state.user?.id === userId &&
       state.user?.adultAllowed === adultAllowed &&
@@ -416,6 +469,7 @@ export function createBrowseController({
         continuation?.showError();
       }
     } finally {
+      if (libraryReading === epoch) libraryReading = null;
       if (refresh && libraryRefresh === refresh) {
         libraryRefresh = null;
         if (refresh.loadMore && current()) nextPage?.(true);
@@ -1082,7 +1136,10 @@ export function createBrowseController({
       state.searchItems.set(item.anidbId, item);
       location.hash = titleRoute(item.anidbId);
     });
-    return trackedCard(button, item);
+    const wrapper = trackedCard(button, item);
+    wrapper.dataset.weeklyNumber = String(item.episodeNumber);
+    wrapper.dataset.requested = String(Boolean(item.requested));
+    return wrapper;
   }
 
   async function loadWeeklySchedule(current, refreshWeekly, preserve = false) {
@@ -1157,5 +1214,5 @@ export function createBrowseController({
   };
   function handleWeeklyJump(){const heading=byId('weekly-title');heading.focus({preventScroll:true});heading.scrollIntoView({block:'start',behavior:'auto'});}
 
-  return { handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
+  return { refreshVisibleLibrary, handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
 }
