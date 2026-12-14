@@ -1,5 +1,6 @@
 import { libraryBrowse } from './library-browse.mjs';
 import { createHash } from 'node:crypto';
+const presenceDigest = ids => createHash('sha256').update(JSON.stringify(ids)).digest('base64url');
 import { closeInOrder } from '../runtime/close-in-order.mjs';
 import { createAcquisitionAccess } from '../acquisition/acquisition-access.mjs';
 import { queueCompositeObservation } from '../availability/queue-composite-observation.mjs';
@@ -1101,8 +1102,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const entries=fileProofs.destinations(target).filter(row=>sections.has(row.libraryId));
         return entries.length?{server,entries:entries.map(e=>e.keys)}:null;
       },
-      searchTitles: async ({ query, page,libraryOnly }) => {
-        await plexObserver?.ensureScope();
+      searchTitles: async ({ query, page,libraryOnly,live }) => {
+        const scope = await plexObserver?.ensureScope();
+        if (live && scope?.state !== 'ready') return {state:'unavailable'};
         const withPublicPresence = (result) => {
           if (result?.state !== 'results' || !Array.isArray(result.items)) {
             return result;
@@ -1124,7 +1126,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
               verifiedLibraryPresence: libraryPresenceForTitle(item.anidbId) };
           }) };
         };
-        const sourceStatus = await titleSource?.refresh();
+        const sourceStatus = live && titleSource ? {state:'ready'} : await titleSource?.refresh();
         if (sourceStatus?.state === 'ready' || sourceStatus?.state === 'stale') {
           const result = titleSource.search({ query, page,...(libraryOnly?{allowedIds:new Set(fileProofs?.getCurrentTitleIds()??[])}:{}) });
           return sourceStatus.state === 'stale'
@@ -1144,14 +1146,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return withPublicPresence({ ...result, catalogueSource: 'shoko_cache' });
       },
       listLibraryTitles: plexObserver && fileProofs ?
-        async ({ afterAnidbId, limit, sort='id', filter='all' }) => {
+        async ({ afterAnidbId, limit, sort='id', filter='all', live=false }) => {
           // Demand renewal keeps saved evidence usable without periodic workers.
           // Account/configuration reads do not wait for this public boundary.
-          await plexObserver.ensureScope();
+          const scope = await plexObserver.ensureScope();
+          if (live && scope.state !== 'ready') return {state:'unavailable'};
           // Title artwork and names are optional display data. A temporary
           // AniDB outage must not hide already verified public Plex files.
-          await titleSource?.loadLocal();
-          void titleSource?.refresh().catch(() => {});
+          if (!live) {
+            await titleSource?.loadLocal();
+            void titleSource?.refresh().catch(() => {});
+          }
           const asOf=today();
           const page = sort==='id' && filter==='all' ? fileProofs.listCurrentTitles({afterAnidbId,limit})
             : libraryBrowse({afterAnidbId,limit,sort,filter,evidence:fileProofs.browseEvidence(),
@@ -1407,6 +1412,27 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             directPresentation: directStatus.presentation,
             title, file: acquisitionProofs.get(episode.id) ?? file }) };
         }) };
+      },
+      readVisiblePresence(anidbId, view) {
+        const durable = view === 'airing';
+        const ids = durable ? new Set(fileProofs?.getRecentAvailableIds({anidbId}) ?? [])
+          : publicAvailableIdsForTitle(anidbId, now());
+        const index = ids.size ? libraryCardIndex(anidbId) : null;
+        const presence = {state: ids.size ? 'in_library' : 'unknown',
+          verifiedEpisodeCount: ids.size,
+          regularCoverage: index ? cachedRegularCoverage({index,verifiedIds:ids,asOf:today()}) : undefined};
+        if (durable) {
+          const roster = index?.regularEpisodes ?? [];
+          const unique = new Map();
+          for (const ep of roster) {
+            const n = Number(ep.number);
+            unique.set(n, unique.has(n) ? null : ep.id);
+          }
+          presence.playableNumbers = [...unique].filter(([n,id]) =>
+            Number.isSafeInteger(n) && ids.has(id)).map(([n])=>n).slice(0,1000);
+        }
+        if (view === 'title') presence.revision = presenceDigest([...ids].sort((a,b)=>a-b));
+        return {anidbId,presence};
       },
       readCataloguePresence: anidbId => publicPresenceForTitle(anidbId, now()),
       readRequestKind: async ({ anidbId }) => {

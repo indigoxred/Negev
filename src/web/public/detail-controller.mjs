@@ -1,3 +1,5 @@
+import { visibleCards } from './visible-availability.mjs';
+import { catalogueAvailability } from './card-availability.mjs';
 import { createInstallmentRequestControls } from './detail-installment-request.mjs';
 import { regularEpisodeGapLabel } from './season-request-selection.mjs';
 import { createDetailEpisodeControls } from './detail-episodes.mjs';
@@ -219,7 +221,9 @@ export function createDetailController({
     return summary;
   }
 
+  let visibleDetail;
   async function showDetail(item, franchise = null, refreshAttempt = 0) {
+    visibleDetail = null;
     validatedTabTitle=null;document.title='Negev · Title';
     const previousAction = state.selected === item.anidbId ? activePendingAction : null;
     if (detailPollTimer !== null) clearTimeout(detailPollTimer);
@@ -414,6 +418,7 @@ export function createDetailController({
         state.detailHydrationQueued.delete(item.anidbId);
       }
       const pager = data.state === 'detail_pending' ? null : createEpisodePager(data);
+      let explicitRead = false;
       let availabilityRevision = 0;
       let refreshEpisodeRows = () => {};
       const isEvidenceCurrent = revision => isCurrentDetail() && availabilityRevision === revision;
@@ -428,6 +433,7 @@ export function createDetailController({
           if (entry?.type !== target.type || entry.number !== target.number) continue;
           target.availability = entry.availability;
           target.availabilityNote = entry.availabilityNote;
+          target.directLink = entry.directLink;
           target.airDate = entry.airDate;
           target.requestReleaseDate = entry.requestReleaseDate;
           target.requestEligible = entry.requestEligible;
@@ -605,13 +611,74 @@ export function createDetailController({
       createDetailEpisodeControls({
         set locateEpisode(value) {locateEpisode=value;},
         api, currentAcquisitionNotice, data, element, isCurrentDetail, item, loadRequests, message, notReleased, pager, panel, relatedHeading, refreshAvailabilitySummary, refreshEpisodeEvidence, requestKeys, state,
-        beginExplicitEvidence: () => ++availabilityRevision, isEvidenceCurrent,
+        beginExplicitEvidence: () => { explicitRead = true; return ++availabilityRevision; },
+        endExplicitEvidence: revision => { if (revision === availabilityRevision) { explicitRead = false; availabilityRevision++; } }, isEvidenceCurrent,
         set refreshEpisodeRows(value) { refreshEpisodeRows = value; },
         get filmChoiceSelect() { return filmChoiceSelect; }, set filmChoiceSelect(value) { filmChoiceSelect = value; },
         get refreshRequestAction() { return refreshRequestAction; }, set refreshRequestAction(value) { refreshRequestAction = value; },
         get refreshSelectedRequestAction() { return refreshSelectedRequestAction; }, set refreshSelectedRequestAction(value) { refreshSelectedRequestAction = value; },
         get loadNextEpisodePage() { return loadNextEpisodePage; }, set loadNextEpisodePage(value) { loadNextEpisodePage = value; }
       });
+      let lastSignal;
+      const pageSignals = new Map();
+      visibleDetail = async (read, alive) => {
+        if (!isCurrentDetail() || explicitRead || !pager || notReleased) return;
+        const revision = availabilityRevision;
+        const current = () => alive() && isEvidenceCurrent(revision) && !explicitRead;
+        const id = item.anidbId;
+        const relatedNodes = visibleCards(panel.querySelectorAll('.related-card[data-anidb-id]'));
+        const ids = [...new Set([id,...relatedNodes.map(n=>Number(n.dataset.anidbId))])].slice(0,24);
+        const snapshot = await read('/api/catalogue/visible?view=title&ids='+ids.join(','));
+        if (!current()) return;
+        const status = snapshot.items.find(x=>x.anidbId===id)?.presence;
+        if (!status) return;
+        for (const node of relatedNodes) {
+          const related = snapshot.items.find(x=>x.anidbId===Number(node.dataset.anidbId));
+          const label = node.querySelector('.related-presence');
+          if (!related || !label || label.textContent === 'Not yet released') continue;
+          const badge = catalogueAvailability(related.presence);
+          const text = badge?.text ?? 'No verified Plex match';
+          if (text !== label.textContent) {
+            label.textContent = text;
+            label.className = 'related-presence '+(badge?.state ?? 'unconfirmed');
+          }
+        }
+        // Compare exact episode membership too. One loss and one arrival
+        // can cancel out in the aggregate count.
+        const signal = JSON.stringify(status);
+        const visible = visibleCards(panel.querySelectorAll('.episode-entry[data-episode-id]'));
+        const pages = new Set(visible.map(row=>pager.pageFor(Number(row.dataset.episodeId))));
+        const page = [...pages].find(n=>n>1 && pageSignals.get(n)!==signal) ?? 1;
+        if (signal === lastSignal && page === 1) return;
+        const path = '/api/catalogue/'+id;
+        const aggregate = await read(path);
+        if (!current() || !matchingEvidencePage(aggregate,1)) return;
+        const extra = page === 1 ? aggregate : await read(path+'?page='+page);
+        if (!current() || !matchingEvidencePage(extra,page)) return;
+        const updates = new Map([...aggregate.episodes,...extra.episodes].map(e=>[e.id,e]));
+        if (pager.episodes.some(e=>{
+          const next = updates.get(e.id);
+          return [1,page].includes(pager.pageFor(e.id)) &&
+            (!next || e.type!==next.type || e.number!==next.number);
+        })) return;
+        const unchanged = ['regularSeason','regularSchedule','regularEpisodeGaps','savedRegularSeason',
+          'savedRegularSchedule','libraryPresence'].every(key=>JSON.stringify(data[key])===JSON.stringify(aggregate[key])) &&
+          pager.episodes.every(e=>{
+            const next=updates.get(e.id);
+            return !next || !e.availabilityRefreshFailed &&
+              ['availability','availabilityNote','directLink','airDate','requestReleaseDate','requestEligible']
+                .every(key=>e[key]===next[key]);
+          });
+        lastSignal = signal;
+        pageSignals.set(page,signal);
+        if (unchanged) return;
+        availabilityRevision++;
+        applyEpisodeEvidence(aggregate,extra);
+        refreshEpisodeRows();
+        refreshAvailabilitySummary();
+        refreshRequestAction();
+        refreshSelectedRequestAction();
+      };
       if (typeof data.restricted !== 'boolean') {
         panel.insertBefore(element('p',
           'This title is not requestable until its catalogue status is verified.', 'muted'), relatedHeading);
@@ -683,5 +750,5 @@ export function createDetailController({
       void displayRead.then((display) => renderDisplay(display, item.title));
     }
   }
-  return { showDetail,refreshTitlePreference, refreshCapabilities(){requestCapabilities?.refreshCapabilities?.();}, invalidate() { validatedTabTitle=null;requestCapabilities=null;activePendingAction=null; detailResponses.invalidate(); if (detailPollTimer !== null) clearTimeout(detailPollTimer); detailPollTimer = null; } };
+  return { refreshVisibleDetail: (...args) => visibleDetail?.(...args), showDetail,refreshTitlePreference, refreshCapabilities(){requestCapabilities?.refreshCapabilities?.();}, invalidate() { visibleDetail=null; validatedTabTitle=null;requestCapabilities=null;activePendingAction=null; detailResponses.invalidate(); if (detailPollTimer !== null) clearTimeout(detailPollTimer); detailPollTimer = null; } };
 }

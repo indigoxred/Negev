@@ -72,7 +72,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   readPoster, readPosterTitle, readCataloguePoster, artworkPressure, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget, readRequestKind,
-  startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget, readCataloguePresence,
+  startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget, readCataloguePresence, readVisiblePresence,
   probeRequestTargets, releaseSelection, releasePreviews,
   readImportActivity,
   listOperationalReview, reviewOperationalItem, deleteAccount,
@@ -455,7 +455,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     const history = route === '/api/requests' || route === '/api/request-preparations' ||
       route === '/api/admin/review';
     const library = route === '/api/library';
-    const listing = history || library || route === '/api/airing' ||
+    const listing = history || library || route === '/api/catalogue/visible' || route === '/api/airing' ||
       route === '/api/seasons' || route === '/api/catalogue/:id/related';
     const hideLibraryAdult = library && request.query.hideAdult === 'true';
     const listingUser = listing ? currentUser(request) : null;
@@ -738,7 +738,8 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     const raw = request.query.afterAnidbId;
     const {sort='id', filter='all'}=request.query;
     if (!['id','alpha','recent'].includes(sort) || !['all','complete','partial','airing','film','series','ova','ona'].includes(filter) ||
-        Object.keys(request.query).some(key=>!['afterAnidbId','hideAdult','sort','filter'].includes(key)) ||
+        Object.keys(request.query).some(key=>!['afterAnidbId','hideAdult','sort','filter','live'].includes(key)) ||
+        request.query.live !== undefined && request.query.live !== '1' ||
         request.query.hideAdult !== undefined && request.query.hideAdult !== 'true' ||
         raw !== undefined && (typeof raw !== 'string' ||
           !/^(0|[1-9]\d*)$/.test(raw))) {
@@ -752,7 +753,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       return reply.code(503).send({ error: 'Library browse unavailable' });
     }
     let page;
-    try { page = await listLibraryTitles({ afterAnidbId, limit: 20, ...(sort!=='id'||filter!=='all'?{sort,filter}:{}) }); }
+    try { page = await listLibraryTitles({ afterAnidbId, limit: 20, ...(request.query.live ? {live:true} : {}), ...(sort!=='id'||filter!=='all'?{sort,filter}:{}) }); }
     catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Library browse unavailable' }); }
     if (page?.state !== 'current_proofs' || !Array.isArray(page.items) ||
         page.items.length > 20 ||
@@ -947,13 +948,14 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     }
     const { q, page: rawPage } = request.query;
     const page = rawPage === undefined ? 1 : Number(rawPage);
-    if (Object.keys(request.query).some((key) => !['q', 'page','library'].includes(key)) ||
+    if (Object.keys(request.query).some((key) => !['q', 'page','library','live'].includes(key)) ||
+        request.query.live!==undefined && (request.query.live!=='1'||request.query.library!=='1') ||
         (request.query.library!==undefined&&request.query.library!=='1') ||
         typeof q !== 'string' || q.trim().length < 1 || q.trim().length > 120 || /[\x00-\x1f\x7f]/.test(q) ||
         !Number.isSafeInteger(page) || page < 1 || page > 1000) {
       return reply.code(400).send({ error: 'Invalid search' });
     }
-    const result = await searchTitles({ query: q.trim(), page,...(request.query.library?{libraryOnly:true}:{}) });
+    const result = await searchTitles({ query: q.trim(), page,...(request.query.live?{live:true}:{}),...(request.query.library?{libraryOnly:true}:{}) });
     if (result.state !== 'results' || !titleRegistry.observe(result)) {
       return reply.code(503).send({ error: 'Catalogue unavailable' });
     }
@@ -1014,6 +1016,25 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     reply.header('Cache-Control', 'private, max-age=3600');
     reply.type('image/jpeg');
     return result.bytes;
+  });
+  // Card reads use the same final session and restricted listing projection as
+  // Discover. They never enqueue a Plex check or open a catalogue provider.
+  app.get('/api/catalogue/visible', { preHandler: requireUser,
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+  async (request, reply) => {
+    const { ids, view } = request.query;
+    if (typeof ids !== 'string' || ids.length > 263 ||
+        !['discover','airing','title'].includes(view) ||
+        Object.keys(request.query).length !== 2) {
+      return reply.code(400).send({error:'Invalid visible titles'});
+    }
+    const list = ids.split(',');
+    if (list.length > 24 || new Set(list).size !== list.length ||
+        list.some(id => !/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647)) {
+      return reply.code(400).send({error:'Invalid visible titles'});
+    }
+    if (!readVisiblePresence) return reply.code(503).send({error:'Availability unavailable'});
+    return { items: list.map(id => readVisiblePresence(Number(id), view)) };
   });
   app.get('/api/catalogue/:id/presence', { preHandler: requireUser,
     config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },

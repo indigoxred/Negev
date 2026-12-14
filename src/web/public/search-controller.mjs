@@ -1,3 +1,4 @@
+import { visibleCards, reconcileSlice, patchBadge } from './visible-availability.mjs';
 import { createSearchPager } from './search-pages.mjs';
 import { createAdultSearchVerifier } from './adult-search-visibility.mjs';
 import { hideChineseProduction } from './chinese-visibility.mjs';
@@ -57,6 +58,7 @@ export function createSearchController({
               (entry?.englishTitle!==item?.englishTitle)) {
             const focused = document.activeElement === node || node.contains?.(document.activeElement);
             const replacement = searchResultCard(entry, inLibrary);
+            if (node.dataset.resultPage) replacement.dataset.resultPage = node.dataset.resultPage;
             node.replaceWith(replacement);
             if (focused) replacement.focus({ preventScroll: true });
             continue;
@@ -117,12 +119,16 @@ export function createSearchController({
       results.replaceChildren(element('p', 'Searching…', 'muted'));
     }
     const readPage = (page = 1) => api(`/api/catalogue/search?q=${encodeURIComponent(query)}${libraryOnly?'&library=1':''}${page === 1 ? '' : `&page=${page}`}`);
+    const pageByTitle = new Map();
+    const remember = page => page.items.forEach(x=>pageByTitle.set(x.anidbId,page.page));
     const appendItems = (items) => {
       for (const item of items) {
         const known = state.searchItems.get(item.anidbId);
         const entry = { ...item, adult: item.title ? item.adult ?? known?.adult : undefined };
         state.searchItems.set(item.anidbId, entry);
-        results.append(searchResultCard(entry, inLibrary));
+        const node = searchResultCard(entry, inLibrary);
+        if (inLibrary && node.dataset) node.dataset.resultPage = String(pageByTitle.get(item.anidbId) ?? 1);
+        results.append(node);
       }
       updateChineseSearchNotice(results);
       void classifySearchCards(token);
@@ -145,6 +151,7 @@ export function createSearchController({
           }
           button.remove();
           resultWindow.pages++;
+          remember(page);
           appendItems(appended.items);
           restoreRoutePosition();
           addMore(resultWindow);
@@ -185,6 +192,7 @@ export function createSearchController({
         if (!current()) return;
         if (pager.append(page).state !== 'appended') throw new Error('Search results changed. Try again.');
         originFound ||= page.items.some(item => item.anidbId === originId);
+        remember(page);
         resultWindow.pages++;
       }
       if (followOrigin && !originFound && pager.nextPage !== null) {
@@ -198,9 +206,49 @@ export function createSearchController({
       const items = pager.items;
       if (items.length === 0) results.append(element('p', pager.nextPage === null
         ? 'No matching anime titles found. Try another name or browse the catalogue.'
-        : 'The first results are hidden for your account. Show more to keep looking.', 'muted'));
+        : 'The first results are hidden for your account. Show more to keep looking.', 'muted search-empty'));
       appendItems(items);
       results.dataset.complete = 'true';
+      resultWindow.refreshVisible = async (read, alive) => {
+        if (resultWindow.more?.disabled || !libraryOnly || results.dataset.query !== query) return;
+        const all = [...results.querySelectorAll('.tracked-title')];
+        const visible = visibleCards(all);
+        const pageNumber = Number(visible[0]?.dataset.resultPage || 1);
+        const count = resultWindow.pages;
+        const page = await read('/api/catalogue/search?q='+encodeURIComponent(query)+
+          '&library=1&live=1&page='+pageNumber);
+        if (!alive() || resultWindow !== searchWindows.get(true) ||
+            resultWindow.pages !== count || resultWindow.more?.disabled ||
+            page.state !== 'results' || page.page !== pageNumber || !Array.isArray(page.items)) return;
+        const old = all.filter(n => Number(n.dataset.resultPage) === pageNumber);
+        const before = old.at(-1)?.nextElementSibling ?? resultWindow.more;
+        const tag = node => {node.dataset.resultPage = String(pageNumber); return node;};
+        reconcileSlice({list:results,old,all,before,end:true,items:page.items,
+          make(item) {
+            state.searchItems.set(item.anidbId,item);
+            return tag(searchResultCard(item,true));
+          },
+          patch(node,item) {
+            if (!item.title) return;
+            patchBadge(node,item.verifiedLibraryPresence,item);
+            state.searchItems.set(item.anidbId,item);
+          }});
+        if (page.items.length) results.querySelector('.muted.search-empty')?.remove();
+        else if (!page.total && !results.querySelector('.search-empty'))
+          results.append(element('p','No matching anime titles found.','muted search-empty'));
+        if (page.total !== resultWindow.total) {
+          resultWindow.total = page.total;
+          message(page.total+' verified Library results.');
+        }
+        if (count === 1) {
+          resultWindow.pager = createSearchPager(page);
+          if (resultWindow.pager.nextPage === null) {
+            resultWindow.more?.remove();
+            resultWindow.more = null;
+          } else if (!resultWindow.more) addMore(resultWindow);
+        }
+        if (page.items.some(x=>!x.title)) void classifySearchCards(token);
+      };
       searchWindows.set(inLibrary, resultWindow);
       addMore(resultWindow);
       restoreRoutePosition();
@@ -230,7 +278,7 @@ export function createSearchController({
     event.preventDefault();
     return navigateSearch(byId('query').value.trim(), parseConsumerRoute(location.hash).page === 'library');
   };
-  return { classifySearchCards, submitInlineSearch, handleSearchSubmit,
+  return { refreshVisibleLibrarySearch: (...args) => searchWindows.get(true)?.refreshVisible?.(...args), classifySearchCards, submitInlineSearch, handleSearchSubmit,
     loadRoutedSearch: (query, page) => loadSearch(query, page === 'library'),
     updateChineseSearchNotices() {
       for (const id of ['results', 'library-search-results']) updateChineseSearchNotice(byId(id));
