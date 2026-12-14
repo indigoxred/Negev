@@ -1214,5 +1214,5 @@ export function createBrowseController({
   };
   function handleWeeklyJump(){const heading=byId('weekly-title');heading.focus({preventScroll:true});heading.scrollIntoView({block:'start',behavior:'auto'});}
 
-  return { refreshVisibleLibrary, handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
+  return { discoverReady: () => discoverWindow?.route === location.hash, refreshVisibleLibrary, handleWeeklyJump, loadLibrary, loadSeasonal, resumeSeasonal, loadAiring, loadCurrentAiring, seasonChoice, leaveLibraryVisit, stopBrowsePageObserver, publicPresenceBadge, scheduleFilterApply, handleSeasonSubmit, handleSeasonSort, handleAiringSubmit, handleAiringSort, handleFilterRouteChange, handleLibraryRefresh, setAiringFilters(value) { airingFilters = value; } };
 }

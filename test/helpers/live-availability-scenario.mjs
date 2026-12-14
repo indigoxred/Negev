@@ -26,7 +26,7 @@ export async function liveScenario() {
     Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
     const visibility = value => {hidden=value;document.dispatchEvent(new Event('visibilitychange'));};
     const refresh = () => {elapsed+=61000;visibility(true);visibility(false);};
-    let lastQuery, delivered;
+    let lastQuery, delivered, holdDiscover, releaseDiscover;
     const drawTimes=[];
     const observer=new MutationObserver(()=>{
       if(delivered!==undefined){
@@ -37,6 +37,8 @@ export async function liveScenario() {
     });
     window.fetch = async (url,...args)=>{
       const u=new URL(url,location.href), params=u.searchParams;
+      if(u.pathname==='/api/seasons' && holdDiscover)
+        await new Promise(resolve=>{releaseDiscover=resolve;});
       if(u.pathname==='/api/catalogue/42'){
         titleReads++;
         const n=rows[0].verifiedEpisodeCount;
@@ -129,8 +131,18 @@ export async function liveScenario() {
     assert(search.querySelectorAll('.tracked-title').length===40,'retained search pages');
     report.visibilityFilterSearch=true;
     rows=[row(42,12)];
+    const previousCard=el('#season-list .poster-card');
+    holdDiscover=true;
     location.hash='#/discover';
-    await wait('Discover',()=>!el('#view-discover').hidden&&el('#season-list .poster-card'));
+    await wait('Discover pending',()=>releaseDiscover);
+    previousCard.scrollIntoView({block:'center'});
+    const pendingReads=calls;
+    refresh();
+    await new Promise(resolve=>setTimeout(resolve,60));
+    assert(calls===pendingReads,'outgoing Discover card refreshed');
+    holdDiscover=false;
+    releaseDiscover();
+    await wait('Discover',()=>!el('#view-discover').hidden&&!previousCard.isConnected&&el('#season-list .poster-card'));
     el('#season-list .poster-card').scrollIntoView({block:'center'});
     const reads=calls;
     refresh();await wait('Discover request',()=>calls>reads);
