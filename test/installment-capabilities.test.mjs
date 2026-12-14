@@ -132,7 +132,7 @@ test('film chooser keeps warnings visible and does not submit a playable part',a
    Object.assign(view.pager.episodes[0],{ title:'Original cut',availability:'available' });
    view.pager.episodes[1].title='Director’s cut';
  }});
- await x.button('Request film').click();
+ await x.button('Other versions and parts').click();
  const popup=x.panel.querySelector('dialog');
  await x.button('Save automatic request').click();
  assert.match(popup.textContent,/Choose one main film entry/);
@@ -178,4 +178,29 @@ for(const review of [false,true])test('film review intent survives capability ch
  x.state.releaseSearch=!review;x.controls.refreshCapabilities();gate.resolve({state:'held',requestId:1,created:true});await settled();
  assert.equal(sent.releaseMode,review?'auto_review':undefined);assert.equal(x.opened.length,0);
  if(review){x.state.releaseSearch=true;x.controls.refreshCapabilities();const button=x.button('Review saved request');assert.ok(button&&!button.hidden);await button.click();assert.equal(x.opened.length,1);}
+});
+
+test('a playable whole film points to alternate versions without prompting a duplicate request', () => {
+  const x = filmFixture({entries:[10,11,12],configure(view) {
+    const [a,b,c] = view.pager.episodes;
+    Object.assign(a,{title:'Complete Movie',availability:'available',directLink:true});
+    b.title='Part 1 of 2';
+    c.title='Part 2 of 2';
+  }});
+  assert.ok(x.button('Other versions and parts'));
+  assert.equal(x.button('Request film'),undefined);
+});
+
+test('promoted playback requires all parts, complete catalogue and a single film', async () => {
+  const { playableFilmEdition } = await import('../src/web/public/film-editions.mjs');
+  const part = (id,title) => ({id,number:id,type:'Episode',title,availability:'available'});
+  const a = part(1,'Part 1 of 2'), b = part(2,'Part 2 of 2');
+  assert.deepEqual(playableFilmEdition([b,a],null),[a,b]);
+  assert.deepEqual(playableFilmEdition([a,b],2),[]);
+  assert.deepEqual(playableFilmEdition([a],null),[]);
+  b.availability='unknown';
+  assert.deepEqual(playableFilmEdition([a,b],null),[]);
+  assert.deepEqual(playableFilmEdition([part(1,'Beginnings'),part(2,'Eternal')],null),[]);
+  const whole = part(3,'Complete Movie');
+  assert.deepEqual(playableFilmEdition([a,b,whole],null),[whole]);
 });

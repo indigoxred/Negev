@@ -1,7 +1,7 @@
 import { makeReleaseActions } from './release-dialog.mjs';
 import { requestFailureMessage, savedRequestMessage } from './request-feedback.mjs';
 import { filmEntryRequestState, installmentRequestState } from './season-availability-presentation.mjs';
-import { completeFilmComponentGroups, hasDistinctFilmTitles } from './film-editions.mjs';
+import { completeFilmComponentGroups, hasDistinctFilmTitles, playableFilmEdition } from './film-editions.mjs';
 import { requestRoute } from './consumer-route.mjs';
 
 export function createInstallmentRequestControls(view) {
@@ -15,7 +15,8 @@ export function createInstallmentRequestControls(view) {
     'text-link request-receipt-link');
   viewRequest.href = '#/requests';
   viewRequest.hidden = true;
-  const requestLabel = () => view.filmChoiceSelect?.value ? 'Request selected film' : 'Request film';
+  const requestLabel = () => view.filmChoiceSelect?.value ? 'Request selected film'
+    : playableFilmEdition(pager.episodes, pager.nextPage).length ? 'Other versions and parts' : 'Request film';
   const button = element('button', requestLabel(), 'primary');
   const filmEntries = () => pager.episodes.filter((episode) => episode.type === 'Episode');
   const initialEntries = filmEntries();
