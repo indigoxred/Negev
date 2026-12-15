@@ -43,6 +43,11 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       id INTEGER PRIMARY KEY CHECK(id=1),
       prefer_retry INTEGER NOT NULL CHECK(prefer_retry IN (0,1))
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS direct_availability_pending_turn (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      prefer_pending INTEGER NOT NULL CHECK(prefer_pending IN (0,1))
+    ) STRICT;
+    INSERT INTO direct_availability_pending_turn VALUES(1,1) ON CONFLICT(id) DO NOTHING;
     INSERT INTO direct_availability_fairness VALUES(1,1) ON CONFLICT(id) DO NOTHING;
     INSERT INTO direct_availability_retry_turn VALUES(1,1) ON CONFLICT(id) DO NOTHING`);
     db.exec(`CREATE TABLE IF NOT EXISTS direct_availability_targets (
@@ -111,6 +116,9 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       CREATE INDEX IF NOT EXISTS direct_availability_unproved_due
       ON direct_availability_targets(due_ms,priority DESC,anidb_id,episode_id,observed_ms,version)
       WHERE state<>'available';
+      CREATE INDEX IF NOT EXISTS direct_availability_pending_due
+      ON direct_availability_targets(due_ms,anidb_id,episode_id)
+      WHERE state='pending' AND priority=0;
       CREATE INDEX IF NOT EXISTS direct_availability_interactive_due
       ON direct_availability_targets(due_ms,anidb_id,episode_id,interactive_until_ms,observed_ms,version,priority)
       WHERE interactive_until_ms>0;
@@ -140,12 +148,15 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     proof_library_id=NULL,proof_rating_key=NULL,proof_part_id=NULL
     WHERE anidb_id=? AND episode_id=? AND observed_ms<=?`);
   const due = db.prepare(directAvailabilityQueries.due);
+  const pendingDue = db.prepare(directAvailabilityQueries.pendingDue);
   const unprovedDue = db.prepare(directAvailabilityQueries.unprovedDue);
   const newestPriority = db.prepare(directAvailabilityQueries.newestPriority);
   const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
-  const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry
-    FROM direct_availability_fairness JOIN direct_availability_retry_turn USING(id) WHERE id=1`);
+  const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry,prefer_pending AS preferPending
+    FROM direct_availability_fairness JOIN direct_availability_retry_turn USING(id)
+      JOIN direct_availability_pending_turn USING(id) WHERE id=1`);
   const advanceFairness = db.prepare('UPDATE direct_availability_fairness SET prefer_new=1-prefer_new WHERE id=1');
+  const advancePendingTurn = db.prepare('UPDATE direct_availability_pending_turn SET prefer_pending=1-prefer_pending WHERE id=1');
   const advanceRetryTurn = db.prepare('UPDATE direct_availability_retry_turn SET prefer_retry=1-prefer_retry WHERE id=1');
   const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,event_observed_ms AS eventObservedMs,version,priority
     FROM direct_availability_targets WHERE anidb_id=? AND episode_id=?
@@ -288,10 +299,13 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         // An arrival's short Plex retry shares its priority with new arrivals.
         // Interactive work keeps precedence. Give unproved work every other
         // ordinary turn in due order, so renewals cannot dominate it.
-        const { preferNew, preferRetry } = fairness.get();
+        const { preferNew, preferRetry, preferPending } = fairness.get();
         const fast = interactiveDue.get(nowMs, nowMs) ??
           (preferNew ? newestPriority.get(nowMs) : null);
-        const row = fast ?? (preferRetry ? unprovedDue.get(nowMs) : null) ?? due.get(nowMs);
+        // Split retry turns between overdue pending work and oldest unproved
+        // work. Don't accelerate repeated busy responses in their first minute.
+        const row = fast ?? (preferRetry && preferPending ? pendingDue.get(nowMs - 60_000) : null) ??
+          (preferRetry ? unprovedDue.get(nowMs) : null) ?? due.get(nowMs);
         if (!row) { db.exec('COMMIT'); begun = false; return { state: 'idle' }; }
         const changeId = latestChange.get().id;
         const shokoChangeId = latestShokoChange.get().id;
@@ -299,6 +313,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           row.episodeId, row.version);
         if (updated.changes === 1) {
           advanceFairness.run();
+          if (!fast && preferRetry) advancePendingTurn.run();
           if (!fast) advanceRetryTurn.run();
         }
         db.exec('COMMIT'); begun = false;

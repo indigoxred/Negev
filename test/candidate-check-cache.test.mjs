@@ -31,7 +31,7 @@ test('legacy subset previews are refreshed without discarding unrelated cached e
     cache.put({ request, candidate, result: { state: 'preflight', episodeIds: [1001],
       filesToExclude: [{ name: 'Example - 25.mkv', size: 100 }] } });
     cache.put({ request, candidate: other, result: { state: 'held', reason: 'invalid_metainfo' } });
-    for (const revision of [1, undefined]) {
+    for (const revision of [3, 1, undefined]) {
       for (const row of raw.prepare('SELECT cache_key,result_json FROM acquisition_candidate_checks').all()) {
         const result = JSON.parse(row.result_json);
         if (result.state !== 'preflight') continue;
