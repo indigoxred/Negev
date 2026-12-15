@@ -1,6 +1,6 @@
 {
   "name": "negev",
-  "version": "0.0.437",
+  "version": "0.0.438",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "type": "module",
@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "11.2.1",
-    "@fastify/secure-session": "8.4.1",
-    "@microsoft/signalr": "10.0.11",
-    "fastify": "5.12.7"
+    "@fastify/secure-session": "8.4.2",
+    "@microsoft/signalr": "11.0.0",
+    "fastify": "5.12.8"
   }
 }
