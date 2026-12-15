@@ -9,7 +9,7 @@ const titleEvidenceRevision = 7;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
-const mappingContextRevision = 3;
+const mappingContextRevision = 4;
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',

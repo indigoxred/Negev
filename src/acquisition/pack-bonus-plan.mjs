@@ -165,11 +165,20 @@ export async function planPackBonuses({ request, detail, files, related,
   const shortWorkNumbers = shortWorkFormats.has(detail?.format) ? new Set(
     detail.episodes.filter(episode => episode.type === 'Episode' &&
       request.episodeIds.includes(episode.id)).map(episode => episode.number)) : new Set();
+  // Only for retry decisions. A short-work alias may omit the catalogue
+  // year on disk. Never use the shortened name to authorize a file.
+  const retryTitles = [detail?.title, ...requestedAliases];
+  const suffix = /\s\((?:19|20)\d{2}\)$/u.exec(detail?.title)?.[0];
+  if (shortWorkNumbers.size && suffix) {
+    for (const alias of retryTitles.slice()) {
+      if (typeof alias === 'string' && alias.endsWith(suffix)) retryTitles.push(alias.slice(0, -suffix.length));
+    }
+  }
   const potentiallyRequired = (file) => {
     if (!shortWorkNumbers.size) return false;
     const filename = path.posix.basename(file.name);
-    if (!matchesTrustedReleaseTitle(filename, detail.title, ...requestedAliases)) return false;
-    const special = inspectStorySpecialName(file.name, detail.title, ...requestedAliases);
+    if (!matchesTrustedReleaseTitle(filename, ...retryTitles)) return false;
+    const special = inspectStorySpecialName(file.name, ...retryTitles);
     if (special?.state === 'clip' || special?.state === 'ambiguous') return false;
     const number = special?.number ?? episodeNumbers(file.name)?.numbers[0] ??
       Number(/(?:^|[ ._-])ep?(\d{1,4})(?=[ ._()-]|$)/iu.exec(filename)?.[1]);

@@ -904,3 +904,45 @@ test('a routine metadata retry still respects a newly classified supplemental en
     assert.equal(ctx.queue.claimNext({ nowMs: 1100 + 24 * 60 * 60_000 }).state, 'claimed');
   });
 });
+
+for (const interactive of ['available', 'unknown']) test(
+  'seven pending checks progress behind 504 unknowns and 14953 renewals with interactive ' + interactive, async t => {
+  await fixture(async ctx => {
+    const clock = 500_000_000;
+    const db = new DatabaseSync(ctx.dbPath);
+    try {
+      db.exec(`BEGIN;
+        WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<14953)
+        INSERT INTO direct_availability_targets
+          (anidb_id,episode_id,observed_ms,due_ms,version,state,verified_ms,
+           proof_file_id,proof_library_id,proof_rating_key,proof_part_id)
+        SELECT 1,id,1,1800002,1,'available',2,id,102,id,id FROM ids;
+        WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<511)
+        INSERT INTO direct_availability_targets
+          (anidb_id,episode_id,observed_ms,due_ms,version,state)
+        SELECT 2,20000+id,1,490000000+id,21,CASE WHEN id<=504 THEN 'unknown' ELSE 'pending' END FROM ids;
+        COMMIT;`);
+      const seen = [];
+      ctx.queue.enqueue({ anidbId: 3, episodeId: 30000, observedMs: clock, priority: 'interactive' });
+      for (let turn = 0; turn < (interactive === 'available' ? 30 : 40); turn++) {
+        const nowMs = clock + turn * 10000;
+        if (turn % 3 === 0) ctx.reopen();
+        const worker = createDirectAvailabilityWorker({ queue: ctx.queue, now: () => nowMs,
+          observeTarget: async target => {
+            seen.push(target.episodeId);
+            return target.episodeId === 30000 && interactive === 'available'
+              ? { state: 'available', proof: { fileId: 30000, libraryId: 102, ratingKey: 30000, partId: 30000 } }
+              : { state: 'unknown' };
+          } });
+        assert.equal((await worker.runOnce()).state, 'checked');
+      }
+      assert.equal(seen[0], 30000);
+      assert.equal(seen.length, interactive === 'available' ? 30 : 40);
+      const pending = seen.filter(id => id > 20504 && id <= 20511);
+      t.diagnostic(JSON.stringify({ pending: pending.length, turns: seen.length, last: seen.indexOf(20511) + 1 }));
+      assert.deepEqual(pending, [20505, 20506, 20507, 20508, 20509, 20510, 20511]);
+      assert.ok(seen.filter(id => id < 20000).length >= 14);
+      assert.ok(seen.filter(id => id > 20000 && id <= 20504).length >= 7);
+    } finally { db.close(); }
+  });
+});
