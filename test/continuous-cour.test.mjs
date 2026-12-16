@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {previewRequestCandidate} from '../src/acquisition/request-candidate-preflight.mjs';
+import {inspectionCoordinates} from '../src/acquisition/candidate-check-cache.mjs';
+
+const base='Example Family', title=base+' (2026 2 Cour)';
+function season(anidbId,title,n=12) {
+ return {state:'details',anidbId,kind:'series',format:'TV Series',title,restricted:false,complete:true,page:1,nextPage:null,total:n,
+ episodes:Array.from({length:n},(_,i)=>({id:anidbId*100+i+1,type:'Episode',number:i+1,title:'Episode '+(i+1),
+ airDate:'2026-'+(anidbId===42?'10':'04')+'-'+String(i+1).padStart(2,'0')}))};
+}
+const relation={anidbId:41,title:base+' (2026)',aliases:[base+' Season 2'],relation:'Prequel'};
+export function input(label='[Team] Example Family S02E13 [1080p]',name=label+'.mkv'){
+ return {requestId:4,candidate:{title:label,guid:'example',indexerId:5,size:1000,sourceQuery:base},
+ readRequest:()=>({id:4,status:'held',kind:'series',anidbId:42,monitorFuture:true,episodeIds:[4201,4202]}),
+ loadDetail:async({anidbId:id})=>season(id,id===42?title:relation.title),
+ releaseQueries:async({anidbId:id})=>id===42?[title]:[relation.title,...relation.aliases],
+ readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[relation]}),
+ prepare:async()=>({state:'prepared_stopped',expected:{hash:'a'.repeat(40)},version:'v1',totalBytes:1000,files:[{name,size:1000}]}),
+ offlineLookup:async({filename})=>({status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,
+ OriginalFilename:filename,ID:'offline://42-4201',CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:4201,PercentageStart:0,PercentageEnd:100}]}})};
+}
+test('continuous second cour single passes only with exact independent filename evidence',async()=>{
+ const opts=input();let reads=0;
+ const x=await previewRequestCandidate({...opts,offlineLookup:async o=>{reads++;return opts.offlineLookup(o)}});
+ assert.equal(x.state,'preflight',x.reason);assert.deepEqual(x.episodeIds,[4201]);assert.equal(reads,1);assert.ok(x.seasonPartition);
+});
+test('continuous number provider failure must retry',async()=>{
+ assert.equal((await previewRequestCandidate({...input(),offlineLookup:async()=>({status:503})})).reason,'provider_unavailable');
+});
+test('a season-like word ending in e does not supply a coordinate',()=>{
+ assert.deepEqual(inspectionCoordinates('Example Season 10 - 09'),[0,10,0,9]);
+ assert.deepEqual(inspectionCoordinates('Example - 10 [1080p]'),[0,0,0,10]);
+ assert.equal(inspectionCoordinates('Example S10')[3],0);
+ assert.equal(inspectionCoordinates('Example - 10')[1],0);
+});
+for(const label of ['Example Family S02E01','Example Family S03E13','Example Family S02E14','Example Family S02E15','Example Family S02E13-14','Example Family 2025 S02E13','Example Family OVA S02E13','Example Family S02E13 S02E14','Example Family S02E13 Special','Different Family S02E13'])
+ test('hold ambiguous or conflicting '+label,async()=>assert.equal((await previewRequestCandidate(input(label))).state,'held'));
+test('submission rebuilds the continuous plan against current evidence before reservation',async()=>{
+ const {encode}=await import('./helpers/stopped-pack.mjs');
+ const {submitMissingCandidate}=await import('../src/acquisition/submit-missing-candidate.mjs');
+ const {createHash}=await import('node:crypto');
+ const opts=input(),name=opts.candidate.title+'.mkv';
+ const info={length:1000,name,'piece length':16384,pieces:Buffer.alloc(20,97)};
+ const expectedHash=createHash('sha1').update(encode(info)).digest('hex');
+ let reads=0;
+ const run=async changes=>submitMissingCandidate({...opts,request:opts.readRequest(),detail:await opts.loadDetail({anidbId:42}),
+  searchQuery:base,episodeIds:[4201],plannedFiles:[{name,size:1000,episodeIds:[4201]}],
+  expectedHash,requireSeasonPartition:true,ledger:{},publicLibraryIds:[102],now:()=>1,
+  prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[5],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+   Response.json([{...opts.candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/5/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+   new Response(encode({info}),{headers:{'content-type':'application/x-bittorrent'}})},
+  qbittorrent:{},offlineLookup:async x=>{reads++;return opts.offlineLookup(x)},...changes});
+ assert.equal((await run({expectedHash:'b'.repeat(40)})).reason,'preflight_torrent_changed');
+ assert.equal((await run({offlineLookup:async()=>({status:503})})).reason,'provider_unavailable');
+ assert.equal((await run({readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]})})).reason,'related_installment_mismatch');
+ assert.equal((await run({plannedFiles:[{name,size:1000,episodeIds:[4202]}]})).reason,'file_plan_mismatch');
+ assert.equal(reads,1);
+});
+test('ambiguous ancestry, unsafe files and provider conflicts never get an offset exemption',async()=>{
+ const x=input(),p=await x.prepare();
+ for(const change of [
+  {readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[relation,relation]})},
+  {loadDetail:async o=>({...await x.loadDetail(o),format:'OVA'})},
+  {loadDetail:async o=>({...await x.loadDetail(o),format:'ONA'})},
+  {prepare:async()=>({...p,files:[...p.files,...p.files]})},
+  {releaseQueries:async()=>[title,base+' (2025 2 Cour)']},
+  {offlineLookup:async()=>({status:204})},
+  {offlineLookup:async o=>{const r=await x.offlineLookup(o);r.release.CrossReferences[0].AnidbAnimeID=41;return r}},
+  {inspectCorrespondence:async()=>({state:'contradicted'})},
+ ])assert.equal((await previewRequestCandidate({...x,...change})).state,'held');
+});
+test('third cour follows two unique edges, ignoring interspersed specials',async()=>{
+ const x=input('Example Family S02E25');
+ const name=id=>id===42?base+' (2026 3 Cour)':id===41?title:relation.title;
+ const result=await previewRequestCandidate({...x,
+   loadDetail:async({anidbId:id})=>{const d=season(id,name(id));if(id===40)d.episodes.forEach(e=>e.airDate=e.airDate.replace('-04','-01'));
+     d.episodes.unshift({type:'Special',number:1,id:999,title:'Other'});d.total++;return d},
+   readRelatedTitles:async({anidbId:id})=>({state:'related_titles',anidbId:id,items:[{anidbId:id-1,title:name(id-1),relation:'Prequel'}]}),
+   releaseQueries:async({anidbId:id})=>[name(id),...(id===40?relation.aliases:[])]});
+ assert.equal(result.state,'preflight',result.reason);
+});

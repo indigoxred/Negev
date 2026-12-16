@@ -1,3 +1,4 @@
+import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import { MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -107,14 +108,16 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   const explicitEdition=detail.episodes.some(episode=>request.episodeIds.includes(episode.id) && episode.editionAlias===true);
   const exactEpisodeIds=registeredEpisodeIds ?? (explicitEdition ? request.episodeIds : undefined);
   const requireRegistered = exactEpisodeIds?.length > 0;
-  const partitionTitleHint = !firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
-    ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null;
+  const continuous = !firstQuery && !requireRegistered && offlineLookup && candidate?.title &&
+    continuousHint(request,detail,aliases,candidate.title);
+  const partitionTitleHint = continuous?.title ?? (!firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
+    ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null);
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
     canSearchRegisteredPack(request, detail);
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
   // Diagnostic only. Distinguish exact, alias, partition and unmatched probes.
-  try { onTitleGate?.(verifiedIdentity ? 1 : firstQuery ? 2 : partitionTitleHint ? 3 : 4,
+  try { onTitleGate?.(continuous ? 5 : verifiedIdentity ? 1 : firstQuery ? 2 : partitionTitleHint ? 3 : 4,
     trustedIdentityTitles(detail.title,aliases).findIndex(t=>{
       const stem=t.replace(/\s+\((?:19|20)\d{2} [1-4](?: Cour|クール)\)$/iu,'');
       return stem!==t&&matchesTrustedReleaseTitle(candidate.title,stem);
@@ -206,7 +209,8 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity };
   const seasonPartition = bonus.state !== 'held' && !shortTarget && !requireRegistered
-    ? await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases,
+    ? continuous ? await planContinuous({hint:continuous, request,detail,prepared,related,
+      readRelatedTitles,loadDetail,releaseQueries,offlineLookup,offlineCache,maxElapsedMs:maxFilenamePreviewMs}) : await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases,
       offlineLookup, offlineCache, maxElapsedMs: maxFilenamePreviewMs }) : null;
   const partitionHold = seasonPartition?.state === 'held'
     ? { ...seasonPartition, ...(inspectedFiles ? { inspectedFiles } : {}) } : null;

@@ -12,7 +12,7 @@ import {findTestBrowser,browserSkipReason} from './helpers/browser-executable.mj
 const browser=findTestBrowser();
 test('real app boots coherent modules and Admin CSS despite cached legacy CSS',
  {skip:browser?false:browserSkipReason},async()=>{
- let app;const requested=[];
+ let app,report;const requested=[];
  const check=`const timer=setInterval(async()=>{
   const rows=[...document.querySelectorAll('#admin-users .user-setting')];if(rows.length!==3)return;
   clearInterval(timer);await document.fonts.ready;
@@ -20,7 +20,7 @@ test('real app boots coherent modules and Admin CSS despite cached legacy CSS',
   const result={width,scroll:document.documentElement.scrollWidth,wrap:getComputedStyle(rows[1]).flexWrap,
    controls:controls.length,contained:controls.every(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=width&&r.width>0}),
    sheets:[...document.querySelectorAll('link[rel=stylesheet]')].map(el=>new URL(el.href).pathname)};
-  const out=document.createElement('pre');out.id='asset-result';out.hidden=true;out.textContent=JSON.stringify(result);document.body.append(out);
+  await fetch('/asset-result',{method:'POST',body:JSON.stringify(result)});
  },50);`;
  const server=createServer(async(req,res)=>{
   try{
@@ -32,6 +32,10 @@ test('real app boots coherent modules and Admin CSS despite cached legacy CSS',
    if(req.url==='/consumer.css'){res.setHeader('content-type','text/css');res.setHeader('cache-control','max-age=14400');res.end('.user-setting{display:flex;flex-wrap:nowrap!important}');return;}
    if(req.url==='/check.js'){res.setHeader('content-type','text/javascript');res.end(check);return;}
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   if(req.url==='/asset-result'&&req.method==='POST'){
+    const result=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    res.writeHead(204).end();report(result);return;
+   }
    const headers=req.url==='/'?{...req.headers,'accept-encoding':'identity'}:req.headers;
    const reply=await app.inject({method:req.method,url:req.url,headers,...(chunks.length?{payload:Buffer.concat(chunks)}:{})});
    if(req.url==='/'){
@@ -50,18 +54,27 @@ test('real app boots coherent modules and Admin CSS despite cached legacy CSS',
   app=await buildUserApp({accounts:{authenticate:async()=>user,getSessionUser:input=>input.userId===1?user:null,
    registerInvite:async()=>null,createInvite:()=>null,revokeSessions:()=>false,listUsers:()=>({items:users}),listInvites:()=>({items:[]})},
    sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,submitRequest:async()=>null,readRequest:()=>null});
-  const html=await new Promise((resolve,reject)=>{
-   const child=spawn(browser,['--headless=new','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--no-sandbox',
-    '--window-size=500,900','--virtual-time-budget=12000','--user-data-dir='+profile,'--dump-dom',origin+'/driver'],{stdio:['ignore','pipe','ignore']});
-   let output='';const timeout=setTimeout(()=>{child.kill();reject(Error('Release browser timed out'));},30000);
-   child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>output+=chunk);
-   child.on('error',error=>{clearTimeout(timeout);reject(error);});child.on('close',code=>{clearTimeout(timeout);code===0?resolve(output):reject(Error('Browser exited '+code));});
-  });
-  const match=/<pre id="asset-result"[^>]*>([^<]+)<\/pre>/.exec(html);assert.ok(match,'actual app initialized the Admin controller');
-  const result=JSON.parse(match[1].replaceAll('&quot;','"'));assert.equal(result.wrap,'wrap');assert.equal(result.controls,9);
+  // Wait for the rendered document, not virtual-time exhaustion across a redirect.
+  const ready=new Promise(resolve=>{report=resolve});
+  const child=spawn(browser,['--headless=new','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--no-sandbox',
+    '--window-size=500,900','--user-data-dir='+profile,origin+'/driver'],{stdio:'ignore'});
+  const closed=new Promise(resolve=>child.once('close',resolve));
+  let timer,result;
+  try{
+   result=await Promise.race([ready,closed.then(code=>{throw Error('Browser exited '+code)}),
+    new Promise((_,reject)=>{
+     child.once('error',reject);
+     timer=setTimeout(()=>reject(Error('Release browser timed out after '+requested.length+' reads')),30000);
+    })]);
+  }finally{
+   clearTimeout(timer);
+   if(child.exitCode===null)child.kill();
+   await closed;
+  }
+  assert.equal(result.wrap,'wrap');assert.equal(result.controls,9);
   assert.ok(result.contained,JSON.stringify(result));assert.ok(result.scroll<=result.width,JSON.stringify(result));
   assert.equal(result.sheets.length,2);assert.ok(result.sheets.every(url=>/^\/assets\/[a-f0-9]{64}\//.test(url)));
   assert.ok(requested.includes('/consumer.css'),'legacy CSS was preloaded with a four-hour TTL');
   assert.ok(new Set(requested.filter(url=>/^\/assets\/[a-f0-9]{64}\/.*\.(?:mjs|js)$/.test(url))).size>=40,'actual browser fetched the versioned module graph');
- }finally{await app?.close();await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}
+ }finally{await app?.close();await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()});await rm(profile,{recursive:true,force:true,maxRetries:4});}
 });

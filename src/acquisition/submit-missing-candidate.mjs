@@ -1,3 +1,4 @@
+import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import { matchesSharedChoice } from '../requests/request-group-ledger.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
@@ -153,8 +154,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
-  const partitionTitleHint = !requiresRegistered && !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
-    ? mixedSeasonTitleHint(candidate?.title, [detail.title, ...aliases]) : null;
+  const continuous = !identityQuery && !requiresRegistered && offlineLookup && candidate?.title &&
+    continuousHint(request,detail,aliases,candidate.title);
+  const partitionTitleHint = continuous?.title ?? (!requiresRegistered && !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
+    ? mixedSeasonTitleHint(candidate?.title, [detail.title, ...aliases]) : null);
   if (!requiresRegistered && (!identityQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup)) {
     return held('release_title_mismatch');
   }
@@ -226,7 +229,9 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     detail, prepared: mainPrepared, releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) };
   const seasonPartition = !requiresRegistered && !shortTarget
-    ? await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null;
+    ? continuous ? await planContinuous({hint:continuous,request:planInput.request,detail,prepared,related,
+      readRelatedTitles,loadDetail,releaseQueries,offlineLookup}) :
+      await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null;
   if (seasonPartition?.state === 'held') return inspectionResult(seasonPartition);
   if ((requireSeasonPartition || partitionTitleHint) && !seasonPartition) return held('preflight_mapping_changed');
   const mapped = requiresRegistered
