@@ -55,7 +55,8 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
         const result=await api('/api/admin/missing-media?'+params);
         if(seq!==version||!current())return;
         page=result.page;
-        status.textContent=result.total+' titles · '+result.episodes+' matching entries · Updated '+when(result.at);
+        status.textContent=result.total+(result.total===1?' title':' titles')+' · '+result.episodes+
+          (result.episodes===1?' matching entry':' matching entries')+' · Updated '+when(result.at);
         list.replaceChildren();
         const summary=element('details');
         summary.append(element('summary','Evidence counts across matching titles'));
@@ -71,7 +72,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
           toggle.setAttribute('aria-expanded',String(!!item.details));
           const head=element('div',undefined,'section-head');
           head.append(link(item.title,titleRoute(item.id)),toggle);
-          row.append(head,element('p',item.verified+'/'+item.total+' regular entries verified · '+item.count+' matching · '+item.range+
+          row.append(head,element('p',item.verified+'/'+item.total+' regular entries verified in roster · '+item.count+' matching · '+item.range+
             (item.paused?' · Paused':item.watching?' · Monitoring':''),'muted'));
           for(const e of item.details??[]){
             const detail=element('div',undefined,'missing-entry');
