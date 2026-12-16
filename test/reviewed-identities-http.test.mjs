@@ -78,6 +78,8 @@ test('real authenticated catalogue, Library, search and playback respect reviewe
     assert.equal((await page('/api/catalogue/13')).regularSeason.verified,2);
     assert.match((await page('/api/catalogue/13/play/20')).destinations[0][0],/521$/);
     assert.match((await page('/api/catalogue/13/play/21')).destinations[0][0],/520$/);
+    const report=await page('/api/admin/missing-media?category=all&expand=13');
+    assert.equal(report.items[0].details[0].sources[0].file,21);
     await rm(path.join(root,'21'));
     assert.equal((await get('/api/catalogue/13/play/20')).statusCode,404);
     assert.equal((await page('/api/library')).items[0].regularCoverage.verified,1);
@@ -88,4 +90,16 @@ test('real authenticated catalogue, Library, search and playback respect reviewe
     const search=await page('/api/catalogue/search?q=Local');
     assert.equal(search.items[0].libraryPresence.regularCoverage.verified,1);
   } finally {await service.close();}
+  await rm(dbPath+'.identities.json');
+  const restarted=await open();
+  try{
+    await restarted.ensurePublicAvailabilityScope();
+    const login=await restarted.app.inject({method:'POST',url:'/api/login',headers:{origin},
+      payload:{username:'Owner',password:'long-owner-passphrase'}});
+    const cookie=login.headers['set-cookie'].split(';')[0];
+    const report=await restarted.app.inject({method:'GET',url:'/api/admin/missing-media?expand=13',headers:{cookie}});
+    assert.equal(report.statusCode,200);
+    assert.equal(report.json().warning,true);
+    assert.deepEqual(report.json().items[0].details.map(e=>e.category),['identity','identity']);
+  }finally{await restarted.close();}
 });

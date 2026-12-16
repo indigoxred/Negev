@@ -4,7 +4,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v5-registered-pack-editions';
+const titleIdentityRevision = 'literal-season-title-v6-registered-pack-editions';
 const titleEvidenceRevision = 7;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
@@ -32,6 +32,14 @@ const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stri
 
 // Private bounded memo of read-only checks, never a dispatch authorization.
 // No raw GUID, download URL, credential or torrent bytes are persisted.
+// Persist only structured release coordinates. No raw title, URL or provider payload.
+export function inspectionCoordinates(title){
+  const s=typeof title==='string'?title.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,''):'';
+  const read=re=>Number(re.exec(s)?.[1]??0);
+  return [read(/\b((?:19|20)\d{2})\b/),read(/\b(?:s|season[ ._-]*)(\d{1,2})(?!\d)/i),
+    read(/(\d)[ ._-]*(?:cour\b|クール)/i)||read(/\bcour[ ._-]*(\d)\b/i),
+    read(/(?:\bepisode[ ._-]*|e| - )(\d{1,4})(?!\d)/i)];
+}
 export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
   db.exec(`CREATE TABLE IF NOT EXISTS acquisition_candidate_checks (
@@ -56,7 +64,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     ON acquisition_candidate_decisions(request_id, stage, id DESC)`);
   const insertDecision = db.prepare('INSERT INTO acquisition_candidate_decisions VALUES (NULL,?,?,?,?,?,?)');
   const pruneRequestDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
-    (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage=? ORDER BY id DESC LIMIT -1 OFFSET 36)`);
+    (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage=? ORDER BY id DESC LIMIT -1 OFFSET ?)`);
   const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
     (SELECT id FROM acquisition_candidate_decisions ORDER BY id DESC LIMIT -1 OFFSET 1536)`);
   return {
@@ -68,8 +76,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         candidate.indexerId, candidate.guid
       ])).digest('hex') : null;
       const counts = details.slice(0, 5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
+      if(stage==='inspection'&&outcome==='release_title_mismatch')counts.push(...inspectionCoordinates(candidate?.title));
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
-      pruneRequestDecisions.run(requestId, stage);
+      pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
       pruneDecisions.run();
     },
     get(input) {

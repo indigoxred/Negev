@@ -4181,3 +4181,7 @@ main {
 .missing-entry {padding:.75rem;border-left:2px solid currentColor;margin-block:.55rem}
 .missing-entry p {margin:0}
 .missing-entry small {color:var(--muted)}
+.missing-entry details[open] {display:grid;gap:.4rem;min-width:0}
+.missing-entry details small,.missing-entry details a {display:block;overflow-wrap:anywhere}
+.missing-entry details summary {cursor:pointer}
+.missing-item .section-head > button {margin-left:auto}

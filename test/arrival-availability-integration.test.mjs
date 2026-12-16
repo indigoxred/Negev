@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {rename,mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -74,5 +74,18 @@ for(const [watching,credit] of [[false,false],[true,false],[false,true]])test(cr
   assert.equal((await read(restartedCookie,'/api/library')).items[0].anidbId,42);
   const after=await read(restartedCookie,'/api/requests?view=watching');if(watching){assert.equal(after.items[0].progress.publicVerifiedTargets,1);assert.equal(after.items[0].progress.publicAvailability,'verified_recently');}else assert.deepEqual(after.items,[],'manual imports must not create requests');
   const verify=new DatabaseSync(dbPath);try{assert.equal(verify.prepare('SELECT COUNT(*) n FROM requests').get().n,watching?1:0);assert.equal(verify.prepare('SELECT COUNT(*) n FROM direct_availability_targets WHERE anidb_id>=10001').get().n,6201);assert.deepEqual({...verify.prepare('SELECT file_id,library_id,rating_key,part_id,verified_ms FROM file_availability_proofs WHERE anidb_id=42 AND episode_id=1001').get()},{file_id:51,library_id:102,rating_key:500,part_id:900,verified_ms:clock});}finally{verify.close();}
+  const physical=path.join(root,'Anime','one.mkv');
+  await rename(physical,physical+'.away');
+  await turn();
+  await scheduler.close();await service.close();
+  service=await open();startScheduler();
+  await turn();
+  assert.equal(proof().state,'unknown','both providers still list the deleted file');
+  const again=await signIn();
+  assert.equal((await read(again,'/api/library')).items.length,0);
+  await rename(physical+'.away',physical);
+  for(let i=0;i<4&&proof().state!=='available';i++)await turn();
+  assert.equal(proof().state,'available','unassisted recovery');
+  assert.equal((await read(again,'/api/library')).items.length,1);
  }finally{await scheduler?.close();await service?.close();await rm(root,{recursive:true,force:true});}
 });

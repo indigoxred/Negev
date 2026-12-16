@@ -28,7 +28,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // Read-only review of one saved request and one exact Prowlarr candidate.
 // This never sends the prepared FormData to qBittorrent and does not claim
 // that the future downloaded bytes are registered with AniDB.
-export async function previewRequestCandidate({ requestId, candidate,
+export async function previewRequestCandidate({ requestId, candidate, onTitleGate,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
@@ -113,6 +113,8 @@ export async function previewRequestCandidate({ requestId, candidate,
     canSearchRegisteredPack(request, detail);
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
+  // Diagnostic only. Distinguish exact, alias, partition and unmatched probes.
+  try { onTitleGate?.(verifiedIdentity ? 1 : firstQuery ? 2 : partitionTitleHint ? 3 : 4); } catch {}
   if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
       !canProbeRegularPack) return held('release_title_mismatch');
   let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];

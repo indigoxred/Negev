@@ -552,6 +552,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ...target, kind: detail.kind }, undefined, true) : { state: 'unknown' };
       },
     });
+    const physicalTick=fileBackfill?inventory.physicalRenewal(plex,now):null;
     const backfillWorker = fileBackfill ? createFileBackfillWorker({
       isSupplemental: ({anidbId,episodeId}) => {
         const index=rawLibraryCardIndex(anidbId);
@@ -749,12 +750,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
+      let titleGate=0;
       const reportInspection = (result, cacheHit) => {
         if (!request || request.preview) return;
         try {
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
-              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0] });
+              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
@@ -766,6 +768,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return { ...saved, cacheHit: true };
       }
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
+        onTitleGate: gate=>{titleGate=gate;},
         offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,
@@ -1034,7 +1037,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     acquisitions.operations.install();
     app = await buildUserApp({ operations:acquisitions.operations, accounts, sessionKey, publicOrigin,
       mediaReport:fileProofs?createMediaReconciliation({dbPath,now,today,projectedEvidence,libraryCardIndex:id=>libraryCardIndex(id,true),
-        resolveReview,title:id=>titleSource?.getTitle(id)??titleRegistry.getTitle({anidbId:id}),
+        reviewTitles:reviewed?.titles,resolveReview,title:id=>titleSource?.getTitle(id)??titleRegistry.getTitle({anidbId:id}),
         warning:()=>!!reviewed?.warning,ready:()=>plexObserver?.isScopeCurrent()===true,lifetime:fileProofLifetimeMs}):null,
       localOrigin, secureCookies, plexWebUrl, logger,
       readImportActivity,
@@ -1870,7 +1873,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       tickFileBackfill: () => {
         if (stopping) return Promise.resolve({ state: 'held',
           reason: 'service_stopping' });
-        return backfillWorker ? track(backfillWorker.runOnce()) :
+        return backfillWorker ? track((async()=>{
+          const result=await backfillWorker.runOnce();
+          if(!stopping)await physicalTick();
+          return result;
+        })()) :
           Promise.resolve({ state: 'held', reason: 'file_backfill_disabled' });
       },
       tickLibraryCardIndex: () => {

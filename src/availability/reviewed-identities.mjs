@@ -1,3 +1,5 @@
+import { restoreRegistrations } from '../acquisition/publication-registration.mjs';
+import { validRegisteredEd2k } from '../acquisition/registered-single-release.mjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -97,6 +99,8 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
     const direct = results.every(r=>r.unique);
     return { state:'available', presentation:'alternate_card',
       verifiedAtMs:Math.min(...results.map(r=>r.verifiedAtMs)),
+      sources:references.map(({source:s},i)=>({file:s.file,anime:s.anime,registered:s.registered,
+        library:s.library,part:results[i].part??s.part,rating:results[i].rating??s.rating})),
       sourceTitles:[...new Set(references.map(r=>r.source.anime))],
       destinations:direct ? [{libraryId:references[0].source.library,
         keys:references.map((r,i)=>results[i].rating??r.source.rating)}] : [],
@@ -193,25 +197,29 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
 
   // A fresh, independently registered publication can stand on its own.
   // Never apply the original correction or its story labels to that copy.
-  let publications;
+  let publications, registration;
   verify.replacement=(anime,registered,sections,independent)=>{
     try{
       if(!publications){
         if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='shoko_rescan_files'").get())return;
-        publications=db.prepare(`SELECT f.file_id,f.library_id,f.rating_key,f.part_id,h.paths_json,p.manifest_json,p.manifest_digest,
+        if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='pure_move_registrations'").get())
+          registration=db.prepare('SELECT manifest_digest,registrations_json FROM pure_move_registrations WHERE attempt_id=?');
+        publications=db.prepare(`SELECT p.attempt_id,p.torrent_hash,f.file_id,f.library_id,f.rating_key,f.part_id,h.paths_json,p.manifest_json,p.manifest_digest,
           l.file_name FROM file_availability_proofs f JOIN shoko_rescan_files l USING(file_id)
           JOIN pure_move_intents p USING(attempt_id) JOIN acquisition_attempts a ON a.id=p.attempt_id
           JOIN requests r ON r.id=a.request_id JOIN shoko_inventory_file_hints h USING(file_id)
           WHERE f.anidb_id=? AND f.episode_id=? AND r.anidb_id=f.anidb_id AND f.verified_ms>?
-          AND l.status='linked' AND p.status='published_observed' AND f.components_json IS NULL LIMIT 8`);
+          AND p.torrent_hash=a.torrent_hash AND l.status='linked' AND p.status='published_observed' AND f.components_json IS NULL LIMIT 8`);
       }
       const rows=publications.all(anime,registered,now()-lifetime);
       if(rows.length>=8)return;
+      let accepted;
       for(const r of rows){
         const manifest=JSON.parse(r.manifest_json);
-        if(!sections.has(r.library_id)||digest(manifest)!==r.manifest_digest)continue;
+        if(manifest.attemptId!==r.attempt_id||manifest.torrentHash!==r.torrent_hash||!sections.has(r.library_id)||digest(manifest)!==r.manifest_digest)continue;
+        restoreRegistrations(manifest,r.manifest_json,registration?.get(r.attempt_id));
         const file=manifest.files.find(f=>f.name===r.file_name&&f.scope!=='bonus'&&
-          f.episodeIds?.length===1&&f.episodeIds[0]===registered&&/^[a-f0-9]{32}$/i.test(f.registeredEd2k));
+          f.episodeIds?.length===1&&f.episodeIds[0]===registered&&validRegisteredEd2k(f.registeredEd2k));
         if(!file)continue;
         const key=[file.dev,file.ino,file.size].join(':');
         if(!independent({anidbId:anime,episodeId:registered},r.file_id,key))continue;
@@ -219,9 +227,12 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
         if(paths.length!==1)continue;
         const proof=verify({file:r.file_id,anime,registered,library:r.library_id,rating:r.rating_key,
           part:r.part_id,path:paths[0],stamp:key+':'+file.mtimeNs});
-        if(proof.state==='available'&&proof.unique)return {state:'available',verifiedAtMs:proof.verifiedAtMs,
+        if(proof.state!=='available'||!proof.unique)continue;
+        if(accepted)return unknown;
+        accepted={sources:[{file:r.file_id,part:proof.part,anime,registered,library:r.library_id,rating:proof.rating}],state:'available',verifiedAtMs:proof.verifiedAtMs,
           sourceTitles:[anime],destinations:[{libraryId:r.library_id,keys:[proof.rating]}],independent:true};
       }
+      return accepted;
     }catch{ return unknown; }
   };
   return verify;
