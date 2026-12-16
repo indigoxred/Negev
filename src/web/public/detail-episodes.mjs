@@ -48,6 +48,9 @@ export function createDetailEpisodeControls(view) {
     };
     const availabilityLabel = episode => episode.availabilityRefreshFailed
       ? episode.availability === 'available' ? 'Last seen playable' : 'Current Plex result unavailable'
+      : episode.availabilityNote === 'identity_pending' ? 'Episode identity pending verification'
+      : episode.availabilityNote === 'reviewed_order' ? (episode.directLink ? 'Playable in Plex under a different listing' : 'Playable in Plex · select the correct version manually')
+      : episode.availabilityNote === 'grouped_stories' ? 'Playable across separate Plex entries'
       : episode.availability === 'available' ?
         episode.availabilityNote === 'alternate_card'
           ? 'Playable in Plex; episode card not linked to this episode'
@@ -130,8 +133,11 @@ export function createDetailEpisodeControls(view) {
           const data=await api('/api/catalogue/'+item.anidbId+'/play/'+episode.id);
           if(v!==revision||!isCurrentDetail()||getEpisode()!==episode)return;
           output.replaceChildren();
+          if(data.labels)output.append(element('span',data.grouped
+            ? 'These stories are grouped differently in Plex. Each link opens a full entry.'
+            : 'Plex may show a different episode number or title.'));
           data.destinations.forEach((set,i)=>set.forEach((href,j)=>{
-            const label=(data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex');
+            const label=data.labels?.[j] ?? ((data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex'));
             const link=element('a',label,'text-link');link.href=href;link.target='_blank';link.rel='noopener noreferrer';
             output.append(link);
           }));

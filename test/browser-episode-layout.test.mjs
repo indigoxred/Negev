@@ -29,6 +29,8 @@ for(const width of [360,375,709,1200])test('visible episode rows fit '+width+'px
    {url:'/api/catalogue/1/episodes/1/availability?kind=series',body:null},
   ]);
   assert.match(result.episodeProof,/Playable in Plex/);
+  assert.deepEqual(result.reviewedLinks,[['First story','https://example.invalid/a'],['Second story','https://example.invalid/b']]);
+  assert.equal(result.groupedNotice,true);
   assert.equal(result.noUnchosenFilm,true);
   assert.deepEqual(result.filmCommand,{url:'/api/requests',
    body:{anidbId:1,scope:'episodes',episodeIds:[82],requestKey:'ui-entry'}});
