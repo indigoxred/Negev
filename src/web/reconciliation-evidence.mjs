@@ -32,6 +32,7 @@ export function readSources(db,at,lifetime){
 export function readRequests(db,complete){
   const rows=db.prepare(`SELECT r.anidb_id a,t.episode_id id,r.id request,r.title,r.kind,r.monitor_future AND NOT r.watch_closed watching,
     coalesce(m.paused,0) paused ${complete?`, c.checked_ms checked,c.next_due_ms retry,c.reason,
+      c.request_id IS NOT NULL AND c.checked_ms IS NULL AND c.reason IS NULL scanning,
       c.reason IN ('no_release_candidates','no_safe_release') searching,
       k.attempt_id attempt,p.detail_reason='registry_no_matching_digest' AND p.state='held' AND p.reason!='private_replaced' registration,
       p.state='held' AND p.reason!='private_replaced' processing,p.next_due_ms identification`:''}

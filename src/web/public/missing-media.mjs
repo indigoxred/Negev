@@ -1,6 +1,6 @@
 import {titleRoute,requestRoute} from './consumer-route.mjs';
 const categories={
- partial:'Incomplete episode coverage',conflict:'Overlapping coverage',roster:'Roster unavailable',
+ watch:'Season watches without selected episodes',partial:'Incomplete episode coverage',conflict:'Overlapping coverage',roster:'Roster unavailable',
  action:'Needs attention',provisional:'Shoko update pending',gap:'No verified match',withdrawn:'Reviewed source missing',
  identity:'Identity needs review',registered:'Shoko link without playback proof',
  unverified:'Previous Plex evidence',registration:'Waiting for identification',
@@ -37,6 +37,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
     };
     field('q','Title or AniDB ID');field('episode','Episode number');
     field('category','Evidence',categories);
+    controls.category.value='action';
     field('scope','Collection',{attention:'Library, active requests and exceptions',library:'In Library',outside:'Outside Library',all:'Entire index'});
     field('kind','Type',{'':'All types',series:'Series',movie:'Films'});
     field('status','Requests',{'':'All states',requested:'Requested',unrequested:'No active request',watching:'Monitoring',paused:'Paused'});
@@ -76,21 +77,22 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
           const head=element('div',undefined,'section-head');
           head.append(link(item.title,titleRoute(item.id)),toggle);
           row.append(head,element('p',(item.total?item.verified+'/'+item.total+' regular entries verified in roster':'Full roster unavailable')+
-            (item.incomplete?' · Some entries have only saved coordinates':'')+(item.library?'':' · Outside Library')+' · '+item.count+' matching · '+item.range+
+            (item.incomplete?' · Some entries have only saved coordinates':'')+(item.library?'':' · Outside Library')+' · '+item.count+' matching'+(item.range?' · '+item.range:'')+
             (item.paused?' · Paused':'')+(item.watching?' · Monitoring':''),'muted'));
           for(const e of item.details??[]){
             const detail=element('div',undefined,'missing-entry');
             detail.append(element('strong',(e.number?(item.kind==='movie'?'Film ':e.category==='special'?'Special ':'Episode ')+e.number:e.watchOnly?'Season watch':'Catalogue entry')+(e.id?' · AniDB '+e.id:'')+(e.name?' · '+e.name:'')),
               element('p',categories[e.category]+(e.combined?' · Multiple physical parts':'')+(e.present?' · Verified in Negev':'')),
-              element('small',e.present?e.files+' supporting Shoko files · '+e.priorParts+' verified Plex parts':
-                (e.reviewed?'Reviewed sources need verification':e.linked+' registered file links')));
+              element('small',e.present?e.files+' supporting Shoko file'+(e.files===1?'':'s')+' · '+e.priorParts+' verified Plex part'+(e.priorParts===1?'':'s'):
+                (e.reviewed?'Reviewed sources need verification':e.linked+' registered file link'+(e.linked===1?'':'s'))));
             if(e.coverage){
               const intervals=xs=>xs.map(([a,b])=>a+'–'+b+'%').join(', ');
               detail.append(element('small','Recorded coverage '+intervals(e.coverage.ranges)+
                 (e.coverage.partial?' · Uncovered intervals '+intervals(e.coverage.gaps):'')+
                 (e.coverage.overlap?' · Overlapping components':'')+' · Complete story unverified'));
             }
-            if(e.unlisted)detail.append(element('small','Catalogue information unavailable for this entry.'));
+            if(e.watchOnly)detail.append(element('small',item.paused&&!item.watching?'Monitoring paused':'Monitoring for new episodes'));
+            else if(e.unlisted)detail.append(element('small','Catalogue information unavailable for this entry.'));
             const more=element('details');
             more.append(element('summary','Evidence and checks'));
             for(const s of e.sources??[])more.append(element('small','AniDB '+s.anime+' / '+s.registered+' · Shoko '+s.file+' · Plex '+s.rating+' / part '+s.part));
@@ -107,7 +109,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
             if(e.category==='identity')more.append(element('p','Compare the approved story, file, catalogue and Plex destination before revising the mapping.'));
             for(const r of e.requests??[]){
               more.append(link('Request #'+r.request,requestRoute(r.request)),element('small',
-                (r.reason?.replaceAll('_',' ')??'No recorded outcome')+' · Last check '+when(r.checked)+' · Next '+when(r.retry)));
+                r.scanning?'Request check pending · Next schedule available after the check finishes':(r.reason?.replaceAll('_',' ')??'No recorded outcome')+' · Last check '+when(r.checked)+' · Next '+when(r.retry)));
               if(r.attempt)more.append(element('small','Attempt #'+r.attempt+(r.identification?' · Identification check '+when(r.identification):'')));
             }
             detail.append(more);

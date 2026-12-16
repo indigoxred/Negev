@@ -71,10 +71,11 @@ export async function adminLayoutServer() {
         labels:[...byId('admin-users').querySelectorAll('.user-setting > span')].map(label=>label.textContent)
       };
       const {createMissingMedia}=await import('/missing-media.mjs');
-      let calls=0;
+      let calls=0,defaultAction=false;
       const media=createMissingMedia({byId,element,state:{user:{role:'admin',adultAllowed:true}},
         currentAdminSession:()=>()=>true,api:async url=>{
           calls++;
+          if(calls===1)defaultAction=new URL(url,location.href).searchParams.get('category')==='action';
           const detail=url.includes('expand=42');
           return {at:1000,queue:{priority:0,routine:100,expiry:0,unknown:1},
             total:1,page:1,pages:1,episodes:3,items:[{id:42,title:'Example title with a long name in the library',
@@ -83,7 +84,7 @@ export async function adminLayoutServer() {
       media.mount();
       const panel=byId('admin-missing');panel.open=true;panel.ontoggle();await settle();
       panel.querySelector('.missing-item button').click();await settle();
-      result.missing=calls===2&&panel.textContent.includes('Identity needs review')&&
+      result.missing=defaultAction&&calls===2&&panel.textContent.includes('Identity needs review')&&
         panel.scrollWidth<=panel.clientWidth+1&&document.activeElement.getAttribute('aria-expanded')==='true';
       media.reset();
       byId('layout-result').textContent = JSON.stringify(result);
