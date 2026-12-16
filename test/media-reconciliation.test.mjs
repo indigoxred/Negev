@@ -93,6 +93,10 @@ test('unindexed targets retain per-request attribution and mixed monitoring, exc
  assert.deepEqual([...titles.get(400).ids],[123]);
  assert.deepEqual([...watches.get(400)],[[2,0],[1,1]]);
  assert.deepEqual(requests.get('400:123').map(r=>[r.request,r.checked,r.retry,r.attempt,r.identification]),[[2,50,90,99,150],[1,100,200,null,null]]);
+ db.exec('UPDATE acquisition_request_checks SET reason=NULL,checked_ms=NULL,next_due_ms=NULL WHERE request_id=1');
+ const scanning=readRequests(db,true).requests.get('400:123')[1];
+ assert.equal(scanning.scanning,1);
+ assert.equal(scanning.retry,null);
  assert.deepEqual(coverageDetails([[0,49]]).gaps,[[49,100]]);
  assert.equal(coverageDetails([[0,70],[50,100]]).overlap,true);
  assert.equal(coverageDetails([[0,100]]),undefined);

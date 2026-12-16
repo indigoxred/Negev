@@ -23,6 +23,7 @@ export function classifyMedia({anidbId,episode:e,review,present,request,register
   if(registered?.parts>0)return 'unverified';
   if(registered)return 'registered';
   if(observed?.state==='checking'||observed?.priority)return 'checking';
+  if(request?.scanning)return 'checking';
   if(request?.searching)return 'search';
   if(observed?.verified)return 'stale';
   return 'gap';
@@ -136,9 +137,9 @@ export function createMediaReconciliation({dbPath,now,today,projectedEvidence,li
           const related=requests.get(key)??[],request=related.find(x=>x.registration)??related.find(x=>x.processing)??related.find(x=>x.searching)??related[0],registered=registrations.get(key),o=observations.get(key),proof=positive.get(key);
           const special=e.type==='Special',present=yes.has(e.id);
           const sources=present?(review?.sources??[...(supports.get(key)?.values()??[])]):[];
-          const category=review?.state==='unknown'?'identity':review?.state==='absent'?'withdrawn':e.unlisted&&!present?
-            request?.registration?'registration':request?.processing?'processing':request?.searching?'search':'roster':special?'special':e.type==='Supplement'?'supplement':e.type==='Other'?'alternate':classifyMedia({anidbId:id,episode:e,review,present,request,registered,observed:o,asOf,edition,companion});
-          const action=(!present&&!!request&&!['future','recap','unaired'].includes(category))||!['future','undated','recap','unaired','verified','edition','special','supplement','alternate'].includes(category);
+          const category=e.watchOnly?'watch':review?.state==='unknown'?'identity':review?.state==='absent'?'withdrawn':e.unlisted&&!present?
+            request?.registration?'registration':request?.processing?'processing':request?.scanning?'checking':request?.searching?'search':'roster':special?'special':e.type==='Supplement'?'supplement':e.type==='Other'?'alternate':classifyMedia({anidbId:id,episode:e,review,present,request,registered,observed:o,asOf,edition,companion});
+          const action=(!present&&!!request&&!['future','recap','unaired'].includes(category))||!['watch','future','undated','recap','unaired','verified','edition','special','supplement','alternate'].includes(category);
           rows.push({id:e.id,number:e.number,name:e.title?.slice(0,160),category,action,present,
             reviewed:review?.reason??review?.state,shokoAt:registered?.seen??null,alternates:alternateCount,
             versions:review?.destinations?.length??0,requestCheck:request?.checked??null,
