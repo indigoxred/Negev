@@ -1,5 +1,6 @@
 import {titleRoute,requestRoute} from './consumer-route.mjs';
 const categories={
+ partial:'Incomplete episode coverage',conflict:'Overlapping coverage',roster:'Roster unavailable',
  action:'Needs attention',provisional:'Shoko update pending',gap:'No verified match',withdrawn:'Reviewed source missing',
  identity:'Identity needs review',registered:'Shoko link without playback proof',
  unverified:'Previous Plex evidence',registration:'Waiting for identification',
@@ -36,7 +37,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
     };
     field('q','Title or AniDB ID');field('episode','Episode number');
     field('category','Evidence',categories);
-    field('scope','Collection',{library:'In Library',outside:'Outside Library',all:'Entire index'});
+    field('scope','Collection',{attention:'Library, active requests and exceptions',library:'In Library',outside:'Outside Library',all:'Entire index'});
     field('kind','Type',{'':'All types',series:'Series',movie:'Films'});
     field('status','Requests',{'':'All states',requested:'Requested',unrequested:'No active request',watching:'Monitoring',paused:'Paused'});
     field('sort','Sort',{gaps:'Closest to complete',least:'Least complete',count:'Most matches',small:'Fewest matches',recent:'Last verified',title:'Title'});
@@ -64,7 +65,9 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
           summary.append(button(categories[key]+' · '+count,()=>{controls.category.value=key;page=1;offset=expand=0;load();}));
         }
         list.append(summary);
-        if(result.warning)list.append(element('p','Reviewed episode data needs attention. Restore the expected reviewed revision before relying on affected links.','error'));
+        if(result.warning||result.counts?.identity)list.append(button('Review identity exceptions',()=>{
+          form.reset();controls.scope.value='all';controls.category.value='identity';page=1;offset=expand=0;load();
+        }));
         if(!result.total)list.append(element('p','No entries match these filters.'));
         for(const item of result.items){
           const row=element('section',undefined,'missing-item');
@@ -72,28 +75,43 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
           toggle.setAttribute('aria-expanded',String(!!item.details));
           const head=element('div',undefined,'section-head');
           head.append(link(item.title,titleRoute(item.id)),toggle);
-          row.append(head,element('p',item.verified+'/'+item.total+' regular entries verified in roster · '+item.count+' matching · '+item.range+
-            (item.paused?' · Paused':item.watching?' · Monitoring':''),'muted'));
+          row.append(head,element('p',(item.total?item.verified+'/'+item.total+' regular entries verified in roster':'Full roster unavailable')+
+            (item.incomplete?' · Some entries have only saved coordinates':'')+(item.library?'':' · Outside Library')+' · '+item.count+' matching · '+item.range+
+            (item.paused?' · Paused':'')+(item.watching?' · Monitoring':''),'muted'));
           for(const e of item.details??[]){
             const detail=element('div',undefined,'missing-entry');
-            detail.append(element('strong',(e.number?(item.kind==='movie'?'Film ':e.category==='special'?'Special ':'Episode ')+e.number:'Catalogue entry')+' · AniDB '+e.id+(e.name?' · '+e.name:'')),
+            detail.append(element('strong',(e.number?(item.kind==='movie'?'Film ':e.category==='special'?'Special ':'Episode ')+e.number:e.watchOnly?'Season watch':'Catalogue entry')+(e.id?' · AniDB '+e.id:'')+(e.name?' · '+e.name:'')),
               element('p',categories[e.category]+(e.combined?' · Multiple physical parts':'')+(e.present?' · Verified in Negev':'')),
-              element('small',e.files+' Shoko file links · '+e.priorParts+' indexed Plex parts · Last proof '+when(e.last)+' · Index observation '+when(e.observed)));
-            if(e.shokoAt)detail.append(element('small','Shoko observation '+when(e.shokoAt)));
-            if(e.alternates)detail.append(element('small',e.alternates+' alternate entries verified for this title. Compare editions before requesting.'));
-            if(e.files>1)detail.append(element('small','Multiple files linked. Check for split parts or competing versions.'));
-            if(e.requestCheck)detail.append(element('small','Last request check '+when(e.requestCheck)));
-            if(e.state==='unknown')detail.append(element('small','Last episode check was inconclusive. No exact failure reason retained.'));
+              element('small',e.present?e.files+' supporting Shoko files · '+e.priorParts+' verified Plex parts':
+                (e.reviewed?'Reviewed sources need verification':e.linked+' registered file links')));
+            if(e.coverage){
+              const intervals=xs=>xs.map(([a,b])=>a+'–'+b+'%').join(', ');
+              detail.append(element('small','Recorded coverage '+intervals(e.coverage.ranges)+
+                (e.coverage.partial?' · Uncovered intervals '+intervals(e.coverage.gaps):'')+
+                (e.coverage.overlap?' · Overlapping components':'')+' · Complete story unverified'));
+            }
+            if(e.unlisted)detail.append(element('small','Catalogue information unavailable for this entry.'));
+            const more=element('details');
+            more.append(element('summary','Evidence and checks'));
+            for(const s of e.sources??[])more.append(element('small','AniDB '+s.anime+' / '+s.registered+' · Shoko '+s.file+' · Plex '+s.rating+' / part '+s.part));
+            if(e.reviewed)more.append(element('small','Original coordinate links: '+e.linked+' · Counted separately from reviewed support.'));
+            more.append(element('small','Last proof '+when(e.last)+' · Index observation '+when(e.observed)));
+            if(e.shokoAt)more.append(element('small','Original Shoko observation '+when(e.shokoAt)));
+            if(e.alternates)more.append(element('small',e.alternates+' verified alternate entries for this title.'));
             if(e.reviewed)detail.append(element('small','Reviewed mapping · '+({
               review_document_unavailable:'Expected revision missing or invalid',roster_changed:'Episode ID or number changed',
               physical_change:'Physical file changed',location_change:'Path missing, moved or ambiguous',absent:'Source withdrawn',
               available:'Current source verified',unknown:'Insufficient current evidence'
             }[e.reviewed]??'Check evidence')));
-            if(e.state)detail.append(element('small','Last recorded check · '+e.state+(e.due?' · Scheduled '+when(e.due):'')));
-            if(e.category==='identity')detail.append(element('p','Compare the approved story with the current file, catalogue and Plex destination. Restore matching evidence or submit a validated revision.'));
-            if(e.retry)detail.append(element('small','Next scheduled request check '+when(e.retry)));
-            if(prepareCheck&&state.titleChecks&&e.action&&!e.reviewed)detail.append(button('Review episode check',()=>prepareCheck(item.id,e.id,item.kind)));
-            if(e.request)detail.append(link('Open request',requestRoute(e.request)));
+            if(e.state&&!e.present)more.append(element('small','Recorded check · '+(e.state==='unknown'?'Inconclusive':e.state)+(e.due?' · Scheduled '+when(e.due):'')));
+            if(e.category==='identity')more.append(element('p','Compare the approved story, file, catalogue and Plex destination before revising the mapping.'));
+            for(const r of e.requests??[]){
+              more.append(link('Request #'+r.request,requestRoute(r.request)),element('small',
+                (r.reason?.replaceAll('_',' ')??'No recorded outcome')+' · Last check '+when(r.checked)+' · Next '+when(r.retry)));
+              if(r.attempt)more.append(element('small','Attempt #'+r.attempt+(r.identification?' · Identification check '+when(r.identification):'')));
+            }
+            detail.append(more);
+            if(prepareCheck&&state.titleChecks&&e.action&&!e.reviewed&&!e.unlisted)detail.append(button('Review episode check',()=>prepareCheck(item.id,e.id,item.kind)));
             row.append(detail);
           }
           if(item.details){

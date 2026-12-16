@@ -1509,3 +1509,20 @@ test('legacy preflight applies video and subtitle limits to the verified missing
   assert.equal(narrowed.state, 'preflight', JSON.stringify(narrowed));
   assert.deepEqual(narrowed.episodeIds, episodeIds, 'retain exact descriptor mapping for subsequent comparison');
 });
+test('monitored cour requires exact year, series and cour or independently verified coordinates',async()=>{
+ const names=['Example Family (2026 2 Cour)','夜桜さんちの大作戦 (2026 2クール)'];
+ const preview=title=>previewRequestCandidate({requestId:4,candidate:{...candidate,title,sourceQuery:'Example Family'},
+   readRequest:()=>({...request,monitorFuture:true}),loadDetail:async()=>({...detail,title:names[0]}),
+   releaseQueries:async()=>names,
+   prepare:async()=>({...prepared,files:[{name:title+'.mkv',size:1000}]}),
+   offlineLookup:async({filename})=>({status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,
+      OriginalFilename:filename,ID:'offline://42-1001',CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}})});
+ for(const name of ['Example Family (2026 2 Cour) - 01','Example Family (2026 Cour 2) - 01','夜桜さんちの大作戦 (2026 2クール) - 01']){
+   const result=await preview(name);assert.equal(result.state,'preflight',name+': '+result.reason);
+   assert.deepEqual(result.episodeIds,[1001]);
+ }
+ for(const name of ['Example Family - 01','Example Family (2026 1 Cour) - 01','Example Family (2025 2 Cour) - 01',
+   'Example Family S02E01','Example Family - 28','Example Family (2026 2 Cour) - 39','Different Sequel (2026 2 Cour) - 01']){
+    assert.notEqual((await preview(name)).state,'preflight',name);
+ }
+});

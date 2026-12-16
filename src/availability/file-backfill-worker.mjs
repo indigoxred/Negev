@@ -224,6 +224,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
         fingerprint(confirmed) !== identity) {
       return finish({ state: 'unknown' }, end - start, 0);
     }
+    inventory.recordIntervals?.(confirmed,source);
     let available = 0;
     for (const proposal of proposals) {
       let saved;

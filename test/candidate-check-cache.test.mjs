@@ -242,3 +242,8 @@ test('legacy positive title evidence refreshes after restart without clearing un
   try {assert.deepEqual(read.prepare("SELECT * FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='held'").get(),negative);}finally{read.close();}
  }finally{cache.close();await rm(dir,{recursive:true,force:true});}
 });
+test('inspection coordinates contain no provider strings or release group',async()=>{
+ const {inspectionCoordinates}=await import('../src/acquisition/candidate-check-cache.mjs');
+ assert.deepEqual(inspectionCoordinates('[S09] Family (2026 2 Cour) S02E13'),[2026,2,2,13]);
+ assert.deepEqual(inspectionCoordinates('Family - 34'),[0,0,0,34]);
+});

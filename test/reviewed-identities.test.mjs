@@ -135,18 +135,46 @@ test('real proof join after restart, modified physical identity, ambiguity and c
   // its inode and a collision must remain held even after a publication.
   const next=join(root,'2');writeFileSync(next,'another');
   assert.equal(v.independent(target(101),2,key),false);
-  rmSync(path);
+  renameSync(path,path+'.kept');
   db.exec("DELETE FROM file_availability_proofs;DELETE FROM shoko_inventory_pairs;UPDATE shoko_inventory_files SET state='unverified'");
   assert.equal(result().state,'unknown');
   db.exec('DELETE FROM plex_part_candidates');
   assert.equal(result().state,'absent');
   assert.equal((await request()).state,'accepted');
   const ns=statSync(next,{bigint:true}),newKey=[ns.dev,ns.ino,ns.size].join(':');
-  const manifest={files:[{name:'new',registeredEd2k:'a'.repeat(32),episodeIds:[101],dev:String(ns.dev),ino:String(ns.ino),size:7,mtimeNs:String(ns.mtimeNs)}]};
-  db.exec(`CREATE TABLE requests(id,anidb_id);INSERT INTO requests VALUES(1,2);
-    CREATE TABLE acquisition_attempts(id,request_id);INSERT INTO acquisition_attempts VALUES(2,1);
-    CREATE TABLE shoko_rescan_files(attempt_id,file_name,file_id,status);INSERT INTO shoko_rescan_files VALUES(2,'new',2,'linked');
-    CREATE TABLE pure_move_intents(attempt_id,status,manifest_json,manifest_digest);
+  const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
+  const {openAcquisitionLedger}=await import('../src/acquisition/acquisition-ledger.mjs');
+  const {openPureMoveLedger}=await import('../src/acquisition/pure-move-ledger.mjs');
+  const {openShokoRescanLedger}=await import('../src/acquisition/shoko-rescan-ledger.mjs');
+  const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
+  const {requestId}=requests.submit({requesterId:1,requestKey:'replacement',nowMs:100,
+    intent:{state:'ready',anidbId:2,kind:'series',monitorFuture:false,episodeIds:[101]}});
+  const candidate={indexerId:7,guid:'replacement'},torrentHash='a'.repeat(40);
+  const {attemptId}=acquisitions.reserve({requestId,candidate,episodeIds:[101],nowMs:200});
+  acquisitions.bindPreparedTorrent({attemptId,candidate,hash:torrentHash,nowMs:201});
+  acquisitions.beginDispatch({attemptId,nowMs:202});
+  acquisitions.recordTorrent({attemptId,hash:torrentHash,nowMs:203});
+  acquisitions.beginStart({attemptId,hash:torrentHash,manifestDigest:'c'.repeat(64),nowMs:204});
+  requests.close();acquisitions.close();
+  const fileName='new.mkv',file={name:fileName,episodeIds:[101],dev:String(ns.dev),ino:String(ns.ino),size:7,mtimeNs:String(ns.mtimeNs)};
+  let moves=openPureMoveLedger(dbPath);
+  assert.equal(moves.recordIntent({attemptId,torrentHash,stagingRoot:join(root,torrentHash),
+    holdingPath:join(root,'negev-'+attemptId+'-'+torrentHash.slice(0,16)),files:[file],nowMs:205}).state,'recorded');
+  moves.markPrepared({attemptId,nowMs:206});
+  moves.close();
+  moves=openPureMoveLedger(dbPath);
+  const ed2k='A'.repeat(32);
+  assert.equal(moves.beginPublish({attemptId,nowMs:207,registrations:[{name:fileName,ed2k}]}).state,'publish_unknown');
+  moves.close();moves=openPureMoveLedger(dbPath);
+  assert.equal(moves.markPublished({attemptId,nowMs:208}).state,'published_observed');
+  moves.close();
+  const links=openShokoRescanLedger(dbPath);
+  try{
+    assert.equal(links.listDue({nowMs:300209})[0].manifest.files[0].registeredEd2k,ed2k);
+    assert.equal(links.observeFile({attemptId,fileName,fileId:2,nowMs:210}).state,'observed');
+    assert.equal(links.markLinked({attemptId,fileName,fileId:2,nowMs:211}).state,'linked');
+  }finally{links.close();}
+  db.exec(`
     INSERT INTO file_availability_proofs VALUES(2,101,2,10,502,2,300,NULL);
     INSERT INTO shoko_inventory_files VALUES(2,'linked','b');
     INSERT INTO shoko_inventory_pairs VALUES(2,2,101);
@@ -154,11 +182,46 @@ test('real proof join after restart, modified physical identity, ambiguity and c
     UPDATE plex_card_observations SET rating_key=502`);
   set([[2,7,'/public/2',null,null,null,newKey,null,null,null,22,false]]);
   db.prepare("INSERT INTO plex_part_candidates VALUES(10,502,2,7,'/public/2',?)").run(newKey);
-  const json=JSON.stringify(manifest);
-  db.prepare("INSERT INTO pure_move_intents VALUES(2,'published_observed',?,?)").run(json,createHash('sha256').update(json).digest('hex'));
+  const {manifest_json:raw,manifest_digest:hash}=db.prepare('SELECT * FROM pure_move_intents').get();
+  const manifest=JSON.parse(raw);
+  const write=m=>db.prepare('UPDATE pure_move_intents SET manifest_json=?,manifest_digest=?').run(JSON.stringify(m),createHash('sha256').update(JSON.stringify(m)).digest('hex'));
   v=open();
   assert.deepEqual(result().destinations,[{libraryId:10,keys:[502]}]);
+  db.exec('DELETE FROM pure_move_registrations');
+  write({...manifest,files:[{...file,registeredEd2k:ed2k}]});
+  assert.equal(result().state,'available');
+  for(const change of [{episodeIds:[102]},{dev:'999'},{ino:'0'},{size:3},{mtimeNs:'9'},{scope:'bonus'}]){
+    write({...manifest,files:[{...file,registeredEd2k:ed2k,...change}]});
+    assert.notEqual(result().state,'available');
+  }
+  write(manifest);
+  const save=(name=fileName,ed2k='B'.repeat(32),attempt=attemptId,digest=hash)=>{
+    db.prepare('INSERT OR REPLACE INTO pure_move_registrations VALUES(?,?,?)').run(attempt,digest,JSON.stringify([{name,ed2k}]));
+  };
+  assert.notEqual(result().state,'available');
+  assert.throws(()=>save(fileName,undefined,3),/FOREIGN KEY/);assert.notEqual(result().state,'available');
+  save('other');assert.notEqual(result().state,'available');
+  save(fileName,'invalid');assert.notEqual(result().state,'available');
+  save(fileName,undefined,attemptId,'old');assert.notEqual(result().state,'available');
+  save();
+  db.close();db=new DatabaseSync(dbPath);v=open();
+  assert.deepEqual(result().destinations,[{libraryId:10,keys:[502]}]);
   assert.equal((await request()).reason,'already_available');
+  db.exec("UPDATE pure_move_registrations SET registrations_json='[]'");
+  assert.notEqual(result().state,'available');
+  save();
+  renameSync(next,next+'.missing');
+  assert.notEqual(result().state,'available');
+  renameSync(next+'.missing',next);
   db.exec("UPDATE pure_move_intents SET manifest_digest='bad'");
   assert.notEqual(result().state,'available');
+  write(manifest);
+  renameSync(path+'.kept',path);
+  db.exec(`INSERT INTO file_availability_proofs VALUES (1,1,1,10,501,1,300,NULL);
+   UPDATE shoko_inventory_files SET state='linked' WHERE file_id=1;
+   INSERT INTO shoko_inventory_pairs VALUES(1,1,1)`);
+  db.prepare("INSERT INTO plex_part_candidates VALUES(10,501,1,7,'/public/1',?)").run(key);
+  db.prepare("INSERT INTO plex_card_observations VALUES(10,501,'episode',?)").run(JSON.stringify(['episode',[p]]));
+  assert.deepEqual(result().destinations,[{libraryId:10,keys:[501]}]);
+  assert.equal((await request()).reason,'already_available');
 });

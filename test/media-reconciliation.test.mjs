@@ -52,3 +52,48 @@ test('admin filters, ranges, paging and per-coordinate evidence categories',()=>
  assert.equal(mediaPage({groups},{episode:'3'}).total,0);
  assert.equal(mediaPage({groups},{q:'Title 1000'}).total,1);
 });
+
+test('identity exceptions and active requests survive loss of the last Library file',()=>{
+ const groups=[{title:'Outside',id:1,library:false,rows:[{category:'identity',action:true},{request:3,category:'search',action:true},{category:'gap',action:true}]}];
+ assert.equal(mediaPage({groups}).episodes,2);
+ assert.equal(mediaPage({groups},{scope:'library'}).episodes,0);
+ assert.equal(mediaPage({groups},{scope:'all'}).episodes,3);
+});
+test('validated clip programme classification is bound to catalogue id, date and title',()=>{
+ const episode={id:38161,number:121,airDate:'2005-03-24',title:'Ash & May! Heated Battles in Hoenn!!'};
+ const classify=e=>classifyMedia({anidbId:1041,episode:e,asOf:'2026-12-16'});
+ assert.equal(classify(episode),'recap');
+ for(const field of ['title','number','id','airDate'])assert.notEqual(classify({...episode,[field]:null}),'recap');
+});
+test('incomplete registered intervals have their own category',()=>{
+ assert.equal(classifyMedia({episode:{airDate:'2005-03-24'},registered:{coverage:{partial:true}},asOf:'2026-12-16'}),'partial');
+});
+test('unindexed targets retain per-request attribution and mixed monitoring, excluding cancelled and completed',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {readRequests,coverageDetails}=await import('../src/web/reconciliation-evidence.mjs');
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(`CREATE TABLE requests(id,title,anidb_id,kind,monitor_future,watch_closed,cancelled_ms);
+ CREATE TABLE request_monitoring(request_id,paused);
+ CREATE TABLE targets(id,anidb_id,episode_id);
+ CREATE TABLE request_targets(request_id,target_id);
+ CREATE TABLE acquisition_request_checks(request_id,reason,checked_ms,next_due_ms);
+ CREATE TABLE acquisition_target_claims(attempt_id,anidb_id,episode_id,active);
+ CREATE TABLE acquisition_attempts(id,request_id);
+ CREATE TABLE pure_move_publish_checks(attempt_id,state,reason,detail_reason,next_due_ms);
+ INSERT INTO targets VALUES(1,400,123);
+ INSERT INTO requests VALUES(1,'Test',400,'series',1,0,NULL),(2,'Test',400,'series',1,0,NULL),
+ (3,'Test',400,'series',1,0,1),(4,'Test',400,'series',0,0,NULL);
+ INSERT INTO request_targets VALUES(1,1),(2,1),(3,1),(4,1);
+ INSERT INTO request_monitoring VALUES(1,1);
+ INSERT INTO acquisition_request_checks VALUES(1,'no_safe_release',100,200),(2,'pending',50,90),(4,'request_fully_available',99,999);
+ INSERT INTO acquisition_attempts VALUES(99,2);
+ INSERT INTO acquisition_target_claims VALUES(99,400,123,1);
+ INSERT INTO pure_move_publish_checks VALUES(99,'held','pending','registry_no_matching_digest',150);`);
+ const {requests,watches,titles}=readRequests(db,true);
+ assert.deepEqual([...titles.get(400).ids],[123]);
+ assert.deepEqual([...watches.get(400)],[[2,0],[1,1]]);
+ assert.deepEqual(requests.get('400:123').map(r=>[r.request,r.checked,r.retry,r.attempt,r.identification]),[[2,50,90,99,150],[1,100,200,null,null]]);
+ assert.deepEqual(coverageDetails([[0,49]]).gaps,[[49,100]]);
+ assert.equal(coverageDetails([[0,70],[50,100]]).overlap,true);
+ assert.equal(coverageDetails([[0,100]]),undefined);
+});

@@ -1,4 +1,5 @@
 import { validSplitComponents } from './split-episode-proof.mjs';
+import { physicalRenewal } from './physical-renewal.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -79,6 +80,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   try {
     db.exec('PRAGMA journal_mode=WAL');
     db.exec('PRAGMA foreign_keys=ON');
+    db.exec('CREATE TABLE IF NOT EXISTS observed_intervals(file_id INTEGER PRIMARY KEY,updated TEXT,observed_ms INTEGER,ranges TEXT)');
     db.exec(`CREATE TABLE IF NOT EXISTS shoko_inventory_cursor (
       id INTEGER PRIMARY KEY CHECK(id=1),
       page INTEGER NOT NULL CHECK(page>0),
@@ -323,7 +325,10 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     for (const [fileId, observedMs] of invalidations) invalidateDirectFile(fileId, observedMs);
     invalidateFileProof.invalidateFiles([...invalidations.keys()]);
   };
+  const forgetRange=db.prepare('DELETE FROM observed_intervals WHERE file_id=?');
+  const retainRange=db.prepare('UPDATE observed_intervals SET observed_ms=? WHERE file_id=? AND observed_ms=?');
   const retireInventoryFile = (fileId, observedMs) => {
+    forgetRange.run(fileId);
     const previous = find.get(fileId);
     const fencedMs = Math.max(observedMs, (previous?.observedMs ?? -1) + 1);
     if (!Number.isSafeInteger(fencedMs)) return held('invalid_file_event');
@@ -406,6 +411,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       catch { /* An unreadable classification cannot protect a sibling proof. */ }
     }
     if (identityChanged || hintChanged || metadataChanged) {
+      forgetRange.run(item.fileId);
       const before = previous ? { fileId: item.fileId,
         updated: previous.updated, state: previous.state,
         pairs: previousPairs, seenPass: previous.seenPass,
@@ -416,7 +422,7 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         state: item.state, pairs, seenPass, observedMs, ...(affectedPairs ? { affectedPairs } : {}) };
       saveChange.run(item.fileId, observedMs,
         JSON.stringify(before), JSON.stringify(after));
-    }
+    } else retainRange.run(observedMs,item.fileId,previous.observedMs);
     if (previous && (identityChanged || hintChanged || metadataChanged)) {
       if (affectedPairs) {
         for (const target of affectedPairs) invalidateFileProof.invalidateEpisodeFile(target, item.fileId);
@@ -468,6 +474,21 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   }
   return {
     getProviderRevision,
+    physicalRenewal:(plex,now)=>physicalRenewal({db,plex,now,invalidate:invalidateProvenFile}),
+    recordIntervals(candidate,source){
+      const row=find.get(candidate.fileId);
+      if(row?.state!=='linked'||row.updated!==candidate.updated||row.observedMs!==source.observedMs)return;
+      if(!candidate.coverage?.some(r=>r.start>0||r.end<100)){
+        forgetRange.run(candidate.fileId);
+        return;
+      }
+      const ranges=candidate.pairs.map(({anidbId,episodeId})=>{
+        const r=candidate.coverage.find(x=>x.episodeId===episodeId);
+        return [anidbId,episodeId,r?.start,r?.end];
+      });
+      db.prepare('INSERT OR REPLACE INTO observed_intervals VALUES(?,?,?,?)')
+        .run(candidate.fileId,row.updated,row.observedMs,JSON.stringify(ranges));
+    },
     getMetadataDueMs: () => nextMetadataDue.get().due,
     getDueMetadataRechecks: nowMs => dueMetadataRechecks.all(nowMs, PAGE_METADATA_BUDGET).map(row => row.fileId),
     recordExactMetadata(metadata, observedMs) {
