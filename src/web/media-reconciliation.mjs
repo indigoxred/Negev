@@ -8,12 +8,13 @@ export function classifyMedia({episode:e,review,present,request,registered,obser
   if(present)return 'verified';
   if(!e.airDate||e.airDate.length!==10)return 'undated';
   if(e.airDate>asOf)return 'future';
-  if(/\b(recap|summary episode|recapitulation)\b/i.test(e.title??''))return 'recap';
+  if(/\b(recap|summary (?:episode|\d+)|recapitulation)\b/i.test(e.title??''))return 'recap';
   if(/^(?:unaired|cancelled|unaired episode)$/i.test(e.title??''))return 'unaired';
   if(request?.registration)return 'registration';
   if(request?.processing)return 'processing';
   if(review?.state==='absent')return 'withdrawn';
   if(edition||companion)return 'edition';
+  if(registered?.provisional&&!registered.linked)return 'provisional';
   if(registered?.parts>0)return 'unverified';
   if(registered)return 'registered';
   if(observed?.state==='checking'||observed?.priority)return 'checking';
@@ -90,7 +91,9 @@ export function createMediaReconciliation({dbPath,now,today,projectedEvidence,li
       const observations=byKey(all('SELECT anidb_id a,episode_id id,state,verified_ms verified,priority,due_ms due,observed_ms observed FROM direct_availability_targets'));
       const positive=byKey(all('SELECT anidb_id a,episode_id id,max(verified_ms) verified,max(components_json IS NOT NULL) multi FROM file_availability_proofs GROUP BY anidb_id,episode_id'));
       const registrations=byKey(all(`SELECT p.anidb_id a,p.episode_id id,count(distinct p.file_id) files,
-        count(distinct f.part_id) parts FROM shoko_inventory_pairs p LEFT JOIN file_availability_proofs f
+        count(distinct f.part_id) parts,max(s.observed_ms) seen,
+        max(s.state='provisional') provisional, max(s.state='linked') linked
+        FROM shoko_inventory_pairs p JOIN shoko_inventory_files s USING(file_id) LEFT JOIN file_availability_proofs f
         ON p.file_id=f.file_id AND p.anidb_id=f.anidb_id AND p.episode_id=f.episode_id GROUP BY p.anidb_id,p.episode_id`));
       const queue={routine:0,priority:0,expiry:0,unknown:0};
       for(const [key,o] of observations){
@@ -107,7 +110,9 @@ export function createMediaReconciliation({dbPath,now,today,projectedEvidence,li
         const item=evidence.get(id),yes=new Set(JSON.parse(item?.ids??'[]'));
         const rows=[],regular=index.regularEpisodes,film=index.kind==='movie'&&regular.length>1&&!hasDistinctFilmTitles(regular);
         const edition=film&&filmEditionAvailable(regular,yes);
-        const companion=index.alternateIds?.some(n=>yes.has(n));
+        const alternateCount=index.alternateIds?.filter(n=>yes.has(n)).length??0;
+        // A single alternate on a long series says nothing about its other gaps.
+        const companion=alternateCount>0&&(regular.length===1||!regular.some(e=>yes.has(e.id)));
         const verified=regular.filter(e=>yes.has(e.id)).length;
         const ids=new Set(regular.map(e=>e.id));
         for(const e of [...regular,...(index.specialEpisodes??[]),
@@ -119,7 +124,9 @@ export function createMediaReconciliation({dbPath,now,today,projectedEvidence,li
           const category=special?'special':e.type==='Supplement'?'supplement':e.type==='Other'?'alternate':classifyMedia({episode:e,review,present,request,registered,observed:o,asOf,edition,companion});
           const action=!['future','undated','recap','unaired','verified','edition','special','supplement','alternate'].includes(category);
           rows.push({id:e.id,number:e.number,name:e.title?.slice(0,160),category,action,present,
-            reviewed:review?.reason??review?.state,files:registered?.files??0,priorParts:registered?.parts??0,
+            reviewed:review?.reason??review?.state,shokoAt:registered?.seen??null,alternates:alternateCount,
+            versions:review?.destinations?.length??0,requestCheck:request?.checked??null,
+            files:registered?.files??0,priorParts:registered?.parts??0,
             last:review?.verifiedAtMs??proof?.verified??null,observed:o?.observed??null,
             state:o?.state??null,request:request?.request??null,retry:request?.identification??request?.retry??null,
             due:o?.due??null,combined:!!proof?.multi});

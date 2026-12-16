@@ -1,6 +1,6 @@
 import {titleRoute,requestRoute} from './consumer-route.mjs';
 const categories={
- action:'Needs attention',gap:'No verified match',withdrawn:'Reviewed source missing',
+ action:'Needs attention',provisional:'Shoko update pending',gap:'No verified match',withdrawn:'Reviewed source missing',
  identity:'Identity needs review',registered:'Shoko link without playback proof',
  unverified:'Previous Plex evidence',registration:'Waiting for identification',
  processing:'Awaiting library processing',checking:'Verification pending',search:'Waiting for a release',
@@ -8,7 +8,7 @@ const categories={
  recap:'Recaps',unaired:'Unaired',special:'Specials',supplement:'Credits and previews',alternate:'Alternate entries',reviewed:'Reviewed mappings',combined:'Multipart evidence',verified:'Verified regular entries',all:'All indexed entries'
 };
 const when=n=>n?new Date(n).toLocaleString():'Not recorded';
-export function createMissingMedia({api,byId,element,currentAdminSession,state}){
+export function createMissingMedia({api,byId,element,currentAdminSession,state,prepareCheck}){
   let built=false,version=0;
   const panel=byId('admin-missing'),root=byId('missing-content');
   function mount(){
@@ -45,7 +45,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state})
     const go=element('button','Apply filters');go.type='submit';
     form.append(go,button('Refresh',()=>load()));
     form.onsubmit=e=>{e.preventDefault();page=1;expand=offset=0;load();};
-    root.replaceChildren(element('p','Indexed evidence only. A missing match does not prove that the file is gone. No downloads or scans are started.','muted'),form,status,list);
+    root.replaceChildren(element('p','Indexed evidence, refreshed at most every 30 seconds. A missing match does not prove that a file is gone. Opening this report starts no downloads or scans.','muted'),form,status,list);
     async function load(focus){
       const seq=++version,current=currentAdminSession();
       const params=new URLSearchParams({page,expand,offset});
@@ -78,6 +78,11 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state})
             detail.append(element('strong',(e.number?(item.kind==='movie'?'Film ':e.category==='special'?'Special ':'Episode ')+e.number:'Catalogue entry')+' · AniDB '+e.id+(e.name?' · '+e.name:'')),
               element('p',categories[e.category]+(e.combined?' · Multiple physical parts':'')+(e.present?' · Verified in Negev':'')),
               element('small',e.files+' Shoko file links · '+e.priorParts+' indexed Plex parts · Last proof '+when(e.last)+' · Index observation '+when(e.observed)));
+            if(e.shokoAt)detail.append(element('small','Shoko observation '+when(e.shokoAt)));
+            if(e.alternates)detail.append(element('small',e.alternates+' alternate entries verified for this title. Compare editions before requesting.'));
+            if(e.files>1)detail.append(element('small','Multiple files linked. Check for split parts or competing versions.'));
+            if(e.requestCheck)detail.append(element('small','Last request check '+when(e.requestCheck)));
+            if(e.state==='unknown')detail.append(element('small','Last episode check was inconclusive. No exact failure reason retained.'));
             if(e.reviewed)detail.append(element('small','Reviewed mapping · '+({
               review_document_unavailable:'Expected revision missing or invalid',roster_changed:'Episode ID or number changed',
               physical_change:'Physical file changed',location_change:'Path missing, moved or ambiguous',absent:'Source withdrawn',
@@ -86,6 +91,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state})
             if(e.state)detail.append(element('small','Last recorded check · '+e.state+(e.due?' · Scheduled '+when(e.due):'')));
             if(e.category==='identity')detail.append(element('p','Compare the approved story with the current file, catalogue and Plex destination. Restore matching evidence or submit a validated revision.'));
             if(e.retry)detail.append(element('small','Next scheduled request check '+when(e.retry)));
+            if(prepareCheck&&state.titleChecks&&e.action&&!e.reviewed)detail.append(button('Review episode check',()=>prepareCheck(item.id,e.id,item.kind)));
             if(e.request)detail.append(link('Open request',requestRoute(e.request)));
             row.append(detail);
           }

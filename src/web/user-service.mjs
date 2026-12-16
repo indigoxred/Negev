@@ -54,7 +54,7 @@ import { openSeasonalSnapshot } from '../catalogue/seasonal-snapshot.mjs';
 import { createAniDbDisplayReader } from '../catalogue/anidb-display-reader.mjs';
 import { createAniMapRawDetailReader } from '../catalogue/animap-raw-detail.mjs';
 import { createLibraryEpisodeIndexRefresh, openLibraryEpisodeIndex, preferSavedLibraryRoster } from '../catalogue/library-episode-index.mjs';
-import { describeNumberedEditions, openEpisodeEditions, isEditionCandidate, projectEpisodeEdition, indexEpisodeEdition } from '../catalogue/episode-editions.mjs';
+import { deriveEpisodeEdition, describeNumberedEditions, openEpisodeEditions, isEditionCandidate, projectEpisodeEdition, indexEpisodeEdition } from '../catalogue/episode-editions.mjs';
 import { createFastDetailReader } from '../catalogue/fast-detail-reader.mjs';
 import { createAniDbMapFactsReader } from '../catalogue/anidb-map-facts.mjs';
 import { createAniDbGroupReader } from '../catalogue/anidb-group-reader.mjs';
@@ -990,7 +990,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       }
       return recent ?? saved;
     };
-    const libraryCardIndex=anidbId=>{
+    const libraryCardIndex=(anidbId,readOnly=false)=>{
       const index=rawLibraryCardIndex(anidbId);
       if (!index) return index;
       const saved=episodeEditions?.get(anidbId);
@@ -1001,8 +1001,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       if(!rows || rows.length!==index.numberedRoster.length ||
         rows.some((e,i)=>e.id!==index.numberedRoster[i][0]||e.number!==index.numberedRoster[i][2]))return projected;
       const episodes=rows.map((e,i)=>({...e,type:'Episode',title:index.numberedRoster[i][3]}));
-      return indexEpisodeEdition(index,learnEpisodeEdition({anidbId,kind:'series',format:'TV Special',
-        episodeCount:index.episodeCount,episodes}));
+      const detail={anidbId,kind:'series',format:'TV Special',episodeCount:index.episodeCount,episodes};
+      return indexEpisodeEdition(index,readOnly ? deriveEpisodeEdition(detail,fileProofs.getEditionEvidence(anidbId))
+        : learnEpisodeEdition(detail));
     };
     const refreshLibraryCards = libraryEpisodeIndex && fileProofs ? createLibraryEpisodeIndexRefresh({
       index: libraryEpisodeIndex, list: input => fileProofs.listCurrentTitles(input),
@@ -1032,7 +1033,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     });
     acquisitions.operations.install();
     app = await buildUserApp({ operations:acquisitions.operations, accounts, sessionKey, publicOrigin,
-      mediaReport:fileProofs?createMediaReconciliation({dbPath,now,today,projectedEvidence,libraryCardIndex,
+      mediaReport:fileProofs?createMediaReconciliation({dbPath,now,today,projectedEvidence,libraryCardIndex:id=>libraryCardIndex(id,true),
         resolveReview,title:id=>titleSource?.getTitle(id)??titleRegistry.getTitle({anidbId:id}),
         warning:()=>!!reviewed?.warning,ready:()=>plexObserver?.isScopeCurrent()===true,lifetime:fileProofLifetimeMs}):null,
       localOrigin, secureCookies, plexWebUrl, logger,
