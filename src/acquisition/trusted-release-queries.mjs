@@ -64,6 +64,13 @@ export function trustedReleaseQueries(title, aliases = []) {
 // Search prefixes retrieve candidates; they are not evidence that a release
 // belongs to the AniDB title. Only the main title or same-ID official names
 // may establish the provisional file-planning identity.
+// Retrieval only. Removing a catalogue cour qualifier never establishes identity.
+export function courHints(title,aliases) {
+  const suffix=/\s+\((?:19|20)\d{2} [1-4] Cour\)$/iu;
+  return trustedReleaseQueries(title,aliases).filter(q=>suffix.test(q))
+    .map(q=>q.replace(suffix,'')).filter(q=>q.length>=12 && /\S+\s+\S+/u.test(q)).slice(0,2);
+}
+
 export function trustedPackQueries(title, aliases = []) {
   const queries = trustedReleaseQueries(title, aliases);
   const batches = queries.map(query => `${query} batch`)

@@ -38,7 +38,7 @@ const fingerprint = (candidate) => createHash('sha256').update(JSON.stringify([
 // Source-only, bounded Shoko files per tick. A fresh exact observation is a
 // proposal; only the proof ledger's atomic source-generation guard may save it.
 export function createFileBackfillWorker({ cursor, inventory, readCandidate,
-  resolveKind, observeCandidate, proofs, now = Date.now,
+  resolveKind, observeCandidate, proofs, isSupplemental = () => false, now = Date.now,
   maxPairChecks = 10, maxFilesPerTick = 1 } = {}) {
   if (typeof cursor?.claim !== 'function' ||
       typeof cursor.record !== 'function' ||
@@ -142,6 +142,12 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
         candidate.pairs.length > 100 || candidate.pairs.some((pair) =>
           !validId(pair?.anidbId) || !validId(pair.episodeId))) {
       return finish({ state: 'unknown' }, 0, 0);
+    }
+    // Only retire rapid arrival work. The rolling inventory still visits
+    // the file and a new source generation creates its own arrival.
+    if (candidate.pairs.every(pair=>isSupplemental(pair)) &&
+        pairSignature(candidate.pairs)===pairSignature(source.pairs)) {
+      return finish({state:'unknown',terminal:true},0,0,{reason:'supplemental'});
     }
     const identity = fingerprint(candidate);
     const start = claim.fingerprint === identity ? claim.pairOffset : 0;

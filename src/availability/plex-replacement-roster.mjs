@@ -69,10 +69,11 @@ export async function readPlexReplacementRoster({ baseUrl, token, libraryId, ide
         seen.add(key);
         const guids = external.map(entry => entry.id).sort();
         const matching = episode === identity.shokoEpisodeId || guids.some(guid => targets.has(guid));
-        if (matching) candidates.push(key);
+        const disputed=identity.reviewedExclusions?.some(x=>x.library===libraryId&&x.rating===key);
+        if (matching&&!disputed) candidates.push(key);
         // Shoko Relay can place a file on another canonical episode card in
         // the same show. Verify its physical parts before excluding that card.
-        else if (!episode || show === identity.shokoSeriesId) {
+        else if (disputed || !episode || show === identity.shokoSeriesId) {
           unattributed.push(key);
           if (includeParts) {
             const card = parsePlexCardParts({ item: row, containerLibraryId: libraryId,

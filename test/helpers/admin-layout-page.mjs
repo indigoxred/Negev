@@ -70,6 +70,22 @@ export async function adminLayoutServer() {
         selfControls:[...byId('admin-users').firstElementChild.querySelectorAll('button')].map(button=>button.textContent),
         labels:[...byId('admin-users').querySelectorAll('.user-setting > span')].map(label=>label.textContent)
       };
+      const {createMissingMedia}=await import('/missing-media.mjs');
+      let calls=0;
+      const media=createMissingMedia({byId,element,state:{user:{role:'admin',adultAllowed:true}},
+        currentAdminSession:()=>()=>true,api:async url=>{
+          calls++;
+          const detail=url.includes('expand=42');
+          return {at:1000,queue:{priority:0,routine:100,expiry:0,unknown:1},
+            total:1,page:1,pages:1,episodes:3,items:[{id:42,title:'Example title with a long name in the library',
+            count:3,total:25,verified:22,range:'3–5',...(detail?{details:[{number:3,category:'identity',files:1,priorParts:0}]}:{})}]};
+        }});
+      media.mount();
+      const panel=byId('admin-missing');panel.open=true;panel.ontoggle();await settle();
+      panel.querySelector('.missing-item button').click();await settle();
+      result.missing=calls===2&&panel.textContent.includes('Identity needs review')&&
+        panel.scrollWidth<=panel.clientWidth+1&&document.activeElement.getAttribute('aria-expanded')==='true';
+      media.reset();
       byId('layout-result').textContent = JSON.stringify(result);
       if (parent !== window) parent.postMessage(result,location.origin);
     </script></body>`);

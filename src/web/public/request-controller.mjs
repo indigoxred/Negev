@@ -137,7 +137,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         output.replaceChildren();
         if(!data.destinations?.length||data.destinations.some(set=>!Array.isArray(set)||!set.length))throw Error();
         if(data.labels)output.append(element('span',data.grouped
-          ? 'These stories are grouped differently in Plex. Each link opens a full entry.'
+          ? 'These stories are grouped differently in Plex. Each link opens a full entry. Seek to the named story if it starts later.'
           : 'Plex may show a different episode number or title.'));
         data.destinations.forEach((set,i)=>set.forEach((href,j)=>{
           const label=data.labels?.[j] ?? ((data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex'));

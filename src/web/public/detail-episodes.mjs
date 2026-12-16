@@ -58,7 +58,7 @@ export function createDetailEpisodeControls(view) {
         episode.availability === 'previously_available'
           ? 'Previously playable'
           : data.kind === 'movie' && episode.type === 'Episode'
-            ? 'No verified Plex match for this entry' : '';
+            ? 'No verified Plex match for this entry' : episode.type==='Episode' && !episode.existingRequest && scheduleLabel(episode).startsWith('Aired') ? 'No verified Plex match' : '';
     const optionText = episode =>
       [entryLabel(episode), scheduleLabel(episode), availabilityLabel(episode)].filter(Boolean).join(' · ');
     const checkAvailability = async (episode, result, render) => {
@@ -134,7 +134,7 @@ export function createDetailEpisodeControls(view) {
           if(v!==revision||!isCurrentDetail()||getEpisode()!==episode)return;
           output.replaceChildren();
           if(data.labels)output.append(element('span',data.grouped
-            ? 'These stories are grouped differently in Plex. Each link opens a full entry.'
+            ? 'These stories are grouped differently in Plex. Each link opens a full entry. Seek to the named story if it starts later.'
             : 'Plex may show a different episode number or title.'));
           data.destinations.forEach((set,i)=>set.forEach((href,j)=>{
             const label=data.labels?.[j] ?? ((data.destinations.length>1?'Version '+(i+1)+' · ':'')+(set.length>1?'Part '+(j+1):'Open in Plex'));

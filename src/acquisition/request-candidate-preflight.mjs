@@ -8,7 +8,7 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
+import { courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -97,7 +97,7 @@ export async function previewRequestCandidate({ requestId, candidate,
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
   const queries = trustedReleaseQueries(detail.title, aliases);
-  const packQueries = [...trustedPackQueries(detail.title, aliases),
+  const packQueries = [...trustedPackQueries(detail.title, aliases), ...courHints(detail.title,aliases),
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));

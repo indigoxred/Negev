@@ -297,6 +297,14 @@ export function openRequestProgress(dbPath, { now = Date.now,
         connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
       const requestCheck = activeRequestCheck?.get(requestId)?.reason;
+      // A candidate-specific policy rejection is not evidence that no
+      // other source exists. Describe only the latest completed search.
+      const seedWait=state==='saved'&&requestCheck==='no_safe_release'&&
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_candidate_decisions'").get()&&
+        db.prepare(`SELECT 1 FROM acquisition_candidate_decisions d WHERE d.request_id=? AND d.stage='policy'
+          AND d.outcome='no_reported_seeders' AND d.id>(SELECT max(id) FROM acquisition_candidate_decisions WHERE request_id=d.request_id AND stage='search')
+          AND d.checked_ms>=(select checked_ms-300000 FROM acquisition_request_checks WHERE request_id=d.request_id)
+          LIMIT 1`).get(requestId);
       const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
         state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
         db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
@@ -304,7 +312,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired, publicAvailability: 'unverified',
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
-          ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true}:{}),
+          ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true,...(seedWait?{seedWait:true}:{})}:{}),
         ...(state === 'saved' && requestCheck === 'candidate_hash_in_use' ? { releaseConflict: true } : {}),
         ...(state === 'saved' && requestCheck === 'compatible_transfer_pending' ? { waitingForCompatibleTransfer: true } : {}),
         ...(transfer ? { transfer } : {}),

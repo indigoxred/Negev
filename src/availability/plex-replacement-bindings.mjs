@@ -13,8 +13,11 @@ const SHOKO_PREFERRED_SCOPES = 8;
 const unavailable = () => ({ state: 'unavailable' });
 const ordered = values => values.map(value => JSON.stringify(value)).sort();
 const validId = id => Number.isSafeInteger(id) && id > 0;
-const hasTarget = (file, identity) => file.pairs.some(pair =>
-  pair.anidbId === identity.anidbId && pair.episodeId === identity.episodeId);
+export const hasTarget = (file, identity, part) => file.pairs.some(pair =>
+  pair.anidbId === identity.anidbId && pair.episodeId === identity.episodeId) &&
+  !identity.reviewedExclusions?.some(x=>x.file===file.fileId&&x.size===file.size&&
+    file.sourcePaths.length===1&&file.sourcePaths[0]===x.path&&part.libraryId===x.library&&
+    part.ratingKey===x.rating&&part.partId===x.part&&part.cardPartCount===1);
 
 export function replacementBinding(file) {
   return createHash('sha256').update(JSON.stringify([file.updated, file.size,
@@ -150,7 +153,7 @@ export async function confirmReplacementBindings({ identity, parts, witnesses,
       if (file.size !== parts[index].size || !file.sourcePaths.includes(witness.sourcePath)) {
         return { state: 'changed' };
       }
-      if (hasTarget(file, identity)) return { state: 'available' };
+      if (hasTarget(file, identity, parts[index])) return { state: 'available' };
       if (replacementBinding(file) !== witness.binding) changed = true;
     }
     return { state: changed ? 'changed' : 'current' };

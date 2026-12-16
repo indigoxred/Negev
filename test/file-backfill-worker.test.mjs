@@ -933,3 +933,19 @@ for (const scenario of ['stale duplicate', 'recent arrival', 'own proof only',
     }
   });
 }
+
+test('supplemental-only arrivals retire with a matching roster while mixed registrations continue',async t=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-credits-'));
+  const cursor=openFileBackfillCursor(path.join(dir,'state.sqlite'));
+  t.after(async()=>{cursor.close();await rm(dir,{recursive:true,force:true});});
+  const seen=[];
+  const worker=createFileBackfillWorker({cursor,maxFilesPerTick:2,
+    inventory:{listFileHintIds:({afterFileId})=>[1,2].filter(id=>id>afterFileId).slice(0,1),
+      getFile:fileId=>({state:'linked',updated:candidate(1).updated,observedMs:100,pairs:candidate(fileId).pairs})},
+    readCandidate:async({fileId})=>({...candidate(fileId),fileId}),
+    isSupplemental:p=>p.episodeId===1001,resolveKind:async()=>'series',
+    observeCandidate:async({candidate:file})=>{seen.push(file.fileId);return {state:'unknown'};},
+    proofs:{observeGuarded:()=>assert.fail()},now:()=>300});
+  const result=await worker.runOnce();
+  assert.equal(result.checkedFiles,2);assert.deepEqual(seen,[2,2]);
+});

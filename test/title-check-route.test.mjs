@@ -42,6 +42,8 @@ test('one authenticated title action is CSRF guarded and returns shared progress
       origin:'http://localhost:3000','x-negev-csrf':memberSession.json().csrfToken},payload:{}})).statusCode,403);
     assert.equal((await app.inject({url:'/api/admin/availability',
       headers:{cookie:memberCookie}})).statusCode,403);
+    assert.equal((await app.inject({url:'/api/admin/missing-media',headers:{cookie:memberCookie}})).statusCode,403);
+    assert.equal((await app.inject({url:'/api/admin/missing-media'})).statusCode,401);
     const episodePath = episodeId => '/api/catalogue/42/episodes/' + episodeId + '/availability?kind=series';
     assert.equal((await app.inject({url:episodePath(51),
       headers:{cookie:memberCookie}})).json().state,'available');

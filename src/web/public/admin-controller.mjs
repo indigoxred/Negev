@@ -1,3 +1,4 @@
+import { createMissingMedia } from './missing-media.mjs';
 import { reviewReasonText } from './review-reason.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 
@@ -48,7 +49,11 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     return [];
   }
 
+  let prepareCheck;
+  const missing=createMissingMedia({api,byId,element,currentAdminSession,state,
+    prepareCheck:(...args)=>prepareCheck?.(...args)});
   function mountAvailability() {
+    missing.mount();
     if (!availabilityPanel || !state.titleChecks) return;
     availabilityPanel.hidden = false;
     if (availabilityReady) return;
@@ -110,6 +115,12 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       finally { run.disabled=false; }
     });
     form.append(forceLabel,run);
+    prepareCheck=(a,id,kind)=>{
+      if(state.user?.role!=='admin'||run.disabled)return;
+      title.value=String(a);episode.value=String(id);type.value=kind;force.checked=false;
+      status.textContent='Review the selected episode, then choose Check available files.';
+      availabilityPanel.open=true;run.focus();
+    };
     tools.append(form,status,refresh,list);
   }
 
@@ -471,6 +482,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     }
   }
   return { reviewActionsFor, loadOperationalReview, showShareLink, createInviteLink, loadInvites, loadUsers, resetReview() {
+    missing.reset();
     nextReviewAttemptId = null;
     reviewLoaded = false;
     byId('review-page-error').hidden = true;

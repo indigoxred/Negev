@@ -105,6 +105,18 @@ test('real proof join after restart, modified physical identity, ambiguity and c
   db.close();db=new DatabaseSync(dbPath);v=open();
   assert.equal(result().state,'available');
   set([p,[2]]);assert.deepEqual(result().destinations,[]);set([p]);
+  renameSync(path,path+'-new');
+  db.exec(`UPDATE shoko_inventory_file_hints SET paths_json='["/public/1-new"]';
+   UPDATE plex_card_observations SET rating_key=909;
+   UPDATE plex_part_candidates SET rating_key=909,part_id=909,plex_path='/public/1-new';
+   UPDATE file_availability_proofs SET rating_key=909,part_id=909`);
+  set([[909,7,'/public/1-new',null,null,null,key,null,null,null,999,false]]);
+  assert.deepEqual(result().destinations,[{libraryId:10,keys:[909]}]);
+  renameSync(path+'-new',path);
+  db.exec(`UPDATE shoko_inventory_file_hints SET paths_json='["/public/1"]';
+   UPDATE plex_card_observations SET rating_key=501;
+   UPDATE plex_part_candidates SET rating_key=501,part_id=1,plex_path='/public/1';
+   UPDATE file_availability_proofs SET rating_key=501,part_id=1`);set([p]);
   time=400;assert.equal(result().state,'unknown');time=310;
   const submit=createHeldRequestSubmitter({ledger:{findSubmission:()=>null,submit:()=>({state:'accepted'})},confirmKnownTitle:async()=>true,
     authorizeRequester:()=>({active:true,adultAllowed:true}),now:()=>Date.parse('2026-12-01'),today:()=> '2026-12-01',
@@ -119,10 +131,34 @@ test('real proof join after restart, modified physical identity, ambiguity and c
   assert.equal((await request()).reason,'availability_unverified');
   rmSync(path);assert.equal(result().state,'unknown');
   renameSync(path+'.original',path);assert.equal(result().state,'available');
+  // Allocate while the first file still exists. Linux may immediately reuse
+  // its inode and a collision must remain held even after a publication.
+  const next=join(root,'2');writeFileSync(next,'another');
+  assert.equal(v.independent(target(101),2,key),false);
   rmSync(path);
   db.exec("DELETE FROM file_availability_proofs;DELETE FROM shoko_inventory_pairs;UPDATE shoko_inventory_files SET state='unverified'");
   assert.equal(result().state,'unknown');
   db.exec('DELETE FROM plex_part_candidates');
   assert.equal(result().state,'absent');
   assert.equal((await request()).state,'accepted');
+  const ns=statSync(next,{bigint:true}),newKey=[ns.dev,ns.ino,ns.size].join(':');
+  const manifest={files:[{name:'new',registeredEd2k:'a'.repeat(32),episodeIds:[101],dev:String(ns.dev),ino:String(ns.ino),size:7,mtimeNs:String(ns.mtimeNs)}]};
+  db.exec(`CREATE TABLE requests(id,anidb_id);INSERT INTO requests VALUES(1,2);
+    CREATE TABLE acquisition_attempts(id,request_id);INSERT INTO acquisition_attempts VALUES(2,1);
+    CREATE TABLE shoko_rescan_files(attempt_id,file_name,file_id,status);INSERT INTO shoko_rescan_files VALUES(2,'new',2,'linked');
+    CREATE TABLE pure_move_intents(attempt_id,status,manifest_json,manifest_digest);
+    INSERT INTO file_availability_proofs VALUES(2,101,2,10,502,2,300,NULL);
+    INSERT INTO shoko_inventory_files VALUES(2,'linked','b');
+    INSERT INTO shoko_inventory_pairs VALUES(2,2,101);
+    INSERT INTO shoko_inventory_file_hints VALUES(2,'b',7,'["/public/2"]');
+    UPDATE plex_card_observations SET rating_key=502`);
+  set([[2,7,'/public/2',null,null,null,newKey,null,null,null,22,false]]);
+  db.prepare("INSERT INTO plex_part_candidates VALUES(10,502,2,7,'/public/2',?)").run(newKey);
+  const json=JSON.stringify(manifest);
+  db.prepare("INSERT INTO pure_move_intents VALUES(2,'published_observed',?,?)").run(json,createHash('sha256').update(json).digest('hex'));
+  v=open();
+  assert.deepEqual(result().destinations,[{libraryId:10,keys:[502]}]);
+  assert.equal((await request()).reason,'already_available');
+  db.exec("UPDATE pure_move_intents SET manifest_digest='bad'");
+  assert.notEqual(result().state,'available');
 });
