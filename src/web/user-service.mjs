@@ -1,3 +1,4 @@
+import { readIdentityReviews, reviewedIdentities } from '../availability/reviewed-identities.mjs';
 import { libraryBrowse } from './library-browse.mjs';
 import { createHash } from 'node:crypto';
 const presenceDigest = ids => createHash('sha256').update(JSON.stringify(ids)).digest('base64url');
@@ -251,7 +252,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
   let rankings;
   let seasonalSnapshot;
   let fileCursor;
-  let fileProofs;
+  let fileProofs, reviewed;
+  const resolveReview = target => reviewed?.resolve(target);
+  const project = (id, ids, entries, results) => reviewed?.project(id, ids, entries, results) ?? ids;
+  const durableIds = anidbId => project(anidbId,new Set(fileProofs?.getRecentAvailableIds({anidbId}) ?? []));
   let libraryEpisodeIndex;
   let episodeEditions;
   let app, wakeRelease, eventConsumer, acquisitionRuntime;
@@ -344,6 +348,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       fileProofs = openFileProofLedger(dbPath, {
         positiveLifetimeMs: fileProofLifetimeMs, now, evidenceTrusted: () => plexObserver?.isScopeCurrent() === true });
     }
+    const editions = fileProofs ? readIdentityReviews(dbPath) : [];
+    if (editions.length) reviewed = reviewedIdentities({ editions,
+      index: id => rawLibraryCardIndex(id), sections:new Set(plex.publicSections.episode),
+      trusted:()=>plexObserver?.isScopeCurrent() === true, witness:fileProofs.reviewedWitness(plex) });
     if (plexObserver) void plexObserver.ensureScope();
     let recentImportUntilMs = 0;
     const acquisitionCoverageCache = new Map();
@@ -479,6 +487,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       });
     };
     const observeDisplayPublic = async (target, { authorizeCommit } = {}) => {
+      const reviewedResult=resolveReview(target);
+      if (reviewedResult) return reviewedResult;
       const live = await observeCurrentPublic(target, undefined, true, authorizeCommit);
       const denied = authorizeCommit?.();
       if (denied) return denied;
@@ -593,6 +603,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       },
       recentlyAvailable: ({ anidbId, episodeId }) => {
         const target = { anidbId, episodeId, nowMs: now() };
+        const review = resolveReview(target);
+        if (review && review.state !== 'absent') return review.state==='available' ? true : 'identity_pending';
         return episodeDisplayAvailability({
           direct: directAvailability.getStatus(target).state,
           title: titleChecks?.getTargetStatus(target).state,
@@ -781,12 +793,25 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         directIds: directAvailability.getRecentAvailableIds({anidbId,nowMs:checkedMs}),
         titleIds: titleChecks?.getRecentAvailableIds({anidbId,nowMs:checkedMs})??[],
         fileIds: fileProofs?.getRecentAvailableIds({anidbId})??[] });
-      return verifyCachedPositiveCoverage({ request, cached,
+      const coverage = await verifyCachedPositiveCoverage({ request, cached,
         ...acquisitionCoverage, now,
         readWitnessVersion:()=>directAvailability.getWitnessVersion(),
         ownedEpisodeIds:episodeIds.filter(episodeId=>inventory.getObservedFileIds({anidbId,episodeId}).length>0),
         readShoko:target=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'availability',fetchImpl}),
         readPublic:(target,shoko)=>plexObserver.observeTarget(target,shoko,{includeProof:true}) });
+      if (!reviewed?.titles.has(anidbId)) return coverage;
+      const available = new Set(coverage.availableEpisodeIds);
+      const uncertain = new Set(coverage.uncertainEpisodeIds);
+      for (const episodeId of episodeIds) {
+        const review=resolveReview({anidbId,episodeId});
+        if (!review || review.state==='absent') continue;
+        available.delete(episodeId);
+        if (review.state==='available') { available.add(episodeId); uncertain.delete(episodeId); }
+        else throw new Error('Reviewed identity cannot currently be verified');
+      }
+      return {...coverage,availableEpisodeIds:episodeIds.filter(id=>available.has(id)),verifiedTargets:available.size,
+        ...(coverage.pendingEpisodeIds ? {pendingEpisodeIds:coverage.pendingEpisodeIds.filter(id=> !available.has(id))} : {}),
+        uncertainEpisodeIds:[...uncertain]};
     };
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
       legacyCopy: acquisition?.pureMode !== true,
@@ -857,15 +882,71 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       verifyScope:(...args)=>verifyRecoveryScope(...args),
     });
 
-    const publicAvailableIdsForTitle = (anidbId, checkedMs) =>
-      plexObserver ? new Set([
+    const publicAvailableIdsForTitle = (anidbId, checkedMs, results) =>
+      plexObserver ? project(anidbId,new Set([
         ...directAvailability.getRecentAvailableIds({ anidbId, nowMs: checkedMs }),
         ...(titleChecks?.getRecentAvailableIds({ anidbId, nowMs: checkedMs }) ?? []),
         ...(fileProofs?.getRecentAvailableIds({ anidbId }) ?? []),
-      ]) : new Set();
-    const linkedEpisodes = id => plexObserver?.playbackServer() && fileProofs
-      ? fileProofs.playableEntries(id, new Set([...plex.publicSections.episode, ...(plex.publicSections.movie ?? [])]))
-      : new Map();
+      ]), undefined, results) : new Set();
+    const projectedLibraryIds = () => {
+      const ids = new Set(fileProofs?.getCurrentTitleIds() ?? []);
+      for(const id of reviewed?.titles.keys() ?? []) {
+        if (durableIds(id).size) ids.add(id);
+        else ids.delete(id);
+      }
+      return ids;
+    };
+    // Keep default id pagination indexed. Merge at most the bounded set of
+    // reviewed titles, even if the only remaining witness is on another title.
+    const libraryPage = ({afterAnidbId=0,limit=20}) => {
+      if (!reviewed) return fileProofs.listCurrentTitles({afterAnidbId,limit});
+      const rows = [], changed = reviewed.titles;
+      let cursor=afterAnidbId;
+      do {
+        const page=fileProofs.listCurrentTitles({afterAnidbId:cursor,limit});
+        rows.push(...page.items.filter(row=>!changed.has(row.anidbId)));
+        cursor=page.nextAfterAnidbId;
+      } while (cursor && rows.length<limit);
+      const cutoff = rows[limit-1]?.anidbId ?? Infinity;
+      let more = Boolean(cursor);
+      if (!more && rows.length===limit && [...changed.keys()].some(id=>id>cutoff && durableIds(id).size)) more=true;
+      for (const anidbId of changed.keys()) {
+        if (anidbId<=afterAnidbId || anidbId>cutoff) continue;
+        const ids=durableIds(anidbId);
+        if (!ids.size) continue;
+        const lastVerifiedMs=Math.max(...[...ids].map(episodeId=>{
+          const target={anidbId,episodeId};
+          return (resolveReview(target) ?? fileProofs.getCurrent(target)).verifiedAtMs ?? 0;
+        }));
+        rows.push({anidbId,verifiedEpisodeCount:ids.size,lastVerifiedMs});
+      }
+      const items=rows.sort((a,b)=>a.anidbId-b.anidbId).slice(0,limit);
+      return {items,nextAfterAnidbId:more || rows.length>limit?items.at(-1).anidbId:null};
+    };
+    const projectedEvidence = () => {
+      const evidence = fileProofs.browseEvidence();
+      if (!reviewed) return evidence;
+      const byId = new Map(evidence.map(row=>[row.anidbId,row]));
+      for (const id of reviewed.titles.keys()) {
+        const ids=durableIds(id);
+        if (!ids.size) { byId.delete(id); continue; }
+        const row = byId.get(id) ?? {anidbId:id,addedMs:null,
+          lastVerifiedMs:Math.max(...[...ids].map(episodeId=>resolveReview({anidbId:id,episodeId})?.verifiedAtMs ?? 0))};
+        byId.set(id,{...row,ids:JSON.stringify([...ids])});
+      }
+      return [...byId.values()].sort((a,b)=>a.anidbId-b.anidbId);
+    };
+    const linkedEpisodes = (id, results) => {
+      if (!plexObserver?.playbackServer() || !fileProofs) return new Map();
+      const entries=fileProofs.playableEntries(id, new Set([...plex.publicSections.episode, ...(plex.publicSections.movie ?? [])]));
+      if (results) {
+        for(const [episodeId,result] of results) {
+          entries.delete(episodeId);
+          if (result.destinations?.length) entries.set(episodeId,result.destinations.map(d=>[d.libraryId,...d.keys]));
+        }
+      } else project(id,new Set(),entries);
+      return entries;
+    };
     const watchingSchedules = createWatchingScheduleReader({
       cachedIndex: (anidbId) => libraryCardIndex(anidbId),
       readDetail: (input) => rawDetailReader.read(input), today, now,
@@ -915,7 +996,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       },
     }) : null;
     const libraryPresenceForTitle = (anidbId) => {
-      const ids=new Set(fileProofs?.getRecentAvailableIds({ anidbId })??[]);
+      const ids=durableIds(anidbId);
       const count=ids.size;
       return { state: count > 0 ? 'in_library' : 'unknown',
         verifiedEpisodeCount: count,
@@ -1031,13 +1112,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if (plexObserver) {
             if (!positivesByTitle.has(item.anidbId)) {
               positivesByTitle.set(item.anidbId, {
-                directIds: directAvailability.getRecentAvailableIds({
-                  anidbId: item.anidbId, nowMs: checkedMs }),
-                titleIds: titleChecks?.getRecentAvailableIds({
-                  anidbId: item.anidbId, nowMs: checkedMs }) ?? [],
-                entries: linkedEpisodes(item.anidbId),
-                fileIds: fileProofs?.getRecentAvailableIds({
-                  anidbId: item.anidbId }) ?? [],
+                directIds: [], titleIds: [], entries: linkedEpisodes(item.anidbId),
+                fileIds: [...publicAvailableIdsForTitle(item.anidbId, checkedMs)],
               });
             }
             coverage = recentPublicCoverage({ episodeIds: item.episodeIds, includeIds:true,
@@ -1099,6 +1175,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const server=plexObserver.playbackServer();
         if(!server)return null;
         const sections=new Set([...plex.publicSections.episode,...(plex.publicSections.movie??[])]);
+        const review=resolveReview(target);
+        if (review) return review.destinations?.length ? {server,entries:review.destinations.map(e=>e.keys),
+          labels:review.labels, grouped:review.grouped, sourceTitles:review.sourceTitles} : null;
         const entries=fileProofs.destinations(target).filter(row=>sections.has(row.libraryId));
         return entries.length?{server,entries:entries.map(e=>e.keys)}:null;
       },
@@ -1128,7 +1207,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         };
         const sourceStatus = live && titleSource ? {state:'ready'} : await titleSource?.refresh();
         if (sourceStatus?.state === 'ready' || sourceStatus?.state === 'stale') {
-          const result = titleSource.search({ query, page,...(libraryOnly?{allowedIds:new Set(fileProofs?.getCurrentTitleIds()??[])}:{}) });
+          const result = titleSource.search({ query, page,...(libraryOnly?{allowedIds:projectedLibraryIds()}:{}) });
           return sourceStatus.state === 'stale'
             ? withPublicPresence({ ...result, catalogueSource: 'anidb_dump',
               catalogueStale: true,
@@ -1158,8 +1237,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             void titleSource?.refresh().catch(() => {});
           }
           const asOf=today();
-          const page = sort==='id' && filter==='all' ? fileProofs.listCurrentTitles({afterAnidbId,limit})
-            : libraryBrowse({afterAnidbId,limit,sort,filter,evidence:fileProofs.browseEvidence(),
+          const page = sort==='id' && filter==='all' ? libraryPage({afterAnidbId,limit})
+            : libraryBrowse({afterAnidbId,limit,sort,filter,evidence:projectedEvidence(),
               formats:seasonalCatalogue.libraryFormats(),
               title:id=>titleSource?.getTitle(id)??titleRegistry.getTitle({anidbId:id})??String(id),
               coverage:(id,verifiedIds)=>cachedRegularCoverage({index:libraryCardIndex(id),verifiedIds,asOf})});
@@ -1190,7 +1269,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if(matches.length!==1)return {};
           const id=matches[0].id;
           return {requested:scheduled.has(item.anidbId+':'+id),
-            playable:fileProofs?.getRecentAvailableIds({anidbId:item.anidbId}).includes(id)===true};
+            playable:durableIds(item.anidbId).has(id)};
         };
         const items = schedule.items.filter(item => {
           if (airingPreference?.mode === 'custom') return tracked.has(item.anidbId);
@@ -1210,7 +1289,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           : (anidbId) => publicPresenceForTitle(anidbId, checkedMs);
         let libraryTitles;
         const eligibleTitle = airingPreference?.mode === 'library' ? anidbId => {
-          libraryTitles ??= new Set(fileProofs?.getCurrentTitleIds() ?? []);
+          libraryTitles ??= projectedLibraryIds();
           return libraryTitles.has(anidbId);
         } : undefined;
         const eligibleIds = airingPreference?.mode === 'custom'
@@ -1352,14 +1431,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             ? detail.episodes.filter((episode) => episode.type === 'Episode') : null);
         // A proof may expire or be withdrawn while metadata pages are read.
         const checkedAvailabilityMs = now();
-        const verifiedIds = publicAvailableIdsForTitle(detail.anidbId, checkedAvailabilityMs);
+        const reviews = new Map();
+        const verifiedIds = publicAvailableIdsForTitle(detail.anidbId, checkedAvailabilityMs, reviews);
         const acquisitionProofs = new Map();
         const knownEpisodes = new Set([
           ...scheduledEpisodes.map(episode => episode.id),
           ...(regularEpisodes ?? cachedRegularEpisodes ?? []).map(episode => episode.id),
         ]);
         for (const episodeId of knownEpisodes) {
-          if (verifiedIds.has(episodeId)) continue;
+          if (verifiedIds.has(episodeId) || reviewed?.titles.get(detail.anidbId)?.has(episodeId)) continue;
           const proof = readAcquisitionDisplay({ anidbId: detail.anidbId, episodeId, kind: detail.kind }, checkedAvailabilityMs);
           if (!proof) continue;
           verifiedIds.add(episodeId);
@@ -1388,7 +1468,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         } : null;
         const directory = input.page===1 && recentRegularEpisodes?.length>100 &&
           !authoritativeRosterFallback ? rawDetailReader.episodeDirectory(detail.anidbId) : null;
-        const destinations = linkedEpisodes(detail.anidbId);
+        const destinations = linkedEpisodes(detail.anidbId,reviews);
         const alternateEditions=describeNumberedEditions(sourceDetail,preferredEdition,verifiedIds);
         return { ...detail, originalTitle, releaseState, ...requestMode(),
           scheduleAsOf,
@@ -1404,6 +1484,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           episodes: scheduledEpisodes.map((episode) => {
           const target = { anidbId: detail.anidbId,
             episodeId: episode.id, nowMs: now() };
+          if (reviews.has(episode.id)) {
+            const result=reviews.get(episode.id);
+            return {...episode,directLink:result.destinations?.length>0 && destinations.has(episode.id),
+              ...(result.state==='available' && verifiedIds.has(episode.id)
+                ? {availability:'available',availabilityNote:result.grouped?'grouped_stories':'reviewed_order'}
+                : {availability:'unknown',...(result.state==='absent'?{}:{requestEligible:false,availabilityNote:'identity_pending'})})};
+          }
           const directStatus = directAvailability.getStatus(target);
           const title = titleChecks?.getTargetStatus(target).state;
           const file = fileProofs?.getCurrent(target);
@@ -1415,8 +1502,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       },
       readVisiblePresence(anidbId, view) {
         const durable = view === 'airing';
-        const ids = durable ? new Set(fileProofs?.getRecentAvailableIds({anidbId}) ?? [])
-          : publicAvailableIdsForTitle(anidbId, now());
+        const reviews=new Map();
+        const ids = durable ? durableIds(anidbId)
+          : publicAvailableIdsForTitle(anidbId, now(), reviews);
         const index = ids.size || view==='title' ? libraryCardIndex(anidbId) : null;
         const presence = {state: ids.size ? 'in_library' : 'unknown',
           verifiedEpisodeCount: ids.size,
@@ -1432,7 +1520,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             Number.isSafeInteger(n) && ids.has(id)).map(([n])=>n).slice(0,1000);
         }
         if (view === 'title') presence.revision = presenceDigest([[...ids].sort((a,b)=>a-b),
-          today(),index?.episodeCount,index?.regularEpisodes,index?.numberedRoster]);
+          today(),index?.episodeCount,index?.regularEpisodes,index?.numberedRoster,
+          ...[...reviews].map(([id,r])=>[id,r.state,r.destinations])]);
         return {anidbId,presence};
       },
       readCataloguePresence: anidbId => publicPresenceForTitle(anidbId, now()),
@@ -1441,6 +1530,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return detail?.state === 'details' ? detail.kind : null;
       },
       readCachedPublicTarget: target => {
+        const result=resolveReview(target);
+        if(result)return result;
         const file = fileProofs?.getCurrent(target);
         if (file?.state==='available') return file;
         return publicAvailableIdsForTitle(target.anidbId,now()).has(target.episodeId)

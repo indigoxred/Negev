@@ -963,7 +963,11 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     if(denied)return reply.code(denied).send({error:'Title unavailable'});
     const data=await playbackEntries?.({anidbId,episodeId});
     if(!data)return reply.code(404).send({error:'No current direct Plex link. Refresh this title.'});
-    return {destinations:data.entries.map(keys=>keys.map(key=>
+    for (const id of new Set(data.sourceTitles ?? [])) {
+      const status = await titleAccess(req,id);
+      if (status) return reply.code(status).send({error:'Title unavailable'});
+    }
+    return {...(data.labels ? {labels:data.labels,grouped:data.grouped} : {}),destinations:data.entries.map(keys=>keys.map(key=>
       (playbackUrl??'https://app.plex.tv/desktop/')+'#!/server/'+data.server+'/details?key=%2Flibrary%2Fmetadata%2F'+key))};
   });
   app.get('/api/catalogue/search', { preHandler: requireUser,
@@ -1592,6 +1596,9 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
           ? { ...pending, waitingFor: 'release_schedule' } : pending);
       }
       return reply.code(409).send(pending ?? result);
+    }
+    if (result.reason === 'availability_unverified') {
+      return reply.code(409).send({...result,error:'Waiting for episode identity verification. No new request was saved.'});
     }
     if (result.reason === 'already_available') {
       return reply.code(409).send({ error: 'Already available in Negev’s Library',

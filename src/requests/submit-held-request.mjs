@@ -117,6 +117,7 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     }
     const currentAvailability = await Promise.all(intent.episodeIds.map((episodeId) =>
       recentlyAvailable({ anidbId, episodeId })));
+    if (currentAvailability.includes('identity_pending')) return held('availability_unverified');
     const missingIds = intent.episodeIds.filter((_, index) =>
       currentAvailability[index] !== true);
     if (!intent.monitorFuture && missingIds.length === 0) {

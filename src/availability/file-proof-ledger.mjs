@@ -1,3 +1,4 @@
+import { createReviewedWitness } from './reviewed-identities.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { compositeComponents } from './multipart-proof-components.mjs';
 import { prepareCurrentFileProofRead } from './current-file-proof-read.mjs';
@@ -118,6 +119,7 @@ export function openFileProofLedger(dbPath, { positiveLifetimeMs,
       library_id,rating_key LIMIT 1`);
   let sourceStillCurrent;
   return {
+    reviewedWitness: plex => createReviewedWitness({ db, plex, now, lifetime:positiveLifetimeMs }),
     nominateExactPartFiles({ libraryId, ratingKey, partId }) {
       return db.prepare(`SELECT DISTINCT file_id FROM file_availability_proofs
         WHERE library_id=? AND rating_key=? AND part_id=? AND components_json IS NULL LIMIT 4`)

@@ -23,6 +23,8 @@ export async function episodeLayoutServer(){
     {id:3,type:'Credit',number:3,title:'Ending 1a'},{id:4,type:'Trailer',number:7,title:'The Next Chapter Preview'}];
    const commands=[];
    const view={confirmRequest:prompt=>prompt.includes("Auto-Pick") && prompt.includes("only this entry"),api:async(url,init)=>{
+     if(url.endsWith('/play/1'))return {destinations:[['https://example.invalid/a','https://example.invalid/b']],
+       labels:['First story','Second story'],grouped:true};
      commands.push({url,body:init?.body?JSON.parse(init.body):null});
      if(init?.method==='POST')return {requestId:72};
      if(url.endsWith('?page=2'))return {episodes:[{id:5,type:'Episode',number:2,title:'A paged episode'}]};
@@ -53,6 +55,9 @@ export async function episodeLayoutServer(){
    await new Promise(resolve=>setTimeout(resolve,0));
    result.episodeCommands=commands.slice();
    result.episodeProof=entries[0].textContent;
+   await entries[0].querySelector('.plex-choice button').onclick();
+   result.reviewedLinks=[...entries[0].querySelectorAll('.plex-choice a')].map(a=>[a.textContent,a.href]);
+   result.groupedNotice=entries[0].textContent.includes('full entry');
    const heading=element('h2','Related titles');panel.append(heading);
    const extra={anidbId:2,episodeId:311,kind:'ova',title:'An OVA with a very long title including a very long subtitle that must also wrap on a narrow phone',label:'Episode 1',relation:'side_story',availability:'unconfirmed',restricted:false};
    const seasonView={...view,relatedHeading:heading,document,makeReleaseActions,
