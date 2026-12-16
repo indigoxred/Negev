@@ -1517,7 +1517,7 @@ test('monitored cour requires exact year, series and cour or independently verif
    prepare:async()=>({...prepared,files:[{name:title+'.mkv',size:1000}]}),
    offlineLookup:async({filename})=>({status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,
       OriginalFilename:filename,ID:'offline://42-1001',CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}})});
- for(const name of ['Example Family (2026 2 Cour) - 01','Example Family (2026 Cour 2) - 01','夜桜さんちの大作戦 (2026 2クール) - 01']){
+ for(const name of ['Example Family (2026 2 Cour) - 01','Example Family (2026 Cour 2) - 01','[Group] Example.Family.2026.Cour.2 - 01 [1080p]','夜桜さんちの大作戦 (2026 2クール) - 01']){
    const result=await preview(name);assert.equal(result.state,'preflight',name+': '+result.reason);
    assert.deepEqual(result.episodeIds,[1001]);
  }

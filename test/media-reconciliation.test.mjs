@@ -101,3 +101,46 @@ test('unindexed targets retain per-request attribution and mixed monitoring, exc
  assert.equal(coverageDetails([[0,70],[50,100]]).overlap,true);
  assert.equal(coverageDetails([[0,100]]),undefined);
 });
+test('request-only series reuse the bounded roster budget and survive restart without guessing order',async t=>{
+ const {openLibraryEpisodeIndex,createLibraryEpisodeIndexRefresh}=await import('../src/catalogue/library-episode-index.mjs');
+ const {DatabaseSync}=await import('node:sqlite');
+ let saved;const root=mkdtempSync(join(tmpdir(),'request-index-'));t.after(()=>{saved?.close();rmSync(root,{recursive:true,force:true});});
+ const path=join(root,'db'),db=new DatabaseSync(path);
+ db.exec(`CREATE TABLE requests(id,anidb_id,cancelled_ms); CREATE TABLE request_targets(request_id,target_id);
+ INSERT INTO requests VALUES(1,20142,NULL),(2,101,123); INSERT INTO request_targets VALUES(1,10),(2,11)`);
+ db.close();
+ let now=1000;
+ const ids=[316970,316971,316972,316973,318229,318230,318231,318232,319362,319363];
+ const episodes=ids.map((id,i)=>({id,number:i+1,title:i?'Story '+(i+1):'Family Restaurant Meeting with Dad',type:'Episode'})).reverse();
+ const calls=[];
+ const index=openLibraryEpisodeIndex(path,{now:()=>now});
+ const refresh=createLibraryEpisodeIndexRefresh({index,list:()=>({items:[1,2,3,4].map(anidbId=>({anidbId}))}),
+   read:async id=>{calls.push(id);return {kind:'series',episodeCount:12,episodes};}});
+ try{await refresh();assert.ok(calls.includes(20142));assert.equal(calls.length,4);assert.ok(!calls.includes(101));}finally{index.close();}
+ saved=openLibraryEpisodeIndex(path,{now:()=>now});
+ const rows=saved.get(20142).regularEpisodes.map(e=>({...e,action:true,request:364,category:'search'}));
+ const groups=[{id:20142,title:'Mission: Yozakura Family',watching:true,rows}];
+ for(const [i,id] of ids.entries()){
+  const r=mediaPage({groups},{q:i%2?'20142':'Yozakura',status:i%2?'watching':'requested',scope:'outside',episode:String(i+1),expand:'20142'});
+  assert.equal(r.episodes,1);assert.equal(r.items[0].details[0].id,id);
+ }
+ assert.equal(calls.length,4);
+ now+=8*86400000;assert.equal(saved.get(20142),null);
+});
+test('reviewed recaps tolerate localized text but expose changed coordinates',()=>{
+ for(const [a,id,number,airDate] of [[1041,38161,121,'2005-03-24'],[4728,83122,48,'2007-09-27'],[4728,98002,120,'2009-03-26']]){
+ const episode={id,number,airDate,title:'別の表記'};
+ const classify=(e,anidbId=a)=>classifyMedia({episode:e,anidbId,asOf:'2026-12-16'});
+ assert.equal(classify(episode),'recap');
+ assert.equal(classify({...episode,title:'Ash & May! Heated Battles in Hoenn!'}),'recap');
+ assert.equal(classify({...episode,number:number+1}),'identity');
+ assert.equal(classify({...episode,id:id+10000}),'identity');
+ assert.equal(classify({...episode,airDate:'2009-04-01'}),'identity');
+ assert.equal(classify(episode,a+100),'gap');
+ }
+});
+test('shrunken results keep the final matching detail page',()=>{
+ const groups=[{id:44,title:'Long',library:true,rows:Array.from({length:343},(_,i)=>({number:i+838,action:true,category:'gap'}))}];
+ const item=mediaPage({groups},{offset:'350',expand:'44'}).items[0];
+ assert.equal(item.offset,325);assert.equal(item.details.length,18);
+});

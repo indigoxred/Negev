@@ -44,7 +44,22 @@ export function openLibraryEpisodeIndex(dbPath, { now = Date.now } = {}) {
   const saveRetry = db.prepare(`INSERT INTO library_episode_index_retries VALUES (?,?)
     ON CONFLICT(anidb_id) DO UPDATE SET retry_after_ms=excluded.retry_after_ms`);
   const clearRetry = db.prepare('DELETE FROM library_episode_index_retries WHERE anidb_id=?');
+  // A request can predate the first Library proof. Fill its coordinates
+  // through the existing paced archive worker, never through admin reads.
+  let lastRequested=0;
   const index = {
+    dueRequest() {
+      if(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('requests','request_targets')").get().n!==2)return;
+      const at=now();
+      const row=db.prepare(`SELECT DISTINCT r.anidb_id id FROM requests r
+        LEFT JOIN library_episode_indexes i ON i.anidb_id=r.anidb_id
+        LEFT JOIN library_episode_index_retries b ON b.anidb_id=r.anidb_id
+        WHERE r.cancelled_ms IS NULL AND EXISTS(SELECT 1 FROM request_targets t WHERE t.request_id=r.id)
+        AND (i.observed_ms IS NULL OR i.observed_ms<=?) AND (b.retry_after_ms IS NULL OR b.retry_after_ms<=?)
+        ORDER BY r.anidb_id<=?, r.anidb_id LIMIT 1`).get(at-day,at,lastRequested);
+      if(row)lastRequested=row.id;
+      return row?.id;
+    },
     get(id) {
       const row = find.get(id);
       if (!row || row.observed_ms > now() || now() - row.observed_ms >= 7 * day) return null;
@@ -142,7 +157,12 @@ export function createLibraryEpisodeIndexRefresh({ index, list, read, limit = 4 
     };
     // Reserve a share of the current bounded page for upgraded rows. Keep
     // the normal cursor on the first unfinished target in catalogue order.
-    const legacy = work.filter(item => item.status === 'legacy').slice(0, Math.floor(limit / 2));
+    const requested=limit>1?index.dueRequest?.():null;
+    if(requested){
+      await refresh(requested);
+      if(index.refreshStatus(requested))index.deferRefresh(requested);
+    }
+    const legacy = work.filter(item => item.status === 'legacy' && !attempted.has(item.anidbId)).slice(0, Math.floor(limit / 2));
     for (const { anidbId } of legacy) await refresh(anidbId);
     for (const { anidbId, status } of work) {
       if (status && !attempted.has(anidbId)) {

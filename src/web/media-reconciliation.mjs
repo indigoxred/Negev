@@ -8,9 +8,10 @@ const byKey=rows=>new Map(rows.map(x=>[coord(x.a,x.id),x]));
 export function classifyMedia({anidbId,episode:e,review,present,request,registered,observed,asOf,edition,companion}){
   if(review?.state==='unknown')return 'identity';
   if(present)return 'verified';
+  const classification=reviewedRecap(anidbId,e);
+  if(classification)return classification;
   if(!e.airDate||e.airDate.length!==10)return 'undated';
   if(e.airDate>asOf)return 'future';
-  if(reviewedRecap(anidbId,e))return 'recap';
   if(/\b(recap|summary (?:episode|\d+)|recapitulation)\b/i.test(e.title??''))return 'recap';
   if(/^(?:unaired|cancelled|unaired episode)$/i.test(e.title??''))return 'unaired';
   if(request?.registration)return 'registration';
@@ -40,6 +41,7 @@ export function mediaPage(snapshot,params={}){
   const {q='',category='action',kind='',scope='attention',status='',sort='gaps',episode='',page='1',expand='',offset='0'}=params;
   for(const s of Object.values(params))if(typeof s!=='string'||s.length>128)throw Error('Invalid query');
   const matches=[],counts={};
+  let unknownNumbers=0;
   for(const group of snapshot.groups){
     if(scope==='library'&&!group.library||scope==='outside'&&group.library||kind&&kind!==group.kind||
       status==='watching'&&!group.watching||status==='paused'&&!group.paused||
@@ -47,13 +49,17 @@ export function mediaPage(snapshot,params={}){
     const selected=[];
     for(const row of group.rows){
       if(scope==='attention'&&!group.library&&!row.request&&!row.watchOnly&&!['identity','withdrawn'].includes(row.category))continue;
-      if(episode&&row.number!==Number(episode)||status==='requested'&&!row.request||status==='unrequested'&&row.request)continue;
+      if(status==='requested'&&!row.request||status==='unrequested'&&row.request)continue;
+      if(episode&&row.number!==Number(episode)){
+        if(row.unlisted&&!row.watchOnly&&!row.number)unknownNumbers++;
+        continue;
+      }
       counts[row.category]=(counts[row.category]??0)+1;
       if(category==='action'?row.action:category==='reviewed'?row.reviewed:category==='combined'?row.combined:category==='all'||row.category===category)selected.push(row);
     }
     if(!selected.length)continue;
     const {rows,...rest}=group;
-    const start=Math.max(0,Number(offset)|0);
+    const start=Math.min(Math.max(0,Number(offset)|0),25*Math.floor((selected.length-1)/25));
     matches.push({...rest,count:selected.length,range:ranges(selected.map(x=>x.number).filter(Number.isInteger)).slice(0,170),
       ...(Number(expand)===group.id?{details:selected.slice(start,start+25),offset:start}:{})});
   }
@@ -61,7 +67,7 @@ export function mediaPage(snapshot,params={}){
   matches.sort((a,b)=>(sort==='small'?a.count-b.count:sort==='least'?ratio(a)-ratio(b):sort==='count'?b.count-a.count:sort==='recent'?b.last-a.last:
     sort==='gaps'?ratio(b)-ratio(a):0)||a.title.localeCompare(b.title)||a.id-b.id);
   const pages=Math.max(1,Math.ceil(matches.length/15)),current=Math.min(pages,Math.max(1,Number(page)|0));
-  return {at:snapshot.at,warning:snapshot.warning,queue:snapshot.queue,counts,page:current,pages,total:matches.length,
+  return {unknownNumbers,at:snapshot.at,warning:snapshot.warning,queue:snapshot.queue,counts,page:current,pages,total:matches.length,
     episodes:matches.reduce((s,x)=>s+x.count,0),items:matches.slice((current-1)*15,current*15)};
 }
 
@@ -79,6 +85,13 @@ export function createMediaReconciliation({dbPath,now,today,projectedEvidence,li
       const schema=new Set(all("SELECT name FROM sqlite_master WHERE type='table'").map(r=>r.name));
       const complete=['acquisition_request_checks','pure_move_publish_checks','acquisition_target_claims'].every(name=>schema.has(name));
       const {requests,watches,titles}=readRequests(db,complete);
+      if(schema.has('acquisition_candidate_decisions')){
+        const blocked=new Set(all(`SELECT request_id FROM acquisition_candidate_decisions
+          WHERE stage='inspection' GROUP BY request_id
+          HAVING min(outcome='release_title_mismatch')=1`).map(x=>x.request_id));
+        for(const related of requests.values())for(const r of related)
+          if(r.searching&&r.reason==='no_safe_release'&&blocked.has(r.request))r.unverifiedTitles=true;
+      }
       const supports=readSources(db,at,lifetime);
       const evidence=new Map(projectedEvidence().map(r=>[r.anidbId,r]));
       const observations=byKey(all('SELECT anidb_id a,episode_id id,state,verified_ms verified,priority,due_ms due,observed_ms observed FROM direct_availability_targets'));

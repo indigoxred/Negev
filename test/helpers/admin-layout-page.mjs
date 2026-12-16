@@ -76,16 +76,34 @@ export async function adminLayoutServer() {
         currentAdminSession:()=>()=>true,api:async url=>{
           calls++;
           if(calls===1)defaultAction=new URL(url,location.href).searchParams.get('category')==='action';
-          const detail=url.includes('expand=42');
+          const detail=url.includes('expand=42'),offset=Number(new URL(url,location.href).searchParams.get('offset'));
+          const details=Array.from({length:Math.min(25,343-offset)},(_,i)=>({id:9000+i+offset,number:838+i+offset,category:'identity',files:1,priorParts:0,sources:[]}));
           return {at:1000,queue:{priority:0,routine:100,expiry:0,unknown:1},
-            total:1,page:1,pages:1,episodes:3,items:[{id:42,title:'Example title with a long name in the library',
-            count:3,total:25,verified:22,range:'3–5',...(detail?{details:[{number:3,category:'identity',files:1,priorParts:0}]}:{})}]};
+            total:1,page:1,pages:1,episodes:343,items:[{id:42,title:'Example title with a long name in the library',
+            count:343,total:1180,verified:837,range:'838–1180',...(detail?{details,offset}:{})}]};
         }});
       media.mount();
       const panel=byId('admin-missing');panel.open=true;panel.ontoggle();await settle();
       panel.querySelector('.missing-item button').click();await settle();
       result.missing=defaultAction&&calls===2&&panel.textContent.includes('Identity needs review')&&
         panel.scrollWidth<=panel.clientWidth+1&&document.activeElement.getAttribute('aria-expanded')==='true';
+      const next=text=>[...panel.querySelectorAll('button')].find(b=>b.textContent===text);
+      const box=el=>el.getBoundingClientRect();
+      const buttons=['Apply filters','Clear','Refresh'].map(x=>box(next(x)));
+      const sort=box(panel.querySelectorAll('select')[4]);
+      result.toolbar=buttons.every(b=>Math.abs(b.bottom-buttons[0].bottom)<2)&&
+        (width<1200||Math.abs(sort.bottom-buttons[0].bottom)<2);
+      result.paging=true;
+      for(let step=1;step<=14;step++){
+        const button=next(step===14?'Earlier entries':'More entries');
+        button.scrollIntoView();button.focus();button.click();await settle();
+        const index=step===14?12:step,heading=panel.querySelector('.missing-range');
+        result.paging&&=document.activeElement===heading&&box(heading).top>=0&&box(heading).bottom<innerHeight&&
+          heading.textContent==='Entries '+(index*25+1)+'–'+Math.min(index*25+25,343)+' of 343'&&
+          panel.querySelector('.missing-entry strong').textContent.includes(String(838+index*25));
+      }
+      next('Clear').click();await settle();
+      result.paging&&=!panel.querySelector('.missing-range')&&panel.querySelectorAll('select')[0].value==='action';
       media.reset();
       byId('layout-result').textContent = JSON.stringify(result);
       if (parent !== window) parent.postMessage(result,location.origin);
@@ -96,7 +114,7 @@ export async function adminLayoutServer() {
     if (pathname === '/') {
       response.setHeader('Content-Type', 'text/html');
       const width = Number(parsed.searchParams.get('width'));
-      response.end([360,375,709,1200].includes(width) ? `<!doctype html><pre id="layout-result" hidden>pending</pre>
+      response.end([360,375,390,709,768,1024,1200,1280,1440,1920].includes(width) ? `<!doctype html><pre id="layout-result" hidden>pending</pre>
         <script>addEventListener('message',event=>{if(event.origin===location.origin)document.getElementById('layout-result').textContent=JSON.stringify(event.data);});</script>
         <iframe src="/?frame=1" style="width:${width}px;height:900px;border:0"></iframe>` : page);
       return;

@@ -58,7 +58,7 @@ export function matchesSeasonLabelledTitle(releaseTitle, ...titles) {
   // Exact reordered cour qualifier is only a planning hint. Both preflight
   // and dispatch still require independent filename or registration proof.
   const reordered=typeof releaseTitle==='string'&&releaseTitle.replace(
-    /\(((?:19|20)\d{2})\s+Cour\s+([1-4])\)/iu,'($1 $2 Cour)');
+    /\b((?:19|20)\d{2})[ ._-]+Cour[ ._-]+([1-4])\b/iu,'$1 $2 Cour');
   if(reordered&&reordered!==releaseTitle&&titles.some(t=>typeof t==='string'&&
       /\((?:19|20)\d{2} [1-4] Cour\)$/iu.test(t)&&matchesTrustedReleaseTitle(reordered,t)))return true;
   const tokens = (value) => typeof value === 'string'

@@ -750,13 +750,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
-      let titleGate=0;
+      let titleGate=0,courStem=0;
       const reportInspection = (result, cacheHit) => {
         if (!request || request.preview) return;
         try {
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
-              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate] });
+              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
@@ -768,7 +768,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return { ...saved, cacheHit: true };
       }
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
-        onTitleGate: gate=>{titleGate=gate;},
+        onTitleGate: (gate,stem)=>{titleGate=gate;courStem=stem;},
         offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,

@@ -114,7 +114,11 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
     request.episodeIds.length <= 30 && typeof readRegisteredIdentity === 'function';
   // Diagnostic only. Distinguish exact, alias, partition and unmatched probes.
-  try { onTitleGate?.(verifiedIdentity ? 1 : firstQuery ? 2 : partitionTitleHint ? 3 : 4); } catch {}
+  try { onTitleGate?.(verifiedIdentity ? 1 : firstQuery ? 2 : partitionTitleHint ? 3 : 4,
+    trustedIdentityTitles(detail.title,aliases).findIndex(t=>{
+      const stem=t.replace(/\s+\((?:19|20)\d{2} [1-4](?: Cour|クール)\)$/iu,'');
+      return stem!==t&&matchesTrustedReleaseTitle(candidate.title,stem);
+    })+1); } catch {}
   if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
       !canProbeRegularPack) return held('release_title_mismatch');
   let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];
