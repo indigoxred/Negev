@@ -12,7 +12,8 @@ import {openFileProofLedger} from '../src/availability/file-proof-ledger.mjs';
 import {createFileBackfillScheduler} from '../src/availability/file-backfill-scheduler.mjs';
 import {createUserService} from './helpers/scoped-user-service.mjs';
 const origin='http://localhost:3000',target={anidbId:42,episodeId:1001};
-for(const watching of [false,true])test(`scheduled canonical arrival retry survives restart behind 6201 old direct rows (${watching?'existing Watching after 31 minutes':'manual import without request'})`,async()=>{
+import {openLibraryEpisodeIndex} from '../src/catalogue/library-episode-index.mjs';
+for(const [watching,credit] of [[false,false],[true,false],[false,true]])test(credit?'scheduled credit arrival leaves rapid retry without fabricating availability':`scheduled canonical arrival retry survives restart behind 6201 old direct rows (${watching?'existing Watching after 31 minutes':'manual import without request'})`,async()=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'arrival-scheduler-')),dbPath=path.join(root,'state.sqlite');
  let service,scheduler,clock=1000,indexed=false,sourceReads=0,cardReads=0;const timers=[];
  const file={ID:51,Updated:'2026-11-02T00:00:00Z',Size:5,IsIgnored:false,SeriesIDs:[{SeriesID:{ID:99,AniDB:42},EpisodeIDs:[{ID:555,AniDB:1001,TMDB:{Movie:[]}}]}],Locations:[{FileID:51,IsAccessible:true,AbsolutePath:'/pure/Anime/one.mkv'}],Release:{ID:null,ProviderName:'User',IsCorrupted:false,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}};
@@ -41,6 +42,25 @@ for(const watching of [false,true])test(`scheduled canonical arrival retry survi
   service.acceptShokoEvent('file:hashed',[{FileID:51}]);
   for(let attempts=0;attempts<50;attempts++){await new Promise(resolve=>setImmediate(resolve));if(service.getShokoEventState().inFlight===null&&service.getObservedShokoFileIds(target).includes(51))break;}
   assert.deepEqual(service.getObservedShokoFileIds(target),[51],'actual linked event receipt must reach durable inventory');
+  if(credit){
+    const roster=openLibraryEpisodeIndex(dbPath,{now:()=>clock});
+    try{
+      roster.put(42,{kind:'series',episodeCount:1,episodes:[
+        {id:1002,type:'Episode',number:1,title:'Story'},
+        {id:1001,type:'Credit',number:1,title:'Opening'}]});
+      assert.deepEqual(roster.get(42).supplementalIds,[1001]);
+    }finally{roster.close();}
+    const db=new DatabaseSync(dbPath,{readOnly:true});
+    try{
+      const pending=()=>db.prepare('SELECT count(*) n FROM file_backfill_arrivals WHERE file_id=51').get().n;
+      assert.equal(pending(),1);
+      startScheduler();await turn();
+      assert.equal(pending(),0);
+      assert.equal(proof().state,'unknown');
+      assert.equal(cardReads,0);
+    }finally{db.close();}
+    return;
+  }
   await service.tickPublicPlexPage({libraryId:102,kind:'episode'});startScheduler();await turn();
   assert.equal(proof().state,'unknown','first scheduled attempt must miss before the Plex card exists');assert.ok(sourceReads>=3,'event receipt plus actual before/after candidate observations must run');
   await scheduler.close();scheduler=null;await service.close();service=null;

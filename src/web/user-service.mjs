@@ -532,11 +532,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           undefined, true);
       } });
     const fileWorker = createFileAvailabilityWorker({
-      isSupplemental: ({anidbId,episodeId}) => {
-        const index=rawLibraryCardIndex(anidbId);
-        return index?.supplementalIds?.includes(episodeId)&&!index.regularIds.includes(episodeId)&&
-          !index.specialEpisodes?.some(row=>row.id===episodeId)&&!index.alternateIds?.includes(episodeId);
-      },
       queue: directAvailability, inventory, now,
       onRecordedAvailable,
       readCandidate: ({ fileId }) => metadata.run(() =>
@@ -558,6 +553,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       },
     });
     const backfillWorker = fileBackfill ? createFileBackfillWorker({
+      isSupplemental: ({anidbId,episodeId}) => {
+        const index=rawLibraryCardIndex(anidbId);
+        return index?.supplementalIds?.includes(episodeId)&&!index.regularIds.includes(episodeId)&&
+          !index.specialEpisodes?.some(row=>row.id===episodeId)&&!index.alternateIds?.includes(episodeId);
+      },
       cursor: fileCursor, inventory, proofs: fileProofs, now,
       maxFilesPerTick: fileBackfillFilesPerTick,
       readCandidate: ({ fileId }) => metadata.run(() =>
