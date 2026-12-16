@@ -1,3 +1,4 @@
+import { createMissingMedia } from './missing-media.mjs';
 import { reviewReasonText } from './review-reason.mjs';
 import { titleRoute, requestRoute } from './consumer-route.mjs';
 
@@ -48,7 +49,9 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     return [];
   }
 
+  const missing=createMissingMedia({api,byId,element,currentAdminSession,state});
   function mountAvailability() {
+    missing.mount();
     if (!availabilityPanel || !state.titleChecks) return;
     availabilityPanel.hidden = false;
     if (availabilityReady) return;
@@ -471,6 +474,7 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
     }
   }
   return { reviewActionsFor, loadOperationalReview, showShareLink, createInviteLink, loadInvites, loadUsers, resetReview() {
+    missing.reset();
     nextReviewAttemptId = null;
     reviewLoaded = false;
     byId('review-page-error').hidden = true;

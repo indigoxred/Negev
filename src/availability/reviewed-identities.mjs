@@ -22,7 +22,11 @@ export function readIdentityReviews(dbPath) {
 }
 
 export function reviewedIdentities({ editions, witness, index, trusted, sections }) {
-  const titles = new Map();
+  const titles = new Map(), registrations = new Map(), reserved = new Set();
+  function independent({anidbId,episodeId},file,key){
+    return titles.get(anidbId)?.has(episodeId) && id(file) && typeof key==='string' &&
+      !reserved.has(file) && !reserved.has(key);
+  }
   check(editions.length <= 32);
   for (const {anidbId, evidence, sources, episodes} of editions) {
     check(id(anidbId) && !titles.has(anidbId) && typeof evidence === 'string' && evidence.trim().length >= 12);
@@ -35,9 +39,15 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
         /^\d+:\d+:\d+:\d+$/.test(stamp) && Array.isArray(segments) && segments.length && segments.length <= 8);
       segments.forEach(label => check(typeof label === 'string' && label.trim() && label.length <= 160));
       check(!stamps.has(stamp) && (source.alternate === undefined || typeof source.alternate === 'boolean'));
+      reserved.add(file);reserved.add(stamp.split(':').slice(0,3).join(':'));
       stamps.add(stamp);
       keys.add(rating);
       files.set(file, source);
+      if(source.anime===anidbId&&!source.alternate){
+        const key=anidbId+':'+source.registered;
+        const group=registrations.get(key)??[];
+        group.push(source);registrations.set(key,group);
+      }
     }
     check(Array.isArray(episodes) && episodes.length && episodes.length <= 128);
     for (const {episodeId, number, count, parts} of episodes) {
@@ -67,7 +77,8 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
     if (!trusted()) return unknown;
     const edition = roster ?? index(anidbId);
     const matches = edition?.regularEpisodes?.filter(row=>row.id===episodeId || Number(row.number)===target.number);
-    if (matches?.length!==1 || matches[0].id!==episodeId || Number(matches[0].number)!==target.number) return unknown;
+    if (matches?.length!==1 || matches[0].id!==episodeId || Number(matches[0].number)!==target.number)
+      return {state:'unknown',reason:'roster_changed'};
     const {references} = target;
     const results = [];
     for (const {source} of references) {
@@ -75,14 +86,20 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
       if (source.alternate && !index(source.anime)?.alternateIds?.includes(source.registered)) return unknown;
       results.push(witness(source));
     }
-    if (results.every(r=>r.state==='absent')) return {state:'absent'};
+    if (!results.every(r=>r.state==='available')) {
+      const replacement=witness.replacement?.(anidbId,episodeId,sections,independent);
+      if(replacement)return replacement;
+      if(results.every(r=>r.state==='absent'))return {state:'absent'};
+      const why=results.find(r=>r.reason);
+      if(why)return {state:'unknown',reason:why.reason};
+    }
     if (!results.every(r=>r.state==='available')) return unknown;
     const direct = results.every(r=>r.unique);
     return { state:'available', presentation:'alternate_card',
       verifiedAtMs:Math.min(...results.map(r=>r.verifiedAtMs)),
       sourceTitles:[...new Set(references.map(r=>r.source.anime))],
       destinations:direct ? [{libraryId:references[0].source.library,
-        keys:references.map(r=>r.source.rating)}] : [],
+        keys:references.map((r,i)=>results[i].rating??r.source.rating)}] : [],
       labels:references.map(r=>r.label), grouped:references.some(r=>r.source.segments.length>1) };
   }
 
@@ -101,32 +118,49 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
     }
     return ids;
   }
-  return { resolve, project, titles };
+  // Only an exact surviving reviewed file can be excluded from the raw
+  // registration. Re-evaluate its witness before each acquisition fence.
+  function exclusions(target){
+    if(resolve(target)?.state!=='absent')return null;
+    const candidates=registrations.get(target.anidbId+':'+target.episodeId)??[];
+    const allowed=[];
+    for(const source of candidates){
+      const result=witness(source);
+      if(result.state==='absent')continue;
+      if(result.state!=='available'||!result.unique)return null;
+      allowed.push({file:source.file,path:result.path??source.path,rating:result.rating??source.rating,
+        library:source.library,part:result.part??source.part,size:Number(source.stamp.split(':')[2])});
+    }
+    return allowed;
+  }
+  return { resolve, project, titles, exclusions, independent };
 }
 
 // Join the exact current provider proof, registration and Plex version. The
 // review supplies only the interpretation, never the original positive proof.
 export function createReviewedWitness({db, plex, now, lifetime}) {
-  const read = db.prepare(`SELECT f.verified_ms, h.paths_json, c.identity_signature, p.plex_path, p.candidate_key
+  const read = db.prepare(`SELECT f.verified_ms, h.paths_json, c.identity_signature, p.plex_path, p.candidate_key, f.rating_key, f.part_id
     FROM file_availability_proofs f JOIN shoko_inventory_files s USING(file_id)
     JOIN shoko_inventory_pairs e USING(file_id,anidb_id,episode_id)
     JOIN shoko_inventory_file_hints h ON h.file_id=s.file_id AND h.updated=s.updated
     JOIN plex_card_observations c USING(library_id,rating_key)
     JOIN plex_part_candidates p USING(library_id,rating_key,part_id)
-    WHERE f.anidb_id=? AND f.episode_id=? AND f.file_id=? AND f.library_id=? AND f.rating_key=?
-    AND f.part_id=? AND f.components_json IS NULL AND s.state='linked' AND c.kind='episode'
-    AND h.size=p.file_size AND f.verified_ms>? AND f.verified_ms<=?`);
+    WHERE f.anidb_id=? AND f.episode_id=? AND f.file_id=? AND f.library_id=?
+    AND f.components_json IS NULL AND s.state='linked' AND c.kind='episode'
+    AND h.size=p.file_size AND f.verified_ms>? AND f.verified_ms<=? LIMIT 2`);
   const retired = db.prepare(`SELECT 1 FROM shoko_inventory_files s WHERE s.file_id=? AND s.state='unverified'
     AND NOT EXISTS(SELECT 1 FROM plex_part_candidates WHERE part_id=? OR candidate_key=?)
     AND NOT EXISTS(SELECT 1 FROM file_availability_proofs WHERE file_id=? OR (anidb_id=? AND episode_id=?))
     AND NOT EXISTS(SELECT 1 FROM shoko_inventory_pairs WHERE file_id=?)`);
-  return source => {
+  const verify = source => {
     const {file, anime, registered, library, rating, part, media, path, stamp} = source;
     const physical = localPath(path, plex.shokoMount);
     if (!physical) return unknown;
     const at = now(), key = stamp.split(':').slice(0,3).join(':');
     try {
-      const row = read.get(anime,registered,file,library,rating,part,at-lifetime,at);
+      const rows=read.all(anime,registered,file,library,at-lifetime,at);
+      if(rows.length>1)return unknown;
+      const row=rows[0];
       if (!row) {
         if (retired.get(file,part,key,file,anime,registered,file) &&
             realpathSync(dirname(physical))===dirname(physical)) {
@@ -134,15 +168,61 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
         }
         return unknown;
       }
-      if (row.candidate_key!==key || !JSON.parse(row.paths_json).includes(path)) return unknown;
+      if (row.candidate_key!==key) return {state:'unknown',reason:'physical_change'};
+      const paths=JSON.parse(row.paths_json);
+      if(!Array.isArray(paths)||paths.length>20)return unknown;
+      const same=paths.map(p=>[p,localPath(p,plex.shokoMount)]).filter(([,candidate])=>{
+        if(!candidate)return false;
+        try{
+          const st=lstatSync(candidate,{bigint:true});
+          return st.isFile()&&realpathSync(candidate)===candidate&&[st.dev,st.ino,st.size,st.mtimeNs].join(':')===stamp;
+        }catch{return false;}
+      });
+      if(same.length!==1)return {state:'unknown',reason:'location_change'};
+      const [livePath,livePhysical]=same[0];
       const [kind, parts] = JSON.parse(row.identity_signature);
-      if (kind!=='episode' || !parts.some(p=>p[0]===part && p[2]===row.plex_path && p[6]===key &&
-          !(p[9]>1) && p[10]===media && p[11]===false)) return unknown;
+      if (kind!=='episode' || !parts.some(p=>p[0]===row.part_id && p[2]===row.plex_path && p[6]===key &&
+          !(p[9]>1) && id(p[10]) && p[11]===false)) return unknown;
       const mapped = plex.plexMounts.map(m=>localPath(row.plex_path,m)).filter(Boolean);
-      if (mapped.length!==1 || realpathSync(physical)!==physical) return unknown;
+      if (mapped.length!==1) return unknown;
       const matches = st => st.isFile() && [st.dev,st.ino,st.size,st.mtimeNs].join(':')===stamp;
-      if (!matches(lstatSync(physical,{bigint:true})) || !matches(statSync(mapped[0],{bigint:true}))) return unknown;
-      return {state:'available',unique:parts.length===1,verifiedAtMs:row.verified_ms};
+      if (!matches(lstatSync(livePhysical,{bigint:true})) || !matches(statSync(mapped[0],{bigint:true}))) return unknown;
+      return {state:'available',unique:parts.length===1,verifiedAtMs:row.verified_ms,rating:row.rating_key,part:row.part_id,path:livePath};
     } catch { return unknown; }
   };
+
+  // A fresh, independently registered publication can stand on its own.
+  // Never apply the original correction or its story labels to that copy.
+  let publications;
+  verify.replacement=(anime,registered,sections,independent)=>{
+    try{
+      if(!publications){
+        if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='shoko_rescan_files'").get())return;
+        publications=db.prepare(`SELECT f.file_id,f.library_id,f.rating_key,f.part_id,h.paths_json,p.manifest_json,p.manifest_digest,
+          l.file_name FROM file_availability_proofs f JOIN shoko_rescan_files l USING(file_id)
+          JOIN pure_move_intents p USING(attempt_id) JOIN acquisition_attempts a ON a.id=p.attempt_id
+          JOIN requests r ON r.id=a.request_id JOIN shoko_inventory_file_hints h USING(file_id)
+          WHERE f.anidb_id=? AND f.episode_id=? AND r.anidb_id=f.anidb_id AND f.verified_ms>?
+          AND l.status='linked' AND p.status='published_observed' AND f.components_json IS NULL LIMIT 8`);
+      }
+      const rows=publications.all(anime,registered,now()-lifetime);
+      if(rows.length>=8)return;
+      for(const r of rows){
+        const manifest=JSON.parse(r.manifest_json);
+        if(!sections.has(r.library_id)||digest(manifest)!==r.manifest_digest)continue;
+        const file=manifest.files.find(f=>f.name===r.file_name&&f.scope!=='bonus'&&
+          f.episodeIds?.length===1&&f.episodeIds[0]===registered&&/^[a-f0-9]{32}$/i.test(f.registeredEd2k));
+        if(!file)continue;
+        const key=[file.dev,file.ino,file.size].join(':');
+        if(!independent({anidbId:anime,episodeId:registered},r.file_id,key))continue;
+        const paths=JSON.parse(r.paths_json);
+        if(paths.length!==1)continue;
+        const proof=verify({file:r.file_id,anime,registered,library:r.library_id,rating:r.rating_key,
+          part:r.part_id,path:paths[0],stamp:key+':'+file.mtimeNs});
+        if(proof.state==='available'&&proof.unique)return {state:'available',verifiedAtMs:proof.verifiedAtMs,
+          sourceTitles:[anime],destinations:[{libraryId:r.library_id,keys:[proof.rating]}],independent:true};
+      }
+    }catch{ return unknown; }
+  };
+  return verify;
 }

@@ -4,7 +4,7 @@ import { readPlexReplacementRoster } from './plex-replacement-roster.mjs';
 import { advancePlexReplacementCheck } from './plex-replacement-checks.mjs';
 import { localPath, validMount } from './known-card-availability.mjs';
 import { provePhysicalPlexPart } from './physical-plex-part.mjs';
-import { confirmReplacementBindings, replacementBinding } from './plex-replacement-bindings.mjs';
+import { hasTarget, confirmReplacementBindings, replacementBinding } from './plex-replacement-bindings.mjs';
 
 const unavailable = () => ({ state: 'unavailable' });
 const available = () => ({ state: 'available' });
@@ -81,8 +81,7 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
             const proof = await physical(part, sourcePath, true);
             if (signal.aborted || !revisionValid(part, { fileId, fileRevision })) return unavailable();
             if (proof.state !== 'same_file') continue;
-            if (file.pairs.some(pair => pair.anidbId === identity.anidbId &&
-                pair.episodeId === identity.episodeId)) return available();
+            if (hasTarget(file,identity,part)) return available();
             return { state: 'disjoint', fileId, fileRevision, sourcePath, physicalRevision: proof.revision,
               binding: replacementBinding(file) };
           }

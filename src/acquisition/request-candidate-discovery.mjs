@@ -2,7 +2,7 @@ import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
+import { courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
@@ -163,6 +163,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (queries.length === 0) return held('query_too_long');
     if (automaticPacks) queries=[...new Set([
       ...trustedPackQueries(detail.title, aliases), ...queries])].slice(0,16);
+    if(!interactive && request.monitorFuture && !shortTitle){
+      const hints=courHints(detail.title,aliases);
+      queries=[...new Set([...queries.slice(0,16-hints.length),...hints,...queries])].slice(0,16);
+    }
     const refinement = refineResidual && automaticPacks && !request.monitorFuture &&
       target?.type === 'Episode' ?
       trustedResidualEpisodeQuery(detail.title, aliases, target.number) : null;

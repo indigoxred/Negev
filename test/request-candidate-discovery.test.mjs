@@ -9,6 +9,20 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   complete: true, nextPage: null,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
+test('airing queries include bounded cour-neutral retrieval hints without approving another season',async()=>{
+ const seen=[];
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,monitorFuture:true}),
+  loadDetail:async()=>({...detail,title:'Canonical Anime (2026 2 Cour)'}),
+  releaseQueries:()=>['Other Official Name (2026 2 Cour)'],pause:async()=>{},
+  searchReleases:async({query})=>{
+    seen.push(query);
+    return {state:'candidates',items:query==='Canonical Anime'?[{indexerId:3,guid:'other-season',title:'Canonical Anime S01E01',seeders:1,evidence:'unverified'}]:[]};
+  }});
+ const result=await discover({requestId:12,searchTargetEpisodeId:1001});
+ assert.ok(seen.includes('Canonical Anime')&&seen.includes('Other Official Name')&&seen.length<=16,JSON.stringify(seen));
+ assert.ok(result.items.every(i=>i.evidence==='unverified'));
+});
+
 test('Auto can retrieve older standalone story releases behind noisy season results', async () => {
   const releases = Array.from({ length: 31 }, (_, i) => ({ indexerId: 7, guid: `noise-${i}`,
     title: `Canonical Anime S07E${String(i + 1).padStart(2, '0')} [BD 1080p]`, seeders: 1,

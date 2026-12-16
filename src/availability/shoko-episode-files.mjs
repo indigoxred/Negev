@@ -45,7 +45,7 @@ function rescanNominations(files) {
 // identity checks retain the registered AniDB-file default. A missing local
 // episode never proves absence without catalogue and Import checks.
 export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeId,
-  purpose = 'registered', fetchImpl = fetch, timeoutMs = 10_000, metadataCache }) {
+  purpose = 'registered', fetchImpl = fetch, timeoutMs = 10_000, metadataCache, reviewedExclusions }) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Shoko URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
@@ -88,6 +88,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       signal: AbortSignal.timeout(timeoutMs) });
     if (response.status === 404) {
       await cancelResponseBody(response);
+      if(reviewedExclusions?.length)return unavailable();
       // Shoko uses this 404 both for absent AniDB metadata and for an AniDB
       // episode with no local Shoko episode. Confirm which case occurred.
       const metadata = await exactMetadataExists();
@@ -111,6 +112,18 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
     // to verify links and locations, including records unavailable to Plex.
     return rescanNominations(episode.Files);
   }
+  // The caller can nominate a reviewed registration only after current
+  // physical verification. Require the live response to agree exactly.
+  if (reviewedExclusions?.length && ['first_time','replacement'].includes(purpose)) {
+    if(episode.Files.length!==reviewedExclusions.length ||
+       new Set(episode.Files.map(f=>f?.ID)).size!==episode.Files.length ||
+       !episode.Files.every(f=>reviewedExclusions.some(x=>x.file===f?.ID&&x.size===f.Size&&
+         f.IsIgnored===false&&f.Locations?.length===1&&f.Locations[0].FileID===f.ID&&
+         f.Locations[0].IsAccessible===true&&f.Locations[0].AbsolutePath===x.path&&
+         f.Release?.CrossReferences?.length===1&&f.Release.CrossReferences[0].AnidbAnimeID===anidbId&&
+         f.Release.CrossReferences[0].AnidbEpisodeID===episodeId)))return unavailable();
+    episode={...episode,Files:[]};
+  }
   if (purpose === 'replacement') {
     if (episode.Files.length) return { state: 'linked_or_pending' };
     const { ID: shokoEpisodeId, ParentSeries: shokoSeriesId, TMDB, TvDB } = episode.IDs;
@@ -120,6 +133,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
         !validIds(TMDB?.Episode) || !validIds(TvDB) ||
         await exactMetadataExists() !== 'exists') return unavailable();
     return { state: 'replacement_identity', anidbId, episodeId, shokoEpisodeId, shokoSeriesId,
+      ...(reviewedExclusions?.length?{reviewedExclusions}:{}),
       tmdbEpisodeIds: [...TMDB.Episode].sort((a, b) => a - b),
       tvdbEpisodeIds: [...TvDB].sort((a, b) => a - b) };
   }

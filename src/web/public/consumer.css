@@ -4173,3 +4173,11 @@ main {
 
 /* Reconciliation restores its own visible anchor after membership edits. */
 #library-list, #library-search-results { overflow-anchor: none; }
+.missing-filters {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.85rem;align-items:end}
+.missing-filters label,.missing-entry {display:grid;gap:.35rem;min-width:0}
+.missing-filters :is(select,input) {width:100%;min-width:0}
+.missing-item {border-top:1px solid var(--line);padding-block:.9rem;overflow-wrap:anywhere}
+.missing-item .section-head {flex-wrap:wrap;gap:.5rem}
+.missing-entry {padding:.75rem;border-left:2px solid currentColor;margin-block:.55rem}
+.missing-entry p {margin:0}
+.missing-entry small {color:var(--muted)}

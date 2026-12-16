@@ -69,7 +69,9 @@ export function requestPresentation(progress, kind,
   };
   const acquisition = (() => {
     switch (progress.state) {
-      case 'saved': return progress.waitingForCompatibleTransfer ? {
+      case 'saved': return progress.seedWait ? {
+        stage:'Waiting for an active source', detail:'A matching listing reported no seeders. Negev will keep checking for a suitable release.', note:'',
+      } : progress.waitingForCompatibleTransfer ? {
         stage: 'Download queued',
         detail: 'Another download is using this release. Negev will retry automatically.', note: '',
       } : { stage: watching && progress.targetCount === 0

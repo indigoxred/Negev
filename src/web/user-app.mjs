@@ -72,7 +72,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   readPoster, readPosterTitle, readCataloguePoster, artworkPressure, readDisplayMetadata, readTitleClassification, titleRegistry,
   confirmKnownTitle = (input) => titleRegistry?.isKnownTitle(input) ?? false,
   loadDetail, loadRelatedTitles, hydrateTitle, observePublicTarget, readRequestKind,
-  startTitleCheck, getTitleCheck, listTitleChecks, readCachedPublicTarget, readCataloguePresence, readVisiblePresence,
+  startTitleCheck, getTitleCheck, mediaReport, listTitleChecks, readCachedPublicTarget, readCataloguePresence, readVisiblePresence,
   probeRequestTargets, releaseSelection, releasePreviews,
   readImportActivity,
   listOperationalReview, reviewOperationalItem, deleteAccount,
@@ -1317,6 +1317,16 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         ? { unscopedEntries: result.unscopedEntries } : {}),
       ...(result.lastVerifiedAvailableCount === undefined ? {} :
         { lastVerifiedAvailableCount: result.lastVerifiedAvailableCount }) };
+  });
+  app.get('/api/admin/missing-media',{preHandler:requireUser,config:{rateLimit:{max:30,timeWindow:'1 minute'}}},async(request,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const allowed=()=>{const user=currentUser(request);return user?.role==='admin'&&user.adultAllowed===true;};
+    if(!allowed())return deniedPayload(reply,403,'Full library administrator access required');
+    request.negevExtrasReadWithAdult=true;
+    if(Object.values(request.query).some(v=>typeof v!=='string'||v.length>128))return reply.code(400).send({error:'Invalid filter'});
+    const report=mediaReport?.(request.query);
+    if(!allowed())return deniedPayload(reply,403);
+    return report??reply.code(503).send({error:'Library scope is being verified. Try again shortly.'});
   });
   app.get('/api/admin/availability', { preHandler: requireUser }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
