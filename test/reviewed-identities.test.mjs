@@ -131,13 +131,16 @@ test('real proof join after restart, modified physical identity, ambiguity and c
   assert.equal((await request()).reason,'availability_unverified');
   rmSync(path);assert.equal(result().state,'unknown');
   renameSync(path+'.original',path);assert.equal(result().state,'available');
+  // Allocate while the first file still exists. Linux may immediately reuse
+  // its inode and a collision must remain held even after a publication.
+  const next=join(root,'2');writeFileSync(next,'another');
+  assert.equal(v.independent(target(101),2,key),false);
   rmSync(path);
   db.exec("DELETE FROM file_availability_proofs;DELETE FROM shoko_inventory_pairs;UPDATE shoko_inventory_files SET state='unverified'");
   assert.equal(result().state,'unknown');
   db.exec('DELETE FROM plex_part_candidates');
   assert.equal(result().state,'absent');
   assert.equal((await request()).state,'accepted');
-  const next=join(root,'2');writeFileSync(next,'another');
   const ns=statSync(next,{bigint:true}),newKey=[ns.dev,ns.ino,ns.size].join(':');
   const manifest={files:[{name:'new',registeredEd2k:'a'.repeat(32),episodeIds:[101],dev:String(ns.dev),ino:String(ns.ino),size:7,mtimeNs:String(ns.mtimeNs)}]};
   db.exec(`CREATE TABLE requests(id,anidb_id);INSERT INTO requests VALUES(1,2);
