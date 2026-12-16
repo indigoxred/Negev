@@ -4,7 +4,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v6-registered-pack-editions';
+const titleIdentityRevision = 'literal-season-title-v7-registered-pack-editions';
 const titleEvidenceRevision = 7;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
@@ -75,8 +75,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const key = candidate ? createHash('sha256').update(JSON.stringify([
         candidate.indexerId, candidate.guid
       ])).digest('hex') : null;
-      const counts = details.slice(0, 5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
-      if(stage==='inspection'&&outcome==='release_title_mismatch')counts.push(...inspectionCoordinates(candidate?.title));
+      const mismatch=stage==='inspection'&&outcome==='release_title_mismatch';
+      const counts = details.slice(0, mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
+      if(mismatch)counts.push(...inspectionCoordinates(candidate?.title),Number.isInteger(details[4])&&details[4]>=0&&details[4]<=12?details[4]:null);
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
       pruneDecisions.run();

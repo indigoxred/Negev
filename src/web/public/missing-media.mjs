@@ -1,8 +1,8 @@
 import {titleRoute,requestRoute} from './consumer-route.mjs';
 const categories={
- watch:'Season watches without selected episodes',partial:'Incomplete episode coverage',conflict:'Overlapping coverage',roster:'Roster unavailable',
+ watch:'Watches without episodes',partial:'Incomplete episode coverage',conflict:'Overlapping coverage',roster:'Roster unavailable',
  action:'Needs attention',provisional:'Shoko update pending',gap:'No verified match',withdrawn:'Reviewed source missing',
- identity:'Identity needs review',registered:'Shoko link without playback proof',
+ identity:'Identity needs review',registered:'Linked without proof',
  unverified:'Previous Plex evidence',registration:'Waiting for identification',
  processing:'Awaiting library processing',checking:'Verification pending',search:'Waiting for a release',
  stale:'Older evidence',edition:'Other edition available',future:'Upcoming',undated:'Date unknown',
@@ -38,17 +38,24 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
     field('q','Title or AniDB ID');field('episode','Episode number');
     field('category','Evidence',categories);
     controls.category.value='action';
-    field('scope','Collection',{attention:'Library, active requests and exceptions',library:'In Library',outside:'Outside Library',all:'Entire index'});
+    field('scope','Collection',{attention:'Library + requests + exceptions',library:'In Library',outside:'Outside Library',all:'Entire index'});
     field('kind','Type',{'':'All types',series:'Series',movie:'Films'});
     field('status','Requests',{'':'All states',requested:'Requested',unrequested:'No active request',watching:'Monitoring',paused:'Paused'});
     field('sort','Sort',{gaps:'Closest to complete',least:'Least complete',count:'Most matches',small:'Fewest matches',recent:'Last verified',title:'Title'});
     const button=(label,fn)=>{const b=element('button',label,'quiet');b.type='button';b.onclick=fn;return b;};
     const link=(label,href)=>{const a=element('a',label,'text-link');a.href=href;return a;};
     const go=element('button','Apply filters');go.type='submit';
-    form.append(go,button('Refresh',()=>load()));
+    const actions=element('div',undefined,'missing-actions');
+    actions.append(go,button('Clear',()=>{
+      form.reset();controls.category.value='action';page=1;expand=offset=0;load();
+    }),button('Refresh',()=>load()));
+    form.append(actions);
     form.onsubmit=e=>{e.preventDefault();page=1;expand=offset=0;load();};
     root.replaceChildren(element('p','Indexed evidence, refreshed at most every 30 seconds. A missing match does not prove that a file is gone. Opening this report starts no downloads or scans.','muted'),form,status,list);
-    async function load(focus){
+    async function load(focus,entries=false){
+      const previousFocus=document.activeElement;
+      const mayMove=()=>panel.open&&previousFocus===document.activeElement&&!panel.closest('[hidden]');
+      let destination;
       const seq=++version,current=currentAdminSession();
       const params=new URLSearchParams({page,expand,offset});
       for(const [name,input] of Object.entries(controls))params.set(name,input.value);
@@ -56,6 +63,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
       try{
         const result=await api('/api/admin/missing-media?'+params);
         if(seq!==version||!current())return;
+        const move=mayMove();
         page=result.page;
         status.textContent=result.total+(result.total===1?' title':' titles')+' · '+result.episodes+
           (result.episodes===1?' matching entry':' matching entries')+' · Updated '+when(result.at);
@@ -69,6 +77,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
         if(result.warning||result.counts?.identity)list.append(button('Review identity exceptions',()=>{
           form.reset();controls.scope.value='all';controls.category.value='identity';page=1;offset=expand=0;load();
         }));
+        if(result.unknownNumbers)list.append(element('p',result.unknownNumbers+' entries lack a confirmed episode number. Clear the episode filter to review them.'));
         if(!result.total)list.append(element('p','No entries match these filters.'));
         for(const item of result.items){
           const row=element('section',undefined,'missing-item');
@@ -79,6 +88,13 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
           row.append(head,element('p',(item.total?item.verified+'/'+item.total+' regular entries verified in roster':'Full roster unavailable')+
             (item.incomplete?' · Some entries have only saved coordinates':'')+(item.library?'':' · Outside Library')+' · '+item.count+' matching'+(item.range?' · '+item.range:'')+
             (item.paused?' · Paused':'')+(item.watching?' · Monitoring':''),'muted'));
+          if(item.details){
+            offset=item.offset??0;
+            const range=element('h4','Entries '+(offset+1)+'–'+(offset+item.details.length)+' of '+item.count,'missing-range');
+            range.tabIndex=-1;
+            row.append(range);
+            if(focus===item.id&&entries)destination=range;
+          }
           for(const e of item.details??[]){
             const detail=element('div',undefined,'missing-entry');
             detail.append(element('strong',(e.number?(item.kind==='movie'?'Film ':e.category==='special'?'Special ':'Episode ')+e.number:e.watchOnly?'Season watch':'Catalogue entry')+(e.id?' · AniDB '+e.id:'')+(e.name?' · '+e.name:'')),
@@ -110,6 +126,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
             for(const r of e.requests??[]){
               more.append(link('Request #'+r.request,requestRoute(r.request)),element('small',
                 r.scanning?'Request check pending · Next schedule available after the check finishes':(r.reason?.replaceAll('_',' ')??'No recorded outcome')+' · Last check '+when(r.checked)+' · Next '+when(r.retry)));
+              if(r.unverifiedTitles)more.append(element('small','Recent listings could not be matched to this exact title or instalment. Numbering alone cannot confirm a release. Automatic checks continue.'));
               if(r.attempt)more.append(element('small','Attempt #'+r.attempt+(r.identification?' · Identification check '+when(r.identification):'')));
             }
             detail.append(more);
@@ -117,16 +134,22 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
             row.append(detail);
           }
           if(item.details){
-            if(offset>0)row.append(button('Earlier entries',()=>{offset-=25;load(item.id);}));
-            if(offset+25<item.count)row.append(button('More entries',()=>{offset+=25;load(item.id);}));
+            if(offset>0)row.append(button('Earlier entries',()=>{offset=item.offset-25;load(item.id,true);}));
+            if(offset+25<item.count)row.append(button('More entries',()=>{offset=item.offset+25;load(item.id,true);}));
           }
           list.append(row);
-          if(focus===item.id)toggle.focus({preventScroll:true});
+          if(focus===item.id&&!entries)destination=toggle;
         }
-        const navigate=step=>{page+=step;expand=offset=0;load();go.focus();};
-        if(page>1)list.append(button('Previous page',()=>navigate(-1)));
-        list.append(element('span',' Page '+page+' of '+result.pages+' '));
-        if(page<result.pages)list.append(button('Next page',()=>navigate(1)));
+        const navigate=step=>{page=result.page+step;expand=offset=0;load(true);};
+        if(page>1)list.append(button('Previous titles',()=>navigate(-1)));
+        list.append(element('span',' Title page '+page+' of '+result.pages+' '));
+        if(page<result.pages)list.append(button('Next titles',()=>navigate(1)));
+        if(move&&focus){
+          const target=destination??status;
+          if(target===status)status.tabIndex=-1;
+          target.focus({preventScroll:true});
+          if(entries||target===status)target.scrollIntoView({block:'start',behavior:'instant'});
+        }
         const q=result.queue;
         list.append(element('p','Due checks · '+q.priority+' priority · '+q.expiry+' proofs expiring within a day · '+q.unknown+' without current file evidence · '+q.routine+' routine renewals with valid evidence','muted'));
       }catch{

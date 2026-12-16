@@ -247,3 +247,9 @@ test('inspection coordinates contain no provider strings or release group',async
  assert.deepEqual(inspectionCoordinates('[S09] Family (2026 2 Cour) S02E13'),[2026,2,2,13]);
  assert.deepEqual(inspectionCoordinates('Family - 34'),[0,0,0,34]);
 });
+test('diagnostics never interpret a suffix or release group as a season',async()=>{
+ const {inspectionCoordinates}=await import('../src/acquisition/candidate-check-cache.mjs');
+ assert.deepEqual(inspectionCoordinates('[Test] Series - 10 [1080p]'),[0,0,0,10]);
+ assert.deepEqual(inspectionCoordinates('[S09] Series.S02E13.1080p'),[0,2,0,13]);
+ assert.deepEqual(inspectionCoordinates('[Test] 名前 (2026 第2クール) - 03'),[2026,0,2,3]);
+});

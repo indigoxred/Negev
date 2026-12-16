@@ -8,7 +8,7 @@ import { findTestBrowser, browserSkipReason } from './helpers/browser-executable
 import { adminLayoutServer } from './helpers/admin-layout-page.mjs';
 
 const browser = findTestBrowser();
-for (const width of [360,375,709,1200]) test(`Admin controls fit at ${width}px without hiding actions`,
+for (const width of [360,375,390,709,768,1024,1200,1280,1440,1920]) test(`Admin controls fit at ${width}px without hiding actions`,
   {skip:browser?false:browserSkipReason}, async () => {
     const {server,url} = await adminLayoutServer();
     const profile = await mkdtemp(join(tmpdir(),'negev-admin-layout-'));
@@ -27,6 +27,7 @@ for (const width of [360,375,709,1200]) test(`Admin controls fit at ${width}px w
       const result=JSON.parse(match[1].replaceAll('&quot;','"'));
       assert.ok(result.width<=width&&result.width>=width-20,'fixture uses the requested iframe viewport');
       assert.equal(result.missing,true,JSON.stringify(result));
+      assert.ok(result.toolbar&&result.paging,JSON.stringify(result));
       assert.deepEqual(result.recovery,['#/requests?requestId=77','#/requests?requestId=78']);
       assert.deepEqual(result.parts,['Part 1','Part 2']);
       assert.ok(result.devices&&result.password&&result.older&&result.newer,JSON.stringify(result));

@@ -4173,7 +4173,22 @@ main {
 
 /* Reconciliation restores its own visible anchor after membership edits. */
 #library-list, #library-search-results { overflow-anchor: none; }
-.missing-filters {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.85rem;align-items:end}
+#missing-content {container-type:inline-size}
+.missing-filters {display:grid;grid-template-columns:minmax(0,1fr);gap:.85rem;align-items:end;margin-block:1rem}
+.missing-filters label {margin:0}
+.missing-actions {display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
+.missing-actions button {flex:auto;min-height:44px;padding-inline:.6rem;margin:0}
+.missing-filters :is(select,input) {height:44px;margin:0}
+.missing-range,.missing-filters + [role=status] {scroll-margin-top:7rem}
+.missing-range:focus {outline:2px solid var(--accent);outline-offset:3px}
+@container (min-width:34rem) {
+  .missing-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .missing-filters label:nth-child(3),.missing-filters label:nth-child(4),.missing-actions {grid-column:1/-1}
+}
+@container (min-width:56rem) {
+  .missing-filters {grid-template-columns:1.1fr .95fr 1.55fr 2.1fr}
+  .missing-filters label:nth-child(3),.missing-filters label:nth-child(4),.missing-actions {grid-column:auto}
+}
 .missing-filters label,.missing-entry {display:grid;gap:.35rem;min-width:0}
 .missing-filters :is(select,input) {width:100%;min-width:0}
 .missing-item {border-top:1px solid var(--line);padding-block:.9rem;overflow-wrap:anywhere}
