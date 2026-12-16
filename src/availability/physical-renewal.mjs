@@ -5,7 +5,8 @@ import {localPath} from './known-card-availability.mjs';
 // Walk the proof index in small batches. A negative stat is never authority to
 // acquire. Only remove the stale witness, then let normal provider fences decide.
 export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
-  db.exec(`CREATE TABLE IF NOT EXISTS physical_cursor(id INTEGER PRIMARY KEY,pos INTEGER NOT NULL);
+  db.exec(`CREATE INDEX IF NOT EXISTS physical_scope ON plex_part_candidates(library_id,plex_path,candidate_key);
+    CREATE TABLE IF NOT EXISTS physical_cursor(id INTEGER PRIMARY KEY,pos INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS physical_singleton(file_id INTEGER PRIMARY KEY,candidate TEXT,root TEXT,parent TEXT);
     CREATE TABLE IF NOT EXISTS physical_controls(file_id INTEGER PRIMARY KEY,after_id INTEGER);
     CREATE TABLE IF NOT EXISTS physical_pending(file_id INTEGER PRIMARY KEY,proof_row INTEGER,stamp TEXT,
@@ -78,7 +79,25 @@ export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
       // A singleton needs a pre-loss witness for both the root and a
       // distinct containing directory. A bare mountpoint is never sufficient.
       const singleton=db.prepare('SELECT * FROM physical_singleton WHERE file_id=? AND candidate=?');
-      const onlyCandidate=db.prepare('SELECT 1 FROM plex_part_candidates LIMIT 1 OFFSET 1').get()===undefined;
+      // Seek within this library and mount. Repeated Plex entries and
+      // hardlinks are not independent witnesses. No provider or stat reads.
+      const scan=db.prepare(`SELECT plex_path,candidate_key FROM plex_part_candidates
+        WHERE library_id=? AND plex_path>=? AND plex_path<? AND plex_path>?
+        AND candidate_key IS NOT NULL ORDER BY plex_path`);
+      const mappedPath=p=>mounts.map(m=>[m,localPath(p,m)]).filter(([,v])=>v);
+      const identity=k=>k?.split(':',2).join(':');
+      function peers(library,mount,c,after='',limit=1){
+        const root=mount.appRoot==='/'?'':mount.appRoot;
+        const found=[];
+        for(const p of scan.iterate(library,root+'/',root+'0',after)){
+          if(p.plex_path===c.plex_path||identity(p.candidate_key)===identity(c.candidate_key))continue;
+          const paths=mappedPath(p.plex_path);
+          if(paths.length!==1||paths[0][0]!==mount)continue;
+          found.push(p);
+          if(found.length===limit)break;
+        }
+        return found;
+      }
       const dirKey=(s,c)=>s?.isDirectory?.()&&s.ino>0&&String(s.dev)===c.candidate_key.split(':')[0]?[s.dev,s.ino].join(':'):null;
       const verify=async(row,part,limit)=>{
           const file=part.fileId;
@@ -86,25 +105,34 @@ export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
           const lookup=()=>candidate.get(part.libraryId??row.library_id,part.ratingKey??row.rating_key,part.partId);
           const c=lookup();
           if(!c?.candidate_key||!c.plex_path)return;
-          const mapped=mounts.map(m=>[m,localPath(c.plex_path,m)]).filter(([,p])=>p);
+          const mapped=mappedPath(c.plex_path);
           if(mapped.length!==1)return;
           const [mount,path]=mapped[0];
           seen.add(file);
           const previous=pendingFile.get(file);
           if(previous?.withdrawn||previous?.next_ms>at)return;
+          const library=part.libraryId??row.library_id;
+          const scope=JSON.stringify([library,mount.appRoot,mount.localRoot,c.plex_path,c.candidate_key]);
+          const isolated=()=>!peers(library,mount,c).length;
+          const unchanged=()=>JSON.stringify(lookup())===JSON.stringify(c)&&JSON.stringify(find.get(row.rid))===JSON.stringify(row);
           let reason;
           try{
             const s=await check(path,{bigint:true});
             if(!s.isFile()||[s.dev,s.ino,s.size].join(':')!==c.candidate_key)reason='changed';
           }catch(error){reason=error.code==='ENOENT'?'missing':'inaccessible';}
           if(!reason){
-            if(onlyCandidate&&probes+2<=limit&&dirname(path)!==mount.localRoot){
+            const alone=isolated();
+            // An intervening multi-file scope must not leave a reusable
+            // singleton witness when the comparator later disappears.
+            if(!alone&&singleton.get(file,scope))
+              db.prepare('DELETE FROM physical_singleton WHERE file_id=?').run(file);
+            if(alone&&probes+2<=limit&&dirname(path)!==mount.localRoot){
               const root=dirKey(await check(mount.localRoot,{bigint:true}).catch(()=>null),c);
               const parent=dirKey(await check(dirname(path),{bigint:true}).catch(()=>null),c);
-              if(root&&parent&&root!==parent){
-                const saved=singleton.get(file,c.candidate_key);
+              if(root&&parent&&root!==parent&&unchanged()&&isolated()){
+                const saved=singleton.get(file,scope);
                 if(saved?.root!==root||saved.parent!==parent)
-                  db.prepare('INSERT OR REPLACE INTO physical_singleton VALUES(?,?,?,?)').run(file,c.candidate_key,root,parent);
+                  db.prepare('INSERT OR REPLACE INTO physical_singleton VALUES(?,?,?,?)').run(file,scope,root,parent);
               }
             }
             if(previous)forget.run(file);
@@ -119,36 +147,38 @@ export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
           if(!root?.isDirectory())return;
           // An empty directory cannot establish mount health. Rotate separately
           // per missing file so interleaved misses cannot trap one another.
-          const after=controls.get(file)?.after_id??0;
-          const peers=db.prepare(`SELECT rowid rid,plex_path,candidate_key FROM plex_part_candidates
-            WHERE rowid>? AND library_id=? AND candidate_key<>? AND substr(plex_path,1,?)=?
-            ORDER BY rowid LIMIT 3`).all(after,part.libraryId??row.library_id,c.candidate_key,mount.appRoot.length+1,mount.appRoot+'/');
-          let connected=false,last=0;
-          for(const peer of peers){
+          const cursor=controls.get(file)?.after_id;
+          const after=typeof cursor==='string'&&cursor.startsWith(scope)?cursor.slice(scope.length):'';
+          const comparisons=peers(library,mount,c,after,3);
+          const onlyCandidate=!comparisons.length&&isolated();
+          let connected=false,last='',witness;
+          for(const peer of comparisons){
             if(probes>=limit)break;
-            last=peer.rid;
+            last=peer.plex_path;
             const other=localPath(peer.plex_path,mount);
             if(!other||other===path)continue;
             const stat=await check(other,{bigint:true}).catch(()=>null);
-            if(stat?.isFile()&&[stat.dev,stat.ino,stat.size].join(':')===peer.candidate_key){connected=true;break;}
+            if(stat?.isFile()&&[stat.dev,stat.ino,stat.size].join(':')===peer.candidate_key){connected=true;witness=peer;break;}
           }
           if(!connected&&onlyCandidate&&probes<limit){
-            const saved=singleton.get(file,c.candidate_key);
+            const saved=singleton.get(file,scope);
             if(saved&&saved.root===dirKey(root,c))
               connected=saved.parent===dirKey(await check(dirname(path),{bigint:true}).catch(()=>null),c);
           }
           if(!connected){
-            db.prepare('INSERT OR REPLACE INTO physical_controls VALUES(?,?)').run(file,last);
+            db.prepare('INSERT OR REPLACE INTO physical_controls VALUES(?,?)').run(file,scope+last);
             // Revisit failed comparisons without requiring another full sweep.
             // This entry does not count as a confirmed miss.
-            if(!previous&&last)db.prepare('INSERT OR IGNORE INTO physical_pending VALUES(?,?,?,?,?,?,?)')
+            if(!previous&&(last||after))db.prepare('INSERT OR IGNORE INTO physical_pending VALUES(?,?,?,?,?,?,?)')
               .run(file,row.rid,stamp,at,'control',0,at+60000);
             return;
           }
           clear.run(file);
           db.exec('BEGIN IMMEDIATE');
           try{
-            if(JSON.stringify(find.get(row.rid))===stamp&&JSON.stringify(lookup())===JSON.stringify(c)){
+            if(unchanged()&&(witness?db.prepare('SELECT 1 FROM plex_part_candidates WHERE library_id=? AND plex_path=? AND candidate_key=?')
+              .get(library,witness.plex_path,witness.candidate_key):isolated())){
+              reason=JSON.stringify([reason,scope,onlyCandidate, String(root.dev),String(root.ino)]);
               const repeat=previous?.stamp===stamp&&previous.reason===reason&&previous.first_ms<at;
               if(repeat){
                 invalidate(file,at);

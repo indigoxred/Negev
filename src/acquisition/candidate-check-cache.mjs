@@ -4,7 +4,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v7-registered-pack-editions';
+const titleIdentityRevision = 'literal-season-title-v8-continuous-cour';
 const titleEvidenceRevision = 7;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
@@ -75,9 +75,14 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const key = candidate ? createHash('sha256').update(JSON.stringify([
         candidate.indexerId, candidate.guid
       ])).digest('hex') : null;
-      const mismatch=stage==='inspection'&&outcome==='release_title_mismatch';
+      const mismatch=stage==='inspection'&&(outcome==='release_title_mismatch'||details[3]===5);
       const counts = details.slice(0, mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
       if(mismatch)counts.push(...inspectionCoordinates(candidate?.title),Number.isInteger(details[4])&&details[4]>=0&&details[4]<=12?details[4]:null);
+      if(mismatch&&counts[5]>0&&counts[5]===counts[7]){
+        const label=candidate?.title?.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,'')??'';
+        // Disambiguate a literal SxxExx from a separated season token.
+        counts.push(/\bs\d{1,2}e\d{1,4}\b/i.test(label)?1:/\bseason[ ._-]*\d/i.test(label)?2:3);
+      }
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
       pruneDecisions.run();
