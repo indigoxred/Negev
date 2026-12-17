@@ -747,7 +747,8 @@ test('title and library controls recover from pending and failed reads without d
       await until("document.querySelector('dialog.season-request-dialog[open] .request-feedback')?.textContent.includes('could not be saved')");
       assert.match(await evaluate("document.querySelector('dialog[open] .request-feedback').textContent"),/#123/);
       await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Auto-Pick').click()");
-      await until("document.querySelector('dialog.season-request-dialog .request-feedback')?.textContent.includes('1 season requested')");
+      // Both responses include the saved count. Only the retry clears the failure.
+      await until("(() => {const msg=document.querySelector('dialog.season-request-dialog .request-feedback')?.textContent;return msg?.includes('1 season requested')&&!msg.includes('could not be saved')})()");
       assert.deepEqual(recoverySeasonIds,[[50,51],[51]],'partial Auto retries only failed rows');
       await until("document.querySelector('dialog.release-search-dialog[open] h2')?.textContent==='Recovery installment 50'");
       assert.equal(await evaluate("document.querySelector('dialog.season-request-dialog').open"),false,
