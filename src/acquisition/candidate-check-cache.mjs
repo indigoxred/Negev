@@ -36,7 +36,11 @@ const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stri
 export function inspectionCoordinates(title){
   const s=typeof title==='string'?title.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,''):'';
   const read=re=>Number(re.exec(s)?.[1]??0);
-  return [read(/\b((?:19|20)\d{2})\b/),read(/\b(?:s|season[ ._-]*)(\d{1,2})(?=e\d|$|[^a-z0-9])/i),
+  // In "2nd Season - 09" the spaced dash introduces an episode. Never
+  // consume that separator as part of the season token.
+  const season=read(/\b(?:s|season(?!\s+-\s+)[ ._-]*)(\d{1,2})(?=e\d|$|[^a-z0-9])/i)
+    ||read(/\b(\d{1,2})(?:st|nd|rd|th)[ ._-]+season\b/i);
+  return [read(/\b((?:19|20)\d{2})\b/),season,
     read(/(\d)[ ._-]*(?:cour\b|クール)/i)||read(/\bcour[ ._-]*(\d)\b/i),
     read(/(?:\bepisode[ ._-]*|\be|(?<=\bs\d{1,2})e| - )(\d{1,4})(?=v\d{1,2}\b|$|[^a-z0-9])/i)];
 }
@@ -87,6 +91,12 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         // Fixed diagnostic positions 9 (label style), 10 (phase), 11 (target).
         if(counts.length===9)counts.push(0);
         counts.push(details[5],Number.isSafeInteger(details[6])&&details[6]>0?details[6]:0);
+      }
+      if(mismatch&&details[3]===4&&Number.isInteger(details[7])&&details[7]>0&&details[7]<=7){
+        // Leave continuous progress columns empty on title rejection.
+        while(counts.length<12)counts.push(0);
+        const label=candidate.title.normalize('NFKC').replace(/^\s*\[[^\]]+\]/,'');
+        counts.push(details[7],Number(/\bseason\s+-\s+\d/i.test(label)));
       }
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);

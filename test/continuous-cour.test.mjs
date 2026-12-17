@@ -34,6 +34,26 @@ test('a season-like word ending in e does not supply a coordinate',()=>{
  assert.equal(inspectionCoordinates('Example S10')[3],0);
  assert.equal(inspectionCoordinates('Example - 10')[1],0);
 });
+test('a season word before an episode separator cannot borrow the episode number',()=>{
+ for(const episode of [9,10,11,12]){
+  assert.deepEqual(inspectionCoordinates('Family 2nd Season - '+episode),[0,2,0,episode]);
+  assert.deepEqual(inspectionCoordinates('Family Season - '+episode),[0,0,0,episode]);
+ }
+ assert.deepEqual(inspectionCoordinates('Family Season 10 - 10'),[0,10,0,10]);
+ assert.deepEqual(inspectionCoordinates('Family Season-2 - 10'),[0,2,0,10]);
+ assert.deepEqual(inspectionCoordinates('Family 3rd Season - 01'),[0,3,0,1]);
+});
+test('diagnose rejected cour labels without fetching or accepting them',async()=>{
+ for(const [label,reason] of [['Example Family 2nd Season - 10',3],
+  ['Example Family S02E13 [S03E13]',4],['Example Family S02E13 - Other',5],
+  ['Unrelated S02E13',6],['[S03E13] Example Family S02E13',2]]){
+  let gate,reads=0;
+  const result=await previewRequestCandidate({...input(label),prepare:async()=>{reads++;throw Error()},
+   onTitleGate:(...values)=>{gate=values}});
+  assert.equal(result.reason,'release_title_mismatch',label);
+  assert.equal(reads,0);assert.equal(gate[2],reason,label);
+ }
+});
 for(const label of ['Example Family S02E01','Example Family S03E13','Example Family S02E14','Example Family S02E15','Example Family S02E13-14','Example Family 2025 S02E13','Example Family OVA S02E13','Example Family S02E13 S02E14','Example Family S02E13 Special','Different Family S02E13'])
  test('hold ambiguous or conflicting '+label,async()=>assert.equal((await previewRequestCandidate(input(label))).state,'held'));
 async function submission(opts){

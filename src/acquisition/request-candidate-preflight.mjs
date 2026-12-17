@@ -108,8 +108,9 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   const explicitEdition=detail.episodes.some(episode=>request.episodeIds.includes(episode.id) && episode.editionAlias===true);
   const exactEpisodeIds=registeredEpisodeIds ?? (explicitEdition ? request.episodeIds : undefined);
   const requireRegistered = exactEpisodeIds?.length > 0;
+  const courTrace={stop:1}; // not eligible for continuous numbering
   const continuous = !firstQuery && !requireRegistered && offlineLookup && candidate?.title &&
-    continuousHint(request,detail,aliases,candidate.title);
+    continuousHint(request,detail,aliases,candidate.title,courTrace);
   const partitionTitleHint = continuous?.title ?? (!firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null);
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
@@ -121,7 +122,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
     trustedIdentityTitles(detail.title,aliases).findIndex(t=>{
       const stem=t.replace(/\s+\((?:19|20)\d{2} [1-4](?: Cour|クール)\)$/iu,'');
       return stem!==t&&matchesTrustedReleaseTitle(candidate.title,stem);
-    })+1); } catch {}
+    })+1,courTrace.stop); } catch {}
   if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
       !canProbeRegularPack) return held('release_title_mismatch');
   let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];

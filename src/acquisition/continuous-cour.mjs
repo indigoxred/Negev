@@ -22,34 +22,46 @@ function metadata(value){
   }
   return true;
 }
-function coordinate(label){
+function coordinate(label,trace){
   let text=label.normalize('NFKC').trim();
   const group=/^\[([^\[\]()]{1,120})\]\s*/.exec(text);
   if(group){
+    if(trace)trace.stop=2; // ambiguous leading group
     // Group names may be arbitrary, but never consume a competing label.
     if(!metadata(group[1])&&/(?:\b(?:s|season|ep?|episode|part|cour)[ ._-]*\d|\b(?:ova|ona|movie|special|recap|season|part|cour)\b|(?:^|[\s._-])\d{1,4}(?:$|[\s._~–-]))/i.test(group[1]))return;
     text=text.slice(group[0].length);
   }
+  if(trace)trace.stop=3; // no single explicit coordinate
   const match=/^(.+?)[ ._-]+(?:s|season[ ._-]+)(\d{1,2})(?:[ ._-]*e|[ ._]+-[ ._]+)(\d{1,4})(?:v\d{1,2})?(.*)$/iu.exec(text);
   if(!match||!Number(match[2])||!Number(match[3]))return;
   const tail=match[4].replace(/\.(mkv|mp4|avi)$/i,'');
   for(const tag of tail.matchAll(/\[([^\[\]()]+)\]|\(([^()[\]]+)\)/g)){
-    if(!metadata(tag[1]??tag[2]))return;
+    if(!metadata(tag[1]??tag[2])){
+      if(trace)trace.stop=4; // unrecognised bracket contents
+      return;
+    }
   }
   const plain=tail.replace(/\[[^\[\]()]+\]|\([^()[\]]+\)/g,' ').replace(/^[ ._]+/,'').trim();
-  if(plain&&!metadata(plain))return;
+  if(plain&&!metadata(plain)){
+    if(trace)trace.stop=5; // unrecognised suffix
+    return;
+  }
   return {stem:words(match[1]),season:Number(match[2]),episode:Number(match[3])};
 }
 
 // Retrieval hint only. A sequel, a shared name or arithmetic alone cannot map a file.
-export function continuousHint(request,detail,aliases,label){
+export function continuousHint(request,detail,aliases,label,trace){
   if(!request.monitorFuture||request.kind!=='series'||request.linkedExtraWork||
      detail.format&&!['TV Series','TV'].includes(detail.format))return;
-  const pos=coordinate(label);
+  const pos=coordinate(label,trace);
   if(!pos)return;
   const names=[detail.title,...aliases].filter(t=>typeof t==='string').map(t=>cour.exec(t)).filter(Boolean);
   const match=names.find(m=>words(m[1])===pos.stem);
-  if(!match||Number(match[3])<2||names.some(m=>m[2]!==match[2]||m[3]!==match[3]))return;
+  if(!match||Number(match[3])<2||names.some(m=>m[2]!==match[2]||m[3]!==match[3])){
+    if(trace)trace.stop=match?7:6; // inconsistent cour or unmatched stem
+    return;
+  }
+  if(trace)trace.stop=0;
   return {...pos,year:match[2],part:Number(match[3]),title:match[0]};
 }
 
