@@ -33,6 +33,7 @@ function scope(t,mode){
    const r=await physicalRenewal({db,plex,now:()=>clock,inspect,invalidate:id=>{
     assert.equal(id,1);state.loss++;db.exec('DELETE FROM file_availability_proofs WHERE file_id=1');
    }})();
+   state.report=r;
    assert.ok(r.probes<=32);
  }};
  return state;
@@ -53,4 +54,13 @@ test('last independent candidate acquires a fresh directory witness after peer r
  const s=scope(t,'ordinary');await s.run(1);s.db.exec('DELETE FROM plex_part_candidates WHERE part_id=2');
  await s.run(1);s.missing=true;await s.run(1);s.missing=false;await s.run(1);assert.equal(s.loss,0);
  s.ino=7;await s.run(3);assert.equal(s.loss,1);
+});
+test('overlapping mappings are observable and never count as successful stats',async t=>{
+ const f=scope(t,'single');
+ f.plex.plexMounts.push({appRoot:'/a',localRoot:'/different'});
+ await f.run(2);assert.equal(f.report.sweep.ambiguous,1);assert.equal(f.report.probes,0);
+ assert.equal(f.report.sweep.verified,0);assert.equal(f.loss,0);
+ f.plex.plexMounts.pop();await f.run(1);assert.equal(f.report.sweep.verified,1);
+ f.missing=true;f.error='EPERM';await f.run(1);assert.equal(f.report.sweep.permissionDenied,1);
+ assert.equal(f.loss,0);
 });

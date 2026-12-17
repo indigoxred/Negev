@@ -5,7 +5,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v8-continuous-cour';
-const titleEvidenceRevision = 7;
+const titleEvidenceRevision = 8;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
@@ -36,9 +36,9 @@ const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stri
 export function inspectionCoordinates(title){
   const s=typeof title==='string'?title.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,''):'';
   const read=re=>Number(re.exec(s)?.[1]??0);
-  return [read(/\b((?:19|20)\d{2})\b/),read(/\b(?:s|season[ ._-]*)(\d{1,2})(?!\d)/i),
+  return [read(/\b((?:19|20)\d{2})\b/),read(/\b(?:s|season[ ._-]*)(\d{1,2})(?=e\d|$|[^a-z0-9])/i),
     read(/(\d)[ ._-]*(?:cour\b|クール)/i)||read(/\bcour[ ._-]*(\d)\b/i),
-    read(/(?:\bepisode[ ._-]*|e| - )(\d{1,4})(?!\d)/i)];
+    read(/(?:\bepisode[ ._-]*|\be|(?<=\bs\d{1,2})e| - )(\d{1,4})(?=v\d{1,2}\b|$|[^a-z0-9])/i)];
 }
 export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
@@ -82,6 +82,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         const label=candidate?.title?.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,'')??'';
         // Disambiguate a literal SxxExx from a separated season token.
         counts.push(/\bs\d{1,2}e\d{1,4}\b/i.test(label)?1:/\bseason[ ._-]*\d/i.test(label)?2:3);
+      }
+      if(mismatch&&details[3]===5&&Number.isInteger(details[5])&&details[5]>=0&&details[5]<=7){
+        // Fixed diagnostic positions 9 (label style), 10 (phase), 11 (target).
+        if(counts.length===9)counts.push(0);
+        counts.push(details[5],Number.isSafeInteger(details[6])&&details[6]>0?details[6]:0);
       }
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);

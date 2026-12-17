@@ -29,7 +29,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // Read-only review of one saved request and one exact Prowlarr candidate.
 // This never sends the prepared FormData to qBittorrent and does not claim
 // that the future downloaded bytes are registered with AniDB.
-export async function previewRequestCandidate({ requestId, candidate, onTitleGate,
+export async function previewRequestCandidate({ requestId, candidate, onTitleGate, onCourProgress,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
@@ -154,6 +154,8 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   // Use the broad query for both inspection and final submission. The exact
   // file may legitimately satisfy only the Special subset of a mixed request.
   if (hasBroadMatch) sourceQuery = candidate.broadSourceQuery;
+  const progress=(step,id)=>{try{onCourProgress?.(step,id);}catch{/* Diagnostic only. */}};
+  if(continuous)progress(1);
   let prepared;
   let searchQuery = sourceQuery;
   try { prepared = await prepare({ query: sourceQuery, candidate }); }
@@ -176,6 +178,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
     return held(prepared?.state === 'busy' ? 'metadata_reader_busy' :
       prepared?.reason ?? 'torrent_preflight_unavailable');
   }
+  if(continuous)progress(2);
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
     files: [] })) {
     return held('related_installment_mismatch');
@@ -209,7 +212,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity };
   const seasonPartition = bonus.state !== 'held' && !shortTarget && !requireRegistered
-    ? continuous ? await planContinuous({hint:continuous, request,detail,prepared,related,
+    ? continuous ? await planContinuous({hint:continuous,progress, request,detail,prepared,related,
       readRelatedTitles,loadDetail,releaseQueries,offlineLookup,offlineCache,maxElapsedMs:maxFilenamePreviewMs}) : await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases,
       offlineLookup, offlineCache, maxElapsedMs: maxFilenamePreviewMs }) : null;
   const partitionHold = seasonPartition?.state === 'held'

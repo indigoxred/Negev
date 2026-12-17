@@ -25,16 +25,17 @@ function fixture(t,n,width,missing){
   if(denied.has(id)||missing.has(id))throw Object.assign(Error(),{code:denied.has(id)?'EACCES':'ENOENT'});
   return {isFile:()=>true,dev:1,ino:id,size:1};
  };
+ let last;
  async function run(turns){
   for(let i=0;i<turns;i++){
    calls=0;at+=60000;
-   await physicalRenewal({plex:{plexMount:{appRoot:'/data',localRoot:'/mnt'}},db,now:()=>at,inspect,invalidate:id=>{
+   last=await physicalRenewal({plex:{plexMount:{appRoot:'/data',localRoot:'/mnt'}},db,now:()=>at,inspect,invalidate:id=>{
     lost.push(id);db.prepare('DELETE FROM file_availability_proofs WHERE episode_id=?').run(Math.ceil(id/width));
    }})();
    assert.ok(calls<=32,'bounded stat calls '+calls);
   }
  }
- return {run,db,lost,seen,denied};
+ return {run,db,lost,seen,denied,result:()=>last};
 }
 for(const list of [[1],[1,2,3,4],[1,3,5,6]])test('same mount survives removal '+list,async t=>{
  const f=fixture(t,6,1,new Set(list));await f.run(40);
@@ -71,4 +72,57 @@ test('repeated production-size passes inspect the tail after restart',async t=>{
   assert.equal(f.seen.size,15409);
  }
  t.diagnostic('Two passes over 15409 synthetic paths in '+Math.round(performance.now()-start)+'ms');
+});
+test('cursor progress does not certify unavailable and unmapped files',async t=>{
+ const f=fixture(t,30,1,new Set());
+ f.db.exec('DELETE FROM plex_part_candidates WHERE part_id=3');f.denied.add(5);
+ await f.run(1);
+ const get=()=>f.db.prepare('SELECT pos FROM physical_cursor WHERE id=1').get().pos;
+ assert.equal(get(),30);
+ const status=f.result();
+ assert.equal(status.probes,29);
+ t.diagnostic(JSON.stringify({cursor:get(),...status,queue:f.db.prepare('SELECT count(*) n FROM physical_pending').get().n}));
+ assert.equal(status.sweep.traversed,30);
+ assert.equal(status.sweep.verified,28);
+ assert.equal(status.sweep.unmapped,1);
+ assert.equal(status.sweep.inaccessible,1);
+ assert.deepEqual(f.lost,[]);
+ f.denied.clear();
+ f.db.exec("INSERT INTO plex_part_candidates VALUES(2,3,3,'/data/a/3','1:3:1')");
+ await f.run(1);
+ assert.equal(f.result().sweep.verified,30);
+ assert.equal(f.result().previous.verified,28);
+});
+
+test('a distinct path for one file cannot hide behind a successful first stat',async t=>{
+ const f=fixture(t,2,1,new Set());
+ f.db.exec(`UPDATE file_availability_proofs SET components_json='[{"fileId":1,"partId":2}]' WHERE part_id=2;
+  INSERT INTO file_availability_proofs SELECT * FROM file_availability_proofs WHERE part_id=1`);
+ f.denied.add(2);
+ await f.run(2);
+ assert.ok(f.seen.has(2));
+ const {sweep}=f.result();
+ assert.equal(sweep.inaccessible,1);assert.equal(sweep.duplicate,1);assert.equal(sweep.verified,1);
+ assert.deepEqual(f.lost,[]);
+});
+test('bounded restart accounting for a multipart proof with a pending component',async t=>{
+ const f=fixture(t,1,96,new Set());
+ physicalRenewal({db:f.db});
+ f.db.exec("INSERT INTO physical_pending VALUES(2,1,'{}',0,'control',0,900000)");
+ await f.run(4);
+ const r=f.result();
+ assert.equal(r.sweep.verified,95);assert.equal(r.sweep.deferred,1);
+ assert.equal(r.sweep.traversed,96);assert.equal(r.pending,1);
+ assert.equal(r.sweep.turns,4);assert.equal(r.sweep.completed,240000);
+ assert.equal(r.sweep.partial,false);
+});
+test('an inherited cursor counts only the observed tail',async t=>{
+ const f=fixture(t,60,1,new Set());
+ await f.run(1);f.db.exec('DELETE FROM physical_coverage');
+ await f.run(1);
+ assert.equal(f.result().sweep.partial,true);
+ assert.equal(f.result().sweep.verified,30);
+ await f.run(2);
+ assert.equal(f.result().sweep.verified,60);
+ assert.equal(f.result().previous.partial,true);
 });
