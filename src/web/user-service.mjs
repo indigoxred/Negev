@@ -750,13 +750,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
-      let titleGate=0,courStem=0,courStep=0,courTarget=0;
+      let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const reportInspection = (result, cacheHit) => {
         if (!request || request.preview) return;
         try {
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
-              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget] });
+              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
@@ -769,7 +769,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       }
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
-        onTitleGate: (gate,stem)=>{titleGate=gate;courStem=stem;},
+        onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
         offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,

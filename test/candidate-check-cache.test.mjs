@@ -10,6 +10,25 @@ import { openCandidateCheckCache } from '../src/acquisition/candidate-check-cach
 const request = { id: 1, anidbId: 42, kind: 'series', episodeIds: [1001] };
 const candidate = { indexerId: 7, guid: 'private-candidate-guid', title: 'Example - 01', size: 1000 };
 
+test('store a bounded rejection code and episode separator without the release text',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'negev-title-stop-'));
+  const file=path.join(dir,'state.sqlite');
+  const cache=openCandidateCheckCache(file);
+  try {
+    for(const title of ['Title 2nd Season - 10','Title S10E10','Title Season 10 - 10']){
+      cache.recordDecision({requestId:1,candidate:{...candidate,title},stage:'inspection',
+        outcome:'release_title_mismatch',details:[0,0,0,4,1,0,0,3]});
+    }
+  } finally {cache.close();}
+  const db=new DatabaseSync(file,{readOnly:true});
+  try {
+    const rows=db.prepare('SELECT details_json FROM acquisition_candidate_decisions ORDER BY id').all();
+    assert.deepEqual(rows.map(row=>JSON.parse(row.details_json).slice(4)),[
+      [0,2,0,10,1,0,0,0,3,1],[0,10,0,10,1,1,0,0,3,0],[0,10,0,10,1,2,0,0,3,0]
+    ]);
+  } finally {db.close();await rm(dir,{recursive:true,force:true});}
+});
+
 test('absolute mapping context survives cache replay', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-mapping-context-'));
   const cache = openCandidateCheckCache(path.join(dir, 'state.sqlite'), { now: () => 100 });
