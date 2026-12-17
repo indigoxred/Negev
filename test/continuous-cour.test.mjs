@@ -36,11 +36,11 @@ test('a season-like word ending in e does not supply a coordinate',()=>{
 });
 for(const label of ['Example Family S02E01','Example Family S03E13','Example Family S02E14','Example Family S02E15','Example Family S02E13-14','Example Family 2025 S02E13','Example Family OVA S02E13','Example Family S02E13 S02E14','Example Family S02E13 Special','Different Family S02E13'])
  test('hold ambiguous or conflicting '+label,async()=>assert.equal((await previewRequestCandidate(input(label))).state,'held'));
-test('submission rebuilds the continuous plan against current evidence before reservation',async()=>{
+async function submission(opts){
  const {encode}=await import('./helpers/stopped-pack.mjs');
  const {submitMissingCandidate}=await import('../src/acquisition/submit-missing-candidate.mjs');
  const {createHash}=await import('node:crypto');
- const opts=input(),name=opts.candidate.title+'.mkv';
+ const name=(await opts.prepare()).files[0].name;
  const info={length:1000,name,'piece length':16384,pieces:Buffer.alloc(20,97)};
  const expectedHash=createHash('sha1').update(encode(info)).digest('hex');
  let reads=0;
@@ -51,11 +51,15 @@ test('submission rebuilds the continuous plan against current evidence before re
    Response.json([{...opts.candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/5/download?apikey=syntheticKey&link=abc123&file=abc'}]):
    new Response(encode({info}),{headers:{'content-type':'application/x-bittorrent'}})},
   qbittorrent:{},offlineLookup:async x=>{reads++;return opts.offlineLookup(x)},...changes});
+ return {run,name,reads:()=>reads};
+}
+test('submission rebuilds the continuous plan against current evidence before reservation',async()=>{
+ const {run,reads,name}=await submission(input());
  assert.equal((await run({expectedHash:'b'.repeat(40)})).reason,'preflight_torrent_changed');
  assert.equal((await run({offlineLookup:async()=>({status:503})})).reason,'provider_unavailable');
  assert.equal((await run({readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]})})).reason,'related_installment_mismatch');
  assert.equal((await run({plannedFiles:[{name,size:1000,episodeIds:[4202]}]})).reason,'file_plan_mismatch');
- assert.equal(reads,1);
+ assert.equal(reads(),1);
 });
 test('ambiguous ancestry, unsafe files and provider conflicts never get an offset exemption',async()=>{
  const x=input(),p=await x.prepare();
@@ -79,4 +83,55 @@ test('third cour follows two unique edges, ignoring interspersed specials',async
    readRelatedTitles:async({anidbId:id})=>({state:'related_titles',anidbId:id,items:[{anidbId:id-1,title:name(id-1),relation:'Prequel'}]}),
    releaseQueries:async({anidbId:id})=>[name(id),...(id===40?relation.aliases:[])]});
  assert.equal(result.state,'preflight',result.reason);
+});
+const plain=base+' S02E13';
+const conflicts=['[S02E14]','[S03E13]','[E14]','(13-14)','[S02E13-E14]','[Another Series S03E20]',
+ '[S02E13]','[Season 3]','(14)','[13~14]','[OVA 1]','[Another Series]','[1080p E14]','[S02E14v2]','[13–14]'];
+for(const tag of conflicts)for(const where of ['listing','file','both']){
+ test('continuous rejects '+where+' '+tag,async()=>{
+ const bad=plain+' '+tag;
+ const x=input(where==='file'?plain:bad,(where==='listing'?plain:bad)+'.mkv');
+ const result=await previewRequestCandidate(x);
+ assert.equal(result.state,'held',result.reason);
+ });
+}
+for(const tag of ['S03E20','E14','13-14','OVA','S03','Another Series S03E20'])
+ test('leading contradiction '+tag,async()=>{
+ const x=input('['+tag+'] '+plain);
+ assert.equal((await previewRequestCandidate(x)).state,'held');
+ });
+for(const label of ['[Team-Subs] '+plain+'v2 [1080p] [HEVC x265 10-bit] [Dual Audio AAC 2.0] [E14AB123]',
+ '[Group] '+plain+' (WEB-DL 1920x1080 H.264 E-AC-3 5.1) [v2] [12345678]',
+ '[SubsPlease] '+plain+' [1080p][ABCDEF12]'])
+ test('technical release metadata '+label,async()=>{
+ const x=input(label);
+ const result=await previewRequestCandidate(x);
+ assert.equal(result.state,'preflight',result.reason);
+ });
+for(const tag of conflicts.slice(0,6))for(const where of ['listing','file','both'])test('submission independently rejects '+where+' '+tag,async()=>{
+ const bad=plain+' '+tag;
+ const x=input(where==='file'?plain:bad,(where==='listing'?plain:bad)+'.mkv');
+ const {run,reads}=await submission(x);
+ const r=await run({});assert.equal(r.state,'held');assert.equal(reads(),0);
+});
+test('diagnostics require token boundaries and ignore hexadecimal checksum digits',()=>{
+ for(const label of ['Example HEVC [AE10BCDE]','Example H.265 [ABCDE123]','Series E10ABC','Series [E1234567]'])
+  assert.deepEqual(inspectionCoordinates(label),[0,0,0,0]);
+ assert.deepEqual(inspectionCoordinates('Series - 10 [S10ABCDF]'),[0,0,0,10]);
+ assert.deepEqual(inspectionCoordinates('Series S02E13v2 [ABCDEF12]'),[0,2,0,13]);
+ assert.deepEqual(inspectionCoordinates('Series S10E10'),[0,10,0,10]);
+});
+test('cour trace records actual stopping point without changing the decision',async()=>{
+ for(const mode of ['outage','file','accepted','observer']){
+  const stages=[];
+  const opts=input();
+  const result=await previewRequestCandidate({...opts,
+   onCourProgress:(n,id)=>{if(mode==='observer')throw Error();stages.push([n,id]);},
+   ...(mode==='file'?{prepare:async()=>({ ...await opts.prepare(),files:[{name:plain+' [E14].mkv',size:1000}]})}:{}),
+   ...(mode==='outage'?{offlineLookup:async()=>({status:503})}:{})});
+  if(mode==='observer'){assert.equal(result.state,'preflight');continue;}
+  assert.deepEqual(stages.map(a=>a[0]),mode==='file'?[1,2,3]:mode==='outage'?[1,2,3,4,5]:[1,2,3,4,5,7]);
+  if(mode!=='file')assert.equal(stages.at(-1)[1],4201);
+  assert.equal(result.state,mode==='accepted'?'preflight':'held');
+ }
 });
