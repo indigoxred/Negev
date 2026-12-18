@@ -1,5 +1,13 @@
 import { requestRoute } from './consumer-route.mjs';
 
+const labels = {
+  import_identity_waiting:'Waiting for registration', private_verification:'Verifying file',
+  import_unverified:'Waiting for Plex verification', download_unverified:'Checking download',
+  downloading:'Downloading', release_preparing:'Preparing download', searching:'Searching',
+  waiting_release:'Awaiting a suitable release', review_needed:'Needs review',
+};
+export const episodeRequestLabel = state => labels[state] ?? 'Requested';
+
 export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLabel,
   availabilityLabel, checkAvailability, saveEpisode, isCurrentDetail, canSave, canCheck,
   requestEligible = () => true }) {
@@ -24,6 +32,17 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
 
   function renderRow(entry) {
     const {episode, note, request, verify,actions}=entry;
+    const membership = episode.availability==='available' ? null : episode.existingRequest;
+    if (membership?.requestId > 0) {
+      if (!entry.receipt) {
+        entry.receipt=element('a', '', 'text-link request-receipt-link');
+        actions.append(entry.receipt);
+      }
+      entry.receipt.href=requestRoute(membership.requestId);
+      const label=(membership.justSaved?'':episodeRequestLabel(membership.state)+' · ')+'View request #'+membership.requestId;
+      if(entry.receipt.textContent!==label)entry.receipt.textContent=label;
+      entry.receipt.hidden=false;
+    } else if(entry.receipt) entry.receipt.hidden=true;
     if(episode.availability==='available'&&!entry.links&&plexChoice){
       entry.links=plexChoice(()=>episode);actions.append(entry.links);
     }
@@ -35,7 +54,7 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
     if (note.textContent !== text) note.textContent = text;
     if (verify.disabled !== checking) verify.disabled = checking;
     if (request?.parentNode) {
-      const hidden = !canRequest(episode);
+      const hidden = !!membership || !canRequest(episode);
       const disabled = hidden || requesting !== null;
       if (request.disabled !== disabled) request.disabled = disabled;
       // Keep the eligibility status in the row, without a dead request action.
@@ -107,19 +126,12 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
 
     const special = episode.type === 'Special';
     let request;
-    if (episode.existingRequest?.requestId > 0) {
-      const {requestId,state} = episode.existingRequest;
-      const label = state === 'import_identity_waiting' ? 'Waiting for registration'
-        : state === 'review_needed' ? 'Needs review' : 'Requested';
-      const link = element('a', label+' · View request #'+requestId, 'text-link');
-      link.href = requestRoute(requestId);
-      actions.append(link);
-    } else if (canSave) {
+    if (canSave) {
       request = element('button', special ? 'Request Special' : 'Request episode', 'quiet');
       request.type = 'button';
       request.setAttribute('aria-label', `Request ${title}`);
       request.addEventListener('click', async () => {
-        if (requesting !== null || !request.parentNode || !canRequest(episode) || !isCurrentDetail()) return;
+        if (requesting !== null || !request.parentNode || episode.existingRequest || !canRequest(episode) || !isCurrentDetail()) return;
         requesting = episode.id;
         row.dataset.saving='true';
         refresh();
@@ -127,10 +139,9 @@ export function createEpisodeRows({ element, plexChoice, entryLabel, scheduleLab
           const requestId = await saveEpisode(episode, `episode-${episode.id}`,
             `${episode.type.toLowerCase()} ${episode.number}`);
           if (Number.isSafeInteger(requestId) && requestId > 0 && isCurrentDetail()) {
-            const link = element('a', `View request #${requestId}`, 'text-link');
-            link.href = requestRoute(requestId);
-            request.replaceWith(link);
-            link.focus?.({ preventScroll: true });
+            episode.existingRequest={requestId,state:'saved',justSaved:true};
+            refresh();
+            actions.querySelector?.('a.request-receipt-link')?.focus?.({ preventScroll: true });
           }
         } finally { requesting = null; row.dataset.saving='false'; refresh(); }
       });

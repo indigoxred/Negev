@@ -1,5 +1,6 @@
 import { canOpenSeasonRequest, seasonRequestStatus, seasonSelectionSummary, seasonSelectionScope, seasonTriggerPresentation } from './season-request-selection.mjs';
 import { isSavedRequestReceipt, requestFailureMessage } from './request-feedback.mjs';
+import { episodeRequestLabel } from './detail-episode-rows.mjs';
 import { requestRoute } from './consumer-route.mjs';
 import { createSeasonExtrasControls } from './season-extras-controller.mjs';
 
@@ -14,6 +15,43 @@ export function createSeriesRequestController(detailView) {
   const missingTrigger = element('button', 'Review missing episodes', 'primary missing-review');
   missingTrigger.type = 'button';
   missingTrigger.hidden = true;
+  const reviewList = element('ul', undefined, 'episode-entries missing-review-list');
+  reviewList.hidden = true;
+  let reviewOnly = false;
+  function showMissing(current, numbers) {
+    const byNumber = new Map();
+    for (const ep of pager.episodes) {
+      if (ep.type !== 'Episode') continue;
+      byNumber.set(ep.number, byNumber.has(ep.number) ? null : ep);
+    }
+    const controls = new Map([...reviewList.children].map(row=>[row.dataset.number,row]));
+    for (const number of numbers) {
+      const ep = byNumber.get(number);
+      const membership = ep?.existingRequest;
+      const text = !ep ? 'View episode details' : membership ?
+        episodeRequestLabel(membership.state) : 'Outside your current request';
+      const key=String(number);
+      const previous=controls.get(key);
+      controls.delete(key);
+      const signature=JSON.stringify([ep?.id,membership?.requestId,text]);
+      if(previous?.dataset.signature===signature)continue;
+      const row=element('li',undefined,'episode-entry');
+      row.dataset.number=key;
+      row.dataset.signature=signature;
+      const jump=element('button','Episode '+number+' · '+text,'text-link');
+      jump.type='button';
+      jump.addEventListener('click',()=>{if(isCurrentDetail())void detailView.locateMissing(number);});
+      row.append(jump);
+      if(membership?.requestId){
+        const link=element('a','View request #'+membership.requestId,'text-link');
+        link.href=requestRoute(membership.requestId);
+        row.append(link);
+      }
+      if(previous) previous.replaceWith(row);
+      else reviewList.insertBefore(row,[...reviewList.children].find(r=>Number(r.dataset.number)>number)??null);
+    }
+    for(const row of controls.values())row.remove();
+  }
   const trigger = element('button', 'Request series', 'primary season-request-trigger');
   trigger.type = 'button';
   const extrasTrigger = element('button', 'Request extras', 'quiet season-extras-trigger');
@@ -195,10 +233,17 @@ export function createSeriesRequestController(detailView) {
     closePopup.disabled = dismiss.disabled = saving;
     dismiss.hidden = reviewing;
     const schedule = current?.detail?.regularSchedule;
-    const gaps = current?.detail?.regularEpisodeGaps?.[
-      schedule?.aired > 0 && schedule.aired < schedule.total ? 'aired' : 'all'];
-    missingTrigger.hidden = !current || !eligible(current) || !gaps?.length ||
-      current.futureEpisodesMonitored === true;
+    reviewOnly = current?.futureEpisodesMonitored === true ||
+      pager.episodes.some(ep=>ep.type==='Episode' && ep.existingRequest?.requestId>0);
+    const airedOnly = schedule && schedule.aired < schedule.total;
+    const gaps = current?.detail?.regularEpisodeGaps?.[airedOnly ? 'aired' : 'all'] ??
+      (reviewOnly ? pager.episodes.filter(ep=>ep.type==='Episode' && ep.availability!=='available' &&
+        (ep.existingRequest || ep.airDate && ep.airDate<=data.scheduleAsOf)).map(ep=>ep.number) : []);
+    missingTrigger.hidden = !current || !gaps.length || !reviewOnly && !eligible(current);
+    if(missingTrigger.hidden || !reviewOnly) reviewList.hidden=true;
+    if(!reviewList.hidden)showMissing(current,gaps);
+    if(reviewOnly)missingTrigger.setAttribute('aria-expanded',String(!reviewList.hidden));
+    else missingTrigger.removeAttribute?.('aria-expanded');
     missingTrigger.disabled = saving;
     missingTrigger.textContent = gaps?.length === 1 ? 'Review missing episode' : 'Review missing episodes';
     const selectable = [...rows.values()].filter(row=>eligible(row)&&mainSeason(row));
@@ -276,7 +321,7 @@ export function createSeriesRequestController(detailView) {
       ? { state: 'watching', text: watchText,
         selectable: false } : status;
     row.statusText.textContent = row.futureEpisodesMonitored
-      ? watchText : row.requested ? 'Requested' : (row.alternative?'Separate work · ':'')+status.text;
+      ? status.text+' · '+watchText : row.requested ? 'Requested' : (row.alternative?'Separate work · ':'')+status.text;
     row.count.textContent = Number.isSafeInteger(detail?.regularSeason?.total) &&
       detail.regularSeason.total > 0
       ? `${detail.regularSeason.total} episode${detail.regularSeason.total === 1 ? '' : 's'}` : '';
@@ -390,7 +435,13 @@ export function createSeriesRequestController(detailView) {
   });
   missingTrigger.addEventListener('click', () => {
     const current = rows.get(item.anidbId);
-    if (!isCurrentDetail() || !state.user || saving || !current || !eligible(current)) return;
+    if (!isCurrentDetail() || !state.user || saving || !current) return;
+    if(reviewOnly){
+      reviewList.hidden=!reviewList.hidden;
+      refresh();
+      return;
+    }
+    if(!eligible(current))return;
     for (const row of rows.values()) row.input.checked = row === current;
     extrasOnly = false;
     extras.clearReceipt();
@@ -696,6 +747,7 @@ export function createSeriesRequestController(detailView) {
   }
   panel.insertBefore(detailActionRow(availableButton, missingTrigger, trigger,
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
+  panel.insertBefore(reviewList,relatedHeading);
   panel.append(action);
   // Keep the actual controls mounted. A response can never click submit,
   // and an unresolved identity or scope change cannot approve a request.

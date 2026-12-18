@@ -63,7 +63,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       typeof now !== 'function' || typeof today !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
-  return async ({ requestId, pass = 1, candidateOffset = 0,
+  return async ({ requestId, pass = 1, candidateOffset = 0, candidateRound = 0,
     candidateFingerprint = null, scanStartedMs = null } = {}) => {
     function trace(stage, candidate, outcome, details) {
       try { recordDecision?.({ requestId, stage, candidate, outcome, details }); }
@@ -219,6 +219,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const searchStartedMs = now();
     try { found = pinned ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
       ...(missingIds.length === 1 && exactAvailable.size > 0 && exactAvailable.size === request.episodeIds.length - 1 &&
         request.episodeIds.length <= 30 && !request.monitorFuture ? { refineResidual: true } : {}),
       ...(missingIds.length > 1 && missingIds.length <= 10 ?

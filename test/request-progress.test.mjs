@@ -88,11 +88,16 @@ test('publication holds distinguish retry, administrator review, and completed p
     assert.equal(queue.recordResult({ ...retry, state: 'held', reason: 'extra_identity_unavailable',
       detailReason: 'registry_no_matching_digest', checkedMs: 209 }).state, 'recorded');
     assert.equal(present().note, 'Waiting to verify file identity');
+    const owned=requests.ownTargets(1,42);
+    const statuses=()=>progress.episodeStates(owned);
+    assert.equal(statuses().get(1001).state,'waiting_release');
+    assert.equal(statuses().get(1002).state,'import_identity_waiting');
 
     let next = queue.getResult(attemptId).nextDueMs;
     const outage = queue.claimNext({ nowMs: next });
     assert.equal(queue.recordResult({ ...outage, state: 'held', reason: 'extra_identity_unavailable',
       detailReason: 'registry_provider_unavailable', checkedMs: next }).state, 'recorded');
+    assert.equal(statuses().get(1002).state,'private_verification');
     assert.notEqual(queue.getResult(attemptId).nextDueMs, null);
     const delays = [30, 60, 120, 240, 360, 360, 360, 1440];
     let bytesRead = 0;

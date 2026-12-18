@@ -24,7 +24,7 @@ test('store a bounded rejection code and episode separator without the release t
   try {
     const rows=db.prepare('SELECT details_json FROM acquisition_candidate_decisions ORDER BY id').all();
     assert.deepEqual(rows.map(row=>JSON.parse(row.details_json).slice(4)),[
-      [0,2,0,10,1,0,0,0,3,1],[0,10,0,10,1,1,0,0,3,0],[0,10,0,10,1,2,0,0,3,0]
+      [0,2,0,10,1,0,0,0,3,1,2,10,0,0],[0,10,0,10,1,1,0,0,3,0,10,10,0,0],[0,10,0,10,1,2,0,0,3,0,10,10,0,0]
     ]);
   } finally {db.close();await rm(dir,{recursive:true,force:true});}
 });

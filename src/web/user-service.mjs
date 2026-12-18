@@ -756,7 +756,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         try {
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
-              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop] });
+              result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop,
+              result.episodeIds?.length===1?result.episodeIds[0]:0] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
@@ -1103,16 +1104,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       findActiveWatch: (input) => requests.findActiveWatch(input),
       memberRequests: (requesterId,anidbId,episodes) => {
         const visible = new Set(episodes.filter(ep=>ep.availability!=='available').map(ep=>ep.id));
-        const statuses = new Map(), result = new Map();
-        for (const {episodeId,requestId} of requests.ownTargets(requesterId,anidbId)) {
-          if (!visible.has(episodeId)) continue;
-          if (!statuses.has(requestId)) statuses.set(requestId,progress.read(requestId)?.state);
-          const state = statuses.get(requestId);
-          // A former completed request cannot prevent intentional replacement.
-          if (['saved','review_needed','import_identity_waiting','download_unverified',
-            'download_started','private_verification'].includes(state)) result.set(episodeId,{requestId,state});
-        }
-        return result;
+        return progress.episodeStates(requests.ownTargets(requesterId,anidbId)
+          .filter(({episodeId})=>visible.has(episodeId)));
       },
       allManuallyPaused: id=>requests.allManuallyPaused(id),
       findOtherPausedWatch: input=>requests.findOtherPausedWatch(input),

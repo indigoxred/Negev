@@ -12,6 +12,23 @@ import { openAcquisitionRequestQueue, createAcquisitionPageWorker,
   '../src/acquisition/acquisition-request-queue.mjs';
 
 
+test('an exhausted search advances the window once across restart, not on a continuation', async()=>fixture(async dbPath=>{
+  let queue=openAcquisitionRequestQueue(dbPath);
+  const fixtureDb=new DatabaseSync(dbPath);
+  fixtureDb.exec('UPDATE requests SET monitor_future=1 WHERE id=1');
+  fixtureDb.close();
+  try{
+    const first=queue.claimNext({nowMs:100,priorityRequestId:1});
+    assert.equal(queue.getCandidateRound(1),0);
+    queue.recordResult({requestId:1,pass:first.pass,state:'held',reason:'no_safe_release',checkedMs:101,nextCandidateOffset:3,nextCandidateFingerprint:'a'.repeat(64)});
+    assert.equal(queue.getCandidateRound(1),0);
+    const second=queue.claimNext({nowMs:100000000,priorityRequestId:1});
+    assert.equal(second.requestId,1);
+    queue.recordResult({requestId:1,pass:second.pass,state:'held',reason:'no_safe_release',checkedMs:100000001,nextCandidateOffset:0});
+    queue.close();queue=openAcquisitionRequestQueue(dbPath);
+    assert.equal(queue.getCandidateRound(1),1);
+  }finally{queue.close();}
+}));
 test('a newly chosen release bypasses only the previous empty-search delay, once across restart',
   async () => fixture(async dbPath => {
     let queue = openAcquisitionRequestQueue(dbPath);
