@@ -438,6 +438,7 @@ export function createDetailController({
           target.airDate = entry.airDate;
           target.requestReleaseDate = entry.requestReleaseDate;
           target.requestEligible = entry.requestEligible;
+          target.existingRequest = entry.existingRequest;
           delete target.availabilityRefreshFailed;
         }
         data.regularSeason = aggregate.regularSeason;
@@ -454,11 +455,12 @@ export function createDetailController({
         sourceDetails.append(element('summary', 'Catalogue details'), element('p', `${data.kind === 'movie' ? 'Film' : 'Series'} · ${data.total} listed AniDB entr${data.total === 1 ? 'y' : 'ies'} · AniDB ${item.anidbId}`));
         panel.append(sourceDetails);
       }
+      let airNote;
       if (data.kind === 'series' && data.releaseState === 'airing') {
         const nextAirElement = element('p', undefined,
           `detail-next-air${data.regularSchedule?.nextAirDate ? '' : ' unknown'}`);
         display.mountNextAir(data, nextAirElement);
-        panel.append(nextAirElement);
+        airNote=nextAirElement;
       }
       let refreshAvailabilitySummary = () => {};
       if (notReleased) panel.append(element('p',
@@ -541,6 +543,7 @@ export function createDetailController({
         };
         refreshAvailabilitySummary();
         panel.append(summary, evidence);
+        if(airNote)panel.append(airNote);
         if (data.kind === 'series' && pager.nextPage !== null &&
             !data.regularSeason) {
           const revision = availabilityRevision;
@@ -707,6 +710,8 @@ export function createDetailController({
           pager.episodes.every(e=>{
             const next=updates.get(e.id);
             return !next || !e.availabilityRefreshFailed &&
+              e.existingRequest?.requestId===next.existingRequest?.requestId &&
+              e.existingRequest?.state===next.existingRequest?.state &&
               ['availability','availabilityNote','directLink','airDate','requestReleaseDate','requestEligible']
                 .every(key=>e[key]===next[key]);
           });
@@ -750,6 +755,13 @@ export function createDetailController({
       }
       if (data.kind === 'series') {
         const seriesRequests = createSeriesRequestController({
+          locateMissing: async number => {
+            if(locateEpisode)return locateEpisode(number);
+            const ep=pager.episodes.find(e=>e.type==='Episode' && e.number===number);
+            const row=ep && panel.querySelector('[data-episode-id="'+ep.id+'"]');
+            if(!row)return;
+            row.tabIndex=-1;row.focus();row.scrollIntoView({block:'center'});
+          },
           data, pager, item, notReleased, panel, detailActionRow, relatedHeading, loadRelated, family, relatedDetails, isCurrentDetail, element, document, state, makeReleaseActions, titleLabel, preferredDisplayTitle, requestKeys, sessionResponses, api, refreshTrackingAfterRequest, loadRequests, openPreviewReleaseRequests, openSavedReleaseRequests,
           get openSeasonDialog() { return related.openSeasonDialog; }, set openSeasonDialog(value) { related.openSeasonDialog = value; },
           get syncSeasonLookup() { return related.syncSeasonLookup; }, set syncSeasonLookup(value) { related.syncSeasonLookup = value; },

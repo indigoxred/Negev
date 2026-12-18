@@ -204,6 +204,59 @@ export function openRequestProgress(dbPath, { now = Date.now,
   };
   const completedOnce = createRequestCompletionReader(db);
   return {
+    // Input comes from the authenticated owner's non-cancelled target list.
+    // Read the visible page in one statement. A transfer on one attempt must
+    // never lend its state to an unrelated episode in the same request.
+    episodeStates(targets) {
+      const out = new Map();
+      if (!targets.length) return out;
+      const search = Boolean(hasAcquisitionChecks.get());
+      const publish = Boolean(hasPublishChecks.get());
+      const transfer = hasCompletionChecks.get() &&
+        db.prepare('PRAGMA table_info('+completionTable+')').all().some(c=>c.name==='progress_bp');
+      const checked = now();
+      const rows = db.prepare(`WITH selected AS (
+        SELECT json_extract(value,'$.requestId') req,json_extract(value,'$.episodeId') ep FROM json_each(?)
+      ) SELECT req,ep,r.monitor_future,r.watch_closed,a.id attempt,s.status started,h.status handoff,
+        ${search ? 'q.reason searched,q.state search_state,q.request_id checked,' : ''}
+        ${transfer ? 'd.reason download,d.checked_ms observed,d.progress_bp progress,' : ''}
+        ${publish ? 'p.state publication,p.reason held,p.next_due_ms due,p.detail_reason detail,' : ''}
+        ${publish && pureMode ? `EXISTS(SELECT 1 FROM json_each(h.manifest_json,
+          '$.files['||coalesce(p.file_index,0)||'].episodeIds') WHERE value=ep
+          AND (p.file_index IS NOT NULL OR json_array_length(h.manifest_json,'$.files')=1))` : '0'} exact_file,
+        j.attempt_id rejected
+        FROM selected JOIN requests r ON r.id=req AND r.cancelled_ms IS NULL
+        LEFT JOIN acquisition_target_claims t ON t.anidb_id=r.anidb_id AND t.episode_id=ep AND t.active=1
+        LEFT JOIN acquisition_attempts a ON a.id=t.attempt_id AND a.request_id=r.id
+        LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
+        LEFT JOIN ${handoffTable} h ON h.attempt_id=a.id
+        LEFT JOIN acquisition_rejections j ON j.attempt_id=a.id
+        LEFT JOIN acquisition_retirements retired ON retired.attempt_id=a.id
+        LEFT JOIN acquisition_releases released ON released.attempt_id=a.id
+        ${search ? 'LEFT JOIN acquisition_request_checks q ON q.request_id=r.id' : ''}
+        ${publish ? 'LEFT JOIN '+publishTable+' p ON p.attempt_id=a.id' : ''}
+        ${transfer ? 'LEFT JOIN '+completionTable+' d ON d.attempt_id=a.id' : ''}
+        WHERE retired.attempt_id IS NULL AND released.attempt_id IS NULL`).all(JSON.stringify(targets));
+      for (const row of rows) {
+        if (row.searched==='request_fully_available' && (!row.monitor_future || row.watch_closed)) continue;
+        let state = 'saved';
+        if (row.rejected || row.publication==='held' && row.due===null) state='review_needed';
+        else if (row.publication==='held' && row.held==='extra_identity_unavailable' &&
+            row.detail==='registry_no_matching_digest' && row.exact_file) state='import_identity_waiting';
+        else if (row.handoff==='published_observed') {
+          // Historical publication is not a new claim on a missing episode.
+          if (!row.monitor_future || row.watch_closed) continue;
+          state='import_unverified';
+        } else if (row.handoff) state='private_verification';
+        else if (row.started) state=row.download==='incomplete' && row.progress!==null &&
+          row.observed<=checked && row.observed>checked-900000 ? 'downloading' : 'download_unverified';
+        else if (row.attempt) state='release_preparing';
+        else if (row.checked && row.search_state===null) state='searching';
+        else if (['no_safe_release','no_release_candidates'].includes(row.searched)) state='waiting_release';
+        out.set(row.ep,{requestId:row.req,state});
+      }
+      return out;
+    },
     timing(requestId, availableEpisodeIds = []){
       if (!db.prepare('SELECT 1 FROM requests WHERE id=? AND cancelled_ms IS NULL').get(requestId)
           || completedOnce(requestId)) return null;

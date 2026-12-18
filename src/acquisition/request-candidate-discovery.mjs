@@ -26,7 +26,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   const queryCache = new Map();
   const discover = async ({ requestId, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    refineResidual = false }) => {
+    refineResidual = false, candidateRound = 0 }) => {
     if (filters !== null && (!interactive || !validReleaseFilters(filters))) return held('invalid_release_filters');
     if(!Number.isSafeInteger(resultOffset)||resultOffset<0||resultOffset>150||(!interactive&&resultOffset!==0))return held('invalid_request');
     if (typeof interactive !== 'boolean' || (query !== null && (!interactive ||
@@ -252,8 +252,18 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     function reportSearch(outcome, itemCount) {
       if (request.preview) return;
       try {
-        recordDecision?.({ requestId, stage: 'search', outcome,
-          details: [queries.length, successful, rawKeys.size, matchingKeys.size, itemCount] });
+        const details=[queries.length, successful, rawKeys.size, matchingKeys.size, itemCount];
+        if (!interactive && request.monitorFuture && recordDecision && itemCount) {
+          // Diagnostic hints only. Never treat a label as proof of episode identity.
+          const ids=new Set(searchTargetEpisodeIds ?? (target ? [target.id] : []));
+          const pool=[...bestByCandidate.values()];
+          details.push(candidateRound);
+          for(const episode of detail.episodes.filter(e=>ids.has(e.id)&&e.type==='Episode').slice(0,10)){
+            const matches=item=>hasTargetEpisodeHint(item,episode.number);
+            details.push(episode.id,episode.number,pool.filter(matches).length,items.filter(matches).length);
+          }
+        }
+        recordDecision?.({ requestId, stage: 'search', outcome, details });
       } catch { /* Diagnostics cannot change a search outcome. */ }
     }
     if (successful === 0) {
@@ -288,7 +298,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const seenCandidates = new Set();
     // Each source gets a chance before the 50-item cap. An older exact
     // episode hit must not displace every same-title alias result.
-    const combinedLimit=interactive?200:50;
+    // Retain the same window throughout a scan. Rotate only on an exhausted
+    // automatic watch, using the existing bounded in-memory query results.
+    const rotate=!interactive && request.monitorFuture && !request.linkedExtraWork &&
+      Number.isSafeInteger(candidateRound) && candidateRound>0 && bestByCandidate.size>50;
+    const combinedLimit=interactive?200:rotate?bestByCandidate.size:50;
     for (let position = 0; position < combinedLimit && items.length < combinedLimit; position++) {
       let any = false;
       for (const bucket of buckets) {
@@ -324,6 +338,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           refinedKeys.has(`${item.indexerId}:${item.guid}`)).slice(0, 2);
         if (added.length) items = [...items.slice(0, combinedLimit - added.length), ...added];
       }
+    }
+    if (rotate) {
+      const start=(candidateRound % Math.ceil(items.length/50))*50;
+      items=items.slice(start,start+50);
     }
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
       reportSearch('release_search_incomplete', 0);

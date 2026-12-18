@@ -112,6 +112,20 @@ export function openAcquisitionRequestQueue(dbPath,
       // New worker claims explicitly write their actual current revision.
       db.exec('ALTER TABLE acquisition_request_checks ADD COLUMN checked_release_revision INTEGER NOT NULL DEFAULT -1');
     }
+    // Keep historical decisions byte-for-byte intact. A connection-local
+    // trigger advances atomically with the successful final page write.
+    db.exec(`CREATE TABLE IF NOT EXISTS acquisition_search_rounds (
+      request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+      candidate_round INTEGER NOT NULL CHECK(candidate_round>=0)
+    ) STRICT;
+    CREATE TEMP TRIGGER rotate_watch_results AFTER UPDATE ON acquisition_request_checks
+    WHEN OLD.state IS NULL AND NEW.state='held' AND NEW.reason='no_safe_release'
+      AND NEW.candidate_offset=0 AND EXISTS(SELECT 1 FROM requests
+        WHERE id=NEW.request_id AND monitor_future=1 AND cancelled_ms IS NULL)
+    BEGIN
+      INSERT INTO acquisition_search_rounds(request_id,candidate_round) VALUES(NEW.request_id,1)
+        ON CONFLICT(request_id) DO UPDATE SET candidate_round=candidate_round+1;
+    END`);
     // Migration review can hold an unstarted request without cancelling the
     // user's request or changing an existing download. The row survives a
     // restart and new requests remain eligible by default.
@@ -866,6 +880,10 @@ export function openAcquisitionRequestQueue(dbPath,
         ...(candidateOffset > 0 ? { candidateOffset } : {}),
         ...(candidateFingerprint ? { candidateFingerprint } : {}) };
     },
+    getCandidateRound(requestId) {
+      return db.prepare('SELECT candidate_round FROM acquisition_search_rounds WHERE request_id=?')
+        .get(requestId)?.candidate_round ?? 0;
+    },
     getScanStartedMs(requestId) {
       if (!validId(requestId)) throw new TypeError('Invalid request ID');
       return result.get(requestId)?.scanStartedMs ?? null;
@@ -925,6 +943,7 @@ export function createAcquisitionPageWorker({ queue, processRequest,
             scanStartedMs: typeof queue.getScanStartedMs === 'function'
               ? queue.getScanStartedMs(next.requestId) : undefined,
             candidateOffset: next.candidateOffset ?? 0,
+            ...(queue.getCandidateRound ? {candidateRound:queue.getCandidateRound(next.requestId)} : {}),
             candidateFingerprint: next.candidateFingerprint ?? null }); }
           catch (error) { outcome = heldAfter(error, 'worker_unavailable'); }
           if ((outcome?.nextCandidateOffset !== undefined &&
