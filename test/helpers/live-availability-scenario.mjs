@@ -16,7 +16,7 @@ export async function liveScenario(scenario) {
     const clock=Date.now;
     let elapsed=0;
     Date.now=()=>clock()+elapsed;
-    let bonus;
+    let bonus, detailResponse, postCount=0;
     let roster=12, only, titleReads=0, rows=[], calls=0, failed=false, delay, hidden=false;
     const row = (id,count) => ({anidbId:id,title:'Fixture '+id,adult:false,
       verifiedEpisodeCount:count,lastVerifiedMs:1,regularCoverage:{
@@ -38,6 +38,8 @@ export async function liveScenario(scenario) {
     });
     window.fetch = async (url,...args)=>{
       const u=new URL(url,location.href), params=u.searchParams;
+      if(args[0]?.method==='POST')postCount++;
+      if(detailResponse&&u.pathname==='/api/catalogue/42')return send(detailResponse());
       if(u.pathname==='/api/seasons' && holdDiscover)
         await new Promise(resolve=>{releaseDiscover=resolve;});
       if(bonus&&u.pathname==='/api/catalogue/42/extras')return send({state:'extras',
@@ -79,6 +81,7 @@ export async function liveScenario(scenario) {
     await wait('startup',()=>el('#season-list .poster-card'));
     if(scenario){
       out.textContent=JSON.stringify(await scenario({el,row,refresh,wait,advance:()=>{elapsed+=61000;},
+        detail:f=>{detailResponse=f;},posts:()=>postCount,
         hold:p=>{delay=p;},extra:id=>{bonus=id;},stats:()=>calls,set:(items,count=12,selected)=>{rows=items;roster=count;only=selected;}}));
       document.body.append(out);
       return;

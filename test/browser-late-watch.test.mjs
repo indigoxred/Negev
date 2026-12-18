@@ -8,25 +8,22 @@ import {findTestBrowser,browserSkipReason} from './helpers/browser-executable.mj
 import {navigationPageServer} from './helpers/navigation-page.mjs';
 import {liveScenario} from './helpers/live-availability-scenario.mjs';
 
-async function lateWatch({el,row,set,refresh,wait,advance}){
-  const original=window.fetch;
-  let state='import_identity_waiting',posts=0;
+async function lateWatch({el,row,set,refresh,wait,advance,detail,posts}){
+  let state='import_identity_waiting';
   set([row(42,2)],12);
-  window.fetch=async (url,...args)=>{
-    if(args[0]?.method==='POST')posts++;
-    if(new URL(url,location.href).pathname!=='/api/catalogue/42')return original(url,...args);
+  detail(()=>{
     const episodes=Array.from({length:12},(_,i)=>({
       id:101+i,number:i+1,type:'Episode',title:'Story '+(i+1),
       airDate:i===11?'2099-01-01':'2020-01-01',
       availability:[3,10].includes(i)?'available':'unknown',
       ...([3,9,10,11].includes(i)?{}:{existingRequest:{requestId:12,state:i===4?state:'waiting_release'}})
     }));
-    return Response.json({state:'details',anidbId:42,title:'Fixture 42',kind:'series',
+    return {state:'details',anidbId:42,title:'Fixture 42',kind:'series',
       restricted:false,requestsOpen:true,activeWatchRequestId:12,futureEpisodesMonitored:true,
       page:1,nextPage:null,total:12,episodeCount:12,releaseState:'airing',scheduleAsOf:'2026-01-01',
       regularSeason:{total:12,verified:2},regularSchedule:{total:12,aired:11,verifiedAired:2,upcoming:1,undated:0},
-      regularEpisodeGaps:{aired:[1,2,3,5,6,7,8,9,10]},episodes});
-  };
+      regularEpisodeGaps:{aired:[1,2,3,5,6,7,8,9,10]},episodes};
+  });
   location.hash='#/title/42';
   await wait('review',()=>el('.missing-review:not([hidden])'));
   el('.missing-review').click();
@@ -37,7 +34,7 @@ async function lateWatch({el,row,set,refresh,wait,advance}){
   state='downloading';
   advance();advance();advance();advance();advance();refresh();
   await wait('episode-only status change',()=>list()?.textContent.includes('Downloading'));
-  return {before,after:list().textContent,links,posts};
+  return {before,after:list().textContent,links,posts:posts()};
 }
 const browser=findTestBrowser();
 test('monitored catch-up review shows individual claims without submitting a season',
