@@ -34,6 +34,8 @@ test('unrelated missing published directory alongside a pending batch needs exac
     getPureMove:()=>({status:'published_observed',manifest}),...changes});
   assert.equal(run().shokoPage.Total,0);
   assert.equal(run().unrelatedPending,1);
+  assert.equal(run({},{target:{anidbId:44,episodeIds:[3002]}}).shokoPage.Total,0);
+  assert.equal(run({},{target:{anidbId:44,episodeIds:[3001,3002]}}).shokoPage.Total,1);
   for(const change of [{Size:2},{Updated:'2026-02-01T00:00:00Z'},{Hashes:[]},{IsIgnored:true},
       {Locations:[{...location,IsAccessible:true}]},{Locations:[location,location]},
       {Locations:[{...location,RelativePath:'/wrong'}]}, {SeriesIDs:[]}])

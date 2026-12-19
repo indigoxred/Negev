@@ -155,11 +155,13 @@ export function partitionOwnedPendingImports({ diskFiles, shokoPage,
         loc?.FileID !== row.ID || loc.ManagedFolderID !== managedFolderId ||
         loc.IsAccessible !== false || !relative(path) || !path.startsWith(subtreePrefix) ||
         !Array.isArray(row.SeriesIDs) || row.SeriesIDs.length !== 1 ||
-        !validId(series?.SeriesID?.AniDB) || series.SeriesID.AniDB === target.anidbId ||
+        !validId(series?.SeriesID?.AniDB) ||
         !Array.isArray(series.EpisodeIDs) || series.EpisodeIDs.length !== 1 ||
         typeof row.Updated !== 'string' || !(nowMs - Date.parse(row.Updated) >= 86_400_000)) return true;
     const prefix = path.slice(subtreePrefix.length).split('/')[0];
     const match = ownedPrefix.exec(prefix);
+    // AniDB episode IDs are global. An old episode must not block another
+    // episode of its own series either. Any overlap retains the hold.
     const episode = series.EpisodeIDs[0]?.AniDB;
     if (!match || groups.has(prefix) || !validId(Number(match[1])) || !validId(episode) ||
         target.episodeIds.includes(episode) || shokoPage.List.some(other => other !== row &&
