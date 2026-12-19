@@ -127,7 +127,7 @@ export function requestPresentation(progress, kind,
       case 'import_retrying': return { stage: 'Waiting to retry the import',
         detail: 'Your request remains saved. Negev will check the import again.', note: '' };
       case 'import_identity_waiting': return { stage: 'Waiting to verify file identity',
-        detail: 'Negev will check again for exact release information before adding the file to the library.',
+        detail: 'The file is downloaded. Negev will retry the checks before import.',
         note: '' };
       case 'review_needed':
       case 'request_interrupted': return { stage: 'Needs attention',
@@ -196,6 +196,7 @@ export function requestNeedsReleaseChoice(item) {
       (item.progress?.releaseConflict === true || item.progress?.waitingForCompatibleTransfer === true) &&
         !['active','queued'].includes(item.progress?.transfer?.transferState)) ||
     (['selecting','proposal'].includes(choice?.phase) ||
+      choice?.mode==='auto'&&choice.phase==='consumed'&&item.progress?.manualRecovery===true ||
       choice?.mode==='manual'&&choice.phase==='consumed'&&
         item.progress?.state==='saved'&&item.progress.targetCount>0)&&
     !['active','queued'].includes(item?.progress?.transfer?.transferState));

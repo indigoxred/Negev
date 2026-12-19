@@ -82,7 +82,7 @@ async function pathStatus(target) {
 // If a crash follows rename, the exact destination tree resolves the outcome.
 export async function publishPureMove({ attemptId, ledger, holdingRoot,
   importRoot, nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal,
-  readExtraIdentity, verifyMainIdentity = false, getEd2kMode } = {}) {
+  readExtraIdentity, verifyMainIdentity = false, getEd2kMode, checkMedia } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       typeof ledger?.getIntent !== 'function' ||
@@ -200,6 +200,12 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
       if (file.registeredEd2k !== undefined) {
         if (ed2k !== file.registeredEd2k) return fileHold('file_wrong_identity', 'registered_digest_mismatch');
       }
+      if (checkMedia && !probe) {
+        const refusal = await checkMedia({file,pathname,stat,signal}).catch(()=>'media_probe_unavailable');
+        if (refusal !== null) return fileHold(['selection_changed','quality_conflict','audio_conflict',
+          'subtitle_conflict','invalid_media_tracks'].includes(refusal) ? 'file_wrong_identity' :
+          'extra_identity_unavailable',refusal ?? 'media_probe_unavailable');
+      }
       if (!file.registeredEd2k || probe) {
         const identity = await Promise.resolve().then(() =>
           readExtraIdentity({ file, ed2k })).catch(() => ({ reason: 'provider_unavailable' }));
@@ -211,6 +217,14 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
           }
         }
         if (probe && identity?.state !== 'accepted') return fileHold('manifest_changed','registration_unverified');
+        // A checked handoff is not a registration. Keep the immutable
+        // publication witness but never manufacture a registered digest.
+        if (!probe && checkMedia && file.scope !== 'bonus' && identity?.state === 'held' &&
+            ['registry_no_matching_digest','registry_provider_unavailable','registry_match_without_full_proof','lookup_inconclusive',
+              'provider_unavailable'].includes(identity.reason)) {
+          witnesses.push({pathname,stat,file});
+          continue;
+        }
         if (identity?.state !== 'accepted' || identity.isCorrupted !== false ||
             !Array.isArray(identity.coverage) || identity.coverage.length !== file.episodeIds.length ||
             new Set(identity.coverage.map(part => part.episodeId)).size !== file.episodeIds.length ||

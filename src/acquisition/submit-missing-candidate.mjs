@@ -189,7 +189,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       plannedFiles.some(file => !validRegisteredEd2k(file.registeredEd2k) || file.episodeIds?.length !== 1))) {
     return held('file_plan_mismatch');
   }
-  if (requiresRegistered && !canSearchRegisteredSingle(request) &&
+  const singleRegular = regularPack && request.kind==='series' && identityQuery && episodeIds.length===1 &&
+    detail.episodes.some(e=>e.id===episodeIds[0] && e.type==='Episode' && !e.editionAlias) &&
+    prepared.files.filter(file=>torrentFileKind(file.name)==='video').length===1;
+  if (requiresRegistered && !singleRegular && !canSearchRegisteredSingle(request) &&
       prepared.files.filter(file => torrentFileKind(file.name) === 'video').length < 2) {
     return held('file_plan_mismatch');
   }
@@ -206,7 +209,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     const relation = checkRelatedInstallment(evidence);
     if (relation.reason === 'related_title_unavailable') return held(relation.reason);
     if (!canVerifySharedListingAliases(evidence) &&
-        !(verifiedIdentity && relation.state === 'related_title_clear')) {
+        !((verifiedIdentity || singleRegular) && relation.state === 'related_title_clear')) {
       return held('related_installment_mismatch');
     }
   }

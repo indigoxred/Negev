@@ -350,6 +350,15 @@ export function openRequestProgress(dbPath, { now = Date.now,
         connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
       const requestCheck = activeRequestCheck?.get(requestId)?.reason;
+      // A season can have both a private import and different, unclaimed
+      // episodes. Offer recovery only for the latter after search exhaustion.
+      const exhausted = ['no_safe_release','no_release_candidates'].includes(requestCheck) &&
+        !reviewRequired && available.size < item.target_count &&
+        db.prepare(`SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
+          WHERE rt.request_id=? AND t.episode_id NOT IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM acquisition_target_claims c
+            WHERE c.anidb_id=t.anidb_id AND c.episode_id=t.episode_id AND c.active=1)
+          LIMIT 1`).get(requestId,availableIdsJson);
       // A candidate-specific policy rejection is not evidence that no
       // other source exists. Describe only the latest completed search.
       const seedWait=state==='saved'&&requestCheck==='no_safe_release'&&
@@ -364,6 +373,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
       return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired, publicAvailability: 'unverified',
+        ...(exhausted ? {manualRecovery:true} : {}),
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
           ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true,...(seedWait?{seedWait:true}:{})}:{}),
         ...(state === 'saved' && requestCheck === 'candidate_hash_in_use' ? { releaseConflict: true } : {}),

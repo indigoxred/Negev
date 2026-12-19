@@ -42,9 +42,23 @@ function inactiveSidecar({ file, evidence, qbitImportSavePath, nowMs }) {
 // A complete folder-scoped Shoko API page must account for each physical
 // video already in Import. This is an observed baseline, not proof that a
 // future file cannot arrive or that Shoko's queue has settled.
+// A finished manual import can remain unidentified. It is neither a positive
+// match nor evidence of absence. Only the separate target checks can decide.
+function settled(file, disk, nowMs) {
+  const [location] = file.Locations;
+  const entry = disk.get(folderRelativePath(location?.RelativePath));
+  return file.Locations.length === 1 && location.FileID === file.ID &&
+    file.IsIgnored === false && Array.isArray(file.MetadataCrossReferences) &&
+    file.MetadataCrossReferences.length === 0 && !file.Release?.CrossReferences?.length &&
+    Array.isArray(file.Hashes) && file.Hashes.some(h=>h?.Type==='ED2K' && /^[a-f0-9]{32}$/i.test(h.Value)) &&
+    Number.isSafeInteger(nowMs) && typeof file.Updated === 'string' &&
+    [Date.parse(file.Updated),entry?.modifiedAtMs,entry?.changedAtMs].every(t=>
+      Number.isSafeInteger(t) && t>0 && t<=nowMs-86_400_000);
+}
+
 export function classifyShokoImportBaseline({ diskFiles, shokoPage,
   managedFolderId, sidecarTorrents = [], qbitImportSavePath, nowMs,
-  maxFiles = 256 } = {}) {
+  maxFiles = 256, settledManual = false } = {}) {
   if (!validId(managedFolderId) || !Array.isArray(diskFiles) ||
       !Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > 1_000 ||
       diskFiles.length > maxFiles || !Array.isArray(shokoPage?.List) ||
@@ -76,7 +90,7 @@ export function classifyShokoImportBaseline({ diskFiles, shokoPage,
       continue;
     }
     if (!VIDEO.has(extension)) return held('unrecognized_import_file');
-    disk.set(file.relativePath, file.size);
+    disk.set(file.relativePath, file);
   }
   if (sidecars.size) return held('unmatched_sidecar_evidence');
   const seenIds = new Set();
@@ -84,8 +98,8 @@ export function classifyShokoImportBaseline({ diskFiles, shokoPage,
   for (const file of shokoPage.List) {
     if (!validId(file?.ID) || seenIds.has(file.ID) ||
         !Number.isSafeInteger(file.Size) || file.Size < 1 ||
-        !Array.isArray(file.SeriesIDs) || file.SeriesIDs.length < 1 ||
-        !Array.isArray(file.Locations)) return held('unrecognized_shoko_file');
+        !Array.isArray(file.SeriesIDs) || !Array.isArray(file.Locations) ||
+        (!file.SeriesIDs.length && !(settledManual && settled(file,disk,nowMs)))) return held('unrecognized_shoko_file');
     seenIds.add(file.ID);
     const locations = file.Locations.filter((location) =>
       location?.ManagedFolderID === managedFolderId);
@@ -93,7 +107,7 @@ export function classifyShokoImportBaseline({ diskFiles, shokoPage,
     for (const location of locations) {
       const relativePath = folderRelativePath(location.RelativePath);
       if (!validPath(relativePath) || location.IsAccessible !== true ||
-          matched.has(relativePath) || disk.get(relativePath) !== file.Size) {
+          matched.has(relativePath) || disk.get(relativePath)?.size !== file.Size) {
         return held('shoko_location_mismatch');
       }
       matched.add(relativePath);

@@ -1,3 +1,4 @@
+import {inspectTracks,trackVerdict} from './handoff-media.mjs';
 import { openQualityInspectionRetry } from './quality-inspection-retry.mjs';
 import { processBonusImport } from './process-bonus-import.mjs';
 import { includesProvenFile } from '../availability/multipart-availability.mjs';
@@ -170,7 +171,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   const verifyPublicationBytes = async (file, ed2k, animeId) => {
     const expected = { ed2k, size: file.size, animeId, episodeIds: file.episodeIds };
     const result = evaluatePreview(await lookup(expected), expected);
-    if (result.reason !== 'lookup_inconclusive' || !inspectCorrespondence?.readActualIdentity) return result;
+    if (!['lookup_inconclusive','provider_unavailable'].includes(result.reason) || !inspectCorrespondence?.readActualIdentity) return result;
     // Shoko can answer 204 during a provider ban. The mirror can expose a
     // definitive contradiction, but cannot prove coverage or corruption flags.
     const actual = await inspectCorrespondence.readActualIdentity(expected);
@@ -449,7 +450,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       if (pureMode) {
         if (!await handoffMountReady()) return held('handoff_mount_unavailable');
         if (!await stagingMountReady()) return held('staging_root_unverified');
-        let target = null, checkedFiles = [], publishUnknown = false;
+        let target = null, checkedFiles = [], publishUnknown = false, checkMedia;
         try {
           const attempt = acquisitions.getAttempt(attemptId);
           const request = requests.getRequest(attempt?.requestId);
@@ -458,6 +459,18 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           const canStillRename = move && ['moving', 'prepared', 'publish_unknown'].includes(move.status);
           if (canStillRename && (!request || attempt.anidbId !== request.anidbId)) {
             return held('attempt_unavailable');
+          }
+          if (canStillRename && acquisitions.getFilePlan) {
+            const plan = acquisitions.getFilePlan(attemptId);
+            const policy = acquisitions.getTrackPolicy?.(attemptId) ?? {};
+            checkMedia = async ({file,pathname,stat,signal}) => {
+              if (file.scope !== 'bonus' && (attempt.status !== 'torrent_observed' ||
+                  file.episodeIds.some(id=>!attempt.episodeIds.includes(id)) ||
+                  attempt.expectedHash !== move.manifest.torrentHash || attempt.torrentHash !== attempt.expectedHash ||
+                  !plan?.some(p=>p.name===file.name && p.size===file.size &&
+                    JSON.stringify(p.episodeIds)===JSON.stringify(file.episodeIds)))) return 'selection_changed';
+              return trackVerdict(await inspectTracks(pathname,stat,signal),policy);
+            };
           }
           if (canStillRename) {
             checkedFiles = move.manifest.files.filter(file => needsPublicationIdentity(file, true));
@@ -477,7 +490,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
           ...(checkedFiles.length ? { readPacer: verificationPacer, ed2kMode, signal,
             ...(publishUnknown ? { getEd2kMode: () => selectedEd2kMode(checkedFiles) } : {}),
-            verifyMainIdentity: true,
+            verifyMainIdentity: true, checkMedia,
             readExtraIdentity: ({ file, ed2k }) => verifyPublicationBytes(file, ed2k,
               file.scope === 'bonus' ? file.anidbId : target.anidbId),
           } : {}),

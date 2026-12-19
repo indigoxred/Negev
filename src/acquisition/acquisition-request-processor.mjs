@@ -816,7 +816,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
     // A partition requires the original descriptor and fresh independent
     // installment evidence. The submission boundary re-derives it from both.
     const recheckAtSubmission = !registered && selected.preview.seasonPartition === true &&
-      selected.preview.shokoPreview === 'exact' && Array.isArray(selected.preview.mappingFiles);
+      (selected.preview.shokoPreview === 'exact' || selected.preview.catalogueCaption === true) &&
+      Array.isArray(selected.preview.mappingFiles);
     const freshPlan = recheckAtSubmission ? null : registered ? await planRegisteredCandidate({ request: selectedRequest, detail,
       prepared: { state: 'prepared_stopped', files: selected.preview.mappingFiles ?? selected.preview.files }, readRegisteredIdentity,
       regularPack })

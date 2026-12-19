@@ -7,6 +7,43 @@ import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
 import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 import { processPurePublish } from '../src/acquisition/process-pure-publish.mjs';
 import { ED2K_CHUNK_SIZE, ed2kBuffer } from '../src/identity/ed2k.mjs';
+import {evaluatePreview} from '../src/identity/evaluate-preview.mjs';
+
+test('advisory registration allows checked private files without inventing registration',async()=>{
+  for (const reason of ['lookup_inconclusive','registry_no_matching_digest','provider_unavailable',
+    'registry_provider_unavailable','registry_match_ambiguous','invalid_response','audio_conflict']) {
+    await withPrepared(async ({ledger,holdingRoot,importRoot,row})=>{
+      const begin=ledger.beginPublish;
+      ledger.beginPublish=input=>{assert.deepEqual(input.registrations,[]);return begin();};
+      const result=await publishPureMove({attemptId:7,ledger,holdingRoot,importRoot,nowMs:100,
+        checkMedia:async()=>reason==='audio_conflict'?reason:null,verifyMainIdentity:true,
+        readExtraIdentity:async()=>({state:'held',reason})});
+      const blocked=['registry_match_ambiguous','invalid_response','audio_conflict'].includes(reason);
+      assert.equal(result.state,blocked?'held':'published_observed',reason);
+      assert.equal(row.status,blocked?'prepared':'published_observed');
+      assert.equal(row.manifest.files[0].registeredEd2k,undefined);
+    });
+  }
+});
+
+test('Strike Witches historical mappings all veto a plausible filename at publication',async()=>{
+  const season=[91762,91915,91950,92049,92185,92241,92394,92524,92653,92727,92876,92988];
+  const wrong=[232645,232646,232647,232648,233789,233790,233791,233792,234634,234635,234636,234637];
+  for (const [animeId,episodeId,actual,id] of [[4530,66774,10198,160765],
+      ...season.map((ep,i)=>[5970,ep,14203,wrong[i]])]) {
+    await withPrepared(async ({ledger,holdingRoot,importRoot,row})=>{
+      row.manifest.files[0].episodeIds=[episodeId];
+      const result=await publishPureMove({attemptId:7,ledger,holdingRoot,importRoot,nowMs:100,
+        checkMedia:async()=>null,verifyMainIdentity:true,
+        readExtraIdentity:async({file,ed2k})=>evaluatePreview({status:200,release:{
+          id:'anidb://'+ed2k+'+3',providerName:'AniDB',fileSize:3,releaseURI:'https://anidb.net/file/1',
+          hashes:[{type:'ED2K',value:ed2k}],crossReferences:[{anidbAnimeID:actual,anidbEpisodeID:id,
+            percentageStart:0,percentageEnd:100}]}},{animeId,episodeIds:file.episodeIds,ed2k,size:3})});
+      assert.equal(result.reason,'file_wrong_identity');
+      assert.equal(row.status,'prepared');
+    });
+  }
+});
 
 async function withPrepared(run, extraFiles = [], registeredEd2k) {
   // Match the canonical roots journalled by preparePureMove, including Windows

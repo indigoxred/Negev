@@ -25,6 +25,25 @@ const firstSeasonFiles = ['Season 1/Example S01E01.mkv', 'Season 1/Example S01E0
 const secondSeasonFiles = ['Season 2/Example S02E01.mkv', 'Season 2/Example S02E02.mkv'];
 const mixedSeasonFiles = [...firstSeasonFiles, ...secondSeasonFiles, 'Specials/Example S00E03.mkv'];
 
+test('a watch can resolve a stale previous-season filename guess only with an exact pinned release',async()=>{
+  const filename='Example - 01 [12345678].mkv';
+  const check=(proof,pinned)=>previewRequestCandidate({requestId:4,candidate,
+    readRequest:()=>({...request,monitorFuture:true}),loadDetail:async()=>detail,
+    registeredEpisodeIds:pinned,prepare:async()=>({...prepared,files:[{name:filename,size:1000}]}),
+    offlineLookup:async()=>({status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,
+      OriginalFilename:filename,ID:'offline://41-900',CrossReferences:[{AnidbAnimeID:41,
+        AnidbEpisodeID:900,PercentageStart:0,PercentageEnd:100}]}}),
+    readRegisteredIdentity:async({file,anidbId})=>anidbId===42&&file.episodeIds[0]===1001?proof:null});
+  assert.equal((await check(null)).reason,'shoko_preview_wrong_identity');
+  assert.equal((await check({state:'held',reason:'provider_unavailable'})).reason,'provider_unavailable');
+  for(const pinned of [undefined,[1001]]){
+    const x=await check('A'.repeat(32),pinned);
+    assert.equal(x.state,'preflight',JSON.stringify(x));
+    assert.equal(x.files[0].registeredEd2k,'A'.repeat(32));
+    assert.deepEqual(x.episodeIds,[1001]);
+  }
+});
+
 test('film edition preflight accepts exact residual parts and rejects a competing cut', async () => {
   const film = { ...detail, kind: 'movie', title: 'Example',
     airDate: '2026-12-01', episodes: detail.episodes.map((episode, index) => ({

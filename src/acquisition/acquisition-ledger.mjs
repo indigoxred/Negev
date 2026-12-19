@@ -347,6 +347,12 @@ export function openAcquisitionLedger(dbPath) {
       AND NOT EXISTS(SELECT 1 FROM acquisition_starts started WHERE started.attempt_id=a.id))
     AND a.id NOT IN (SELECT value FROM json_each(?))
     LIMIT 1`);
+  // Preferences can change while a transfer is in flight. Bind exceptions
+  // to the selected attempt instead of reading the watch at publication.
+  db.exec(`CREATE TABLE IF NOT EXISTS acquisition_track_policy(
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    audio TEXT NOT NULL CHECK(audio IN ('japanese','dual','english')),
+    uhd INTEGER NOT NULL CHECK(uhd IN (0,1))) STRICT`);
   const insertAttempt = db.prepare(`INSERT INTO acquisition_attempts
     (id,request_id,anidb_id,indexer_id,candidate_digest,status,evidence_policy,created_ms,updated_ms)
     VALUES (?,?,?,?,?,'reserved',?,?,?)`);
@@ -438,13 +444,11 @@ export function openAcquisitionLedger(dbPath) {
         AND p.status='prepared' AND p.created_ms>=s.created_ms AND c.checked_ms>=p.updated_ms
         AND c.state='held' AND (c.reason='manifest_changed' OR
           (c.reason='extra_identity_unavailable' AND c.detail_reason='registry_no_matching_digest' AND c.reason_run>7))
-        AND ((c.reason='extra_identity_unavailable' AND NOT EXISTS(
-          SELECT 1 FROM acquisition_published_claim_replacements WHERE replacement_attempt_id=a.id))
-          OR EXISTS(SELECT 1 FROM private_recovery_approvals ok JOIN requests req ON req.id=a.request_id
+        AND EXISTS(SELECT 1 FROM private_recovery_approvals ok JOIN requests req ON req.id=a.request_id
             WHERE ok.attempt_id=a.id AND ok.version=c.version AND ok.episode_id=t.episode_id
               AND ok.control IS req.release_control AND req.cancelled_ms IS NULL
               AND (json_extract(ok.control,'$.mode')='manual' OR EXISTS(
-                SELECT 1 FROM private_recovery_choices choice WHERE choice.attempt_id=a.id AND choice.version=c.version))))
+                SELECT 1 FROM private_recovery_choices choice WHERE choice.attempt_id=a.id AND choice.version=c.version)))
         AND json_array_length(p.manifest_json,'$.files')=1
         AND json_array_length(p.manifest_json,'$.files[0].episodeIds')=1
         AND json_extract(p.manifest_json,'$.files[0].episodeIds[0]')=t.episode_id
@@ -1504,6 +1508,12 @@ export function openAcquisitionLedger(dbPath) {
         }
         const id = Number(insertAttempt.run(allocateDurableId(db, 'acquisition_attempts'), requestId, request.anidb_id, candidate.indexerId,
           digest, evidencePolicy, nowMs, nowMs).lastInsertRowid);
+        const preference = db.prepare("PRAGMA table_info(requests)").all().some(c=>c.name==='release_control')
+          ? readReleaseControl(db,requestId,nowMs).preference : null;
+        const audio = candidate.selectionPolicy?.allowEnglishDub === true ? 'english' :
+          preference?.audio === 'dual' ? 'dual' : 'japanese';
+        db.prepare('INSERT INTO acquisition_track_policy VALUES (?,?,?)')
+          .run(id,audio,Number(candidate.selectionPolicy?.allowUhd===true));
         if (completedPredecessors.length) {
           const base = createHash('sha256').update(canonicalReleaseGuid(candidate.guid, candidate.indexerId)).digest('hex');
           if (retained) insertRetained.run(id,base,retainedTorrent.observedAtMs,JSON.stringify(retainedTorrent.evidence));
@@ -2056,6 +2066,10 @@ export function openAcquisitionLedger(dbPath) {
         touchAttempt.run(nowMs, attemptId);
         return { state: 'planned' };
       });
+    },
+    getTrackPolicy(attemptId) {
+      const row=db.prepare('SELECT audio,uhd FROM acquisition_track_policy WHERE attempt_id=?').get(attemptId);
+      return row && {english:row.audio==='english',dual:row.audio==='dual',allowUhd:!!row.uhd};
     },
     getFilePlan(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');

@@ -213,7 +213,7 @@ for (const [replacement, firstAcquisition, accepts, priorHistory] of [
   });
 }
 
-test('only a persistent single private hold with strict new evidence can change owners once',async t=>{
+test('registration misses alone never transfer a private claim, even after restart and an exact alternative',async t=>{
  const x=await stoppedPack(t,{selected:[1],priorityFailure:'none'});
  assert.equal((await x.submit()).state,'stopped_observed');
  assert.equal((await x.start()).state,'start_unknown');
@@ -238,14 +238,14 @@ test('only a persistent single private hold with strict new evidence can change 
  db.exec("UPDATE pure_move_publish_checks SET reason_run=8");
  assert.equal(x.ledger.reserve({...input,absentPredecessorHashes:[]}).state,'held');
  assert.equal(x.ledger.reserve({...input,evidencePolicy:'first_time_permissive'}).state,'held');
- assert.deepEqual(x.ledger.listCompletedClaimHashes(input),[x.hash]);
+ assert.deepEqual(x.ledger.listCompletedClaimHashes(input),[]);
  assert.equal(x.ledger.privateImportReview(attemptId)?.run,8);
  assert.equal(x.ledger.privateImportReview(attemptId)?.episodeId,file.episodeIds[0]);
- const next=x.ledger.reserve(input);assert.equal(next.state,'reserved',JSON.stringify(next));
+ assert.equal(x.ledger.reserve(input).state,'held');
  x.reopen();
- assert.equal(moves.beginPublish({attemptId,nowMs}).state,'held');
- assert.equal(queue.claimNext({nowMs:nowMs+1000}).state,'idle');
- assert.deepEqual(x.ledger.getPublishedReplacementPredecessors(next.attemptId),[x.hash]);
+ assert.equal(x.ledger.reserve(input).state,'held');
+ assert.equal(queue.claimNext({nowMs:nowMs+1000}).attemptId,attemptId);
+ assert.equal(moves.beginPublish({attemptId,nowMs}).state,'publish_unknown');
  } finally { queue.close();db.close();moves.close(); }
 });
 test('retained private predecessors must remain stopped, complete and in their own staging directory',async()=>{

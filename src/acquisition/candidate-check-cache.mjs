@@ -6,10 +6,10 @@ const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
 const titleEvidenceRevision = 8;
-const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
+const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
-const mappingContextRevision = 4;
+const mappingContextRevision = 5;
 const deterministic = new Set(['release_title_mismatch', 'shoko_preview_wrong_identity', 'file_wrong_identity',
   'targeted_result_wrong_episode', 'shoko_video_format_unsupported',
   'related_installment_mismatch', 'invalid_metainfo', 'unsafe_torrent_path',
@@ -18,7 +18,7 @@ for (const reason of ['ambiguous_catalogue_number','ambiguous_movie_scope',
   'ambiguous_or_unrequested_video','ambiguous_pack_numbering','no_requested_video',
   'unsafe_or_unselected_file','video_budget_exceeded','conflicting_file_views',
   'invalid_piece_list','unsupported_torrent_version']) deterministic.add(reason);
-const fields = ['state', 'reason', 'requestId', 'anidbId', 'searchQuery', 'identityTitle',
+const fields = ['state', 'reason', 'requestId', 'anidbId', 'searchQuery', 'identityTitle','catalogueCaption',
   'torrentHash', 'shokoPreview', 'shokoPreviewConflict', 'correspondence', 'version', 'totalBytes',
   'episodeIds', 'files', 'mappingFiles', 'seasonPartition', 'packOwnedEpisodeIds', 'bonusFiles', 'skippedBonuses', 'subtitles', 'filesToExclude', 'registeredInAniDb', 'downloadStarted'];
 const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stringify([

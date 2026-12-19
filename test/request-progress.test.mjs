@@ -21,7 +21,7 @@ import { preparePureMove } from '../src/acquisition/pure-move-handoff.mjs';
 import { processPurePublish } from '../src/acquisition/process-pure-publish.mjs';
 import { ed2kBuffer } from '../src/identity/ed2k.mjs';
 
-test('publication holds distinguish retry, administrator review, and completed playback', async () => {
+for(const advisory of [false,true]) test('publication holds distinguish retry, administrator review, and completed playback, advisory='+advisory, async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'negev-publish-progress-')));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -102,9 +102,10 @@ test('publication holds distinguish retry, administrator review, and completed p
     const delays = [30, 60, 120, 240, 360, 360, 360, 1440];
     let bytesRead = 0;
     let identity = () => ({ state: 'held', reason: 'registry_no_matching_digest' });
-    const createWorker = () => createHandoffPublishWorker({ queue, now: () => next,
+    const createWorker = (current=false) => createHandoffPublishWorker({ queue, now: () => next,
       processAttempt: ({ attemptId }) => processPurePublish({ attemptId, pureMoves: moves,
         nowMs: next, stagingHostPath, holdingRoot, importRoot, verifyMainIdentity: true,
+        ...(current ? {checkMedia:async()=>null}:{}),
         readPacer: { afterBytes: bytes => { bytesRead += bytes; } },
         readExtraIdentity: async ({ ed2k }) => {
           assert.equal(ed2k, ed2kBuffer(media));
@@ -123,6 +124,20 @@ test('publication holds distinguish retry, administrator review, and completed p
     assert.deepEqual(acquisitions.getAttempt(attemptId).episodeIds, [1002]);
     assert.equal(present().note, 'Waiting to verify file identity');
 
+    if(advisory) {
+      queue.close(); moves.close();
+      moves=openPureMoveLedger(dbPath);
+      queue=openHandoffPublishQueue(dbPath,{pureMode:true,advisoryRegistration:true});
+      next++;
+      worker=createWorker(true);
+      assert.equal((await worker.runOnce()).result.state,'published_observed');
+      assert.equal((await worker.runOnce()).state,'idle');
+      assert.equal(bytesRead,media.length);
+      assert.equal(moves.getIntent(attemptId).manifest.files[0].registeredEd2k,undefined);
+      assert.notEqual(present().stage,'Ready to watch');
+      assert.equal(present([1001,1002]).stage,'Ready to watch');
+      return;
+    }
     const empty = { listReviewNeeded: () => [] };
     const review = listOperationalReview({ acquisitions, publishQueue: queue,
       startQueue: empty, completionQueue: empty });

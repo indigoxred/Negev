@@ -354,7 +354,8 @@ export function createRequestController({ api, byId, element, message, posterIma
         if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');
-          const choices = item.releaseSelection?.reselectionRequired
+          const recovery = item.releaseSelection?.mode==='auto' && item.releaseSelection.phase==='consumed';
+          const choices = recovery ? [['manual','Manual Pick']] : item.releaseSelection?.reselectionRequired
             ? [['manual','Choose remaining episodes']]
             : item.releaseSelection?.mode === 'manual' && item.releaseSelection?.phase === 'consumed'
               ? [['manual','Choose another release'],['auto','Auto-Pick remaining episodes']]
@@ -366,7 +367,9 @@ export function createRequestController({ api, byId, element, message, posterIma
           }
           const releaseOptions = element('details', undefined, 'request-release-options');
           releaseOptions.append(element('summary', 'Release options'), tools);
-          details.append(releaseOptions);
+          if (recovery) {
+            actions.append(element('small','No suitable release found for some episodes. Auto-Pick will keep checking until you choose a release.'),tools);
+          } else details.append(releaseOptions);
         }
         if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch &&
             requestCanAutoPickFutureEpisodes(item) && (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
