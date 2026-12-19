@@ -28,7 +28,7 @@ const RETRYABLE_HOLDS = new Set([
 // Durable, one-batch-at-a-time selection after a verified private handoff.
 // An interrupted claim stays excluded until its saved publish state is
 // reconciled. No timer or production service invokes this queue yet.
-export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
+export function openHandoffPublishQueue(dbPath, { pureMode = false, advisoryRegistration = false } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:') {
     throw new TypeError('Durable handoff publish queue path required');
   }
@@ -95,6 +95,17 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
       delayMs: MISSING_REGISTRATION_RECHECK_MS });
   } catch (error) { db.close(); throw error; }
 
+  // Old workers parked these jobs for a day solely to obtain a positive
+  // registration. A prepared main file now needs the normal track check.
+  // Never re-open terminal reviews, superseded attempts or legacy bonuses.
+  const obsoleteWait = pureMode && advisoryRegistration ? `(
+    h.status='prepared' AND c.state='held' AND c.next_due_ms IS NOT NULL
+    AND c.reason='extra_identity_unavailable' AND c.detail_reason='registry_no_matching_digest'
+    AND json_array_length(h.manifest_json,'$.files')=1
+    AND json_extract(h.manifest_json,'$.files[0].scope') IS NOT 'bonus'
+    AND EXISTS (SELECT 1 FROM acquisition_target_claims t WHERE t.attempt_id=h.attempt_id AND t.active=1)
+    AND EXISTS (SELECT 1 FROM requests r WHERE r.id=a.request_id AND r.cancelled_ms IS NULL AND r.status='held')
+  )` : '0';
   const next = db.prepare(`SELECT h.attempt_id AS attemptId
     FROM ${handoffTable} h
     JOIN acquisition_attempts a ON a.id=h.attempt_id
@@ -102,7 +113,7 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false } = {}) {
     LEFT JOIN ${checksTable} c ON c.attempt_id=h.attempt_id
     WHERE h.status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown') AND
       hold.request_id IS NULL AND
-      (c.attempt_id IS NULL OR
+      (c.attempt_id IS NULL OR ${obsoleteWait} OR
         (c.state IN ('held','publish_unknown') AND c.next_due_ms<=?))
     ORDER BY h.attempt_id LIMIT 1`);
   const claim = db.prepare(`INSERT INTO ${checksTable}

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { MAX_ACQUISITION_TARGETS } from '../acquisition/torrent-file-limits.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { readImportRootState } from './import-root-state.mjs';
@@ -16,7 +17,7 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0;
 export async function readShokoImportActivity({ baseUrl, apiKey,
   importRoot, managedFolderId, readSidecarTorrent, qbitImportSavePath,
   target, getHandoff, getPureMove, ownedSubtree = '',
-  withFingerprint = false, includeObservedPaths = false, now = Date.now, fetchImpl = fetch,
+  withFingerprint = false, includeObservedPaths = false, settledManual = false, now = Date.now, fetchImpl = fetch,
   // Pure manifests can contain 500 selected files plus their directories.
   // Keep the existing hard inventory ceiling and conservative unknown state.
   timeoutMs = 10_000, maxBaselineEntries = getPureMove ? 1_000 : 256 } = {}) {
@@ -114,7 +115,13 @@ export async function readShokoImportActivity({ baseUrl, apiKey,
       const baseline = classifyShokoImportBaseline({
         diskFiles: attributed?.diskFiles ?? inventory.files,
         shokoPage: attributed?.shokoPage ?? page, managedFolderId, sidecarTorrents,
-        qbitImportSavePath, nowMs: now(), maxFiles: maxBaselineEntries });
+        qbitImportSavePath, nowMs: now(), maxFiles: maxBaselineEntries,
+        settledManual: settledManual && withFingerprint && !getPureMove && !getHandoff });
+      if (settledManual && baseline.state === 'recognized_baseline') {
+        const keys = items.map(f=>JSON.stringify([f.ID,f.Updated,f.SeriesIDs,f.MetadataCrossReferences,
+          f.Hashes,f.Locations?.map(l=>[l.ManagedFolderID,l.RelativePath])])).sort();
+        inventory.fingerprint=createHash('sha256').update(JSON.stringify([inventory.fingerprint,keys])).digest('hex');
+      }
       return baseline.state === 'recognized_baseline' ?
         { ...inventory, unrelatedPendingKeys:
           attributed?.unrelatedPendingKeys ?? [] } :

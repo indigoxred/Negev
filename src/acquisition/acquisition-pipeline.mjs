@@ -22,7 +22,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   recheckRequestReleaseDate,
   processRecovery, processRescan, processBonus, readinessGate = null,
   qbBaseUrl, sessionGate, allowedAnidbIds = null, ownershipGate = null,
-  fetchImpl = fetch, now = Date.now, pureMode = false,
+  fetchImpl = fetch, now = Date.now, pureMode = false, advisoryRegistration = false,
   requestPageLimit = 3 } = {}) {
   if (typeof dbPath !== 'string' || !dbPath ||
       typeof acquisitions?.inspectRequestAttempts !== 'function' ||
@@ -51,7 +51,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       allowedAnidbIds, ownershipGate }));
     queues.push(openStartQueue(dbPath, { acquisitions }));
     queues.push(openCompletionQueue(dbPath, { pureMode }));
-    queues.push(openHandoffPublishQueue(dbPath, { pureMode }));
+    queues.push(openHandoffPublishQueue(dbPath, { pureMode, advisoryRegistration }));
   } catch (error) {
     closeSyncInOrder([...queues].reverse().map((queue,index)=>[`acquisition queue ${index}`,()=>queue.close()]),error);
   }

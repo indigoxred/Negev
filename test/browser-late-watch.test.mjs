@@ -49,9 +49,9 @@ test('monitored catch-up review shows individual claims without submitting a sea
       assert.equal(result.links,8);
       assert.deepEqual(JSON.parse(result.trace.at(-1).signature),['current',2,12,2,12,false]);
       assert.match(result.before,/Episode 10 · Outside your current request/);
-      assert.match(result.before,/Episode 5 · Waiting for registration/);
+      assert.match(result.before,/Episode 5 · Checking downloaded file/);
       assert.doesNotMatch(result.before,/Episode 12/);
-      assert.doesNotMatch(result.after,/Waiting for registration/);
+      assert.doesNotMatch(result.after,/Checking downloaded file/);
       assert.match(result.after,/Episode 1 · Awaiting a suitable release/);
     }finally{await server.close();await rm(profile,{recursive:true,force:true,maxRetries:5});}
   });

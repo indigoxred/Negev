@@ -252,6 +252,13 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
     (requireRegistered || plan.state !== 'planned_targets' ||
       !plan.episodeIds.includes(registeredScope.episodeIds[0]));
   regularPack ||= Boolean(regularResidual);
+  const singleRegular = firstQuery && !packExtras?.length && !plannedPartition &&
+    request.kind==='series' && plan.state==='planned_targets' && plan.episodeIds.length===1 &&
+    registeredScope.episodeIds.includes(plan.episodeIds[0]) && plan.plannedFiles.length===1 &&
+    prepared.files.filter(file=>torrentFileKind(file.name)==='video').length===1 &&
+    detail.episodes.some(e=>e.id===plan.episodeIds[0] && e.type==='Episode' && !e.editionAlias) &&
+    (!relatedResult || relatedResult.state==='related_title_clear') && typeof readRegisteredIdentity==='function';
+  if (singleRegular && requireRegistered && exactEpisodeIds.length===1) regularPack=true;
   const canUseRegisteredPlan = regularPack || matchRegistered && (canSearchRegisteredSingle(request) ||
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
   const registration = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
@@ -268,7 +275,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   }
   // A registry outage can defer a registry-backed mapping. A viable ordinary
   // plan still gets its own independent title and episode checks below.
-  const registered = registrationUnavailable ? null : registration;
+  let registered = registrationUnavailable ? null : registration;
   if (partitionHold && !registered) return partitionHold;
   if (requireRegistered && !registered) {
     return held(!canUseRegisteredPlan && relatedResult?.reason ? relatedResult.reason : 'provider_unavailable');
@@ -365,6 +372,20 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
         return held('provider_unavailable');
       }
       if (verdict.state === 'rejected') {
+        // A filename guess is weaker than an independently verified release.
+        // Bind the full digest through submission, Start and handoff.
+        if (singleRegular && !registration && !hasReleaseEditionConflict({
+          detail, trustedTitles: aliases, files: [file], releaseTitle:candidate.title })) {
+          const exact=await planRegisteredCandidate({request:registeredScope,detail,prepared,
+            targetEpisodeId:file.episodeIds[0],regularPack:true,readRegisteredIdentity});
+          if(exact?.state==='held')return held(exact.reason);
+          if(exact?.state==='planned_targets'){
+            registered=exact;
+            plan.plannedFiles=exact.plannedFiles;
+            verdicts.push('conflicting_prediction');
+            break;
+          }
+        }
         // Offline Importer can subtract a prequel's Specials maximum from
         // absolute regular numbering. Its filename-only guess is not file
         // identity. Only an independently complete absolute pack can expose

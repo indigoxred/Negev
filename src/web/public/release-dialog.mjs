@@ -599,6 +599,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       if (busy || existing || preferenceOnly) return;
       if (control?.phase === 'chosen' && !canReselect()) return;
       const recovering = canReselect(), recoveryRevision = control?.revision;
+      const autoRecovery = requestId && control?.mode==='auto' && control.phase==='consumed';
       dialog.classList.remove('is-submitted');
       modes.hidden = canReselect();
       const phrase = query.value.trim();
@@ -688,7 +689,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                     recovering && (!canReselect() || control.revision !== recoveryRevision)) {
                   throw Object.assign(Error('This request changed.'), {reason:'stale_release_selection'});
                 }
-                if (!recovering && (control.phase !== 'selecting' || control.mode !== 'manual')) {
+                if (!recovering && !autoRecovery && (control.phase !== 'selecting' || control.mode !== 'manual')) {
                   const begun = await command({ action: 'begin', mode: 'manual' });
                   control = begun.control;
                 }

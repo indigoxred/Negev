@@ -6,7 +6,7 @@ const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
 
 // The old episode claim remains active until a caller has preserved the exact
 // published tree. This journal makes a restart between intent and rename safe.
-export function openRecognitionRecoveryLedger(dbPath) {
+export function openRecognitionRecoveryLedger(dbPath,{finishOnly=false}={}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:') {
     throw new TypeError('Durable recognition recovery path required');
   }
@@ -33,7 +33,9 @@ export function openRecognitionRecoveryLedger(dbPath) {
     FROM recognition_recoveries WHERE attempt_id=?`);
   // Filter before LIMIT: packs and exhausted alternates cannot hide a later
   // eligible single-file preservation. Pack members use the rescan journal.
-  const singleEligible = `CASE WHEN json_valid(p.manifest_json) THEN
+  // Drain interrupted operations only. A new unrecognised file stays in
+  // Shoko's care with its claim intact, even when identification is slow.
+  const singleEligible = `${finishOnly ? "recovery.status IN ('preserve_unknown','preserved') AND" : ''} CASE WHEN json_valid(p.manifest_json) THEN
     (SELECT COUNT(*) FROM json_each(p.manifest_json,'$.files') f
       WHERE json_type(f.value,'$.episodeIds')='array'
         AND COALESCE(json_extract(f.value,'$.scope'),'main')<>'bonus') ELSE 0 END=1

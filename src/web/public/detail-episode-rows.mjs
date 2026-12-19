@@ -1,7 +1,7 @@
 import { requestRoute } from './consumer-route.mjs';
 
 const labels = {
-  import_identity_waiting:'Waiting for registration', private_verification:'Verifying file',
+  import_identity_waiting:'Checking downloaded file', private_verification:'Verifying file',
   import_unverified:'Waiting for Plex verification', download_unverified:'Checking download',
   downloading:'Downloading', release_preparing:'Preparing download', searching:'Searching',
   waiting_release:'Awaiting a suitable release', review_needed:'Needs review',

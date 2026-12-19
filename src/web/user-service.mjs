@@ -13,7 +13,7 @@ import { cachedRegularCoverage } from './card-coverage.mjs';
 import { createReleasePreviews } from '../requests/release-previews.mjs';
 import { createReleaseWake, observedReleaseEpisodes } from '../acquisition/release-wake.mjs';
 import { createReleaseSelection } from '../acquisition/release-selection.mjs';
-import { needsFutureOnlyReconfirmation } from '../acquisition/release-control.mjs';
+import { hasFutureOnlyConsent, needsFutureOnlyReconfirmation } from '../acquisition/release-control.mjs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { openAccountLedger } from '../auth/account-ledger.mjs';
@@ -273,7 +273,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     if (prowlarr) candidateChecks = openCandidateCheckCache(dbPath, { now });
     handoffs = openHandoffLedger(dbPath);
     if (acquisition?.pureMode === true) pureMoves = openPureMoveLedger(dbPath);
-    if (pureMoves) recognitionRecoveries = openRecognitionRecoveryLedger(dbPath);
+    if (pureMoves) recognitionRecoveries = openRecognitionRecoveryLedger(dbPath,{finishOnly:true});
     if (pureMoves) shokoRescans = openShokoRescanLedger(dbPath);
     publishReview = openHandoffPublishQueue(dbPath,
       { pureMode: acquisition?.pureMode === true });
@@ -877,6 +877,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           baseUrl: shokoBaseUrl,
           apiKey: shokoApiKey, fetchImpl, importRoot: shokoImportRoot,
           managedFolderId: shokoImportFolderId, withFingerprint,
+          settledManual: withFingerprint && target?.episodeIds?.length === 1,
           ...(qbitSidecarObserver === null ? {} : {
             readSidecarTorrent: qbitSidecarObserver.readTorrent,
             qbitImportSavePath: qbitSidecarObserver.importSavePath }) });
@@ -1177,7 +1178,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             ...(archived ? {archived:true} : {}),
             releaseSelection: item.ownershipUncertain || archived ? null : (()=>{const c=releaseControl;
               if (needsFutureOnlyReconfirmation(c)) return { mode: c.mode, phase: c.phase, futureOnlyReconfirmation: true };
-              return ['selecting','proposal','chosen'].includes(c.phase) || c.mode==='manual' && c.phase==='consumed'
+              return ['selecting','proposal','chosen'].includes(c.phase) ||
+                (c.mode==='manual' || local.manualRecovery && !hasFutureOnlyConsent(c)) && c.phase==='consumed'
                 ? {mode:c.mode,phase:c.phase,expiresMs:c.expiresMs??null,
                   ...(acquisitions.needsLegacyReleaseReselection(item.id)?{reselectionRequired:true}:{})}:null;})(),
             englishTitle: englishTitles[index],

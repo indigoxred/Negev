@@ -31,7 +31,12 @@ export async function planRegisteredCandidate({ request, detail, prepared, readR
       readRegisteredIdentity, regularPack, allowPartial });
   }
   for (const episodeId of allowed) {
-    const result = await planRegisteredSingle({ request: { ...request, episodeIds: [episodeId] },
+    // A single regular episode in a season still gets exact digest checks.
+    // Narrow the identity lookup only. Never change monitoring or consent.
+    const watchEpisode = regularPack && request.kind==='series' && allowed.length===1 &&
+      detail.episodes.some(e=>e.type==='Episode' && e.id===episodeId && !e.editionAlias);
+    const result = await planRegisteredSingle({ request: { ...request, episodeIds: [episodeId],
+        ...(watchEpisode ? {monitorFuture:false} : {}) },
       detail, prepared, readRegisteredIdentity });
     if (result) return result;
   }

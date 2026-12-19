@@ -1048,20 +1048,22 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
   });
 });
 
-for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`a registered season pack requires fresh proof on final stopped add (${scenario})`, async () => {
+for (const scenario of ['shared alias', 'clear alias', 'mixed residual','watch singleton']) test(`a registered season pack requires fresh proof on final stopped add (${scenario})`, async () => {
   for (const completeProof of [false, true]) {
     await withLedgers(async ({ request, ledger }) => {
       const { encode } = await import('./helpers/stopped-pack.mjs');
       const residual = scenario === 'mixed residual';
+      const single=scenario==='watch singleton';
       const names = residual ? ['Example 01v2 [DVD][AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv',
         'Example - 02 [AABBCCFF].mkv', 'Other Story OVA [AABBCCAB].mkv'] :
         ['Example - 01 [AABBCCDD].mkv', 'Example - 02 [AABBCCEE].mkv'];
+      if(single)names.pop();
       const raw = { name: 'Example Season Pack', files: names.map(name => ({ length: 1000, path: [name] })),
         'piece length': 16384, pieces: Buffer.alloc(20, 97) };
       const metainfo = encode({ info: raw });
       const packHash = createHash('sha1').update(encode(raw)).digest('hex');
       const root = '/Downloads/negev/' + packHash;
-      const chosen = { ...candidate, title: residual ? '[Group] Example Season 1 + OVA' :
+      const chosen = { ...candidate, title: single?'Example - 01':residual ? '[Group] Example Season 1 + OVA' :
         '[Group] Example (2020) Season 1 | Shared Name', size: names.length * 1000 };
       const selected = names.slice(0, residual ? 1 : 2).map((name, index) => ({ name, size: 1000, episodeIds: [1001 + index],
         registeredEd2k: (index ? 'B' : 'A').repeat(32) }));
@@ -1091,6 +1093,7 @@ for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`
         throw new Error('Unexpected qBittorrent path ' + endpoint);
       } });
       const outcome = await submitMissingCandidate({ ...input, candidate: chosen,
+        ...(single?{request:{...request,monitorFuture:true}}:{}),
         detail: { ...baseDetail, page: 1, nextPage: null },
         episodeIds, plannedFiles: selected, expectedHash: packHash,
         ...(residual ? { searchQuery: 'Example 01 DVD' } : {}),
@@ -1099,7 +1102,7 @@ for (const scenario of ['shared alias', 'clear alias', 'mixed residual']) test(`
           items: scenario === 'shared alias' ? [{ anidbId: 43, title: 'Shared Name', aliases: ['Shared Name OAD'], relation: 'Side Story' }] :
             residual ? [{ anidbId: 43, title: 'Other Story', relation: 'Side Story' }] : [] }),
         readRegisteredIdentity: async ({ file }) => selected.find((value, index) =>
-          (completeProof || !residual && index === 0) && value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
+          (completeProof || !single && !residual && index === 0) && value.name === file.name && value.episodeIds[0] === file.episodeIds[0])?.registeredEd2k,
       });
       if (completeProof) {
         assert.equal(outcome.state, 'stopped_observed', JSON.stringify(outcome));
