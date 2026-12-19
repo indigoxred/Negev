@@ -213,6 +213,25 @@ test('an exact owned pending file does not block an unrelated target', async () 
     });
     assert.deepEqual(await read({ anidbId: 43, episodeIds: [2001] }),
       { state: 'quiet_observed' });
+    const oldPrefix='negev-8-'+'c'.repeat(16);
+    let revision=0;
+    const withStale = (change) => readShokoImportActivity({ ...input,
+      importRoot, managedFolderId:1, ownedSubtree:'Negev',withFingerprint:true,
+      target:{anidbId:43,episodeIds:[2001]},now:()=>Date.parse('2026-03-01T00:00:00Z'),
+      getHandoff:id=>id===7?handoff:null,
+      getPureMove:()=>({status:'published_observed',manifest:{attemptId:8,holdingPath:'/holding/'+oldPrefix,
+        torrentHash:'c'.repeat(40),files:[{name:'old.mkv',size:123,episodeIds:[3001]}]}}),
+      fetchImpl:async url=>new URL(url).pathname==='/api/v3/Queue'
+        ? json({WaitingCount:0,BlockedCount:0,ScheduledCount:0,TotalCount:0,CurrentlyExecuting:[],Pools:[]})
+        : json({Total:2,List:[{ID:51,Size:5,SeriesIDs:[],Hashes:[{Type:'ED2K',Value:'A'.repeat(32)}],
+          Locations:[{ManagedFolderID:1,RelativePath:publishedPath,IsAccessible:true}]},
+          {ID:52,Size:123,IsIgnored:false,Updated:new Date(change?++revision:0).toISOString(),
+            SeriesIDs:[{SeriesID:{AniDB:44},EpisodeIDs:[{AniDB:3001}]}],
+            Hashes:[{Type:'ED2K',Value:'B'.repeat(32)}],Locations:[{ManagedFolderID:1,FileID:52,
+              RelativePath:'/Negev/'+oldPrefix+'/old.mkv',IsAccessible:false}]}]})
+    });
+    assert.equal((await withStale(false)).state,'quiet_observed');
+    assert.equal((await withStale(true)).state,'busy');
     const scoped = await readShokoImportActivity({ ...input,
       importRoot, managedFolderId: 1, ownedSubtree: 'Negev', withFingerprint: true,
       target: { anidbId: 43, episodeIds: [2001] },
