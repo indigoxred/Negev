@@ -850,7 +850,13 @@ test('a due no-safe-release page with more candidates is priority eligible', asy
     } finally { queue.close(); }
   }));
 
-test('the first page after a pack-phase transition remains due', async () =>
+for (const [phase, result, offset, delay] of [
+  ['season_pack_scan_complete', 'season_pack_search_pending', 3, 0],
+  ['season_pack_scan_complete', 'no_safe_release', 3, 0],
+  ['season_pack_uncertain_complete', 'no_safe_release', 3, 0],
+  ['season_pack_uncertain_complete', 'no_safe_release', 2, 0],
+  ['season_pack_uncertain_complete', 'no_safe_release', 0, 1_800_000],
+]) test(`first page after ${phase} uses correct delay for ${result} at ${offset}`, async () =>
   fixture(async (dbPath) => {
     const queue = openAcquisitionRequestQueue(dbPath);
     const pack = `${'a'.repeat(64)}:${'b'.repeat(64)},${'c'.repeat(64)},${'d'.repeat(64)},${'e'.repeat(64)}`;
@@ -863,17 +869,17 @@ test('the first page after a pack-phase transition remains due', async () =>
         checkedMs: 150 });
       claim = queue.claimNext({ nowMs: 151, priorityRequestId: 1 });
       queue.recordResult({ requestId: 1, pass: claim.pass,
-        state: 'held', reason: 'season_pack_scan_complete',
+        state: 'held', reason: phase,
         nextCandidateOffset: 4, nextCandidateFingerprint: next,
         checkedMs: 200 });
       claim = queue.claimNext({ nowMs: 201, priorityRequestId: 1 });
       assert.equal(claim.requestId, 1);
       assert.equal(claim.candidateOffset, 4);
       queue.recordResult({ requestId: 1, pass: claim.pass,
-        state: 'held', reason: 'season_pack_search_pending',
-        nextCandidateOffset: 3, nextCandidateFingerprint: next,
+        state: 'held', reason: result,
+        nextCandidateOffset: offset, nextCandidateFingerprint: offset === 2 ? next.slice(0, -65) : next,
         checkedMs: 300 });
-      assert.equal(queue.getResult(1).nextDueMs, 300);
+      assert.equal(queue.getResult(1).nextDueMs, 300 + delay);
     } finally { queue.close(); }
   }));
 

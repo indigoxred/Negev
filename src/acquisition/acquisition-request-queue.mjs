@@ -828,12 +828,15 @@ export function openAcquisitionRequestQueue(dbPath,
       // Completion saves the next phase's fingerprint before its first page.
       // Its offset starts again at zero, so a lower positive offset is still
       // progress within that new phase rather than a stalled sweep.
-      const enteredSeasonPhase = reason === 'season_pack_search_pending' &&
+      // Episode fallback reports no_safe_release even for a partial page.
+      // Only a positive continuation advances. Zero means the sweep ended.
+      const enteredSeasonPhase = ['season_pack_search_pending', 'no_safe_release'].includes(reason) &&
         ['season_pack_scan_complete', 'season_pack_uncertain_complete']
           .includes(previous?.reason) &&
-        previous.candidateFingerprint === nextCandidateFingerprint &&
+        nextCandidateFingerprint && previous.candidateFingerprint &&
+        previous.candidateFingerprint.split(':')[0] === nextCandidateFingerprint.split(':')[0] &&
         nextCandidateOffset > 0 &&
-        nextCandidateOffset < previous.candidateOffset;
+        nextCandidateOffset <= previous.candidateOffset;
       const advanced = previous?.pass === pass && previous.state === null &&
         nextCandidateFingerprint !== null &&
         nextCandidateOffset !== null &&
