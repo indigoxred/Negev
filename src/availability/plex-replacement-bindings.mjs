@@ -137,7 +137,7 @@ async function readShokoBindings({ shokoBaseUrl, shokoApiKey, shokoMount,
 // the providers before using the checkpoint, including a warm or restarted
 // Add or Start. Directory search yields the same Shoko file model as an
 // exact File read, including release cross-references, without an API burst.
-export async function confirmReplacementBindings({ identity, parts, witnesses,
+export async function confirmReplacementBindings({ identity, parts, witnesses, requireNeighbor = false,
   plexBaseUrl, plexToken, shokoBaseUrl, shokoApiKey, shokoMount, fetchImpl, signal, runShoko }) {
   try {
     if (!await confirmPlexParts({ plexBaseUrl, plexToken, fetchImpl, parts, signal })) return unavailable();
@@ -147,6 +147,7 @@ export async function confirmReplacementBindings({ identity, parts, witnesses,
     if (files?.state === 'changed') return files;
     if (!(files instanceof Map)) return unavailable();
     let changed = false;
+    let neighbor = false;
     for (const [index, witness] of witnesses.entries()) {
       const file = files.get(witness.fileId);
       if (file?.state !== 'candidate') return unavailable();
@@ -154,8 +155,18 @@ export async function confirmReplacementBindings({ identity, parts, witnesses,
         return { state: 'changed' };
       }
       if (hasTarget(file, identity, parts[index])) return { state: 'available' };
+      // Plex can clear a deleted card entirely. Require fresh, physically
+      // corroborated coverage of this show instead of an empty section or
+      // unrelated local entries. Never accept the old file under another key.
+      if (requireNeighbor) {
+        if (file.fileId === identity.missing.id) return unavailable();
+        const [, show] = JSON.parse(parts[index].topology);
+        if (show === 'tv.plex.agents.custom.shoko://show/' + identity.shokoSeriesId &&
+            file.pairs.some(pair => pair.anidbId === identity.anidbId)) neighbor = true;
+      }
       if (replacementBinding(file) !== witness.binding) changed = true;
     }
+    if (requireNeighbor && !neighbor && !changed) return unavailable();
     return { state: changed ? 'changed' : 'current' };
   } catch {
     return unavailable();

@@ -28,6 +28,7 @@ export async function longReplacementScope({ dbPath, root, now, targetEpisodeId,
     await writeFile(file, Buffer.alloc(size));
   }));
   let survivingAlternate = false, bindingOffset = 0, bindingNumber, unrelated = false;
+  let cleared = false;
   let plexUnavailable = false, plexExactUnavailable = false, shokoUnavailable = false;
   const reads = [];
   const searches = [];
@@ -37,6 +38,7 @@ export async function longReplacementScope({ dbPath, root, now, targetEpisodeId,
     if (url.pathname === '/library/sections/102/all') {
       if (plexUnavailable) return new Response(null, { status: 503 });
       const rows = survivingAlternate ? [{ ...cards[0], guid: 'local://1' }, ...cards.slice(1)] : [...cards];
+      if (cleared) rows.shift();
       if (unrelated) rows.unshift({ ...cards[0], ratingKey: '10000',
         guid: 'tv.plex.agents.custom.shoko://episode/e8888',
         grandparentGuid: 'tv.plex.agents.custom.shoko://show/99' });
@@ -73,7 +75,7 @@ export async function longReplacementScope({ dbPath, root, now, targetEpisodeId,
   };
   const fileFor = number => {
     const offset = bindingNumber === undefined || bindingNumber === number ? bindingOffset : 0;
-    const episode = survivingAlternate && number === 1 ? targetEpisodeId : 3000 + number + offset;
+    const episode = survivingAlternate && number === (cleared ? 2 : 1) ? targetEpisodeId : 3000 + number + offset;
     return { ID: number, Updated: '2026-11-01T00:00:00Z', Size: size,
       IsIgnored: false, Hashes: [{ Type: 'ED2K', Value: ed2k }],
       SeriesIDs: [{ SeriesID: { ID: 21, AniDB: 42 }, EpisodeIDs: [{ ID: number + 200, AniDB: episode }] }],
@@ -104,6 +106,8 @@ export async function longReplacementScope({ dbPath, root, now, targetEpisodeId,
     },
     async restoreFirst() { await writeFile(physicalPath(1),Buffer.alloc(size)); },
     survivingAlternate: present => { survivingAlternate = present; },
+    clearFirstCard: () => { cleared = true; },
+    setShow: id => { for (const card of cards) card.grandparentGuid = 'tv.plex.agents.custom.shoko://show/' + id; },
     changeBinding: (offset, number) => { bindingOffset = offset; bindingNumber = number; },
     addUnrelatedCard: () => { unrelated = true; },
     setOutages: ({ plex = false, plexExact = false, shoko = false }) => {
