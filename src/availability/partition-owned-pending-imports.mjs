@@ -22,7 +22,7 @@ const folderRelative = (value) => typeof value === 'string' &&
 // continue to hold. This is attribution, not proof of Shoko import or Plex.
 export function partitionOwnedPendingImports({ diskFiles, shokoPage,
   managedFolderId, getHandoff, getPureMove, target, ownedSubtree = '',
-  maxEntries = 256 } = {}) {
+  maxEntries = 256, nowMs = Date.now() } = {}) {
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 ||
       maxEntries > 1_000 || !Array.isArray(diskFiles) ||
       diskFiles.length > maxEntries ||
@@ -143,8 +143,44 @@ export function partitionOwnedPendingImports({ diskFiles, shokoPage,
     }
     unrelatedPending += videos.length;
   }
-  const List = shokoPage.List.filter((row) => !excludedIds.has(row.ID));
+  // Shoko can retain an inaccessible row long after a published batch
+  // leaves the watched tree. Never excuse any actual file from inventory.
+  const stale = [];
+  const List = shokoPage.List.filter(row => {
+    if (excludedIds.has(row.ID)) return false;
+    const loc = row.Locations?.[0], series = row.SeriesIDs?.[0];
+    const path = folderRelative(loc?.RelativePath);
+    if (!getPureMove || !validId(row.ID) || row.IsIgnored !== false ||
+        !Array.isArray(row.Locations) || row.Locations.length !== 1 ||
+        loc?.FileID !== row.ID || loc.ManagedFolderID !== managedFolderId ||
+        loc.IsAccessible !== false || !relative(path) || !path.startsWith(subtreePrefix) ||
+        !Array.isArray(row.SeriesIDs) || row.SeriesIDs.length !== 1 ||
+        !validId(series?.SeriesID?.AniDB) || series.SeriesID.AniDB === target.anidbId ||
+        !Array.isArray(series.EpisodeIDs) || series.EpisodeIDs.length !== 1 ||
+        typeof row.Updated !== 'string' || !(nowMs - Date.parse(row.Updated) >= 86_400_000)) return true;
+    const prefix = path.slice(subtreePrefix.length).split('/')[0];
+    const match = ownedPrefix.exec(prefix);
+    const episode = series.EpisodeIDs[0]?.AniDB;
+    if (!match || groups.has(prefix) || !validId(Number(match[1])) || !validId(episode) ||
+        target.episodeIds.includes(episode) || shokoPage.List.some(other => other !== row &&
+          (other.ID === row.ID || other.Locations?.some(l => folderRelative(l.RelativePath)?.startsWith(subtreePrefix + prefix + '/'))))) return true;
+    let move;
+    try { move = getPureMove(Number(match[1])); } catch { return true; }
+    const m = move?.manifest, video = m?.files?.[0];
+    if (move?.status !== 'published_observed' || m?.attemptId !== Number(match[1]) ||
+        m.holdingPath?.split('/').at(-1) !== prefix || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(m.torrentHash) ||
+        !m.torrentHash.startsWith(match[2]) || video?.scope === 'bonus' ||
+        m.files?.length !== 1 || video?.episodeIds?.length !== 1 || video.episodeIds[0] !== episode ||
+        video.size !== row.Size || !validId(row.Size) ||
+        path !== subtreePrefix + prefix + '/' + publishedFileName(video) ||
+        !Array.isArray(row.Hashes) || !row.Hashes.some(h => h?.Type === 'ED2K' &&
+          typeof h.Value === 'string' && /^[a-f0-9]{32}$/i.test(h.Value) &&
+          (!video.registeredEd2k || video.registeredEd2k === h.Value.toUpperCase()))) return true;
+    stale.push(row.ID);
+    return false;
+  });
   return { state: 'partitioned',
+    ...(stale.length ? { stale } : {}),
     diskFiles: diskFiles.filter((file) => !excludedPaths.has(file.relativePath)),
     shokoPage: { Total: List.length, List }, unrelatedPending,
     unrelatedPendingKeys: unrelatedPendingKeys.sort() };

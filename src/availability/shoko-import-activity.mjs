@@ -109,7 +109,7 @@ export async function readShokoImportActivity({ baseUrl, apiKey,
         partitionOwnedPendingImports({ diskFiles: inventory.files,
           shokoPage: page, managedFolderId, getHandoff, getPureMove,
           target, ownedSubtree,
-          maxEntries: maxBaselineEntries });
+          maxEntries: maxBaselineEntries, nowMs: now() });
       if (attributed?.state === 'held') return { state: 'busy',
         reason: attributed.reason };
       const baseline = classifyShokoImportBaseline({
@@ -117,10 +117,12 @@ export async function readShokoImportActivity({ baseUrl, apiKey,
         shokoPage: attributed?.shokoPage ?? page, managedFolderId, sidecarTorrents,
         qbitImportSavePath, nowMs: now(), maxFiles: maxBaselineEntries,
         settledManual: settledManual && withFingerprint && !getPureMove && !getHandoff });
-      if (settledManual && baseline.state === 'recognized_baseline') {
+      if ((settledManual || attributed?.stale) && baseline.state === 'recognized_baseline') {
         const keys = items.map(f=>JSON.stringify([f.ID,f.Updated,f.SeriesIDs,f.MetadataCrossReferences,
           f.Hashes,f.Locations?.map(l=>[l.ManagedFolderID,l.RelativePath])])).sort();
-        inventory.fingerprint=createHash('sha256').update(JSON.stringify([inventory.fingerprint,keys])).digest('hex');
+        const evidence = attributed?.stale ? [inventory.fingerprint,keys,attributed.stale.sort((a,b)=>a-b)] :
+          [inventory.fingerprint,keys];
+        inventory.fingerprint=createHash('sha256').update(JSON.stringify(evidence)).digest('hex');
       }
       return baseline.state === 'recognized_baseline' ?
         { ...inventory, unrelatedPendingKeys:

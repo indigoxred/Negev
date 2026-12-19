@@ -22,6 +22,27 @@ const shokoPage = { Total: 1, List: [file] };
 const options = { diskFiles, shokoPage, managedFolderId: 1,
   getHandoff: (id) => id === 7 ? handoff : null };
 
+test('unrelated missing published directory alongside a pending batch needs exact, stable historical attribution', () => {
+  const prefix='negev-8-'+'c'.repeat(16);
+  const location={FileID:52,ManagedFolderID:1,RelativePath:'/'+prefix+'/old.mkv',IsAccessible:false};
+  const old={...file,ID:52,IsIgnored:false,Updated:'2026-01-01T00:00:00Z',Locations:[location],
+    SeriesIDs:[{SeriesID:{AniDB:44},EpisodeIDs:[{AniDB:3001}]}]};
+  const manifest={attemptId:8,torrentHash:'c'.repeat(40),holdingPath:'/holding/'+prefix,
+    files:[{name:'old.mkv',size:1000,episodeIds:[3001]}]};
+  const run=(row={},changes={})=>partitionOwnedPendingImports({...options,nowMs:Date.parse('2026-02-01T00:00:00Z'),
+    target:{anidbId:43,episodeIds:[2001]},shokoPage:{Total:2,List:[file,{...old,...row}]},
+    getPureMove:()=>({status:'published_observed',manifest}),...changes});
+  assert.equal(run().shokoPage.Total,0);
+  assert.equal(run().unrelatedPending,1);
+  for(const change of [{Size:2},{Updated:'2026-02-01T00:00:00Z'},{Hashes:[]},{IsIgnored:true},
+      {Locations:[{...location,IsAccessible:true}]},{Locations:[location,location]},
+      {Locations:[{...location,RelativePath:'/wrong'}]}, {SeriesIDs:[]}])
+    assert.equal(run(change).shokoPage.Total,1);
+  for(const change of [{getPureMove:()=>null},{target:{anidbId:44,episodeIds:[3001]}},
+      {getPureMove:()=>({status:'prepared',manifest})}]) assert.equal(run({},change).shokoPage.Total,1);
+  assert.equal(run({},{diskFiles:[...diskFiles,{relativePath:prefix+'/old.mkv',size:1000}]}).state,'held');
+});
+
 test('exact Negev-published pending file is attributable to another target', () => {
   assert.deepEqual(partitionOwnedPendingImports({ ...options,
     target: { anidbId: 43, episodeIds: [2001] } }), {
