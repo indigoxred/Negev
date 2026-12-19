@@ -61,7 +61,8 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   if (!Number.isSafeInteger(reservedAtMs) || reservedAtMs < checked.checkedAtMs) {
     return held('availability_clock_invalid');
   }
-  return ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
+  if (checked.historical && preflight?.retainedTorrent) return held('replacement_scope_unverified');
+  const reservation = ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
     futureOnlyEvidence: access.futureOnlyEvidence,
     unsentReplacements,
     ...(preparedHash===undefined?{}:{preparedHash,plannedFiles}),
@@ -75,4 +76,5 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
     ...(beforeReserve && claimPreparedTorrent && preparedHash
       ? { missingEvidenceObservedMs: checked.observedAtMs } : {}),
     nowMs: reservedAtMs });
+  return checked.historical ? {...reservation, historical:true} : reservation;
 }

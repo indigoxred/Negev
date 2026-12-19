@@ -137,7 +137,7 @@ import { refreshFirstTimeMetadata } from
 import { openAcquisitionRuntime } from '../acquisition/acquisition-runtime.mjs';
 import { readShokoEpisodeFiles } from '../availability/shoko-episode-files.mjs';
 import { readShokoImportActivity } from '../availability/shoko-import-activity.mjs';
-import { combineImportActivity } from '../availability/combined-import-activity.mjs';
+import { observeImportPair } from '../availability/combined-import-activity.mjs';
 import { importFeedState } from
   '../acquisition/import-quiet-window.mjs';
 import { runPrestartMismatchRetirement } from
@@ -795,6 +795,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       reportInspection(result, false);
       return result;
     } : undefined;
+    const historicalFor = target => ({ids:inventory.getObservedFileIds(target),mount:plex?.shokoMount});
     const readRequestCoverage = async (request) => {
       if(!plexObserver||(await plexObserver.ensureScope()).state!=='ready') throw new Error('Public scope unverified');
       const { anidbId, episodeIds } = request;
@@ -812,7 +813,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...acquisitionCoverage, now,
         readWitnessVersion:()=>directAvailability.getWitnessVersion(),
         ownedEpisodeIds:episodeIds.filter(episodeId=>!applicable?.has(episodeId)&&inventory.getObservedFileIds({anidbId,episodeId}).length>0),
-        readShoko:target=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'availability',fetchImpl}),
+        readShoko:target=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'availability',fetchImpl,
+          ...(request.kind==='series' && !applicable?.has(target.episodeId) ? {historical:historicalFor(target)} : {})}),
         readPublic:(target,shoko)=>plexObserver.observeTarget(target,shoko,{includeProof:true}) });
       if (!reviewed?.titles.has(anidbId)) return coverage;
       const available = new Set(coverage.availableEpisodeIds);
@@ -871,15 +873,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     });
     const readImportActivity = shokoImportRoot !== null &&
       shokoImportFolderId !== null ? async (withFingerprint = false, target = null) => {
-        const manual = await metadata.run(() => readShokoImportActivity({
+        const manual = () => readShokoImportActivity({
           baseUrl: shokoBaseUrl,
           apiKey: shokoApiKey, fetchImpl, importRoot: shokoImportRoot,
           managedFolderId: shokoImportFolderId, withFingerprint,
           ...(qbitSidecarObserver === null ? {} : {
             readSidecarTorrent: qbitSidecarObserver.readTorrent,
-            qbitImportSavePath: qbitSidecarObserver.importSavePath }) }));
-        if (acquisitionImportParent === null) return manual;
-        const automated = await metadata.run(() => readShokoImportActivity({
+            qbitImportSavePath: qbitSidecarObserver.importSavePath }) });
+        const automated = acquisitionImportParent === null ? null : () => readShokoImportActivity({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl,
           importRoot: acquisitionImportParent,
           managedFolderId: acquisitionImportFolderId, withFingerprint,
@@ -888,8 +889,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             getHandoff: (attemptId) => handoffs.getHandoff(attemptId),
             ...(pureMoves ? { getPureMove: (attemptId) =>
               pureMoves.getIntent(attemptId) } : {}) }),
-        }));
-        return combineImportActivity(manual, automated, withFingerprint);
+        });
+        return observeImportPair(metadata, manual, automated, withFingerprint);
       } : null;
     // Set once acquisition workers open; an admin release needs qBittorrent.
     let releaseProviders = null;
@@ -1761,9 +1762,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reviewedExclusions=review ? reviewed.exclusions?.(target) : undefined;
       if(review && !reviewedExclusions)return {state:'unavailable'};
       return readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,
-        purpose,fetchImpl,metadataCache,reviewedExclusions});
+        purpose,fetchImpl,metadataCache,reviewedExclusions,
+        ...(purpose==='replacement' && !review ? {historical:historicalFor(target)} : {})});
     };
-    const observeFirstTimeUncertain = (input, { requestId } = {}) => {
+    const observeFirstTimeUncertain = (input, { requestId, safetyPhase } = {}) => {
       if (stopping) return Promise.resolve({ state: 'held',
         reason: 'service_stopping' });
       if (!plexObserver) {
@@ -1775,12 +1777,21 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         : [...plex.publicSections.episode];
       return track((async () => {
         if((await plexObserver.ensureScope()).state!=='ready') return {state:'held',reason:'availability_unavailable'};
-        if (acquisitions.requiresPublishedReplacementProof({ requestId, episodeIds: input.episodeIds })) {
-          return collectReplacementAbsence({ ...input, publicLibraryIds, now, readImportActivity,
+        const historical = input.kind === 'series' && input.episodeIds.some(episodeId =>
+          !reviewed?.titles.get(input.anidbId)?.has(episodeId) &&
+          inventory.getObservedFileIds({anidbId:input.anidbId,episodeId}).length > 0);
+        if (historical || acquisitions.requiresPublishedReplacementProof({ requestId, episodeIds: input.episodeIds })) {
+          const observed = await collectReplacementAbsence({ ...input, publicLibraryIds, now, readImportActivity,
             readEpisode: target => metadata.run(() => readAcquisitionEpisode(target,'replacement')),
             readPlex: (identity, options) => plexObserver.readReplacementRoster(identity,
               part => fileProofs?.nominateExactPartFiles(part) ?? [], options),
           });
+          if (observed.state === 'held') {
+            try { candidateChecks?.recordDecision({requestId,stage:'identity',outcome:observed.reason,
+              details:[input.anidbId,input.episodeIds[0],safetyPhase,observed.safetyCause ?? 0]}); }
+            catch { /* Diagnostic failures must never authorize a transfer. */ }
+          }
+          return observed;
         }
         const metadataCache = new Map();
         const observation = await metadata.run(() => collectTargetScopedUncertain({ ...input,

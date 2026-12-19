@@ -1884,3 +1884,84 @@ test('a surviving eligible pack is revisited when a new candidate arrives betwee
   assert.deepEqual(inspected, [existing.guid, existing.guid]);
   assert.deepEqual(submitted, [existing.guid]);
 });
+
+import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
+import { openRequestLedger } from '../src/requests/request-ledger.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('replacement import holds yield across durable claims and rotate at the final candidate',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'yield-'));
+  const path=join(dir,'test.sqlite');
+  const ledger=openRequestLedger(path);
+  ledger.submit({requesterId:1,requestKey:'catchup',nowMs:1,
+    intent:{state:'ready',anidbId:42,kind:'series',episodeIds:[1001,1002],monitorFuture:true}});
+  ledger.close();
+  let queue=openAcquisitionRequestQueue(path);
+  t.after(()=>{queue.close();rmSync(dir,{recursive:true,force:true});});
+  const submitted=[];
+  let nowMs=1000;
+  for(let i=0;i<11;i++){
+    const claim=queue.claimNext({nowMs,priorityRequestId:1});
+    assert.equal(claim.requestId,1);
+    const worker=createAcquisitionRequestProcessor({
+      readRequest:()=>({...request,id:1,monitorFuture:true}),
+      discoverCandidates:async()=>({state:'candidates',requestId:1,anidbId:42,
+        items:[candidate(1),{...candidate(1),guid:'alternate'},candidate(2)]}),
+      previewCandidate:async({candidate:item})=>item.guid==='candidate-2'?
+        {...preflight,requestId:1,episodeIds:[1002],files:[{name:'Example - 02.mkv',size:1000,episodeIds:[1002]}]}:
+        {...preflight,requestId:1},
+      loadDetail:async()=>detail,
+      submitCandidate:async({candidate:item})=>{
+        submitted.push(item.guid);
+        if(item.guid==='candidate-2'&&i>=3)return {state:'stopped_observed',attemptId:12};
+        return {state:'held',reason:'import_activity_unverified'};
+      }
+    });
+    const result=await worker({...claim,candidateRound:queue.getCandidateRound(1)});
+    if(result.state==='stopped_observed')break;
+    assert.equal(result.reason,'import_activity_unverified');
+    assert.equal(queue.recordResult({...result,requestId:1,pass:claim.pass,checkedMs:nowMs}).state,'recorded');
+    assert.equal(queue.recordResult({...result,requestId:1,pass:claim.pass,checkedMs:nowMs}).reason,'stale_claim');
+    const due=queue.getResult(1).nextDueMs;
+    assert.ok(due>=nowMs+60000);
+    nowMs=due;
+    queue.close();queue=openAcquisitionRequestQueue(path);
+  }
+  assert.deepEqual(submitted,['candidate-1','alternate','candidate-2','candidate-1','alternate','candidate-2']);
+  assert.equal(queue.getCandidateRound(1),1);
+});
+
+test('a Manual Pick held at the import fence never rotates or consumes the selection',async()=>{
+  const selected={...candidate(1),title:'Example - 01 1080p',seeders:20};
+  let consumed=0;
+  const process=createAcquisitionRequestProcessor({readRequest:()=>request,
+    readReleaseControl:()=>({mode:'manual',phase:'chosen',revision:2,selection:{candidate:selected,preview:preflight}}),
+    consumeReleaseChoice:()=>{consumed++;},discoverCandidates:async()=>assert.fail(),
+    previewCandidate:async()=>preflight,loadDetail:async()=>detail,
+    submitCandidate:async()=>({state:'held',reason:'import_activity_unverified'})});
+  const result=await process({requestId:4});
+  assert.equal(result.reason,'import_activity_unverified');
+  assert.equal(result.nextCandidateOffset,undefined);
+  assert.equal(consumed,0);
+});
+
+test('an overlapping pack hold yields even if the pack disappears and new releases arrive',async()=>{
+  let turn=0;
+  const seen=[];
+  const process=createAcquisitionRequestProcessor({readRequest:()=>request,
+    discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,
+      items:turn++===0?[{...candidate(3),title:'Example Complete'},candidate(2)]:[candidate(1),candidate(2)]}),
+    previewCandidate:async({candidate:c})=>{
+      const ids=c.guid==='candidate-3'?[1001,1002]:[1002];
+      return {...preflight,episodeIds:ids,files:ids.map(id=>({name:'Example - 0'+(id-1000)+'.mkv',size:1000,episodeIds:[id]}))};
+    },loadDetail:async()=>detail,
+    submitCandidate:async({candidate:c})=>{seen.push(c.guid);return seen.length===1?
+      {state:'held',reason:'replacement_scope_unverified'}:{state:'stopped_observed',attemptId:31};}});
+  const first=await process({requestId:4});
+  assert.equal(first.reason,'replacement_scope_unverified');
+  assertAttempt(await process({requestId:4,candidateOffset:first.nextCandidateOffset,
+    candidateFingerprint:first.nextCandidateFingerprint}),31);
+  assert.deepEqual(seen,['candidate-3','candidate-2']);
+});

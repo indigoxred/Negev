@@ -155,3 +155,27 @@ test('cour trace records actual stopping point without changing the decision',as
   assert.equal(result.state,mode==='accepted'?'preflight':'held');
  }
 });
+
+for (const suffix of [
+  '1080p DSNP WEB-DL AAC2.0 H.264 (Another Family, Multi-Subs)',
+  '1080p DSNP WEB-DL AAC 2.0 H.264 | Another Family 2nd Season Part 2',
+  'First Meeting 1080p DSNP WEB-DL AAC2.0 H.264 (Another Family 2nd Season, Multi-Subs)',
+]) test('corroborated continuous alias '+suffix,async()=>{
+  const label=plain+' '+suffix;
+  const opts=input(label);
+  opts.releaseQueries=async({anidbId})=>anidbId===42?[title,'Another Family (2026 2 Cour)']:[relation.title,...relation.aliases];
+  const load=opts.loadDetail;
+  opts.loadDetail=async args=>{const d=await load(args);d.episodes[0].title='First Meeting';return d;};
+  assert.equal((await previewRequestCandidate(opts)).state,'preflight');
+  for(const conflict of ['Other Show','Another Family S03E02','Another Family OVA','Another Family Part 3']){
+    const bad=label.replace('Another Family',conflict);
+    assert.equal((await previewRequestCandidate({...opts,candidate:{...opts.candidate,title:bad}})).state,'held');
+    assert.equal((await previewRequestCandidate({...opts,prepare:input(bad).prepare})).state,'held');
+  }
+  if(suffix.includes('First Meeting')){
+    for(const bad of ['Second Meeting','Recap','S02E14','Movie']){
+      const candidate={...opts.candidate,title:label.replace('First Meeting',bad)};
+      assert.equal((await previewRequestCandidate({...opts,candidate})).state,'held');
+    }
+  }
+});

@@ -34,7 +34,8 @@ async function lateWatch({el,row,set,refresh,wait,advance,detail,posts}){
   state='downloading';
   advance();advance();advance();advance();advance();refresh();
   await wait('episode-only status change',()=>list()?.textContent.includes('Downloading'));
-  return {before,after:list().textContent,links,posts:posts()};
+  return {before,after:list().textContent,links,posts:posts(),
+    trace:JSON.parse(el('.availability-evidence').dataset.availabilityHistory)};
 }
 const browser=findTestBrowser();
 test('monitored catch-up review shows individual claims without submitting a season',
@@ -46,6 +47,7 @@ test('monitored catch-up review shows individual claims without submitting a sea
         viewport:'800,800',resultId:'availability-test'});
       assert.equal(result.posts,0);
       assert.equal(result.links,8);
+      assert.deepEqual(JSON.parse(result.trace.at(-1).signature),['current',2,12,2,12,false]);
       assert.match(result.before,/Episode 10 · Outside your current request/);
       assert.match(result.before,/Episode 5 · Waiting for registration/);
       assert.doesNotMatch(result.before,/Episode 12/);

@@ -1,3 +1,4 @@
+import { missingLeaf } from './historical-leaf.mjs';
 import { createHash } from 'node:crypto';
 import { readShokoFileCandidate } from './shoko-file-candidate.mjs';
 import { readPlexReplacementRoster } from './plex-replacement-roster.mjs';
@@ -36,6 +37,7 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
       const fingerprints = [];
       const cohorts = [];
       const parts = [];
+      let tombstone;
       for (const libraryId of sections) {
         const roster = await readPlexReplacementRoster({ baseUrl: plexBaseUrl, token: plexToken,
           libraryId, identity, fetchImpl: boundedFetch, signal, includeParts: true });
@@ -43,6 +45,24 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
         for (const ratingKey of roster.keys) {
           const card = await readCard({ libraryId, ratingKey, expectedType: 'episode' }, boundedFetch);
           if (card.state === 'ok' && card.parts.some(part => part.confirmedAccessible)) return available();
+          // A single stale entry must agree with the exact Shoko episode,
+          // show, size and an independently missing Plex leaf. Multiple
+          // entries, alternate versions, unreadable or dangling links hold.
+          if (identity.missing && !tombstone && card.state === 'ok' &&
+              card.complete === true && card.parts.length === 1) {
+            const [part] = card.parts;
+            const mapped = mounts.filter(m => localPath(part.plexPath, m));
+            if (part.confirmedMissing && part.size === identity.missing.size &&
+                part.itemGuid === 'tv.plex.agents.custom.shoko://episode/e'+identity.shokoEpisodeId &&
+                part.showGuid === 'tv.plex.agents.custom.shoko://show/'+identity.shokoSeriesId &&
+                mapped.length === 1) {
+              const anchor = await missingLeaf(part.plexPath, mapped[0]);
+              if (anchor) {
+                tombstone = [libraryId, ratingKey, part.partId, part.plexPath, anchor];
+                continue;
+              }
+            }
+          }
           // A retained identity match with ambiguous or unreadable media is
           // insufficient evidence to either publish or authorize replacement.
           return unavailable();
@@ -51,6 +71,9 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
         fingerprints.push([libraryId, roster.fingerprint]);
         cohorts.push([libraryId, roster.cohort]);
       }
+      // Require a corroborating live roster, never an empty or unmapped library.
+      if (identity.missing && (!tombstone || !parts.length)) return unavailable();
+      if (tombstone) cohorts.push(tombstone);
       const cards = new Map();
       const fingerprint = digest([generation, identity, importFingerprint,
         shokoMount, mounts, cohorts]);

@@ -61,6 +61,7 @@ export function parsePlexCardParts({ item, containerLibraryId,
           ? { mediaId, partIndex, partCount: media.Part.length } : {}),
         ...(expectedType === 'episode' && item.Media.length === 1 && media.Part.length === 1 && mediaId !== null
           ? { singleMediaId: mediaId, ...(parentShowKey === null ? {} : {parentShowKey}) } : {}),
+        ...(falseFlag(part.exists) && falseFlag(part.accessible) ? { confirmedMissing:true } : {}),
         ...((falseFlag(part.exists) || falseFlag(part.accessible)) ? { inaccessible: true } : {}),
         ...(trueFlag(part.exists) && trueFlag(part.accessible) ? { confirmedAccessible:true } : {}),
         libraryId: positive(libraryId), cardType: expectedType,

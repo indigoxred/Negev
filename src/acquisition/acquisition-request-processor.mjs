@@ -856,7 +856,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
         { searchQuery: selected.preview.searchQuery }) }); }
     catch (error) { outcome = heldAfter(error, 'submit_unavailable'); }
     trace('submit', selected.candidate, outcome?.reason ?? outcome?.state ?? 'submit_unavailable',
-      [selected.preview.episodeIds.length, outcome?.attemptId ?? null]);
+      [selected.preview.episodeIds.length, outcome?.attemptId ?? null,
+       outcome?.safetyPhase ?? null, outcome?.safetyCause ?? null, selected.preview.episodeIds[0]]);
     if (outcome?.reason === 'submit_unavailable' && outcome.state === 'held') return outcome;
     if (outcome?.state === 'stopped_observed' && validId(outcome.attemptId)) {
       if(requireReleasePolicy&&!pinned)qualityInspectionRetry.resolve(request,selected.candidate);
@@ -881,6 +882,15 @@ export function createAcquisitionRequestProcessor({ readRequest,
       qualityInspectionRetry.resolve(request,selected.candidate);
       return { ...held('release_preflight_unavailable'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
+        nextCandidateFingerprint: cursor };
+    }
+    // A replacement-only import fence is independent of first-time targets.
+    // Yield one listing per paced claim. Never release a reservation, replay an
+    // unknown send, consume a Manual choice or dispatch on the basis of a cursor.
+    if (!pinned && outcome?.state === 'held' &&
+        ['import_activity_unverified','replacement_scope_check_pending',
+          'replacement_scope_unverified'].includes(outcome.reason)) {
+      return { ...held(outcome.reason), nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
     }
     // This result is issued before any reservation or torrent dispatch. A

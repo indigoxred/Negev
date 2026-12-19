@@ -98,6 +98,10 @@ export async function verifyCachedPositiveCoverage({ request, cached,
         if (readWitnessVersion) witnessVersion = readWitnessVersion();
         const shoko = await readShoko({ ...target, signal: controller.signal });
         if (controller.signal.aborted) return 'uncertain';
+        // A historical gap only admits discovery. The service re-reads it
+        // through the strict replacement collector before any reservation.
+        if (shoko?.state === 'historical_gap' && shoko.anidbId === target.anidbId &&
+            shoko.episodeId === target.episodeId && ownedEpisodeIds.includes(id)) return 'absent';
         if (shoko?.state === 'not_imported' || shoko?.state === 'ok' &&
             shoko.complete === true && Array.isArray(shoko.files) && !shoko.files.length) return 'absent';
         if (shoko?.state !== 'ok' || typeof shoko.complete !== 'boolean' ||
