@@ -83,7 +83,22 @@ export function continuousHint(request,detail,aliases,label,trace){
     return;
   }
   if(trace)trace.stop=0;
-  return {...pos,names,year:match[2],part:Number(match[3]),title:match[0]};
+  const group=/^\[([a-z0-9]{2,32})\]/i.exec(label)?.[1];
+  return {...pos,names,year:match[2],part:Number(match[3]),title:match[0],group};
+}
+
+function fileCoordinate(filename,hint){
+  const plain=coordinate(filename,undefined,hint.names);
+  if(plain || !hint.group)return plain;
+  // Dotted names can include an episode caption before technical tags.
+  // Only consume a trailing group if the listing independently named it.
+  const suffix=/-([a-z0-9]+)\.(mkv|mp4|avi)$/i.exec(filename);
+  if(!suffix || suffix[1].toLowerCase()!==hint.group.toLowerCase())return;
+  const parts=/^(.+?\.S\d{1,2}E\d{1,4}(?:v\d{1,2})?)\.([\p{L}][\p{L}.’']{1,120})\.(\d{3,4}p\..+)$/iu.exec(filename.slice(0,suffix.index));
+  if(!parts || !metadata(parts[3].replace(/\.MSubs$/i,'.Multi.Subs')))return;
+  const pos=coordinate(parts[1],undefined,hint.names);
+  if(!pos)return;
+  return {...pos,episodeTitle:words(parts[2]),groupMatched:true};
 }
 
 const regular=d=>d.episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
@@ -98,7 +113,7 @@ export async function planContinuous({hint,request,detail,prepared,related,readR
   const [file]=prepared.files;
   if(typeof file?.name!=='string')return held('invalid_metainfo');
   progress(3); // checking the actual file
-  const filename=basename(file.name),pos=coordinate(filename,undefined,hint.names);
+  const filename=basename(file.name),pos=fileCoordinate(filename,hint);
   if(filename!==file.name||filename.length>255||torrentFileKind(filename)!=='video'||
     !validTorrentFileSize('video',file.size)||pos?.stem!==hint.stem||
     pos.season!==hint.season||pos.episode!==hint.episode)return held('file_wrong_identity');
@@ -134,7 +149,14 @@ export async function planContinuous({hint,request,detail,prepared,related,readR
   }
   const target=current.find(e=>e.number===hint.episode-offset);
   if(!target||!target.airDate||!request.episodeIds.includes(target.id)||/\b(?:recap|summary|unaired)\b/i.test(target.title))return mismatch;
-  if([hint.episodeTitle,pos.episodeTitle].some(t=>t&&t!==words(target.title??'')))return mismatch;
+  const caption=words(target.title??'');
+  // Some distributors repeat the catalogue's colon-delimited series
+  // heading before a caption. Never strip an arbitrary leading word.
+  const header=hint.names.map(m=>m[1]).find(n=>words(n)===hint.stem && n.includes(':'));
+  const prefix=header && words(header.split(':')[0]);
+  const captionMatches=t=>t===caption || (pos.groupMatched && prefix && prefix.length>=4 &&
+    caption?.includes(' ') && t===prefix+' '+caption && !current.some(e=>words(e.title??'')===t));
+  if([hint.episodeTitle,pos.episodeTitle].some(t=>t&&!captionMatches(t)))return mismatch;
   const episodeIds=[target.id],budget=createReadDeadline(maxElapsedMs);
   let preview=offlineCache?.get(filename);
   progress(preview?6:5,target.id); // reused preview or live lookup
@@ -144,8 +166,12 @@ export async function planContinuous({hint,request,detail,prepared,related,readR
     offlineCache?.set(filename,preview);
   }
   const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds,filename});
-  if(verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
-  progress(7,target.id); // independent identity accepted
+  const corroborated=verdict.reason==='offline_lookup_inconclusive' && pos.groupMatched &&
+    caption?.length>=5 && !/\b(?:movie|ova|ona|recap|special|episode|part|season|cour|edition|cut|preview|trailer)\b/.test(caption) &&
+    current.filter(e=>words(e.title??'')===caption).length===1;
+  if(verdict.state!=='accepted'&&!corroborated)return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
+  if(!corroborated)progress(7,target.id);
   return {state:'planned_targets',episodeIds,plannedFiles:[{name:filename,size:file.size,episodeIds}],
+    ...(corroborated?{catalogueCaption:true}:{}),
     numberingEvidence:'verified_season_partition',excludedVideoNames:[],excludedSubtitleNames:[]};
 }

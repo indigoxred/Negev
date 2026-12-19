@@ -4,6 +4,41 @@ import {previewRequestCandidate} from '../src/acquisition/request-candidate-pref
 import {inspectionCoordinates} from '../src/acquisition/candidate-check-cache.mjs';
 
 const base='Example Family', title=base+' (2026 2 Cour)';
+
+test('a dated cour, exact unique caption, release group and episode can corroborate an empty prediction', async()=>{
+ const label='[Team] Example Family S02E13 1080p DSNP WEB-DL AAC2.0 H.264 (Another Family, Multi-Subs)';
+ const name='Example.Family.S02E13.First.Meeting.1080p.DSNP.WEB-DL.JPN.AAC2.0.H.264.MSubs-Team.mkv';
+ const run=async(filename=name,status=204,duplicate=false,heading=false)=>{
+   const opts=input(label,filename), load=opts.loadDetail;
+   opts.loadDetail=async args=>{const d=await load(args);d.episodes[0].title='First Meeting';
+     if(duplicate)d.episodes[1].title='First Meeting';return d;};
+   opts.releaseQueries=async({anidbId})=>anidbId===42?[title,'Another Family (2026 2 Cour)',
+     ...(heading?['Example: Family (2026 2 Cour)']:[])]:[relation.title,...relation.aliases];
+   opts.offlineLookup=async()=>status===200?{status,release:{ProviderName:'Offline Importer',ID:'offline://41-4101',
+     OriginalFilename:filename,IsCorrupted:false,CrossReferences:[{AnidbAnimeID:41,AnidbEpisodeID:4101,PercentageStart:0,PercentageEnd:100}]}}:{status};
+   const result=await previewRequestCandidate(opts);
+   if(result.state==='preflight'){
+     const submit=await submission(opts);
+     assert.equal((await submit.run({plannedFiles:[{name:filename,size:1000,episodeIds:[4202]}]})).reason,'file_plan_mismatch');
+     assert.equal(submit.reads(),1);
+   }
+   return result;
+ };
+ const ok=await run();
+ assert.equal(ok.state,'preflight',JSON.stringify(ok));
+ assert.equal(ok.shokoPreview,'uncertain');
+ assert.deepEqual(ok.episodeIds,[4201]);
+ assert.equal(ok.seasonPartition,true);
+ assert.equal((await run(name,200)).reason,'shoko_preview_wrong_identity');
+ assert.equal((await run(name,503)).reason,'provider_unavailable');
+ assert.equal((await run(name,204,true)).state,'held');
+ const repeated=name.replace('First','Example.First');
+ assert.equal((await run(repeated)).state,'held');
+ assert.equal((await run(repeated,204,false,true)).state,'preflight');
+ for(const bad of ['Other.Show','Trailer','First.Meeting.OVA','E15','Episode.1'])
+   assert.equal((await run(name.replace('First.Meeting',bad))).state,'held');
+ for(const bad of ['Other','Team.S03E01','Team.Movie'])assert.equal((await run(name.replace('Team',bad))).state,'held');
+});
 function season(anidbId,title,n=12) {
  return {state:'details',anidbId,kind:'series',format:'TV Series',title,restricted:false,complete:true,page:1,nextPage:null,total:n,
  episodes:Array.from({length:n},(_,i)=>({id:anidbId*100+i+1,type:'Episode',number:i+1,title:'Episode '+(i+1),

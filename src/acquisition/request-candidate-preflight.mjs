@@ -439,7 +439,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
         filenameProviderUnavailable || scope.reason === 'provider_unavailable' ? 'provider_unavailable' : 'absolute_numbering_unverified');
     }
   }
-  if (!registered && !verifiedIdentity && shokoPreview !== 'exact') {
+  if (!registered && !verifiedIdentity && shokoPreview !== 'exact' && !plannedPartition?.catalogueCaption) {
     return held(filenameBudgetExpired ? 'metadata_reader_busy' :
       filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
   }
@@ -463,7 +463,8 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   return { state: 'preflight', requestId, anidbId: request.anidbId,
     // Hydration can replace the canonical display title before submission.
     // Retain the independently checked identity and exact retrieval query.
-    searchQuery, ...(registered ? {} : { identityTitle: firstQuery ?? partitionTitleHint }),
+    searchQuery, ...(registered || continuous && plannedPartition ? {} : { identityTitle: firstQuery ?? partitionTitleHint }),
+    ...(plannedPartition?.catalogueCaption ? {catalogueCaption:true} : {}),
     torrentHash: prepared.expected.hash.toLowerCase(),
     ...(shokoPreview ? { shokoPreview } : {}),
     ...(shokoPreviewConflict ? { shokoPreviewConflict } : {}),
