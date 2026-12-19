@@ -34,6 +34,21 @@ const validCandidateFingerprint = (value) => {
     new Set(ids).size === ids.length;
 };
 
+// A refreshed roster can lose the old prefix. Compare actual consumed
+// identities before treating a smaller offset as a stationary scan.
+function newlyInspected(previous, fingerprint, offset) {
+  if (!previous?.candidateFingerprint || !fingerprint || !offset ||
+      offset > previous.candidateOffset) return false;
+  const [oldScope, oldList] = previous.candidateFingerprint.split(':');
+  const [scope, list] = fingerprint.split(':');
+  if (!oldList || !list || oldScope !== scope) return false;
+  const old = oldList.split(/[,|]/).filter(Boolean);
+  const current = list.split(/[,|]/).filter(Boolean);
+  if (previous.candidateOffset >= old.length || offset >= current.length) return false;
+  const consumed = new Set(old.slice(0, previous.candidateOffset));
+  return current.slice(0, offset).some(id => !consumed.has(id));
+}
+
 // A closed watch can still have requested episodes missing. A settled miss
 // requires a retry even after the disposable negative memo has expired. Repair
 // only this unscheduled state; never reopen a completed watch or active claim.
@@ -851,7 +866,10 @@ export function openAcquisitionRequestQueue(dbPath,
       const pacedFence = state === 'held' && nextCandidateFingerprint !== null &&
         nextCandidateOffset !== null && ['import_activity_unverified','replacement_scope_check_pending',
           'replacement_scope_unverified'].includes(reason);
-      const nextDueMs = pacedFence ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
+      const rebasedWatch = watched?.monitor_future === 1 && state === 'held' &&
+        reason === 'no_safe_release' && previous?.pass === pass && previous.state === null &&
+        newlyInspected(previous, nextCandidateFingerprint, nextCandidateOffset);
+      const nextDueMs = pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
         ? null : reason === 'candidate_scan_time_budget'
           ? checkedMs + SESSION_RETRY_MS :
           REQUEST_RELATED_RETRY_HOLDS.includes(reason)
