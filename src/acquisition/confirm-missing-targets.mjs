@@ -9,7 +9,7 @@ const held = (reason, episodeId) => ({ state: 'held', reason,
 // A stale reservation never authorizes a fresh qBittorrent start by itself.
 export async function confirmMissingTargets({ request, episodeIds,
   readEvidence, publicLibraryIds, firstTimePolicy = 'strict',
-  now = Date.now } = {}) {
+  now = Date.now, safetyPhase = 1 } = {}) {
   if (!validId(request?.id) || !validId(request.anidbId) ||
       !Array.isArray(episodeIds) || episodeIds.length < 1 || episodeIds.length > MAX_ACQUISITION_TARGETS ||
       episodeIds.some((id) => !validId(id)) ||
@@ -27,7 +27,7 @@ export async function confirmMissingTargets({ request, episodeIds,
   }
   let snapshot;
   try { snapshot = await readEvidence({ anidbId: request.anidbId,
-    kind: request.kind, episodeIds: [...episodeIds] }, { requestId: request.id }); }
+    kind: request.kind, episodeIds: [...episodeIds] }, { requestId: request.id, safetyPhase }); }
   catch { return held('availability_unavailable'); }
   // A provider-side hold is never permission to acquire. Retain its bounded
   // reason for the review queue when its optional episode belongs to this
@@ -37,7 +37,8 @@ export async function confirmMissingTargets({ request, episodeIds,
       /^[a-z][a-z0-9_]{0,79}$/.test(snapshot.reason) &&
       (snapshot.episodeId === undefined ||
         episodeIds.includes(snapshot.episodeId))) {
-    return held(snapshot.reason, snapshot.episodeId);
+    return {...held(snapshot.reason, snapshot.episodeId),
+      ...(Number.isSafeInteger(snapshot.safetyCause) ? {safetyCause:snapshot.safetyCause} : {})};
   }
   const checkedAtMs = now();
   if (!Number.isSafeInteger(checkedAtMs) || checkedAtMs < 0) {
@@ -141,6 +142,7 @@ export async function confirmMissingTargets({ request, episodeIds,
   }
   return { state: 'missing_confirmed', checkedAtMs,
     observedAtMs: snapshot.observedAtMs,
+    ...(snapshot.historical === true ? {historical:true} : {}),
     ...(permissiveFirstTime ?
       { evidencePolicy: 'first_time_permissive' } : {}) };
 }

@@ -10,7 +10,7 @@ const words=s=>s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(
 const cour=/^(.+?)\s+\(((?:19|20)\d\d) ([1-4])(?: Cour|クール)\)$/iu;
 // Metadata must account for every token. Never erase an entire bracket
 // just because it follows a plausible episode number.
-const technical=/^(?:\d{3,4}p(?:\d{2})?|\d{3,4}x\d{3,4}|[hx]\.?26[45]|av1|hevc|avc|hi10p|(?:8|10|12)[ -]?bit|hdr10?\+?|sdr|dv|web[ ._-]?(?:dl|rip)?|blu[ -]?ray|bdrip|bd|remux|webrip|v\d{1,2}|aac(?:2\.0)?|flac|opus|truehd|atmos|ddp?|e-?ac-?3|dts(?:-hd)?|(?:2|5|7)\.[01](?:ch)?|dual|multi|audio|subs?|jpn|eng|en|jp|subbed|dubbed|cr|nf|amzn|mkv)(?=$|[\s._+,-])/i;
+const technical=/^(?:\d{3,4}p(?:\d{2})?|\d{3,4}x\d{3,4}|[hx]\.?26[45]|av1|hevc|avc|hi10p|(?:8|10|12)[ -]?bit|hdr10?\+?|sdr|dv|web[ ._-]?(?:dl|rip)?|blu[ -]?ray|bdrip|bd|remux|webrip|v\d{1,2}|aac(?:2\.0)?|flac|opus|truehd|atmos|ddp?|e-?ac-?3|dts(?:-hd)?|(?:2|5|7)\.[01](?:ch)?|dual|multi|audio|subs?|jpn|eng|en|jp|subbed|dubbed|cr|nf|amzn|dsnp|mkv)(?=$|[\s._+,-])/i;
 function metadata(value){
   let rest=value.trim();
   if(/^(?:[a-f0-9]{8}|[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$/i.test(rest))return true;
@@ -22,7 +22,7 @@ function metadata(value){
   }
   return true;
 }
-function coordinate(label,trace){
+function coordinate(label,trace,names=[]){
   let text=label.normalize('NFKC').trim();
   const group=/^\[([^\[\]()]{1,120})\]\s*/.exec(text);
   if(group){
@@ -34,7 +34,28 @@ function coordinate(label,trace){
   if(trace)trace.stop=3; // no single explicit coordinate
   const match=/^(.+?)[ ._-]+(?:s|season[ ._-]+)(\d{1,2})(?:[ ._-]*e|[ ._]+-[ ._]+)(\d{1,4})(?:v\d{1,2})?(.*)$/iu.exec(text);
   if(!match||!Number(match[2])||!Number(match[3]))return;
-  const tail=match[4].replace(/\.(mkv|mp4|avi)$/i,'');
+  let tail=match[4].replace(/\.(mkv|mp4|avi)$/i,'');
+  // Only a second catalogue spelling of the same cour can be a suffix.
+  // Capture any written season and part independently of the leading number.
+  const parenthetical=/\s+\(([^()[\],|]+),\s*multi[- ]?subs?\)$/iu.exec(tail);
+  const pipe=/\s+\|\s+([^()[\],|]+)$/u.exec(tail);
+  const alias=parenthetical??pipe;
+  let episodeTitle;
+  if(alias){
+    const suffix=/^(.*?)(?: (\d{1,2})(st|nd|rd|th) Season(?: Part (\d{1,2}))?)?$/i.exec(alias[1].trim());
+    const season=Number(match[2]);
+    const ordinal=season>=11&&season<=13?'th':({1:'st',2:'nd',3:'rd'}[season%10]??'th');
+    if(!suffix||!words(suffix[1])||suffix[2]&&(Number(suffix[2])!==season||
+        suffix[3].toLowerCase()!==ordinal)||!names.some(m=>words(m[1])===words(suffix[1])&&
+          (!suffix[4]||Number(suffix[4])===Number(m[3]))))return;
+    tail=tail.slice(0,alias.index);
+    const caption=/^\s+([\p{L}][\p{L} '’]{2,100})\s+(?=\d{3,4}p\b)/u.exec(tail);
+    if(caption){
+      episodeTitle=words(caption[1]);
+      if(/\b(movie|ova|ona|recap|special|part|season|cour|edition|cut|preview|trailer)\b/.test(episodeTitle))return;
+      tail=tail.slice(caption[0].length);
+    }
+  }
   for(const tag of tail.matchAll(/\[([^\[\]()]+)\]|\(([^()[\]]+)\)/g)){
     if(!metadata(tag[1]??tag[2])){
       if(trace)trace.stop=4; // unrecognised bracket contents
@@ -46,23 +67,23 @@ function coordinate(label,trace){
     if(trace)trace.stop=5; // unrecognised suffix
     return;
   }
-  return {stem:words(match[1]),season:Number(match[2]),episode:Number(match[3])};
+  return {...(episodeTitle?{episodeTitle}:{}),stem:words(match[1]),season:Number(match[2]),episode:Number(match[3])};
 }
 
 // Retrieval hint only. A sequel, a shared name or arithmetic alone cannot map a file.
 export function continuousHint(request,detail,aliases,label,trace){
   if(!request.monitorFuture||request.kind!=='series'||request.linkedExtraWork||
      detail.format&&!['TV Series','TV'].includes(detail.format))return;
-  const pos=coordinate(label,trace);
-  if(!pos)return;
   const names=[detail.title,...aliases].filter(t=>typeof t==='string').map(t=>cour.exec(t)).filter(Boolean);
+  const pos=coordinate(label,trace,names);
+  if(!pos)return;
   const match=names.find(m=>words(m[1])===pos.stem);
   if(!match||Number(match[3])<2||names.some(m=>m[2]!==match[2]||m[3]!==match[3])){
     if(trace)trace.stop=match?7:6; // inconsistent cour or unmatched stem
     return;
   }
   if(trace)trace.stop=0;
-  return {...pos,year:match[2],part:Number(match[3]),title:match[0]};
+  return {...pos,names,year:match[2],part:Number(match[3]),title:match[0]};
 }
 
 const regular=d=>d.episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
@@ -77,7 +98,7 @@ export async function planContinuous({hint,request,detail,prepared,related,readR
   const [file]=prepared.files;
   if(typeof file?.name!=='string')return held('invalid_metainfo');
   progress(3); // checking the actual file
-  const filename=basename(file.name),pos=coordinate(filename);
+  const filename=basename(file.name),pos=coordinate(filename,undefined,hint.names);
   if(filename!==file.name||filename.length>255||torrentFileKind(filename)!=='video'||
     !validTorrentFileSize('video',file.size)||pos?.stem!==hint.stem||
     pos.season!==hint.season||pos.episode!==hint.episode)return held('file_wrong_identity');
@@ -113,6 +134,7 @@ export async function planContinuous({hint,request,detail,prepared,related,readR
   }
   const target=current.find(e=>e.number===hint.episode-offset);
   if(!target||!target.airDate||!request.episodeIds.includes(target.id)||/\b(?:recap|summary|unaired)\b/i.test(target.title))return mismatch;
+  if([hint.episodeTitle,pos.episodeTitle].some(t=>t&&t!==words(target.title??'')))return mismatch;
   const episodeIds=[target.id],budget=createReadDeadline(maxElapsedMs);
   let preview=offlineCache?.get(filename);
   progress(preview?6:5,target.id); // reused preview or live lookup

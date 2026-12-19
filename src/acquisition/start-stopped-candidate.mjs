@@ -387,7 +387,7 @@ export async function startStoppedCandidate(options) {
     if (identity?.state === 'unavailable') return held('provider_unavailable');
   }
   const checked = await confirmMissingTargets({ request,
-    episodeIds: attempt.episodeIds, readEvidence, publicLibraryIds,
+    episodeIds: attempt.episodeIds, readEvidence, publicLibraryIds, safetyPhase:3,
     firstTimePolicy: attempt.evidencePolicy === 'first_time_permissive'
       ? 'single_uncertain_attempt' : 'strict', now });
   if(retained && checked.reason==='target_already_available') return parkRetained();

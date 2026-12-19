@@ -4,7 +4,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
 const packBudgetRevision = 'completed-pack-capacity-v1';
-const titleIdentityRevision = 'literal-season-title-v8-continuous-cour';
+const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
 const titleEvidenceRevision = 8;
 const previewIdentityRevision = 'absolute-scope-v2-unselected-special';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';

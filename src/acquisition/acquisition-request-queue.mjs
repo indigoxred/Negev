@@ -848,7 +848,10 @@ export function openAcquisitionRequestQueue(dbPath,
       // A valid group deadline can expire while the processor is working.
       // Record that completed check as ready now instead of stranding its claim.
       const preferredRetryMs = retryAtMs === null ? null : Math.max(checkedMs, retryAtMs);
-      const nextDueMs = reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
+      const pacedFence = state === 'held' && nextCandidateFingerprint !== null &&
+        nextCandidateOffset !== null && ['import_activity_unverified','replacement_scope_check_pending',
+          'replacement_scope_unverified'].includes(reason);
+      const nextDueMs = pacedFence ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
         ? null : reason === 'candidate_scan_time_budget'
           ? checkedMs + SESSION_RETRY_MS :
           REQUEST_RELATED_RETRY_HOLDS.includes(reason)
@@ -864,11 +867,20 @@ export function openAcquisitionRequestQueue(dbPath,
       const decisionMs = state === 'stopped_observed' || reason === 'request_fully_available' ||
         ['no_safe_release','no_release_candidates'].includes(reason) && nextCandidateOffset === 0
         ? checkedMs : null;
-      return save.run(state, reason, attemptId, checkedMs, nextDueMs,
+      const persist = () => save.run(state, reason, attemptId, checkedMs, nextDueMs,
         emptySinceMs, metadataSinceMs, scanStartedMs,
         nextCandidateOffset, nextCandidateFingerprint, decisionMs, reason,
         requestId, pass).changes === 1
         ? { state: 'recorded' } : held('stale_claim');
+      if (!pacedFence || nextCandidateOffset !== 0 || !watched?.monitor_future) return persist();
+      // Advance the discovery window only for a won final-page write.
+      return transact(() => {
+        const result = persist();
+        if (result.state === 'recorded') db.prepare(
+          'INSERT INTO acquisition_search_rounds(request_id,candidate_round) VALUES(?,1) ' +
+          'ON CONFLICT(request_id) DO UPDATE SET candidate_round=candidate_round+1').run(requestId);
+        return result;
+      });
     },
     getResult(requestId) {
       if (!validId(requestId)) throw new TypeError('Invalid request ID');

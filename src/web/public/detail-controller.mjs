@@ -471,7 +471,20 @@ export function createDetailController({
         const evidence = element('details', undefined, 'availability-evidence');
         const evidenceText = element('p');
         evidence.append(element('summary', 'Availability details'), evidenceText);
+        // A page-local trace for transient count reports. No account,
+        // provider payload, title or episode identifier leaves the page.
+        const transitions = [];
         refreshAvailabilitySummary = () => {
+          const season = data.regularSeason ?? data.savedRegularSeason;
+          const diagnostic = [data.regularSeason ? 'current' : season ? 'saved' : 'none',
+            season?.verified,season?.total,pager.episodes.filter(e=>e.type==='Episode'&&e.availability==='available').length,
+            pager.episodes.length,pager.episodes.some(e=>e.availabilityRefreshFailed)];
+          const signature=JSON.stringify(diagnostic);
+          if (transitions.at(-1)?.signature !== signature) {
+            transitions.push({at:Date.now(),signature});
+            if (transitions.length>6) transitions.shift();
+            evidence.setAttribute('data-availability-history',JSON.stringify(transitions));
+          }
           if (pager.episodes.some(episode => episode.availabilityRefreshFailed)) {
             summary.textContent = 'Plex availability could not be refreshed';
             summary.className = 'presence unknown';

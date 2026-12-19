@@ -450,7 +450,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
     preparedHash:prepared.expected.hash,plannedFiles:selectedFiles,unsentReplacements,claimPreparedTorrent:true,
     readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, beforeReserve, authorizeRequest });
-  if (!['reserved', 'existing'].includes(reserved.state)) return reserved;
+  if (!['reserved', 'existing'].includes(reserved.state)) return reserved.reason === 'import_activity_unverified'
+    ? {...reserved, safetyPhase: 1} : reserved;
   // Once the stopped torrent is recorded, start/completion workers own it.
   // Replaying its manifest here cannot make progress after it has downloaded,
   // and must not pin an Airing request ahead of its other episodes.
@@ -500,10 +501,11 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       authorizeRequest,expected:prepared.expected,expectedFiles:prepared.files,now});
   }
   const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
-  const verifyReplacement = predecessors.length ? async () => {
+  const verifyReplacement = predecessors.length || reserved.historical ? async () => {
     const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,
-      readEvidence, publicLibraryIds, now });
-    if (checked.state !== 'missing_confirmed') return checked;
+      readEvidence, publicLibraryIds, now, safetyPhase:2 });
+    if (checked.state !== 'missing_confirmed') return checked.reason === 'import_activity_unverified'
+      ? {...checked, safetyPhase: 2} : checked;
     return await confirmReplacementDownloader({ ...activeQbittorrent,
       privateHashes:ledger.privateReplacementHashes?.(reserved.attemptId)??[], hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
   } : undefined;

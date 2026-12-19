@@ -98,6 +98,11 @@ export async function longReplacementScope({ dbPath, root, now, targetEpisodeId,
   return {
     read: (identity, options) => observe({ identity, ...options, sections: [libraryId],
       generation: 1, isCurrent: () => true, nominateFiles: ({ partId }) => [partId] }),
+    async removeFirst() {
+      await unlink(physicalPath(1));
+      Object.assign(cards[0].Media[0].Part[0], {exists:0,accessible:0});
+    },
+    async restoreFirst() { await writeFile(physicalPath(1),Buffer.alloc(size)); },
     survivingAlternate: present => { survivingAlternate = present; },
     changeBinding: (offset, number) => { bindingOffset = offset; bindingNumber = number; },
     addUnrelatedCard: () => { unrelated = true; },

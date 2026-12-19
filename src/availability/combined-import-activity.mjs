@@ -3,6 +3,36 @@ import { createHash } from 'node:crypto';
 const fingerprint = (value) => typeof value === 'string' &&
   /^[0-9a-f]{64}$/.test(value);
 
+// Numeric reasons are retained in the private decision ledger only. A busy
+// limiter did not read either provider. Never infer import activity from it.
+export async function observeImportPair(limiter, manualRead, automatedRead, withFingerprint) {
+  let entered = false;
+  const result = await limiter.run(async () => {
+    entered = true;
+    const manual = await manualRead();
+    if (!automatedRead) return manual;
+    if (withFingerprint && manual?.state !== 'quiet_observed') {
+      return {state: manual?.state ?? 'unavailable', safetyCause: sourceCause(manual, 10)};
+    }
+    const automated = await automatedRead();
+    const combined = combineImportActivity(manual, automated, withFingerprint);
+    if (withFingerprint && combined.state !== 'quiet_observed') {
+      return {...combined, safetyCause: automated?.state === 'quiet_observed' ? 4 : sourceCause(automated, 20)};
+    }
+    return combined;
+  });
+  return entered || !withFingerprint ? result : {...result, safetyCause: 1};
+}
+
+function sourceCause(read, base) {
+  if (read?.state === 'unavailable') return base + 1;
+  if (read?.state !== 'busy') return base + 2;
+  if (read.reason === 'unrecognized_shoko_file') return base + 3;
+  if (read.reason === 'active_or_unknown_sidecar') return base + 4;
+  if (read.reason === 'shoko_location_mismatch') return base + 5;
+  return base;
+}
+
 // A quiet manual Import folder does not make a separate automated Source
 // folder quiet. Both observations must pass before the first-time fence.
 export function combineImportActivity(manual, automated, withFingerprint = false) {

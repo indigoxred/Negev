@@ -1,3 +1,4 @@
+import {historicalLeaf} from './historical-leaf.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readLocalFileRanges } from './shoko-file-ranges.mjs';
@@ -45,7 +46,7 @@ function rescanNominations(files) {
 // identity checks retain the registered AniDB-file default. A missing local
 // episode never proves absence without catalogue and Import checks.
 export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeId,
-  purpose = 'registered', fetchImpl = fetch, timeoutMs = 10_000, metadataCache, reviewedExclusions }) {
+  purpose = 'registered', fetchImpl = fetch, timeoutMs = 10_000, metadataCache, reviewedExclusions, historical }) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Shoko URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
@@ -124,8 +125,12 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
          f.Release.CrossReferences[0].AnidbEpisodeID===episodeId)))return unavailable();
     episode={...episode,Files:[]};
   }
+  const missing = historical && !reviewedExclusions?.length &&
+    ['availability','replacement'].includes(purpose) && await historicalLeaf(episode.Files,
+      {anidbId,episodeId},historical.ids,historical.mount);
+  if (missing && purpose === 'availability') return {state:'historical_gap',anidbId,episodeId};
   if (purpose === 'replacement') {
-    if (episode.Files.length) return { state: 'linked_or_pending' };
+    if (episode.Files.length && !missing) return { state: 'linked_or_pending' };
     const { ID: shokoEpisodeId, ParentSeries: shokoSeriesId, TMDB, TvDB } = episode.IDs;
     const validIds = ids => Array.isArray(ids) && ids.length <= 20 &&
       ids.every(validId) && new Set(ids).size === ids.length;
@@ -133,6 +138,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
         !validIds(TMDB?.Episode) || !validIds(TvDB) ||
         await exactMetadataExists() !== 'exists') return unavailable();
     return { state: 'replacement_identity', anidbId, episodeId, shokoEpisodeId, shokoSeriesId,
+      ...(missing ? {missing} : {}),
       ...(reviewedExclusions?.length?{reviewedExclusions}:{}),
       tmdbEpisodeIds: [...TMDB.Episode].sort((a, b) => a - b),
       tvdbEpisodeIds: [...TvDB].sort((a, b) => a - b) };
