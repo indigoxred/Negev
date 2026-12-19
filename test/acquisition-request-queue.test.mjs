@@ -12,6 +12,33 @@ import { openAcquisitionRequestQueue, createAcquisitionPageWorker,
   '../src/acquisition/acquisition-request-queue.mjs';
 
 
+test('changing watch results pace new inspections even when the offset shrinks', async () =>
+  fixture(async dbPath => {
+    let queue = openAcquisitionRequestQueue(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.exec('UPDATE requests SET monitor_future=1, watch_closed=1 WHERE id=1');
+    db.close();
+    const cursor = ids => 'a'.repeat(64)+':'+ids.split('').map(c=>c.repeat(64)).join(',')+'|';
+    const save = (time, offset, ids, reason='no_safe_release') => {
+      const claim = queue.claimNext({nowMs:time, priorityRequestId:1});
+      assert.equal(claim.requestId,1);
+      queue.recordResult({requestId:1, pass:claim.pass, state:'held', reason, checkedMs:time,
+        nextCandidateOffset:offset, nextCandidateFingerprint:cursor(ids)});
+      return queue.getResult(1).nextDueMs;
+    };
+    try {
+      save(100,5,'123456789','import_activity_unverified');
+      queue.close();
+      queue = openAcquisitionRequestQueue(dbPath);
+      assert.equal(save(60100,3,'6789'),120100);
+      assert.equal(queue.getCandidateRound(1),0);
+      // Reordering an already consumed prefix, or only changing its tail,
+      // cannot excuse a stationary scan or an outage.
+      assert.ok(save(120100,3,'876a') > 180100);
+      assert.equal(save(10000000,2,'bcde','provider_unavailable'),10060000);
+    } finally { queue.close(); }
+  }));
+
 test('an exhausted search advances the window once across restart, not on a continuation', async()=>fixture(async dbPath=>{
   let queue=openAcquisitionRequestQueue(dbPath);
   const fixtureDb=new DatabaseSync(dbPath);
