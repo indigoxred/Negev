@@ -72,7 +72,7 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
         cohorts.push([libraryId, roster.cohort]);
       }
       // Require a corroborating live roster, never an empty or unmapped library.
-      if (identity.missing && (!tombstone || !parts.length)) return unavailable();
+      if (identity.missing && !parts.length) return unavailable();
       if (tombstone) cohorts.push(tombstone);
       const cards = new Map();
       const fingerprint = digest([generation, identity, importFingerprint,
@@ -111,6 +111,7 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
           return unavailable();
         },
         validateBindings: witnesses => confirmReplacementBindings({ identity, parts, witnesses,
+          requireNeighbor: Boolean(identity.missing && !tombstone),
           plexBaseUrl, plexToken, shokoBaseUrl, shokoApiKey, shokoMount, fetchImpl: boundedFetch, signal, runShoko }),
         validate: async (part, witness) => {
           if (!revisionValid(part, witness)) return false;
