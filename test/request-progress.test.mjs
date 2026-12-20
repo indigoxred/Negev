@@ -61,7 +61,8 @@ for(const advisory of [false,true]) test('publication holds distinguish retry, a
       publicVerifiedTargets: availableEpisodeIds.length,
     }, 'series');
 
-    assert.equal(present().note, 'Adding to the library');
+    assert.equal(present().note, 'Queued for verification');
+    assert.equal(progress.episodeStates(requests.ownTargets(1,42)).get(1002).state,'verification_queued');
     const first = queue.claimNext({ nowMs: 207 });
     assert.deepEqual(queue.recordResult({ ...first, state: 'held',
       reason: 'manifest_changed', checkedMs: 207 }), { state: 'recorded' });
@@ -86,7 +87,8 @@ for(const advisory of [false,true]) test('publication holds distinguish retry, a
     assert.equal(read().reviewRequired, false);
     assert.equal(present().note, 'Waiting to retry the import');
     const retry = queue.claimNext({ nowMs: 208 });
-    assert.equal(present().note, 'Adding to the library');
+    assert.equal(present().note, 'Verifying download');
+    assert.equal(progress.episodeStates(requests.ownTargets(1,42)).get(1002).state,'private_verification');
     assert.equal(queue.recordResult({ ...retry, state: 'held', reason: 'extra_identity_unavailable',
       detailReason: 'registry_no_matching_digest', checkedMs: 209 }).state, 'recorded');
     assert.equal(present().note, 'Waiting to verify file identity');
