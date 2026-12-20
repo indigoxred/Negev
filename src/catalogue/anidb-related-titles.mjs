@@ -24,7 +24,7 @@ export function preferDisplayRelations(local, archive) {
   return local;
 }
 export async function readDisplayRelations({ readLocal, readArchive,
-  mergeWaitMs = 250 }) {
+  onContinuation, mergeWaitMs = 250 }) {
   if (!Number.isSafeInteger(mergeWaitMs) || mergeWaitMs < 1 || mergeWaitMs > 1_000) {
     throw new TypeError('Invalid relation merge wait');
   }
@@ -44,6 +44,10 @@ export async function readDisplayRelations({ readLocal, readArchive,
     new Promise((resolve) => { timer = setTimeout(() => resolve(null), mergeWaitMs); })])
     : await otherRead;
   clearTimeout(timer);
+  if (usable && other === null && onContinuation) {
+    onContinuation(Promise.all([localRead, archiveRead]).then(([local,archive]) =>
+      preferDisplayRelations(local,archive)));
+  }
   return first.source === 'local'
     ? preferDisplayRelations(first.result, other)
     : preferDisplayRelations(other, first.result);
@@ -71,9 +75,19 @@ export function createCachedDisplayRelations({ read, now = Date.now,
     const age = cached ? now() - cached.checkedMs : Infinity;
     if (age >= 0 && age < freshMs) return cached.result;
     if (pending.has(anidbId)) return pending.get(anidbId);
-    const request = Promise.resolve().then(() => read({ anidbId }))
+    let continuation;
+    const request = Promise.resolve().then(() => read({ anidbId,
+      onContinuation: value => { continuation = value; } }))
       .catch(() => ({ state: 'unavailable' }))
-      .then((result) => {
+      .then(store)
+      .finally(() => {
+        if (!continuation) { pending.delete(anidbId); return; }
+        // The initial partial result is already on screen. Reuse the
+        // in-flight merge for retry without issuing a second provider pair.
+        pending.set(anidbId, continuation.catch(()=>({state:'unavailable'}))
+          .then(store).finally(()=>pending.delete(anidbId)));
+      });
+    function store(result) {
         if (result?.state === 'related_titles' &&
             result.anidbId === anidbId &&
             result.completeness === 'unproven' &&
@@ -85,9 +99,9 @@ export function createCachedDisplayRelations({ read, now = Date.now,
           if (cache.size > maxEntries) cache.delete(cache.keys().next().value);
           return result;
         }
-        return age >= 0 && age <= staleMs ? cached.result : result;
-      })
-      .finally(() => pending.delete(anidbId));
+        const elapsed = cached ? now() - cached.checkedMs : Infinity;
+        return elapsed >= 0 && elapsed <= staleMs ? cached.result : result;
+    }
     pending.set(anidbId, request);
     return request;
   };

@@ -20,8 +20,10 @@ export function requestPresentation(progress, kind,
   if(progress.storageWait)return {stage:'Waiting for storage',detail:'Negev will check disk space again automatically.',note:'',group:'active'};
   const watching = monitorFuture && !watchClosed;
   const attention = ['review_needed', 'request_interrupted',
-    'owner_review_pending', 'import_held'].includes(progress.state);
-  const attentionNote = progress.state === 'review_needed'
+    'owner_review_pending', 'identification_review', 'import_held'].includes(progress.state);
+  const attentionNote = progress.state === 'identification_review'
+    ? 'Download preserved. An administrator needs to check identification.' :
+    progress.state === 'review_needed'
     ? 'An earlier download needs owner review.' :
     progress.state === 'request_interrupted'
       ? 'A previous check was interrupted.' :
@@ -118,8 +120,13 @@ export function requestPresentation(progress, kind,
           progress.identityRetirementPending ?
             'Another release is being checked.' :
             measuredDownload()?.detail ?? '' };
-      case 'private_copy_recorded':
-      case 'import_unverified': return { stage: 'Adding to the library',
+      case 'identification_review': return { stage:'Identification needs attention',
+        detail:attentionNote, note:'' };
+      case 'identifying': return { stage:'Downloaded — awaiting identification',
+        detail:'The library is identifying your download.', note:'' };
+      case 'private_copy_recorded': return {stage:'Adding to the library',
+        detail:'Your download is being added.',note:''};
+      case 'import_unverified': return { stage: 'Waiting for Plex availability',
         detail: 'The downloaded files were checked; Plex playback is not confirmed yet.',
         note: '' };
       case 'import_held': return { stage: 'Import needs attention',

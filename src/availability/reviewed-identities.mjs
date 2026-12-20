@@ -86,7 +86,16 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
     for (const {source} of references) {
       if (!sections.has(source.library)) return unknown;
       if (source.alternate && !index(source.anime)?.alternateIds?.includes(source.registered)) return unknown;
-      results.push(witness(source));
+      // A one-story review can converge to a direct provider match. Never
+      // reinterpret a multi-story component or accept a new physical copy.
+      let result = witness(source);
+      if (result.state !== 'available' && references.length === 1 &&
+          source.segments.length === 1 && !source.alternate &&
+          (source.anime !== anidbId || source.registered !== episodeId)) {
+        const direct = witness.corrected?.(source,anidbId,episodeId);
+        if (direct?.state === 'available') result = direct;
+      }
+      results.push(result);
     }
     if (!results.every(r=>r.state==='available')) {
       const replacement=witness.replacement?.(anidbId,episodeId,sections,independent);
@@ -99,9 +108,9 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
     const direct = results.every(r=>r.unique);
     return { state:'available', presentation:'alternate_card',
       verifiedAtMs:Math.min(...results.map(r=>r.verifiedAtMs)),
-      sources:references.map(({source:s},i)=>({file:s.file,anime:s.anime,registered:s.registered,
+      sources:references.map(({source:s},i)=>({file:s.file,anime:results[i].corrected ? anidbId : s.anime,registered:results[i].corrected ? episodeId : s.registered,
         library:s.library,part:results[i].part??s.part,rating:results[i].rating??s.rating})),
-      sourceTitles:[...new Set(references.map(r=>r.source.anime))],
+      sourceTitles:[...new Set(references.map((r,i)=>results[i].corrected ? anidbId : r.source.anime))],
       destinations:direct ? [{libraryId:references[0].source.library,
         keys:references.map((r,i)=>results[i].rating??r.source.rating)}] : [],
       labels:references.map(r=>r.label), grouped:references.some(r=>r.source.segments.length>1) };
@@ -193,6 +202,14 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
       if (!matches(lstatSync(livePhysical,{bigint:true})) || !matches(statSync(mapped[0],{bigint:true}))) return unknown;
       return {state:'available',unique:parts.length===1,verifiedAtMs:row.verified_ms,rating:row.rating_key,part:row.part_id,path:livePath};
     } catch { return unknown; }
+  };
+
+  const pairs = db.prepare('SELECT anidb_id,episode_id FROM shoko_inventory_pairs WHERE file_id=? LIMIT 2');
+  verify.corrected = (source,anime,registered) => {
+    const rows = pairs.all(source.file);
+    if (rows.length !== 1 || rows[0].anidb_id !== anime || rows[0].episode_id !== registered) return unknown;
+    const current = verify({...source,anime,registered});
+    return current.unique ? {...current,corrected:true} : unknown;
   };
 
   // A fresh, independently registered publication can stand on its own.

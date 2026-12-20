@@ -33,6 +33,8 @@ const REASONS = {
   active_or_unknown_sidecar: 'qBittorrent was still writing or its state was unknown',
   unrecognized_import_file: 'Shoko did not recognise an import file',
   unmatched_sidecar_evidence: 'qBittorrent and Shoko disagree about the files',
+  shoko_unrecognized_file: 'Download preserved. Check the episode identity in Shoko before linking it.',
+  shoko_rescan_unresolved: 'Automatic import did not confirm the episode. Check its library association.',
   unrecognized_shoko_file: 'Shoko did not recognise the file',
   missing_shoko_location: 'Shoko has no location for the file',
   shoko_location_mismatch: 'Shoko placed the file somewhere unexpected',

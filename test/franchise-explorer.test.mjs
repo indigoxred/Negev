@@ -236,3 +236,15 @@ test('pending related detail is retried, abandoned reads stop',async()=>{
  const cache=createRelatedDetailCache({shouldContinue:()=>active,read:async anidbId=>({anidbId,state:++n===1?'detail_pending':'details'})});
  await cache.get(1);assert.equal((await cache.get(1)).state,'details');active=false;await cache.get(2);assert.equal(n,2);
 });
+test('a successful late relation response cannot mutate a departed title',async()=>{
+  const explorer=createFranchiseExplorer({anidbId:42,title:'First'});
+  let live=true;
+  const result=await expandFranchiseBatch({explorer,shouldContinue:()=>live,read:async()=>{
+    live=false;
+    return {anidbId:42,state:'related_titles',completeness:'unproven',
+      items:[{anidbId:43,title:'Later',relation:'Sequel'}]};
+  }});
+  assert.equal(result.state,'cancelled');
+  assert.equal(explorer.items().length,1);
+  assert.equal(explorer.next().anidbId,42);
+});

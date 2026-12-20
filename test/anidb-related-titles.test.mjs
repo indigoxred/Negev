@@ -159,3 +159,17 @@ test('archive relations reject a mismatched title or malformed relationship', as
     assert.equal(result.state, 'unavailable');
   }
 });
+
+test('late successful second source completes the cached display without replaying providers',async()=>{
+  let calls=0,resolve;
+  const deferred=new Promise(r=>{resolve=r});
+  const value=id=>({state:'related_titles',anidbId:42,completeness:'unproven',
+    items:[{anidbId:id,title:'Story '+id,relation:'Sequel'}]});
+  const read=createCachedDisplayRelations({read:({onContinuation})=>readDisplayRelations({
+    mergeWaitMs:2,onContinuation,readLocal:async()=>{calls++;return value(43)},readArchive:()=>deferred})});
+  assert.equal((await read({anidbId:42})).incomplete,true);
+  resolve(value(44));
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual((await read({anidbId:42})).items.map(x=>x.anidbId),[43,44]);
+  assert.equal(calls,1);
+});

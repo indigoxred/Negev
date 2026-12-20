@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
+import { episodeRequestLabel } from '../src/web/public/detail-episode-rows.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openCompletionQueue } from '../src/acquisition/completion-queue.mjs';
@@ -212,6 +214,36 @@ test('pure move progress reads the move journal rather than legacy handoffs',
         state: 'import_unverified', targetCount: 1,
         privateVerifiedTargets: 1, activeAttempts: 1,
         reviewRequired: false, publicAvailability: 'unverified' });
+
+      const rescan = openShokoRescanLedger(dbPath);
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec("CREATE TABLE shoko_inventory_files(file_id INTEGER PRIMARY KEY,state TEXT); CREATE TABLE shoko_inventory_pairs(file_id INTEGER,anidb_id INTEGER,episode_id INTEGER)");
+        db.prepare("INSERT INTO shoko_rescan_files VALUES (?,'Movie.mkv',88,'observed',209,209)").run(attemptId);
+        function verify(state) {
+          assert.equal(progress.read(saved.requestId).state,state);
+          assert.equal(progress.episodeStates([{requestId:saved.requestId,episodeId:1001}]).get(1001)?.state,state);
+        }
+        verify('identifying');
+        db.exec("UPDATE shoko_rescan_files SET status='unresolved'");
+        verify('identification_review');
+        assert.match(episodeRequestLabel('identification_review'),/identification/);
+        assert.equal(progress.read(saved.requestId).manualRecovery,undefined);
+        const mixed = requestPresentation({...progress.read(saved.requestId),targetCount:2,
+          publicVerifiedTargets:1,publicAvailability:'verified_recently'},'series',{monitorFuture:true});
+        assert.equal(mixed.stage,'Partly available');
+        assert.match(mixed.note,/identif/);
+        db.exec("INSERT INTO shoko_inventory_files VALUES (88,'linked'); INSERT INTO shoko_inventory_pairs VALUES (88,42,1002)");
+        verify('identification_review');
+        db.exec('UPDATE shoko_inventory_pairs SET episode_id=1001');
+        verify('import_unverified');
+        assert.equal(progress.read(saved.requestId,{availableEpisodeIds:[1001]}).reviewRequired,false);
+        db.exec("DELETE FROM shoko_inventory_pairs; UPDATE shoko_inventory_files SET state='provisional'");
+        verify('identification_review');
+        const reopened=openRequestProgress(dbPath,{pureMode:true});
+        try { assert.equal(reopened.read(saved.requestId).state,'identification_review'); }
+        finally { reopened.close(); }
+      } finally {db.close();rescan.close();}
     } finally {
       progress.close(); moves.close(); acquisitions.close(); requests.close();
       await rm(root, { recursive: true, force: true });
