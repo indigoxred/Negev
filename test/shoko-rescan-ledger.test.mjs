@@ -447,3 +447,34 @@ test('old linked schema gains the event table without fabricating a historical d
 import { requestShokoFileRescan as sendRescan } from '../src/acquisition/request-shoko-file-rescan.mjs';
 for(const status of [200,503])test('HTTP rescan '+status+' observes again without double send after restart',async()=>{const x=await fixture();let ledger=x.rescan,linked=false,calls=0,clock=300209;try{const item=ledger.listDue({nowMs:clock})[0];const options={item,importRoot:path.join(x.root,'source','Negev'),shokoMount:{localRoot:x.root,appRoot:'/pure'},now:()=>clock,readQueue:async()=>({state:'queue_idle_unverified'}),readFile:async({sourcePath})=>{const index=x.files.findIndex(f=>sourcePath.endsWith(f.name));const f=x.files[index];return[{ID:81+index,Size:f.size,Locations:[{AbsolutePath:sourcePath,IsAccessible:true}],SeriesIDs:index===0&&!linked?[]:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:f.episodeIds[0]}]}]}]},rescan:async({fileId})=>{assert.equal(fileId,81);assert.equal(ledger.listEvents({attemptId:x.attemptId}).filter(e=>e.event==='dispatch').length,1);return sendRescan({baseUrl:'http://localhost',apiKey:'isolated',fileId,fetchImpl:async(url,options)=>{assert.equal(options.method,'POST');assert.equal(url.pathname,'/api/v3/File/81/Rescan');calls++;clock+=5;return new Response(null,{status})}})},verifyPlex:async({episodeId})=>({state:'available',fileId:81+episodeId-1001})};
 assert.equal((await processShokoRescan({...options,ledger,nowMs:clock})).state,'observed');clock=360209;assert.equal((await processShokoRescan({...options,ledger,nowMs:clock})).state,status===200?'rescan_requested':'rescan_unconfirmed');assert.equal(calls,1);ledger.close();ledger=openShokoRescanLedger(x.dbPath);linked=true;clock=420209;assert.equal((await processShokoRescan({...options,ledger,nowMs:clock})).state,'linked');assert.equal(calls,1);const events=ledger.listEvents({attemptId:x.attemptId}).filter(e=>e.fileName===x.files[0].name);assert.deepEqual(events.map(e=>e.event),['observed','dispatch',status===200?'accepted':'unconfirmed','linked']);assert.equal(events[2].observedMs,360214);assert.equal(events[3].observedMs,420209);}finally{ledger.close();x.moves.close();x.acquisition.close();await rm(x.root,{recursive:true,force:true})}});
+test('Admin hides a superseded recognition warning only while every original file has newer exact proof', async () => {
+  const saved = await fixture();
+  let reader;
+  try {
+    const { rescan, attemptId, files, dbPath } = saved;
+    for (const [i,file] of files.entries()) {
+      const item = { attemptId, fileName:file.name, fileId:81+i };
+      rescan.observeFile({...item, nowMs:300209});
+      rescan.beginDispatch({...item, nowMs:360210});
+      assert.equal(rescan.markUnresolved({...item, nowMs:400210}).state,'unresolved');
+    }
+    rescan.recordObservation({attemptId,state:'unresolved',reason:'shoko_unrecognized_file',nowMs:400211});
+    rescan.endAttempt({attemptId,review:true,nowMs:400211});
+    const events=rescan.listEvents({attemptId});
+    let last;
+    reader=openShokoRescanLedger(dbPath, {currentProof:({fileId,anidbId,episodeId})=>{
+      assert.equal(anidbId,42);
+      assert.equal(fileId,episodeId-1001+81);
+      return episodeId===1012 ? last : {state:'available',verifiedAtMs:410000};
+    }});
+    for (last of [undefined,{state:'unknown'},{state:'previously_available',verifiedAtMs:410000},
+      {state:'available',verifiedAtMs:400211}]) assert.equal(reader.listReviewNeeded().length,1);
+    last={state:'available',verifiedAtMs:410000};
+    assert.deepEqual(reader.listReviewNeeded({limit:1}),[]);
+    assert.equal(rescan.getAttemptStatus(attemptId),'review');
+    assert.deepEqual(rescan.listEvents({attemptId}),events);
+    last={state:'unknown'};
+    assert.equal(reader.listReviewNeeded().length,1);
+    assert.equal(rescan.listReviewNeeded().length,1);
+  } finally { reader?.close(); await saved.close(); }
+});
