@@ -31,3 +31,23 @@ test('User null ranges use full coverage consistently without claiming registrat
  assert.equal(candidate.releaseEvidence,'shoko_user_link');
  assert.deepEqual(episode.files[0].coverage,[{episodeId:1001,start:0,end:100}]);
 });
+
+test('an exact AniDB+User override is a playback association only',async()=>{
+ const f=file([0,100]);
+ f.Release.ProviderName='AniDB+User';
+ f.Release.Hashes.push({...f.Release.Hashes[0]});
+ const [episode,candidate]=await both(f);
+ assert.equal(episode.state,'ok');
+ assert.equal(candidate.releaseEvidence,'shoko_user_link');
+ assert.equal(candidate.anidbFileId,null);
+ for(const change of [{ID:null},{FileSize:122},{IsCorrupted:true},{Hashes:[]},
+    {Hashes:[...f.Release.Hashes,{Type:'ED2K',Value:'B'.repeat(32)}]},
+    {CrossReferences:[{...f.Release.CrossReferences[0],PercentageEnd:50}]}]){
+   const results=await both({...f,Release:{...f.Release,...change}});
+   assert.deepEqual(results.map(r=>r.state),['unavailable','unavailable']);
+ }
+ const strict=await readShokoEpisodeFiles({baseUrl:'http://shoko',apiKey:'synthetic',anidbId:42,
+   episodeId:1001,purpose:'first_time',fetchImpl:async()=>Response.json({
+     IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:[f]})});
+ assert.notEqual(strict.state,'ok');
+});

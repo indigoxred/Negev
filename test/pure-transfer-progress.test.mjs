@@ -60,3 +60,10 @@ test('Pure observation renews once after403 and retains only the new measured sa
 for(const change of[{category:'sonarr'},{path:'/unrelated'}])test('wrong ownership or staging cannot show another torrent progress '+JSON.stringify(change),async t=>{
  const x=await fixture(t);x.set(change);await x.tick();assert.equal(x.progress.read(x.requestId).transfer,undefined);assert.equal(x.pureMoves.getIntent(x.attemptId),null);
 });
+
+test('title row and member request agree when a zero-progress transfer waits for peers',async t=>{
+ const x=await fixture(t);x.set({state:'stalledDL',fraction:0});await x.tick();
+ const p=x.progress.read(x.requestId);
+ assert.equal(requestPresentation(p,'series',{nowMs:p.transfer.observedMs}).stage,'Waiting for peers');
+ assert.equal(x.progress.episodeStates([{requestId:x.requestId,episodeId:99}]).get(99).state,'waiting_peers');
+});

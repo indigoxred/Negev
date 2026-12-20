@@ -65,8 +65,25 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     processAttempt: sessionRunners.processStart, now });
   const completionWorker = createCompletionWorker({ queue: completionQueue,
     processAttempt: pureMode ? sessionRunners.processCompletion : withMediaRead(sessionRunners.processCompletion), now });
-  const publishWorker = createHandoffPublishWorker({ queue: publishQueue,
-    processAttempt: withMediaRead(sessionRunners.processPublish), now });
+  // Lend the locked publication lane to one small, untouched job at a
+  // file boundary. Same journal, byte pacer and signal. No nested batches.
+  const publish = withMediaRead(sessionRunners.processPublish);
+  const smallWorker = pureMode && createHandoffPublishWorker({ now,
+    queue: { claimNext: input => publishQueue.claimNext({...input, smallOnly:true}),
+      recordResult: input => publishQueue.recordResult(input) },
+    processAttempt: publish });
+  const publishWorker = createHandoffPublishWorker({ queue: publishQueue, now,
+    processAttempt: !pureMode ? publish : input => {
+      let remaining = 3;
+      return publish({...input, betweenFiles: async () => {
+        if (closed || !remaining || mediaRecoveryNeeded.publishes ||
+            (readinessGate && readinessGate()?.state !== 'ready')) return;
+        const result = await smallWorker.runOnce();
+        if (result.reason === 'queue_unavailable') mediaRecoveryNeeded.publishes = true;
+        if (result.state !== 'idle') remaining--;
+        if (result.state === 'held' || result.result?.state === 'held') remaining = 0;
+      }});
+    } });
   const active = new Set();
   let initialization;
   let recovery;

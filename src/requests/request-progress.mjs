@@ -105,7 +105,18 @@ export function openRequestProgress(dbPath, { now = Date.now,
   let transferCheck;
   let activeCompletionCheck;
   let activeRequestCheck;
-  let activePublishHold;
+  let activePublishHold, publicationPhase;
+  function currentPublication(requestId, availableIds) {
+    if (!pureMode || !hasPublishChecks.get()) return null;
+    publicationPhase ??= db.prepare(`SELECT MAX(CASE WHEN h.status='publish_unknown' THEN 3
+      WHEN p.attempt_id IS NULL THEN 1 WHEN p.state IS NULL THEN 2 ELSE 0 END) phase
+      FROM acquisition_attempts a JOIN pure_move_intents h ON h.attempt_id=a.id
+      LEFT JOIN pure_move_publish_checks p ON p.attempt_id=a.id
+      WHERE a.request_id=? AND h.status IN ('prepared','publish_unknown')
+      AND EXISTS(SELECT 1 FROM acquisition_target_claims c WHERE c.active=1 AND c.attempt_id=a.id
+        AND c.episode_id NOT IN (SELECT value FROM json_each(?)))`);
+    return [null,'queued','verifying','publishing'][publicationPhase.get(requestId,availableIds).phase];
+  }
   const authRetryReason = (reason) => ['provider_http_403',
     'authentication_backoff', 'authentication_unavailable'].includes(reason);
   let suspensionCheck;
@@ -250,8 +261,8 @@ export function openRequestProgress(dbPath, { now = Date.now,
         SELECT json_extract(value,'$.requestId') req,json_extract(value,'$.episodeId') ep FROM json_each(?)
       ) SELECT req,ep,r.monitor_future,r.watch_closed,a.id attempt,s.status started,h.status handoff,
         ${search ? 'q.reason searched,q.state search_state,q.request_id checked,' : ''}
-        ${transfer ? 'd.reason download,d.checked_ms observed,d.progress_bp progress,' : ''}
-        ${publish ? 'p.state publication,p.reason held,p.next_due_ms due,p.detail_reason detail,' : ''}
+        ${transfer ? 'd.reason download,d.checked_ms observed,d.progress_bp progress,d.transfer_state transfer,' : ''}
+        ${publish ? 'p.attempt_id publishing,p.state publication,p.reason held,p.next_due_ms due,p.detail_reason detail,' : ''}
         ${publish && pureMode ? `EXISTS(SELECT 1 FROM json_each(h.manifest_json,
           '$.files['||coalesce(p.file_index,0)||'].episodeIds') WHERE value=ep
           AND (p.file_index IS NOT NULL OR json_array_length(h.manifest_json,'$.files')=1))` : '0'} exact_file,
@@ -280,9 +291,12 @@ export function openRequestProgress(dbPath, { now = Date.now,
           const stage = published.get(row.req+':'+row.ep);
           if (!stage && (!row.monitor_future || row.watch_closed)) continue;
           state=stageNames[stage] ?? 'import_unverified';
-        } else if (row.handoff) state='private_verification';
+        } else if (row.handoff==='publish_unknown') state='publishing';
+        else if (row.handoff==='prepared' && publish && !row.publishing) state='verification_queued';
+        else if (row.handoff) state='private_verification';
         else if (row.started) state=row.download==='incomplete' && row.progress!==null &&
-          row.observed<=checked && row.observed>checked-900000 ? 'downloading' : 'download_unverified';
+          row.observed<=checked && row.observed>checked-900000 ?
+          ({stalled:'waiting_peers',queued:'download_queued',paused:'download_paused'}[row.transfer] ?? 'downloading') : 'download_unverified';
         else if (row.attempt) state='release_preparing';
         else if (row.checked && row.search_state===null) state='searching';
         else if (['no_safe_release','no_release_candidates'].includes(row.searched)) state='waiting_release';
@@ -406,7 +420,9 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
         state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
         db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
-      return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
+      const publicationStage = ['private_copy_recorded','partial_private_copy'].includes(state)
+        ? currentPublication(requestId,availableIdsJson) : null;
+      return { state, ...(publicationStage ? {publicationStage} : {}), targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
         ...(exhausted ? {manualRecovery:true} : {}),
