@@ -8,7 +8,7 @@ const held = (reason) => ({ state: 'held', reason });
 
 // Reconcile exact published manifests for existing active requests too.
 // Retired or released attempts must never be replayed.
-export function openShokoRescanLedger(dbPath) {
+export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:') {
     throw new TypeError('Durable Shoko rescan path required');
   }
@@ -104,6 +104,25 @@ export function openShokoRescanLedger(dbPath) {
       AND EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.attempt_id AND c.active=1)
       AND NOT EXISTS (SELECT 1 FROM acquisition_retirements x WHERE x.attempt_id=a.attempt_id)
     ORDER BY a.attempt_id LIMIT ?`);
+  // Presentation only. A later association must cover this exact publication,
+  // not a different copy that happens to satisfy the member's request.
+  function resolvedRecognition({ attemptId, anidbId, reason, observedMs }) {
+    if (!currentProof || !['shoko_unrecognized_file', 'shoko_metadata_missing',
+      'registration_unconfirmed'].includes(reason)) return false;
+    try {
+      const { files } = JSON.parse(eligible.get(attemptId).manifestJson);
+      const videos = files.filter(file => file.scope !== 'bonus' && Array.isArray(file.episodeIds));
+      return videos.length > 0 && videos.length <= MAX_ACQUISITION_VIDEOS && videos.every(file => {
+        const witness = fileRow.get(attemptId, file.name);
+        if (!validId(witness?.fileId) || !file.episodeIds.length) return false;
+        return file.episodeIds.every(episodeId => {
+          const proof = currentProof({ anidbId, episodeId, fileId: witness.fileId });
+          return proof?.state === 'available' && validTime(proof.verifiedAtMs) &&
+            proof.verifiedAtMs > Math.max(observedMs, witness.updatedMs);
+        });
+      });
+    } catch { return false; }
+  }
   const insertFile = db.prepare(`INSERT INTO shoko_rescan_files
     (attempt_id,file_name,file_id,status,first_seen_ms,updated_ms)
     VALUES (?,?,?,'observed',?,?)`);
@@ -211,7 +230,18 @@ export function openShokoRescanLedger(dbPath) {
     listReviewNeeded({ afterAttemptId = 0, limit = 20 } = {}) {
       if (!validTime(afterAttemptId) || !Number.isSafeInteger(limit) ||
           limit < 1 || limit > 21) throw new TypeError('Invalid rescan review');
-      return reviewRows.all(afterAttemptId, limit);
+      const visible = [];
+      // Filter before the page boundary so resolved rows cannot hide later holds.
+      while (visible.length < limit) {
+        const rows = reviewRows.all(afterAttemptId, limit);
+        for (const row of rows) {
+          if (!resolvedRecognition(row)) visible.push(row);
+          if (visible.length === limit) return visible;
+        }
+        if (rows.length < limit) break;
+        afterAttemptId = rows.at(-1).attemptId;
+      }
+      return visible;
     },
     getFile(attemptId, fileName) {
       if (!validId(attemptId) || typeof fileName !== 'string') {

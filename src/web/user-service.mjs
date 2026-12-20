@@ -274,7 +274,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     handoffs = openHandoffLedger(dbPath);
     if (acquisition?.pureMode === true) pureMoves = openPureMoveLedger(dbPath);
     if (pureMoves) recognitionRecoveries = openRecognitionRecoveryLedger(dbPath,{finishOnly:true});
-    if (pureMoves) shokoRescans = openShokoRescanLedger(dbPath);
+    if (pureMoves) shokoRescans = openShokoRescanLedger(dbPath, {
+      currentProof: target => fileProofs?.getCurrent(target),
+    });
     publishReview = openHandoffPublishQueue(dbPath,
       { pureMode: acquisition?.pureMode === true });
     startReview = openStartQueue(dbPath);
