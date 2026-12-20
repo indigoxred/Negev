@@ -23,6 +23,37 @@ export function openRequestProgress(dbPath, { now = Date.now,
       }
     }
   } catch (error) { db.close(); throw error; }
+  // Only the live association can supersede a terminal recognition event.
+  // This is presentation evidence. Neither a rescan nor a match is playback.
+  const hasRecognition = db.prepare(`SELECT count(*) AS n FROM sqlite_master
+    WHERE type='table' AND name IN ('shoko_rescan_files','shoko_inventory_files','shoko_inventory_pairs')`);
+  let recognition;
+  function publishedStages(requestIds, playable = []) {
+    const stages = new Map();
+    if (!requestIds.length || !pureMode || (!recognition && hasRecognition.get().n !== 3)) return stages;
+    recognition ??= db.prepare(`SELECT a.request_id req,c.episode_id ep,
+        max(CASE WHEN i.state='linked' AND e.episode_id IS NOT NULL THEN 1
+          WHEN f.status='unresolved' OR i.state='linked' THEN 3
+          WHEN f.status='linked' AND i.file_id IS NULL THEN 1
+          ELSE 2 END) stage
+      FROM acquisition_attempts a JOIN acquisition_target_claims c
+        ON c.attempt_id=a.id AND c.active=1
+      JOIN pure_move_intents m ON m.attempt_id=a.id AND m.status='published_observed'
+      JOIN json_each(m.manifest_json,'$.files') b
+      JOIN shoko_rescan_files f ON f.attempt_id=a.id AND f.file_name=json_extract(b.value,'$.name')
+      LEFT JOIN shoko_inventory_files i ON i.file_id=f.file_id
+      LEFT JOIN shoko_inventory_pairs e ON e.file_id=f.file_id
+        AND e.anidb_id=c.anidb_id AND e.episode_id=c.episode_id
+      WHERE a.request_id IN (SELECT value FROM json_each(?))
+        AND c.episode_id NOT IN (SELECT value FROM json_each(?))
+        AND c.episode_id IN (SELECT value FROM json_each(b.value,'$.episodeIds'))
+      GROUP BY a.request_id,c.episode_id`);
+    for (const row of recognition.all(JSON.stringify(requestIds), JSON.stringify(playable))) {
+      stages.set(row.req+':'+row.ep,row.stage);
+    }
+    return stages;
+  }
+  const stageNames = [null,'import_unverified','identifying','identification_review'];
   const request = db.prepare(`SELECT r.id,COUNT(rt.target_id) AS target_count
     FROM requests r LEFT JOIN request_targets rt ON rt.request_id=r.id
     WHERE r.id=? GROUP BY r.id`);
@@ -237,6 +268,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         ${publish ? 'LEFT JOIN '+publishTable+' p ON p.attempt_id=a.id' : ''}
         ${transfer ? 'LEFT JOIN '+completionTable+' d ON d.attempt_id=a.id' : ''}
         WHERE retired.attempt_id IS NULL AND released.attempt_id IS NULL`).all(JSON.stringify(targets));
+      const published = publishedStages([...new Set(rows.filter(row=>row.handoff==='published_observed').map(row=>row.req))]);
       for (const row of rows) {
         if (row.searched==='request_fully_available' && (!row.monitor_future || row.watch_closed)) continue;
         let state = 'saved';
@@ -245,8 +277,9 @@ export function openRequestProgress(dbPath, { now = Date.now,
             row.detail==='registry_no_matching_digest' && row.exact_file) state='import_identity_waiting';
         else if (row.handoff==='published_observed') {
           // Historical publication is not a new claim on a missing episode.
-          if (!row.monitor_future || row.watch_closed) continue;
-          state='import_unverified';
+          const stage = published.get(row.req+':'+row.ep);
+          if (!stage && (!row.monitor_future || row.watch_closed)) continue;
+          state=stageNames[stage] ?? 'import_unverified';
         } else if (row.handoff) state='private_verification';
         else if (row.started) state=row.download==='incomplete' && row.progress!==null &&
           row.observed<=checked && row.observed>checked-900000 ? 'downloading' : 'download_unverified';
@@ -313,7 +346,10 @@ export function openRequestProgress(dbPath, { now = Date.now,
       else if (ownerReviewPending) state = 'owner_review_pending';
       else if (publishHold) state = publishHold;
       else if (pendingPrivateTargets > 0) {
-        state = privateVerifiedTargets >= item.target_count &&
+        const stage = summary.pending_published
+          ? Math.max(0,...publishedStages([requestId],availableEpisodeIds).values()) : 0;
+        if (stage) state=stageNames[stage];
+        else state = privateVerifiedTargets >= item.target_count &&
           summary.pending_published
           ? 'import_unverified' :
           privateVerifiedTargets >= item.target_count
@@ -372,7 +408,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
       return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
-        reviewRequired, publicAvailability: 'unverified',
+        reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
         ...(exhausted ? {manualRecovery:true} : {}),
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
           ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true,...(seedWait?{seedWait:true}:{})}:{}),

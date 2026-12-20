@@ -1028,7 +1028,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         regularCoverage: cachedRegularCoverage({index:libraryCardIndex(anidbId),verifiedIds:ids,asOf:today()}) };
     };
     const cachedDisplayRelations = createCachedDisplayRelations({ now,
-      read: ({ anidbId }) => readDisplayRelations({
+      read: ({ anidbId, onContinuation }) => readDisplayRelations({ onContinuation,
         readLocal: () => metadata.run(() => readAniDbRelatedTitles({
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, anidbId, fetchImpl,
           timeoutMs: 4_000,

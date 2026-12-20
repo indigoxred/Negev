@@ -205,7 +205,7 @@ export function createDetailRelated({
           result.state === 'rate_limited'
             ? 'Related titles are temporarily rate limited. Try again in about a minute.'
             : result.state === 'temporarily_unavailable'
-            ? 'Related titles are temporarily unavailable. Try again shortly.'
+            ? 'Some related titles could not load. Try again to check for more.'
             : result.state === 'root_unavailable'
             ? 'Related titles could not be loaded. Try again or search for another installment.'
             : 'Some relationships could not be loaded. You can open that title directly or continue exploring.';

@@ -34,7 +34,15 @@ async function lateWatch({el,row,set,refresh,wait,advance,detail,posts}){
   state='downloading';
   advance();advance();advance();advance();advance();refresh();
   await wait('episode-only status change',()=>list()?.textContent.includes('Downloading'));
-  return {before,after:list().textContent,links,posts:posts(),
+  const after=list().textContent;
+  for (const [step,label] of [['identifying','awaiting episode identification'],
+    ['identification_review','identification needs attention'],['import_unverified','Waiting for Plex verification']]) {
+    state=step;
+    for(let i=0;i<5;i++) advance();
+    refresh();
+    await wait(step,()=>list()?.textContent.includes(label));
+  }
+  return {before,after,links,posts:posts(),
     trace:JSON.parse(el('.availability-evidence').dataset.availabilityHistory)};
 }
 const browser=findTestBrowser();

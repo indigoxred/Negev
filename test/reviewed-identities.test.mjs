@@ -112,6 +112,18 @@ test('real proof join after restart, modified physical identity, ambiguity and c
    UPDATE file_availability_proofs SET rating_key=909,part_id=909`);
   set([[909,7,'/public/1-new',null,null,null,key,null,null,null,999,false]]);
   assert.deepEqual(result().destinations,[{libraryId:10,keys:[909]}]);
+  // A supported link now agrees directly with the reviewed story.
+  db.exec('DELETE FROM shoko_inventory_pairs');
+  assert.equal(result().state,'unknown');
+  db.exec('INSERT INTO shoko_inventory_pairs VALUES(1,2,101)');
+  assert.equal(result().state,'unknown','Relay and Plex proof still stale');
+  db.exec('UPDATE file_availability_proofs SET anidb_id=2,episode_id=101');
+  db.close();db=new DatabaseSync(dbPath);v=open();
+  assert.deepEqual(result().destinations,[{libraryId:10,keys:[909]}]);
+  assert.equal(result().sources[0].registered,101);
+  db.exec('INSERT INTO shoko_inventory_pairs VALUES(1,2,102)');
+  assert.equal(result().state,'unknown','ambiguous reassociation');
+  db.exec('DELETE FROM shoko_inventory_pairs;INSERT INTO shoko_inventory_pairs VALUES(1,1,1);UPDATE file_availability_proofs SET anidb_id=1,episode_id=1');
   renameSync(path+'-new',path);
   db.exec(`UPDATE shoko_inventory_file_hints SET paths_json='["/public/1"]';
    UPDATE plex_card_observations SET rating_key=501;

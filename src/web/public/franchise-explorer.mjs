@@ -140,6 +140,8 @@ export async function expandFranchiseBatch({ explorer, read, maxReads = 8,
       failures++;
       continue;
     }
+    if (!shouldContinue()) return { state:'cancelled',reads,
+      added:explorer.items().length-before,failures,hasMore:true };
     if (response?.state === 'unavailable') {
       return { state: 'temporarily_unavailable', reads,
         added: explorer.items().length - before,

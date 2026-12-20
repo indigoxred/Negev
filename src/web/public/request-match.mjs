@@ -17,7 +17,7 @@ export function matchesRequest(item,filter){
     case 'registration':return !cancelled&&p.state==='import_identity_waiting';
     case 'attention':return !cancelled&&(p.reviewRequired||p.state==='review_needed');
     case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
-    case 'processing':return !cancelled&&!ready&&(/private|import|identity/.test(p.state)||p.completionChecking);
+    case 'processing':return !cancelled&&!ready&&(/private|import|identif|identity/.test(p.state)||p.completionChecking);
     case 'pending':return requestHasPendingAcquisition(item);
     default:return true;
   }
