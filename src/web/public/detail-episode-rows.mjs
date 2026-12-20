@@ -5,6 +5,8 @@ const labels = {
   identifying:'Downloaded — awaiting episode identification',
   identification_review:'Downloaded — episode identification needs attention',
   import_unverified:'Waiting for Plex verification', download_unverified:'Checking download',
+  waiting_peers:'Waiting for peers', download_queued:'Download queued', download_paused:'Download paused',
+  verification_queued:'Queued for verification', publishing:'Publishing to library',
   downloading:'Downloading', release_preparing:'Preparing download', searching:'Searching',
   waiting_release:'Awaiting a suitable release', review_needed:'Needs review',
 };

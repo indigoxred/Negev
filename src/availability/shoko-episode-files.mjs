@@ -5,7 +5,7 @@ import { readLocalFileRanges } from './shoko-file-ranges.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { evaluatePreview } from '../identity/evaluate-preview.mjs';
 import { exactShokoOfflineLink } from './shoko-offline-link.mjs';
-import { normalizeShokoCoverage } from './shoko-coverage.mjs';
+import { correctedLocalLink, normalizeShokoCoverage } from './shoko-coverage.mjs';
 
 const unavailable = () => ({ state: 'unavailable' });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -218,7 +218,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
     let identity = evaluatePreview({ status: 200, release },
       { ed2k, size: file.Size, animeId: anidbId, episodeIds });
     if (identity.state !== 'accepted' && purpose === 'availability' &&
-        file.Release.ProviderName === 'User' && file.Release.ID == null) {
+        ((file.Release.ProviderName === 'User' && file.Release.ID == null) || correctedLocalLink(file))) {
       const coverage = normalizeShokoCoverage(release.CrossReferences);
       if (coverage) identity = { state: 'accepted', fileId: null,
         coverage, releaseEvidence: 'shoko_user_link' };

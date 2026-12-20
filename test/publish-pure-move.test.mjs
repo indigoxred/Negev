@@ -435,3 +435,15 @@ test('authoritative full coverage supplies the recovery digest to publication',a
     assert.equal(result.state,'published_observed');
     assert.deepEqual(captured,[{name:'Show/01.mkv',ed2k:ed2kBuffer(Buffer.from('abc'))}]);
   }));
+
+test('a private season yields between files without publishing a partial tree',async()=>{
+ await withPrepared(async({ledger,holdingRoot,importRoot,row})=>{
+   const order=[];
+   const result=await publishPureMove({attemptId:7,ledger,holdingRoot,importRoot,nowMs:100,
+     verifyMainIdentity:true,checkMedia:async({file})=>{order.push(file.name);return null;},
+     readExtraIdentity:async()=>({state:'held',reason:'registry_no_matching_digest'}),
+     betweenFiles:async()=>{assert.equal(row.status,'prepared');order.push('single');}});
+   assert.equal(result.state,'published_observed');
+   assert.deepEqual(order,['Show/01.mkv','single','Show/02.mkv']);
+ },[{name:'Show/02.mkv',size:3,episodeIds:[1002]}]);
+});

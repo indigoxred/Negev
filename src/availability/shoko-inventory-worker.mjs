@@ -474,6 +474,26 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
   }
   return {
     getProviderRevision,
+    // Older workers could deliver a reassociation without scheduling the
+    // file itself. Resume only recent, still-current pairs. Never replay an
+    // invalidation or infer absence from a journal row.
+    recentRelinks(nowMs) {
+      const proofs = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_availability_proofs'").get();
+      return db.prepare(`WITH recent AS MATERIALIZED (
+        SELECT file_id, observed_ms, before_json, after_json, delivered
+        FROM shoko_file_change_events ORDER BY id DESC LIMIT 256
+      ) SELECT r.file_id fileId, MAX(r.observed_ms) observedMs
+        FROM recent r JOIN shoko_inventory_files f USING(file_id)
+        WHERE delivered=1 AND r.observed_ms BETWEEN ? AND ? AND f.state='linked'
+          AND json_valid(before_json) AND json_valid(after_json)
+          AND json_extract(before_json,'$.state')='linked'
+          AND json_extract(after_json,'$.state')='linked'
+          AND json_extract(after_json,'$.pairs')=f.pairs_json
+          AND json_extract(before_json,'$.pairs')<>f.pairs_json
+          ${proofs ? 'AND NOT EXISTS (SELECT 1 FROM file_availability_proofs p WHERE p.file_id=r.file_id)' : ''}
+        GROUP BY r.file_id ORDER BY observedMs DESC LIMIT 32`).all(nowMs-86400000,nowMs)
+        .map(row=>({...row}));
+    },
     physicalRenewal:(plex,now)=>physicalRenewal({db,plex,now,invalidate:invalidateProvenFile}),
     recordIntervals(candidate,source){
       const row=find.get(candidate.fileId);

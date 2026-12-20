@@ -477,7 +477,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           if (saved.state==='stale_card') throw new Error('Card revision changed while reading');
           return card;
         };
-        const result=await observeFileCandidateTarget({ candidate, target,
+        const observe = () => observeFileCandidateTarget({ candidate, target,
           rereadSplit:({result,episode,splitTarget}) => {
             // Discovery retains its ten-card limit. Allow up to eight separate
             // exact confirmations across this worker turn for split proofs.
@@ -507,6 +507,48 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
               readExactCandidate:readBudgetedFile('gapSourceReads'),checkOmissions:false});
             return episode;
           } });
+        let result = await observe();
+        // Reassociated media often keeps its original addedAt. Use one exact
+        // GUID per background turn, never a negative library inference.
+        if (guidProbe && budget && target?.kind === 'series' && candidate?.state === 'candidate' &&
+            !shared.guidLookups &&
+            result.state === 'unknown' && shared.cardReads < 8 &&
+            !['source_generation_changed','read_budget_exhausted'].includes(result.reason)) {
+          const identity = candidate.identities?.find(pair => pair.anidbId === target.anidbId &&
+            pair.episodeId === target.episodeId);
+          if (validId(identity?.shokoEpisodeId)) {
+            shared.guidLookups = 1;
+            const guid = 'tv.plex.agents.custom.shoko://episode/e' + identity.shokoEpisodeId;
+            let indexed = false;
+            for (const libraryId of publicSections.episode) {
+              if (shared.cardReads >= 8) break;
+              shared.cardReads++;
+              const found = await readPlexGuidCards({baseUrl:plexBaseUrl,token:plexToken,
+                libraryId,kind:'episode',guid,fetchImpl});
+              if (found.state !== 'cards' || !found.complete) break;
+              for (const {ratingKey} of found.cards) {
+                if (shared.cardReads >= 8 || shared.physicalProbes >= 63) break;
+                const input = {libraryId,ratingKey,expectedType:'episode'};
+                const read = beginExactCardRead(bound,input,exactVersion);
+                if (read.expectedRevision) continue;
+                shared.cardReads++;
+                const card = await readCardForIndex(input,undefined,fetchImpl,{
+                  shouldProbe: part => {
+                    if (part.size !== candidate.size || shared.physicalProbes >= 63) return false;
+                    shared.physicalProbes++;
+                    return true;
+                  }});
+                if (card.state !== 'ok' || !card.complete || !card.parts.some(part =>
+                    part.itemGuid === guid && part.candidateKey && part.size === candidate.size)) continue;
+                if (!sameScope(generation)) return changedCard();
+                const saved = bound.recordCard({...read,parts:card.parts});
+                if (saved.state === 'recorded_card') indexed = true;
+              }
+            }
+            // Only the normal verifier can grant a proof. It rereads the card.
+            if (indexed) result = await observe();
+          }
+        }
         if (result.proof?.splitEpisode && bound.splitCandidatesChanged(result.proof.parts,exactVersion)) {
           return sourceGenerationChanged();
         }

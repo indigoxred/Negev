@@ -35,3 +35,22 @@ export function localRangeRelease(file, anidbId) {
   return {...file.Release,CrossReferences:refs.map(ref=>ref.PercentageStart===0 && ref.PercentageEnd===0
     ? {...ref,PercentageStart:ranges.get(ref.AnidbEpisodeID).start,PercentageEnd:ranges.get(ref.AnidbEpisodeID).end} : ref)};
 }
+
+// A Shoko user correction can retain the original registration envelope.
+// Treat only its exact, locally corroborated story as a playback link.
+// Never export this as a registered release or use it for acquisition.
+export function correctedLocalLink(file) {
+  const release = file.Release;
+  if (release?.ProviderName !== 'AniDB+User' || release.IsCorrupted !== false ||
+      release.FileSize !== file.Size || !Array.isArray(file.Hashes) ||
+      !Array.isArray(release.Hashes) || !Array.isArray(release.CrossReferences) ||
+      release.CrossReferences.length !== 1) return false;
+  const [ref] = release.CrossReferences;
+  const hashes = list => list.filter(h => h?.Type === 'ED2K').map(h => h.Value);
+  const local = hashes(file.Hashes), registered = hashes(release.Hashes);
+  return Number.isSafeInteger(ref?.AnidbAnimeID) && ref.AnidbAnimeID > 0 &&
+    ref.PercentageStart === 0 && ref.PercentageEnd === 100 &&
+    typeof local[0] === 'string' && /^[A-F0-9]{32}$/.test(local[0]) && registered.length > 0 &&
+    [...local, ...registered].every(hash => hash === local[0]) &&
+    release.ID === 'anidb://' + local[0] + '+' + file.Size;
+}

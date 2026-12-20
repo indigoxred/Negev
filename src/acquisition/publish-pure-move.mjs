@@ -80,7 +80,7 @@ async function pathStatus(target) {
 // The journal is already prepared and all selected files live in private
 // holding. A whole-directory rename is the only watched-folder mutation.
 // If a crash follows rename, the exact destination tree resolves the outcome.
-export async function publishPureMove({ attemptId, ledger, holdingRoot,
+export async function publishPureMove({ attemptId, betweenFiles, ledger, holdingRoot,
   importRoot, nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal,
   readExtraIdentity, verifyMainIdentity = false, getEd2kMode, checkMedia } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -170,6 +170,7 @@ export async function publishPureMove({ attemptId, ledger, holdingRoot,
   const witnesses = [];
   const registrations = [];
   for (const file of checkedFiles) {
+    if (witnesses.length && betweenFiles && !signal?.aborted) await betweenFiles();
     const identify = result => manifest.files.length===1 ? result :
       {...result,fileIndex:manifest.files.indexOf(file)};
     const fileHold = (...args) => identify(held(...args));

@@ -349,6 +349,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       fileProofs = openFileProofLedger(dbPath, {
         positiveLifetimeMs: fileProofLifetimeMs, now, evidenceTrusted: () => plexObserver?.isScopeCurrent() === true });
     }
+    if (fileCursor && fileProofs) {
+      for (const change of inventory.recentRelinks(now())) fileCursor.prioritizeFile(change);
+    }
     if (fileProofs) reviewed = loadIdentityInstallation(dbPath,{
       index: id => rawLibraryCardIndex(id), sections:new Set(plex.publicSections.episode),
       trusted:()=>plexObserver?.isScopeCurrent() === true, witness:fileProofs.reviewedWitness(plex) });
@@ -366,8 +369,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       ? readAcquisitionAvailability({ ...acquisitionCoverage, target, nowMs }) : null;
     const enqueueChangedFile = ({ before, after, affectedPairs, observedMs,
       priority = 'reconcile' }) => {
-      if (priority === 'event' && after?.state === 'linked' &&
-          after.pairs?.length) {
+      if (after?.state === 'linked' && after.pairs?.length &&
+          (priority === 'event' || before?.pairs?.length && after.pairs.some(pair =>
+            !before.pairs.some(old => old.anidbId === pair.anidbId && old.episodeId === pair.episodeId)))) {
         recentImportUntilMs = Math.max(recentImportUntilMs,
           observedMs + 10 * 60_000);
         fileCursor?.prioritizeFile({ fileId: after.fileId, observedMs });

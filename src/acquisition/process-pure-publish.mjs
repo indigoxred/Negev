@@ -7,7 +7,7 @@ import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('acquisition/process-pure-publish');
 
-export async function processPurePublish({ attemptId, nowMs, pureMoves,
+export async function processPurePublish({ attemptId, betweenFiles, nowMs, pureMoves,
   stagingHostPath, holdingRoot, importRoot, target, shokoMount, readEpisode, readPacer, ed2kMode, signal,
   readExtraIdentity, verifyMainIdentity, getEd2kMode, checkMedia,
   prepare = preparePureMove, publish = publishPureMove,
@@ -40,7 +40,7 @@ export async function processPurePublish({ attemptId, nowMs, pureMoves,
     const saved = pureMoves.markPrepared({ attemptId, nowMs });
     if (saved?.state !== 'prepared') return held('move_outcome_unknown');
   }
-  const input = { attemptId, ledger: pureMoves, holdingRoot, importRoot, nowMs,
+  const input = { attemptId, ...(betweenFiles ? {betweenFiles} : {}), ledger: pureMoves, holdingRoot, importRoot, nowMs,
     ...(readPacer ? { readPacer } : {}), ...(ed2kMode ? { ed2kMode } : {}), ...(signal ? { signal } : {}),
     ...(verifyMainIdentity ? { verifyMainIdentity } : {}), ...(readExtraIdentity ? { readExtraIdentity } : {}),
     ...(checkMedia ? {checkMedia} : {}), ...(getEd2kMode ? { getEd2kMode } : {}) };

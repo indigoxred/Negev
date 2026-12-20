@@ -660,3 +660,52 @@ test('scope lease expiring mid-read preserves prior title proof and retries',asy
     assert.equal(ledger.getProgress({anidbId:42,nowMs:clock}).state,'done');
   }finally{ledger.close();service.close();}
 });
+
+test('background file reconciliation finds a replacement by exact GUID outside recent pages after restart',async()=>{
+ const {config}=await fixture();
+ const candidate={state:'candidate',fileId:51,size:5,anidbFileId:null,releaseEvidence:'shoko_user_link',
+   pairs:[{anidbId:42,episodeId:1001}],identities:[{anidbId:42,episodeId:1001,
+     shokoSeriesId:99,shokoEpisodeId:555,tmdbMovieIds:[]}],sourcePaths:['/pure/Anime/one.mkv']};
+ const target={anidbId:42,episodeId:1001,kind:'series'};
+ const roster=Array.from({length:15066},(_,i)=>i===13075?500:20000+i);
+ let lookups=0,ready=false;
+ const old=openPlexCardIndex(config.dbPath);
+ old.recordCard({libraryId:102,ratingKey:499,kind:'episode',observedMs:50,parts:[{
+    libraryId:102,partId:899,size:5,plexPath:'/source-pure/Anime/old.mkv',
+    itemGuid:'tv.plex.agents.custom.shoko://episode/e554',showGuid:'tv.plex.agents.custom.shoko://show/99'}]});
+ old.close();
+ const fetchImpl=async (url,options)=>{
+   if(url.pathname.endsWith('/all')){
+     if(url.searchParams.has('guid')){
+       lookups++;
+       assert.equal(url.searchParams.get('guid'),'tv.plex.agents.custom.shoko://episode/e555');
+       if(!ready)return new Response(null,{status:503});
+     }else{
+       const offset=Number(options.headers['X-Plex-Container-Start']);
+       roster.unshift(50000+roster.length);
+       return Response.json({MediaContainer:{librarySectionID:102,offset,totalSize:roster.length,size:5,
+         Metadata:roster.slice(offset,offset+5).map(key=>({ratingKey:String(key),type:'episode',librarySectionID:102}))}});
+     }
+   }
+   return config.fetchImpl(url);
+ };
+ const open=()=>createPlexAvailabilityService({...config,guidProbe:true,fetchImpl});
+ let service=open();
+ try{
+   await service.tick({libraryId:102,kind:'episode'});
+   for (const offset of [0,5,10]) await service.scanRecent({libraryId:102,kind:'episode',offset});
+   assert.ok(roster.indexOf(500)>13075);
+   const budget={cardReads:0,physicalProbes:0};
+   for(let i=0;i<2;i++)assert.notEqual((await service.observeFileCandidate({candidate,target,budget})).state,'available');
+   assert.equal(lookups,1);
+   service.close();ready=true;service=open();
+   const next={cardReads:0,physicalProbes:0};
+   const result=await service.observeFileCandidate({candidate,target,budget:next});
+   assert.equal(result.state,'available',JSON.stringify(result));
+   assert.equal(result.proof.ratingKey,500);
+   assert.equal(result.proof.partId,900);
+   assert.ok(next.cardReads<=10&&next.physicalProbes<=64);
+   assert.equal((await service.observeFileCandidate({candidate,target,budget:next})).state,'available');
+   assert.equal(lookups,2);
+ }finally{service.close();}
+});

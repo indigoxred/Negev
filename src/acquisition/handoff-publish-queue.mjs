@@ -115,6 +115,9 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false, advisoryRegi
       hold.request_id IS NULL AND
       (c.attempt_id IS NULL OR ${obsoleteWait} OR
         (c.state IN ('held','publish_unknown') AND c.next_due_ms<=?))
+      ${pureMode ? `AND (?=0 OR (h.status='prepared' AND c.attempt_id IS NULL
+        AND json_array_length(h.manifest_json,'$.files')=1
+        AND json_extract(h.manifest_json,'$.files[0].size') BETWEEN 1 AND 2147483648))` : ''}
     ORDER BY h.attempt_id LIMIT 1`);
   const claim = db.prepare(`INSERT INTO ${checksTable}
     (attempt_id,version,state,reason,checked_ms,next_due_ms)
@@ -175,10 +178,10 @@ export function openHandoffPublishQueue(dbPath, { pureMode = false, advisoryRegi
         extraWhere: `AND reason<>'private_replaced' AND attempt_id IN (SELECT attempt_id FROM ${handoffTable}
           WHERE status IN (${pureMode ? "'moving'," : ''}'prepared','publish_unknown'))` });
     },
-    claimNext({ nowMs = Date.now() } = {}) {
+    claimNext({ nowMs = Date.now(), smallOnly = false } = {}) {
       if (!validTime(nowMs)) throw new TypeError('Invalid publish clock');
       return transact(() => {
-        const row = next.get(nowMs);
+        const row = pureMode ? next.get(nowMs, smallOnly ? 1 : 0) : next.get(nowMs);
         if (!row) return { state: 'idle' };
         claim.run(row.attemptId);
         return { state: 'claimed', attemptId: row.attemptId,

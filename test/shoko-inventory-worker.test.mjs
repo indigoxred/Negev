@@ -929,3 +929,39 @@ test('relinking a page withdraws scalar and sibling multipart proof together', a
     assert.equal(ledger.hasWitnessMutation(part(12), fence), false);
   } finally { db.close(); ledger.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('restart nominates recent delivered reassociations only, despite continually changing totals',async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-association-'));
+  const dbPath=path.join(dir,'inventory.sqlite');
+  let ledger=openShokoInventoryLedger(dbPath,{pageSize:100});
+  try{
+    ledger.recordFileObservation({item:linked,observedMs:1});
+    ledger.recordFileObservation({item:{...linked,fileId:50000},observedMs:2});
+    // Add a new file at each offset while the pass runs. The total changes
+    // every time, including after the restart. Missing file 50000 must stay.
+    let total=16026;
+    for(let page=1;page<=200;page++){
+      const offset=(page-1)*100;
+      const items=Array.from({length:Math.min(100,total-offset)},(_,i)=>({
+        ...linked,fileId:offset+i+1,pairs:[{anidbId:42,episodeId:offset+i+2000}]}));
+      const saved=ledger.recordPage({expected:ledger.getCursor(),observedMs:page+10,
+        result:{state:'page',page,total,items}});
+      if(page===1){
+        ledger.deliverPendingChanges({handle:()=>{}});
+        ledger.close();ledger=openShokoInventoryLedger(dbPath,{pageSize:100});
+        assert.deepEqual(ledger.recentRelinks(100),[{fileId:10,observedMs:11}]);
+        assert.deepEqual(ledger.recentRelinks(90000000),[]);
+      }
+      if(items.length<100){
+        assert.equal(saved.reason,'invalid_file_pass');
+        assert.equal(ledger.getFile(total).state,'linked');
+        break;
+      }
+      assert.equal(saved.state,'recorded');
+      total++;
+    }
+    assert.equal(ledger.getFile(50000).state,'linked');
+    assert.equal(ledger.getCompletedPass(1),null);
+    assert.ok(ledger.getFile(16026));
+  }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
+});

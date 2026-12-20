@@ -4,7 +4,7 @@ import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mj
 import { evaluatePreview } from '../identity/evaluate-preview.mjs';
 import { normalizeShokoFile } from './shoko-file-page.mjs';
 import { exactShokoOfflineLink } from './shoko-offline-link.mjs';
-import { normalizeShokoCoverage, localRangeRelease } from './shoko-coverage.mjs';
+import { correctedLocalLink, normalizeShokoCoverage, localRangeRelease } from './shoko-coverage.mjs';
 
 const unavailable = () => ({ state: 'unavailable' });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -141,7 +141,7 @@ export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoF
     anidbFileId = decision.fileId;
     releaseEvidence = decision.isCorrupted === true
       ? 'anidb_flagged' : 'registered';
-  } else if (isUserLink(file.Release)) {
+  } else if (isUserLink(file.Release) || correctedLocalLink(file)) {
     releaseEvidence = 'shoko_user_link';
   } else if (item.pairs.length === 1 &&
       exactShokoOfflineLink(file.Release, item.pairs[0].anidbId,

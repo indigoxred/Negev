@@ -123,3 +123,66 @@ test('an uncertain consumed pure move retries Shoko briefly, then advances the q
     await rm(root, { recursive: true, force: true });
   }
 });
+
+import {openAcquisitionPipeline} from '../src/acquisition/acquisition-pipeline.mjs';
+import {openRequestProgress} from '../src/requests/request-progress.mjs';
+import {requestPresentation} from '../src/web/public/request-progress-text.mjs';
+
+test('publication keeps its 16 MiB/s lane and yields to bounded unrelated work across restart', async()=>{
+  const root=await mkdtemp(path.join(tmpdir(),'negev-publish-turn-'));
+  const dbPath=path.join(root,'state.sqlite');
+  const requests=openRequestLedger(dbPath), acquisitions=openAcquisitionLedger(dbPath);
+  const moves=openPureMoveLedger(dbPath);
+  let pipeline,progress,clock=1000,bytes=0;
+  const events=[];
+  const sizes=[46746485559,1001790038,500000000,700000000,900000000];
+  try{
+    for(const [i,size] of sizes.entries()){
+      const ids=Array.from({length:i?1:13},(_,k)=>1000+20*i+k);
+      const {requestId}=requests.submit({requesterId:1,requestKey:'lane-'+i,nowMs:100,
+        intent:{state:'ready',anidbId:42+i,kind:'series',monitorFuture:false,episodeIds:ids}});
+      const candidate={indexerId:7,guid:'lane-'+i},hash=String(i+1).repeat(40);
+      const {attemptId}=acquisitions.reserve({requestId,candidate,episodeIds:ids,nowMs:200});
+      acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:201});
+      acquisitions.beginDispatch({attemptId,nowMs:202});
+      acquisitions.recordTorrent({attemptId,hash,nowMs:203});
+      acquisitions.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:204});
+      const files=ids.map((id,k)=>({name:id+'.mkv',size:Math.floor(size/ids.length)+(k<size%ids.length?1:0),
+        episodeIds:[id],dev:'1',ino:String(id),mtimeNs:'3'}));
+      assert.equal(moves.recordIntent({attemptId,torrentHash:hash,stagingRoot:path.join(root,'staging',hash),
+        holdingPath:path.join(root,'holding','negev-'+attemptId+'-'+hash.slice(0,16)),files,nowMs:205}).state,'recorded');
+      moves.markPrepared({attemptId,nowMs:206});
+    }
+    const stub=()=>{throw Error('unexpected provider')};
+    const open=()=>openAcquisitionPipeline({dbPath,acquisitions,pureMode:true,now:()=>clock,
+      qbBaseUrl:'http://qb',sessionGate:{get:stub,invalidate:stub},processCompletion:stub,
+      processStart:stub,processRequest:stub,processPublish:async({attemptId,betweenFiles})=>{
+        events.push([attemptId,clock]);
+        if(attemptId===1){
+          assert.equal(progress.read(1).publicationStage,'verifying');
+          assert.equal(progress.read(2).publicationStage,'queued');
+        }
+        for(const [i,file] of moves.getIntent(attemptId).manifest.files.entries()){
+          if(i)await betweenFiles();
+          bytes+=file.size;clock+=Math.ceil(file.size/16777216*1000);
+        }
+        clock=Math.ceil(clock);
+        if(attemptId===4){clock+=10000;return {state:'held',reason:'file_wrong_identity'};}
+        moves.beginPublish({attemptId,nowMs:clock});
+        return moves.markPublished({attemptId,nowMs:clock});
+      }});
+    pipeline=open();await pipeline.initialize();
+    progress=openRequestProgress(dbPath,{pureMode:true,now:()=>clock});
+    assert.equal(requestPresentation(progress.read(2),'series').stage,'Queued for verification');
+    await pipeline.tickPublish();
+    assert.deepEqual(events.map(x=>x[0]),[1,2,3,4]);
+    assert.ok(events[1][1]-1000<215000);
+    await pipeline.close();pipeline=open();await pipeline.initialize();
+    await pipeline.tickPublish();
+    assert.deepEqual(events.map(x=>x[0]),[1,2,3,4,5]);
+    assert.equal(bytes,sizes.reduce((a,b)=>a+b));
+  }finally{
+    progress?.close();await pipeline?.close();moves.close();acquisitions.close();requests.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});

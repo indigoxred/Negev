@@ -446,7 +446,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           shokoFetchImpl ?? providerFetchImpl),
         nowMs: now(), ed2kMode });
     },
-    async processPublish({ attemptId, signal } = {}) {
+    async processPublish({ attemptId, signal, betweenFiles } = {}) {
       if (pureMode) {
         if (!await handoffMountReady()) return held('handoff_mount_unavailable');
         if (!await stagingMountReady()) return held('staging_root_unverified');
@@ -486,7 +486,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         }
         const ed2kMode = publishUnknown ? undefined : await selectedEd2kMode(checkedFiles);
         if (ed2kMode === null) return held('ed2k_boundary_mode_unverified');
-        return processPurePublish({ attemptId, nowMs: now(), pureMoves,
+        return processPurePublish({ attemptId, betweenFiles, nowMs: now(), pureMoves,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
           ...(checkedFiles.length ? { readPacer: verificationPacer, ed2kMode, signal,
             ...(publishUnknown ? { getEd2kMode: () => selectedEd2kMode(checkedFiles) } : {}),

@@ -113,8 +113,10 @@ export function requestPresentation(progress, kind,
       case 'release_retirement_pending': return { stage: 'Looking for another download',
         detail: 'The previous file could not be confirmed as the requested title.',
         note: '' };
-      case 'partial_private_copy': return { stage: 'Adding to the library',
-        detail: `${progress.privateVerifiedTargets ?? 0} of ${progress.targetCount} requested files checked; Plex playback is not confirmed yet.`,
+      case 'partial_private_copy': return { stage: ({queued:'Queued for verification',
+          verifying:'Verifying download',publishing:'Publishing to library'})[progress.publicationStage] ?? 'Adding to the library',
+        detail: progress.publicationStage ? 'Part of your request has downloaded. Plex playback is still pending.' :
+          `${progress.privateVerifiedTargets ?? 0} of ${progress.targetCount} requested files checked; Plex playback is not confirmed yet.`,
         note: progress.identityCheckPending ?
           'Another downloaded file still needs identity checking.' :
           progress.identityRetirementPending ?
@@ -124,7 +126,14 @@ export function requestPresentation(progress, kind,
         detail:attentionNote, note:'' };
       case 'identifying': return { stage:'Downloaded — awaiting identification',
         detail:'The library is identifying your download.', note:'' };
-      case 'private_copy_recorded': return {stage:'Adding to the library',
+      case 'private_copy_recorded':
+        if (progress.publicationStage === 'queued') return {stage:'Queued for verification',
+          detail:'Download complete. Negev will check the files automatically.',note:''};
+        if (progress.publicationStage === 'verifying') return {stage:'Verifying download',
+          detail:'Negev is checking the files before adding them to the library.',note:''};
+        if (progress.publicationStage === 'publishing') return {stage:'Publishing to library',
+          detail:'Negev is confirming the handoff to the library.',note:''};
+        return {stage:'Adding to the library',
         detail:'Your download is being added.',note:''};
       case 'import_unverified': return { stage: 'Waiting for Plex availability',
         detail: 'The downloaded files were checked; Plex playback is not confirmed yet.',
