@@ -4,6 +4,41 @@ import {previewRequestCandidate} from '../src/acquisition/request-candidate-pref
 
 const files=['Initial D - ESx02 - Sentimental White.mkv','Initial D - ESx01 - Beyond The Impact Blue.mkv',
   'Initial D - Third Stage.mkv'];
+const nested=['Extra Stage/cover.jpg','Third Stage/cover.jpg','Extra Stage/'+files[0],'Extra Stage/'+files[1],'Third Stage/'+files[2]];
+test('separate catalogue directories with passive artwork keep the exact descriptor paths',async()=>{
+ const lookups=[];
+ const plan=await previewRequestCandidate({...input(nested),offlineLookup:async({filename})=>{
+   lookups.push(filename);return {status:204};
+ }});
+ assert.equal(plan.state,'preflight',JSON.stringify(plan));
+ assert.deepEqual(lookups.sort(),files.slice(0,2).sort());
+ assert.deepEqual(plan.files.map(f=>[f.name,f.episodeIds[0]]).sort(),[[nested[3],6988],[nested[2],6989]]);
+ assert.deepEqual(plan.filesToExclude,[nested[0],nested[1],nested[4]].map(name=>({name,size:1000})));
+ const {evaluateStoppedManifest}=await import('../src/acquisition/evaluate-stopped-manifest.mjs');
+ const hash='a'.repeat(40),savePath='/NegevPure/'+hash;
+ const check=(priority,allowSelectedPassive=false)=>evaluateStoppedManifest({
+   expected:{hash,category:'negev',savePath},saveRoot:'/NegevPure',
+   torrent:{hash,save_path:savePath,category:'negev',state:'stoppedDL',progress:0,downloaded:0,auto_tmm:false,force_start:false},
+   plannedFileNames:plan.files.map(f=>f.name),excludedFileNames:[nested[4]],allowSelectedPassive,
+   files:nested.map((name,index)=>({name,index,size:1000,progress:0,priority:priority[index]}))});
+ assert.deepEqual(check([1,1,1,1,1],true).passive.map(x=>x.index),[0,1,4]);
+ assert.equal(check([0,0,1,1,1]).state,'held');
+ assert.deepEqual(check([0,0,1,1,0]).videos.map(x=>x.index),[2,3]);
+ const one=input(nested);
+ const request=one.readRequest();
+ one.readRequest=()=>({...request,episodeIds:[6989]});
+ const single=await previewRequestCandidate(one);
+ assert.equal(single.state,"preflight",JSON.stringify(single));
+ assert.deepEqual(single.files.map(f=>f.name),[nested[2]]);
+ assert.deepEqual(single.filesToExclude.map(f=>f.name),[nested[0],nested[1],nested[3],nested[4]]);
+ const mismatch=await previewRequestCandidate({...input(nested),offlineLookup:async({filename})=>
+   filename===files[1]?{status:503}:{status:204}});
+ assert.equal(mismatch.reason,'provider_unavailable');
+ for(const names of [nested.map(s=>s.replace('Extra Stage/','Second Edition/')),nested.map(s=>s.replace('Third Stage/','Extra Stage/')),
+   [...nested,'Third Stage/other.mp4'],[...nested,'Extra Stage/File.ass'],nested.map(s=>'../'+s),[...nested,nested[2]]]){
+   assert.equal((await previewRequestCandidate(input(names))).state,'held');
+ }
+});
 function input(names=files) {
  const title='Initial D: Extra Stage';
  return {requestId:4,candidate:{title:'[Group] Initial D (Extra Stage and Third Stage) BD 720p x265 Dual Audio',
@@ -44,10 +79,11 @@ import {encode} from './helpers/stopped-pack.mjs';
 import {createHash} from 'node:crypto';
 import {submitMissingCandidate} from '../src/acquisition/submit-missing-candidate.mjs';
 import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
-test('Auto selects the exact two files and submission re-derives the partition from the descriptor',async()=>{
- const opts=input();
+for(const roster of [files,nested])test(roster.length+' entries Auto selects the exact two files and submission re-derives the partition from the descriptor',async()=>{
+ const opts=input(roster);
+ opts.candidate.size=roster.length*1000;
  Object.assign(opts.candidate,{seeders:6,evidence:'unverified'});
- const info={files:files.map(f=>({length:1000,path:[f]})),name:'Initial D (Extra Stage and Third Stage)','piece length':16384,pieces:Buffer.alloc(20,97)};
+ const info={files:roster.map(f=>({length:1000,path:f.split('/')})),name:'Initial D (Extra Stage and Third Stage)','piece length':16384,pieces:Buffer.alloc(20,97)};
  const expectedHash=createHash('sha1').update(encode(info)).digest('hex');
  let saved;
  const processor=createAcquisitionRequestProcessor({...opts,requireReleasePolicy:true,
@@ -68,8 +104,8 @@ test('Auto selects the exact two files and submission re-derives the partition f
 });
 
 import {startStoppedCandidate} from '../src/acquisition/start-stopped-candidate.mjs';
-test('Start revalidates the saved compound release against the current episode roster',async()=>{
- const opts=input(), plan=await previewRequestCandidate(opts), hash='a'.repeat(40);
+for(const roster of [files,nested])test(roster.length+' entries Start revalidates the saved compound release against the current episode roster',async()=>{
+ const opts=input(roster), plan=await previewRequestCandidate(opts), hash='a'.repeat(40);
  const detail=await opts.loadDetail();
  let probes=0;
  const run=()=>startStoppedCandidate({...opts,loadDetail:async()=>detail,
@@ -79,7 +115,7 @@ test('Start revalidates the saved compound release against the current episode r
    fetchImpl:async(url)=>{assert.match(new URL(url).pathname,/info$/);probes++;return new Response(null,{status:503})},
    ledger:{beginStart(){throw Error('unexpected start')},getAttempt:()=>({status:'torrent_observed',torrentHash:hash,
      requestId:4,anidbId:631,episodeIds:[6988,6989]}),
-     getFilePlan:()=>plan.files,getTorrentSelection:()=>({torrentHash:hash,files:files.map(name=>({name,size:1000})),excludedFileNames:[files[2]]}),
+     getFilePlan:()=>plan.files,getTorrentSelection:()=>({torrentHash:hash,files:roster.map(name=>({name,size:1000})),excludedFileNames:[roster.at(-1)]}),
      captionedRelease:()=>opts.candidate.title}});
  const result=await run();
  assert.equal(result.reason,'provider_unavailable');assert.equal(probes,1);
