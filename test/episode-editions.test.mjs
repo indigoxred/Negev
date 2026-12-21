@@ -114,6 +114,8 @@ test('for each individual missing alias, both availability and saved request sel
         assert.deepEqual(saved.episodeIds,[row.id]);
         assert.equal(saved.monitorFuture,false);
       }
+      verified.add(row.id);
+      assert.equal(main.filter(item=>verified.has(item.id)).length,7);
       assert.deepEqual(await submit({anidbId:13,requesterId:1,requestKey:'test-secondary',scope:'episodes',episodeIds:[31]}),
         {state:'held',reason:'invalid_episode_selection'});
     });

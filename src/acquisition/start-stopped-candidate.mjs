@@ -1,3 +1,4 @@
+import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import {captionedInstallment} from './captioned-installment.mjs';
 import {checkParkedChain} from './stall-observation.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
@@ -135,7 +136,10 @@ export async function startStoppedCandidate(options) {
     const firstStart = !ledger.getStart?.(attemptId);
     const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
     if(captionLabel && firstStart){
-      const plan=await captionedInstallment({request:{...request,episodeIds:attempt.episodeIds},detail,
+      const hint=continuousHint(request,detail,requestedAliases,captionLabel);
+      const plan=hint ? await planContinuous({hint,request:{...request,episodeIds:attempt.episodeIds},detail,
+        prepared:selection,related,readRelatedTitles,loadDetail,releaseQueries,offlineLookup,
+        readCourHistory:(id,ids)=>ledger.courHistory?.(request.id,id,ids,publicLibraryIds,now())}) : await captionedInstallment({request:{...request,episodeIds:attempt.episodeIds},detail,
         releaseTitle:captionLabel,files:selection.files,related,offlineLookup});
       if(plan?.state==='held')return plan;
       if(!plan || plan.plannedFiles.length!==plannedFiles.length ||

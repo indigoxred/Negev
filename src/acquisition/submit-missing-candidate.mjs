@@ -237,7 +237,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, det
     detail, prepared: mainPrepared, releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) };
   const seasonPartition = captionPlan ?? (!requiresRegistered && !shortTarget
-    ? continuous ? await planContinuous({hint:continuous,request:planInput.request,detail,prepared,related,
+    ? continuous ? await planContinuous({hint:continuous,
+      readCourHistory:(id,ids)=>ledger.courHistory?.(request.id,id,ids,publicLibraryIds,now()),request:planInput.request,detail,prepared,related,
       readRelatedTitles,loadDetail,releaseQueries,offlineLookup}) :
       await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null);
   if (seasonPartition?.state === 'held') return inspectionResult(seasonPartition);
@@ -497,7 +498,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, det
   const plan = ledger.recordFilePlan({ attemptId: reserved.attemptId,
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
-  if(mapped.catalogueCaption && !ledger.rememberCaptionedRelease(reserved.attemptId,candidate.title))
+  if((continuous || mapped.catalogueCaption) && !ledger.rememberCaptionedRelease(reserved.attemptId,candidate.title))
     return held('related_installment_mismatch');
   const retained = ledger.getRetainedPack?.(reserved.attemptId);
   if(retained){

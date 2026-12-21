@@ -12,6 +12,10 @@ export function installStalls(db) {
     samples INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('watch','manual','stopping','replaced')),
     successor INTEGER UNIQUE REFERENCES acquisition_attempts(id), stop_ms INTEGER
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS stall_confirmed_idle(
+    attempt_id INTEGER PRIMARY KEY REFERENCES stall_recovery(attempt_id) ON DELETE CASCADE,
+    peers INTEGER NOT NULL CHECK(peers>0)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS stall_idle_windows(
     attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
     state TEXT NOT NULL CHECK(state IN ('watch','manual')),
@@ -24,8 +28,8 @@ export function recordEmpty(db,id,ms,sample) {
   const prior=db.prepare('SELECT * FROM stall_recovery WHERE attempt_id=?').get(id);
   if(prior?.state==='replaced')return;
   if(prior?.state==='stopping' && (!sample || sample.state==='stoppedDL'))return;
-  // Keep connected observations entirely outside the actionable ledger,
-  // including the Manual Pick reader. A quiet sample must rebuild the claim.
+  // A changing population can carry time, never permission to stop.
+  if(prior)db.prepare('DELETE FROM stall_confirmed_idle WHERE attempt_id=?').run(id);
   const idle=prior?null:db.prepare('SELECT * FROM stall_idle_windows WHERE attempt_id=?').get(id);
   if(idle)db.prepare('DELETE FROM stall_idle_windows WHERE attempt_id=?').run(id);
   if(sample?.state!=='stalledDL'||!/^[0-9a-f]{64}$/.test(sample.signature)){
@@ -38,24 +42,28 @@ export function recordEmpty(db,id,ms,sample) {
     ms-last.last_ms<=45*minute && last.state!=='stopping';
   const start=continuous?last.first_ms:ms, count=continuous?last.samples+1:1;
   const state=continuous && last.state==='manual'?'manual':'watch';
-  if(sample.observeOnly){
+  // Persistent zero-supply peers require twice the ordinary window and
+  // another matching observation at the stop boundary.
+  const confirmed=sample.observeOnly && sample.stableIdlePeers>0 && continuous &&
+    count>=97 && ms-start>=2880*minute;
+  if(sample.observeOnly && !confirmed){
     if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
     db.prepare('INSERT INTO stall_idle_windows VALUES(?,?,?,?,?,?,?)').run(id,state,ids,sample.signature,start,ms,count);
     return;
   }
   if(continuous && prior){
     db.prepare('UPDATE stall_recovery SET last_ms=?,samples=samples+1 WHERE attempt_id=?').run(ms,id);
-    return;
-  }
-  db.prepare(`INSERT OR REPLACE INTO stall_recovery
+  } else db.prepare(`INSERT OR REPLACE INTO stall_recovery
     SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,?,?,NULL,NULL
     FROM acquisition_attempts a JOIN acquisition_target_claims c ON c.attempt_id=a.id
     WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,state,id);
+  if(confirmed)db.prepare("INSERT INTO stall_confirmed_idle VALUES(?,?)").run(id,sample.stableIdlePeers);
 }
 
 export function stallLedger(db,{transact,hasTable,selection,canPark}) {
   installStalls(db);
   const rowById=db.prepare(`SELECT s.attempt_id attemptId,s.request_id requestId,s.episode_ids,
+    (SELECT peers FROM stall_confirmed_idle WHERE attempt_id=s.attempt_id) idlePeers,
     s.signature,s.state,a.torrent_hash hash,s.first_ms,s.last_ms,s.samples,s.stop_ms
     FROM stall_recovery s JOIN acquisition_attempts a ON s.attempt_id=a.id WHERE s.attempt_id=?`);
   const live=db.prepare(`SELECT a.* FROM ${LIVE_ATTEMPTS} a JOIN acquisition_starts s ON s.attempt_id=a.id
@@ -99,7 +107,7 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
   function current(row,ms){
     const r=eligible(row.attemptId,ms);
     return r && row.requestId===r.requestId && row.signature===r.signature &&
-      row.hash===r.hash && r.first_ms===row.first_ms && sameTargets(row.episodeIds,r.episodeIds) ? r:null;
+      row.idlePeers===r.idlePeers && row.hash===r.hash && r.first_ms===row.first_ms && sameTargets(row.episodeIds,r.episodeIds) ? r:null;
   }
   return {
     live:id=>live.get(id),eligible,current,

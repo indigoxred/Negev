@@ -816,6 +816,25 @@ export function openAcquisitionLedger(dbPath) {
     }});
   return {
     ...stalls.api,
+    // A saved plan alone is insufficient. Tie each previous publication
+    // to its own current, authorized public proof and Shoko file.
+    courHistory(requestId,anidbId,ids,libraries,ms){
+      if(!libraries?.length||ids.length!==3)return [];
+      const stmt=db.prepare(`SELECT f.file_name,p.library_id,p.file_id FROM acquisition_attempts a
+        JOIN acquisition_file_plans f ON f.attempt_id=a.id
+        JOIN pure_move_intents m ON m.attempt_id=a.id AND m.status='published_observed'
+        JOIN shoko_rescan_files r ON r.attempt_id=a.id
+        JOIN file_availability_proofs p ON p.file_id=r.file_id AND p.anidb_id=a.anidb_id
+        JOIN shoko_inventory_pairs i ON i.file_id=p.file_id AND i.episode_id=p.episode_id AND i.anidb_id=p.anidb_id
+        WHERE a.request_id=? AND a.anidb_id=? AND p.episode_id=? AND f.episode_key=json_array(p.episode_id)
+          AND p.presentation='exact' AND p.verified_ms BETWEEN ? AND ?
+          AND (SELECT count(*) FROM acquisition_file_plans WHERE attempt_id=a.id)=1
+          AND (SELECT count(*) FROM shoko_rescan_files WHERE attempt_id=a.id)=1 LIMIT 2`);
+      const rows=ids.map(id=>stmt.all(requestId,anidbId,id,ms-7*86400000,ms));
+      if(rows.some(v=>v.length!==1||!libraries.includes(v[0].library_id))||
+        new Set(rows.map(v=>v[0].file_id)).size!==3)return [];
+      return rows.map(v=>v[0].file_name);
+    },
     rememberCaptionedRelease(id,label){
       db.prepare('INSERT OR IGNORE INTO captioned_release VALUES(?,?)').run(id,label);
       return db.prepare('SELECT label FROM captioned_release WHERE attempt_id=?').get(id)?.label===label;

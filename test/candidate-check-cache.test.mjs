@@ -279,6 +279,16 @@ test('only compound labels with pre-folder rejections need fresh evidence', asyn
  t.after(async()=>{raw.close();cache.close();await rm(dir,{recursive:true,force:true});});
  const raw=new DatabaseSync(file);
 
+ for(const [guid,title,reason] of [
+    ['local','[Group] Example 2nd Season Part 2 - 11','release_title_mismatch'],
+    ['serial','[Group] Example S02E23','related_installment_mismatch']]){
+   const item={...candidate,guid,title},verdict={state:'held',reason};
+   cache.put({request,candidate:item,result:verdict});
+   raw.exec("UPDATE acquisition_candidate_checks SET result_json=json_remove(result_json,'$._courPolicy')");
+   assert.equal(cache.get({request,candidate:item}),null);
+   cache.put({request,candidate:item,result:verdict});
+   assert.deepEqual(cache.get({request,candidate:item}),verdict);
+ }
  const mixed={...candidate,guid:'mixed',title:'[Group] Example (Extra Stage and Third Stage) BD'};
  const result={state:'held',reason:'release_title_mismatch'};
  for(const c of [candidate,mixed])cache.put({request,candidate:c,result});

@@ -30,7 +30,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // Read-only review of one saved request and one exact Prowlarr candidate.
 // This never sends the prepared FormData to qBittorrent and does not claim
 // that the future downloaded bytes are registered with AniDB.
-export async function previewRequestCandidate({ requestId, candidate, onTitleGate, onCourProgress,
+export async function previewRequestCandidate({ requestId, candidate, readCourHistory, onTitleGate, onCourProgress,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
@@ -217,7 +217,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity };
   const seasonPartition = captionPlan ?? (bonus.state !== 'held' && !shortTarget && !requireRegistered
-    ? continuous ? await planContinuous({hint:continuous,progress, request,detail,prepared,related,
+    ? continuous ? await planContinuous({hint:continuous,readCourHistory,progress, request,detail,prepared,related,
       readRelatedTitles,loadDetail,releaseQueries,offlineLookup,offlineCache,maxElapsedMs:maxFilenamePreviewMs}) : await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases,
       offlineLookup, offlineCache, maxElapsedMs: maxFilenamePreviewMs }) : null);
   const partitionHold = seasonPartition?.state === 'held'

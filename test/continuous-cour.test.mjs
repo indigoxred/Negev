@@ -214,3 +214,63 @@ for (const suffix of [
     }
   }
 });
+
+test('explicit season plus cour needs matching local episode, family, ancestry and descriptor',async()=>{
+ const label='[Erai-raws] Example Family 2nd Season Part 2 - 01 [1080p DSNP WEBRip HEVC AAC][MultiSub][0C3B8C6A]';
+ const run=(l=label,file=l+'.mkv',changes={})=>previewRequestCandidate({...input(l,file),offlineLookup:async()=>({status:204}),...changes});
+ for(const spelling of ['2nd Season Part 2','Season 2 Cour 2','S02.Part.02','2nd Season 2nd Cour']){
+   const result=await run(label.replace('2nd Season Part 2',spelling));
+   assert.equal(result.state,'preflight',JSON.stringify(result));
+   assert.deepEqual(result.episodeIds,[4201]);
+ }
+ for(const bad of ['2nd Season','1st Season Part 2','Season 2 Part 1','2rd Season Part 2','Season 2 Part 3','Season 2 Part 2 OVA','Season 2 Part 2 Recap','Season 2 Part 2 Special','Season 2 Part 2 Movie']){
+   assert.equal((await run(label.replace('2nd Season Part 2',bad))).state,'held',bad);
+ }
+ for(const file of [label.replace('01 ','02 '),label.replace('Part 2','Part 3'),label.replace('Erai','Other'),label.replace('Example','Other')])
+   assert.equal((await run(label,file+'.mkv')).state,'held');
+ assert.equal((await run(label,undefined,{offlineLookup:async()=>({status:503})})).reason,'provider_unavailable');
+ assert.equal((await run(label,undefined,{readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]})})).state,'held');
+ const opts=input(label);opts.offlineLookup=async()=>({status:204});
+ const s=await submission(opts);
+ assert.equal((await s.run({plannedFiles:[{name:s.name,size:1000,episodeIds:[4202]}]})).reason,'file_plan_mismatch');
+});
+
+test('generic caption requires a verified run of matching published episodes and a distinct next file',async()=>{
+ const label='[Team] Example Family S02E16 1080p (Another Family, Multi-Subs)';
+ const filename=(n,t)=>'Example.Family.S02E'+n+'.'+t+'.1080p.JPN.AAC2.0.MSubs-Team.mkv';
+ const opts=input(label,filename(16,'Fresh.Caption')),load=opts.loadDetail;
+ opts.loadDetail=async args=>{const d=await load(args);
+   if(args.anidbId===42)['Apple Tree','Big Tree','Small Tree'].forEach((t,i)=>d.episodes[i].title=t);return d;};
+ opts.readRequest=()=>({id:4,status:'held',kind:'series',anidbId:42,monitorFuture:true,episodeIds:[4204]});
+ opts.releaseQueries=async({anidbId})=>anidbId===42?[title,'Another Family (2026 2 Cour)']:[relation.title,...relation.aliases];
+ opts.offlineLookup=async()=>({status:204});
+ const prior=['Apple.Tree','Big.Tree','Small.Tree'].map((v,i)=>filename(i+13,v));
+ const run=(rows,changes={})=>previewRequestCandidate({...opts,readCourHistory:()=>rows,...changes});
+ assert.equal((await run(prior)).state,'preflight');
+ for(const rows of [[],prior.slice(1),prior.map(s=>s.replace('Team','Other')),prior.map(s=>s.replace('14','15')),prior.map(s=>s.replace('Tree','Soup'))])
+   assert.equal((await run(rows)).state,'held');
+ for(const text of ['Apple.Tree','Special','Recap','Episode.4','OVA','Trailer','Movie'])
+   assert.equal((await run(prior,{prepare:input(label,filename(16,text)).prepare})).state,'held');
+ assert.equal((await run(prior,{offlineLookup:async()=>({status:503})})).reason,'provider_unavailable');
+});
+
+import {stoppedPack} from './helpers/stopped-pack.mjs';
+for(const label of ['[Team] Example Family 2nd Season Part 2 - 01 [1080p][MultiSub]',
+ '[Team] Example Family S02E13 [1080p]']){
+ test('a partition is re-verified after stopped Add and restart at Start '+label,async t=>{
+   const x=await stoppedPack(t,{count:1,selected:[1],singleName:label+'.mkv',monitorFuture:true,exactSingle:true});
+   const opts=input(label),read=opts.loadDetail;
+   const loadDetail=async args=>{const d=await read(args);if(args.anidbId===42)d.episodes[0].id=1001;return d;};
+   const offlineLookup=async obj=>{
+     if(label.includes('Part'))return {status:204};
+     const r=await opts.offlineLookup(obj);r.release.CrossReferences[0].AnidbEpisodeID=1001;r.release.ID='offline://42-1001';return r;
+   };
+   x.ledger.rememberCaptionedRelease(x.attemptId,label);
+   const add=await x.submit();assert.equal(x.state.adds,1,JSON.stringify(add));
+   x.reopen();
+   const run=changes=>x.start({loadDetail,releaseQueries:opts.releaseQueries,offlineLookup,readRelatedTitles:opts.readRelatedTitles,...changes});
+   const bad=await run({readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]})});
+   assert.equal(x.state.starts,0,JSON.stringify(bad));
+   const result=await run();assert.equal(x.state.starts,1,JSON.stringify(result));
+ });
+}
