@@ -3,6 +3,34 @@ import {cancelResponseBody,readBoundedJson} from '../http/bounded-response.mjs';
 import {qbittorrentSessionCookie} from './qbittorrent-session-cookie.mjs';
 import {stagingSavePath} from './staging-save-path.mjs';
 
+// In a selective torrent the first and last pieces may straddle excluded
+// files. Rebuild exactly the union of selected pieces from both the byte
+// offsets and the provider ranges, without reading data or listing pieces.
+function matchesRemaining(row,files,selected) {
+  if(['connections_count','pieces_have','downloaded_session','total_wasted'].some(
+    key=>row[key]!==undefined && row[key]!==0))return false;
+  if(row.size!==undefined && row.size!==row.amount_left)return false;
+  if(row.piece_size===undefined)return row.amount_left===selected;
+  const length=row.piece_size;
+  if(!Number.isSafeInteger(length)||length<1||!Number.isSafeInteger(row.total_size)||
+     row.pieces_num!==Math.ceil(row.total_size/length)||row.pieces_have!==0)return false;
+  let offset=0,through=0,bytes=0;
+  for(const f of files){
+    if(!Number.isSafeInteger(f.size)||f.size<1||!Number.isSafeInteger(offset+f.size))return false;
+    const start=Math.floor(offset/length);
+    offset+=f.size;
+    const end=Math.ceil(offset/length);
+    if(!Array.isArray(f.piece_range)||f.piece_range.length!==2||
+       f.piece_range[0]!==start||f.piece_range[1]!==end-1)return false;
+    if(f.priority){
+      const limit=Math.min(row.total_size,end*length);
+      bytes+=Math.max(0,limit-Math.max(start*length,through));
+      through=limit;
+    }
+  }
+  return offset===row.total_size && row.amount_left===bytes && bytes>=selected;
+}
+
 // Only called on two identical, same-owner reads. Even a fraction of a
 // completed piece, unwanted bytes or a peer connection vetoes intervention.
 export function emptyTransfer(before,after,files,selection) {
@@ -16,13 +44,14 @@ export function emptyTransfer(before,after,files,selection) {
   let selected=0;
   for(const [i,f] of files.entries()) {
     if(f.index!==i || !known.has(f.name) || known.get(f.name)!==f.size ||
-      f.progress!==0 || f.is_seed!==false || f.priority!==(excluded.has(f.name)?0:1)) return null;
+      f.progress!==0 || ((i===0||f.is_seed!==undefined) && f.is_seed!==false) || f.priority!==(excluded.has(f.name)?0:1)) return null;
     known.delete(f.name);
     if(f.priority) selected+=f.size;
   }
-  if(!selected || selected!==after.amount_left) return null;
+  if(!selected || !matchesRemaining(before,files,selected) || !matchesRemaining(after,files,selected) ||
+    before.piece_size!==after.piece_size || before.amount_left!==after.amount_left)return null;
   return {state:after.state, signature:createHash('sha256').update(JSON.stringify([
-    after.hash,after.save_path,files.map(f=>[f.index,f.name,f.size,f.priority])])).digest('hex')};
+    after.hash,after.save_path,after.piece_size,after.amount_left,files.map(f=>[f.index,f.name,f.size,f.priority])])).digest('hex')};
 }
 
 export async function connected(base,headers,fetchImpl,timeoutMs) {
