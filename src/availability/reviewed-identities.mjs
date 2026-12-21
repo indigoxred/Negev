@@ -25,6 +25,7 @@ export function readIdentityReviews(dbPath) {
 
 export function reviewedIdentities({ editions, witness, index, trusted, sections }) {
   const titles = new Map(), registrations = new Map(), reserved = new Set();
+  const singleStory = new Map();
   function independent({anidbId,episodeId},file,key){
     return titles.get(anidbId)?.has(episodeId) && id(file) && typeof key==='string' &&
       !reserved.has(file) && !reserved.has(key);
@@ -64,6 +65,10 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
       });
       check(new Set(references.map(r=>r.source.library)).size === 1);
       targets.set(episodeId, {number, references});
+      const source = references[0].source;
+      if (references.length === 1 && source.segments.length === 1 && !source.alternate) {
+        singleStory.set(source, {anidbId, episodeId, number});
+      }
     }
     for (const source of sources) {
       check(source.segments.every((_, i) => stories.has(source.file + '/' + (i+1))));
@@ -100,7 +105,10 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
     if (!results.every(r=>r.state==='available')) {
       const replacement=witness.replacement?.(anidbId,episodeId,sections,independent);
       if(replacement)return replacement;
-      if(results.every(r=>r.state==='absent'))return {state:'absent'};
+      if (results.every(r=>r.state==='absent')) {
+        const allowed = survivingRegistrations({anidbId,episodeId}, edition);
+        return allowed ? {state:'absent'} : unknown;
+      }
       const why=results.find(r=>r.reason);
       if(why)return {state:'unknown',reason:why.reason};
     }
@@ -133,18 +141,36 @@ export function reviewedIdentities({ editions, witness, index, trusted, sections
   }
   // Only an exact surviving reviewed file can be excluded from the raw
   // registration. Re-evaluate its witness before each acquisition fence.
-  function exclusions(target){
-    if(resolve(target)?.state!=='absent')return null;
+  function survivingRegistrations(target, edition){
     const candidates=registrations.get(target.anidbId+':'+target.episodeId)??[];
     const allowed=[];
     for(const source of candidates){
       const result=witness(source);
       if(result.state==='absent')continue;
-      if(result.state!=='available'||!result.unique)return null;
+      if (result.state !== 'available') {
+        // A native reassociation releases its former registration. Verify
+        // the reviewed destination and the same unique physical source,
+        // never a different copy or an unverified move. No exclusion is
+        // emitted: a stale live response must still block acquisition.
+        const current = singleStory.get(source);
+        if (!current || current.episodeId === target.episodeId || !sections.has(source.library)) return null;
+        const rows = edition?.regularEpisodes?.filter(row=>row.id===current.episodeId ||
+          Number(row.number)===current.number);
+        if (rows?.length !== 1 || rows[0].id !== current.episodeId ||
+            Number(rows[0].number) !== current.number ||
+            !witness.corrected?.(source,current.anidbId,current.episodeId)?.unique) return null;
+        continue;
+      }
+      if (!result.unique || !sections.has(source.library) ||
+          witness.exactRegistration?.(source) === false) return null;
       allowed.push({file:source.file,path:result.path??source.path,rating:result.rating??source.rating,
         library:source.library,part:result.part??source.part,size:Number(source.stamp.split(':')[2])});
     }
-    return allowed;
+    return witness.hasOtherFiles?.(target,allowed) ? null : allowed;
+  }
+  function exclusions(target) {
+    if (resolve(target)?.state !== 'absent') return null;
+    return survivingRegistrations(target,index(target.anidbId));
   }
   return { resolve, project, titles, exclusions, independent };
 }
@@ -163,7 +189,9 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
     AND h.size=p.file_size AND f.verified_ms>? AND f.verified_ms<=? LIMIT 2`);
   const retired = db.prepare(`SELECT 1 FROM shoko_inventory_files s WHERE s.file_id=? AND s.state='unverified'
     AND NOT EXISTS(SELECT 1 FROM plex_part_candidates WHERE part_id=? OR candidate_key=?)
-    AND NOT EXISTS(SELECT 1 FROM file_availability_proofs WHERE file_id=? OR (anidb_id=? AND episode_id=?))
+    AND NOT EXISTS(SELECT 1 FROM file_availability_proofs WHERE file_id=?)
+    AND NOT EXISTS(SELECT 1 FROM file_availability_proofs f,json_each(f.components_json) c
+      WHERE f.components_json IS NOT NULL AND json_extract(c.value,'$.fileId')=?)
     AND NOT EXISTS(SELECT 1 FROM shoko_inventory_pairs WHERE file_id=?)`);
   const verify = source => {
     const {file, anime, registered, library, rating, part, media, path, stamp} = source;
@@ -175,7 +203,7 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
       if(rows.length>1)return unknown;
       const row=rows[0];
       if (!row) {
-        if (retired.get(file,part,key,file,anime,registered,file) &&
+        if (retired.get(file,part,key,file,file,file) &&
             realpathSync(dirname(physical))===dirname(physical)) {
           try { lstatSync(physical); } catch (error) { if (error.code==='ENOENT') return {state:'absent'}; }
         }
@@ -205,9 +233,19 @@ export function createReviewedWitness({db, plex, now, lifetime}) {
   };
 
   const pairs = db.prepare('SELECT anidb_id,episode_id FROM shoko_inventory_pairs WHERE file_id=? LIMIT 2');
+  // Retirement is a property of the old physical file. An unrelated proof
+  // on its former label cannot keep it alive. Guard the actual requested
+  // coordinate separately, allowing only independently verified exclusions.
+  const others = db.prepare(`SELECT file_id FROM shoko_inventory_pairs WHERE anidb_id=? AND episode_id=?
+    UNION SELECT file_id FROM file_availability_proofs WHERE anidb_id=? AND episode_id=? LIMIT 129`);
+  verify.hasOtherFiles = ({anidbId,episodeId},allowed) =>
+    others.all(anidbId,episodeId,anidbId,episodeId).some(row=>!allowed.some(x=>x.file===row.file_id));
+  verify.exactRegistration = ({file,anime,registered}) => {
+    const rows = pairs.all(file);
+    return rows.length === 1 && rows[0].anidb_id === anime && rows[0].episode_id === registered;
+  };
   verify.corrected = (source,anime,registered) => {
-    const rows = pairs.all(source.file);
-    if (rows.length !== 1 || rows[0].anidb_id !== anime || rows[0].episode_id !== registered) return unknown;
+    if (!verify.exactRegistration({...source,anime,registered})) return unknown;
     const current = verify({...source,anime,registered});
     return current.unique ? {...current,corrected:true} : unknown;
   };

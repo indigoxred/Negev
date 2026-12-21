@@ -51,3 +51,59 @@ test('an exact AniDB+User override is a playback association only',async()=>{
      IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:[f]})});
  assert.notEqual(strict.state,'ok');
 });
+
+test('installed episode shape omits local IDs, exact reads check correction and serialized partial ranges',async()=>{
+  for (const corrected of [false,true]) {
+    const full=file(corrected?[0,100]:[0,0]);
+    if(corrected) full.Release.ProviderName='AniDB+User';
+    const end=corrected?100:33;
+    Object.assign(full.SeriesIDs[0].EpisodeIDs[0],{ED2K:digest, FileSize:123,
+      Source:full.Release.ProviderName, Percentage:{Start:0,End:end,Size:end,Group:1}});
+    const episode={IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:[{...full,SeriesIDs:undefined}]};
+    const read=async exact=>{
+      const calls=[];
+      const result=await readShokoEpisodeFiles({baseUrl:'http://shoko',apiKey:'synthetic',anidbId:42,
+        episodeId:1001,purpose:'availability',fetchImpl:async url=>{
+          calls.push(url.pathname);
+          if(url.pathname.includes('/Episode/'))return Response.json(episode);
+          return exact ? Response.json(exact) : new Response(null,{status:503});
+        }});
+      assert.deepEqual(calls,['/api/v3/Episode/AniDB/1001/Episode','/api/v3/File/51']);
+      return result;
+    };
+    assert.deepEqual((await read(full)).files[0].coverage,[{episodeId:1001,start:0,end}]);
+    assert.equal((await read(null)).state,'unavailable');
+    for(const change of [
+      f=>f.SeriesIDs[0].EpisodeIDs[0].ID++,
+      f=>f.SeriesIDs[0].EpisodeIDs[0].Percentage.Size++,
+      f=>f.SeriesIDs[0].EpisodeIDs[0].FileSize++,
+      f=>f.Hashes[0].Value='B'.repeat(32),
+      f=>f.Locations[0].AbsolutePath+='.different',
+      f=>f.Updated='2026-11-01T01:00:00Z',
+    ]){
+      const changed=structuredClone(full);
+      change(changed);
+      assert.equal((await read(changed)).state,'unavailable',String(change));
+    }
+  }
+});
+
+test('a reviewed raw-registration exclusion cannot suppress contradictory live evidence', async()=>{
+  const f=file([0,100]);
+  const observe=async value=>readShokoEpisodeFiles({baseUrl:'http://shoko',apiKey:'synthetic',
+    purpose:'first_time',anidbId:42,episodeId:1001,
+    reviewedExclusions:[{file:51,size:123,path:'/pure/01.mkv'}],
+    fetchImpl:async url=>Response.json(url.pathname.endsWith('/Episode')
+      ? {IDs:{ID:555,ParentSeries:99,AniDB:1001},Files:[value]} : {ID:1001,AnimeID:42})});
+  assert.equal((await observe(f)).state,'empty_episode');
+  for (const change of [
+    x=>x.SeriesIDs[0].EpisodeIDs[0].ID++,
+    x=>x.Release.FileSize++,
+    x=>x.Release.CrossReferences[0].PercentageEnd=50,
+    x=>x.Hashes[0].Value='B'.repeat(32),
+  ]) {
+    const changed=structuredClone(f);
+    change(changed);
+    assert.equal((await observe(changed)).state,'unavailable', String(change));
+  }
+});

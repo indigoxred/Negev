@@ -1,3 +1,12 @@
+export function supplyExplanation(progress) {
+  const labels = { zero:'zero seeders reported', unknown:'seed counts unavailable',
+    quality:'outside the quality profile', language:'audio or subtitle mismatch',
+    installment:'different title or installment', ambiguous:'ambiguous episode selection',
+    policy:'excluded release group', verification:'file verification failed' };
+  const reasons=progress?.supply?.map(key=>labels[key]).filter(Boolean);
+  return reasons?.length ? 'Last search: '+reasons.join(', ')+'.' : '';
+}
+
 function scheduleDay(now, zone) {
   try {
     return new Intl.DateTimeFormat('sv-SE', {timeZone: zone ?? 'UTC', year:'numeric',
@@ -49,11 +58,11 @@ export function requestPresentation(progress, kind,
     ? rawTransfer : null;
   const progressPercent = transfer &&
     ['download_unverified', 'partial_private_copy'].includes(progress.state)
-    ? Number((transfer.progressBasisPoints / 100).toFixed(1)) : null;
+    ? transfer.progressBasisPoints / 100 : null;
   const measuredProgress = progressPercent === null ? {} : { progressPercent };
   const measuredDownload = () => {
     if (!transfer) return null;
-    const percent = Number((transfer.progressBasisPoints / 100).toFixed(1));
+    const percent = transfer.progressBasisPoints / 100;
     const age = Math.floor((nowMs - transfer.observedMs) / 60_000);
     const checked = age === 0 ? 'Checked just now.' :
       `Checked ${age} minute${age === 1 ? '' : 's'} ago.`;
@@ -65,14 +74,16 @@ export function requestPresentation(progress, kind,
       : '';
     return { stage: { active: 'Downloading', stalled: 'Waiting for peers',
       queued: 'Download queued', paused: 'Download paused' }[transfer.transferState],
-    ...(compact ? { shortDetail: (eta+' '+checked).trim() } : {}),
-    detail: `One release is ${percent}% downloaded.${eta} ${checked}`,
+    ...(compact ? { shortDetail: ((progress.sharedTransfer ? 'Shared download. ' : '')+eta+' '+checked).trim() } : {}),
+    detail: `${progress.sharedTransfer ? 'The shared download' : 'One release'} is ${percent}% downloaded.${eta} ${checked}`,
     note: '' };
   };
   const acquisition = (() => {
     switch (progress.state) {
-      case 'saved': return progress.seedWait ? {
-        stage:'Waiting for an active source', detail:'A matching listing reported no seeders. Negev will keep checking for a suitable release.', note:'',
+      case 'saved': return progress.alreadyAcquiring ? {
+        stage:'Acquisition in progress',detail:'This selection is already being acquired. Negev will check for playback automatically.',note:'',
+      } : progress.waitingForRelease && supplyExplanation(progress) ? {
+        stage:'Watching for a suitable release', detail:supplyExplanation(progress)+' Auto-Pick will keep checking.', note:'',
       } : progress.waitingForCompatibleTransfer ? {
         stage: 'Download queued',
         detail: 'Another download is using this release. Negev will retry automatically.', note: '',
@@ -183,7 +194,7 @@ export function requestPresentation(progress, kind,
     detail: `${publicCount} of ${progress.targetCount} requested ${targetName} playable in Plex.`,
     note: attentionNote || (progress.oneTimeAcquisitionComplete === true
       ? `Completed earlier; the other ${targetName} are not confirmed playable recently.`
-      : progress.state === 'saved' ? progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
+      : progress.state === 'saved' ? progress.alreadyAcquiring || progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
         acquisition.stage === 'Downloading' ? acquisition.detail : acquisition.stage),
     group: attention ? 'attention' : watching ? 'watching' :
       progress.oneTimeAcquisitionComplete === true ? 'completed' : 'active',
@@ -207,6 +218,8 @@ export function requestHasPendingAcquisition(item) {
 }
 export function requestNeedsReleaseChoice(item) {
   const choice = item?.releaseSelection;
+  if (choice?.phase==='consumed' && item.progress?.manualRecovery &&
+      item.progress.manualEpisodeIds?.length) return requestHasPendingAcquisition(item);
   return requestHasPendingAcquisition(item)&&(choice?.phase==='chosen'&&
     choice.mode==='manual'&&(choice.reselectionRequired===true ||
       (item.progress?.releaseConflict === true || item.progress?.waitingForCompatibleTransfer === true) &&

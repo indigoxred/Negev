@@ -9,7 +9,7 @@ const heldAfter = heldReporter('acquisition/run-prestart-mismatch-retirement');
 // operation. An uncertain delete is reconciled without sending it again.
 export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
   baseUrl, stagingRoot, saveRoot, verifyStagingRoot, sessionGate,
-  authorizeAction, fetchImpl, satisfiedPack,
+  authorizeAction, fetchImpl, satisfiedPack, preserveRegistration=false,
   now = Date.now, deleteImpl = deletePrestartMismatchTorrent,
   reconcileImpl = retirePrestartMismatchAbsent } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -56,7 +56,7 @@ export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
   if (!['retirement_requested', 'delete_unknown'].includes(requested?.state)) {
     return requested?.state === 'held' ? requested : held('retirement_ledger_unavailable');
   }
-  const args = { ledger, attemptId, baseUrl,
+  const args = { ledger, attemptId, baseUrl, ...(preserveRegistration?{preserveRegistration:true,now}:{}),
     sessionId: session.sessionId, stagingRoot, saveRoot,
     verifyStagingRoot, nowMs, fetchImpl, authorizeDelete: satisfiedPack
       ? () => now() - satisfiedPack.checkedMs <= 30_000 && (!authorizeAction || authorizeAction())
@@ -72,6 +72,7 @@ export async function runPrestartMismatchRetirement({ ledger, attemptId, hash,
     } catch { /* Keep the claim held if the journal cannot be read. */ }
     return held('delete_observation_unavailable');
   }
+  if(preserveRegistration && deletion?.state==='retired_prestart_mismatch')return deletion;
   if (deletion?.state !== 'delete_unknown') {
     if (requested.state === 'retirement_requested' && deletion?.state === 'held') {
       try { ledger.cancelStalledRetirement({ attemptId, hash: normalizedHash }); }

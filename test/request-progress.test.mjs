@@ -1,3 +1,4 @@
+import { historicalIntent } from './legacy-stall-intent.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -365,7 +366,7 @@ test('request progress distinguishes private proof from public availability', as
         privateVerifiedTargets: 1, activeAttempts: 2,
         reviewRequired: false, publicAvailability: 'unverified',
         identityCheckPending: true });
-      assert.equal(acquisitions.requestStalledRetirement({
+      assert.equal(historicalIntent(dbPath, {
         attemptId: second.attemptId, hash: secondHash, nowMs: 215 }).state,
       'retirement_requested');
       assert.deepEqual(progress.read(saved.requestId), {

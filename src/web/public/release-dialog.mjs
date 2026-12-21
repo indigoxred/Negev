@@ -47,6 +47,9 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         'This pack contains files outside the supported selection rules. Its file list is shown below.',
       release_title_mismatch:
         'This release does not safely match the requested installment.',
+      related_installment_mismatch: 'This listing appears to belong to another installment.',
+      ambiguous_pack_numbering: 'The episode numbering is ambiguous. Inspect another release.',
+      ambiguous_movie_scope: 'The film edition or part is ambiguous. Inspect another release.',
       related_title_unavailable:
         'Related installments could not be checked. Retry inspection.',
       release_not_eligible: 'This release does not meet the current release preferences.',
@@ -67,6 +70,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     existing = false,
     preferenceOnly = false,
     reviewOnly = false,
+    recoveryEpisodeIds,
   }) => {
     closeActive();
     const dialog = element('dialog', undefined, 'release-search-dialog');
@@ -268,7 +272,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       confirmedAiring = ctx.confirmedAiring === true;
       preferenceEditor.hidden = !confirmedAiring;
       if (!preferenceInitialized) {
-        preferFuture.checked = !metadataRestricted && Boolean(ctx.preferredGroup);
+        preferFuture.checked = !metadataRestricted && Boolean(ctx.preferredGroup) &&
+          !(requestId && control?.mode==='auto' && control.phase==='consumed');
         preferenceInitialized = true;
       }
       if (document.activeElement !== groupInput)
@@ -544,7 +549,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
           ),
         );
         if (control.mode === 'manual') results.append(element('p',
-          'Episodes outside this release stay in Manual Pick. You can enable Auto-Pick from My Requests.'));
+          control.resumeAuto ? 'This pick applies only to the selected episodes. Auto-Pick stays on for the rest.' :
+            'Episodes outside this release stay in Manual Pick. You can enable Auto-Pick from My Requests.'));
         const view = element('a', 'View request', 'button primary');
         view.href = `#/requests?requestId=${requestId}`;
         view.addEventListener('click', () => closeDialog(dialog));
@@ -601,7 +607,18 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       const recovering = canReselect(), recoveryRevision = control?.revision;
       const autoRecovery = requestId && control?.mode==='auto' && control.phase==='consumed';
       dialog.classList.remove('is-submitted');
-      modes.hidden = canReselect();
+      if (recoveryEpisodeIds && !autoRecovery) {
+        showError({reason:'stale_release_selection'});
+        return;
+      }
+      if (autoRecovery) {
+        // The saved receipt owns these controls until the results replace
+        // it. Keep explicit future preferences available while picking.
+        dialog.insertBefore(preferLabel,status);
+        dialog.insertBefore(preferenceEditor,status);
+      }
+      if (recoveryEpisodeIds && !lastQuery) packsOnly.checked=false;
+      modes.hidden = canReselect() || Boolean(recoveryEpisodeIds);
       const phrase = query.value.trim();
       const filterKey = JSON.stringify([
         phrase,
@@ -657,7 +674,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
           data.waitingFor === 'first_episode'
             ? 'No released episodes to search yet. This request watches for the first release.'
             : data.items.length
-              ? `${data.items.length} matching releases${data.filteredOut ? ` · ${data.filteredOut} excluded by filters` : ''} · audio and quality are advertised hints.`
+              ? `${data.items.length} listings${data.filteredOut ? ` · ${data.filteredOut} excluded by filters` : ''} · audio and quality are advertised hints.`
               : data.filteredOut
                 ? 'Releases were found, but none match the selected filters. Change filters or refine the search.'
                 : 'No matches returned. Refine the title or retry search.';
@@ -670,15 +687,22 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
             compactReleaseRow({
               candidate: c,
               element,
-              inspect: ({ background = false } = {}) =>
-                background
+              inspect: async ({ background = false } = {}) => {
+                const preview=await (background
                   ? api(
                       `${basePath()}/release-inspection?token=${encodeURIComponent(c.token)}`,
                     )
                   : evidenceQueue.explicit(async () => {
                       if (!current()) throw new Error('Release picker closed.');
                       return command({ action: 'inspect', token: c.token });
-                    }),
+                    }));
+                if (recoveryEpisodeIds && preview?.state==='preflight' &&
+                    (preview.selectionStatus==='unchecked' ||
+                      preview.episodeIds.some(id=>!recoveryEpisodeIds.includes(id)))) {
+                  return {...preview,selectionStatus:'outside_scope'};
+                }
+                return preview;
+              },
               choose: async () => {
                 const revision = control.revision;
                 await refresh();
@@ -695,7 +719,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                 }
                 return command({
                   action: 'choose',
-                  token: c.token,
+                  token: c.token, recoveryEpisodeIds,
                   preferFutureGroup: !metadataRestricted && confirmedAiring && preferFuture.checked,
                 });
               },
@@ -801,7 +825,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         });
         control = data.control;
         updateContext(data.context);
-        preferFuture.checked = !metadataRestricted && Boolean(control.preference?.group);
+        preferFuture.checked = !metadataRestricted && !recoveryEpisodeIds && Boolean(control.preference?.group);
         status.textContent = group
           ? 'Future release preference saved.'
           : 'Future release preference cleared.';

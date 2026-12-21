@@ -86,6 +86,8 @@ export async function processPureCompletedAttempt({ requests, acquisitions,
   let transfer = null;
   const completed = await stop({ baseUrl: qbittorrent.baseUrl,
     sessionId: qbittorrent.sessionId, expected, fetchImpl, renewQbittorrent,
+    stallSelection: bonuses.length ? null : acquisitions.getTorrentSelection?.(attemptId),
+    onEmpty: sample => { if(transfer) transfer.emptySample=sample; },
     onTransfer: snapshot => { transfer = snapshot; } });
   if (completed?.state !== 'complete') return completed?.state === 'held' &&
     completed.reason === 'incomplete' && transfer ? { ...completed, transfer } :

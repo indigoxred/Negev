@@ -130,8 +130,7 @@ async function runTurn({ item, ledger, importRoot,
     throw new TypeError('Invalid Shoko rescan');
   }
   const reviewHold = (reason) => {
-    ledger.recordObservation?.({attemptId,state:'review',reason,nowMs});
-    ledger.endAttempt({ attemptId, review: true, nowMs });
+    ledger.endAttempt({ attemptId, review: true, reason, nowMs });
     return held(reason);
   };
   if (nowMs - publishedMs < 300_000) return { state: 'awaiting_shoko' };
@@ -789,8 +788,8 @@ async function runTurn({ item, ledger, importRoot,
     ledger.delayAttempt({attemptId,nextDueMs:nowMs+60_000,nowMs});
     return {state:pending,requestId,attemptId};
   }
-  ledger.recordObservation?.({attemptId,state:'linked',reason:'playable',nowMs});
-  ledger.endAttempt({ attemptId, review: false, nowMs });
+  const completion = ledger.endAttempt({ attemptId, review: false, nowMs });
+  if (completion?.state === 'held') return completion;
   return { state: 'linked', requestId, attemptId };
 }
 

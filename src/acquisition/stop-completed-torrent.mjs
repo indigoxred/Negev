@@ -12,7 +12,7 @@ const heldAfter = heldReporter('acquisition/stop-completed-torrent');
 // tick re-observes the exact saved hash before doing anything else.
 export async function stopCompletedTorrent({ baseUrl, sessionId, expected,
   fetchImpl = fetch, observe = observeTorrentCompletion,
-  renewQbittorrent, onTransfer } = {}) {
+  renewQbittorrent, stallSelection, onEmpty, onTransfer } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid qBittorrent URL'); }
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password ||
@@ -30,7 +30,7 @@ export async function stopCompletedTorrent({ baseUrl, sessionId, expected,
   let activeFetch = fetchImpl;
   let renewedOnce = false;
   const input = () => ({ baseUrl, sessionId: activeSessionId,
-    expected, fetchImpl: activeFetch, ...(onTransfer?{onTransfer}:{}) });
+    expected, fetchImpl: activeFetch, ...(stallSelection?{stallSelection,onEmpty}:{}), ...(onTransfer?{onTransfer}:{}) });
   const renewSession = async () => {
     if (!renewQbittorrent || renewedOnce) return held('provider_http_403');
     renewedOnce = true;

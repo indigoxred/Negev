@@ -1,3 +1,4 @@
+import { historicalIntent } from './legacy-stall-intent.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -314,7 +315,7 @@ test('a started attempt cannot enter the prestart mismatch deletion path', async
       ledger.recordTorrent({ attemptId: claim.attemptId, hash, nowMs: 203 });
       ledger.beginStart({ attemptId: claim.attemptId, hash,
         manifestDigest: 'b'.repeat(64), nowMs: 204 });
-      assert.equal(ledger.requestStalledRetirement({ attemptId: claim.attemptId,
+      assert.equal(historicalIntent(dbPath, { attemptId: claim.attemptId,
         hash, nowMs: 205 }).state, 'retirement_requested');
       assert.deepEqual(ledger.requestPrestartMismatchRetirement({
         attemptId: claim.attemptId, hash, nowMs: 206 }),
@@ -738,24 +739,28 @@ test('a proved absent stalled torrent can retire without exhausting first-time a
     assert.deepEqual(ledger.retireStalled({ attemptId: claim.attemptId,
       hash, nowMs: 207 }),
     { state: 'held', reason: 'retirement_not_requested' });
-    assert.deepEqual(ledger.requestStalledRetirement({ attemptId: claim.attemptId,
-      hash, nowMs: 207 }), { state: 'retirement_requested' });
+    for (const method of ['requestStalledRetirement','beginStalledDelete']) {
+      assert.deepEqual(ledger[method]({attemptId:claim.attemptId,hash,nowMs:207}),
+        {state:'held',reason:'destructive_retirement_disabled'});
+      assert.equal(ledger.getStalledRetirementIntent(claim.attemptId),null);
+    }
+    historicalIntent(dbPath, {attemptId:claim.attemptId,hash,nowMs:207});
     assert.deepEqual(ledger.cancelStalledRetirement({ attemptId: claim.attemptId,
       hash: 'c'.repeat(40) }), { state: 'held', reason: 'torrent_conflict' });
     assert.deepEqual(ledger.cancelStalledRetirement({ attemptId: claim.attemptId,
       hash }), { state: 'retirement_cancelled' });
     assert.equal(ledger.getStalledRetirementIntent(claim.attemptId), null);
-    assert.deepEqual(ledger.requestStalledRetirement({ attemptId: claim.attemptId,
+    assert.deepEqual(historicalIntent(dbPath, { attemptId: claim.attemptId,
       hash, nowMs: 207 }), { state: 'retirement_requested' });
     assert.deepEqual(ledger.retireStalled({ attemptId: claim.attemptId,
       hash, nowMs: 207 }),
     { state: 'held', reason: 'delete_intent_missing' });
-    assert.deepEqual(ledger.beginStalledDelete({ attemptId: claim.attemptId,
-      hash, nowMs: 207 }), { state: 'delete_unknown', sendNow: true });
+    assert.deepEqual(historicalIntent(dbPath, { attemptId: claim.attemptId,
+      hash, nowMs: 207 }, true), { state: 'delete_unknown', sendNow: true });
     assert.deepEqual(ledger.cancelStalledRetirement({ attemptId: claim.attemptId,
       hash }), { state: 'held', reason: 'delete_already_possible' });
-    assert.deepEqual(ledger.beginStalledDelete({ attemptId: claim.attemptId,
-      hash, nowMs: 208 }), { state: 'delete_unknown', sendNow: false });
+    assert.deepEqual(historicalIntent(dbPath, { attemptId: claim.attemptId,
+      hash, nowMs: 208 }, true), { state: 'delete_unknown', sendNow: false });
     assert.deepEqual(ledger.retireStalled({ attemptId: claim.attemptId,
       hash: 'c'.repeat(40), nowMs: 207 }),
     { state: 'held', reason: 'torrent_conflict' });

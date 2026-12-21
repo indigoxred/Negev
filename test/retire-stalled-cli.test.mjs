@@ -13,10 +13,9 @@ test('stalled retirement verifies the configured pure-move mount as writable', (
     importRoot: roots.importRoot, writablePureMove: false });
 });
 
-test('operator must name one attempt and exact hash and confirm staged-file deletion', () => {
+test('even the old confirmation cannot authorize deletion', () => {
   const hash = 'a'.repeat(40);
-  assert.deepEqual(parseRetirementArgs(['7', hash, '--delete-staged-files']),
-    { attemptId: 7, hash });
+  assert.throws(() => parseRetirementArgs(['7',hash,'--delete-staged-files']),TypeError);
   for (const args of [[], ['7', hash], ['0', hash, '--delete-staged-files'],
     ['7', 'all', '--delete-staged-files'],
     ['7', hash, '--delete-staged-files', '--extra']]) {

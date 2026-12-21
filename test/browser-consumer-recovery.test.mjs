@@ -41,7 +41,13 @@ test('title and library controls recover from pending and failed reads without d
     let operationalReads = 0;
     let olderRequestReads = 0;
     let proofReady = false;
-    let transferObservedMs = null,transferBasisPoints=3750,requestProposal=false,requestAiring=false;
+    let signedInMember=false;
+    const recoveries=[];
+    const candidate={title:'[G] Example - 02 [1080p]',guid:'synthetic',indexerId:1,group:'G',token:'one-off',
+      eligible:true,seeders:12,size:1000,coverage:'Episode 2',source:'WEB',resolution:1080};
+    const inspection={state:'preflight',episodeIds:[12],selectionStatus:'eligible',
+      files:[{name:'02.mkv',size:1000,episodeIds:[12]}]};
+    let transferObservedMs = null,transferState="active",manualRecovery=false,transferBasisPoints=3750,requestProposal=false,requestAiring=false;
     let newHistoryRequest = false;
     let holdWatchingRequests = true;
     let holdFirstSession = true;
@@ -62,7 +68,7 @@ test('title and library controls recover from pending and failed reads without d
           heldSessionResponse = response;
           return;
         }
-        json(response, { user: { id: 1, username: 'Owner', role: 'admin',
+        json(response, { user: signedInMember ? {id:8,username:'Member',role:'member',adultAllowed:true} : { id: 1, username: 'Owner', role: 'admin',
           adultAllowed: true }, csrfToken: 'test', capabilities: {
           detailLoad: true, releaseSearch: true, acquisitionState: 'disabled' } });
       } else if (path === '/api/logout') {
@@ -144,7 +150,19 @@ test('title and library controls recover from pending and failed reads without d
         }
         if (holdNextRequest) { holdNextRequest = false; heldRequestResponse = response; return; }
         json(response,value.seasons?{items:[{anidbId:3,status:201,result:seasonResult??{state:'saved',created:true,requestId:123}}]}:filmResult??{state:'saved',created:true,requestId:123});
+      } else if(path === '/api/requests/7/releases') {
+        json(response,{state:'candidates',items:[candidate],confirmedAiring:true,preferredGroup:'SubsPlease'});
+      } else if(path === '/api/requests/7/release-inspection') {
+        json(response,inspection);
       } else if(path === '/api/requests/7/release-choice') {
+        if(request.method==='POST') {
+          let raw='';for await (const chunk of request) raw+=chunk;
+          const body=JSON.parse(raw);
+          if(body.action==='inspect')return json(response,inspection);
+          recoveries.push(body);
+          return json(response,{state:'updated',control:{mode:'manual',phase:'chosen',resumeAuto:true,
+            revision:10,selection:{candidate,preview:inspection}}});
+        }
         json(response,{state:'selection',control:{mode:'auto',phase:'consumed',revision:9,preference:{group:'SubsPlease',audio:'dual'}},context:{confirmedAiring:true,preferredGroup:'SubsPlease'}});
       } else if(path === '/api/requests/123/release-choice') {
         if(request.method==='POST'){let body='';for await(const chunk of request)body+=chunk;const value=JSON.parse(body);savedReviewCommands.push(value.action);control={mode:value.mode??control.mode,phase:value.action==='auto'?'consumed':'selecting',revision:control.revision+1};}
@@ -206,16 +224,17 @@ test('title and library controls recover from pending and failed reads without d
             watchClosed: false, progress: { state: 'saved', targetCount: 1,
               publicAvailability: 'unverified', publicVerifiedTargets: 0,
               oneTimeAcquisitionComplete: true } } :
-          { id: 7, anidbId: 1, title: 'Pending title', kind: requestAiring?'series':'movie', status: 'held', requesterId: 8, canCancel: true,
-            episodeIds: [11], monitorFuture: requestAiring, watchClosed: !requestAiring,releasePreference:requestAiring?{group:'SubsPlease',audio:'dual'}:null,
-            ...(requestProposal?{releaseSelection:{mode:'auto',phase:'proposal'}}:{}),
+          { id: 7, anidbId: 1, title: 'Pending title', kind: requestAiring||manualRecovery?'series':'movie', status: 'held', requesterId: 8, canCancel: !manualRecovery,
+            episodeIds: manualRecovery?[11,12]:[11], monitorFuture: requestAiring, watchClosed: !requestAiring,releasePreference:requestAiring?{group:'SubsPlease',audio:'dual'}:null,
+            ...(requestProposal?{releaseSelection:{mode:'auto',phase:'proposal'}}:manualRecovery?{releaseSelection:{mode:'auto',phase:'consumed'},episodeLabels:{12:'Episode 2'}}:{}),
             progress: { state: transferObservedMs === null ? 'saved' :
-              'download_unverified', targetCount: 1,
+              'download_unverified', targetCount: manualRecovery?2:1,
+              ...(manualRecovery ? {manualRecovery:true,manualEpisodeIds:[12]} : {}),
               publicAvailability: proofReady ? 'verified_recently' : 'unverified',
               publicVerifiedTargets: proofReady ? 1 : 0,
               ...(transferObservedMs === null || requestProposal ? {} : { transfer: {
                 progressBasisPoints: transferBasisPoints, etaSeconds: 120,
-                speedBytesPerSecond: 512, transferState: 'active',
+                speedBytesPerSecond: 512, transferState,
                 observedMs: transferObservedMs } }) } }] : [],
         nextBeforeId: history && !older ? 7 : null });
       } else {
@@ -658,6 +677,24 @@ test('title and library controls recover from pending and failed reads without d
       historyBarrier=null;resumeHistory();
       await until("!window.__requestCard.isConnected");
       assert.equal(await evaluate("document.querySelector('[data-request-id=\"7\"] .request-more').open"),false,'poll respects a section the user closed');
+      manualRecovery=true;
+      for (const state of ['queued','stalled','paused']) {
+        transferState=state;transferBasisPoints++;
+        await evaluate("document.querySelector('#refresh-requests').click()");
+        await until(`document.querySelector('#request-list .request-transfer-progress')?.getAttribute('aria-valuenow')==='${transferBasisPoints/100}'`);
+        assert.equal(await evaluate("getComputedStyle(document.querySelector('#request-list .request-transfer-fill')).animationName"), 'none');
+        assert.equal(await evaluate("document.querySelector('#request-list').textContent.includes('Episode 2:')"),true);
+        assert.equal(await evaluate("document.querySelector('#request-list .release-search-actions button')?.textContent"),'Manual Pick');
+      }
+      transferState='active';transferBasisPoints=9999;
+      await evaluate("document.querySelector('#refresh-requests').click()");
+      await until("document.querySelector('#request-list .request-transfer-progress')?.getAttribute('aria-valuenow')==='99.99'");
+      assert.equal(await evaluate("document.querySelector('#request-list .request-transfer-progress').getAttribute('aria-label')"),'Download progress: 99.99%');
+      assert.equal(await evaluate("document.querySelector('#request-list .release-search-actions button')?.textContent"),'Manual Pick');
+      await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+      await until("getComputedStyle(document.querySelector('#request-list .request-transfer-fill')).animationName==='none'");
+      await send('Emulation.setEmulatedMedia',{features:[]});
+      manualRecovery=false;
       transferBasisPoints=6250;
       await evaluate("document.querySelector('#refresh-requests').click()");
       await until("document.querySelector('#request-list .request-transfer-progress')?.getAttribute('aria-valuenow')==='62.5'");
@@ -808,6 +845,33 @@ test('title and library controls recover from pending and failed reads without d
       await wait(100);
       assert.equal(await evaluate("document.querySelector('#request-list').children.length"), 0);
       assert.equal(await evaluate("document.querySelector('#watch-list').children.length"), 0);
+      // Sign in as the requesting member. A closed picker must not submit
+      // anything, and the mobile save must preserve the future preference.
+      signedInMember=true;
+      holdWatchingRequests=false;
+      manualRecovery=true;
+      transferObservedMs=Date.now();
+      requestAiring=requestProposal=proofReady=false;
+      await send('Page.navigate',{url:base+'/?member#/requests'});
+      await until("document.querySelector('#request-list .release-search-actions button')?.textContent==='Manual Pick'");
+      assert.equal(await evaluate("document.querySelector('#request-list .request-technical')===null"),true);
+      for (const width of [1280,390]) {
+        await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width===390});
+        const button="document.querySelector('#request-list .release-search-actions button')";
+        await evaluate(button+".scrollIntoView({block:'center'})");
+        await until(`(() => {const b=${button},r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()`);
+        await evaluate(button+".click()");
+        await until("Boolean(document.querySelector('dialog[open] .release-pick:not(:disabled)'))");
+        assert.equal(await evaluate("document.querySelector('dialog[open] .release-prefer-future input').checked"),false);
+        if(width===390){
+          await evaluate("document.querySelector('dialog[open] .release-pick').click()");
+          await until("document.querySelector('dialog[open]')?.textContent.includes('Auto-Pick stays on')");
+        }
+        await evaluate("document.querySelector('dialog[open]').close()");
+        await until("!document.querySelector('dialog[open]')");
+      }
+      assert.deepEqual(recoveries,[{action:'choose',token:'one-off',recoveryEpisodeIds:[12],preferFutureGroup:false,revision:9}]);
+      await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
     } finally {
       if (heldRequestResponse) json(heldRequestResponse,{state:'pending',intentId:901});
       if (firstTitleResponse) json(firstTitleResponse, { state: 'detail_pending',

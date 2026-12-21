@@ -54,3 +54,53 @@ export function correctedLocalLink(file) {
     [...local, ...registered].every(hash => hash === local[0]) &&
     release.ID === 'anidb://' + local[0] + '+' + file.Size;
 }
+
+// Episode responses can omit SeriesIDs altogether. When supplied, the
+// associations must describe these exact release links, including inactive
+// ones. Shoko's 0..0 serialization is normalized before this comparison.
+export function consistentFileEvidence(file, release, expected = {}) {
+  if (release.FileSize != null && release.FileSize !== file.Size) return false;
+  const hashes = new Map();
+  for (const list of [file.Hashes, release.Hashes]) {
+    if (list == null) continue;
+    if (!Array.isArray(list)) return false;
+    for (const hash of list) {
+      if (!hash?.Type || typeof hash.Value !== 'string') return false;
+      const value = hash.Value.toUpperCase();
+      if (hashes.has(hash.Type) && hashes.get(hash.Type) !== value) return false;
+      hashes.set(hash.Type,value);
+    }
+  }
+  if (file.SeriesIDs == null) return true;
+  const refs = release.CrossReferences;
+  const ranges = normalizeShokoCoverage(refs);
+  if (!ranges || !Array.isArray(file.SeriesIDs) || !file.SeriesIDs.length ||
+      file.SeriesIDs.length > refs.length) return false;
+  const remaining = new Map(refs.map((ref,i)=>[ref.AnidbEpisodeID, {ref,range:ranges[i]}]));
+  const valid = n => Number.isSafeInteger(n) && n > 0;
+  const seen = new Set();
+  for (const group of file.SeriesIDs) {
+    const series = group?.SeriesID;
+    if (!valid(series?.AniDB) || (series.ID != null && !valid(series.ID)) ||
+        !Array.isArray(group.EpisodeIDs) || !group.EpisodeIDs.length ||
+        group.EpisodeIDs.length > refs.length) return false;
+    for (const link of group.EpisodeIDs) {
+      const entry = remaining.get(link?.AniDB);
+      if (!entry || (entry.ref.AnidbAnimeID ?? expected.anidbId ?? series.AniDB) !== series.AniDB ||
+          (link.ID != null && (!valid(link.ID) || seen.has(link.ID))) ||
+          (link.FileSize != null && link.FileSize !== file.Size) ||
+          (link.ED2K != null && link.ED2K !== hashes.get('ED2K'))) return false;
+      if (link.AniDB === expected.episodeId &&
+          ((expected.ids?.ParentSeries != null && series.ID != null && series.ID !== expected.ids.ParentSeries) ||
+           (expected.ids?.ID != null && link.ID != null && link.ID !== expected.ids.ID))) return false;
+      if (link.Percentage != null) {
+        const {Start, End, Size} = link.Percentage;
+        if (Start !== entry.range.start || End !== entry.range.end ||
+            (Size != null && Size !== End - Start)) return false;
+      }
+      if (link.ID != null) seen.add(link.ID);
+      remaining.delete(link.AniDB);
+    }
+  }
+  return remaining.size === 0;
+}

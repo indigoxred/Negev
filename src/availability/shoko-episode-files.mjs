@@ -5,7 +5,7 @@ import { readLocalFileRanges } from './shoko-file-ranges.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { evaluatePreview } from '../identity/evaluate-preview.mjs';
 import { exactShokoOfflineLink } from './shoko-offline-link.mjs';
-import { correctedLocalLink, normalizeShokoCoverage } from './shoko-coverage.mjs';
+import { consistentFileEvidence, localRangeRelease, correctedLocalLink, normalizeShokoCoverage } from './shoko-coverage.mjs';
 
 const unavailable = () => ({ state: 'unavailable' });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -122,7 +122,10 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
          f.IsIgnored===false&&f.Locations?.length===1&&f.Locations[0].FileID===f.ID&&
          f.Locations[0].IsAccessible===true&&f.Locations[0].AbsolutePath===x.path&&
          f.Release?.CrossReferences?.length===1&&f.Release.CrossReferences[0].AnidbAnimeID===anidbId&&
-         f.Release.CrossReferences[0].AnidbEpisodeID===episodeId)))return unavailable();
+         f.Release.CrossReferences[0].AnidbEpisodeID===episodeId&&
+         (f.Release.CrossReferences[0].PercentageStart??0)===0&&
+         (f.Release.CrossReferences[0].PercentageEnd??100)===100&&
+         consistentFileEvidence(f,f.Release,{anidbId,episodeId,ids:episode.IDs}))))return unavailable();
     episode={...episode,Files:[]};
   }
   const missing = historical && !reviewedExclusions?.length &&
@@ -202,10 +205,18 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       if (!unscopedUserEpisodeVerified) { incomplete = true; continue; }
     }
     let release=file.Release;
-    if (purpose === 'availability' && release.ProviderName === 'AniDB' &&
-        rangeReads < 8 && refs.some(ref=>ref.PercentageStart===0 && ref.PercentageEnd===0)) {
-      rangeReads++;
-      release=await readLocalFileRanges({base,apiKey,file,anidbId,ed2k,fetchImpl,timeoutMs}) ?? release;
+    if (purpose === 'availability') {
+      const expected = {anidbId, episodeId, ids:episode.IDs};
+      const serialized = release.ProviderName === 'AniDB' &&
+        refs.some(ref=>ref.PercentageStart===0 && ref.PercentageEnd===0);
+      if (serialized && file.SeriesIDs != null) {
+        release = localRangeRelease(file,anidbId) ?? release;
+      } else if (file.SeriesIDs == null && (serialized || correctedLocalLink(file))) {
+        if (rangeReads >= 8) { incomplete = true; continue; }
+        rangeReads++;
+        release = await readLocalFileRanges({base,apiKey,file,expected,ed2k,fetchImpl,timeoutMs});
+      }
+      if (!release || !consistentFileEvidence(file,release,expected)) { incomplete = true; continue; }
     }
     const normalized=purpose==='availability' ? normalizeShokoCoverage(release.CrossReferences) : null;
     if (purpose==='availability') {
@@ -244,7 +255,7 @@ export async function readShokoEpisodeFiles({ baseUrl, apiKey, anidbId, episodeI
       if (!validPath(location.AbsolutePath)) { invalidLocation = true; break; }
       sourcePaths.push(location.AbsolutePath);
     }
-    if (invalidLocation || sourcePaths.length === 0) {
+    if (invalidLocation || sourcePaths.length === 0 || new Set(sourcePaths).size !== sourcePaths.length) {
       incomplete = true; continue;
     }
     files.push({ fileId: file.ID, anidbFileId: identity.fileId,

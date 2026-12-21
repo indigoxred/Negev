@@ -1,4 +1,7 @@
 import {test} from 'node:test';
+import {spawnSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -10,7 +13,8 @@ import {reconcile} from '../tools/reconcile-comparison.mjs';
 
 test('manifest survives omitted, reverted, corrupted and restored editions and guards unrelated IDs',t=>{
  const dir=mkdtempSync(join(tmpdir(),'negev-manifest-')),path=join(dir,'fixture.sqlite'),file=path+'.identities.json';
- t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let db;
+ t.after(()=>{db?.close();rmSync(dir,{recursive:true,force:true});});
  const options={index:()=>({regularEpisodes:[{id:1,number:1}]}),trusted:()=>true,sections:new Set([10]),
   witness:()=>({state:'available',unique:true,verifiedAtMs:3})};
  const target={anidbId:2,episodeId:1};
@@ -30,9 +34,36 @@ test('manifest survives omitted, reverted, corrupted and restored editions and g
    assert.deepEqual([...view.project(2,new Set([1,5]))],[5]);assert.equal(view.resolve({anidbId:1,episodeId:1}),null);
  }
  assert.throws(()=>open({replace:'0'.repeat(64)}));
- assert.equal(open({replace:first}).resolve(target).state,'available');
+ const second = write('Second revision');
+ assert.throws(()=>open({replace:first}),/Document changed/);
+ const approve = (...args) => spawnSync(process.execPath, [
+   fileURLToPath(new URL('../tools/approve-reviewed-revision.mjs', import.meta.url)), path, ...args
+ ], {encoding:'utf8'});
+ db = new DatabaseSync(path);
+ db.exec(`CREATE TABLE title_check_targets(anidb_id,episode_id,state,checked_ms,reused);
+  CREATE TABLE title_check_jobs(anidb_id,state,version,lease_until_ms);
+  INSERT INTO title_check_targets VALUES (2,1,'available',42,1),(2,5,'available',42,1);
+  INSERT INTO title_check_jobs VALUES (2,'done',1,42)`);
+ assert.notEqual(approve(first, '0'.repeat(64)).status,0);
+ assert.equal(approve(first, second).status,0);
+ assert.equal(open().resolve(target).state,'available');
+ assert.deepEqual(db.prepare('SELECT state FROM title_check_targets ORDER BY episode_id').all()
+   .map(row=>row.state),['pending','available']);
+ assert.equal(db.prepare('SELECT state FROM title_check_jobs').get().state,'checking');
  write('Reviewed in isolation');assert.equal(open().warning,true);
- write('Second revision');assert.equal(open().resolve(target).state,'available');
+ assert.notEqual(approve(first,second).status,0);
+ assert.equal(approve(second,first).status,0);
+ assert.equal(open().resolve(target).state,'available');
+ rmSync(file);
+ const retired=createHash('sha256').update('[]').digest('hex');
+ assert.notEqual(approve(first,retired).status,0);
+ assert.equal(open().warning,true);
+ assert.equal(approve(first,retired,'--retire-all').status,0);
+ assert.equal(open(),undefined);
+ write('Reviewed in isolation');
+ assert.equal(open().warning,true);
+ assert.equal(approve(retired,first).status,0);
+ assert.equal(open().resolve(target).state,'available');
 });
 test('reconciliation prevents double counts and preserves original findings',()=>{
  const rows=[{a:2,id:4,original:'Regular',classification:'Regular'}],entry={current:'Verified • exact',resolved:true,date:'2026-01-01',action:'None',evidence:[1]};

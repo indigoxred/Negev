@@ -1,3 +1,4 @@
+import { historicalIntent } from './legacy-stall-intent.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stoppedPack } from './helpers/stopped-pack.mjs';
@@ -164,8 +165,8 @@ for (const obstruction of ['none', 'provider', 'mount', 'bytes', 'torrent']) tes
 test('an uncertain started removal rechecks without repeating the delete', async t => {
   const x = await stoppedPack(t, { selected: [1, 2], priorityFailure: 'none' });
   await x.submit(); await x.start();
-  assert.equal(x.ledger.requestStalledRetirement({attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock}).state,'retirement_requested');
-  assert.equal(x.ledger.beginStalledDelete({attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock}).sendNow,true);
+  assert.equal(historicalIntent(x.dbPath, {attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock}).state,'retirement_requested');
+  assert.equal(historicalIntent(x.dbPath, {attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock}, true).sendNow,true);
   x.state.added=false; x.reopen();
   const { reconcilePendingRemoval } = await import('../src/acquisition/reconcile-pending-removal.mjs');
   let writes=0;
@@ -180,7 +181,7 @@ test('an uncertain started removal rechecks without repeating the delete', async
 
 for(const started of [false,true])test(`removal confirmation refuses an admin revoked during its final read (started=${started})`,async t=>{
  const x=await stoppedPack(t,{selected:[1,2],priorityFailure:'none'});await x.submit();
- if(started){await x.start();x.ledger.requestStalledRetirement({attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock});x.ledger.beginStalledDelete({attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock});}
+ if(started){await x.start();historicalIntent(x.dbPath, {attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock});historicalIntent(x.dbPath, {attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock}, true);}
  else{const queue=openStartQueue(x.dbPath,{acquisitions:x.ledger});try{const claim=queue.claimNext({nowMs:x.state.clock});queue.recordResult({...claim,state:'held',reason:'related_installment_mismatch',checkedMs:x.state.clock});}finally{queue.close();}x.ledger.requestPrestartMismatchRetirement({attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock});x.ledger.beginPrestartMismatchDelete({attemptId:x.attemptId,hash:x.hash,nowMs:x.state.clock});}
  x.state.added=false;let reads=0,allowed=true;
  const {reconcilePendingRemoval}=await import('../src/acquisition/reconcile-pending-removal.mjs');

@@ -80,7 +80,11 @@ async function fixture(t, { pauseOnRelated, owned = null, seasonState,
     discoverCandidates: () => assert.fail('a watch without current episodes does not search for a release') });
   const app = await buildUserApp({ accounts, sessionKey: randomBytes(32), publicOrigin: origin, releaseSelection,
     secureCookies: false, loadDetail, readTitleClassification: loadDetail, confirmKnownTitle: known,
-    storyExtras, submitRequest: async () => ({ state: 'held' }), readRequest: id => requests.getRequest(id) });
+    readRequestKind: input => titles.get(input.anidbId)?.kind,
+    storyExtras, submitRequest: async input => {
+      const prepared=await prepareRequest(input);
+      return prepared.state==='prepared' ? requests.submit(prepared.submission) : prepared;
+    }, readRequest: id => requests.getRequest(id) });
   t.after(async () => {
     await app.close();
     requests.close();
@@ -328,4 +332,29 @@ test('cancelled group replay has an explicit outcome and never requeues',async t
  assert.equal(requests.cancelRequest({requesterId:1,requestId,nowMs:now()+1}).state,'cancelled');
  const replay=(await submit(body)).json();
  assert.equal(replay.group.outcome,'cancelled');assert.equal(replay.group.extras[0].requestId,requestId);
+});
+test('authenticated overlapping final-episode submissions reuse the active closed watch',async t=>{
+  const detail={...record(100,'TV',[episode(1),episode(2),episode(3)]),episodeCount:3};
+  const {app,headers,requests,now}=await fixture(t,{titles:new Map([[100,detail]]),alreadyAvailable:[1]});
+  const {requestId}=requests.submit({requesterId:1,requestKey:'watch-three',nowMs:10,
+    intent:{state:'ready',anidbId:100,kind:'series',monitorFuture:true,episodeIds:[1]}});
+  requests.advanceAiring({requestId,detail,releaseState:'completed',today:'2026-12-03'});
+  assert.equal(requests.getRequest(requestId).watchClosed,true);
+  const submit=(key,episodeIds,releaseMode='auto')=>app.inject({method:'POST',url:'/api/requests',headers,
+    payload:{requestKey:key,scope:'episodes',anidbId:100,episodeIds,releaseMode}});
+  const responses=await Promise.all([submit('one',[3]),submit('two',[2,3]),submit('three',[3,2],'auto_review'),
+    submit('four',[2,3],'manual')]);
+  for(const result of responses) {
+    assert.equal(result.statusCode,202,result.body);
+    assert.equal(result.json().requestId,requestId);
+    assert.equal(result.json().created,false);
+  }
+  const season=await app.inject({method:'POST',url:'/api/requests/seasons',headers,
+    payload:{seasons:[{requestKey:'season',anidbId:100,releaseMode:'auto_review'}]}});
+  assert.equal(season.json().items[0].result.requestId,requestId,season.body);
+  assert.equal(requests.getReleaseControl(requestId).mode,'auto');
+  assert.equal(requests.cancelRequest({requesterId:1,requestId,nowMs:now()}).state,'cancelled');
+  const retry=await submit('fresh',[2,3]);
+  assert.equal(retry.json().created,true,retry.body);
+  assert.notEqual(retry.json().requestId,requestId);
 });

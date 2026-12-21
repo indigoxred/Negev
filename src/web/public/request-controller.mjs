@@ -1,4 +1,4 @@
-import { requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition,
+import { supplyExplanation, requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition,
   requestCanEditReleasePreference, requestCanAutoPickFutureEpisodes } from './request-progress-text.mjs';
 import { preparationPresentation, requestFailureMessage } from './request-feedback.mjs';
 import { watchingNextAirLabel } from './episode-schedule.mjs';
@@ -348,7 +348,8 @@ export function createRequestController({ api, byId, element, message, posterIma
         } else if (!item.ownershipUncertain && item.status === 'held' && item.canCancel === false) {
           const cancellationInfo = element('details', undefined, 'request-cancellation-info');
           cancellationInfo.append(element('summary', 'Cancellation'), element('small',
-            'Cancellation is unavailable once release processing starts, even before a download begins.', 'muted'));
+            item.progress?.sharedTransfer ? 'This download is shared. Cancelling it would interrupt other requests.' :
+              'Cancellation is unavailable once release processing starts, even before a download begins.', 'muted'));
           details.append(cancellationInfo);
         }
         if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
@@ -362,13 +363,28 @@ export function createRequestController({ api, byId, element, message, posterIma
               : [['auto','Auto-Pick'],['manual','Manual Pick']];
           for(const [mode,label] of choices) {
             const search=element('button',label,'quiet');
-            search.addEventListener('click',()=>{void releaseDialog.open({requestId:item.id,title:preferredDisplayTitle(item)??'Anime request',mode});});
+            search.addEventListener('click',()=>{void releaseDialog.open({requestId:item.id,title:preferredDisplayTitle(item)??'Anime request',mode,
+              ...(recovery && item.progress.manualEpisodeIds ? {recoveryEpisodeIds:item.progress.manualEpisodeIds} : {})});});
             tools.append(search);
           }
           const releaseOptions = element('details', undefined, 'request-release-options');
           releaseOptions.append(element('summary', 'Release options'), tools);
           if (recovery) {
-            actions.append(element('small','No suitable release found for some episodes. Auto-Pick will keep checking until you choose a release.'),tools);
+            const labels = item.progress.manualEpisodeIds?.map(id =>
+              item.episodeLabels?.[id] || item.episodeNames?.[id] || (item.kind==='movie' ? 'Film' : 'Episode ID '+id));
+            const targets = labels?.length ? labels.slice(0,4).join(', ')+(labels.length>4?' and '+(labels.length-4)+' more':'')+': ' : '';
+            const why = item.progress.stalledRecovery
+              ? 'The download stalled and Auto-Pick found no safe alternative. The original is preserved.'
+              : supplyExplanation(item.progress) || 'Auto-Pick hasn’t found a suitable release yet.';
+            const explanation=element('div',undefined,'request-recovery');
+            explanation.append(element('small',targets+why+' Manual Pick applies only to these targets. Auto-Pick stays on for the rest.'));
+            if (labels?.length>4) {
+              const full=element('details');
+              full.append(element('summary','All episodes needing a release'),element('small',labels.join(', ')));
+              explanation.append(full);
+            }
+            row.append(explanation);
+            actions.append(tools);
           } else details.append(releaseOptions);
         }
         if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch &&
@@ -594,8 +610,9 @@ export function createRequestController({ api, byId, element, message, posterIma
       meter.setAttribute('aria-valuemax', '100');
       meter.setAttribute('aria-valuenow', String(presentation.progressPercent));
       meter.setAttribute('aria-label',
-        `Download progress: ${presentation.progressPercent}%`);
+        `${progress?.sharedTransfer ? 'Shared download' : 'Download'} progress: ${presentation.progressPercent}%`);
       const fill = element('div', undefined, 'request-transfer-fill');
+      if (progress?.transfer?.transferState==='active' && progress.transfer.speedBytesPerSecond>0) fill.classList.add('is-active');
       fill.style.width = `${presentation.progressPercent}%`;
       meter.append(fill);
       transfer.append(meter,

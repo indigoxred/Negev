@@ -43,9 +43,9 @@ export function assessRelease(candidate) {
     /\b(?:eng(?:lish)?[ ._-]*subs?|multi[ ._-]*subs?|subbed|subsplease|erai[ ._-]*raws)\b/i);
   return {
     eligible: !blocked && seeders > 0 && language.eligible && (!fourK || allowUhd),
-    reason: blocked ? 'blocked_release_group' : seeders <= 0 ? 'no_reported_seeders' :
-      !language.eligible ? language.reason :
-        fourK && !allowUhd ? 'outside_quality_profile' : null,
+    reason: blocked ? 'blocked_release_group' : !language.eligible ? language.reason :
+      fourK && !allowUhd ? 'outside_quality_profile' :
+        seeders < 0 ? 'seeders_unknown' : seeders === 0 ? 'no_reported_seeders' : null,
     quality, resolution, seeders, healthyPeers: seeders >= 3,
     trusted: candidate?.trusted === true,
     subtitleHint, dualAudio, trackVerified: false,

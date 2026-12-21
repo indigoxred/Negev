@@ -1,3 +1,4 @@
+import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
@@ -111,7 +112,7 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   const courTrace={stop:1}; // not eligible for continuous numbering
   const continuous = !firstQuery && !requireRegistered && offlineLookup && candidate?.title &&
     continuousHint(request,detail,aliases,candidate.title,courTrace);
-  const partitionTitleHint = continuous?.title ?? (!firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
+  const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null);
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
     canSearchRegisteredPack(request, detail);
@@ -202,8 +203,11 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   }
   const shortExtra = request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format);
   const sharedExtraName = shortExtra && hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
+  const captionPlan=!requireRegistered && !shortTarget ? await captionedInstallment({request:request,detail,
+    releaseTitle:candidate.title,files:prepared.files,related,offlineLookup,offlineCache:offlineCache??=new Map()}) : null;
+  if(captionPlan?.state==='held')return captionPlan;
   const mixedCoordinates = hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
-  let bonus = await planPackBonuses({ request, detail, files: prepared.files, related,
+  let bonus = captionPlan ? {mainFiles:prepared.files,bonusFiles:[],skippedBonuses:[]} : await planPackBonuses({ request, detail, files: prepared.files, related,
     offlineLookup, loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: readBonusOwnership,
     allowRestricted: allowRestrictedBonuses, videoExtensions: extensions, requestedAliases: aliases,
     packExtras: packExtras ?? (mixedCoordinates ? [] : undefined), omitUnselectedSeasonZero: mixedCoordinates });
@@ -212,10 +216,10 @@ export async function previewRequestCandidate({ requestId, candidate, onTitleGat
   const planInput = { request, detail, prepared: mainPrepared,
     releaseTitle: candidate.title, trustedTitle: firstQuery,
     allowTitleMetadataVariation: !verifiedIdentity };
-  const seasonPartition = bonus.state !== 'held' && !shortTarget && !requireRegistered
+  const seasonPartition = captionPlan ?? (bonus.state !== 'held' && !shortTarget && !requireRegistered
     ? continuous ? await planContinuous({hint:continuous,progress, request,detail,prepared,related,
       readRelatedTitles,loadDetail,releaseQueries,offlineLookup,offlineCache,maxElapsedMs:maxFilenamePreviewMs}) : await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases,
-      offlineLookup, offlineCache, maxElapsedMs: maxFilenamePreviewMs }) : null;
+      offlineLookup, offlineCache, maxElapsedMs: maxFilenamePreviewMs }) : null);
   const partitionHold = seasonPartition?.state === 'held'
     ? { ...seasonPartition, ...(inspectedFiles ? { inspectedFiles } : {}) } : null;
   const plannedPartition = seasonPartition?.state === 'planned_targets' ? seasonPartition : null;

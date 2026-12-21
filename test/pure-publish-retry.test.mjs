@@ -124,17 +124,22 @@ test('an uncertain consumed pure move retries Shoko briefly, then advances the q
   }
 });
 
+import { makeBytePacer } from '../src/identity/read-pacer.mjs';
 import {openAcquisitionPipeline} from '../src/acquisition/acquisition-pipeline.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 import {requestPresentation} from '../src/web/public/request-progress-text.mjs';
 
-test('publication keeps its 16 MiB/s lane and yields to bounded unrelated work across restart', async()=>{
+for (const [hold, local] of [[null, true], ['file_wrong_identity', true], ['handoff_mount_unavailable', false],
+  ['attempt_unavailable', false], ['extra_identity_unavailable', false], ['publish_outcome_unknown', false]])
+test(`paced publication lends the lane conditionally (${hold ?? 'healthy'}) and resumes after restart`, async()=>{
   const root=await mkdtemp(path.join(tmpdir(),'negev-publish-turn-'));
   const dbPath=path.join(root,'state.sqlite');
   const requests=openRequestLedger(dbPath), acquisitions=openAcquisitionLedger(dbPath);
   const moves=openPureMoveLedger(dbPath);
   let pipeline,progress,clock=1000,bytes=0;
   const events=[];
+  const pacer = makeBytePacer({bytesPerSecond: 16 * 1024 ** 2, maxIdleCreditMs: 0,
+    now: () => clock, wait: async delay => { clock += delay; }});
   const sizes=[46746485559,1001790038,500000000,700000000,900000000];
   try{
     for(const [i,size] of sizes.entries()){
@@ -164,10 +169,10 @@ test('publication keeps its 16 MiB/s lane and yields to bounded unrelated work a
         }
         for(const [i,file] of moves.getIntent(attemptId).manifest.files.entries()){
           if(i)await betweenFiles();
-          bytes+=file.size;clock+=Math.ceil(file.size/16777216*1000);
+          bytes+=file.size;await pacer.afterBytes(file.size);
         }
         clock=Math.ceil(clock);
-        if(attemptId===4){clock+=10000;return {state:'held',reason:'file_wrong_identity'};}
+        if(attemptId===2 && hold){clock+=10000;return {state:'held',reason:hold};}
         moves.beginPublish({attemptId,nowMs:clock});
         return moves.markPublished({attemptId,nowMs:clock});
       }});
@@ -175,9 +180,11 @@ test('publication keeps its 16 MiB/s lane and yields to bounded unrelated work a
     progress=openRequestProgress(dbPath,{pureMode:true,now:()=>clock});
     assert.equal(requestPresentation(progress.read(2),'series').stage,'Queued for verification');
     await pipeline.tickPublish();
-    assert.deepEqual(events.map(x=>x[0]),[1,2,3,4]);
+    assert.deepEqual(events.map(x=>x[0]),local ? [1,2,3,4] : [1,2]);
+    if (local) assert.equal(events[2][1]-1000, hold ? 498376 : 488376);
     assert.ok(events[1][1]-1000<215000);
     await pipeline.close();pipeline=open();await pipeline.initialize();
+    if (!local) return;
     await pipeline.tickPublish();
     assert.deepEqual(events.map(x=>x[0]),[1,2,3,4,5]);
     assert.equal(bytes,sizes.reduce((a,b)=>a+b));

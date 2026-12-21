@@ -81,11 +81,11 @@ async function pathStatus(target) {
 // holding. A whole-directory rename is the only watched-folder mutation.
 // If a crash follows rename, the exact destination tree resolves the outcome.
 export async function publishPureMove({ attemptId, betweenFiles, ledger, holdingRoot,
-  importRoot, nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal,
+  importRoot, nowMs, now = () => nowMs, renamePrepared = rename, reconcileOnly = false, readPacer, ed2kMode, signal,
   readExtraIdentity, verifyMainIdentity = false, getEd2kMode, checkMedia } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
       !Number.isSafeInteger(nowMs) || nowMs < 0 ||
-      typeof ledger?.getIntent !== 'function' ||
+      typeof now !== 'function' || typeof ledger?.getIntent !== 'function' ||
       typeof ledger?.beginPublish !== 'function' ||
       typeof ledger?.markPublished !== 'function' ||
       typeof holdingRoot !== 'string' || !path.isAbsolute(holdingRoot) ||
@@ -93,6 +93,9 @@ export async function publishPureMove({ attemptId, betweenFiles, ledger, holding
       typeof renamePrepared !== 'function' || typeof reconcileOnly !== 'boolean') {
     throw new TypeError('Invalid pure publish configuration');
   }
+  // Long verification and intervening publications must not consume the
+  // recognition or bonus ownership windows before a durable receipt exists.
+  const complete = () => ledger.markPublished({ attemptId, nowMs: now() });
   const row = ledger.getIntent(attemptId);
   if (!row || !['prepared', 'publish_unknown', 'published_observed'].includes(row.status)) {
     return held('move_not_prepared');
@@ -132,7 +135,7 @@ export async function publishPureMove({ attemptId, betweenFiles, ledger, holding
           to.mtimeNs !== final.mtimeNs || await pathStatus(manifest.holdingPath)) {
         return held('publish_outcome_unknown');
       }
-      if (found.size === manifest.files.length) return ledger.markPublished({ attemptId, nowMs });
+      if (found.size === manifest.files.length) return complete();
       return { ...held('published_tree_partial'),
         remainingFiles: manifest.files.filter(file => found.has(file.name)).map(file => file.name) };
     } catch (error) { return heldAfter(error, 'publish_outcome_unknown'); }
@@ -255,7 +258,7 @@ export async function publishPureMove({ attemptId, betweenFiles, ledger, holding
     if(!latest?.isFile() || latest.nlink!==1n ||
       ['dev','ino','size','mtimeNs','ctimeNs'].some(k=>latest[k]!==witnesses[0].stat[k]))return held('manifest_changed');
   }
-  const begin = ledger.beginPublish({ attemptId, nowMs, registrations, ...(relocation?{relocation}:{}) });
+  const begin = ledger.beginPublish({ attemptId, nowMs: now(), registrations, ...(relocation?{relocation}:{}) });
   if (begin?.state !== 'publish_unknown') return held('publish_outcome_unknown');
   try {
     // The holding parent is private. Each nested directory must be traversable
@@ -282,6 +285,6 @@ export async function publishPureMove({ attemptId, betweenFiles, ledger, holding
   } catch (error) {
     return held(error?.code === 'EXDEV' ? 'cross_filesystem_move' : 'publish_outcome_unknown');
   }
-  try { return ledger.markPublished({ attemptId, nowMs }); }
+  try { return complete(); }
   catch (error) { return heldAfter(error, 'publish_outcome_unknown'); }
 }

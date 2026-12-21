@@ -153,7 +153,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
       { saveRoot: qbitStagingRoot }) };
   const retireSatisfiedPack = !retained && typeof verifyStagingRoot === 'function' &&
     typeof acquisitions.getSatisfiedPackRetirement === 'function'
-    ? satisfiedPack => runPrestartMismatchRetirement({ ledger: acquisitions, attemptId,
+    ? satisfiedPack => runPrestartMismatchRetirement({ ledger: acquisitions, attemptId, preserveRegistration:true,
       hash: expected.hash, baseUrl: qbittorrent.baseUrl, stagingRoot: stagingHostPath,
       saveRoot: qbitStagingRoot, verifyStagingRoot, fetchImpl, now, satisfiedPack,
       sessionGate: { get: async () => ({ state: 'authenticated', sessionId: qbittorrent.sessionId }) } })

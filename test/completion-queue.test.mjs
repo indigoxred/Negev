@@ -1,3 +1,4 @@
+import { historicalIntent } from './legacy-stall-intent.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -237,7 +238,7 @@ test('a measured transfer is request-scoped, durable, and expires before it can 
       assert.equal(expired.read(1).transfer, undefined);
       assert.equal(recent.read(other.requestId).transfer, undefined);
       assert.equal(recent.read(999), null);
-      assert.equal(ctx.acquisitions.requestStalledRetirement({
+      assert.equal(historicalIntent(ctx.dbPath, {
         attemptId: ctx.attemptIds[0], hash: ctx.hashes[0],
         nowMs: 1_001 }).state, 'retirement_requested');
       assert.equal(recent.read(1).transfer, undefined,
@@ -251,7 +252,7 @@ test('repeated inconclusive release lookups back off without losing a restart', 
     'file_offline_lookup_inconclusive']) {
   await fixture(async (ctx) => {
     for (let i = 1; i < 3; i++) {
-      ctx.acquisitions.requestStalledRetirement({ attemptId: ctx.attemptIds[i],
+      historicalIntent(ctx.dbPath, { attemptId: ctx.attemptIds[i],
         hash: ctx.hashes[i], nowMs: 1_000 });
     }
     let checkedMs = 1_000;
@@ -278,7 +279,7 @@ test('repeated inconclusive release lookups back off without losing a restart', 
 test('a different completion hold resets the inconclusive lookup delay', async () => {
   await fixture(async (ctx) => {
     for (let i = 1; i < 3; i++) {
-      ctx.acquisitions.requestStalledRetirement({ attemptId: ctx.attemptIds[i],
+      historicalIntent(ctx.dbPath, { attemptId: ctx.attemptIds[i],
         hash: ctx.hashes[i], nowMs: 1_000 });
     }
     let checkedMs = 1_000;
@@ -361,7 +362,7 @@ test('an incomplete higher-ID attempt cannot starve an older due retry across pa
     const second = ctx.queue.claimNext({ nowMs: 1_000 });
     ctx.queue.recordResult({ attemptId: second.attemptId, pass: second.pass,
       state: 'held', reason: 'incomplete', checkedMs: 1_000 });
-    ctx.acquisitions.requestStalledRetirement({ attemptId: ctx.attemptIds[2],
+    historicalIntent(ctx.dbPath, { attemptId: ctx.attemptIds[2],
       hash: ctx.hashes[2], nowMs: 1_000 });
     assert.equal(ctx.queue.claimNext({ nowMs: 1_000 }).state, 'pass_complete');
     let checkedOlder = false;
@@ -385,7 +386,7 @@ test('the four-stage scheduler eventually checks an older due completion retry',
       ctx.queue.recordResult({ attemptId: claim.attemptId, pass: claim.pass,
         state: 'held', reason, checkedMs: 1_000 });
     }
-    ctx.acquisitions.requestStalledRetirement({ attemptId: ctx.attemptIds[2],
+    historicalIntent(ctx.dbPath, { attemptId: ctx.attemptIds[2],
       hash: ctx.hashes[2], nowMs: 1_000 });
     assert.equal(ctx.queue.claimNext({ nowMs: 1_000 }).state, 'pass_complete');
     let nowMs = 30 * 60_000 + 1_000;
@@ -432,7 +433,7 @@ test('the four-stage scheduler eventually checks an older due completion retry',
 
 test('a retirement intent excludes completion while unrelated attempts advance', async () => {
   await fixture(async (ctx) => {
-    assert.deepEqual(ctx.acquisitions.requestStalledRetirement({
+    assert.deepEqual(historicalIntent(ctx.dbPath, {
       attemptId: ctx.attemptIds[0], hash: ctx.hashes[0], nowMs: 300 }),
     { state: 'retirement_requested' });
     assert.equal(ctx.queue.claimNext({ nowMs: 1_000 }).attemptId,

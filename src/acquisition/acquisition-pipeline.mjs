@@ -81,7 +81,13 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
         const result = await smallWorker.runOnce();
         if (result.reason === 'queue_unavailable') mediaRecoveryNeeded.publishes = true;
         if (result.state !== 'idle') remaining--;
-        if (result.state === 'held' || result.result?.state === 'held') remaining = 0;
+        // Only a journalled rejection of this file is local to the job.
+        // Stop lending on missing prerequisites, unknown outcomes or queue failures.
+        if (result.state !== 'idle' && !(result.state === 'processed' &&
+            (result.result?.state === 'published_observed' ||
+             result.result?.state === 'held' && result.result.reason === 'file_wrong_identity'))) {
+          remaining = 0;
+        }
       }});
     } });
   const active = new Set();
@@ -290,9 +296,10 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
           preferRecognitionRecovery = true;
           preferUrgentRescan = !preferUrgentRescan;
           if (!due.manifest) {
+            const reason = 'shoko_rescan_manifest_invalid';
             shokoRescans.endAttempt({ attemptId: due.attemptId,
-              review: true, nowMs: now() });
-            return held('shoko_rescan_manifest_invalid');
+              review: true, reason, nowMs: now() });
+            return held(reason);
           }
           const result = await processRescan({ item: due });
           if (result?.state === 'linked') {

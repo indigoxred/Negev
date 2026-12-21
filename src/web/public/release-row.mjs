@@ -94,6 +94,13 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
     entry.classList.add('release-anidb-match');
   }
   name.append(badge);
+  const reason = {
+    seeders_unknown:'Seed count unavailable', no_reported_seeders:'Zero seeders reported',
+    outside_quality_profile:'Outside the quality profile', blocked_release_group:'Excluded release group',
+    english_dub_only:'English dub only', incompatible_audio:'Audio does not match',
+    no_english_subtitles:'No English subtitles advertised',
+  }[c.reason];
+  if (!c.eligible && reason) name.append(element('span',reason,'muted'));
   const group = element('span', facts.group ?? '—', 'release-group'); group.title = c.group;
   const quality = element('span', c.qualityLabel ?? ([facts.source, facts.resolution ? `${facts.resolution}p` : ''].filter(Boolean).join(' ') || '—'), 'release-quality');
   const size = element('span', c.size >= 1_073_741_824 ? `${(c.size / 1_073_741_824).toFixed(2)} GiB` : `${Math.round(c.size / 1_048_576)} MiB`, 'release-size');
@@ -108,7 +115,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
   body.append(metadata(), element('p', 'Expand to inspect file coverage and registration.', 'muted'));
   details.append(summary, body); entry.append(main, details);
   let preview = null, task = null, choosing = false, awaitingConfirmation = false;
-  const canPick = () => c.eligible && preview?.state !== 'inspection' && !['already_available', 'owned_unverified'].includes(preview?.selectionStatus);
+  const canPick = () => c.eligible && preview?.state !== 'inspection' && !['already_available', 'owned_unverified', 'outside_scope'].includes(preview?.selectionStatus);
   const load = async (background = false) => {
     if (task) return task;
     task = (async () => {
@@ -134,7 +141,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
           confirmed=preview.registration==='confirmed';
           likely=['confirmed','likely'].includes(preview.registration);
         }
-        if (!confirmed && !['already_available', 'owned_unverified'].includes(preview.selectionStatus)) {
+        if (!confirmed && !['already_available', 'owned_unverified', 'outside_scope'].includes(preview.selectionStatus)) {
           body.append(element('p',
             'Negev verifies downloaded files before adding them to Plex. This release may stay pending if file identity cannot be verified.', 'muted'));
         }
@@ -152,6 +159,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
         badge.setAttribute('aria-label', badge.title);
         if (preview.selectionStatus === 'already_available') pick.textContent = 'Available';
         if (preview.selectionStatus === 'owned_unverified') pick.textContent = 'Owned';
+        if (preview.selectionStatus === 'outside_scope') pick.textContent = 'Unavailable';
         onInspected();
         return canPick();
       } catch (error) {

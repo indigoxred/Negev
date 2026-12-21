@@ -1829,6 +1829,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     correspondence:s.preview.correspondence,coverage:s.preview.coverage,
     ...selectionExtraCoverage(s.preview.extraCoverage)},registration:correspondenceLevel(s.preview)}:undefined;
   const publicControl=c=>c?{mode:c.mode,phase:c.phase,revision:c.revision,
+    ...(c.resumeAuto ? {resumeAuto:true} : {}),
     ...(c.preference?{preference:{group:c.preference.group,audio:c.preference.audio}}:{}),
     ...(c.expiresMs?{expiresMs:c.expiresMs}:{}),
     ...(c.selection?{selection:publicSelection(c.selection)}:{}),
@@ -1878,8 +1879,11 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     config:{rateLimit:{max:30,timeWindow:'1 minute'}}},async(request,reply)=>{
     reply.header('Cache-Control','no-store');const id=await releaseAccess(request,reply);if(!id)return;
     const b=request.body;
-    if(!allowedBody(b,['action','mode','revision','token','preferFutureGroup','group','audio'])||!['begin','inspect','choose','auto','better','registered','preference','future-auto'].includes(b.action)||
+    if(!allowedBody(b,['action','mode','revision','token','preferFutureGroup','group','audio','recoveryEpisodeIds'])||!['begin','inspect','choose','auto','better','registered','preference','future-auto'].includes(b.action)||
       (b.action==='future-auto'&&request.params.previewId)||
+      (b.recoveryEpisodeIds!==undefined && (b.action!=='choose' || request.params.previewId ||
+        !Array.isArray(b.recoveryEpisodeIds) || !b.recoveryEpisodeIds.length || b.recoveryEpisodeIds.length>2000 ||
+        b.recoveryEpisodeIds.some(ep=>!Number.isSafeInteger(ep)||ep<1)))||
       !Number.isSafeInteger(b.revision)||b.revision<0||
       (b.preferFutureGroup!==undefined&&typeof b.preferFutureGroup!=='boolean')||
       (b.audio!==undefined&&!['japanese','dual','english'].includes(b.audio))||
@@ -1895,7 +1899,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         if (!deniedStatus && saved.requesterId !== request.negevUser.id && request.negevUser.role !== 'admin') deniedStatus = 404;
         return deniedStatus ? { state: 'held', reason: 'account_access_changed' } : null;
       };
-      const choiceOptions={preserveFuturePreference:currentUser(request)?.adultAllowed!==true,
+      const choiceOptions={recoveryEpisodeIds:b.recoveryEpisodeIds,preserveFuturePreference:currentUser(request)?.adultAllowed!==true,
         canChangeFuturePreference:()=>currentUser(request)?.adultAllowed===true};
       const result=request.params.previewId?await releasePreviews.command(request.params.previewId,request.negevUser.id,b,authorize,choiceOptions):b.action==='begin'?releaseSelection.begin(id,b.mode,b.revision):
         b.action==='inspect'?await releaseSelection.inspect(id,b.token):

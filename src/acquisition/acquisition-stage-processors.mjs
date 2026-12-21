@@ -371,6 +371,9 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         } : {}),
         readPublicCoverage,
         releaseUnlistedRequestReservations: acquisitions.releaseUnlistedRequestReservations?.bind(acquisitions),
+        stallChoiceCurrent:acquisitions.stallChoiceCurrent?.bind(acquisitions),
+        discoveryScope: acquisitions.discoveryScope?.bind(acquisitions),
+        offerStallChoice: acquisitions.offerStallChoice?.bind(acquisitions),
         inspectCandidateTargets: acquisitions.inspectCandidateTargets?.bind(acquisitions),
         ...(recognitionRecoveries ? {
           readRecoveredTargets: (requestId) =>
@@ -486,7 +489,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         }
         const ed2kMode = publishUnknown ? undefined : await selectedEd2kMode(checkedFiles);
         if (ed2kMode === null) return held('ed2k_boundary_mode_unverified');
-        return processPurePublish({ attemptId, betweenFiles, nowMs: now(), pureMoves,
+        return processPurePublish({ attemptId, betweenFiles, nowMs: now(), now, pureMoves,
           stagingHostPath, holdingRoot, importRoot, target, shokoMount,
           ...(checkedFiles.length ? { readPacer: verificationPacer, ed2kMode, signal,
             ...(publishUnknown ? { getEd2kMode: () => selectedEd2kMode(checkedFiles) } : {}),

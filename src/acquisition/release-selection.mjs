@@ -5,7 +5,8 @@ import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseF
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { validPreferredGroup } from './preferred-release.mjs';
-import { needsFutureOnlyReconfirmation } from './release-control.mjs';
+import { recoveryCovers } from '../requests/manual-recovery.mjs';
+import { hasFutureOnlyConsent, needsFutureOnlyReconfirmation } from './release-control.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held=reason=>({state:'held',reason});
@@ -116,13 +117,19 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     return {group,audio:['english','dual'].includes(audio)?audio:'japanese',
       knownEpisodeIds:prior?.knownEpisodeIds??[...request.episodeIds],createdMs:prior?.createdMs??now()};
   };
-  const cache=(requestId,candidate,preview=null)=>{
+  const cache=(requestId,candidate,preview=null,recovery=null)=>{
     for(const [key,value] of receipts) if(value.expiresMs<=now()) receipts.delete(key);
     while(receipts.size>=500) receipts.delete(receipts.keys().next().value);
-    const token=randomUUID();receipts.set(token,{requestId,candidate,preview,expiresMs:now()+600_000});return token;
+    const token=randomUUID();receipts.set(token,{requestId,candidate,preview,recovery,expiresMs:now()+600_000});return token;
   };
   const receipt=(id,token)=>{
     const value=receipts.get(token);return value?.requestId===id&&value.expiresMs>now()?value:null;
+  };
+  const recoveryScope = id => {
+    const control = snapshot(id);
+    if (control.mode!=='auto' || control.phase!=='consumed' || hasFutureOnlyConsent(control)) return null;
+    const scope = requests.manualRecovery?.(id,now());
+    return scope?.exhausted ? scope : null;
   };
   const inspect=async(id,token,knownCoverage)=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
@@ -174,14 +181,21 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       try {
         const coverage=knownCoverage??await readPublicCoverage(requests.getRequest(id));
         const available=new Set(coverage.availableEpisodeIds??[]);
-        const owned=new Set(coverage.uncertainEpisodeIds??[]);
-        const availableIds=new Set([...(coverage.availableEpisodeIds??[]),...(coverage.uncertainEpisodeIds??[])]);
+        const owned=new Set([...(coverage.uncertainEpisodeIds??[]),...(coverage.pendingEpisodeIds??[])]);
+        const recovery=recoveryScope(id);
+        if (found.recovery && (!recovery || found.recovery.stalledAttempt!==recovery.stalledAttempt ||
+            found.recovery.stalledSince!==recovery.stalledSince))
+          return held('stale_release_selection');
+        const blocked=recovery && (!recoveryCovers(recovery,found.preview.episodeIds,found.preview.torrentHash) ||
+          found.recovery && !recoveryCovers(found.recovery,found.preview.episodeIds,found.preview.torrentHash) ||
+          found.preview.episodeIds.some(x=>available.has(x)));
+        const availableIds=new Set([...available,...owned]);
         const wanted=requests.getRequest(id).episodeIds.filter(id=>
-          !availableIds.has(id) && !found.preview.packOwnedEpisodeIds?.includes(id));
+          (!recovery || recovery.eligible.includes(id)) && !availableIds.has(id) && !found.preview.packOwnedEpisodeIds?.includes(id));
         const covered=wanted.filter(id=>found.preview.episodeIds.includes(id));
         found.preview={...found.preview,coverage:{coveredEpisodeCount:covered.length,requestedEpisodeCount:wanted.length,
           completeRequested:wanted.length>0&&covered.length===wanted.length},selectionStatus:found.preview.episodeIds.every(x=>available.has(x))?'already_available':
-          found.preview.episodeIds.some(x=>owned.has(x))?'owned_unverified':'eligible'};
+          blocked || found.preview.episodeIds.some(x=>owned.has(x))?'owned_unverified':'eligible'};
       } catch {found.preview={...found.preview,selectionStatus:'unchecked'};}
     }
     return currentPreview(found.preview) ? found.preview : held('stale_release_selection');
@@ -200,28 +214,37 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     const items=result.items.filter(c=>filters===null||matchesReleaseFilters(c,filters)).map(c=>filters===null?c:
       {...c,selectionPolicy:{allowUhd:true,allowEnglishDub:filters.audio==='english'}});
     const registry=await registryRead;
+    const recovery=recoveryScope(id);
     const publicCandidate=c=>{const item=publicRelease(c);let groupRegistration=null;
       try{groupRegistration=registry?.match(item.group)??null;}catch{/* Optional display evidence stays neutral. */}
-      return {...item,groupRegistration,token:cache(id,c)};};
+      return {...item,groupRegistration,token:cache(id,c,null,recovery)};};
     return {...result,...await context(id),
       items:items.sort((a,b)=>Number(b.titleHintMatch===true)-Number(a.titleHintMatch===true)||
         compareReleases(a,b,{preferSeasonPack:request.kind==='series'&&result.releaseState==='completed'})).map(publicCandidate)};
   };
   const begin=(id,mode,revision)=>{
     if(!['auto','manual'].includes(mode)) return held('invalid_release_selection');
+    if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
     const updated=save(id,revision,{mode,phase:'selecting',...(mode==='auto'?{expiresMs:now()+300_000}:{})});
     if(updated.state==='updated') wake(id);
     return updated;
   };
   // Interactive callers may supply a fresh access check returning a held
   // result or null. Run it after evidence awaits, immediately before saving.
-  const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference}={})=>{
+  const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference,recoveryEpisodeIds}={})=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
     if(!assessRelease(found.candidate).eligible) return held('release_not_eligible');
+    if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
     const preview=await inspect(id,token);
     if(preview?.state!=='preflight') return preview?.state==='inspection'?held(preview.reason):preview??held('torrent_preflight_unavailable');
     if(['already_available','owned_unverified'].includes(preview.selectionStatus))return held(
       preview.selectionStatus==='already_available'?'target_already_available':'target_already_owned');
+    const recovery=recoveryScope(id);
+    if ((found.recovery || recoveryEpisodeIds) && !recovery) return held('stale_release_selection');
+    if (recoveryEpisodeIds && preview.episodeIds.some(episodeId=>!recoveryEpisodeIds.includes(episodeId)))
+      return held('stale_release_selection');
+    if (recovery && (preview.selectionStatus!=='eligible' ||
+        !recoveryCovers(recovery,preview.episodeIds,preview.torrentHash))) return held('stale_release_selection');
     if(!preview.episodeIds.length) return held('release_has_no_requested_episodes');
     let preference;
     const ctx=await context(id);
@@ -232,8 +255,9 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       if(!ctx.confirmedAiring)return held('title_not_airing');
       const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio);
       if(!preference)return held('release_group_unavailable');
-    }else if(ctx.confirmedAiring&&!preserveFuturePreference)preference=null;
-    const updated=save(id,revision,{mode:'manual',phase:'chosen',
+    }else if(!recovery&&ctx.confirmedAiring&&!preserveFuturePreference)preference=null;
+    const updated=save(id,revision,{mode:'manual',phase:'chosen',...(recovery?{resumeAuto:true}:{}),
+      ...(recovery?.stalledAttempt ? {stalledAttempt:recovery.stalledAttempt,stalledSince:recovery.stalledSince} : {}),
       ...(preference===undefined?{}:{preference}),selection:{candidate:found.candidate,preview}});
     if(updated.state==='updated') wake(id);
     return updated;
