@@ -1,3 +1,5 @@
+import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
+import {verifyParked,checkParkedChain} from './stall-observation.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import { matchesSharedChoice } from '../requests/request-group-ledger.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
@@ -63,7 +65,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // Server-side controlled-acquisition boundary. The caller must have chosen
 // the release and exact episode subset; a title match alone cannot do that.
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
-export async function submitMissingCandidate({ request, candidate, detail, episodeIds,
+export async function submitMissingCandidate({ request, recovery, candidate, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership, readSharedBonusOwnership,
   readRegisteredIdentity, inspectCorrespondence,
@@ -156,7 +158,7 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
   const continuous = !identityQuery && !requiresRegistered && offlineLookup && candidate?.title &&
     continuousHint(request,detail,aliases,candidate.title);
-  const partitionTitleHint = continuous?.title ?? (!requiresRegistered && !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
+  const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!requiresRegistered && !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate?.title, [detail.title, ...aliases]) : null);
   if (!requiresRegistered && (!identityQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup)) {
     return held('release_title_mismatch');
@@ -217,10 +219,13 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   if (packGroup?.shared && !packGroup.season && !requiresRegistered || requiresRegistered && packGroup?.extras?.length &&
       !packGroup.shared && !regularPack) return held('file_plan_mismatch');
+  const captionPlan=!requiresRegistered && !shortTarget ? await captionedInstallment({request:episodeIds ? {...request,episodeIds} : request,detail,
+    releaseTitle:candidate.title,files:prepared.files,related,offlineLookup}) : null;
+  if(captionPlan?.state==='held')return captionPlan;
   const mixedCoordinates = !requiresRegistered && hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
   const extraSelection = requiresRegistered ? undefined :
     (packGroup?.shared ? [] : packGroup?.extras) ?? (mixedCoordinates ? [] : undefined);
-  const bonus = requiresRegistered ? { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] }
+  const bonus = requiresRegistered || captionPlan ? { mainFiles: prepared.files, bonusFiles: [], skippedBonuses: [] }
     : await planPackBonuses({request,detail,files:prepared.files,related,offlineLookup,
     loadDetail,readStoryRelations,readRelatedTitles,releaseQueries,readOwnership:readBonusOwnership,allowRestricted:allowRestrictedBonuses,videoExtensions:extensions,
     requestedAliases:aliases,packExtras:extraSelection,omitUnselectedSeasonZero:mixedCoordinates});
@@ -231,10 +236,10 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const planInput = { request: episodeIds === undefined ? request : { ...request, episodeIds },
     detail, prepared: mainPrepared, releaseTitle: candidate.title, trustedTitle: identityQuery,
     allowTitleMetadataVariation: !verifiedIdentity, today: new Date(now()).toISOString().slice(0,10) };
-  const seasonPartition = !requiresRegistered && !shortTarget
+  const seasonPartition = captionPlan ?? (!requiresRegistered && !shortTarget
     ? continuous ? await planContinuous({hint:continuous,request:planInput.request,detail,prepared,related,
       readRelatedTitles,loadDetail,releaseQueries,offlineLookup}) :
-      await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null;
+      await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null);
   if (seasonPartition?.state === 'held') return inspectionResult(seasonPartition);
   if ((requireSeasonPartition || partitionTitleHint) && !seasonPartition) return held('preflight_mapping_changed');
   const mapped = requiresRegistered
@@ -448,11 +453,18 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
     }
     return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors.filter(h=>!stoppedPrivateHashes.includes(h)), stoppedPrivateHashes, observedAtMs };
   };
+  if(recovery && (legacyCopy || packGroup || sharedPlan || recovery.hash===prepared.expected.hash ||
+    recovery.requestId!==request.id || selectedEpisodeIds.length!==recovery.episodeIds.length ||
+    selectedEpisodeIds.some(id=>!recovery.episodeIds.includes(id))))return held('target_busy');
+  const park=!recovery ? undefined : async alternative=>{
+    if(await checkParkedChain(ledger,recovery.attemptId,qbittorrent))return null;
+    return await verifyParked(recovery,qbittorrent,ledger,true,now,alternative)?recovery:null;
+  };
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
   const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
     preparedHash:prepared.expected.hash,plannedFiles:selectedFiles,unsentReplacements,claimPreparedTorrent:true,
-    readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, beforeReserve, authorizeRequest });
+    readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, park, beforeReserve, authorizeRequest });
   if (!['reserved', 'existing'].includes(reserved.state)) return reserved.reason === 'import_activity_unverified'
     ? {...reserved, safetyPhase: 1} : reserved;
   // Once the stopped torrent is recorded, start/completion workers own it.
@@ -485,6 +497,8 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
   const plan = ledger.recordFilePlan({ attemptId: reserved.attemptId,
     hash: prepared.expected.hash, plannedFiles: selectedFiles, nowMs });
   if (plan.state !== 'planned') return plan;
+  if(mapped.catalogueCaption && !ledger.rememberCaptionedRelease(reserved.attemptId,candidate.title))
+    return held('related_installment_mismatch');
   const retained = ledger.getRetainedPack?.(reserved.attemptId);
   if(retained){
     const excluded=retained.after.filter((row,i)=>row[4]===0 &&
@@ -504,11 +518,17 @@ export async function submitMissingCandidate({ request, candidate, detail, episo
       authorizeRequest,expected:prepared.expected,expectedFiles:prepared.files,now});
   }
   const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
-  const verifyReplacement = predecessors.length || reserved.historical ? async () => {
+  const parkedChain=ledger.parkedPredecessors?.(reserved.attemptId)??[];
+  const verifyReplacement = predecessors.length || reserved.historical || parkedChain.length ? async () => {
     const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,
-      readEvidence, publicLibraryIds, now, safetyPhase:2 });
+      readEvidence, publicLibraryIds, now, safetyPhase:2,
+      ...(parkedChain.length && ledger.getAttempt(reserved.attemptId)?.evidencePolicy==="first_time_permissive" ? {firstTimePolicy} : {}) });
     if (checked.state !== 'missing_confirmed') return checked.reason === 'import_activity_unverified'
       ? {...checked, safetyPhase: 2} : checked;
+    if(parkedChain.length){
+      const conflict=await checkParkedChain(ledger,reserved.attemptId,activeQbittorrent);
+      if(conflict)return conflict;
+    }
     return await confirmReplacementDownloader({ ...activeQbittorrent,
       privateHashes:ledger.privateReplacementHashes?.(reserved.attemptId)??[], hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
   } : undefined;

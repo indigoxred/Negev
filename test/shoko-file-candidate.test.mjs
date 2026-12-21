@@ -158,3 +158,49 @@ test('Shoko outage or missing exact file stays inconclusive', async () => {
     fetchImpl: async () => { throw Error('offline'); } }),
   { state: 'unavailable' });
 });
+
+import { readShokoEpisodeFiles } from '../src/availability/shoko-episode-files.mjs';
+
+test('episode and candidate readers check supplied Shoko evidence before interpreting the release', async () => {
+  const corrected = structuredClone(file);
+  corrected.Release.ProviderName = 'AniDB+User';
+  corrected.Release.CrossReferences.pop();
+  corrected.SeriesIDs[0].EpisodeIDs.pop();
+  Object.assign(corrected.SeriesIDs[0].EpisodeIDs[0], { Source: 'User', Percentage: { Start: 0, End: 100 } });
+  const both = async f => {
+    const direct = await readShokoEpisodeFiles({ ...base, anidbId: 42, episodeId: 1001, purpose: 'availability',
+      fetchImpl: async url => url.pathname.endsWith('/File/51') ? json(corrected) : json({ IDs: { ID: 555, ParentSeries: 99, AniDB: 1001 }, Files: [f] }) });
+    const candidate = await readShokoFileCandidate({ ...base, fetchImpl: async () => json(f) });
+    return [direct.state, candidate.state];
+  };
+  assert.deepEqual(await both(corrected), ['ok','candidate']);
+  for (const change of [
+    f => f.SeriesIDs[0].EpisodeIDs[0].AniDB++,
+    f => f.SeriesIDs[0].SeriesID.AniDB++,
+    f => f.SeriesIDs[0].EpisodeIDs[0].Percentage.End = 50,
+    f => f.SeriesIDs[0].EpisodeIDs[0].Percentage.Start = -1,
+    f => f.Release.FileSize++,
+    f => f.SeriesIDs[0].EpisodeIDs[0].FileSize = 999,
+    f => f.SeriesIDs[0].EpisodeIDs[0].ED2K = 'B'.repeat(32),
+    f => f.Hashes.push({Type:'ED2K',Value:'B'.repeat(32)}),
+    f => f.Release.Hashes[0].Value = 'B'.repeat(32),
+    f => f.Locations.push(f.Locations[0]),
+  ]) {
+    const f = structuredClone(corrected);
+    change(f);
+    assert.deepEqual(await both(f), ['unavailable','unavailable'], String(change));
+  }
+  for (const change of [f=>f.SeriesIDs[0].SeriesID.ID++, f=>f.SeriesIDs[0].EpisodeIDs[0].ID++]) {
+    const f = structuredClone(corrected);
+    change(f);
+    // Only the direct endpoint also supplies the independently expected local IDs.
+    assert.deepEqual(await both(f), ['unavailable','candidate']);
+  }
+  assert.deepEqual(await both({...corrected,SeriesIDs:undefined}), ['ok','unavailable']);
+  const split = structuredClone(file);
+  split.Release.CrossReferences[0].PercentageEnd = 50;
+  split.SeriesIDs[0].EpisodeIDs[0].Percentage = {Start:0,End:50};
+  assert.deepEqual(await both(split), ['ok','candidate']);
+  split.SeriesIDs[0].EpisodeIDs[0].Percentage.End = 51;
+  assert.deepEqual(await both(split), ['unavailable','unavailable']);
+});

@@ -1,4 +1,5 @@
 import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
+import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
@@ -477,4 +478,63 @@ test('Admin hides a superseded recognition warning only while every original fil
     assert.equal(reader.listReviewNeeded().length,1);
     assert.equal(rescan.listReviewNeeded().length,1);
   } finally { reader?.close(); await saved.close(); }
+});
+
+for (const reason of ['shoko_relocation_digest_mismatch', 'published_file_outside_tree',
+  'shoko_source_outside_mount', 'shoko_identity_conflict', 'shoko_file_changed',
+  'shoko_identity_ambiguous', 'shoko_link_lost']) {
+  test(`Admin preserves ${reason} through routine recognition and newer exact availability`, async () => {
+    const saved = await fixture();
+    const { rescan, attemptId, files, dbPath } = saved;
+    let reader;
+    try {
+      for (const [i, file] of files.entries()) {
+        const item = { attemptId, fileName: file.name, fileId: 81 + i };
+        rescan.observeFile({...item, nowMs: 300209});
+        rescan.beginDispatch({...item, nowMs: 360210});
+        rescan.markUnresolved({...item, nowMs: 400210});
+      }
+      rescan.recordObservation({attemptId, state: 'review', reason, nowMs: 401000});
+      rescan.endAttempt({attemptId, review: true, nowMs: 401000});
+      for (const [i, routine] of ['shoko_unrecognized_file', 'shoko_metadata_missing',
+        'registration_unconfirmed'].entries()) {
+        rescan.recordObservation({attemptId, state: 'review', reason: routine, nowMs: 401000 + i});
+      }
+      reader = openShokoRescanLedger(dbPath, {currentProof: () =>
+        ({state: 'available', verifiedAtMs: 410000})});
+      assert.equal(reader.listReviewNeeded()[0]?.reason, reason);
+      assert.equal(reader.getObservation(attemptId).observedMs, 401000);
+      // Neither an isolated observation nor an incomplete sweep resolves attribution.
+      rescan.recordObservation({attemptId, state: 'linked', reason: 'playable', nowMs: 420000});
+      assert.equal(reader.getObservation(attemptId).reason, reason);
+      assert.equal(rescan.endAttempt({attemptId, review: false, nowMs: 420001}).state, 'held');
+      assert.equal(reader.getAttemptStatus(attemptId), 'review');
+      for (const [i, file] of files.entries()) {
+        rescan.markLinked({attemptId, fileName: file.name, fileId: 81 + i, nowMs: 500000});
+      }
+      assert.equal(reader.listReviewNeeded()[0]?.reason, reason);
+      rescan.endAttempt({attemptId, review: false, nowMs: 500001});
+      assert.deepEqual(reader.listReviewNeeded(), []);
+      assert.equal(reader.getObservation(attemptId).reason, 'playable');
+    } finally { reader?.close(); await saved.close(); }
+  });
+}
+
+test('a rejected publication manifest cannot inherit an older suppressible review reason', async () => {
+  const saved = await fixture();
+  const { rescan, attemptId, acquisition, dbPath } = saved;
+  let pipeline;
+  try {
+    rescan.recordObservation({attemptId, state:'review', reason:'registration_unconfirmed', nowMs:400000});
+    rescan.endAttempt({attemptId, review:true, nowMs:400000});
+    pipeline = openAcquisitionPipeline({dbPath, acquisitions:acquisition, pureMode:true,
+      qbBaseUrl:'http://qb', sessionGate:{get:assert.fail,invalidate:assert.fail},
+      processRequest:assert.fail, processStart:assert.fail, processCompletion:assert.fail,
+      processPublish:assert.fail, processRescan:assert.fail, now:() => 700000,
+      shokoRescans:{...rescan, listDue:() => [{attemptId,manifest:null}]}});
+    await pipeline.initialize();
+    const result = await pipeline.tickRecovery();
+    assert.equal(result.reason,'shoko_rescan_manifest_invalid');
+    assert.equal(rescan.listReviewNeeded()[0]?.reason,result.reason);
+  } finally { await pipeline?.close(); await saved.close(); }
 });

@@ -265,13 +265,14 @@ for (const variant of ['empty leaf', 'split pack', 'watched sidecar', 'changed r
       }
       let content;
       let reads = 0;
-      ledger.markPublished = markPublished;
+      let receiptMs;
+      ledger.markPublished = input => { receiptMs = input.nowMs; return markPublished(input); };
       ledger.recordContentPresent = (input) => {
         content = input.files;
         return { state: 'content_present', publicationProven: false };
       };
       const result = await processPurePublish({ attemptId: 7, pureMoves: ledger,
-        nowMs: 101, stagingHostPath: path.dirname(row.manifest.stagingRoot),
+        nowMs: 101, now: () => 101 + reads * 300000, stagingHostPath: path.dirname(row.manifest.stagingRoot),
         holdingRoot, importRoot, target: { anidbId: 42,
           episodeIds: [1001, ...extra.flatMap(file => file.episodeIds ?? [])] },
         shokoMount: { appRoot: '/pure', localRoot: library },
@@ -292,6 +293,7 @@ for (const variant of ['empty leaf', 'split pack', 'watched sidecar', 'changed r
         assert.deepEqual(content, [{ name: 'Show/01.mkv', fileId: 77, releaseEvidence: 'registered' }]);
         assert.equal(row.status, 'publish_unknown');
       } else if (variant === 'split pack' || variant === 'watched sidecar') {
+        assert.equal(receiptMs, 300101);
         assert.deepEqual(result, { state: 'published_observed' });
         assert.equal(row.status, 'published_observed');
       } else {
@@ -446,4 +448,30 @@ test('a private season yields between files without publishing a partial tree',a
    assert.equal(result.state,'published_observed');
    assert.deepEqual(order,['Show/01.mkv','single','Show/02.mkv']);
  },[{name:'Show/02.mkv',size:3,episodeIds:[1002]}]);
+});
+
+test('a paced multi-file publication samples completion after the watched rename, also on lost receipt', async () => {
+  for (const interrupted of [false, true]) {
+    await withPrepared(async ({ledger, holdingRoot, importRoot}) => {
+      let clock = 100;
+      const receipts = [];
+      const mark = ledger.markPublished;
+      ledger.markPublished = input => { receipts.push(input.nowMs); return mark(input); };
+      const input = {attemptId: 7, ledger, holdingRoot, importRoot, nowMs: clock, now: () => clock,
+        verifyMainIdentity: true, checkMedia: async () => { clock += 450000; return null; },
+        readExtraIdentity: async () => ({state: 'held', reason: 'registry_no_matching_digest'}),
+        renamePrepared: async (from, to) => {
+          await rename(from, to);
+          clock += 800;
+          if (interrupted) throw Error('Simulated receipt loss');
+        }};
+      if (interrupted) {
+        assert.equal((await publishPureMove(input)).reason, 'publish_outcome_unknown');
+        assert.deepEqual(receipts, []);
+        clock += 60000;
+      }
+      assert.equal((await publishPureMove(input)).state, 'published_observed');
+      assert.deepEqual(receipts, [interrupted ? 960900 : 900900]);
+    }, [{name: 'Show/02.mkv', size: 3, episodeIds: [1002]}]);
+  }
 });

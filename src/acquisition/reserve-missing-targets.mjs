@@ -11,7 +11,7 @@ const validId = (id) => Number.isSafeInteger(id) && id > 0;
 // targets. A Shoko import waiting for Plex is not an absent target.
 export async function reserveMissingTargets({ request, candidate, episodeIds, activeEpisodeIds = [],
   readEvidence, readPublicCoverage, publicLibraryIds, ledger, authorizeRequest,
-  firstTimePolicy = 'strict', now = Date.now, beforeReserve, preparedHash, plannedFiles, claimPreparedTorrent, unsentReplacements=[] }) {
+  firstTimePolicy = 'strict', now = Date.now, beforeReserve, park, preparedHash, plannedFiles, claimPreparedTorrent, unsentReplacements=[] }) {
   if (!validId(request?.id) || !validId(request.anidbId) || request.status !== 'held' ||
       !Array.isArray(request.episodeIds) || request.episodeIds.length === 0 ||
       request.episodeIds.some((id) => !validId(id)) ||
@@ -57,6 +57,18 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   if (coverage.state === 'held') return coverage;
   // Journal the reservation time, even when the preceding provider reads
   // took time. Empty-search recovery compares its evidence against this write.
+  let parked;
+  if(park){
+    if(!readPublicCoverage || coverage.availableEpisodeIds.some(id=>episodeIds.includes(id))||
+      preflight?.absentTorrentHash!==preparedHash || preflight.retainedTorrent ||
+      now()-checked.observedAtMs>30000)return held('stall_predecessor_changed');
+    const access=await checkAcquisitionAccess(authorizeRequest,{requestId:request.id,episodeIds});
+    if(access.state==='held')return access;
+    parked=await park({candidate,hash:preparedHash,plannedFiles,checkedMs:checked.observedAtMs,
+      availableEpisodeIds:coverage.availableEpisodeIds,activeEpisodeIds,restricted:access.restricted,
+      futureOnlyEvidence:access.futureOnlyEvidence});
+    if(!parked)return held('stall_predecessor_changed');
+  }
   const reservedAtMs = now();
   if (!Number.isSafeInteger(reservedAtMs) || reservedAtMs < checked.checkedAtMs) {
     return held('availability_clock_invalid');
@@ -64,7 +76,7 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   if (checked.historical && preflight?.retainedTorrent) return held('replacement_scope_unverified');
   const reservation = ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
     futureOnlyEvidence: access.futureOnlyEvidence,
-    unsentReplacements,
+    unsentReplacements,...(parked?{parked}:{}),
     ...(preparedHash===undefined?{}:{preparedHash,plannedFiles}),
     ...(claimPreparedTorrent ? { claimPreparedTorrent } : {}),
     evidencePolicy: checked.evidencePolicy ?? 'strict',

@@ -1765,13 +1765,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       event: eventConsumer.getState(),
       arrival: eventConsumer.getArrivalState(),
     });
-    const readAcquisitionEpisode = (target,purpose,metadataCache) => {
+    const readAcquisitionEpisode = async (target,purpose,metadataCache) => {
       const review=resolveReview(target);
       const reviewedExclusions=review ? reviewed.exclusions?.(target) : undefined;
       if(review && !reviewedExclusions)return {state:'unavailable'};
-      return readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,
+      const result=await readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,
         purpose,fetchImpl,metadataCache,reviewedExclusions,
         ...(purpose==='replacement' && !review ? {historical:historicalFor(target)} : {})});
+      if (review && JSON.stringify(reviewed.exclusions(target)) !== JSON.stringify(reviewedExclusions)) {
+        return {state:'unavailable'};
+      }
+      return result;
     };
     const observeFirstTimeUncertain = (input, { requestId, safetyPhase } = {}) => {
       if (stopping) return Promise.resolve({ state: 'held',
@@ -1801,6 +1805,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           }
           return observed;
         }
+        // A zero-byte stopped predecessor has not consumed media. Keep the
+        // original target checks and additionally fence any pending import.
+        const stall=acquisitions.isStallScope(requestId,input.episodeIds);
+        const before=stall ? await readImportActivity?.(true,input) : null;
+        if(stall && (before?.state!=='quiet_observed'||!before.fingerprint))
+          return {state:'held',reason:'import_activity_unverified'};
         const metadataCache = new Map();
         const observation = await metadata.run(() => collectTargetScopedUncertain({ ...input,
         publicLibraryIds, now,
@@ -1808,6 +1818,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         probePublic: (target) => plexObserver.probeFirstTimeSections(target),
         }));
         if (observation?.state === 'busy') return { state: 'held', reason: 'metadata_reader_busy' };
+        if(stall){
+          const after=await readImportActivity(true,input);
+          if(after?.state!=='quiet_observed'||after.fingerprint!==before.fingerprint ||
+            JSON.stringify(before.unrelatedPendingKeys)!==JSON.stringify(after.unrelatedPendingKeys))
+            return {state:'held',reason:'import_activity_unverified'};
+        }
         return refreshFirstTimeMetadata({ anidbId: input.anidbId,
           episodeIds: input.episodeIds, observation,
           pendingClaim: hydration.getActiveClaim(now()),

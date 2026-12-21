@@ -15,7 +15,7 @@ const validHash = (value) => typeof value === 'string' &&
 // files are allowed, and an uncertain qBittorrent response is never retried.
 export async function deletePrestartMismatchTorrent({ ledger, attemptId,
   baseUrl, sessionId, stagingRoot, saveRoot, verifyStagingRoot, nowMs,
-  authorizeDelete,
+  authorizeDelete, preserveRegistration=false, now=Date.now,
   fetchImpl = fetch, timeoutMs = 10_000,
   lstatImpl = lstat, readdirImpl = readdir } = {}) {
   let base;
@@ -109,6 +109,8 @@ export async function deletePrestartMismatchTorrent({ ledger, attemptId,
     try { if (authorizeDelete() !== true) return held('account_access_changed'); }
     catch { return held('account_access_changed'); }
   }
+  if(preserveRegistration)return ledger.beginPrestartMismatchDelete({
+    attemptId,hash,nowMs:now(),preserveRegistration:true});
   const send = ledger.beginPrestartMismatchDelete({ attemptId, hash, nowMs });
   if (send.state !== 'delete_unknown' || !send.sendNow) return send;
   const body = new URLSearchParams({ hashes: hash, deleteFiles: 'false' });

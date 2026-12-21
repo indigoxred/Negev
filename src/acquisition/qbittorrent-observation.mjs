@@ -1,3 +1,4 @@
+import {emptyTransfer,connected} from './stall-observation.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { evaluateCompletion } from './evaluate-completion.mjs';
@@ -10,7 +11,7 @@ const held = (reason) => ({ state: 'held', reason });
 // AniDB byte check; it does not permit an import by itself.
 export async function observeTorrentCompletion({
   baseUrl, sessionId, expected, fetchImpl = fetch, timeoutMs = 10_000,
-  onTransfer, requireStopped = false,
+  stallSelection, onEmpty, onTransfer, requireStopped = false,
 }) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid qBittorrent URL'); }
@@ -128,6 +129,10 @@ export async function observeTorrentCompletion({
   if (fingerprint(files) !== fingerprint(filesAfter)) return held(
     beforeCompletion.reason === 'incomplete' &&
       afterCompletion.reason === 'incomplete' ? 'incomplete' : 'manifest_changed');
+  if(sameOwner && onEmpty && stallSelection && afterCompletion.reason==='incomplete'){
+    const sample=emptyTransfer(before,after,filesAfter,stallSelection);
+    if(sample && await connected(base,headers,fetchImpl,timeoutMs))onEmpty(sample);
+  }
   if (requireStopped && (before.state !== 'stoppedUP' || after.state !== 'stoppedUP')) {
     return held('torrent_not_stopped');
   }

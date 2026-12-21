@@ -2,6 +2,7 @@ import { mixesNumberedEditions } from '../catalogue/episode-editions.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { activeRequestOwnerSql, requestAccessHold, uncertainRequestOwnerSql } from '../acquisition/request-owner.mjs';
 import { allocateDurableId } from '../runtime/durable-id.mjs';
+import { readManualRecovery } from './manual-recovery.mjs';
 import { initializeReleaseControl, readReleaseControl, updateReleaseControl, updateReleasePreference } from '../acquisition/release-control.mjs';
 import { checkPreferredRelease, getPreferredFallback, closePreferredWaits, getPreferredWait } from '../acquisition/preferred-release.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
@@ -9,7 +10,7 @@ import { hasStatedRegularEpisodes } from '../catalogue/stated-episode-count.mjs'
 import { createReleaseDateRecheck } from './release-date-recheck.mjs';
 import { cancellableReservations, cancellableReservationsByRequest, cancellableSharedReservation,
   releaseCancelledReservations } from '../acquisition/unsent-reservation.mjs';
-import { createRequestGroupLedger, activeEpisodeRequest, exactActiveGroupRequest, hasLinkedPackForChild, linkedPackForChildSql,
+import { createRequestGroupLedger, coveringEpisodeRequest, exactActiveGroupRequest, hasLinkedPackForChild, linkedPackForChildSql,
   installRequestGroupSchema, readPackOwnedEpisodeIds } from './request-group-ledger.mjs';
 
 const REASON = 'awaiting_availability_evidence';
@@ -132,11 +133,11 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   }
   const findRequest = db.prepare(`SELECT id,anidb_id,kind,episode_key,monitor_future,command_key,cancelled_ms,eligible_after_ms,NULL AS alias_episode
     FROM requests WHERE requester_id=?1 AND request_key=?2
-    UNION ALL SELECT r.id,r.anidb_id,r.kind,COALESCE(CAST(a.episode_id AS TEXT),r.episode_key),CASE WHEN a.episode_id IS NULL THEN r.monitor_future ELSE 0 END,a.command_key,r.cancelled_ms,r.eligible_after_ms,a.episode_id
+    UNION ALL SELECT r.id,r.anidb_id,r.kind,COALESCE(a.episode_key,CAST(a.episode_id AS TEXT),r.episode_key),CASE WHEN a.episode_id IS NULL AND a.episode_key IS NULL THEN r.monitor_future ELSE 0 END,a.command_key,r.cancelled_ms,r.eligible_after_ms,COALESCE(a.episode_key,CAST(a.episode_id AS TEXT))
     FROM request_group_request_aliases a JOIN requests r ON r.id=a.request_id
     WHERE a.requester_id=?1 AND a.request_key=?2 AND r.requester_id=?1`);
   const saveGroupRequestAlias = db.prepare(`INSERT INTO request_group_request_aliases
-    (requester_id,request_key,command_key,request_id,episode_id) VALUES (?,?,?,?,?)`);
+    (requester_id,request_key,command_key,request_id,episode_id,episode_key) VALUES (?,?,?,?,?,?)`);
   initializeReleaseControl(db);
   const activeWatch = db.prepare(`SELECT id FROM requests
     WHERE requester_id=? AND anidb_id=? AND kind='series' AND monitor_future=1
@@ -171,6 +172,10 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   const insertLink = db.prepare('INSERT INTO request_targets(request_id,target_id) VALUES (?,?)');
   const findLinks = db.prepare(`SELECT t.id,t.episode_id FROM targets t
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id`);
+  const aliasTargets = (id, key) => {
+    const selected=key ? new Set(key.split(',').map(Number)) : null;
+    return findLinks.all(id).filter(t=>!selected || selected.has(t.episode_id)).map(t=>t.id);
+  };
   const get = db.prepare(`SELECT id,requester_id,title,anidb_id,kind,monitor_future,watch_closed,cancelled_ms,eligible_after_ms,created_ms,status,reason
     FROM requests WHERE id=?`);
   const listPageRows = ({ view, scope, requesterId, beforeId, limit }) => {
@@ -284,23 +289,24 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       return { state: 'held', reason: REASON, requestId: existing.id,
         ...(existing.alias_episode ? choiceNotice(existing.id) : {}),
         ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
-        targetIds: findLinks.all(existing.id).filter(t=>!existing.alias_episode||t.episode_id===existing.alias_episode).map((row) => row.id), created: false };
+        targetIds: aliasTargets(existing.id,existing.alias_episode), created: false };
     }
     const reuseExact = reuseActiveEpisode === true && item.kind === 'series' &&
-      !item.monitorFuture && item.episodeIds.length === 1 && releaseMode === 'auto' &&
-      initialReleaseControl === null;
+      !item.monitorFuture && item.episodeIds.length > 0;
     const groupRequestId = exactActiveGroupRequest(db, requesterId, item,
       includeUngroupedReuse || reuseExact || item.kind === 'movie') ??
-      (reuseExact ? activeEpisodeRequest(db,requesterId,item.anidbId,item.episodeIds[0]) : null);
+      (reuseExact ? coveringEpisodeRequest(db,requesterId,item.anidbId,item.episodeIds) : null);
     if (groupRequestId !== null) {
       if (initialReleaseControl !== null) return held('request_exists_open_saved');
-      saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId,reuseExact?item.episodeIds[0]:null);
+      saveGroupRequestAlias.run(requesterId, requestKey, commandKey, groupRequestId,
+        reuseExact && item.episodeIds.length===1 ? item.episodeIds[0] : null,
+        reuseExact && item.episodeIds.length>1 ? item.episodeKey : null);
       const savedDue = db.prepare('SELECT eligible_after_ms FROM requests WHERE id = ?')
         .get(groupRequestId).eligible_after_ms;
       return { state: 'held', reason: REASON, requestId: groupRequestId,
         ...(reuseExact ? choiceNotice(groupRequestId) : {}),
         ...(savedDue === null ? {} : { eligibleAfterMs: savedDue }),
-        targetIds: findLinks.all(groupRequestId).filter(t=>!reuseExact||t.episode_id===item.episodeIds[0]).map(row => row.id), created: false };
+        targetIds: aliasTargets(groupRequestId,reuseExact?item.episodeKey:null), created: false };
     }
     if (item.kind === 'series' && item.monitorFuture) {
       const watch = activeWatch.get(requesterId, item.anidbId);
@@ -521,7 +527,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       return { state: 'held', reason: REASON, requestId: existing.id,
         ...(existing.alias_episode ? choiceNotice(existing.id) : {}),
         ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
-        targetIds: findLinks.all(existing.id).filter(t=>!existing.alias_episode||t.episode_id===existing.alias_episode).map((row) => row.id), created: false };
+        targetIds: aliasTargets(existing.id,existing.alias_episode), created: false };
     },
     findActiveWatch({ requesterId, anidbId }) {
       if (![requesterId, anidbId].every((id) => Number.isSafeInteger(id) && id > 0)) {
@@ -562,6 +568,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       }
       return request;
     },
+    manualRecovery(id,nowMs=Date.now()) { return readManualRecovery(db,id,nowMs); },
     getReleaseControl(id,nowMs=Date.now()) { return readReleaseControl(db,id,nowMs); },
     updateReleasePreference(id,revision,preference,nowMs=Date.now()) {
       return transact(()=>updateReleasePreference(db,id,revision,preference,nowMs));
@@ -577,7 +584,9 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         const current=readReleaseControl(db,id,0);
         if(current.revision!==revision||current.phase!=='chosen') return false;
         return db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(
-          JSON.stringify({...current,phase:'consumed',revision:revision+1}),id).changes===1;
+          JSON.stringify(current.resumeAuto === true
+            ? {mode:'auto',phase:'consumed',revision:revision+1,preference:current.preference}
+            : {...current,phase:'consumed',revision:revision+1}),id).changes===1;
       });
     },
     updateReleaseControl(id,revision,next,nowMs=Date.now()) {

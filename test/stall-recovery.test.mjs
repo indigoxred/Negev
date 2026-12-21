@@ -1,0 +1,188 @@
+import test from'node:test';import assert from'node:assert/strict';
+import{mkdtemp,rm}from'node:fs/promises';import{tmpdir}from'node:os';import path from'node:path';
+import{openRequestLedger}from'../src/requests/request-ledger.mjs';
+import{openAcquisitionLedger}from'../src/acquisition/acquisition-ledger.mjs';
+import{openPureMoveLedger}from'../src/acquisition/pure-move-ledger.mjs';
+import{openHandoffLedger}from'../src/acquisition/handoff-ledger.mjs';
+import{openCompletionQueue,createCompletionWorker}from'../src/acquisition/completion-queue.mjs';
+import{createAcquisitionStageProcessors}from'../src/acquisition/acquisition-stage-processors.mjs';
+import{openRequestProgress}from'../src/requests/request-progress.mjs';
+import{requestPresentation}from'../src/web/public/request-progress-text.mjs';
+
+async function fixture(t){
+ const root=await mkdtemp(path.join(tmpdir(),'negev-pure-transfer-')),dbPath=path.join(root,'db.sqlite');
+ const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath),pureMoves=openPureMoveLedger(dbPath);
+ let queue=openCompletionQueue(dbPath,{pureMode:true}),clock=1000;
+ const requestId=requests.submit({requesterId:1,requestKey:'desired',nowMs:100,intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[99]}}).requestId;
+ const hash='a'.repeat(40),savePath='/NegevPure/'+hash,candidate={guid:'r',indexerId:1};
+ const attemptId=acquisitions.reserve({requestId,candidate,episodeIds:[99],preparedHash:hash,nowMs:101}).attemptId;
+ acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:102});acquisitions.recordFilePlan({attemptId,hash,plannedFiles:[{name:'01.mkv',size:1000,episodeIds:[99]}],nowMs:103});acquisitions.recordTorrentSelection({attemptId,hash,files:[{name:'01.mkv',size:1000}],excludedFileNames:[],nowMs:103});acquisitions.beginDispatch({attemptId,nowMs:104});acquisitions.recordTorrent({attemptId,hash,nowMs:105});acquisitions.beginStart({attemptId,hash,manifestDigest:'b'.repeat(64),nowMs:106});
+ let bytes=0,health='connected';let state='downloading',fraction=.375,mode='ok',category='negev',pathOverride=null,posts=0;
+ const fetchImpl=async(url,init)=>{
+  const u=new URL(url);assert.equal(u.origin,'http://qbit.internal:8080');assert.equal(init.method,'GET','incomplete downloads must never be stopped or moved');
+  if(u.pathname.endsWith('/transfer/info'))return Response.json({connection_status:health});
+  assert.equal(u.searchParams.get(u.pathname.endsWith('/info')?'hashes':'hash'),hash);
+  if(mode==='403'||mode==='renew'&&init.headers.Cookie==='SID=syntheticSID')return Response.json({}, {status:403});
+  assert.equal(init.headers.Cookie,mode==='renew'?'SID=renewedSID':'SID=syntheticSID');
+  if(u.pathname.endsWith('/info'))return Response.json([{hash,category,save_path:pathOverride??savePath,state,progress:fraction,amount_left:Math.ceil(1000*(1-fraction)),auto_tmm:false,force_start:false,eta:120,dlspeed:0,downloaded:bytes,completed:bytes,num_seeds:0,num_leechs:0}]);
+  if(u.pathname.endsWith('/properties'))return Response.json({save_path:pathOverride??savePath,download_path:''});
+  if(u.pathname.endsWith('/files'))return Response.json([{index:0,name:'01.mkv',size:1000,progress:fraction,priority:1,is_seed:false}]);throw Error('Unexpected qbit endpoint');
+ };
+ const unused=async()=>{throw Error('No acquisition search, video read, or Shoko lookup expected');};
+ const stages=createAcquisitionStageProcessors({requests,acquisitions,handoffs,pureMoves,pureMode:true,
+  discoverCandidates:unused,previewCandidate:unused,loadDetail:unused,releaseQueries:unused,readEvidence:unused,readPublicCoverage:unused,
+  publicSections:{episode:[1],movie:[2]},prowlarr:{baseUrl:'http://prowlarr',apiKey:'synthetic',indexerIds:[1]},shoko:{baseUrl:'http://shoko',apiKey:'synthetic',providerId:'AniDB'},
+  stagingHostPath:'/handoff/staging',qbitStagingRoot:'/NegevPure',holdingRoot:'/handoff/holding',importRoot:'/handoff/source',realpathImpl:unused,providerFetchImpl:unused,now:()=>clock,
+  verifyStagingRoot:async()=>({state:'verified_staging_root'}),verifyShokoSource:async()=>({state:'verified_shoko_source'}),ensureImportRoot:async()=>({state:'import_child_ready'}),verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'})});
+ const progress=openRequestProgress(dbPath,{pureMode:true,now:()=>clock});let renewals=0;
+ const tick=async(renew=false)=>{const worker=createCompletionWorker({queue,now:()=>clock,processAttempt:input=>stages.processCompletion({...input,qbittorrent:{baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID'},fetchImpl,
+  ...(renew?{renewQbittorrent:async()=>{renewals++;return{state:'authenticated',sessionId:'renewedSID',fetchImpl};}}:{})})});let result=await worker.runOnce();if(result.state==='pass_complete')result=await worker.runOnce();return result;};
+ t.after(async()=>{progress.close();queue.close();pureMoves.close();handoffs.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});});
+ return{dbPath,fetchImpl,acquisitions,requestId,attemptId,tick,progress,requests,queue:()=>queue,pureMoves,renewals:()=>renewals,advance:(n=1)=>clock+=n*60000,restart:()=>{queue.close();queue=openCompletionQueue(dbPath,{pureMode:true});},set:(next)=>{bytes=next.bytes??bytes;health=next.health??health;state=next.state??state;fraction=next.fraction??fraction;mode=next.mode??mode;category=next.category??category;pathOverride=next.path??pathOverride;},clock:()=>clock};
+}
+
+
+
+test('positive bytes despite rounded zero, outages and paused states reset prolonged observation',async t=>{
+ const x=await fixture(t);
+ const read=()=>x.acquisitions.discoveryScope(x.requestId,[99],x.clock());
+ x.set({state:'stalledDL',fraction:0});
+ for(const change of [{bytes:160000},{state:'checkingDL'},{state:'queuedDL'},{state:'stoppedDL'},{health:'disconnected'},{fraction:.9557}]){
+   for(let i=0;i<48;i++){await x.tick();x.advance(30)}
+   x.set(change);await x.tick();
+   assert.equal(read().recovery,null);
+   x.set({bytes:0,state:'stalledDL',health:'connected',fraction:0});x.advance();
+ }
+ x.restart();
+ for(let i=0;i<=48;i++){await x.tick();x.advance(30)}
+ await x.tick();
+ assert.equal(read().recovery.attemptId,x.attemptId);
+});
+
+import {verifyParked,checkParkedChain} from '../src/acquisition/stall-observation.mjs';
+import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
+async function prolonged(t){
+ const x=await fixture(t);
+ x.set({state:'stalledDL',fraction:0});
+ for(let i=0;i<48;i++){await x.tick();x.advance(30)}
+ await x.tick();
+ const a=x.acquisitions, row=a.discoveryScope(x.requestId,[99],x.clock()).recovery;
+ let posts=0;
+ const client={baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID',saveRoot:'/NegevPure',
+   fetchImpl:async(url,init)=>{
+     if(init.method==='GET')return x.fetchImpl(url,init);
+     assert.equal(url.pathname,'/api/v2/torrents/stop');assert.equal(init.body.get('hashes'),row.hash);
+     posts++;x.set({state:'stoppedDL'});throw Error('reply lost');
+   }};
+ const alt={hash:'e'.repeat(40),plannedFiles:[{name:'new.mkv',size:2000,episodeIds:[99]}],
+   candidate:{indexerId:1,guid:'new'},checkedMs:x.clock(),availableEpisodeIds:[],activeEpisodeIds:[]};
+ return {...x,row,a,client,alt,posts:()=>posts};
+}
+test('exact prolonged stall, lost stop response, restart, atomic new claim and resumed predecessor veto',async t=>{
+ const x=await prolonged(t),{a,row,client}=x;
+ assert.equal(await verifyParked(row,client,a,true,x.clock,x.alt),true);
+ assert.equal(x.posts(),1);
+ const fresh=openAcquisitionLedger(x.dbPath);
+ try{
+   const receipt=fresh.discoveryScope(x.requestId,[99],x.clock()).recovery;
+   assert.equal(receipt.state,'stopping');
+   assert.equal(await verifyParked(receipt,client,fresh,true,x.clock,x.alt),true);
+   assert.equal(x.posts(),1);
+   const hash='e'.repeat(40),args={requestId:x.requestId,candidate:{indexerId:1,guid:'new'},
+     episodeIds:[99],parked:receipt,nowMs:x.clock(),plannedFiles:[{name:'new.mkv',size:2000,episodeIds:[99]}],
+     preparedHash:hash,claimPreparedTorrent:true,absentTorrentHash:hash,absentTorrentObservedMs:x.clock(),missingEvidenceObservedMs:x.clock()};
+   for (const change of [{availableEpisodeIds:[99]},{preparedHash:row.hash},{missingEvidenceObservedMs:1},
+      {parked:{...receipt,signature:'z'}}]){
+      assert.equal(fresh.reserve({...args,...change}).state,'held');
+      assert.equal(a.getAttempt(row.attemptId).status,'torrent_observed');
+   }
+   const result=fresh.reserve(args);assert.equal(result.state,'reserved',JSON.stringify(result));
+   assert.equal(a.getAttempt(row.attemptId).status,'retired_stalled');
+   assert.equal(a.parkedPredecessors(result.attemptId)[0].hash,row.hash);
+   assert.equal(await checkParkedChain(a,result.attemptId,client),null);
+   x.set({state:'downloading',bytes:1});
+   assert.equal((await checkParkedChain(a,result.attemptId,client)).reason,'stall_predecessor_changed');
+   assert.equal(x.posts(),1);
+ }finally{fresh.close()}
+});
+test('intervening bytes or completion processing veto the stop',async t=>{
+ const x=await prolonged(t);
+ x.set({bytes:1});assert.equal(await verifyParked(x.row,x.client,x.a,true,x.clock,x.alt),false);
+ x.set({bytes:0});x.advance();let c=x.queue().claimNext({nowMs:x.clock()});
+ if(!c.attemptId)c=x.queue().claimNext({nowMs:x.clock()});
+ assert.equal(c.attemptId,x.attemptId);
+ assert.equal(await verifyParked(x.row,x.client,x.a,true,x.clock,x.alt),false);assert.equal(x.posts(),0);
+});
+test('active work skips discovery, eligible stall searches before offering Manual and preserves ownership',async t=>{
+ const x=await fixture(t),a=x.acquisitions;
+ let queries=0;
+ const process=createAcquisitionRequestProcessor({
+    readRequest:id=>x.requests.getRequest(id),now:x.clock,
+    discoveryScope:a.discoveryScope,offerStallChoice:a.offerStallChoice,
+    discoverCandidates:async()=>{queries++;return {state:'candidates',requestId:x.requestId,anidbId:42,items:[]}},
+    previewCandidate:async()=>assert.fail(),loadDetail:async()=>assert.fail(),submitCandidate:async()=>assert.fail()});
+ for(let pass=1;pass<=10;pass++)assert.equal((await process({requestId:x.requestId,pass})).reason,'transfer_in_progress');
+ assert.equal(queries,0);
+ x.set({state:'stalledDL',fraction:0});
+ for(let i=0;i<48;i++){await x.tick();x.advance(30)}
+ await x.tick();
+ assert.equal((await process({requestId:x.requestId})).reason,'stalled_alternatives_exhausted');
+ assert.equal(queries,1);assert.equal(a.discoveryScope(x.requestId,[99],x.clock()).recovery.state,'manual');
+ assert.equal(a.getAttempt(x.attemptId).status,'torrent_observed');
+});
+
+import {submitMissingCandidate} from '../src/acquisition/submit-missing-candidate.mjs';
+import {processRecordedStart} from '../src/acquisition/process-recorded-start.mjs';
+import {createHash} from 'node:crypto';
+test('real evidence gates, stopped add, restart, predecessor resumes, then one guarded start',async t=>{
+ const x=await prolonged(t);
+ const info=Buffer.from('d6:lengthi1000e4:name6:01.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');
+ const bytes=Buffer.concat([Buffer.from('d4:info'),info,Buffer.from('e')]);
+ const hash=createHash('sha1').update(info).digest('hex'),savePath='/NegevPure/'+hash;
+ const candidate={indexerId:3,guid:'release-1',title:'Example 01',size:1000,seeders:4};
+ const proxy='http://prowlarr.internal:9696/3/download?apikey=syntheticKey&link=abc123&file=Example';
+ const detail={state:'details',anidbId:42,kind:'series',title:'Example',restricted:false,
+   complete:true,total:1,page:1,nextPage:null,episodes:[{id:99,type:'Episode',number:1}]};
+ let adds=0,starts=0,available=false;
+ const verifyStagingRoot=async()=>({state:'verified_staging_root'});
+ const readEvidence=async scope=>({...scope,observedAtMs:x.clock(),
+   shoko:{state:'ok',complete:true,files:[]},plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]},
+   importFence:{...scope,state:'settled',beforeObservedAtMs:x.clock(),afterObservedAtMs:x.clock()}});
+ const readPublicCoverage=async()=>({targetCount:1,verifiedTargets:Number(available),availableEpisodeIds:available?[99]:[]});
+ const fetchImpl=async(url,init)=>{
+   const u=new URL(url),endpoint=u.pathname;
+   if(u.search.includes(x.row.hash)||endpoint.endsWith('/stop')||endpoint.endsWith('/transfer/info'))return x.client.fetchImpl(url,init);
+   if(endpoint.endsWith('/version'))return new Response('v5.3.0');
+   if(endpoint.endsWith('/add')){adds++;return new Response('Ok.')}
+   if(endpoint.endsWith('/start')){assert.equal(init.body.get('hashes'),hash);starts++;return new Response('')}
+   if(endpoint.endsWith('/info'))return Response.json(adds?[{hash,category:'negev',save_path:savePath,state:'stoppedDL',
+     progress:0,downloaded:0,amount_left:1000,auto_tmm:false,force_start:false}]:[]);
+   if(endpoint.endsWith('/files'))return Response.json([{index:0,name:'01.mkv',size:1000,priority:1,progress:0,is_seed:false}]);
+   if(endpoint.endsWith('/properties'))return Response.json({save_path:savePath,download_path:''});
+   if(endpoint.endsWith('/export'))return new Response(bytes);
+   throw Error(endpoint);
+ };
+ const qbittorrent={...x.client,hostPath:'/handoff/staging',fetchImpl,verifyStagingRoot};
+ const common={now:x.clock,readEvidence,readPublicCoverage,publicLibraryIds:[102],qbittorrent,
+   authorizeRequest:async()=>({state:'authorized',restricted:false})};
+ const run=()=>submitMissingCandidate({...common,request:x.requests.getRequest(x.requestId),
+   ledger:x.a,detail,candidate,episodeIds:[99],plannedFiles:[{name:'01.mkv',size:1000,episodeIds:[99]}],
+   expectedHash:hash,recovery:x.row,prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',
+   indexerIds:[3],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+    Response.json([{...candidate,protocol:'torrent',downloadUrl:proxy}]):new Response(bytes,{headers:{'content-type':'application/x-bittorrent'}})}});
+ available=true;
+ assert.equal((await run()).state,'held');assert.equal(x.posts(),0);
+ available=false;
+ const result=await run();
+ assert.equal(result.state,'stopped_observed',JSON.stringify(result));assert.equal(adds,1);assert.equal(x.posts(),1);
+ const acquisitions=openAcquisitionLedger(x.dbPath);
+ try{
+   const start=()=>processRecordedStart({...common,acquisitions,requests:x.requests,attemptId:result.attemptId,
+     verifyStagingRoot,stagingHostPath:qbittorrent.hostPath,qbitStagingRoot:qbittorrent.saveRoot,fetchImpl});
+   x.set({state:'downloading'});
+   assert.equal((await start()).reason,'stall_predecessor_changed');assert.equal(starts,0);
+   x.set({state:'stoppedDL'});
+   const sent=await start();
+   assert.equal(starts,1,JSON.stringify(sent));await start();assert.equal(starts,1);
+ }finally{acquisitions.close()}
+});

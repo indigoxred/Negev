@@ -1,3 +1,4 @@
+import { historicalIntent } from './legacy-stall-intent.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -134,8 +135,8 @@ for (const scenario of ['same_request', 'disjoint_release', 'public_first', 'oth
       assert.deepEqual(reservation.episodeIds, x.ids.slice(1));
       if (['outage_after_retirement', 'manual_outage_retired'].includes(scenario)) {
         x.state.clock += 1000;
-        assert.equal(x.ledger.requestStalledRetirement({ attemptId: first.attemptId, hash: singletonHash, nowMs: x.state.clock }).state, 'retirement_requested');
-        assert.equal(x.ledger.beginStalledDelete({ attemptId: first.attemptId, hash: singletonHash, nowMs: x.state.clock }).sendNow, true);
+        assert.equal(historicalIntent(x.dbPath, { attemptId: first.attemptId, hash: singletonHash, nowMs: x.state.clock }).state, 'retirement_requested');
+        assert.equal(historicalIntent(x.dbPath, { attemptId: first.attemptId, hash: singletonHash, nowMs: x.state.clock }, true).sendNow, true);
         qbit.observed.delete(singletonHash);
         assert.equal((await retireStalledAbsent({ ledger: x.ledger, attemptId: first.attemptId,
           baseUrl: 'http://qbit.invalid/', sessionId: 'syntheticSID', stagingRoot: '/audit',

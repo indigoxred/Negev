@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, mkdir, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, stat, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,7 +11,8 @@ import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs
 import { openHandoffLedger } from '../src/acquisition/handoff-ledger.mjs';
 import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline.mjs';
 import { openAcquisitionRuntime } from '../src/acquisition/acquisition-runtime.mjs';
-import { ED2K_CHUNK_SIZE } from '../src/identity/ed2k.mjs';
+import { makeBytePacer } from '../src/identity/read-pacer.mjs';
+import { ED2K_CHUNK_SIZE, ed2kBuffer } from '../src/identity/ed2k.mjs';
 import { evaluateHandoffEvidence } from '../src/acquisition/handoff-evidence.mjs';
 
 const info = Buffer.from('d6:lengthi1000e4:name6:01.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');
@@ -578,4 +579,40 @@ for(const mode of ['subset','full','new_revision','wrong_file','wrong_hash','uno
   assert.equal(requests.getReleaseControl(requestId,200).mode,'manual');
   assert.deepEqual(searches,[]);
   if(expected==='consumed')assert.equal(result.reason,'release_selection_pending');
+});
+
+test('Pure stage samples the completion clock after paced publication reads', async t => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'negev-clock-stage-')));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const hash = 'a'.repeat(40);
+  const holdingRoot = path.join(root, 'holding'), importRoot = path.join(root, 'Import');
+  const stagingHostPath = path.join(root, 'staging');
+  const holdingPath = path.join(holdingRoot, 'negev-1-' + hash.slice(0,16));
+  await mkdir(holdingPath, {recursive:true});
+  await mkdir(importRoot);
+  const bytes = Buffer.alloc(1024 ** 2);
+  const filename = path.join(holdingPath, '01.mkv');
+  await writeFile(filename, bytes);
+  const physical = await stat(filename, {bigint:true});
+  const file = {name:'01.mkv', size:bytes.length, episodeIds:[1001], registeredEd2k:ed2kBuffer(bytes),
+    dev:String(physical.dev), ino:String(physical.ino), mtimeNs:String(physical.mtimeNs)};
+  const manifest = {attemptId:1, torrentHash:hash, stagingRoot:path.join(stagingHostPath, hash),
+    holdingPath, files:[file]};
+  let clock = 1000, receipt;
+  const pacer = makeBytePacer({bytesPerSecond:16 * 1024 ** 2, maxIdleCreditMs:0});
+  const stages = createAcquisitionStageProcessors({...options([]), pureMode:true,
+    stagingHostPath, holdingRoot, importRoot, now:() => clock,
+    acquisitions:{getAttempt:() => ({requestId:1, anidbId:42})},
+    pureMoves:{
+      getIntent:() => ({status:'prepared', manifest}),
+      recordIntent:assert.fail, markPrepared:assert.fail,
+      beginPublish:() => ({state:'publish_unknown'}),
+      markPublished:input => { receipt = input.nowMs; return {state:'published_observed'}; },
+    },
+    verifyHandoffMounts:async () => ({state:'mounted_handoff_roots'}),
+    providerFetchImpl:assert.fail,
+    readPacer:{afterBytes:async n => { await pacer.afterBytes(n); clock += n; }},
+  });
+  assert.equal((await stages.processPublish({attemptId:1})).state, 'published_observed');
+  assert.equal(receipt, 1000 + bytes.length);
 });

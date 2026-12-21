@@ -152,8 +152,7 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     if (releaseMode === 'manual' && missingIds.length === 0 &&
         (!allowManualWatchOnly || !intent.monitorFuture)) return held('release_selection_requires_targets');
     return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
-      reuseActiveEpisode: scope === 'episodes' && detail.kind === 'series' &&
-        episodeIds.length === 1 && releaseMode === 'auto',
+      reuseActiveEpisode: detail.kind === 'series' && !intent.monitorFuture,
       ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
       intent: { ...intent,
         episodeIds: detail.kind === 'movie' && intent.episodeIds.length > 1 ? intent.episodeIds : missingIds,

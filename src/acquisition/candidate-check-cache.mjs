@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
-const relatedGuardRevision = 'trusted-title-season-v10-short-work-context';
+const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
 const titleEvidenceRevision = 8;

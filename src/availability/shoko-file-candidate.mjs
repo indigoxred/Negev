@@ -4,7 +4,7 @@ import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mj
 import { evaluatePreview } from '../identity/evaluate-preview.mjs';
 import { normalizeShokoFile } from './shoko-file-page.mjs';
 import { exactShokoOfflineLink } from './shoko-offline-link.mjs';
-import { correctedLocalLink, normalizeShokoCoverage, localRangeRelease } from './shoko-coverage.mjs';
+import { consistentFileEvidence, correctedLocalLink, normalizeShokoCoverage, localRangeRelease } from './shoko-coverage.mjs';
 
 const unavailable = () => ({ state: 'unavailable' });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -115,7 +115,7 @@ export function normalizeShokoFileCandidate(file, fileId, item = normalizeShokoF
     ? localRangeRelease(file,[...animeIds][0]) ?? file.Release : file.Release;
   const refs=release.CrossReferences;
   const coverage=normalizeShokoCoverage(refs);
-  if(!coverage) return unavailable();
+  if (!coverage || !consistentFileEvidence(file, release)) return unavailable();
   const activeRefs = refs.filter((_,i) => coverage[i].start < coverage[i].end);
   const activeKeys = new Set(referenceKeys.filter((_, index) =>
     coverage[index].start < coverage[index].end));

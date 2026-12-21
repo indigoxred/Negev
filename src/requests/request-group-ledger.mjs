@@ -66,6 +66,8 @@ export function installRequestGroupSchema(db) {
   `);
   if (!db.prepare('PRAGMA table_info(request_group_request_aliases)').all().some(c=>c.name==='episode_id'))
     db.exec('ALTER TABLE request_group_request_aliases ADD COLUMN episode_id INTEGER');
+  if (!db.prepare('PRAGMA table_info(request_group_request_aliases)').all().some(c=>c.name==='episode_key'))
+    db.exec('ALTER TABLE request_group_request_aliases ADD COLUMN episode_key TEXT');
   if (!db.prepare('PRAGMA table_info(request_groups)').all().some(column => column.name === 'independent')) {
     db.exec('ALTER TABLE request_groups ADD COLUMN independent INTEGER NOT NULL DEFAULT 0 CHECK(independent IN (0,1))');
   }
@@ -87,6 +89,21 @@ function fulfilledPackChildSql(db, requestAlias, targetId = null) {
       AND ${packBonusStatusSql(db, 'fulfilled', 'playable')})`;
   return targetId !== null ? proof : `(${requestAlias}.episode_key<>'' AND NOT EXISTS (SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
     WHERE rt.request_id=${requestAlias}.id AND NOT ${proof}))`;
+}
+
+// Compare current membership, not the original submission key. A watch can
+// append several episodes and close in the same poll.
+export function coveringEpisodeRequest(db, requesterId, anidbId, episodeIds) {
+  if (episodeIds.length === 1) return activeEpisodeRequest(db,requesterId,anidbId,episodeIds[0]);
+  return db.prepare(`SELECT r.id FROM requests r JOIN request_targets rt ON rt.request_id=r.id
+    JOIN targets t ON t.id=rt.target_id AND t.anidb_id=r.anidb_id
+    WHERE r.requester_id=? AND r.anidb_id=? AND r.kind='series'
+      AND r.cancelled_ms IS NULL AND r.status='held'
+      AND t.episode_id IN (SELECT value FROM json_each(?))
+      AND ${unfinishedRequestSql(db)} AND NOT ${uncertainRequestOwnerSql(db,'r')}
+      AND NOT ${fulfilledPackChildSql(db,'r')}
+    GROUP BY r.id HAVING count(*)=? ORDER BY r.id LIMIT 1`)
+    .get(requesterId,anidbId,JSON.stringify(episodeIds),episodeIds.length)?.id??null;
 }
 
 export function activeEpisodeRequest(db, requesterId, anidbId, episodeId) {

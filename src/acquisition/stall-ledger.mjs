@@ -1,0 +1,112 @@
+import { LIVE_ATTEMPTS } from './live-attempts.mjs';
+import {hasReservationPackBinding} from './unsent-reservation.mjs';
+
+const minute=60000;
+const sameTargets=(a,b)=>a.length===b.length&&a.every(id=>b.includes(id));
+
+export function installStalls(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS stall_recovery(
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
+    request_id INTEGER NOT NULL, episode_ids TEXT NOT NULL,
+    signature TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL,
+    samples INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('watch','manual','stopping','replaced')),
+    successor INTEGER UNIQUE REFERENCES acquisition_attempts(id), stop_ms INTEGER
+  ) STRICT`);
+}
+
+// Called inside the exact completion pass transaction, never a UI telemetry read.
+export function recordEmpty(db,id,ms,sample) {
+  const prior=db.prepare('SELECT * FROM stall_recovery WHERE attempt_id=?').get(id);
+  if(prior?.state==='replaced')return;
+  if(prior?.state==='stopping' && (!sample || sample.state==='stoppedDL'))return;
+  if(sample?.state!=='stalledDL'||!/^[0-9a-f]{64}$/.test(sample.signature)){
+    if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
+    return;
+  }
+  if(prior && prior.signature===sample.signature && ms>=prior.last_ms && ms-prior.last_ms<=45*minute &&
+    prior.state!=='stopping'){
+    db.prepare('UPDATE stall_recovery SET last_ms=?,samples=samples+1 WHERE attempt_id=?').run(ms,id);
+    return;
+  }
+  db.prepare(`INSERT OR REPLACE INTO stall_recovery
+    SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,1,'watch',NULL,NULL
+    FROM acquisition_attempts a JOIN acquisition_target_claims c ON c.attempt_id=a.id
+    WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,ms,ms,id);
+}
+
+export function stallLedger(db,{transact,hasTable,selection,canPark}) {
+  installStalls(db);
+  const rowById=db.prepare(`SELECT s.attempt_id attemptId,s.request_id requestId,s.episode_ids,
+    s.signature,s.state,a.torrent_hash hash,s.first_ms,s.last_ms,s.samples,s.stop_ms
+    FROM stall_recovery s JOIN acquisition_attempts a ON s.attempt_id=a.id WHERE s.attempt_id=?`);
+  const live=db.prepare(`SELECT a.* FROM ${LIVE_ATTEMPTS} a JOIN acquisition_starts s ON s.attempt_id=a.id
+    AND s.torrent_hash=a.torrent_hash WHERE a.id=? AND a.torrent_hash=a.expected_hash
+    AND a.status='torrent_observed' AND NOT EXISTS(SELECT 1 FROM acquisition_request_suspensions WHERE request_id=a.request_id)`);
+  const claimed=db.prepare(`SELECT episode_id, active FROM acquisition_target_claims WHERE attempt_id=?`);
+  const has=(table,id)=>hasTable(table)&&!!db.prepare('SELECT 1 FROM '+table+' WHERE attempt_id=?').get(id);
+  const read=id=>{
+    const row=rowById.get(id);
+    return row?{...row,episodeIds:JSON.parse(row.episode_ids)}:null;
+  };
+
+  // An unsent successor may itself have been superseded. Follow the exact
+  // targets, including through a later reservation of the same episode.
+  const previous=db.prepare(`SELECT DISTINCT s.attempt_id FROM acquisition_target_claims current
+    JOIN acquisition_target_claims old ON old.anidb_id=current.anidb_id AND old.episode_id=current.episode_id
+    JOIN stall_recovery s ON s.attempt_id=old.attempt_id AND s.state='replaced'
+    WHERE current.attempt_id=? AND old.attempt_id<current.attempt_id LIMIT 5`);
+  function parents(id){
+    const rows=previous.all(id);
+    if(rows.length>4)throw Error('Too many parked predecessors');
+    return rows.map(p=>read(p.attempt_id));
+  }
+  function eligible(id,ms){
+    const r=read(id);
+    if(!r || r.state==='replaced' || !live.get(id) || !hasTable('pure_move_completion_checks') ||
+       r.samples<49 || r.last_ms-r.first_ms<1440*minute ||
+       ms<r.last_ms || (r.state!=='stopping'&&ms-r.last_ms>5*minute))return null;
+    const c=db.prepare('SELECT * FROM pure_move_completion_checks WHERE attempt_id=?').get(id);
+    if(c?.state!=='held'||c.reason!=='incomplete'||c.progress_bp!==0 ||
+       !Number.isSafeInteger(c.checked_ms)||ms<c.checked_ms||ms-c.checked_ms>5*minute ||
+       (c.transfer_state!=='stalled' && !(r.state==='stopping'&&c.transfer_state==='paused')))return null;
+    const ids=claimed.all(id);
+    if(ids.some(x=>!x.active)||!sameTargets(ids.map(x=>x.episode_id),r.episodeIds)||
+       !selection(id)||hasReservationPackBinding(db,id)||
+       ['pure_move_intents','handoff_intents','shoko_rescan_files','acquisition_retained_packs',
+        'acquisition_bonus_files','acquisition_selection_excluded_targets','completion_checks',
+        'acquisition_media_retirement_intents'].some(name=>has(name,id)))return null;
+    return r;
+  }
+  function current(row,ms){
+    const r=eligible(row.attemptId,ms);
+    return r && row.requestId===r.requestId && row.signature===r.signature &&
+      row.hash===r.hash && r.first_ms===row.first_ms && sameTargets(row.episodeIds,r.episodeIds) ? r:null;
+  }
+  return {
+    live:id=>live.get(id),eligible,current,
+    finish(row,id){
+      if(db.prepare("UPDATE stall_recovery SET state='replaced',successor=? WHERE attempt_id=? AND state='stopping'").run(id,row.attemptId).changes!==1)
+        throw Error('Stall ownership changed');
+    },
+    api:{
+      parkedPredecessors:parents,
+      stallChoiceCurrent(id,firstMs) {
+        const r=read(id);
+        return !!r && r.first_ms===firstMs && ['manual','stopping'].includes(r.state);
+      },
+      beginStallStop(row,ms,alternative){
+        return transact(()=>{
+          const r=current(row,ms);
+          if(!r||!canPark(r,alternative,ms)||r.state!==row.state||r.state==='stopping'||parents(r.attemptId).length>=4)return false;
+          return db.prepare("UPDATE stall_recovery SET state='stopping',stop_ms=? WHERE attempt_id=?").run(ms,r.attemptId).changes===1;
+        });
+      },
+      offerStallChoice(row,ms){
+        return transact(()=>{
+          const r=current(row,ms);
+          return !!r && r.state==='watch' && db.prepare("UPDATE stall_recovery SET state='manual' WHERE attempt_id=?").run(r.attemptId).changes===1;
+        });
+      },
+    }
+  };
+}

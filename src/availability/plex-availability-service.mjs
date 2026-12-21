@@ -424,7 +424,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
     // Internal file-centric path: the caller must obtain this candidate from
     // a fresh Shoko file read. The exact Plex card and physical part are still
     // rechecked before returning proof.
-    async observeFileCandidate({ candidate, target, budget, readSourceRevision: readCandidateSource } = {}) {
+    async observeFileCandidate({ candidate, target, budget, guidFirst = false, readSourceRevision: readCandidateSource } = {}) {
       if ((await ensureScope()).state !== 'ready') return {state:'busy',reason:'public_scope_unverified'};
       const generation=scopeGeneration;
       if (validId(candidate?.fileId) &&
@@ -507,47 +507,53 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
               readExactCandidate:readBudgetedFile('gapSourceReads'),checkOmissions:false});
             return episode;
           } });
-        let result = await observe();
+        const targeted = guidProbe && budget && target?.kind === 'series' &&
+          candidate?.state === 'candidate' && publicSections.episode.length;
+        const identity = targeted && candidate.identities?.find(pair => pair.anidbId === target.anidbId &&
+          pair.episodeId === target.episodeId);
+        const first = guidFirst && validId(identity?.shokoEpisodeId);
+        let result = first ? {state:'unknown'} : await observe();
         // Reassociated media often keeps its original addedAt. Use one exact
         // GUID per background turn, never a negative library inference.
-        if (guidProbe && budget && target?.kind === 'series' && candidate?.state === 'candidate' &&
-            !shared.guidLookups &&
-            result.state === 'unknown' && shared.cardReads < 8 &&
+        if (validId(identity?.shokoEpisodeId) && result.state === 'unknown' &&
             !['source_generation_changed','read_budget_exhausted'].includes(result.reason)) {
-          const identity = candidate.identities?.find(pair => pair.anidbId === target.anidbId &&
-            pair.episodeId === target.episodeId);
-          if (validId(identity?.shokoEpisodeId)) {
-            shared.guidLookups = 1;
-            const guid = 'tv.plex.agents.custom.shoko://episode/e' + identity.shokoEpisodeId;
-            let indexed = false;
-            for (const libraryId of publicSections.episode) {
-              if (shared.cardReads >= 8) break;
-              shared.cardReads++;
-              const found = await readPlexGuidCards({baseUrl:plexBaseUrl,token:plexToken,
-                libraryId,kind:'episode',guid,fetchImpl});
-              if (found.state !== 'cards' || !found.complete) break;
-              for (const {ratingKey} of found.cards) {
-                if (shared.cardReads >= 8 || shared.physicalProbes >= 63) break;
-                const input = {libraryId,ratingKey,expectedType:'episode'};
-                const read = beginExactCardRead(bound,input,exactVersion);
-                if (read.expectedRevision) continue;
-                shared.cardReads++;
-                const card = await readCardForIndex(input,undefined,fetchImpl,{
-                  shouldProbe: part => {
-                    if (part.size !== candidate.size || shared.physicalProbes >= 63) return false;
-                    shared.physicalProbes++;
-                    return true;
-                  }});
-                if (card.state !== 'ok' || !card.complete || !card.parts.some(part =>
-                    part.itemGuid === guid && part.candidateKey && part.size === candidate.size)) continue;
-                if (!sameScope(generation)) return changedCard();
-                const saved = bound.recordCard({...read,parts:card.parts});
-                if (saved.state === 'recorded_card') indexed = true;
-              }
-            }
-            // Only the normal verifier can grant a proof. It rereads the card.
-            if (indexed) result = await observe();
+          if (shared.guidLookups || shared.cardReads >= 7 || shared.physicalProbes >= 63) {
+            return {state:'unknown',reason:'guid_deferred'};
           }
+          shared.guidLookups = 1;
+          const guid = 'tv.plex.agents.custom.shoko://episode/e' + identity.shokoEpisodeId;
+          let indexed = false, incomplete = false;
+          for (const libraryId of publicSections.episode) {
+            if (shared.cardReads >= 8) { incomplete = true; break; }
+            shared.cardReads++;
+            const found = await readPlexGuidCards({baseUrl:plexBaseUrl,token:plexToken,
+              libraryId,kind:'episode',guid,fetchImpl});
+            if (found.state !== 'cards' || !found.complete) { incomplete = true; break; }
+            for (const {ratingKey} of found.cards) {
+              if (shared.cardReads >= 8 || shared.physicalProbes >= 63) { incomplete = true; break; }
+              const input = {libraryId,ratingKey,expectedType:'episode'};
+              const read = beginExactCardRead(bound,input,exactVersion);
+              // The same rating key may now point at a different size.
+              // recordCard compares this captured revision and witness fence.
+              shared.cardReads++;
+              const card = await readCardForIndex(input,undefined,fetchImpl,{
+                shouldProbe: part => {
+                  if (part.size !== candidate.size || shared.physicalProbes >= 63) return false;
+                  shared.physicalProbes++;
+                  return true;
+                }});
+              if (card.state !== 'ok' || !card.complete) { incomplete = true; continue; }
+              if (!card.parts.some(part =>
+                  part.itemGuid === guid && part.candidateKey && part.size === candidate.size)) continue;
+              if (!sameScope(generation)) return changedCard();
+              const saved = bound.recordCard({...read,parts:card.parts});
+              if (saved.state === 'stale_card') return changedCard();
+              if (saved.state === 'recorded_card') indexed = true;
+            }
+          }
+          // Only the normal verifier can grant a proof. It rereads the card.
+          if (indexed || first) result = await observe();
+          if (incomplete && result.state !== 'available') return {state:'unknown',reason:'observer_incomplete'};
         }
         if (result.proof?.splitEpisode && bound.splitCandidatesChanged(result.proof.parts,exactVersion)) {
           return sourceGenerationChanged();

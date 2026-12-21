@@ -155,6 +155,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       return finish({ state: 'unknown' }, 0, 0);
     }
     let end = Math.min(candidate.pairs.length, start + maxPairChecks);
+    let guidDue = false;
     const proposals = [];
     const kinds = new Map();
     for (let index = start; index < end; index++) {
@@ -178,6 +179,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       let outcome;
       try { outcome = await observeCandidate({ candidate,
         target: { ...pair, kind }, budget,
+        ...(claim.guidDue && index === start ? {guidFirst:true} : {}),
         readSourceRevision: id => {
           const row = inventory.getFile(id);
           // Keep the incoming file bound to the original read, while making
@@ -191,6 +193,13 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       }
       if (['observer_incomplete','source_generation_changed'].includes(outcome?.reason)) {
         return sourceReadFailed();
+      }
+      if (outcome?.reason === 'guid_deferred') {
+        // Keep the exact pending pair, even offset zero, in the same durable
+        // lane claim. The next fresh budget serves it before size discovery.
+        guidDue = true;
+        end = index;
+        break;
       }
       if (outcome?.reason === 'read_budget_exhausted') {
         if (index === start) {
@@ -244,7 +253,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
     }
     if (end < candidate.pairs.length) {
       return finish({ state: 'partial', nextPairOffset: end,
-        fingerprint: identity }, end - start, available);
+        fingerprint: identity, ...(guidDue ? {guidDue:true} : {}) }, end - start, available);
     }
     // Finish this arrival only when all guarded targets prove this exact file,
     // including validated multipart components. An older episode copy cannot

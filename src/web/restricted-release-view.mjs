@@ -55,7 +55,7 @@ export function restrictedReleaseView(value,savedRequest){
  if(Array.isArray(value?.items))result.items=value.items.map(candidateView);
  if(Array.isArray(value?.files)||['preflight','inspection'].includes(value?.state))return inspectionView(value,targets);
  if(value?.control){
-  result.control=pick(value.control,['mode','phase','revision','expiresMs']);
+  result.control=pick(value.control,['mode','phase','revision','expiresMs','resumeAuto']);
   if(value.control.preference)result.control.preference=preferenceView(value.control.preference);
   if(value.control.selection)result.control.selection=selectionView(value.control.selection,targets);
   if(value.control.proposal)result.control.proposal={

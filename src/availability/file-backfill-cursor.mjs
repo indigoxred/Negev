@@ -63,6 +63,8 @@ export function openFileBackfillCursor(dbPath) {
     ) STRICT`);
     const columns = new Set(db.prepare('PRAGMA table_info(file_backfill_cursor)')
       .all().map((column) => column.name));
+    if (!columns.has('guid_due')) db.exec(`ALTER TABLE file_backfill_cursor
+      ADD COLUMN guid_due INTEGER NOT NULL DEFAULT 0 CHECK(guid_due IN (0,1))`);
     if (!columns.has('pair_offset')) db.exec(`ALTER TABLE file_backfill_cursor
       ADD COLUMN pair_offset INTEGER NOT NULL DEFAULT 0
       CHECK(pair_offset BETWEEN 0 AND 100)`);
@@ -90,11 +92,11 @@ export function openFileBackfillCursor(dbPath) {
   } catch (error) { db.close(); throw error; }
   const read = db.prepare(`SELECT after_file_id AS afterFileId,pass,receipt,
     pending_json AS pendingJson,claimed_ms AS claimedMs,
-    pair_offset AS pairOffset,fingerprint,priority_claim AS priorityClaim
+    pair_offset AS pairOffset,fingerprint,priority_claim AS priorityClaim,guid_due AS guidDue
     FROM file_backfill_cursor WHERE id=1`);
   const saveClaim = db.prepare(`UPDATE file_backfill_cursor SET
     after_file_id=?,pass=?,receipt=?,pending_json=?,claimed_ms=?,
-    pair_offset=?,fingerprint=?,priority_claim=? WHERE id=1`);
+    pair_offset=?,fingerprint=?,priority_claim=?,guid_due=? WHERE id=1`);
   const saveResult = db.prepare(`UPDATE file_backfill_cursor SET
     after_file_id=?,pending_json=NULL,claimed_ms=NULL,
     pair_offset=0,fingerprint=NULL,priority_claim=0
@@ -180,6 +182,7 @@ export function openFileBackfillCursor(dbPath) {
           return { state: 'claimed', pass: saved.pass,
             receipt: saved.receipt, claimedMs: saved.claimedMs, fileIds,
             pairOffset: saved.pairOffset, fingerprint: saved.fingerprint,
+            ...(saved.guidDue ? { guidDue: true } : {}),
             ...(saved.priorityClaim ? { priority: true } : {}) };
         }
         const phase = arrivals.phase();
@@ -201,13 +204,13 @@ export function openFileBackfillCursor(dbPath) {
           if(!Number.isSafeInteger(receipt))throw Error('Backfill receipt exhausted');
           const priority=lane!==2;
           saveClaim.run(priority?saved.afterFileId:afterFileId,priority?saved.pass:pass,receipt,
-            JSON.stringify(ids),nowMs,0,null,priority?1:0);
+            JSON.stringify(ids),nowMs,0,null,priority?1:0,0);
           arrivals.capture(receipt,ids,nowMs);arrivals.advance(lane);
           db.exec('COMMIT');
           return {state:'claimed',pass:priority?saved.pass:pass,receipt,claimedMs:nowMs,
             fileIds:ids,pairOffset:0,fingerprint:null,...(priority?{priority:true}:{})};
         }
-        if(afterFileId!==saved.afterFileId)saveClaim.run(afterFileId,pass,saved.receipt,null,null,0,null,0);
+        if(afterFileId!==saved.afterFileId)saveClaim.run(afterFileId,pass,saved.receipt,null,null,0,null,0,0);
         db.exec('COMMIT');return {state:'idle'};
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
@@ -234,12 +237,13 @@ export function openFileBackfillCursor(dbPath) {
         return held('invalid_file_backfill_result');
       }
       const partial = outcomes[0]?.state === 'partial';
+      const deferGuid = partial && outcomes[0].guidDue === true && !claim.guidDue;
       if ((outcomes.some((item) => item.state === 'partial') && !partial) ||
           (partial && (outcomes.length !== 1 ||
           !Number.isSafeInteger(outcomes[0].nextPairOffset) ||
-          outcomes[0].nextPairOffset < 1 ||
+          outcomes[0].nextPairOffset < (deferGuid ? 0 : 1) ||
           (outcomes[0].fingerprint === claim.fingerprint &&
-            outcomes[0].nextPairOffset <= claim.pairOffset) ||
+            outcomes[0].nextPairOffset < claim.pairOffset + (deferGuid ? 0 : 1)) ||
           outcomes[0].nextPairOffset > 100 ||
           !/^[0-9a-f]{64}$/.test(outcomes[0].fingerprint)))) {
         return held('invalid_file_backfill_result');
@@ -251,7 +255,7 @@ export function openFileBackfillCursor(dbPath) {
             saved.claimedMs !== claim.claimedMs ||
             saved.pendingJson !== JSON.stringify(claim.fileIds) ||
             saved.pairOffset !== claim.pairOffset ||
-            saved.fingerprint !== claim.fingerprint ||
+            saved.fingerprint !== claim.fingerprint || Boolean(saved.guidDue) !== !!claim.guidDue ||
             saved.priorityClaim !== (claim.priority === true ? 1 : 0)) {
           db.exec('ROLLBACK');
           return held('stale_file_backfill_claim');
@@ -261,7 +265,7 @@ export function openFileBackfillCursor(dbPath) {
           if (!Number.isSafeInteger(receipt)) throw new Error('Backfill receipt exhausted');
           saveClaim.run(saved.afterFileId, saved.pass, receipt,
             saved.pendingJson, nowMs, outcomes[0].nextPairOffset,
-            outcomes[0].fingerprint, saved.priorityClaim);
+            outcomes[0].fingerprint, saved.priorityClaim, outcomes[0].guidDue === true ? 1 : 0);
           arrivals.transfer(claim.receipt,receipt);
           db.exec('COMMIT');
           return { state: 'partial', count: 1 };

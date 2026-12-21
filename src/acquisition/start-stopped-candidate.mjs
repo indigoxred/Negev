@@ -1,3 +1,5 @@
+import {captionedInstallment} from './captioned-installment.mjs';
+import {checkParkedChain} from './stall-observation.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 import { hasReleaseEditionConflict, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
@@ -108,6 +110,8 @@ export async function startStoppedCandidate(options) {
       return held('shoko_video_format_unsupported');
     }
   }
+  const captionLabel=ledger.captionedRelease?.(attemptId);
+  if(captionLabel && (!readRelatedTitles||!loadDetail||!selection||!offlineLookup))return held('provider_unavailable');
   if (readRelatedTitles) {
     let related;
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
@@ -130,6 +134,14 @@ export async function startStoppedCandidate(options) {
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
     const firstStart = !ledger.getStart?.(attemptId);
     const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
+    if(captionLabel && firstStart){
+      const plan=await captionedInstallment({request:{...request,episodeIds:attempt.episodeIds},detail,
+        releaseTitle:captionLabel,files:selection.files,related,offlineLookup});
+      if(plan?.state==='held')return plan;
+      if(!plan || plan.plannedFiles.length!==plannedFiles.length ||
+        plannedFiles.some(file=>!plan.plannedFiles.some(f=>f.name===file.name && f.size===file.size &&
+          file.episodeIds.length===1 && file.episodeIds[0]===f.episodeIds[0])))return held('related_installment_mismatch');
+    }
     if (!registered && firstStart && detail?.episodes?.some(episode=>
       attempt.episodeIds.includes(episode.id) && episode.editionAlias===true)) return held('file_identity_unverified');
     if (detail && firstStart) {
@@ -468,6 +480,8 @@ export async function startStoppedCandidate(options) {
     if (downloader) return downloader;
   }
   if(retained && !await verifyRetainedPackPaths(hostPath,expected.hash,retained)) return held('retained_pack_changed');
+  const conflict=await checkParkedChain(ledger,attemptId,{baseUrl,saveRoot,sessionId:activeSessionId,fetchImpl:activeFetch});
+  if(conflict)return conflict;
   let startMs;
   try { startMs = now(); }
   catch (error) { return heldAfter(error, 'availability_evidence_stale'); }

@@ -1,3 +1,4 @@
+import { readManualRecovery } from './manual-recovery.mjs';
 import { pendingRecognitionSql, unreconciledAttemptSql } from '../acquisition/recognition-release-sql.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequestCompletionReader } from './request-completion-history.mjs';
@@ -59,10 +60,31 @@ export function openRequestProgress(dbPath, { now = Date.now,
     WHERE r.id=? GROUP BY r.id`);
   // Aggregate current ownership in SQL. Retained retries remain in the journal,
   // but neither an old-history prefix nor an arbitrary active-row cap hides work.
+  // Only a bound selected bonus can borrow its carrier's transfer. Never
+  // match an unrelated request by title, torrent hash or episode alone.
+  // Acquisition-disabled installations can read unmigrated journals.
+  const hasBindings = db.prepare('PRAGMA table_info(request_group_extras)').all()
+    .some(c=>c.name==='pack_attempt_id') &&
+    db.prepare('PRAGMA table_info(request_groups)').all().some(c=>c.name==='pack_state') &&
+    db.prepare('PRAGMA table_info(acquisition_bonus_files)').all().some(c=>c.name==='excluded_before_start');
+  const sharedAttempt = (req, ep) => !hasBindings ? 'NULL' : `(SELECT e.pack_attempt_id FROM request_group_extras e
+    JOIN request_groups g ON g.id=e.group_id AND g.pack_state='bound'
+    JOIN acquisition_bonus_files b ON b.attempt_id=e.pack_attempt_id
+      AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
+      AND b.active=1 AND b.excluded_before_start=0
+    WHERE e.request_id=${req} AND e.episode_id=${ep} LIMIT 1)`;
+  const shared = hasBindings && db.prepare(`SELECT attempt_id FROM (
+    SELECT ${sharedAttempt('rt.request_id','target.episode_id')} AS attempt_id
+    FROM request_targets rt JOIN targets target ON target.id=rt.target_id
+    WHERE rt.request_id=? AND target.episode_id NOT IN (SELECT value FROM json_each(?)))
+    WHERE attempt_id IS NOT NULL LIMIT 1`);
   const attempts = db.prepare(`WITH active_attempts AS (
     SELECT a.id AS attempt_id,a.status,
-      (SELECT COUNT(*) FROM acquisition_target_claims c
-        WHERE c.attempt_id=a.id AND c.active=1) AS claimed_count,
+      ${hasBindings ? `EXISTS(SELECT 1 FROM request_group_extras e JOIN acquisition_bonus_files b
+        ON b.attempt_id=e.pack_attempt_id AND b.anidb_id=e.anidb_id AND b.episode_id=e.episode_id
+        WHERE e.pack_attempt_id=a.id AND b.active=1 AND b.excluded_before_start=0)` : '0'} AS shared,
+      CASE WHEN a.id=? THEN 1 ELSE (SELECT COUNT(*) FROM acquisition_target_claims c
+        WHERE c.attempt_id=a.id AND c.active=1) END AS claimed_count,
       s.status AS start_status,h.status AS handoff_status,
       EXISTS(SELECT 1 FROM acquisition_target_claims c
         WHERE c.attempt_id=a.id AND c.active=1 AND
@@ -73,10 +95,10 @@ export function openRequestProgress(dbPath, { now = Date.now,
     LEFT JOIN acquisition_rejections j ON j.attempt_id=a.id
     LEFT JOIN acquisition_releases x ON x.attempt_id=a.id
     LEFT JOIN acquisition_retirements t ON t.attempt_id=a.id
-    WHERE a.request_id=? AND j.attempt_id IS NULL AND x.attempt_id IS NULL
+    WHERE (a.request_id=? OR a.id=?) AND j.attempt_id IS NULL AND x.attempt_id IS NULL
       AND t.attempt_id IS NULL AND EXISTS(SELECT 1
         FROM acquisition_target_claims c WHERE c.attempt_id=a.id AND c.active=1)
-  ) SELECT COUNT(*) AS active_count,
+  ) SELECT COUNT(*) AS active_count,MAX(shared AND pending) AS shared_transfer,
     COALESCE(SUM(CASE WHEN handoff_status IS NOT NULL THEN claimed_count ELSE 0 END),0) AS private_targets,
     COALESCE(SUM(CASE WHEN pending AND handoff_status IS NOT NULL THEN claimed_count ELSE 0 END),0) AS pending_private_targets,
     COALESCE(SUM(pending),0) AS pending_count,
@@ -130,7 +152,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
     }
     return Boolean(suspensionCheck.get(requestId));
   };
-  const recentTransfer = (requestId) => {
+  const recentTransfer = (requestId, sharedId, availableIds) => {
     if (!transferCheck) {
       if (!hasCompletionChecks.get() ||
           !db.prepare(`PRAGMA table_info(${completionTable})`).all()
@@ -147,7 +169,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         LEFT JOIN acquisition_retirements t ON t.attempt_id=a.id
         LEFT JOIN acquisition_releases x ON x.attempt_id=a.id
         LEFT JOIN acquisition_stall_retirement_intents si ON si.attempt_id=a.id
-        WHERE a.request_id=? AND a.status='torrent_observed'
+        WHERE (a.request_id=? OR a.id=?) AND a.status='torrent_observed'
           AND c.state='held' AND c.reason='incomplete'
           AND c.progress_bp IS NOT NULL
           AND c.checked_ms>? AND c.checked_ms<=?
@@ -155,16 +177,16 @@ export function openRequestProgress(dbPath, { now = Date.now,
           AND t.attempt_id IS NULL AND x.attempt_id IS NULL
           AND si.attempt_id IS NULL
           AND EXISTS (SELECT 1 FROM acquisition_target_claims live
-            WHERE live.attempt_id=a.id AND live.active=1)
+            WHERE live.attempt_id=a.id AND live.active=1 AND live.episode_id NOT IN (SELECT value FROM json_each(?)))
         ORDER BY c.checked_ms DESC,a.id DESC LIMIT 1`);
     }
     const checkedMs = now();
     if (!Number.isSafeInteger(checkedMs) || checkedMs < 0) return null;
-    const row = transferCheck.get(requestId, checkedMs - 15 * 60_000,
-      checkedMs);
+    const row = transferCheck.get(requestId, sharedId, checkedMs - 15 * 60_000,
+      checkedMs, availableIds);
     return row ? { ...row } : null;
   };
-  const fileIdentityState = (requestId) => {
+  const fileIdentityState = (requestId, sharedId, availableIds) => {
     if (!inconclusiveFileCheck) {
       if (!hasCompletionChecks.get()) return null;
       inconclusiveFileCheck = db.prepare(`SELECT COUNT(*) AS count,COALESCE(MAX(si.attempt_id IS NULL),0) AS retrying
@@ -176,14 +198,14 @@ export function openRequestProgress(dbPath, { now = Date.now,
         LEFT JOIN acquisition_retirements t ON t.attempt_id=a.id
         LEFT JOIN acquisition_releases x ON x.attempt_id=a.id
         LEFT JOIN acquisition_stall_retirement_intents si ON si.attempt_id=a.id
-        WHERE a.request_id=? AND a.status='torrent_observed'
+        WHERE (a.request_id=? OR a.id=?) AND a.status='torrent_observed'
           AND c.state='held' AND c.reason='file_lookup_inconclusive'
           AND c.next_due_ms IS NOT NULL AND h.attempt_id IS NULL
           AND j.attempt_id IS NULL AND t.attempt_id IS NULL
           AND x.attempt_id IS NULL AND EXISTS (SELECT 1 FROM acquisition_target_claims live
-            WHERE live.attempt_id=a.id AND live.active=1)`);
+            WHERE live.attempt_id=a.id AND live.active=1 AND live.episode_id NOT IN (SELECT value FROM json_each(?)))`);
     }
-    const result = inconclusiveFileCheck.get(requestId);
+    const result = inconclusiveFileCheck.get(requestId,sharedId,availableIds);
     return result.count > 0 ? result.retrying ? 'retrying' : 'retiring' : null;
   };
   const retryScheduled = (requestId) => {
@@ -269,7 +291,9 @@ export function openRequestProgress(dbPath, { now = Date.now,
         j.attempt_id rejected
         FROM selected JOIN requests r ON r.id=req AND r.cancelled_ms IS NULL
         LEFT JOIN acquisition_target_claims t ON t.anidb_id=r.anidb_id AND t.episode_id=ep AND t.active=1
-        LEFT JOIN acquisition_attempts a ON a.id=t.attempt_id AND a.request_id=r.id
+        LEFT JOIN acquisition_attempts a ON a.id=COALESCE(
+          (SELECT own.id FROM acquisition_attempts own WHERE own.id=t.attempt_id AND own.request_id=r.id),
+          ${sharedAttempt('r.id','ep')})
         LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
         LEFT JOIN ${handoffTable} h ON h.attempt_id=a.id
         LEFT JOIN acquisition_rejections j ON j.attempt_id=a.id
@@ -280,8 +304,12 @@ export function openRequestProgress(dbPath, { now = Date.now,
         ${transfer ? 'LEFT JOIN '+completionTable+' d ON d.attempt_id=a.id' : ''}
         WHERE retired.attempt_id IS NULL AND released.attempt_id IS NULL`).all(JSON.stringify(targets));
       const published = publishedStages([...new Set(rows.filter(row=>row.handoff==='published_observed').map(row=>row.req))]);
+      const completions=new Map();
       for (const row of rows) {
-        if (row.searched==='request_fully_available' && (!row.monitor_future || row.watch_closed)) continue;
+        if (row.searched==='request_fully_available') {
+          if (!completions.has(row.req)) completions.set(row.req,completedOnce(row.req));
+          if (completions.get(row.req)) continue;
+        }
         let state = 'saved';
         if (row.rejected || row.publication==='held' && row.due===null) state='review_needed';
         else if (row.publication==='held' && row.held==='extra_identity_unavailable' &&
@@ -343,7 +371,8 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const item = request.get(requestId);
       if (!item) return null;
       const availableIdsJson = JSON.stringify([...available]);
-      const summary = attempts.get(availableIdsJson,requestId);
+      const sharedId = shared ? shared.get(requestId,availableIdsJson)?.attempt_id ?? null : null;
+      const summary = attempts.get(sharedId,availableIdsJson,requestId,sharedId);
       const privateVerifiedTargets = summary.private_targets;
       const pendingPrivateTargets = summary.pending_private_targets;
       const interruptedCheck = interrupted(requestId);
@@ -353,7 +382,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const reviewRequired = ownerReviewPending || interruptedCheck ||
         rejectedNeedsReview || publishHold === 'import_held';
       const identityState = summary.pending_started
-        ? fileIdentityState(requestId) : null;
+        ? fileIdentityState(requestId,sharedId,availableIdsJson) : null;
       let state = 'saved';
       if (rejectedNeedsReview) state = 'review_needed';
       else if (interruptedCheck) state = 'request_interrupted';
@@ -379,7 +408,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         state = retryScheduled(requestId)
           ? 'release_check_retrying' : 'torrent_unverified';
       } else if (summary.pending_count > 0) state = 'release_preparing';
-      const transfer = summary.pending_count>0?recentTransfer(requestId):null;
+      const transfer = summary.pending_count>0?recentTransfer(requestId,sharedId,availableIdsJson):null;
       let connectionRetrying = false;
       let completionRetrying = false;
       let completionChecking = false;
@@ -393,30 +422,44 @@ export function openRequestProgress(dbPath, { now = Date.now,
         completionChecking = check?.state === null;
         connectionRetrying = authRetryReason(check?.reason);
       }
-      if (!completionRetrying && !completionChecking &&
-          !connectionRetrying && hasAcquisitionChecks.get()) {
+      if (hasAcquisitionChecks.get()) {
         activeRequestCheck ??= db.prepare(`SELECT reason FROM acquisition_request_checks
           WHERE request_id=? AND state='held'`);
-        connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
+        if (!completionRetrying && !completionChecking && !connectionRetrying)
+          connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
       const requestCheck = activeRequestCheck?.get(requestId)?.reason;
       // A season can have both a private import and different, unclaimed
       // episodes. Offer recovery only for the latter after search exhaustion.
-      const exhausted = ['no_safe_release','no_release_candidates'].includes(requestCheck) &&
-        !reviewRequired && available.size < item.target_count &&
-        db.prepare(`SELECT 1 FROM request_targets rt JOIN targets t ON t.id=rt.target_id
-          WHERE rt.request_id=? AND t.episode_id NOT IN (SELECT value FROM json_each(?))
-          AND NOT EXISTS (SELECT 1 FROM acquisition_target_claims c
-            WHERE c.anidb_id=t.anidb_id AND c.episode_id=t.episode_id AND c.active=1)
-          LIMIT 1`).get(requestId,availableIdsJson);
-      // A candidate-specific policy rejection is not evidence that no
-      // other source exists. Describe only the latest completed search.
-      const seedWait=state==='saved'&&requestCheck==='no_safe_release'&&
-        db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_candidate_decisions'").get()&&
-        db.prepare(`SELECT 1 FROM acquisition_candidate_decisions d WHERE d.request_id=? AND d.stage='policy'
-          AND d.outcome='no_reported_seeders' AND d.id>(SELECT max(id) FROM acquisition_candidate_decisions WHERE request_id=d.request_id AND stage='search')
-          AND d.checked_ms>=(select checked_ms-300000 FROM acquisition_request_checks WHERE request_id=d.request_id)
-          LIMIT 1`).get(requestId);
+      const recovery = !reviewRequired && available.size < item.target_count &&
+        ['no_safe_release','no_release_candidates','stalled_alternatives_exhausted','release_selection_pending','transfer_in_progress'].includes(requestCheck)
+        ? readManualRecovery(db,requestId,now()) : null;
+      const manualEpisodeIds = recovery?.eligible.filter(id=>!available.has(id)) ?? [];
+      const exhausted = manualEpisodeIds.length && (recovery?.exhausted || requestCheck==='release_selection_pending') &&
+        (!recovery.stalledAttempt || manualEpisodeIds.length===recovery.eligible.length);
+      // Report only bounded categories from the last completed search. An
+      // older zero-seeder reason covered missing counts as well, so require
+      // the recorded count instead of assuming that it meant zero.
+      const supply = new Set();
+      if (requestCheck==='no_safe_release' &&
+          db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_candidate_decisions'").get()) {
+        const decisions = db.prepare(`SELECT d.stage,d.outcome,json_extract(d.details_json,'$[0]') count
+          FROM acquisition_candidate_decisions d JOIN acquisition_request_checks c ON c.request_id=d.request_id
+          WHERE d.request_id=? AND d.stage IN ('policy','title','inspection')
+            AND d.id>(SELECT max(id) FROM acquisition_candidate_decisions WHERE request_id=d.request_id AND stage='search')
+            AND d.checked_ms BETWEEN c.checked_ms-300000 AND c.checked_ms
+          ORDER BY d.id DESC LIMIT 100`).all(requestId);
+        for (const {outcome,stage,count} of decisions) {
+          if (stage==='policy' && outcome==='no_reported_seeders') supply.add(count===0?'zero':'unknown');
+          else if (outcome==='seeders_unknown') supply.add('unknown');
+          else if (outcome==='outside_quality_profile') supply.add('quality');
+          else if (['incompatible_audio','english_dub_only','no_english_subtitles'].includes(outcome)) supply.add('language');
+          else if (['release_title_mismatch','related_installment_mismatch'].includes(outcome)) supply.add('installment');
+          else if (outcome.startsWith('ambiguous_')) supply.add('ambiguous');
+          else if (outcome==='blocked_release_group') supply.add('policy');
+          else if (outcome!=='preflight') supply.add('verification');
+        }
+      }
       const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
         state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
         db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
@@ -425,12 +468,16 @@ export function openRequestProgress(dbPath, { now = Date.now,
       return { state, ...(publicationStage ? {publicationStage} : {}), targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
-        ...(exhausted ? {manualRecovery:true} : {}),
+        ...(state==='saved' && requestCheck==='transfer_in_progress' &&
+          recovery?.owned?.some(id=>!available.has(id)) ? {alreadyAcquiring:true} : {}),
+        ...(supply.size ? {supply:[...supply]} : {}),
+        ...(exhausted ? {manualRecovery:true,manualEpisodeIds,...(recovery.stalledAttempt?{stalledRecovery:true}:{})} : {}),
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
-          ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true,...(seedWait?{seedWait:true}:{})}:{}),
+          ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true}:{}),
         ...(state === 'saved' && requestCheck === 'candidate_hash_in_use' ? { releaseConflict: true } : {}),
         ...(state === 'saved' && requestCheck === 'compatible_transfer_pending' ? { waitingForCompatibleTransfer: true } : {}),
         ...(transfer ? { transfer } : {}),
+        ...(summary.shared_transfer ? {sharedTransfer:true} : {}),
         ...(connectionRetrying ? { connectionRetrying } : {}),
         ...(completionRetrying ? { completionRetrying } : {}),
         ...(completionChecking ? { completionChecking } : {}),

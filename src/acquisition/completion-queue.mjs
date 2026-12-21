@@ -1,3 +1,4 @@
+import {recordEmpty,installStalls} from './stall-ledger.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { LIVE_ATTEMPTS } from './live-attempts.mjs';
 import { COMPLETION_SESSION_RETRY_HOLDS,
@@ -53,6 +54,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
         throw new TypeError('Completion ledgers must be initialized first');
       }
     }
+    if(pureMode)installStalls(db);
     db.exec(`CREATE TABLE IF NOT EXISTS ${cursorTable} (
       id INTEGER PRIMARY KEY CHECK(id=1),
       after_id INTEGER NOT NULL CHECK(after_id>=0),
@@ -229,6 +231,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
         if (!validTime(checkedMs + delay)) throw new TypeError('Invalid completion clock');
         const outsideStagingHold = pureMode && state === 'held' &&
           reason === 'incomplete_path_outside_staging';
+        if(pureMode)recordEmpty(db,attemptId,checkedMs,transfer?.emptySample);
         return save.run(state, reason, checkedMs,
           state === 'held' && !outsideStagingHold ? checkedMs + delay : null,
           inconclusiveCount, transfer?.progressBasisPoints ?? null,

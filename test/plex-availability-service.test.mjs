@@ -709,3 +709,112 @@ test('background file reconciliation finds a replacement by exact GUID outside r
    assert.equal(lookups,2);
  }finally{service.close();}
 });
+
+import { openFileBackfillCursor } from '../src/availability/file-backfill-cursor.mjs';
+import { createFileBackfillWorker } from '../src/availability/file-backfill-worker.mjs';
+
+const pendingCandidate = fileId => ({
+  state:'candidate', fileId, size:fileId===51?5:7, updated:'2026-11-02T00:00:00Z',
+  anidbFileId:null, releaseEvidence:'shoko_user_link',
+  pairs:[{anidbId:42, episodeId:950+fileId}],
+  identities:[{anidbId:42, episodeId:950+fileId, shokoSeriesId:99,
+    shokoEpisodeId:504+fileId, tmdbMovieIds:[]}],
+  sourcePaths:[fileId===51?'/pure/Anime/one.mkv':'/pure/Anime/pending.mkv'],
+});
+
+test('unresolved earlier candidates cannot monopolize targeted Plex reads across restart and variable turns', async () => {
+  for (const batch of [10, 2, 1, 5]) {
+    const {config} = await fixture();
+    await writeFile(path.join(config.shokoMount.localRoot, 'Anime', 'pending.mkv'), 'pending');
+    let time = 100000000;
+    const probes = [], saved = [];
+    const fetchImpl = async url => {
+      const guid = url.searchParams.get('guid');
+      if (guid) {
+        probes.push(guid);
+        if (!guid.endsWith('/e555')) return Response.json({MediaContainer:{
+          librarySectionID:102, offset:0, totalSize:0, size:0, Metadata:[]}});
+      }
+      return config.fetchImpl(url);
+    };
+    const open = () => {
+      const cursor = openFileBackfillCursor(config.dbPath);
+      const service = createPlexAvailabilityService({...config,guidProbe:true,fetchImpl,now:()=>time});
+      const worker = createFileBackfillWorker({cursor, maxFilesPerTick:batch, now:()=>time,
+        inventory:{
+          getFile:id=>({state:'linked',pairs:pendingCandidate(id).pairs,observedMs:100000000,
+            updated:pendingCandidate(id).updated}),
+          listFileHintIds:({afterFileId})=>[Math.max(100,afterFileId)+1],
+        },
+        resolveKind:async()=>'series', readCandidate:async({fileId})=>pendingCandidate(fileId),
+        proofs:{observeGuarded:({proof})=>{saved.push(proof.fileId);return {state:'recorded'};}},
+        observeCandidate:input=>service.observeFileCandidate(input)});
+      return {cursor, worker, close:()=>{service.close();cursor.close();}};
+    };
+    let instance = open();
+    try {
+      for (const fileId of [49,50,51]) instance.cursor.prioritizeFile({fileId,observedMs:time});
+      for (let turn=0;turn<96 && !saved.length;turn++) {
+        const before = probes.length;
+        const result = await instance.worker.runOnce();
+        assert.ok(probes.length-before<=1);
+        assert.ok(result.load?.cardReads<=10 && result.load.physicalProbes<=64);
+        if (turn===0 && batch>1) {
+          assert.equal(result.state,'partial');
+          assert.equal(result.checkedPairs,1,'a deferred GUID is not a checked pair');
+        }
+        if (turn===0 || turn===47) { instance.close(); instance=open(); }
+        time += batch===5 ? 15000+turn*23 : 60000;
+      }
+      assert.deepEqual(saved,[51], 'batch '+batch);
+    } finally { instance.close(); }
+  }
+});
+
+test('targeted discovery can replace a differently sized retained rating key without an inventory sweep', async () => {
+  const {config} = await fixture();
+  const old = openPlexCardIndex(config.dbPath);
+  old.recordCard({libraryId:102,ratingKey:500,kind:'episode',observedMs:50,
+    parts:[{libraryId:102,partId:899,size:6,plexPath:'/source-pure/Anime/old.mkv',
+      itemGuid:'tv.plex.agents.custom.shoko://episode/e555',showGuid:'tv.plex.agents.custom.shoko://show/99'}]});
+  old.close();
+  const service=createPlexAvailabilityService({...config,guidProbe:true});
+  try {
+    const candidate=pendingCandidate(51);
+    const budget={cardReads:0,physicalProbes:0};
+    const result=await service.observeFileCandidate({candidate,target:{...candidate.pairs[0],kind:'series'},budget});
+    assert.equal(result.state,'available');
+    assert.equal(result.proof.partId,900);
+    assert.equal(budget.guidLookups,1);
+  } finally {service.close();}
+});
+
+test('retained GUID keys respect newer revisions and inconclusive responses', async () => {
+  for (const scenario of ['revision','outage','incomplete']) {
+    const {config} = await fixture();
+    const index = openPlexCardIndex(config.dbPath);
+    const input={libraryId:102,ratingKey:500};
+    const record=(size,observedMs)=>index.recordCard({...input,kind:'episode',observedMs,
+      parts:[{libraryId:102,partId:899,size,plexPath:'/source-pure/Anime/old.mkv',
+        itemGuid:'tv.plex.agents.custom.shoko://episode/e555',
+        showGuid:'tv.plex.agents.custom.shoko://show/99'}]});
+    record(6,50);
+    const service=createPlexAvailabilityService({...config,guidProbe:true,
+      fetchImpl:async url=>{
+        if (url.pathname === '/library/metadata/500') {
+          if(scenario==='revision')record(8,101);
+          if(scenario==='outage')return new Response(null,{status:503});
+          if(scenario==='incomplete')return Response.json({MediaContainer:{size:1,Metadata:[]}});
+        }
+        return config.fetchImpl(url);
+      }});
+    try {
+      const candidate=pendingCandidate(51);
+      const result=await service.observeFileCandidate({candidate,target:{...candidate.pairs[0],kind:'series'},
+        budget:{cardReads:0,physicalProbes:0}});
+      assert.equal(result.state,'unknown');
+      assert.equal(index.getCardRevision(input).observedMs,scenario==='revision'?101:50);
+      if(scenario!=='revision')assert.equal(result.reason,'observer_incomplete');
+    } finally {service.close();index.close();}
+  }
+});

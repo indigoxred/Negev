@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const validTime = (value) => Number.isSafeInteger(value) && value >= 0;
+const recognitionReasons = new Set(['shoko_unrecognized_file', 'shoko_metadata_missing',
+  'registration_unconfirmed']);
+const integrityHold = row => row?.state === 'review' && !recognitionReasons.has(row.reason);
 const held = (reason) => ({ state: 'held', reason });
 
 // Reconcile exact published manifests for existing active requests too.
@@ -90,6 +93,11 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
     first_seen_ms AS firstSeenMs,updated_ms AS updatedMs
     FROM shoko_rescan_files WHERE attempt_id=? AND file_name=?`);
 
+  const observation = db.prepare(`SELECT state,reason,observed_ms AS observedMs
+    FROM shoko_recovery_observations WHERE attempt_id=?`);
+  const writeObservation = db.prepare(`INSERT INTO shoko_recovery_observations VALUES(?,?,?,?)
+    ON CONFLICT(attempt_id) DO UPDATE SET state=excluded.state,reason=excluded.reason,
+      observed_ms=excluded.observed_ms WHERE observed_ms<=excluded.observed_ms`);
   const attemptStatus = db.prepare(`SELECT status FROM shoko_rescan_attempts
     WHERE attempt_id=?`);
   const reviewRows = db.prepare(`SELECT a.attempt_id AS attemptId,
@@ -107,8 +115,7 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
   // Presentation only. A later association must cover this exact publication,
   // not a different copy that happens to satisfy the member's request.
   function resolvedRecognition({ attemptId, anidbId, reason, observedMs }) {
-    if (!currentProof || !['shoko_unrecognized_file', 'shoko_metadata_missing',
-      'registration_unconfirmed'].includes(reason)) return false;
+    if (!currentProof || !recognitionReasons.has(reason)) return false;
     try {
       const { files } = JSON.parse(eligible.get(attemptId).manifestJson);
       const videos = files.filter(file => file.scope !== 'bonus' && Array.isArray(file.episodeIds));
@@ -166,19 +173,18 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
           ![state,reason].every(x=>typeof x==='string' && /^[a-z][a-z0-9_]{0,79}$/.test(x))) {
         throw new TypeError('Invalid recovery observation');
       }
-      db.prepare(`INSERT INTO shoko_recovery_observations VALUES(?,?,?,?)
-        ON CONFLICT(attempt_id) DO UPDATE SET state=excluded.state,reason=excluded.reason,
-        observed_ms=excluded.observed_ms WHERE observed_ms<=excluded.observed_ms
-          AND (state<>'review' OR excluded.state='linked' OR
-            (excluded.state='review' AND (reason NOT IN ('shoko_identity_conflict',
-              'shoko_identity_ambiguous','shoko_file_changed','shoko_link_lost') OR
-              excluded.reason IN ('shoko_identity_conflict','shoko_identity_ambiguous',
-                'shoko_file_changed','shoko_link_lost'))))`)
-        .run(attemptId,state,reason,nowMs);
+      transact(() => {
+        const previous = observation.get(attemptId);
+        // Recognition, including another file in the same pack, cannot clear
+        // attribution. Only a completed exact sweep can resolve such a hold.
+        if (integrityHold(previous) && !integrityHold({state, reason})) return;
+        if (previous?.state === 'review' && !['review', 'linked'].includes(state)) return;
+        writeObservation.run(attemptId, state, reason, nowMs);
+      });
     },
     getObservation(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid recovery observation');
-      return db.prepare('SELECT state,reason,observed_ms AS observedMs FROM shoko_recovery_observations WHERE attempt_id=?').get(attemptId)??null;
+      return observation.get(attemptId) ?? null;
     },
     isEnrolled(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid rescan attempt');
@@ -334,12 +340,27 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
       }
       upsertAttempt.run(attemptId, nextDueMs, nowMs);
     },
-    endAttempt({ attemptId, review, nowMs, digests = [] }) {
+    endAttempt({ attemptId, review, nowMs, digests = [], reason }) {
       if (!validId(attemptId) || typeof review !== 'boolean' ||
+          (reason !== undefined && (!review || typeof reason !== 'string' ||
+            !/^[a-z][a-z0-9_]{0,79}$/.test(reason) || recognitionReasons.has(reason))) ||
           !validTime(nowMs) || !eligible.get(attemptId)) {
         throw new TypeError('Invalid rescan completion');
       }
-      transact(() => {
+      return transact(() => {
+        if (reason) writeObservation.run(attemptId, 'review', reason, nowMs);
+        if (!review) {
+          const prior = observation.get(attemptId);
+          if (prior?.observedMs > nowMs) return held('rescan_state_changed');
+          if (integrityHold(prior)) {
+            const { files } = JSON.parse(eligible.get(attemptId).manifestJson);
+            const videos = files.filter(file => file.scope !== 'bonus' && Array.isArray(file.episodeIds));
+            if (!videos.length || videos.some(file =>
+              fileRow.get(attemptId, file.name)?.status !== 'linked')) return held('rescan_not_confirmed');
+          }
+          // Commit the successful public sweep and its status together.
+          writeObservation.run(attemptId, 'linked', 'playable', nowMs);
+        }
         if (review && digests.length) writeSweep.run(attemptId,JSON.stringify({fileIndex:0,digests}));
         else clearSweep.run(attemptId);
         endAttempt.run(attemptId, review ? 'review' : 'done',

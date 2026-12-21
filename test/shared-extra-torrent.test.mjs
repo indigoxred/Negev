@@ -552,3 +552,30 @@ for (const carrierIndex of [0, 2]) {
     assert.deepEqual(f.added, ['one-descriptor']);
   });
 }
+
+import { openCompletionQueue } from '../src/acquisition/completion-queue.mjs';
+test('three independent requests display one shared transfer without claiming per-file progress', async t => {
+  const {workflow:f,group}=await setup(t,{separateAuto:true,third:true});
+  const {attemptId}=await dispatch(f,group.extras[0].requestId);
+  await f.runStart(attemptId);
+  assert.deepEqual(f.startPriorities[0].map(file=>file.priority),[0,1,1,0,1]);
+  f.reopen();
+  const moves=openPureMoveLedger(f.dbPath);
+  const q=openCompletionQueue(f.dbPath,{pureMode:true});
+  const p=openRequestProgress(f.dbPath,{pureMode:true,now:()=>NOW+600000});
+  try {
+    const claim=q.claimNext({nowMs:NOW+590000});
+    q.recordResult({...claim,state:'held',reason:'incomplete',checkedMs:NOW+591000,
+      transfer:{progressBasisPoints:1700,transferState:'stalled',speedBytesPerSecond:0,etaSeconds:null}});
+    for (const {requestId,episodeId} of group.extras){
+      const progress=p.read(requestId);
+      const display=requestPresentation(progress,'series',{nowMs:NOW+600000});
+      assert.equal(display.stage,'Waiting for peers');
+      assert.equal(display.progressPercent,17);
+      assert.match(display.detail,/shared/i);
+      assert.equal(p.episodeStates([{requestId,episodeId}]).get(episodeId)?.state,'waiting_peers');
+      assert.equal(f.requests.getRequest(requestId).canCancel,false);
+      assert.equal(p.read(requestId,{availableEpisodeIds:[episodeId]}).transfer,undefined);
+    }
+  } finally { p.close();q.close();moves.close(); }
+});

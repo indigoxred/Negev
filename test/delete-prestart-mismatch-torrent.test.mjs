@@ -64,3 +64,16 @@ test('downloaded bytes, active state, or existing files prevent deletion', async
   { state: 'held', reason: 'staging_not_empty' });
   assert.equal(deletes, 0);
 });
+
+test('automatic satisfied pack parks the empty stopped registration without a downloader write',async()=>{
+ let read=0;
+ const ledger={getAttempt:()=>attempt,getStalledRetirementIntent:()=>({hash,status:'requested'}),
+   beginPrestartMismatchDelete:input=>{assert.equal(input.preserveRegistration,true);return {state:'retired_prestart_mismatch'}}};
+ const result=await deletePrestartMismatchTorrent({...config,ledger,preserveRegistration:true,lstatImpl:missing,
+   fetchImpl:async(url,init)=>{
+     assert.equal(init.method,'GET');read++;
+     return Response.json(url.pathname.endsWith('/info')?[row]:{save_path:savePath,download_path:''});
+   }});
+ assert.equal(read,4);
+ assert.equal(result.state,'retired_prestart_mismatch');
+});

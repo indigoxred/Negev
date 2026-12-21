@@ -54,7 +54,7 @@ test('actual progress query keeps the same result with 10000 unrelated historica
     INSERT INTO acquisition_attempts(request_id,anidb_id,indexer_id,candidate_digest,status,created_ms,updated_ms)
     SELECT ?,43,9000,printf('%064x',x),'reserved',200,200 FROM n`).run(other.requestId);
   try{DatabaseSync.prototype.prepare=function(sql){statements.push(sql);return original.call(this,sql)};progress=openRequestProgress(f.dbPath,{pureMode:true})}finally{DatabaseSync.prototype.prepare=original}
-  const sql=statements.find(x=>x.includes('FROM acquisition_attempts a')&&x.includes('claimed_count')),params=[JSON.stringify([]),f.requestId];
+  const sql=statements.find(x=>x.includes('FROM acquisition_attempts a')&&x.includes('claimed_count')),params=[null,JSON.stringify([]),f.requestId,null];
   const indexedPlan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...params);
   assert.ok(indexedPlan.some(x=>/SEARCH a USING INDEX acquisition_attempts_by_request/.test(x.detail)),JSON.stringify(indexedPlan));
   assert.ok(!indexedPlan.some(x=>/USE TEMP B-TREE FOR ORDER BY/.test(x.detail)),JSON.stringify(indexedPlan));

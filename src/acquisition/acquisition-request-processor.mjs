@@ -1,3 +1,4 @@
+import {installmentHint} from './captioned-installment.mjs';
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
@@ -32,7 +33,7 @@ const validReason = (value) => typeof value === 'string' &&
 export function createAcquisitionRequestProcessor({ readRequest,
   discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup, readRegisteredIdentity,
   recordDecision,
-  readPublicCoverage, inspectCandidateTargets, readRecoveredTargets,
+  readPublicCoverage, stallChoiceCurrent, discoveryScope, offerStallChoice, inspectCandidateTargets, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
@@ -210,10 +211,27 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     let found, expiredFallback;
     const packOwned = new Set(request.packOwnedEpisodeIds ?? []);
-    const missingIds = request.episodeIds.filter((id) =>
+    let missingIds = request.episodeIds.filter((id) =>
       !exactAvailable.has(id) && !uncertainOwned.has(id) && !packOwned.has(id));
     if (missingIds.length === 0) return held(pendingCoverage.size || packOwned.size
       ? 'availability_check_pending' : 'availability_unverified');
+    // Never classify ownership as availability. Keep checking the actual
+    // catalogue before this shortcut on every scheduled pass.
+    const scope=discoveryScope?.(requestId,missingIds,now());
+    if(control?.stalledAttempt && (!scope?.recovery || scope.recovery.attemptId!==control.stalledAttempt ||
+        scope.recovery.first_ms!==control.stalledSince)){
+      if(stallChoiceCurrent?.(control.stalledAttempt,control.stalledSince)===false && !scope?.recovery){
+        consumeReleaseChoice?.(requestId,control.revision);
+        return held('transfer_in_progress');
+      }
+      if(scope?.recovery){consumeReleaseChoice?.(requestId,control.revision);return held('release_choice_changed');}
+      return held('transfer_in_progress');
+    }
+    const unclaimed=scope ? missingIds.filter(id=>!scope.owned.includes(id) &&
+      !scope.recovery?.episodeIds.includes(id)) : missingIds;
+    const recovery=scope?.recovery && (!unclaimed.length || pass%2===0) ? scope.recovery:null;
+    missingIds=recovery ? recovery.episodeIds : unclaimed;
+    if(!missingIds.length)return held('transfer_in_progress');
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
     const searchStartedMs = now();
@@ -250,6 +268,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
             typeof candidate.targetedEpisode !== 'boolean'))) {
       return held('release_search_unavailable');
     }
+    function exhausted(reason) {
+      if(recovery && !pinned && found.searchIncomplete!==true &&
+        (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');
+      return held(reason);
+    }
     function recoverUnlistedPack() {
       if (!anchorWithoutExtras || pinned || expiredFallback || found.searchIncomplete === true) return null;
       try {
@@ -271,7 +294,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
           emptyQuerySinceMs: found.emptyQuerySinceMs, nowMs: now() }); }
         catch (error) { return heldAfter(error, 'request_unavailable'); }
       }
-      return recoverUnlistedPack() ?? { ...held('no_release_candidates'), nextCandidateOffset: 0 };
+      return recoverUnlistedPack() ?? { ...exhausted('no_release_candidates'), nextCandidateOffset: 0 };
     }
     const preferSeasonPack = requireReleasePolicy && request.kind === 'series' && found.standaloneEpisodesOnly !== true &&
       missingIds.length > 1 && found.releaseState === 'completed';
@@ -319,7 +342,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         }
         if (checked.state === 'related_title_clear' ||
             checked.reason === 'related_installment_mismatch' && request.kind === 'series' && !request.monitorFuture &&
-              typeof offlineLookup === 'function' && canInspectMixedSeasonListing(titleEvidence) ||
+              typeof offlineLookup === 'function' && (canInspectMixedSeasonListing(titleEvidence) || installmentHint(titleEvidence.requestedTitle,item.title)) ||
             checked.reason === 'related_installment_mismatch' &&
             (canSearchRegisteredSingle(request) || labelSuggestsShortPack &&
               shortPackDetail?.anidbId === request.anidbId && canSearchRegisteredPack(request, shortPackDetail) ||
@@ -346,7 +369,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     if (safeTitles.length === 0) {
       if (anchorWithoutExtras && found.searchIncomplete === true) return held('release_search_incomplete');
-      return recoverUnlistedPack() ?? { ...held('no_safe_release'), nextCandidateOffset: 0 };
+      return recoverUnlistedPack() ?? { ...exhausted('no_safe_release'), nextCandidateOffset: 0 };
     }
     const recoveryHold = recoverUnlistedPack();
     if (recoveryHold) return recoveryHold;
@@ -612,7 +635,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
       let resumingReservation = false;
       if (inspectCandidateTargets) {
         let claim;
+        if(recovery && (preview.torrentHash===recovery.hash ||
+          !recovery.episodeIds.every(id=>preview.episodeIds.includes(id))))continue;
         try { claim = await inspectCandidateTargets({ requestId, candidate,
+          ...(recovery?{recovery,nowMs:now()}:{}),
           episodeIds: preview.episodeIds }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
         preview={...preview,unsentReplacements:claim?.unsentReplacements??[]};
@@ -660,6 +686,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       // independent retained files. Uncertainty on any retained target still
       // blocks acquisition; exclusions never become public ownership proof.
       if (preview.episodeIds.some((id) => uncertainOwned.has(id))) continue;
+      if(recovery && (preview.episodeIds.length!==recovery.episodeIds.length ||
+        preview.episodeIds.some(id=>!recovery.episodeIds.includes(id))))continue;
       if (legacyCopy) {
         const retained = new Set(preview.files.map(file => file.name));
         const excluded = originalFiles.filter(file => !retained.has(file.name)).map(file => file.name);
@@ -769,7 +797,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         nextCandidateFingerprint: exhausted ? nextPhaseCursor : cursor };
     }
     if (!selected) {
-      return { ...held(exceedsLegacyLimit ? 'legacy_batch_limit_exceeded' : 'no_safe_release'),
+      return { ...(nextIndex>=ordered.length&&!transientFailure?exhausted:held)(exceedsLegacyLimit ? 'legacy_batch_limit_exceeded' : 'no_safe_release'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
     }
@@ -845,6 +873,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     let outcome;
     try { outcome = await submitCandidate({
       request: dispatchRequest,
+      ...(recovery?{recovery}:{}),
       candidate: selected.candidate, detail,
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,
