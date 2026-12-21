@@ -268,3 +268,17 @@ test('supplying, inconsistent and uncertain peer samples cannot bridge an empty 
  }
  assert.equal(observe({},{num_leechs:2,connections_count:2}),null);
 });
+test('a pending Manual choice waits through an idle leecher and expires only on changed evidence',async t=>{
+ const x=await prolonged(t), {row,a}=x;
+ assert.equal(a.offerStallChoice(row,x.clock()),true);
+ const chosen=()=>a.stallChoiceCurrent(row.attemptId,row.first_ms);
+ assert.equal(chosen(),true);
+ x.set({peer:idle});x.advance();await x.tick();x.restart();
+ assert.equal(a.discoveryScope(x.requestId,[99],x.clock()).recovery,null);
+ assert.equal(chosen(),true);
+ x.set({peer:{}});x.advance();await x.tick();
+ assert.equal(a.discoveryScope(x.requestId,[99],x.clock()).recovery?.state,'manual');
+ x.set({peer:idle});x.advance();await x.tick();
+ x.set({bytes:1});x.advance();await x.tick();
+ assert.equal(chosen(),false);
+});

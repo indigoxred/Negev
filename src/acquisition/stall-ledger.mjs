@@ -14,6 +14,7 @@ export function installStalls(db) {
   ) STRICT;
   CREATE TABLE IF NOT EXISTS stall_idle_windows(
     attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK(state IN ('watch','manual')),
     episode_ids TEXT NOT NULL, signature TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, samples INTEGER NOT NULL
   ) STRICT`);
 }
@@ -36,9 +37,10 @@ export function recordEmpty(db,id,ms,sample) {
   const continuous=last && ids===last.episode_ids && last.signature===sample.signature && ms>=last.last_ms &&
     ms-last.last_ms<=45*minute && last.state!=='stopping';
   const start=continuous?last.first_ms:ms, count=continuous?last.samples+1:1;
+  const state=continuous && last.state==='manual'?'manual':'watch';
   if(sample.observeOnly){
     if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
-    db.prepare('INSERT INTO stall_idle_windows VALUES(?,?,?,?,?,?)').run(id,ids,sample.signature,start,ms,count);
+    db.prepare('INSERT INTO stall_idle_windows VALUES(?,?,?,?,?,?,?)').run(id,state,ids,sample.signature,start,ms,count);
     return;
   }
   if(continuous && prior){
@@ -46,9 +48,9 @@ export function recordEmpty(db,id,ms,sample) {
     return;
   }
   db.prepare(`INSERT OR REPLACE INTO stall_recovery
-    SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,?,'watch',NULL,NULL
+    SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,?,?,NULL,NULL
     FROM acquisition_attempts a JOIN acquisition_target_claims c ON c.attempt_id=a.id
-    WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,id);
+    WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,state,id);
 }
 
 export function stallLedger(db,{transact,hasTable,selection,canPark}) {
@@ -109,7 +111,8 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
       parkedPredecessors:parents,
       stallChoiceCurrent(id,firstMs) {
         const r=read(id);
-        return !!r && r.first_ms===firstMs && ['manual','stopping'].includes(r.state);
+        if(!r)return !!db.prepare("SELECT 1 FROM stall_idle_windows WHERE attempt_id=? AND first_ms=? AND state='manual'").get(id,firstMs);
+        return r.first_ms===firstMs && ['manual','stopping'].includes(r.state);
       },
       beginStallStop(row,ms,alternative){
         return transact(()=>{
