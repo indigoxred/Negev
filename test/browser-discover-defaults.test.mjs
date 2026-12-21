@@ -10,5 +10,5 @@ test('Discover renders only its top-rated catalogue with released default',
   // Virtual timers can expire before the fixture server answers real HTTP reads.
   const result=await runNavigationBrowser(browser,profile,new URL(fixture.url),{viewport:'800,600'});
   assert.equal(result.current,false);assert.equal(result.top,true);assert.equal(result.release,'released');assert.equal(result.main,1);assert.equal(result.shelf,0);assert.equal(result.overflow,false);
- }finally{await fixture.close();await rm(profile,{recursive:true,force:true});}
+ }finally{await fixture.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

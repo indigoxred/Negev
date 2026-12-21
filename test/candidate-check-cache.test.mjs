@@ -272,3 +272,19 @@ test('diagnostics never interpret a suffix or release group as a season',async()
  assert.deepEqual(inspectionCoordinates('[S09] Series.S02E13.1080p'),[0,2,0,13]);
  assert.deepEqual(inspectionCoordinates('[Test] 名前 (2026 第2クール) - 03'),[2026,0,2,3]);
 });
+
+test('only compound labels with pre-folder rejections need fresh evidence', async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-caption-')), file=path.join(dir,'db.sqlite');
+ const cache=openCandidateCheckCache(file);
+ t.after(async()=>{raw.close();cache.close();await rm(dir,{recursive:true,force:true});});
+ const raw=new DatabaseSync(file);
+
+ const mixed={...candidate,guid:'mixed',title:'[Group] Example (Extra Stage and Third Stage) BD'};
+ const result={state:'held',reason:'release_title_mismatch'};
+ for(const c of [candidate,mixed])cache.put({request,candidate:c,result});
+ raw.exec("UPDATE acquisition_candidate_checks SET result_json=json_remove(result_json,'$._captionFolders')");
+ assert.equal(cache.get({request,candidate:mixed}),null);
+ assert.deepEqual(cache.get({request,candidate}),result);
+ cache.put({request,candidate:mixed,result});
+ assert.deepEqual(cache.get({request,candidate:mixed}),result);
+});

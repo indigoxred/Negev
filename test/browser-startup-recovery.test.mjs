@@ -61,5 +61,5 @@ for(const failure of ['entry','dependency','stylesheet'])test('cached HTML recov
   assert.equal(new URL(result.href).hash,route);assert.equal(new URL(result.href).searchParams.get('invite'),'keep');
   assert.equal(requested.filter(url=>new URL(url,origin).pathname==='/').length,2,'exactly one recovery navigation');
   assert.ok(requested.some(url=>url.startsWith('/assets/'+stale+'/')));
- }finally{await app?.close();await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}
+ }finally{await app?.close();await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });
