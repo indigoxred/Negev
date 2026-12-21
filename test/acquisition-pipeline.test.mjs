@@ -770,3 +770,28 @@ for (const [restart, combined] of [[false,false], [true,false], [false,true], [t
     } finally { await pipeline?.close(); db?.close(); handoffs.close(); acquisitions.close(); requests.close(); await rm(root, { recursive: true, force: true }); }
   });
 }
+
+test('a quick confirmed link yields to one more due attempt, a hold ends the turn', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'rescan-burst-'));
+  const dbPath = path.join(dir, 'state.sqlite');
+  const requests = openRequestLedger(dbPath);
+  const {requestId} = requests.submit({requesterId:1,requestKey:'burst',nowMs:1,
+    intent:{state:'ready',anidbId:42,kind:'series',episodeIds:[1001],monitorFuture:false}});
+  const acquisitions = openAcquisitionLedger(dbPath), handoffs = openHandoffLedger(dbPath);
+  const calls = [];
+  const pipeline = openAcquisitionPipeline({dbPath, acquisitions, qbBaseUrl, sessionGate:authorizedSession,
+    shokoRescans:{ listDue:()=>[{attemptId:calls.length+1,manifest:{}}], isEnrolled:()=>true,
+      getAttemptStatus:()=> 'pending', endAttempt:()=>{} },
+    processRescan:async ({item})=>{
+      calls.push(item.attemptId);
+      return {state:item.attemptId===3?'awaiting_shoko':'linked', requestId};
+    },
+    processRequest:async()=>{},processStart:async()=>{},processCompletion:async()=>{},processPublish:async()=>{},now:()=>100});
+  t.after(async()=>{await pipeline.close();handoffs.close();acquisitions.close();requests.close();
+    await rm(dir,{recursive:true,force:true});});
+  await pipeline.initialize();
+  await pipeline.tickRecovery();
+  assert.deepEqual(calls,[1,2]);
+  await pipeline.tickRecovery();
+  assert.deepEqual(calls,[1,2,3]);
+});

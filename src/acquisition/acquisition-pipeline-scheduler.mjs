@@ -57,6 +57,9 @@ export function createPipelineScheduler({ pipeline,
   const submittedRequests = new Set();
   const metadataRetries = new Map();
   let priorityServed = false;
+  let priorityTurns = 0;
+  const retryAfter = new Map();
+  const canExpedite = () => !priorityServed && priorityTurns < stages.length - 1;
   const recordRequestResult = (result) => {
     if (!Array.isArray(result?.results)) return;
     for (const item of result.results) {
@@ -77,7 +80,7 @@ export function createPipelineScheduler({ pipeline,
     if (!closed && timer !== undefined) {
       const metadataDue = metadataRetries.size > 0
         ? Math.min(...metadataRetries.values()) : null;
-      const wantedDue = freshRequests.length > 0 && !priorityServed
+      const wantedDue = freshRequests.length > 0 && canExpedite()
         ? now() + 1_000 : metadataDue;
       if (wantedDue !== null && wantedDue < scheduledDueMs) {
         clearTimer(timer);
@@ -113,7 +116,9 @@ export function createPipelineScheduler({ pipeline,
     const dueMetadataId = [...metadataRetries].find(([, due]) => due <= now())?.[0];
     const submittedId = freshRequests.find(id => submittedRequests.has(id));
     const pendingId = submittedId ?? dueMetadataId ?? freshRequests[0];
-    const prioritized = !requestRunning && pendingId !== undefined &&
+    // A request page contains just one item in production. Reserve a
+    // durable cursor turn even during uninterrupted priority submissions.
+    const prioritized = priorityTurns < stages.length - 1 && !requestRunning && pendingId !== undefined &&
       (!priorityServed || stages[stageIndex] === 'tickRequests');
     const stage = prioritized ? 'tickRequests' : stages[stageIndex];
     const priorityRequestId = prioritized ? pendingId : null;
@@ -129,11 +134,14 @@ export function createPipelineScheduler({ pipeline,
     activeStage = stage.slice(4).toLowerCase();
     const backgroundMedia = stage === 'tickPublish' && pipeline.backgroundPublish === true ||
       pipeline.backgroundLegacyMedia === true && (stage === 'tickCompletions' || stage === 'tickPublish');
-    let workerFailed = false;
+    const coolingDown = now() < retryAfter.get(stage);
     try {
-      if (stage === 'tickRequests' && requestRunning) {
+      if (coolingDown) {
+        // A thrown provider failure backs off this stage alone.
+      } else if (stage === 'tickRequests' && requestRunning) {
         // The detached lane is still working; this rotation is not a result.
       } else if (stage === 'tickRequests') {
+        priorityTurns = prioritized ? priorityTurns+1 : 0;
         requestRunning = Promise.resolve().then(() => pipeline[stage](
           priorityRequestId === null ? undefined : { priorityRequestId }))
           .then((result) => { recordFinished('requests', result); recordRequestResult(result); })
@@ -154,9 +162,9 @@ export function createPipelineScheduler({ pipeline,
           ? undefined : { priorityRequestId });
       }
     }
-    catch { workerFailed = true;
+    catch { retryAfter.set(stage,now()+failureDelayMs);
       lastResult = { state: 'held', reason: 'worker_unavailable' }; }
-    if (stage !== 'tickRequests' && !backgroundMedia) recordFinished(activeStage, lastResult);
+    if (!coolingDown && stage !== 'tickRequests' && !backgroundMedia) recordFinished(activeStage, lastResult);
     activeStage = null;
     // Retry unresolved crash claims after a complete stage cycle. Their
     // queue rows stay excluded, but they cannot stall independent work.
@@ -174,7 +182,7 @@ export function createPipelineScheduler({ pipeline,
       ? Math.min(...metadataRetries.values()) : null;
     const metadataDelayMs = nextMetadataMs === null ? stepDelayMs :
       Math.max(1_000, nextMetadataMs - finished);
-    schedule(workerFailed ? failureDelayMs : Math.min(stepDelayMs,
+    schedule(priorityTurns >= stages.length - 1 ? stepDelayMs : Math.min(stepDelayMs,
       freshRequests.length > 0 && !priorityServed ? 1_000 :
         nextMetadataMs !== null && nextMetadataMs <= finished &&
         !priorityServed ? 1_000 : metadataDelayMs));
@@ -234,15 +242,17 @@ export function createPipelineScheduler({ pipeline,
       }
       if (closed) return;
       const queued = freshRequests.indexOf(requestId);
+      if (submittedRequests.has(requestId)) return;
       if (queued >= 0) freshRequests.splice(queued, 1);
-      else if (freshRequests.length >= 32) submittedRequests.delete(freshRequests.pop());
-      // A submitted request must lead restart-recovered backlog. Any displaced
-      // saved row remains durable and will be found by the ordinary cursor.
-      freshRequests.unshift(requestId);
+      // FIFO among submissions, ahead of recovered continuations. Overflow
+      // stays in the durable queue, never evicts an earlier submission.
+      if (submittedRequests.size >= 32) return;
+      if (freshRequests.length >= 32) freshRequests.pop();
+      freshRequests.splice(submittedRequests.size,0,requestId);
       submittedRequests.add(requestId);
       metadataRetries.delete(requestId);
       if (timer !== undefined && recoveryState.startsWith('waiting') &&
-          !priorityServed) {
+          canExpedite() && scheduledDueMs > now()+1_000) {
         clearTimer(timer);
         schedule(1_000);
       }

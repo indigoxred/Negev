@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { installRegistrations, restoreRegistrations } from './publication-registration.mjs';
 import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -81,7 +82,8 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
       AND p.updated_ms<=? AND (progress.attempt_id IS NULL OR
       (progress.status IN ('pending','review') AND progress.next_due_ms<=?))
     GROUP BY a.id ORDER BY CASE WHEN ?=1 THEN CASE
-      WHEN progress.status='review' THEN 0 WHEN p.updated_ms>=? THEN 1
+      WHEN COALESCE(progress.status,'pending')='pending' AND p.updated_ms>=? THEN 0
+      WHEN p.updated_ms>=? THEN 1
       ELSE 2 END ELSE 0 END,COALESCE(progress.next_due_ms,p.updated_ms),a.id LIMIT ?`);
   const eligible = db.prepare(`SELECT p.manifest_json AS manifestJson
     FROM acquisition_attempts a
@@ -112,9 +114,35 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
       AND EXISTS (SELECT 1 FROM acquisition_target_claims c WHERE c.attempt_id=a.attempt_id AND c.active=1)
       AND NOT EXISTS (SELECT 1 FROM acquisition_retirements x WHERE x.attempt_id=a.attempt_id)
     ORDER BY a.attempt_id LIMIT ?`);
-  // Presentation only. A later association must cover this exact publication,
+  // Defer already-covered recognition work only. Matching current public
+  // proof cannot establish original byte identity or authorise retirement.
+  const coveredCandidate=db.prepare(`SELECT s.attempt_id attemptId,a.anidb_id anidbId,
+    o.reason,o.observed_ms observedMs,p.manifest_json manifest,p.manifest_digest digest,p.torrent_hash hash
+    FROM shoko_rescan_attempts s JOIN acquisition_attempts a ON a.id=s.attempt_id
+    JOIN requests r ON r.id=a.request_id AND r.anidb_id=a.anidb_id
+    JOIN pure_move_intents p ON p.attempt_id=a.id AND p.torrent_hash=a.torrent_hash
+    JOIN shoko_recovery_observations o ON o.attempt_id=a.id
+    WHERE s.status='review' AND s.attempt_id=? AND o.state='review'
+      AND r.status='held' AND r.cancelled_ms IS NULL AND p.status='published_observed'
+      AND NOT EXISTS(SELECT 1 FROM shoko_rescan_sweeps w WHERE w.attempt_id=a.id)
+`);
+  const claims=db.prepare('SELECT episode_id ep,anidb_id aid FROM acquisition_target_claims WHERE attempt_id=? AND active=1');
+  function canWait(row){
+    if(!resolvedRecognition(row,true)||createHash('sha256').update(row.manifest).digest('hex')!==row.digest)return false;
+    const m=JSON.parse(row.manifest), ids=new Set();
+    if(m.attemptId!==row.attemptId||m.torrentHash!==row.hash)return false;
+    for(const file of m.files){
+      if(file.scope==='bonus')return false;
+      if(!file.episodeIds)continue;
+      if(fileRow.get(row.attemptId,file.name)?.status!=='unresolved')return false;
+      for(const id of file.episodeIds)ids.add(id);
+    }
+    const active=claims.all(row.attemptId);
+    return active.length===ids.size&&active.every(c=>c.aid===row.anidbId&&ids.has(c.ep));
+  }
+  // Presentation and temporary scheduling only. A later association must cover this exact publication,
   // not a different copy that happens to satisfy the member's request.
-  function resolvedRecognition({ attemptId, anidbId, reason, observedMs }) {
+  function resolvedRecognition({ attemptId, anidbId, reason, observedMs }, exactOnly = false) {
     if (!currentProof || !recognitionReasons.has(reason)) return false;
     try {
       const { files } = JSON.parse(eligible.get(attemptId).manifestJson);
@@ -124,7 +152,7 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
         if (!validId(witness?.fileId) || !file.episodeIds.length) return false;
         return file.episodeIds.every(episodeId => {
           const proof = currentProof({ anidbId, episodeId, fileId: witness.fileId });
-          return proof?.state === 'available' && validTime(proof.verifiedAtMs) &&
+          return proof?.state === 'available' && (!exactOnly || !proof.presentation) && validTime(proof.verifiedAtMs) &&
             proof.verifiedAtMs > Math.max(observedMs, witness.updatedMs);
         });
       });
@@ -216,7 +244,7 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
       if (!validTime(nowMs) || typeof preferUrgent !== 'boolean' || !Number.isSafeInteger(limit) ||
           limit < 1 || limit > 50) throw new TypeError('Invalid rescan page');
       return due.all(nowMs >= 300_000 ? nowMs - 300_000 : -1,
-        nowMs, preferUrgent ? 1 : 0, Math.max(0,nowMs-86_400_000), limit).map((row) => {
+        nowMs, preferUrgent ? 1 : 0, Math.max(0,nowMs-86_400_000), Math.max(0,nowMs-86_400_000), limit).map((row) => {
         try {
           const manifest = JSON.parse(row.manifestJson);
           restoreRegistrations(manifest,row.manifestJson,registration.get(row.attemptId));
@@ -338,6 +366,11 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
           !eligible.get(attemptId)) {
         throw new TypeError('Invalid rescan delay');
       }
+      // Always let a corrected association try the physical sweep first.
+      // Only back off an already-reviewed publication after an inconclusive
+      // sweep. Withdrawal of public availability is handled independently.
+      const row=currentProof && coveredCandidate.get(attemptId);
+      if(row && canWait(row))nextDueMs=Math.max(nextDueMs,nowMs+86_400_000);
       upsertAttempt.run(attemptId, nextDueMs, nowMs);
     },
     endAttempt({ attemptId, review, nowMs, digests = [], reason }) {
