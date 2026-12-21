@@ -53,5 +53,5 @@ for(const width of [360,375,709,1200])test('visible episode rows fit '+width+'px
   assert.deepEqual(result.wholeWorkCommand,{anidbId:1,includeSeason:false,
    extras:Array.from({length:24},(_,index)=>({anidbId:2,episodeId:500+index})),
    requestKey:'ui-fixture',releaseMode:'auto',residualMode:'auto'});
- }finally{await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}
+ }finally{await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });

@@ -37,5 +37,5 @@ for (const width of [360,375,390,709,768,1024,1200,1280,1440,1920]) test(`Admin 
   assert.ok(result.scrollWidth<=result.width,JSON.stringify(result));
       assert.ok(result.controls.every(box=>box.left>=0&&box.right<=result.width&&box.width>0&&box.height>0),JSON.stringify(result));
       assert.match(result.labels[1],/AnExtremelyLongButValidUsername32/);
-    } finally {await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true});}
+    } finally {await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
   });
