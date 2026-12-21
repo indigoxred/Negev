@@ -17,14 +17,14 @@ async function fixture(t){
  const hash='a'.repeat(40),savePath='/NegevPure/'+hash,candidate={guid:'r',indexerId:1};
  const attemptId=acquisitions.reserve({requestId,candidate,episodeIds:[99],preparedHash:hash,nowMs:101}).attemptId;
  acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:102});acquisitions.recordFilePlan({attemptId,hash,plannedFiles:[{name:'01.mkv',size:1000,episodeIds:[99]}],nowMs:103});acquisitions.recordTorrentSelection({attemptId,hash,files:[{name:'01.mkv',size:1000}],excludedFileNames:[],nowMs:103});acquisitions.beginDispatch({attemptId,nowMs:104});acquisitions.recordTorrent({attemptId,hash,nowMs:105});acquisitions.beginStart({attemptId,hash,manifestDigest:'b'.repeat(64),nowMs:106});
- let bytes=0,health='connected';let state='downloading',fraction=.375,mode='ok',category='negev',pathOverride=null,posts=0;
+ let peer={},bytes=0,health='connected';let state='downloading',fraction=.375,mode='ok',category='negev',pathOverride=null,posts=0;
  const fetchImpl=async(url,init)=>{
   const u=new URL(url);assert.equal(u.origin,'http://qbit.internal:8080');assert.equal(init.method,'GET','incomplete downloads must never be stopped or moved');
   if(u.pathname.endsWith('/transfer/info'))return Response.json({connection_status:health});
   assert.equal(u.searchParams.get(u.pathname.endsWith('/info')?'hashes':'hash'),hash);
   if(mode==='403'||mode==='renew'&&init.headers.Cookie==='SID=syntheticSID')return Response.json({}, {status:403});
   assert.equal(init.headers.Cookie,mode==='renew'?'SID=renewedSID':'SID=syntheticSID');
-  if(u.pathname.endsWith('/info'))return Response.json([{hash,category,save_path:pathOverride??savePath,state,progress:fraction,amount_left:Math.ceil(1000*(1-fraction)),auto_tmm:false,force_start:false,eta:120,dlspeed:0,downloaded:bytes,completed:bytes,num_seeds:0,num_leechs:0}]);
+  if(u.pathname.endsWith('/info'))return Response.json([{hash,category,save_path:pathOverride??savePath,state,progress:fraction,amount_left:Math.ceil(1000*(1-fraction)),auto_tmm:false,force_start:false,eta:120,dlspeed:0,downloaded:bytes,completed:bytes,num_seeds:0,num_leechs:0,...peer}]);
   if(u.pathname.endsWith('/properties'))return Response.json({save_path:pathOverride??savePath,download_path:''});
   if(u.pathname.endsWith('/files'))return Response.json([{index:0,name:'01.mkv',size:1000,progress:fraction,priority:1,is_seed:false}]);throw Error('Unexpected qbit endpoint');
  };
@@ -38,7 +38,7 @@ async function fixture(t){
  const tick=async(renew=false)=>{const worker=createCompletionWorker({queue,now:()=>clock,processAttempt:input=>stages.processCompletion({...input,qbittorrent:{baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID'},fetchImpl,
   ...(renew?{renewQbittorrent:async()=>{renewals++;return{state:'authenticated',sessionId:'renewedSID',fetchImpl};}}:{})})});let result=await worker.runOnce();if(result.state==='pass_complete')result=await worker.runOnce();return result;};
  t.after(async()=>{progress.close();queue.close();pureMoves.close();handoffs.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});});
- return{dbPath,fetchImpl,acquisitions,requestId,attemptId,tick,progress,requests,queue:()=>queue,pureMoves,renewals:()=>renewals,advance:(n=1)=>clock+=n*60000,restart:()=>{queue.close();queue=openCompletionQueue(dbPath,{pureMode:true});},set:(next)=>{bytes=next.bytes??bytes;health=next.health??health;state=next.state??state;fraction=next.fraction??fraction;mode=next.mode??mode;category=next.category??category;pathOverride=next.path??pathOverride;},clock:()=>clock};
+ return{dbPath,fetchImpl,acquisitions,requestId,attemptId,tick,progress,requests,queue:()=>queue,pureMoves,renewals:()=>renewals,advance:(n=1)=>clock+=n*60000,restart:()=>{queue.close();queue=openCompletionQueue(dbPath,{pureMode:true});},set:(next)=>{peer=next.peer??peer;bytes=next.bytes??bytes;health=next.health??health;state=next.state??state;fraction=next.fraction??fraction;mode=next.mode??mode;category=next.category??category;pathOverride=next.path??pathOverride;},clock:()=>clock};
 }
 
 
@@ -227,4 +227,44 @@ test('v5 selective transfer reports piece-rounded size and only index zero repor
  const size=456*1048576+info.total_size-770*1048576;
  const both={...info,size,amount_left:size};
  assert.equal(emptyTransfer(both,both,alternate,gapped)?.state,'stalledDL');
+});
+
+const idle={num_leechs:1,connections_count:1,availability:0,num_complete:5,downloaded_session:0,total_wasted:0,pieces_have:0};
+test('intermittent empty leechers preserve elapsed observation but never permit intervention while connected', async t=>{
+ const x=await fixture(t);
+ const read=()=>x.acquisitions.discoveryScope(x.requestId,[99],x.clock()).recovery;
+ x.set({state:'stalledDL',fraction:0});
+ for(let i=0;i<=48;i++){
+   x.set({peer:i%2?{}:idle});
+   await x.tick();
+   assert.equal(read(),null);
+   if(i===24)x.restart();
+   x.advance(30);
+ }
+ x.set({peer:{}});
+ await x.tick();
+ assert.equal(read()?.attemptId,x.attemptId);
+ x.set({peer:idle});x.advance();await x.tick();
+ assert.equal(read(),null);
+});
+test('a peer between discovery and park blocks even a previously eligible stop',async t=>{
+ const x=await prolonged(t);
+ x.set({peer:idle});
+ assert.equal(await verifyParked(x.row,x.client,x.a,true,x.clock,x.alt),false);
+ assert.equal(x.posts(),0);
+});
+test('supplying, inconsistent and uncertain peer samples cannot bridge an empty window',async t=>{
+ const {emptyTransfer}=await import('../src/acquisition/stall-observation.mjs');
+ const hash="b".repeat(40);
+ const info={...idle,state:'stalledDL',hash,progress:0,amount_left:1000,downloaded:0,completed:0,num_seeds:0,dlspeed:0};
+ const files=[{index:0,name:'01.mkv',size:1000,priority:1,progress:0,is_seed:false}];
+ const observe=(a,b)=>emptyTransfer({...info,...a},{...info,...b},files,{torrentHash:hash,files,excludedFileNames:[]});
+ const parked={state:'stoppedDL',num_leechs:0,connections_count:0,availability:-1};
+ assert.equal(observe(parked,parked)?.state,'stoppedDL');
+ assert.equal(observe({},{})?.observeOnly,true);
+ for(const change of [{availability:.01},{availability:-1},{availability:undefined},{num_seeds:1},{num_leechs:0,connections_count:0,availability:1},{connections_count:2},{pieces_have:1},{downloaded_session:1},{total_wasted:1},{dlspeed:1},{downloaded:1},{state:'stoppedDL'}]){
+   assert.equal(observe(change,change),null);
+   assert.equal(observe({},change),null);
+ }
+ assert.equal(observe({},{num_leechs:2,connections_count:2}),null);
 });

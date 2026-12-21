@@ -8,7 +8,7 @@ import {stagingSavePath} from './staging-save-path.mjs';
 // files. Rebuild exactly the union of selected pieces from both the byte
 // offsets and the provider ranges, without reading data or listing pieces.
 function matchesRemaining(row,files,selected) {
-  if(['connections_count','pieces_have','downloaded_session','total_wasted'].some(
+  if(['pieces_have','downloaded_session','total_wasted'].some(
     key=>row[key]!==undefined && row[key]!==0))return false;
   if(row.size!==undefined && row.size!==row.amount_left)return false;
   if(row.piece_size===undefined)return row.amount_left===selected;
@@ -32,14 +32,24 @@ function matchesRemaining(row,files,selected) {
   return offset===row.total_size && row.amount_left===bytes && bytes>=selected;
 }
 
-// Only called on two identical, same-owner reads. Even a fraction of a
-// completed piece, unwanted bytes or a peer connection vetoes intervention.
+// An idle leecher can preserve elapsed observation, never authorize a stop.
+// Require positive evidence of zero supply, including session counters.
+function emptyPeers(row) {
+  if(row.num_seeds!==0)return false;
+  // Stopped torrents can report -1 because they no longer have a swarm.
+  if(row.state==='stalledDL' && row.availability!==undefined && row.availability!==0)return false;
+  if(row.num_leechs===0)return row.connections_count===undefined || row.connections_count===0;
+  return row.state==='stalledDL' && Number.isSafeInteger(row.num_leechs) &&
+    row.num_leechs>0 && row.connections_count===row.num_leechs && row.availability===0 &&
+    row.downloaded_session===0 && row.total_wasted===0 && row.pieces_have===0;
+}
+
 export function emptyTransfer(before,after,files,selection) {
   if (!selection || selection.torrentHash!==after.hash || files.length!==selection.files.length ||
     !['stalledDL','stoppedDL'].includes(after.state) ||
     ![before,after].every(row=>row.state===after.state && row.progress===0 &&
       row.downloaded===0 && row.completed===0 && row.dlspeed===0 &&
-      row.num_seeds===0 && row.num_leechs===0 && row.amount_left>0)) return null;
+      emptyPeers(row) && row.num_leechs===after.num_leechs && row.amount_left>0)) return null;
   const excluded=new Set(selection.excludedFileNames);
   const known=new Map(selection.files.map(f=>[f.name,f.size]));
   let selected=0;
@@ -54,7 +64,7 @@ export function emptyTransfer(before,after,files,selection) {
   }
   if(!selected || !matchesRemaining(before,files,selected) || !matchesRemaining(after,files,selected) ||
     before.piece_size!==after.piece_size || before.amount_left!==after.amount_left)return null;
-  return {state:after.state, signature:createHash('sha256').update(JSON.stringify([
+  return {state:after.state, observeOnly:after.num_leechs>0, signature:createHash('sha256').update(JSON.stringify([
     after.hash,after.save_path,after.piece_size,after.amount_left,files.map(f=>[f.index,f.name,f.size,f.priority])])).digest('hex')};
 }
 
@@ -75,7 +85,7 @@ export async function verifyParked(row,client,ledger,allowStop=false,now=Date.no
     let sample;
     await observeTorrentCompletion({baseUrl,sessionId,fetchImpl,expected,
       stallSelection:ledger.getTorrentSelection(row.attemptId),onEmpty:value=>{sample=value;}});
-    return sample?.signature===row.signature ? sample.state : null;
+    return sample && !sample.observeOnly && sample.signature===row.signature ? sample.state : null;
   };
   const state=await inspect();
   if(state==='stoppedDL') return row.state==='stopping'||row.state==='replaced';

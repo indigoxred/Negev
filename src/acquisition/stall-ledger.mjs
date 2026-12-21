@@ -11,6 +11,10 @@ export function installStalls(db) {
     signature TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL,
     samples INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('watch','manual','stopping','replaced')),
     successor INTEGER UNIQUE REFERENCES acquisition_attempts(id), stop_ms INTEGER
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS stall_idle_windows(
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    episode_ids TEXT NOT NULL, signature TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, samples INTEGER NOT NULL
   ) STRICT`);
 }
 
@@ -19,19 +23,32 @@ export function recordEmpty(db,id,ms,sample) {
   const prior=db.prepare('SELECT * FROM stall_recovery WHERE attempt_id=?').get(id);
   if(prior?.state==='replaced')return;
   if(prior?.state==='stopping' && (!sample || sample.state==='stoppedDL'))return;
+  // Keep connected observations entirely outside the actionable ledger,
+  // including the Manual Pick reader. A quiet sample must rebuild the claim.
+  const idle=prior?null:db.prepare('SELECT * FROM stall_idle_windows WHERE attempt_id=?').get(id);
+  if(idle)db.prepare('DELETE FROM stall_idle_windows WHERE attempt_id=?').run(id);
   if(sample?.state!=='stalledDL'||!/^[0-9a-f]{64}$/.test(sample.signature)){
     if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
     return;
   }
-  if(prior && prior.signature===sample.signature && ms>=prior.last_ms && ms-prior.last_ms<=45*minute &&
-    prior.state!=='stopping'){
+  const last=prior??idle;
+  const ids=db.prepare('SELECT json_group_array(episode_id ORDER BY episode_id) ids FROM acquisition_target_claims WHERE attempt_id=? AND active=1').get(id).ids;
+  const continuous=last && ids===last.episode_ids && last.signature===sample.signature && ms>=last.last_ms &&
+    ms-last.last_ms<=45*minute && last.state!=='stopping';
+  const start=continuous?last.first_ms:ms, count=continuous?last.samples+1:1;
+  if(sample.observeOnly){
+    if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
+    db.prepare('INSERT INTO stall_idle_windows VALUES(?,?,?,?,?,?)').run(id,ids,sample.signature,start,ms,count);
+    return;
+  }
+  if(continuous && prior){
     db.prepare('UPDATE stall_recovery SET last_ms=?,samples=samples+1 WHERE attempt_id=?').run(ms,id);
     return;
   }
   db.prepare(`INSERT OR REPLACE INTO stall_recovery
-    SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,1,'watch',NULL,NULL
+    SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,?,'watch',NULL,NULL
     FROM acquisition_attempts a JOIN acquisition_target_claims c ON c.attempt_id=a.id
-    WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,ms,ms,id);
+    WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,id);
 }
 
 export function stallLedger(db,{transact,hasTable,selection,canPark}) {
