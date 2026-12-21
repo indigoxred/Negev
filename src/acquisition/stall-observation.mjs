@@ -1,3 +1,4 @@
+import {torrentFileKind} from './evaluate-stopped-manifest.mjs';
 import {createHash} from 'node:crypto';
 import {cancelResponseBody,readBoundedJson} from '../http/bounded-response.mjs';
 import {qbittorrentSessionCookie} from './qbittorrent-session-cookie.mjs';
@@ -43,8 +44,11 @@ export function emptyTransfer(before,after,files,selection) {
   const known=new Map(selection.files.map(f=>[f.name,f.size]));
   let selected=0;
   for(const [i,f] of files.entries()) {
+    // The persisted exclusion list contains videos/subtitles only. The
+    // start boundary separately disables passive artwork and other extras.
+    const disabled=excluded.has(f.name)||torrentFileKind(f.name)==='passive';
     if(f.index!==i || !known.has(f.name) || known.get(f.name)!==f.size ||
-      f.progress!==0 || ((i===0||f.is_seed!==undefined) && f.is_seed!==false) || f.priority!==(excluded.has(f.name)?0:1)) return null;
+      f.progress!==0 || ((i===0||f.is_seed!==undefined) && f.is_seed!==false) || f.priority!==(disabled?0:1)) return null;
     known.delete(f.name);
     if(f.priority) selected+=f.size;
   }
