@@ -266,7 +266,7 @@ test('supplying, inconsistent and uncertain peer samples cannot bridge an empty 
    assert.equal(observe(change,change),null);
    assert.equal(observe({},change),null);
  }
- assert.equal(observe({},{num_leechs:2,connections_count:2}),null);
+ assert.equal(observe({},{num_leechs:2,connections_count:2}).observeOnly,true);
 });
 test('a pending Manual choice waits through an idle leecher and expires only on changed evidence',async t=>{
  const x=await prolonged(t), {row,a}=x;
@@ -281,4 +281,58 @@ test('a pending Manual choice waits through an idle leecher and expires only on 
  x.set({peer:idle});x.advance();await x.tick();
  x.set({bytes:1});x.advance();await x.tick();
  assert.equal(chosen(),false);
+});
+
+test('23h59 Initial D shape survives a peer count change without conferring stop authority',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {installStalls,recordEmpty}=await import('../src/acquisition/stall-ledger.mjs');
+ const {emptyTransfer}=await import('../src/acquisition/stall-observation.mjs');
+ const db=new DatabaseSync(':memory:');
+ db.exec('CREATE TABLE acquisition_attempts(id INTEGER PRIMARY KEY,request_id INTEGER);INSERT INTO acquisition_attempts VALUES(592,373);CREATE TABLE acquisition_target_claims(attempt_id,episode_id,active);INSERT INTO acquisition_target_claims VALUES(592,6988,1),(592,6989,1)');
+ installStalls(db);
+ const hash='d'.repeat(40),files=[477484856,330897642,292815].map((size,index)=>({size,index,name:index===2?'cover.png':index+'.mkv',is_seed:false,priority:index===2?0:1,progress:0}));
+ const info={...idle,state:'stalledDL',hash,category:'negev',save_path:'/isolated',progress:0,amount_left:808382498,downloaded:0,completed:0,num_seeds:0,dlspeed:0};
+ const sample=(x,y)=>emptyTransfer({...info,...x},{...info,...y},files,{torrentHash:hash,files,excludedFileNames:[]});
+ const quiet={num_leechs:0,connections_count:0},change={num_leechs:2,connections_count:2};
+ const normal=sample(quiet,quiet);
+ for(let i=0;i<1440;i++)recordEmpty(db,592,i*60000,normal);
+ recordEmpty(db,592,1439*60000+1000,sample({},change));
+ assert.equal(db.prepare('SELECT count(*) n FROM stall_recovery').get().n,0);
+ recordEmpty(db,592,1440*60000,normal);
+ assert.equal(db.prepare('SELECT samples FROM stall_recovery').get().samples,1442);
+ for(const delta of [{hash:'a'.repeat(40)},{category:'other'},{save_path:'/elsewhere'},{availability:undefined},{pieces_have:1},{downloaded_session:undefined}]){
+   assert.equal(sample({...quiet,...delta},change),null);
+ }
+ db.close();
+});
+
+test('persistent non-supplying peers require a double window and fresh matching checks before a verified alternative',async t=>{
+ const x=await fixture(t),a=x.acquisitions;
+ const read=()=>a.discoveryScope(x.requestId,[99],x.clock()).recovery;
+ x.set({peer:idle,state:'stalledDL',fraction:0});
+ for(let i=0;i<96;i++){
+   await x.tick();assert.equal(read(),null);x.advance(30);
+   if(i===70)x.restart();
+ }
+ await x.tick();
+ x.advance(1);await x.tick();
+ const row=read();
+ assert.equal(row?.idlePeers,1);
+ const alt={hash:'e'.repeat(40),plannedFiles:[{name:'new.mkv',size:2000,episodeIds:[99]}],
+   candidate:{indexerId:1,guid:'new'},checkedMs:x.clock(),availableEpisodeIds:[],activeEpisodeIds:[]};
+ let stops=0;
+ const client={baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID',saveRoot:'/NegevPure',
+   fetchImpl:async(url,init)=>{
+    if(init.method==='GET')return x.fetchImpl(url,init);
+    assert.equal(url.pathname,'/api/v2/torrents/stop');assert.equal(init.body.get('hashes'),row.hash);
+    stops++;x.set({state:'stoppedDL',peer:{}});return new Response('');
+   }};
+ for(const change of [{num_seeds:1},{num_leechs:2,connections_count:2},{availability:.001},{downloaded:1},{dlspeed:1}]){
+   x.set({peer:{...idle,...change}});
+   assert.equal(await verifyParked(row,client,a,true,x.clock,alt),false);
+ }
+ assert.equal(stops,0);
+ x.set({peer:idle});
+ assert.equal(await verifyParked(row,client,a,true,x.clock,alt),true);
+ assert.equal(stops,1);
 });

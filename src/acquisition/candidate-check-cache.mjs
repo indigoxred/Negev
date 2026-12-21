@@ -11,6 +11,9 @@ const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
 const mappingContextRevision = 5;
 // Only revisit prior title rejections that can describe two labelled works.
+const courLabel=(candidate,result)=>result.state==='held' &&
+  ['release_title_mismatch','related_installment_mismatch','offline_lookup_inconclusive'].includes(result.reason) &&
+  /\b(?:part|cour)[ ._-]*0?[1-4]\b|[1-4](?:st|nd|rd|th)[ ._-]+(?:part|cour)\b|s\d{1,2}[ ._-]*e\d/i.test(candidate.title);
 const compoundLabel = (candidate,result) => result.state==='held' &&
   ['release_title_mismatch','related_installment_mismatch'].includes(result.reason) &&
   /\([\p{L} ]+ (?:and|&) [\p{L} ]+\)/iu.test(candidate.title);
@@ -137,6 +140,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._packSubsetRevision !== packSubsetRevision) return null;
         if (result.state === 'held' && result.reason === 'unsafe_or_unselected_file' &&
             result._manifestPolicyRevision !== manifestPolicyRevision) return null;
+        if(courLabel(input.candidate,result)&&result._courPolicy!==1)return null;
+        delete result._courPolicy;
         if(compoundLabel(input.candidate,result) && result._captionFolders!==1)return null;
         delete result._captionFolders;
         delete result._packBudgetRevision;
@@ -163,6 +168,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
       if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
       if (result.reason === 'unsafe_or_unselected_file') safe._manifestPolicyRevision = manifestPolicyRevision;
+      if(courLabel(candidate,result))safe._courPolicy=1;
       if(compoundLabel(candidate,result))safe._captionFolders=1;
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;

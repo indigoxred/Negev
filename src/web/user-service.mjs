@@ -775,6 +775,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return { ...saved, cacheHit: true };
       }
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
+        readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
         offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,

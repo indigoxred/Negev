@@ -32,7 +32,7 @@ function matchesRemaining(row,files,selected) {
   return offset===row.total_size && row.amount_left===bytes && bytes>=selected;
 }
 
-// An idle leecher can preserve elapsed observation, never authorize a stop.
+// An idle leecher alone cannot authorize a stop.
 // Require positive evidence of zero supply, including session counters.
 function emptyPeers(row) {
   if(row.num_seeds!==0)return false;
@@ -45,11 +45,14 @@ function emptyPeers(row) {
 }
 
 export function emptyTransfer(before,after,files,selection) {
-  if (!selection || selection.torrentHash!==after.hash || files.length!==selection.files.length ||
+  const peerPresent=before.num_leechs>0 || after.num_leechs>0;
+  if (before.hash!==after.hash || before.category!==after.category || before.save_path!==after.save_path ||
+    before.download_path!==after.download_path || !selection || selection.torrentHash!==after.hash || files.length!==selection.files.length ||
     !['stalledDL','stoppedDL'].includes(after.state) ||
     ![before,after].every(row=>row.state===after.state && row.progress===0 &&
       row.downloaded===0 && row.completed===0 && row.dlspeed===0 &&
-      emptyPeers(row) && row.num_leechs===after.num_leechs && row.amount_left>0)) return null;
+      emptyPeers(row) && (!peerPresent || row.availability===0 && row.downloaded_session===0 &&
+        row.total_wasted===0 && row.pieces_have===0 && row.connections_count===row.num_leechs) && row.amount_left>0)) return null;
   const excluded=new Set(selection.excludedFileNames);
   const known=new Map(selection.files.map(f=>[f.name,f.size]));
   let selected=0;
@@ -64,7 +67,7 @@ export function emptyTransfer(before,after,files,selection) {
   }
   if(!selected || !matchesRemaining(before,files,selected) || !matchesRemaining(after,files,selected) ||
     before.piece_size!==after.piece_size || before.amount_left!==after.amount_left)return null;
-  return {state:after.state, observeOnly:after.num_leechs>0, signature:createHash('sha256').update(JSON.stringify([
+  return {state:after.state, observeOnly:peerPresent, stableIdlePeers:peerPresent && before.num_leechs===after.num_leechs ? after.num_leechs : 0, signature:createHash('sha256').update(JSON.stringify([
     after.hash,after.save_path,after.piece_size,after.amount_left,files.map(f=>[f.index,f.name,f.size,f.priority])])).digest('hex')};
 }
 
@@ -85,7 +88,10 @@ export async function verifyParked(row,client,ledger,allowStop=false,now=Date.no
     let sample;
     await observeTorrentCompletion({baseUrl,sessionId,fetchImpl,expected,
       stallSelection:ledger.getTorrentSelection(row.attemptId),onEmpty:value=>{sample=value;}});
-    return sample && !sample.observeOnly && sample.signature===row.signature ? sample.state : null;
+    if(!sample || sample.signature!==row.signature)return null;
+    // Never let a newly arriving peer or a changing population authorize a stop.
+    if(sample.observeOnly && !(row.idlePeers>0 && row.idlePeers===sample.stableIdlePeers))return null;
+    return sample.state;
   };
   const state=await inspect();
   if(state==='stoppedDL') return row.state==='stopping'||row.state==='replaced';
