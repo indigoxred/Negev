@@ -84,10 +84,17 @@ function coordinate(label,trace,names=[]){
 
 // Retrieval hint only. A sequel, a shared name or arithmetic alone cannot map a file.
 export function continuousHint(request,detail,aliases,label,trace){
-  if(!request.monitorFuture||request.kind!=='series'||request.linkedExtraWork||
+  if(request.kind!=='series'||request.linkedExtraWork||
      detail.format&&!['TV Series','TV'].includes(detail.format))return;
   const names=[detail.title,...aliases].filter(t=>typeof t==='string').map(t=>cour.exec(t)).filter(Boolean);
-  const pos=coordinate(label,trace,names);
+  const range=/^(.*\bs\d{1,2}e(\d{1,4}))\s*[-–]\s*e?(\d{1,4})(?=\s|$)(.*)$/i.exec(label);
+  if(!range&&!request.monitorFuture)return;
+  if(range && (+range[3]<=+range[2]||+range[3]-range[2]>=50))return;
+  const pos=coordinate(range?range[1]+range[4]:label,trace,names);
+  if(range&&pos){
+    if(pos.episodeTitle||pos.localPart||pos.episode!==+range[2])return;
+    pos.end=+range[3];
+  }
   if(!pos)return;
   const match=names.find(m=>words(m[1])===pos.stem);
   if(!match||pos.localPart&&pos.localPart!==Number(match[3])||Number(match[3])<2||names.some(m=>m[2]!==match[2]||m[3]!==match[3])){
@@ -116,22 +123,64 @@ function fileCoordinate(filename,hint){
 const regular=d=>d.episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
 const ordered=rows=>rows.length&&rows.every((e,i)=>e.number===i+1&&!e.editionAlias);
 
-// Rebuild the same bounded chain during preview and submission. Only the
-// exact single-file case can use it. Existing pack handling stays separate.
+// All coordinates must be present once, including the unselected files.
+// A range is never evidence for a file on its own. Rebuild at Add and Start.
+async function rangePlan({hint,prepared,current,offset,request,offlineLookup,offlineCache,maxElapsedMs}){
+  const invalid=held('ambiguous_or_unrequested_video');
+  const rows=new Map();
+  if(hint.end-offset>current.length||hint.episode<=offset)return invalid;
+  for(const file of prepared.files){
+    if(typeof file?.name!=='string'||torrentFileKind(file.name)!=='video'||
+        !validTorrentFileSize('video',file.size))return invalid;
+    const name=basename(file.name);
+    if(name.length>255 || file.name!==name && file.name!==hint.label+'/'+name)return invalid;
+    const pos=fileCoordinate(name,hint);
+    if(pos?.stem!==hint.stem||pos.localPart||pos.season!==hint.season||
+       pos.episode<hint.episode||pos.episode>hint.end||rows.has(pos.episode))return invalid;
+    const target=current[pos.episode-offset-1];
+    if(!target?.airDate || /\b(?:recap|summary|unaired)\b/i.test(target.title) ||
+        pos.episodeTitle && pos.episodeTitle!==words(target.title??''))return invalid;
+    rows.set(pos.episode,{name:file.name,size:file.size,episodeIds:[target.id]});
+  }
+  const plannedFiles=[],excludedVideoNames=[],budget=createReadDeadline(maxElapsedMs);
+  for(const file of rows.values()){
+    const [id]=file.episodeIds;
+    if(!request.episodeIds.includes(id)){excludedVideoNames.push(file.name);continue;}
+    const filename=basename(file.name);
+    let preview=offlineCache?.get(filename);
+    if(!preview){
+      try{preview=await budget.read(signal=>offlineLookup({filename},signal));}
+      catch{return held('provider_unavailable');}
+      if(budget.expired)return held('metadata_reader_busy');
+      offlineCache?.set(filename,preview);
+    }
+    const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds:[id],filename});
+    if(verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
+    plannedFiles.push(file);
+  }
+  if(!plannedFiles.length)return invalid;
+  return {state:'planned_targets',episodeIds:plannedFiles.flatMap(f=>f.episodeIds),plannedFiles,
+    numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:[]};
+}
+
 export async function planContinuous({hint,readCourHistory,request,detail,prepared,related,readRelatedTitles,
   loadDetail,releaseQueries,offlineLookup,offlineCache,maxElapsedMs,progress=()=>{}}){
   const mismatch=held('related_installment_mismatch'), unavailable=held('provider_unavailable');
-  if(!Array.isArray(prepared.files)||prepared.files.length!==1)return held('ambiguous_or_unrequested_video');
+  if(!Array.isArray(prepared.files)||prepared.files.length!==(hint.end?hint.end-hint.episode+1:1))return held('ambiguous_or_unrequested_video');
   const [file]=prepared.files;
-  if(typeof file?.name!=='string')return held('invalid_metainfo');
-  progress(3); // checking the actual file
-  const filename=basename(file.name),pos=fileCoordinate(filename,hint);
-  if(filename!==file.name||filename.length>255||torrentFileKind(filename)!=='video'||
-    !validTorrentFileSize('video',file.size)||pos?.stem!==hint.stem||
-    pos.localPart!==hint.localPart||pos.season!==hint.season||pos.episode!==hint.episode)return held('file_wrong_identity');
+  let filename,pos;
+  if(!hint.end){
+    if(typeof file?.name!=='string')return held('invalid_metainfo');
+    progress(3); // checking the actual file
+    filename=basename(file.name);pos=fileCoordinate(filename,hint);
+    if(filename!==file.name||filename.length>255||torrentFileKind(filename)!=='video'||
+      !validTorrentFileSize('video',file.size)||pos?.stem!==hint.stem||
+      pos.localPart!==hint.localPart||pos.season!==hint.season||pos.episode!==hint.episode)return held('file_wrong_identity');
+  }
   progress(4); // filename agreed, rebuilding the catalogue chain
   let id=request.anidbId,offset=0,rows=regular(detail);
   if(!ordered(rows)||!request.episodeIds.every(id=>rows.some(e=>e.id===id)))return mismatch;
+  const partitions=[rows];
   const current=rows,seen=new Set([id]);
   for(let part=hint.part-1;part>=1;part--){
     if(related?.state!=='related_titles'||related.anidbId!==id||!Array.isArray(related.items))return unavailable;
@@ -157,8 +206,9 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
     const before=regular(d);
     if(!ordered(before)||!before.at(-1).airDate||!rows[0].airDate||
         before.at(-1).airDate>=rows[0].airDate)return mismatch;
-    offset+=before.length;rows=before;
+    partitions.push(before);offset+=before.length;rows=before;
   }
+  if(hint.end)return rangePlan({hint,prepared,current,offset,request,offlineLookup,offlineCache,maxElapsedMs});
   const target=current.find(e=>e.number===hint.episode-(hint.localPart?0:offset));
   if(!target||!target.airDate||!request.episodeIds.includes(target.id)||/\b(?:recap|summary|unaired)\b/i.test(target.title))return mismatch;
   const caption=words(target.title??'');
@@ -168,26 +218,25 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
   const prefix=header && words(header.split(':')[0]);
   const captionMatches=t=>t===caption || (pos.groupMatched && prefix && prefix.length>=4 &&
     caption?.includes(' ') && t===prefix+' '+caption && !current.some(e=>words(e.title??'')===t));
-  // With an unnamed target, require the three immediately preceding
-  // verified files to establish the same season, offset, group and captions.
+  // Captions can disprove a coordinate even when the target is unnamed.
+  // Compare against every traversed cour, including colon-delimited headings.
+  const generic=/^episode 0*\d+$/;
+  const unnamed=generic.test(caption??'') && Number(caption.split(' ')[1])===target.number;
+  const key=t=>t?.replace(/[ ’']/g,'');
+  const titles=new Set(partitions.flat().filter(e=>e!==target).map(e=>words(e.title??''))
+    .filter(t=>t&&!generic.test(t)).map(key));
+  const variants=t=>[key(t),...(prefix?.length>=4 && t.startsWith(prefix+' ')?[key(t.slice(prefix.length+1))]:[])];
+  const credits=/^(?:(?:non ?credit(?:ed)?|creditless|textless|clean) )?(?:opening|ending|credits?|opening credits?|ending credits?|(?:opening|ending) (?:theme|sequence|animation)|ncop|nced|op|ed)$/;
+  const isCredits=t=>credits.test(t)||Boolean(prefix&&t.startsWith(prefix+' ')&&credits.test(t.slice(prefix.length+1)));
+  const bonus=/\b(movie|ova|ona|recap|special|episode|part|season|cour|edition|cut|preview|trailer|summary)\b/;
   let continuity=false;
-  if(!hint.localPart && /^episode 0*\d+$/.test(caption??'') && Number(caption.split(' ')[1])===target.number &&
-     pos.groupMatched && pos.episodeTitle?.length>=5 && target.number>=4 &&
-     !/\b(movie|ova|ona|recap|special|episode|part|season|cour|edition|cut|preview|trailer|summary)\b/.test(pos.episodeTitle) &&
-     (!hint.episodeTitle||hint.episodeTitle===pos.episodeTitle) &&
-     !current.some(e=>words(e.title??'')===pos.episodeTitle) && readCourHistory){
-    const previous=current.slice(target.number-4,target.number-1);
-    let files;
-    try{files=await readCourHistory(request.anidbId,previous.map(e=>e.id));}catch{return unavailable;}
-    continuity=files?.length===3 && previous.every((e,i)=>{
-      const prior=fileCoordinate(files[i],hint),name=words(e.title??'');
-      return prior?.groupMatched && prior.stem===hint.stem && prior.season===hint.season &&
-        prior.episode===e.number+offset && name && !/^episode \d+$/.test(name) &&
-        current.filter(row=>words(row.title??'')===name).length===1 &&
-        (prior.episodeTitle===name || prefix?.length>=4 && prior.episodeTitle===prefix+' '+name);
-    });
-  }
-  if(!continuity && [hint.episodeTitle,pos.episodeTitle].some(t=>t&&!captionMatches(t)))return mismatch;
+  const captions=[hint.episodeTitle,pos.episodeTitle].filter(Boolean);
+  if(unnamed){
+    if(new Set(captions).size>1 || captions.some(t=>isCredits(t)||bonus.test(t)||
+       variants(t).some(k=>titles.has(k))))return mismatch;
+    // An exact provider response is independent of release-family history.
+    // Only an inconclusive response needs the three-file fallback below.
+  }else if(captions.some(t=>!captionMatches(t)))return mismatch;
   const episodeIds=[target.id],budget=createReadDeadline(maxElapsedMs);
   let preview=offlineCache?.get(filename);
   progress(preview?6:5,target.id); // reused preview or live lookup
@@ -197,6 +246,25 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
     offlineCache?.set(filename,preview);
   }
   const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds,filename});
+  if(unnamed && verdict.reason==='offline_lookup_inconclusive' && !hint.localPart &&
+      pos.groupMatched && pos.episodeTitle?.length>=5 && target.number>=4 && readCourHistory){
+    const previous=current.slice(target.number-4,target.number-1);
+    let files;
+    try{files=await readCourHistory(request.anidbId,previous.map(e=>e.id));}catch{return unavailable;}
+    const distinct=new Set(variants(pos.episodeTitle));
+    continuity=files?.length===3 && previous.every((e,i)=>{
+      const prior=fileCoordinate(files[i],hint),name=words(e.title??'');
+      if(!prior?.groupMatched || prior.stem!==hint.stem || prior.season!==hint.season ||
+         prior.episode!==e.number+offset || !name || !prior.episodeTitle)return false;
+      const t=prior.episodeTitle, keys=variants(t);
+      if(keys.some(k=>distinct.has(k)))return false;
+      keys.forEach(k=>distinct.add(k));
+      if(generic.test(name))return Number(name.split(' ')[1])===e.number &&
+        t.length>=5 && !isCredits(t) && !bonus.test(t) && !keys.some(k=>titles.has(k));
+      return current.filter(row=>words(row.title??'')===name).length===1 &&
+        (t===name || prefix?.length>=4 && t===prefix+' '+name);
+    });
+  }
   const explicit=hint.localPart && /^\[[\w.-]{2,48}\]/.test(filename) && filename.replace(/\.(mkv|mp4|avi)$/i,'')===hint.label && !hint.episodeTitle;
   const corroborated=verdict.reason==='offline_lookup_inconclusive' && (explicit || continuity || pos.groupMatched &&
     caption?.length>=5 && !/\b(?:movie|ova|ona|recap|special|episode|part|season|cour|edition|cut|preview|trailer)\b/.test(caption) &&

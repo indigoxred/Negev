@@ -20,17 +20,17 @@ function fixture(overrides = {}) {
     due: () => [...jobs.values()][0]?.due, get now() { return now; } };
 }
 
-test('wakes retain the newest 32 de-duplicated requests without starving regular stages', async () => {
+test('wakes retain the first 32 de-duplicated requests without starving regular stages', async () => {
   const f = fixture(); await f.scheduler.start();
   for (let id = 1; id <= 33; id++) f.scheduler.wakeRequest(id);
   f.scheduler.wakeRequest(20);
   assert.equal(f.due(), 1_000);
-  for (let i = 0; i < 100; i++) await f.fire();
+  for (let i = 0; i < 112; i++) await f.fire();
   const priority = f.calls.filter(Number.isInteger);
-  assert.deepEqual(priority.slice(0, 3), [20, 33, 32]);
+  assert.deepEqual(priority.slice(0, 3), [1, 2, 3]);
   assert.equal(priority.length, 32);
   assert.equal(new Set(priority).size, 32);
-  assert.equal(priority.includes(1), false);
+  assert.equal(priority.includes(33), false);
   assert.equal(f.calls[1], 'Completions');
   assert.equal(f.maximumPending, 1);
   await f.scheduler.stop(); assert.equal(f.jobs.size, 0);

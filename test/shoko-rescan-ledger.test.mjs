@@ -538,3 +538,65 @@ test('a rejected publication manifest cannot inherit an older suppressible revie
     assert.equal(rescan.listReviewNeeded()[0]?.reason,result.reason);
   } finally { await pipeline?.close(); await saved.close(); }
 });
+
+test('fresh recovery leads historical reviews without starving oldest-first maintenance', async ()=>{
+ const x=await fixture(),db=new DatabaseSync(x.dbPath);
+ try {
+  const nowMs=400600000;
+  const sample=[];
+  for(const n of [0,10,50,100,300]){
+   const add=db.prepare(`INSERT INTO acquisition_attempts(request_id,anidb_id,indexer_id,candidate_digest,status,torrent_hash,created_ms,updated_ms)
+    SELECT request_id,anidb_id+?,indexer_id,?,status,torrent_hash,200,200 FROM acquisition_attempts WHERE id=?`);
+   for(let i=sample.at(-1)?.n??0;i<n;i++){
+    const id=Number(add.run(i+1,(i+1).toString(16).padStart(64,'0'),x.attemptId).lastInsertRowid);
+    db.prepare('INSERT INTO acquisition_target_claims VALUES(?,?,?,1)').run(id,43+i,5000+i);
+    db.prepare("INSERT INTO pure_move_intents SELECT ?,torrent_hash,manifest_digest,manifest_json,status,200,200 FROM pure_move_intents WHERE attempt_id=?").run(id,x.attemptId);
+    db.prepare("INSERT INTO shoko_rescan_attempts VALUES(?,'review',?,300)").run(id,300+i);
+   }
+   db.prepare("UPDATE pure_move_intents SET updated_ms=400000000 WHERE attempt_id=?").run(x.attemptId);
+   const start=performance.now();
+   const first=preferUrgent=>x.rescan.listDue({nowMs,limit:1,preferUrgent})[0].attemptId;
+   const urgent=first(true),ordinary=first(false);
+   let turns=0;
+   db.exec('BEGIN');
+   try{while(turns<=n){const id=first(turns%2===0);turns++;if(id===x.attemptId)break;
+     db.prepare('UPDATE shoko_rescan_attempts SET next_due_ms=? WHERE attempt_id=?').run(nowMs+1,id);
+   }}finally{db.exec('ROLLBACK');}
+   sample.push({n,urgent,ordinary,turns,ms:Math.round(performance.now()-start)});
+  }
+  console.log('recovery service turns',JSON.stringify(sample));
+  assert.ok(sample.every(s=>s.urgent===x.attemptId && s.turns===1));
+  assert.ok(sample.slice(1).every(s=>s.ordinary!==x.attemptId));
+ }finally{db.close();await x.close();}
+});
+
+test('covered recognition reviews yield without rewriting history, closing attribution or hiding integrity holds',async()=>{
+ const x=await fixture(),d=new DatabaseSync(x.dbPath);
+ let missing=0;
+ const ledger=openShokoRescanLedger(x.dbPath,{currentProof:({fileId,episodeId})=>fileId===episodeId && fileId!==missing
+   ?{state:'available',verifiedAtMs:500000}:{state:'unknown'}});
+ try{
+  const {attemptId}=x;
+  for(const f of x.files)ledger.observeFile({attemptId,fileName:f.name,fileId:f.episodeIds[0],nowMs:300210});
+  d.prepare("UPDATE shoko_rescan_files SET status='unresolved'").run();
+  ledger.recordObservation({attemptId,state:'review',reason:'shoko_unrecognized_file',nowMs:300211});
+  ledger.endAttempt({attemptId,review:true,nowMs:300211});
+  const check=()=>{
+    ledger.delayAttempt({attemptId,nowMs:700000,nextDueMs:760000});
+    return Number(ledger.listDue({nowMs:760001}).length===0);
+  };
+  missing=1001;assert.equal(check(),0);missing=0;
+  const prior=ledger.listEvents({attemptId});
+  assert.equal(check(),1);
+  assert.deepEqual(ledger.listDue({nowMs:700001}),[]);
+  assert.equal(ledger.getAttemptStatus(attemptId),'review');
+  assert.deepEqual(ledger.listEvents({attemptId}),prior);
+  assert.equal(ledger.listDue({nowMs:90000000}).length,1);
+  d.exec("UPDATE shoko_rescan_attempts SET next_due_ms=600000");
+  const alter=(sql)=>{d.exec('BEGIN');d.exec(sql);d.exec('COMMIT');assert.equal(check(),0)};
+  alter("UPDATE acquisition_target_claims SET active=0 WHERE episode_id=1001");
+  alter("UPDATE acquisition_target_claims SET active=1;UPDATE pure_move_intents SET manifest_digest='bad'");
+  ledger.recordObservation({attemptId,state:'review',reason:'shoko_identity_conflict',nowMs:700100});
+  assert.equal(ledger.listReviewNeeded().length,1);
+ }finally{ledger.close();d.close();await x.close();}
+});

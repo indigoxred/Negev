@@ -192,10 +192,10 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   };
   // Legacy media stays at one attempt per turn. Preserve stage fairness even
   // when a backlog is large or a provider is failing.
-  const runMediaBatch = async (worker, afterEach = () => {}) => {
+  const runMediaBatch = async (worker, afterEach = () => {}, starting = false) => {
     const beganMs = now();
     const results = [];
-    const limit = pureMode ? 10 : 1;
+    const limit = pureMode ? (starting ? 2 : 10) : 1;
     for (let index = 0; index < limit; index++) {
       if (closed && index > 0) break;
       const result = await worker.runOnce();
@@ -205,6 +205,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       results.push(result);
       await afterEach(result);
       if (now() - beganMs >= 5_000 ||
+          (starting && result.result?.state !== 'start_unknown') ||
           ['provider_http_error', 'provider_http_403', 'provider_timeout',
             'provider_transport', 'provider_invalid_response', 'provider_unavailable',
             'authentication_unavailable', 'authentication_backoff',
@@ -287,12 +288,16 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
       requestQueue.wakeHydratedTitle(input),
     listMetadataRetries: () => closed ? [] :
       requestQueue.listMetadataRetries({ nowMs: now() }),
-    tickStarts: () => run({runOnce:()=>runMediaWorker(startWorker,startQueue,'starts')}, mediaLane('starts')),
+    // Only a journalled intent can yield to a second independent claim.
+    // The first intent stays excluded even when acknowledgement is unknown.
+    tickStarts: () => run({ runOnce: () => runMediaBatch({
+      runOnce: () => runMediaWorker(startWorker, startQueue, 'starts')
+    }, undefined, true) }, mediaLane('starts')),
     ...(recognitionRecoveries || shokoRescans ? { tickRecovery: () => run({
       runOnce: async () => {
         const due = shokoRescans?.listDue({ nowMs: now(), limit: 1,
           preferUrgent: preferUrgentRescan })[0];
-        const runRescan = async () => {
+        const inspect = async due => {
           preferRecognitionRecovery = true;
           preferUrgentRescan = !preferUrgentRescan;
           if (!due.manifest) {
@@ -307,6 +312,16 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
               requestId: result.requestId, nowMs: now() });
           }
           return result;
+        };
+        const runRescan = async () => {
+          const began = now();
+          const first = await inspect(due);
+          // Drain normal linked imports in pairs. A hold, dispatch, slow
+          // read or shutdown yields immediately. Re-read the opposite queue.
+          if (first?.state !== 'linked' || closed || now() - began >= 5_000) return first;
+          const next = shokoRescans.listDue({ nowMs: now(), limit: 1,
+            preferUrgent: preferUrgentRescan })[0];
+          return next && next.attemptId !== due.attemptId ? inspect(next) : first;
         };
         if (due && (!preferRecognitionRecovery || !recognitionRecoveries)) return runRescan();
         if (!recognitionRecoveries) return { state: 'idle' };

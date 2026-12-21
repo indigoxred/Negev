@@ -564,21 +564,23 @@ test('a held target does not delay unrelated acquisition stages', async () => {
   await scheduler.stop();
 });
 
-test('a failed worker call uses the longer retry delay', async () => {
-  const timer = clock();
+test('a failed worker call keeps its longer retry delay without suspending healthy stages', async () => {
+  const timer = clock();let ms=0;const times=[],publishes=[];
   const pipeline = {
     initialize: async () => ({ state: 'reconciled' }),
-    tickPublish: async () => ({ state: 'idle' }),
-    tickCompletions: async () => { throw new Error('provider unavailable'); },
+    tickPublish: async () => publishes.push(ms),
+    tickCompletions: async () => { times.push(ms);throw new Error('provider unavailable'); },
     tickStarts: async () => ({ state: 'idle' }),
     tickRequests: async () => ({ state: 'idle' }),
     close: async () => {},
   };
   const scheduler = createPipelineScheduler({ pipeline,
-    setTimer: timer.setTimer, clearTimer: timer.clearTimer });
+    now:()=>ms,setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   await scheduler.start();
   await timer.advance();
-  assert.deepEqual(timer.delays(), [5 * 60_000]);
+  for(let i=0;i<20;i++){ms+=timer.delays()[0];await timer.advance();}
+  assert.deepEqual(times,[0,300_000]);
+  assert.equal(publishes.length,5);
   await scheduler.stop();
 });
 
@@ -678,4 +680,27 @@ test('pure publication stays on a single background lane and starts proceed duri
     releasePublish();
     await scheduler.stop();
   }
+});
+
+test('continuous submissions do not postpone the first wake or starve durable work',async()=>{
+ let ms=0,job;
+ const calls=[];
+ const tick=(name)=>async x=>{calls.push([x?.priorityRequestId??name,ms]);return {state:'idle'};};
+ const s=createPipelineScheduler({pipeline:{initialize:async()=>({state:'reconciled'}),close:async()=>{},
+   tickRequests:tick('ordinary'),tickRecovery:tick('recovery'),tickPublish:tick('publish'),
+   tickStarts:tick('start'),tickCompletions:tick('completion')},now:()=>ms,
+   setTimer:(fn,delay)=>job={fn,due:ms+delay},clearTimer:()=>{job=null}});
+ try{
+  await s.start();
+  for(let i=1;i<=10;i++){s.wakeRequest(i);ms+=90;}
+  const first=job.due;
+  for(let i=0;i<60;i++){
+   s.wakeRequest(i+11);
+   ms=job.due;await job.fn();
+  }
+  const counts=Object.fromEntries(['ordinary','completion','publish','recovery','start'].map(n=>[n,calls.filter(([t])=>t===n).length]));
+  console.log('sustained',JSON.stringify({first,counts,firstRequest:calls.find(x=>x[0]===1)?.[1]}));
+  assert.equal(first,1000);assert.ok(calls.some(x=>x[0]===1));
+  assert.ok(Object.values(counts).every(n=>n>0));
+ }finally{await s.stop();}
 });

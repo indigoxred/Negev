@@ -354,3 +354,36 @@ test('stale-evidence start retries remain automatic after more than one check an
  const db=new DatabaseSync(ctx.dbPath);db.prepare('UPDATE start_checks SET next_due_ms=1801001 WHERE attempt_id=?').run(claim.attemptId);db.close();ctx.reopen();assert.equal(ctx.queue.getResult(claim.attemptId).nextDueMs,61001);
  claim=ctx.queue.claimNext({nowMs:61002});ctx.queue.recordResult({attemptId:claim.attemptId,version:claim.version,state:'held',reason:'import_activity_unverified',checkedMs:61003});assert.equal(ctx.queue.getResult(claim.attemptId).nextDueMs,121003);
 }));
+
+for (const mode of ['ready', 'slow', 'held', 'legacy']) {
+  test('guarded Start lane yields after bounded work: ' + mode, () => fixture(async ({dbPath, acquisitions, ids}) => {
+    const { openAcquisitionPipeline } = await import('../src/acquisition/acquisition-pipeline.mjs');
+    const { openHandoffLedger } = await import('../src/acquisition/handoff-ledger.mjs');
+    const { openPureMoveLedger } = await import('../src/acquisition/pure-move-ledger.mjs');
+    const journal = mode === 'legacy' ? openHandoffLedger(dbPath) : openPureMoveLedger(dbPath);
+    const calls = [];
+    let time = 1000;
+    const pipeline = openAcquisitionPipeline({ dbPath, acquisitions, pureMode: mode !== 'legacy',
+      now: () => time, qbBaseUrl: 'http://qb:8080/',
+      sessionGate: { get: async () => ({ state: 'authenticated', sessionId: 'synthetic_sid' }),
+        invalidate: () => ({ state: 'invalidated' }) },
+      processRequest: async () => {}, processCompletion: async () => {}, processPublish: async () => {},
+      processStart: async ({attemptId}) => {
+        calls.push(attemptId);
+        if (mode === 'held') return {state:'held', reason:'provider_unavailable'};
+        if (mode === 'slow') time += 5000;
+        return acquisitions.beginStart({attemptId, hash:ids.find(x=>x.attemptId===attemptId).hash,
+          manifestDigest:'b'.repeat(64), nowMs:time});
+      } });
+    try {
+      await pipeline.initialize();
+      await pipeline.tickStarts();
+      assert.deepEqual(calls, mode === 'ready' ? [1,2] : [1]);
+      if (mode === 'ready') {
+        await pipeline.tickStarts();
+        await pipeline.tickStarts();
+        assert.deepEqual(calls, [1,2,3]);
+      }
+    } finally { await pipeline.close(); journal.close(); }
+  }));
+}

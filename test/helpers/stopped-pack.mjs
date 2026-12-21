@@ -19,7 +19,7 @@ export function encode(value) {
 }
 
 export async function stoppedPack(t, { count = 2, selected = [2], priorityFailure = 'before',
-  exactSingle = false, singleName, monitorFuture=false, reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
+  exactSingle = false, fileNames, singleName, monitorFuture=false, reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-stopped-pack-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -27,7 +27,7 @@ export async function stoppedPack(t, { count = 2, selected = [2], priorityFailur
   const saved = requests.submit({ requesterId: 1, requestKey: 'season', nowMs: 100,
     intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture, episodeIds: ids } });
   let ledger = openAcquisitionLedger(dbPath);
-  const files = ids.map((id, index) => ({ index, name: singleName ?? `Example - ${String(index + 1).padStart(2, '0')}.mkv`,
+  const files = ids.map((id, index) => ({ index, name: fileNames?.[index] ?? singleName ?? `Example - ${String(index + 1).padStart(2, '0')}.mkv`,
     size: 100, priority: 1, progress: 0 }));
   for (const extra of [...additionalFiles,...bonusFiles]) files.push({index:files.length,name:extra.name,size:extra.size,priority:1,progress:0});
   const info = exactSingle ? { name:files[0].name, length:100, 'piece length':16384,
