@@ -129,7 +129,9 @@ export async function observeTorrentCompletion({
   if (fingerprint(files) !== fingerprint(filesAfter)) return held(
     beforeCompletion.reason === 'incomplete' &&
       afterCompletion.reason === 'incomplete' ? 'incomplete' : 'manifest_changed');
-  if(sameOwner && onEmpty && stallSelection && afterCompletion.reason==='incomplete'){
+  if(sameOwner && onEmpty && stallSelection &&
+    files.every((file,i)=>JSON.stringify(file.piece_range)===JSON.stringify(filesAfter[i].piece_range)) &&
+    afterCompletion.reason==='incomplete'){
     const sample=emptyTransfer(before,after,filesAfter,stallSelection);
     if(sample && await connected(base,headers,fetchImpl,timeoutMs))onEmpty(sample);
   }

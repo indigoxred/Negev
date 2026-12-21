@@ -186,3 +186,45 @@ test('real evidence gates, stopped add, restart, predecessor resumes, then one g
    assert.equal(starts,1,JSON.stringify(sent));await start();assert.equal(starts,1);
  }finally{acquisitions.close()}
 });
+
+test('v5 selective transfer reports piece-rounded size and only index zero reports torrent seed state',async()=>{
+ const {emptyTransfer}=await import('../src/acquisition/stall-observation.mjs');
+ const info={hash:'1'.repeat(40),state:'stalledDL',progress:0,completed:0,downloaded:0,dlspeed:0,
+  num_seeds:0,num_leechs:0,amount_left:808452096,size:808452096,total_size:808675313,piece_size:1048576,
+  pieces_num:772,pieces_have:0,connections_count:0,downloaded_session:0,total_wasted:0};
+ const files=[477484856,330897642,292815].map((size,index)=>({name:'file'+index,index,size,
+   priority:index===2?0:1,progress:0,piece_range:[[0,455],[455,770],[770,771]][index],...(!index?{is_seed:false}:{})}));
+ const selection={torrentHash:info.hash,files,excludedFileNames:['file2']};
+ const read=(a={},b={},list=files)=>emptyTransfer({...info,...a},{...info,...b},list,selection);
+ assert.equal(read()?.state,'stalledDL');
+ const {observeTorrentCompletion}=await import('../src/acquisition/qbittorrent-observation.mjs');
+ const expected={hash:info.hash,category:'negev',savePath:'/Downloads/negev/'+info.hash};
+ for(const drift of [false,true]){
+   let reads=0,samples=0;
+   const result=await observeTorrentCompletion({baseUrl:'http://qbit.internal',sessionId:'syntheticSID',
+     expected,stallSelection:selection,onEmpty:()=>samples++,onTransfer:()=>{},
+     fetchImpl:async url=>{
+       const path=new URL(url).pathname;
+       if(path.endsWith('/transfer/info'))return Response.json({connection_status:'connected'});
+       if(path.endsWith('/info'))return Response.json([{...info,save_path:expected.savePath,category:'negev',auto_tmm:false,force_start:false}]);
+       if(path.endsWith('/properties'))return Response.json({save_path:expected.savePath,download_path:''});
+       assert.ok(path.endsWith('/files'));
+       return Response.json(++reads===1 && drift ? [{...files[0],piece_range:[0,450]},...files.slice(1)] : files);
+     }});
+   assert.equal(result.reason,'incomplete');
+   assert.equal(samples,drift?0:1);
+ }
+ for(const patch of [{downloaded:160000},{pieces_have:1},{completed:1},{num_seeds:1},{connections_count:1},
+   {total_wasted:1},{downloaded_session:1},{amount_left:808452095},{size:808452095},{piece_size:0},{total_size:808675312},{pieces_num:771}]){
+   assert.equal(read(patch),null);assert.equal(read({},patch),null);
+ }
+ for(const [i,patch] of [[0,{is_seed:undefined}],[1,{is_seed:true}],[2,{priority:1}],[1,{piece_range:[456,770]}],
+    [2,{piece_range:[770,772]}],[2,{progress:0.000001}]]){
+   assert.equal(read({},{},files.map(f=>f.index===i?{...f,...patch}:f)),null);
+ }
+ const gapped={...selection,excludedFileNames:['file1']};
+ const alternate=files.map(f=>({...f,priority:f.index===1?0:1}));
+ const size=456*1048576+info.total_size-770*1048576;
+ const both={...info,size,amount_left:size};
+ assert.equal(emptyTransfer(both,both,alternate,gapped)?.state,'stalledDL');
+});
