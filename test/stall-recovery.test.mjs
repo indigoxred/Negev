@@ -192,9 +192,9 @@ test('v5 selective transfer reports piece-rounded size and only index zero repor
  const info={hash:'1'.repeat(40),state:'stalledDL',progress:0,completed:0,downloaded:0,dlspeed:0,
   num_seeds:0,num_leechs:0,amount_left:808452096,size:808452096,total_size:808675313,piece_size:1048576,
   pieces_num:772,pieces_have:0,connections_count:0,downloaded_session:0,total_wasted:0};
- const files=[477484856,330897642,292815].map((size,index)=>({name:'file'+index,index,size,
+ const files=[477484856,330897642,292815].map((size,index)=>({name:index===2?'cover.png':'file'+index+'.mkv',index,size,
    priority:index===2?0:1,progress:0,piece_range:[[0,455],[455,770],[770,771]][index],...(!index?{is_seed:false}:{})}));
- const selection={torrentHash:info.hash,files,excludedFileNames:['file2']};
+ const selection={torrentHash:info.hash,files:[files[2],files[0],files[1]].map(({name,size})=>({name,size})),excludedFileNames:[]};
  const read=(a={},b={},list=files)=>emptyTransfer({...info,...a},{...info,...b},list,selection);
  assert.equal(read()?.state,'stalledDL');
  const {observeTorrentCompletion}=await import('../src/acquisition/qbittorrent-observation.mjs');
@@ -222,8 +222,8 @@ test('v5 selective transfer reports piece-rounded size and only index zero repor
     [2,{piece_range:[770,772]}],[2,{progress:0.000001}]]){
    assert.equal(read({},{},files.map(f=>f.index===i?{...f,...patch}:f)),null);
  }
- const gapped={...selection,excludedFileNames:['file1']};
- const alternate=files.map(f=>({...f,priority:f.index===1?0:1}));
+ const alternate=files.map(f=>({...f,name:'file'+f.index+'.mkv',priority:f.index===1?0:1}));
+ const gapped={...selection,files:alternate,excludedFileNames:['file1.mkv']};
  const size=456*1048576+info.total_size-770*1048576;
  const both={...info,size,amount_left:size};
  assert.equal(emptyTransfer(both,both,alternate,gapped)?.state,'stalledDL');
