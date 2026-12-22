@@ -116,25 +116,32 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
     ORDER BY a.attempt_id LIMIT ?`);
   // Defer already-covered recognition work only. Matching current public
   // proof cannot establish original byte identity or authorise retirement.
-  const coveredCandidate=db.prepare(`SELECT s.attempt_id attemptId,a.anidb_id anidbId,
+  const coveredCandidate=db.prepare(`SELECT s.attempt_id attemptId,a.anidb_id anidbId,s.status,p.updated_ms publishedMs,
     o.reason,o.observed_ms observedMs,p.manifest_json manifest,p.manifest_digest digest,p.torrent_hash hash
     FROM shoko_rescan_attempts s JOIN acquisition_attempts a ON a.id=s.attempt_id
     JOIN requests r ON r.id=a.request_id AND r.anidb_id=a.anidb_id
     JOIN pure_move_intents p ON p.attempt_id=a.id AND p.torrent_hash=a.torrent_hash
     JOIN shoko_recovery_observations o ON o.attempt_id=a.id
-    WHERE s.status='review' AND s.attempt_id=? AND o.state='review'
+    WHERE s.attempt_id=? AND ((s.status='review' AND o.state='review')
+      OR (s.status='pending' AND o.state='awaiting_shoko' AND o.reason='shoko_processing'))
       AND r.status='held' AND r.cancelled_ms IS NULL AND p.status='published_observed'
       AND NOT EXISTS(SELECT 1 FROM shoko_rescan_sweeps w WHERE w.attempt_id=a.id)
 `);
   const claims=db.prepare('SELECT episode_id ep,anidb_id aid FROM acquisition_target_claims WHERE attempt_id=? AND active=1');
   function canWait(row){
-    if(!resolvedRecognition(row,true)||createHash('sha256').update(row.manifest).digest('hex')!==row.digest)return false;
+    const pending = row.status === 'pending';
+    if (!pending && !recognitionReasons.has(row.reason)) return false;
+    // Repeated "processing" observations update their timestamp without
+    // changing the file. Require proof after publication and each witness.
+    if (!hasFileProof(row.attemptId, row.anidbId, pending ? row.publishedMs : row.observedMs, true) ||
+        createHash('sha256').update(row.manifest).digest('hex') !== row.digest) return false;
     const m=JSON.parse(row.manifest), ids=new Set();
     if(m.attemptId!==row.attemptId||m.torrentHash!==row.hash)return false;
     for(const file of m.files){
       if(file.scope==='bonus')return false;
       if(!file.episodeIds)continue;
-      if(fileRow.get(row.attemptId,file.name)?.status!=='unresolved')return false;
+      const status = fileRow.get(row.attemptId,file.name)?.status;
+      if (pending ? !['linked','dispatched'].includes(status) : status !== 'unresolved') return false;
       for(const id of file.episodeIds)ids.add(id);
     }
     const active=claims.all(row.attemptId);
@@ -142,8 +149,11 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
   }
   // Presentation and temporary scheduling only. A later association must cover this exact publication,
   // not a different copy that happens to satisfy the member's request.
-  function resolvedRecognition({ attemptId, anidbId, reason, observedMs }, exactOnly = false) {
-    if (!currentProof || !recognitionReasons.has(reason)) return false;
+  function resolvedRecognition({ attemptId, anidbId, reason, observedMs }) {
+    return recognitionReasons.has(reason) && hasFileProof(attemptId, anidbId, observedMs, false);
+  }
+  function hasFileProof(attemptId, anidbId, observedMs, exactOnly) {
+    if (!currentProof) return false;
     try {
       const { files } = JSON.parse(eligible.get(attemptId).manifestJson);
       const videos = files.filter(file => file.scope !== 'bonus' && Array.isArray(file.episodeIds));
@@ -361,16 +371,19 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
         return { state: 'unresolved' };
       });
     },
-    delayAttempt({ attemptId, nextDueMs, nowMs }) {
+    delayAttempt({ attemptId, nextDueMs, nowMs, pendingProcessing = false }) {
       if (!validId(attemptId) || !validTime(nextDueMs) || !validTime(nowMs) ||
           !eligible.get(attemptId)) {
         throw new TypeError('Invalid rescan delay');
       }
       // Always let a corrected association try the physical sweep first.
-      // Only back off an already-reviewed publication after an inconclusive
-      // sweep. Withdrawal of public availability is handled independently.
-      const row=currentProof && coveredCandidate.get(attemptId);
-      if(row && canWait(row))nextDueMs=Math.max(nextDueMs,nowMs+86_400_000);
+      // Preserve frequent checks on a new import, a provider failure,
+      // a continuation or a file still waiting for its first dispatch.
+      const row = currentProof && coveredCandidate.get(attemptId);
+      if (row && (row.status === 'review' ||
+          (pendingProcessing && nowMs - row.publishedMs >= 86_400_000)) && canWait(row)) {
+        nextDueMs = Math.max(nextDueMs, nowMs + (row.status === 'review' ? 86_400_000 : 3_600_000));
+      }
       upsertAttempt.run(attemptId, nextDueMs, nowMs);
     },
     endAttempt({ attemptId, review, nowMs, digests = [], reason }) {

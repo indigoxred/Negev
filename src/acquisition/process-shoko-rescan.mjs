@@ -190,7 +190,8 @@ async function runTurn({ item, ledger, importRoot,
   hydrateMetadata = bounded(hydrateMetadata);
   const hasExactLookup = typeof findFileIds === 'function' || typeof readFileById === 'function';
   const delay = (state, reason, ms = 60_000) => {
-    ledger.delayAttempt({ attemptId, nextDueMs: nowMs + ms, nowMs });
+    ledger.delayAttempt({ attemptId, nextDueMs: nowMs + ms, nowMs,
+      pendingProcessing: state === 'awaiting_shoko' && reason === 'shoko_processing' });
     ledger.recordObservation?.({attemptId, state, reason, nowMs});
     return { state, reason, requestId, attemptId };
   };
