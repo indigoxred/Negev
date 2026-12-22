@@ -229,13 +229,19 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     const unclaimed=scope ? missingIds.filter(id=>!scope.owned.includes(id) &&
       !scope.recovery?.episodeIds.includes(id)) : missingIds;
-    const recovery=scope?.recovery && (!unclaimed.length || pass%2===0) ? scope.recovery:null;
+    const recovery=scope?.recovery && (control?.stalledAttempt || !pinned && (!unclaimed.length || pass%2===0)) ? scope.recovery:null;
+    if(recovery && pinned && control?.stalledAttempt!==recovery.attemptId)return held('release_choice_changed');
+    if(recovery && !pinned && (recovery.state==='manual' || recovery.automaticSpent)){
+      if(recovery.state==='manual'||offerStallChoice?.(recovery,now()))return held('stalled_alternatives_exhausted');
+      return held('transfer_in_progress');
+    }
     missingIds=recovery ? recovery.episodeIds : unclaimed;
     if(!missingIds.length)return held('transfer_in_progress');
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
     const searchStartedMs = now();
-    try { found = pinned ? {state:'candidates',requestId,anidbId:request.anidbId,
+    const pinnedAuto=pinned && requireReleasePolicy && control.mode==='auto';
+    try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
       ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
       ...(missingIds.length === 1 && exactAvailable.size > 0 && exactAvailable.size === request.episodeIds.length - 1 &&
@@ -245,6 +251,11 @@ export function createAcquisitionRequestProcessor({ readRequest,
     catch (error) { found = heldAfter(error, 'release_search_unavailable'); }
     if(!pinned&&control?.preference&&getPreferredFallback) {
       expiredFallback=getPreferredFallback(requestId,missingIds,now());
+      if(found?.seasonPolicy)expiredFallback=null;
+      if(expiredFallback && requireReleasePolicy){
+        const live=found?.items?.find(c=>c.indexerId===expiredFallback.candidate.indexerId && c.guid===expiredFallback.candidate.guid);
+        expiredFallback=live && assessRelease(live).eligible ? {...expiredFallback,candidate:live}:null;
+      }
       if(expiredFallback){
         const items=found?.state==='candidates'&&Array.isArray(found.items)?found.items:[];
         found={...found,state:'candidates',requestId,anidbId:request.anidbId,releaseState:'airing',
@@ -268,7 +279,17 @@ export function createAcquisitionRequestProcessor({ readRequest,
             typeof candidate.targetedEpisode !== 'boolean'))) {
       return held('release_search_unavailable');
     }
+    if(pinnedAuto){
+      const live=found.items.find(c=>c.indexerId===pinned.candidate.indexerId&&c.guid===pinned.candidate.guid);
+      if(found.seasonPolicy || !live || !assessRelease(live).eligible){
+        if(found.searchIncomplete)return held('release_search_incomplete');
+        consumeReleaseChoice?.(requestId,control.revision);
+        return held('release_choice_changed');
+      }
+      found={...found,items:[live]};
+    }
     function exhausted(reason) {
+      if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
         (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');
       return held(reason);
@@ -297,7 +318,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       return recoverUnlistedPack() ?? { ...exhausted('no_release_candidates'), nextCandidateOffset: 0 };
     }
     const preferSeasonPack = requireReleasePolicy && request.kind === 'series' && found.standaloneEpisodesOnly !== true &&
-      missingIds.length > 1 && found.releaseState === 'completed';
+      (missingIds.length > 1 || !!found.seasonPolicy) && found.releaseState === 'completed';
     let safeTitles = found.items;
     if (readRelatedTitles) {
       let related;
@@ -362,7 +383,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
         });
       }
       safeTitles = safeTitles.filter(item => {
-        const assessed = assessRelease(item);
+        const assessed = assessRelease(item,{manual:!!pinned && control.mode==='manual'});
         if (!assessed.eligible) trace('policy', item, assessed.reason, [assessed.seeders]);
         return assessed.eligible;
       });
@@ -428,6 +449,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     // provider or absolute-numbering evidence failure. Revisit it once without
     // resetting persisted scan elapsed time or quality retry deadlines.
     const sweepTargets = [...request.episodeIds].sort((a, b) => a - b);
+    if(found.seasonPolicy)sweepTargets.push(found.seasonPolicy.older?'old-pack-v1':'pack-v1');
     if (request.linkedExtraWork) sweepTargets.push([...packOwned].sort((a, b) => a - b));
     const packFingerprint = createHash('sha256').update(JSON.stringify(
       [preferSeasonPack ? 'quality-policy-season-pack-v7' :
@@ -459,7 +481,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const validSavedOrder = savedOrder.length > 0 &&
       new Set(savedOrder).size === savedOrder.length &&
       savedOrder.every((id) => /^[0-9a-f]{64}$/.test(id));
-    const fallbackPhase = preferSeasonPack &&
+    // Renew the pack pass when fresh non-single listings appear during fallback.
+    const newPack=found.seasonPolicy && candidates.some(item=>!hasSingleEpisodeHint(item) &&
+      !savedOrder.includes(candidateId(item)));
+    const fallbackPhase = preferSeasonPack && !newPack &&
       saved[0] === fallbackFingerprint &&
       validSavedOrder;
     const uncertainPackPhase = preferSeasonPack && preferShokoPreview &&
@@ -706,6 +731,13 @@ export function createAcquisitionRequestProcessor({ readRequest,
           continue;
         }
       }
+      if(found.seasonPolicy && !pinned && !preview.completeSeason){
+        if(preferSeasonPack && !fallbackPhase && !resumingReservation)continue;
+        if(found.searchIncomplete || (found.seasonPolicy.older && candidate.seeders<5)){
+          trace('policy',candidate,found.searchIncomplete?'release_search_incomplete':'insufficient_seeders',[candidate.seeders]);
+          continue;
+        }
+      }
       if (preview.episodeIds.some((id) => recoveredTargets.has(id)) &&
           preview.shokoPreview !== 'exact') continue;
       if (preferSeasonPack && !fallbackPhase && !resumingReservation &&
@@ -714,7 +746,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       }
       if(!pinned&&control?.preference&&checkPreferredRelease){
         const durableAlternative=getPreferredFallback?.(requestId,preview.episodeIds,now(),true);
-        if(durableAlternative&&strongerRequiredTier(durableAlternative.candidate,candidate)){
+        if(durableAlternative&&assessRelease(durableAlternative.candidate).eligible&&strongerRequiredTier(durableAlternative.candidate,candidate)){
           const waiting=checkPreferredRelease({requestId,...durableAlternative,releaseState:found.releaseState,nowMs:now()});
           if(waiting?.reason==='preferred_group_wait'){
             groupWait={...waiting,retryAtMs:Math.min(groupWait?.retryAtMs??Infinity,waiting.retryAtMs)};
@@ -801,6 +833,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
     }
+    if(recovery?.probing)return held('transfer_in_progress');
+    if(recovery && !pinned && found.searchIncomplete)return held('release_search_incomplete');
     // A failed alias/indexer query is not evidence that only a lower-quality
     // fallback exists. Retry the complete bounded search before downgrading.
     const exactExpiredFallback=expiredFallback&&
@@ -875,6 +909,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
       request: dispatchRequest,
       ...(recovery?{recovery}:{}),
       candidate: selected.candidate, detail,
+      ...(requireReleasePolicy?{minimumSeeders:pinned && control.mode==='manual'?1:
+        found.seasonPolicy?.older && !selected.preview.completeSeason?5:3}:{}),
       episodeIds: [...selected.preview.episodeIds],
       plannedFiles: selected.preview.files,
       ...(recheckAtSubmission ? { requireSeasonPartition: true } : {}),

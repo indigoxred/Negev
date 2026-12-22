@@ -229,7 +229,7 @@ test('title and library controls recover from pending and failed reads without d
             ...(requestProposal?{releaseSelection:{mode:'auto',phase:'proposal'}}:manualRecovery?{releaseSelection:{mode:'auto',phase:'consumed'},episodeLabels:{12:'Episode 2'}}:{}),
             progress: { state: transferObservedMs === null ? 'saved' :
               'download_unverified', targetCount: manualRecovery?2:1,
-              ...(manualRecovery ? {manualRecovery:true,manualEpisodeIds:[12],supply:['zero']} : {}),
+              ...(manualRecovery ? {manualRecovery:true,manualEpisodeIds:[12],supply:['zero'],...(transferState==='stalled'?{earlyRecovery:true,stalledRecovery:true}:{})} : {}),
               publicAvailability: proofReady ? 'verified_recently' : 'unverified',
               publicVerifiedTargets: proofReady ? 1 : 0,
               ...(transferObservedMs === null || requestProposal ? {} : { transfer: {
@@ -685,7 +685,7 @@ test('title and library controls recover from pending and failed reads without d
         assert.equal(await evaluate("getComputedStyle(document.querySelector('#request-list .request-transfer-fill')).animationName"), 'none');
         assert.equal(await evaluate("document.querySelector('#request-list').textContent.includes('Episode 2:')"),true);
         assert.equal(await evaluate("document.querySelector('#request-list .request-recovery').textContent.includes('zero seeders')"),false);
-        assert.equal(await evaluate("document.querySelector('#request-list .release-search-actions button')?.textContent"),'Manual Pick');
+        assert.equal(await evaluate("document.querySelector('#request-list .release-search-actions button')?.textContent"),state==='stalled'?'Try another release':'Manual Pick');
       }
       transferState='active';transferBasisPoints=9999;
       await evaluate("document.querySelector('#refresh-requests').click()");

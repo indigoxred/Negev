@@ -28,10 +28,10 @@ async function fixture(run){
  try{await run({requests,make,submitted,setClock:v=>{clock=v},fail:()=>{fail=true},prefer:(patch={})=>{preferred=true;preferredPatch=patch},many:()=>{many=true},complete:()=>{allAvailable=true},missing:()=>{allMissing=true},historical:()=>{allMissing=true;includeHistorical=true}});}
  finally{requests.close();await rm(dir,{recursive:true,force:true});}
 }
-test('a new airing alternative waits once, then a restart can use its exact fallback during provider failure',()=>fixture(async({make,setClock,fail,submitted})=>{
+test('a new airing alternative waits once, then a restart preserves the deadline but requires current evidence',()=>fixture(async({make,setClock,fail,submitted})=>{
  const waiting=await make()({requestId:1});assert.equal(waiting.reason,'preferred_group_wait');assert.equal(waiting.retryAtMs,7_201_000);assert.equal(submitted.length,0);
- setClock(7_201_000);fail();const result=await make()({requestId:1});assert.equal(result.state,'stopped_observed');
- assert.equal(submitted[0].expectedHash,'a'.repeat(40));
+ setClock(7_201_000);fail();const result=await make()({requestId:1});assert.equal(result.state,'held');
+ assert.equal(submitted.length,0);
 }));
 test('a suitable preferred group is selected without waiting despite unknown registration',()=>fixture(async({make,prefer,submitted})=>{
  prefer();const result=await make()({requestId:1});assert.equal(result.state,'stopped_observed');assert.equal(submitted[0].candidate.guid,'preferred');

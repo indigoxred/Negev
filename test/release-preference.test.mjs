@@ -53,7 +53,7 @@ test('prefers healthy seeded and trusted Nyaa results within a quality tier', ()
 });
 
 test('a seeded BD1080p stays ahead of720p despite different peer counts', () => {
-  const ordered = [item('Show BD 1080p', 1),
+  const ordered = [item('Show BD 1080p', 3),
     item('Show WEB 720p', 18)].sort(compareReleases);
   assert.equal(ordered[0].title, 'Show BD 1080p');
 });
@@ -112,11 +112,11 @@ test('a spaced episode range remains a pack hint, not a single episode', () => {
   assert.equal(hasSingleEpisodeHint(item('[Group] Example - 01 (1080p)')), true);
 });
 
-test('resolution does not drop at the two-versus-three-seeder boundary',()=>{
+test('Auto declines 1–2 seeders regardless of resolution',()=>{
  for(const high of [item('Show WEB 1080p',2),item('Show BD 1080p',1)]) {
-  assert.equal([item('Show WEB 480p',300),item('Show WEB 720p',30),high].sort(compareReleases)[0],high);
+  assert.equal([item('Show WEB 480p',300),item('Show WEB 720p',30),high].sort(compareReleases)[0].title,'Show WEB 720p');
  }
- assert.equal(assessRelease(item('Old Show DVD 480p',1)).eligible,true);
+ assert.equal(assessRelease(item('Old Show DVD 480p',1)).eligible,false);
 });
 
 test('season-labelled single episodes are not packs, while multi-episode ranges remain pack hints',()=>{

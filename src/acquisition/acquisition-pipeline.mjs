@@ -144,7 +144,10 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
   let holdingRecovered = false;
   let recoveryAfterId = 0;
   let preferRecognitionRecovery = false;
-  let preferUrgentRescan = true;
+  // Reserve every fourth turn for oldest-first maintenance even when slow
+  // providers leave room for only one check. A fast second read is always
+  // oldest-first. No extra reads or retries on a hold.
+  let rescanTurn = 0;
   const withLane = async (lane, previous, action) => {
     if (running[lane]) {
       return { state: 'deferred', resolved: [],
@@ -296,10 +299,10 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
     ...(recognitionRecoveries || shokoRescans ? { tickRecovery: () => run({
       runOnce: async () => {
         const due = shokoRescans?.listDue({ nowMs: now(), limit: 1,
-          preferUrgent: preferUrgentRescan })[0];
+          preferUrgent: rescanTurn !== 3 })[0];
         const inspect = async due => {
           preferRecognitionRecovery = true;
-          preferUrgentRescan = !preferUrgentRescan;
+
           if (!due.manifest) {
             const reason = 'shoko_rescan_manifest_invalid';
             shokoRescans.endAttempt({ attemptId: due.attemptId,
@@ -314,13 +317,15 @@ export function openAcquisitionPipeline({ dbPath, acquisitions, holdingRoot,
           return result;
         };
         const runRescan = async () => {
+          rescanTurn = (rescanTurn + 1) % 4;
           const began = now();
           const first = await inspect(due);
           // Drain normal linked imports in pairs. A hold, dispatch, slow
-          // read or shutdown yields immediately. Re-read the opposite queue.
+          // read or shutdown yields immediately. Re-read oldest due work.
           if (first?.state !== 'linked' || closed || now() - began >= 5_000) return first;
+          rescanTurn = 0; // This turn already includes oldest-first service.
           const next = shokoRescans.listDue({ nowMs: now(), limit: 1,
-            preferUrgent: preferUrgentRescan })[0];
+            preferUrgent: false })[0];
           return next && next.attemptId !== due.attemptId ? inspect(next) : first;
         };
         if (due && (!preferRecognitionRecovery || !recognitionRecoveries)) return runRescan();

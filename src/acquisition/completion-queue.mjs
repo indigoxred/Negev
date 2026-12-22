@@ -231,7 +231,8 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
         if (!validTime(checkedMs + delay)) throw new TypeError('Invalid completion clock');
         const outsideStagingHold = pureMode && state === 'held' &&
           reason === 'incomplete_path_outside_staging';
-        if(pureMode)recordEmpty(db,attemptId,checkedMs,transfer?.emptySample);
+        if(pureMode)recordEmpty(db,attemptId,checkedMs,transfer?.emptySample,reason??state,
+          !!(transfer?.usefulProgress||transfer?.progressBasisPoints||transfer?.speedBytesPerSecond||transfer?.transferState==='active'));
         return save.run(state, reason, checkedMs,
           state === 'held' && !outsideStagingHold ? checkedMs + delay : null,
           inconclusiveCount, transfer?.progressBasisPoints ?? null,

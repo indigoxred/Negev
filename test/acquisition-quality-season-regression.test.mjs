@@ -21,13 +21,13 @@ const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3,title,
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true}={}) {
+async function fixture(t,{title='Example',aliases=[],format,year='2026',items,episodes=2,requested=[1],completed=false,registered=false,prediction=true}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   const dbPath=path.join(root,'db.sqlite');const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
   t.after(async()=>{acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});});
   const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,complete:true,page:1,total:episodes,nextPage:null,
-    airDate:'2026-01-01',endDate:completed?'2026-02-01':null,episodeCount:completed?episodes:episodes+10,
-    episodes:Array.from({length:episodes},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Episode '+(i+1),airDate:'2026-01-01'}))};
+    format,airDate:year+'-01-01',endDate:completed?year+'-02-01':null,episodeCount:completed?episodes:episodes+10,
+    episodes:Array.from({length:episodes},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Episode '+(i+1),airDate:year+'-01-01'}))};
   const saved=requests.submit({requesterId:1,requestKey:'desired',nowMs:100,intent:{state:'ready',anidbId:42,title,kind:'series',monitorFuture:!completed,episodeIds:requested.map(n=>1000+n)}});
   const records=items.map(c=>{
     const names=c.names??['Example - 01.mkv'];const size=names.length*1000;
@@ -49,7 +49,7 @@ async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=
     offlineLookup:async({filename})=>{if(!prediction)return {status:204};const id=1000+Number(filename.split(' - ')[1]?.slice(0,2));return {status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,OriginalFilename:filename,ID:'offline://42-'+id,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:id,PercentageStart:0,PercentageEnd:100}]}};},
     inspectCorrespondence:async({files})=>({files:files.map(f=>({...f,state:registered?'likely':'unknown'}))}),
     prepare:input=>prepareStoppedCandidate({baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3],fetchImpl:prowlarrFetch,...input})});return checked;};
-  const added=[],started=[];let active=null;
+  const priorities=[1,1],added=[],started=[];let active=null;
   const qbitFetch=async(input,options={})=>{
     const url=new URL(input);
     if(url.pathname.endsWith('/start')){started.push(active.guid);return new Response('Ok.');}
@@ -61,7 +61,11 @@ async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=
     }
     if(url.pathname.endsWith('/info'))return Response.json(active?[{hash:active.metadata.hash,category:'negev',save_path:'/Downloads/negev/'+active.metadata.hash,state:'stoppedDL',progress:0,downloaded:0,amount_left:active.size,auto_tmm:false,force_start:false}]:[]);
     if(url.pathname.endsWith('/properties'))return Response.json({save_path:'/Downloads/negev/'+active.metadata.hash,download_path:''});
-    if(url.pathname.endsWith('/files'))return Response.json(active.metadata.files.map((f,index)=>({...f,index,priority:1,progress:0})));
+    if(url.pathname.endsWith('/filePrio')){
+      for(const id of options.body.get('id').split('|'))priorities[Number(id)]=Number(options.body.get('priority'));
+      return new Response('Ok.');
+    }
+    if(url.pathname.endsWith('/files'))return Response.json(active.metadata.files.map((f,index)=>({...f,index,priority:priorities[index]??1,progress:0})));
     throw Error('Unexpected qBittorrent endpoint '+url.pathname);
   };
   const stages=createAcquisitionStageProcessors({readVideoExtensions:async()=>({state:"extensions",values:[".mkv"]}),requests,acquisitions,handoffs:{getHandoff:()=>null},discoverCandidates,previewCandidate,loadDetail,releaseQueries,readRelatedTitles,
@@ -71,7 +75,7 @@ async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=
     stagingHostPath:'/srv/negev/staging',qbitStagingRoot:'/Downloads/negev',holdingRoot:'/srv/negev/holding',importRoot:'/srv/shoko/import',
     verifyStagingRoot:async()=>({state:'verified_staging_root'}),realpathImpl:async p=>p,ensureImportRoot:async()=>({state:'import_child_ready'}),verifyShokoSource:async()=>({state:'verified_shoko_source'}),
     shoko:{baseUrl:'http://shoko:8111/',apiKey:'synthetic',providerId:'11111111-2222-4333-8444-555555555555'},now:()=>201});
-  return {added,started,inspected,requests,acquisitions,requestId:saved.requestId,
+  return {priorities,added,started,inspected,requests,acquisitions,requestId:saved.requestId,
     runStart:attemptId=>stages.processStart({attemptId,qbittorrent:{baseUrl:"http://qb:8080/",sessionId:"syntheticSID"},fetchImpl:qbitFetch}),
     selection:createReleaseSelection({requests,discoverCandidates,previewCandidate,loadDetail,now:()=>201,
       readPublicCoverage:async()=>({availableEpisodeIds:[],uncertainEpisodeIds:[]})}),
@@ -86,7 +90,7 @@ for(const resolution of [720,1080])for(const registered of [false,true])test(`ac
 });
 
 test('actual worker retains a viable older480p fallback when no better release exists',async t=>{
-  const f=await fixture(t,{registered:true,items:[release('old','[G] Example - 01 DVD 480p',[1],1)]});
+  const f=await fixture(t,{registered:true,items:[release('old','[G] Example - 01 DVD 480p',[1],3)]});
   const result=await f.run();assert.equal(result.state,'stopped_observed',JSON.stringify(result));assert.deepEqual(f.added,['old']);
 });
 
@@ -153,4 +157,24 @@ for(const mode of ['auto','manual'])for(const tag of ['English / Dutch / German 
  const f=await fixture(t,{registered:true,items:[release('multilingual','[G] Example - 01 1080p [Japanese Audio] ['+tag+']')]});
  if(mode==='manual'){const initial=f.selection.snapshot(f.requestId);const begun=f.selection.begin(f.requestId,'manual',initial.revision);const found=await f.selection.search(f.requestId);assert.equal(found.items.length,1);const inspected=await f.selection.inspect(f.requestId,found.items[0].token);assert.equal(inspected.state,'preflight');assert.equal((await f.selection.choose(f.requestId,found.items[0].token,begun.control.revision)).state,'updated');}
  const result=await f.run();assert.equal(result.state,'stopped_observed',JSON.stringify(result));assert.deepEqual(f.added,['multilingual']);await f.run();assert.deepEqual(f.added,['multilingual']);
+});
+
+for(const [name,year,seeds,pack,expected] of [
+ ['old complete selective pack','2010',12,[1,2],'pack'],
+ ['old misleading pack','2010',4,[1],null],
+ ['old healthy fallback','2010',5,null,'single'],
+ ['recent fallback','2026',3,null,'single'],
+ ['recent complete selective pack','2026',12,[1,2],'pack'],
+ ['below Auto floor','2026',2,null,null]
+])test(name,async t=>{
+ const f=await fixture(t,{completed:true,format:'TV Series',year,requested:[1],
+   items:[release('single','[G] Example - 01 WEB 1080p',[1],seeds),
+    ...(pack?[release('pack','[G] Example Complete Batch 1080p',pack,3)]:[])]});
+ let result=await f.run();
+ for(let pass=2;pass<=6&&!f.added.length&&result.nextCandidateFingerprint;pass++){
+   result=await f.run({pass,candidateOffset:result.nextCandidateOffset,candidateFingerprint:result.nextCandidateFingerprint});
+ }
+ assert.deepEqual(f.added,expected?[expected]:[],JSON.stringify([result,f.inspected]));
+ if(expected==='pack')assert.deepEqual(f.priorities,[1,0],JSON.stringify(result));
+ if(expected)assert.deepEqual(f.acquisitions.getFilePlan(result.attemptId).flatMap(file=>file.episodeIds),[1001]);
 });

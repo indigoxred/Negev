@@ -59,7 +59,7 @@ test('a single verified season remainder gets one bounded DVD pack search', asyn
       queries.push(query);
       if (query !== 'Canonical Anime 01 DVD') return { state: 'candidates', items: titles };
       assert.equal(targetEpisodeNumber, 1);
-      return { state: 'candidates', items: [{ indexerId: 9, guid: 'dvd', seeders: 1,
+      return { state: 'candidates', items: [{ indexerId: 9, guid: 'dvd', seeders: 3,
         title: 'Canonical Anime Season 1 + OVA [DVD]', evidence: 'unverified' },
         ...Array.from({ length: 49 }, (_, i) => ({ indexerId: 9, guid: `dead-${i}`,
           title: `Canonical Anime DVD Batch ${i}`, seeders: 0, evidence: 'unverified' }))] };

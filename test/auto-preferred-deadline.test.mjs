@@ -33,7 +33,7 @@ async function fixture(run){
    submitted.push(input);return{state:'stopped_observed',attemptId};}});
  const restart=()=>{acquisitions.close();requests.close();requests=openRequestLedger(dbPath);acquisitions=openAcquisitionLedger(dbPath);};
  try{await run({id,auto,worker,submitted,requests:()=>requests,restart,setClock:n=>clock=n,clock:()=>clock,prefer:()=>preferred=true,
-  unknown:()=>unknownState=true,partial:()=>partial=true,outage:()=>outage=true,lower:()=>lower=true,change:()=>changed=true,wakes:()=>wakes,
+  unknown:()=>unknownState=true,partial:()=>partial=true,online:()=>outage=false,outage:()=>outage=true,lower:()=>lower=true,change:()=>changed=true,wakes:()=>wakes,
   historical:()=>requests.updateReleasePreference(id,requests.getReleaseControl(id,clock).revision,{group:'SubsPlease',audio:'japanese',knownEpisodeIds:[101,102],createdMs:start},clock),
   complete:()=>available=[101,102]});}finally{acquisitions.close();requests.close();await rm(dir,{recursive:true,force:true});}
 }
@@ -42,7 +42,7 @@ test('Auto-Pick preserves the durable two-hour wait instead of pinning an early 
  const selected=await x.auto();assert.equal(selected.control.phase,'consumed');assert.equal(selected.control.selection,undefined);assert.equal(selected.control.preference.group,'SubsPlease');
  const wait=await x.worker()({requestId:x.id});assert.equal(wait.reason,'preferred_group_wait');assert.equal(wait.retryAtMs,start+7_200_000);assert.equal(x.submitted.length,0);
  x.setClock(start+1000);await x.auto();x.restart();assert.equal((await x.worker()({requestId:x.id})).retryAtMs,wait.retryAtMs);
- x.setClock(wait.retryAtMs);x.outage();assert.equal((await x.worker()({requestId:x.id})).state,'stopped_observed');assert.equal(x.submitted[0].candidate.guid,'other');
+ x.setClock(wait.retryAtMs);x.outage();assert.equal((await x.worker()({requestId:x.id})).reason,'release_search_unavailable');assert.equal(x.submitted.length,0);x.online();assert.equal((await x.worker()({requestId:x.id})).state,'stopped_observed');assert.equal(x.submitted[0].candidate.guid,'other');
  x.restart();x.prefer();assert.notEqual((await x.worker()({requestId:x.id})).state,'stopped_observed');assert.equal(x.submitted.length,1);
  x.complete();assert.equal((await x.worker()({requestId:x.id})).reason,'request_fully_available');
 }));

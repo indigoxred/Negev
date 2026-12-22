@@ -164,5 +164,6 @@ export async function planSeasonPartition({ input, allFiles, related, aliases,
   const chosen = new Set(mapped.plannedFiles.map(file => file.name));
   const excludedVideoNames = videos.filter(file => !chosen.has(file.name)).map(file => file.name);
   return { ...mapped, numberingEvidence: 'verified_season_partition', excludedVideoNames,
+    ...(installment.length===catalogueNumbers.size?{completeSeason:true}:{}),
     excludedSubtitleNames: exclusiveSubtitleNames(prepared.files, excludedVideoNames, [...chosen]) };
 }

@@ -191,6 +191,9 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   }
   const changed=db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control IS ?')
     .run(JSON.stringify(value),id,row.release_control).changes;
+  if(changed && recovery?.stalledAttempt && recovery.early &&
+     db.prepare("UPDATE stall_recovery SET state='manual' WHERE attempt_id=? AND state='watch' AND first_ms=?")
+       .run(recovery.stalledAttempt,recovery.stalledSince).changes!==1)throw Error('Stall changed');
   if(changed&&permission)db.prepare('UPDATE private_recovery_approvals SET control=? WHERE attempt_id=? AND version=?')
     .run(JSON.stringify(value),permission.attempt_id,permission.version);
   if (changed) releaseSupersededManualReservations(db, id, value, nowMs);

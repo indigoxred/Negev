@@ -451,6 +451,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
           ORDER BY d.id DESC LIMIT 100`).all(requestId);
         for (const {outcome,stage,count} of decisions) {
           if (stage==='policy' && outcome==='no_reported_seeders') supply.add(count===0?'zero':'unknown');
+          else if (outcome==='insufficient_seeders') supply.add('low');
           else if (outcome==='seeders_unknown') supply.add('unknown');
           else if (outcome==='outside_quality_profile') supply.add('quality');
           else if (['incompatible_audio','english_dub_only','no_english_subtitles'].includes(outcome)) supply.add('language');
@@ -471,7 +472,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         ...(state==='saved' && requestCheck==='transfer_in_progress' &&
           recovery?.owned?.some(id=>!available.has(id)) ? {alreadyAcquiring:true} : {}),
         ...(supply.size ? {supply:[...supply]} : {}),
-        ...(exhausted ? {manualRecovery:true,manualEpisodeIds,...(recovery.stalledAttempt?{stalledRecovery:true}:{})} : {}),
+        ...(exhausted ? {manualRecovery:true,manualEpisodeIds,...(recovery.stalledAttempt?{stalledRecovery:true,...(recovery.early?{earlyRecovery:true}:{})}:{})} : {}),
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
           ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true}:{}),
         ...(state === 'saved' && requestCheck === 'candidate_hash_in_use' ? { releaseConflict: true } : {}),

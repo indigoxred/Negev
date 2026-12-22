@@ -25,7 +25,7 @@ export function isTrustedProxy(value, base, apiKey, indexerId) {
 // Server-only metadata retrieval. The proxy URL is never returned to a user.
 // This does not submit a torrent to qBittorrent or prove AniDB registration.
 export async function fetchProwlarrTorrentBytes({
-  baseUrl, apiKey, query, candidate, indexerIds,
+  baseUrl, apiKey, query, candidate, minimumSeeders, indexerIds,
   fetchImpl = fetch, timeoutMs = 10_000,
 }) {
   let base;
@@ -54,6 +54,9 @@ export async function fetchProwlarrTorrentBytes({
   search.searchParams.append('indexerIds', String(candidate.indexerId));
 
   try {
+    const insufficient=n=>minimumSeeders!==undefined &&
+      (!Number.isSafeInteger(n)||n<minimumSeeders);
+    if(insufficient(candidate.seeders))return held('release_not_eligible');
     let proxyUrl = candidate.proxyUrl;
     if(candidate.proxyDescriptor!==undefined) {
       proxyUrl=resolveProxyDescriptor(candidate.proxyDescriptor,base,apiKey,candidate.indexerId);
@@ -69,6 +72,7 @@ export async function fetchProwlarrTorrentBytes({
         item.indexerId === candidate.indexerId && item.protocol === 'torrent' &&
         item.title === candidate.title && item.size === candidate.size);
       if (matches.length !== 1) return held('candidate_changed');
+      if(insufficient(matches[0].seeders))return held('release_not_eligible');
       // Prowlarr may place a torrent descriptor proxy in magnetUrl while
       // leaving downloadUrl null (observed with the installed Nyaa indexer).
       proxyUrl = matches[0].downloadUrl ?? matches[0].magnetUrl;

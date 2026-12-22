@@ -16,6 +16,11 @@ export function installStalls(db) {
     attempt_id INTEGER PRIMARY KEY REFERENCES stall_recovery(attempt_id) ON DELETE CASCADE,
     peers INTEGER NOT NULL CHECK(peers>0)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS stall_timing(
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    elapsed_ms INTEGER NOT NULL, last_valid_ms INTEGER, interruption TEXT, reset TEXT,
+    idle_peers INTEGER, interrupted_ms INTEGER
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS stall_idle_windows(
     attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
     state TEXT NOT NULL CHECK(state IN ('watch','manual')),
@@ -24,7 +29,7 @@ export function installStalls(db) {
 }
 
 // Called inside the exact completion pass transaction, never a UI telemetry read.
-export function recordEmpty(db,id,ms,sample) {
+export function recordEmpty(db,id,ms,sample,reason='missing_sample',progress=false) {
   const prior=db.prepare('SELECT * FROM stall_recovery WHERE attempt_id=?').get(id);
   if(prior?.state==='replaced')return;
   if(prior?.state==='stopping' && (!sample || sample.state==='stoppedDL'))return;
@@ -32,20 +37,36 @@ export function recordEmpty(db,id,ms,sample) {
   if(prior)db.prepare('DELETE FROM stall_confirmed_idle WHERE attempt_id=?').run(id);
   const idle=prior?null:db.prepare('SELECT * FROM stall_idle_windows WHERE attempt_id=?').get(id);
   if(idle)db.prepare('DELETE FROM stall_idle_windows WHERE attempt_id=?').run(id);
+  const last=prior??idle;
+  if(!last && sample?.state!=='stalledDL')return;
+  const clock=db.prepare('SELECT * FROM stall_timing WHERE attempt_id=?').get(id);
+  const timing=db.prepare('INSERT OR REPLACE INTO stall_timing VALUES(?,?,?,?,?,?,?)');
   if(sample?.state!=='stalledDL'||!/^[0-9a-f]{64}$/.test(sample.signature)){
     if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
+    const reset=progress || ['manifest_changed','torrent_identity_changed','handoff_prepared'].includes(reason);
+    if(!reset && last && last.state!=='stopping'){
+      db.prepare('INSERT INTO stall_idle_windows VALUES(?,?,?,?,?,?,?)')
+        .run(id,last.state,last.episode_ids,last.signature,last.first_ms,last.last_ms,last.samples);
+    }
+    timing.run(id,reset?0:clock?.elapsed_ms??0,last?.last_ms??null,reset?null:reason,
+      reset?(progress?'transfer_progress':reason):clock?.reset??null,null,ms);
     return;
   }
-  const last=prior??idle;
   const ids=db.prepare('SELECT json_group_array(episode_id ORDER BY episode_id) ids FROM acquisition_target_claims WHERE attempt_id=? AND active=1').get(id).ids;
-  const continuous=last && ids===last.episode_ids && last.signature===sample.signature && ms>=last.last_ms &&
-    ms-last.last_ms<=45*minute && last.state!=='stopping';
+  const continuous=last && ids===last.episode_ids && last.signature===sample.signature &&
+    ms>=last.last_ms && last.state!=='stopping';
   const start=continuous?last.first_ms:ms, count=continuous?last.samples+1:1;
   const state=continuous && last.state==='manual'?'manual':'watch';
-  // Persistent zero-supply peers require twice the ordinary window and
-  // another matching observation at the stop boundary.
-  const confirmed=sample.observeOnly && sample.stableIdlePeers>0 && continuous &&
-    count>=97 && ms-start>=2880*minute;
+  // Do not backfill a pre-upgrade span or count time across a lost observation.
+  const gap=continuous?ms-last.last_ms:0;
+  const elapsed=continuous && clock ? clock.elapsed_ms+
+    (!clock.interruption && gap<=5*minute ? gap:0) : 0;
+  const peers=sample.stableIdlePeers??0;
+  timing.run(id,elapsed,ms,null,last&&!continuous?'identity_or_selection_changed':
+    clock?.interruption?'resumed_after_'+clock.interruption:gap>5*minute?'observation_gap':clock?.reset??null,
+    peers,gap>5*minute?ms:clock?.interrupted_ms??null);
+  const confirmed=sample.observeOnly && peers>0 && continuous &&
+    !clock?.interruption && clock?.idle_peers===peers && gap<=5*minute && elapsed>=5*minute;
   if(sample.observeOnly && !confirmed){
     if(prior)db.prepare('DELETE FROM stall_recovery WHERE attempt_id=?').run(id);
     db.prepare('INSERT INTO stall_idle_windows VALUES(?,?,?,?,?,?,?)').run(id,state,ids,sample.signature,start,ms,count);
@@ -57,6 +78,14 @@ export function recordEmpty(db,id,ms,sample) {
     SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,?,?,NULL,NULL
     FROM acquisition_attempts a JOIN acquisition_target_claims c ON c.attempt_id=a.id
     WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,state,id);
+  // Align normal request work with the two transitions without polling
+  // or advancing any provider, registration or administrative hold.
+  if(state==='watch' && [30,60].some(n=>elapsed>=n*minute && (clock?.elapsed_ms??0)<n*minute) &&
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get()){
+    db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
+      WHERE request_id=(SELECT request_id FROM stall_recovery WHERE attempt_id=?)
+      AND state='held' AND reason='transfer_in_progress' AND next_due_ms>?`).run(ms,id,ms);
+  }
   if(confirmed)db.prepare("INSERT INTO stall_confirmed_idle VALUES(?,?)").run(id,sample.stableIdlePeers);
 }
 
@@ -64,7 +93,7 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
   installStalls(db);
   const rowById=db.prepare(`SELECT s.attempt_id attemptId,s.request_id requestId,s.episode_ids,
     (SELECT peers FROM stall_confirmed_idle WHERE attempt_id=s.attempt_id) idlePeers,
-    s.signature,s.state,a.torrent_hash hash,s.first_ms,s.last_ms,s.samples,s.stop_ms
+    (SELECT elapsed_ms FROM stall_timing WHERE attempt_id=s.attempt_id) elapsedMs,s.signature,s.state,a.torrent_hash hash,s.first_ms,s.last_ms,s.samples,s.stop_ms
     FROM stall_recovery s JOIN acquisition_attempts a ON s.attempt_id=a.id WHERE s.attempt_id=?`);
   const live=db.prepare(`SELECT a.* FROM ${LIVE_ATTEMPTS} a JOIN acquisition_starts s ON s.attempt_id=a.id
     AND s.torrent_hash=a.torrent_hash WHERE a.id=? AND a.torrent_hash=a.expected_hash
@@ -90,7 +119,7 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
   function eligible(id,ms){
     const r=read(id);
     if(!r || r.state==='replaced' || !live.get(id) || !hasTable('pure_move_completion_checks') ||
-       r.samples<49 || r.last_ms-r.first_ms<1440*minute ||
+       r.state==='watch' && (r.samples<2 || !(r.elapsedMs>=30*minute)) ||
        ms<r.last_ms || (r.state!=='stopping'&&ms-r.last_ms>5*minute))return null;
     const c=db.prepare('SELECT * FROM pure_move_completion_checks WHERE attempt_id=?').get(id);
     if(c?.state!=='held'||c.reason!=='incomplete'||c.progress_bp!==0 ||
@@ -102,11 +131,12 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
        ['pure_move_intents','handoff_intents','shoko_rescan_files','acquisition_retained_packs',
         'acquisition_bonus_files','acquisition_selection_excluded_targets','completion_checks',
         'acquisition_media_retirement_intents'].some(name=>has(name,id)))return null;
-    return r;
+    const spent=previous.all(id).length>0;
+    return {...r,probing:r.state==='watch' && r.elapsedMs<60*minute,automaticSpent:spent};
   }
-  function current(row,ms){
+  function current(row,ms,inspection=false){
     const r=eligible(row.attemptId,ms);
-    return r && row.requestId===r.requestId && row.signature===r.signature &&
+    return r && !(r.state==='watch' && ((!inspection && r.probing)||r.automaticSpent)) && row.requestId===r.requestId && row.signature===r.signature &&
       row.idlePeers===r.idlePeers && row.hash===r.hash && r.first_ms===row.first_ms && sameTargets(row.episodeIds,r.episodeIds) ? r:null;
   }
   return {
@@ -131,8 +161,8 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
       },
       offerStallChoice(row,ms){
         return transact(()=>{
-          const r=current(row,ms);
-          return !!r && r.state==='watch' && db.prepare("UPDATE stall_recovery SET state='manual' WHERE attempt_id=?").run(r.attemptId).changes===1;
+          const r=eligible(row.attemptId,ms);
+          return !!r && !r.probing && r.signature===row.signature && r.first_ms===row.first_ms && r.requestId===row.requestId && r.state==='watch' && db.prepare("UPDATE stall_recovery SET state='manual' WHERE attempt_id=?").run(r.attemptId).changes===1;
         });
       },
     }

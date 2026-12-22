@@ -48,13 +48,13 @@ test('positive bytes despite rounded zero, outages and paused states reset prolo
  const read=()=>x.acquisitions.discoveryScope(x.requestId,[99],x.clock());
  x.set({state:'stalledDL',fraction:0});
  for(const change of [{bytes:160000},{state:'checkingDL'},{state:'queuedDL'},{state:'stoppedDL'},{health:'disconnected'},{fraction:.9557}]){
-   for(let i=0;i<48;i++){await x.tick();x.advance(30)}
+   for(let i=0;i<48;i++){await x.tick();x.advance(2)}
    x.set(change);await x.tick();
    assert.equal(read().recovery,null);
    x.set({bytes:0,state:'stalledDL',health:'connected',fraction:0});x.advance();
  }
  x.restart();
- for(let i=0;i<=48;i++){await x.tick();x.advance(30)}
+ for(let i=0;i<=48;i++){await x.tick();x.advance(2)}
  await x.tick();
  assert.equal(read().recovery.attemptId,x.attemptId);
 });
@@ -64,7 +64,7 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 async function prolonged(t){
  const x=await fixture(t);
  x.set({state:'stalledDL',fraction:0});
- for(let i=0;i<48;i++){await x.tick();x.advance(30)}
+ for(let i=0;i<48;i++){await x.tick();x.advance(2)}
  await x.tick();
  const a=x.acquisitions, row=a.discoveryScope(x.requestId,[99],x.clock()).recovery;
  let posts=0;
@@ -124,7 +124,7 @@ test('active work skips discovery, eligible stall searches before offering Manua
  for(let pass=1;pass<=10;pass++)assert.equal((await process({requestId:x.requestId,pass})).reason,'transfer_in_progress');
  assert.equal(queries,0);
  x.set({state:'stalledDL',fraction:0});
- for(let i=0;i<48;i++){await x.tick();x.advance(30)}
+ for(let i=0;i<48;i++){await x.tick();x.advance(2)}
  await x.tick();
  assert.equal((await process({requestId:x.requestId})).reason,'stalled_alternatives_exhausted');
  assert.equal(queries,1);assert.equal(a.discoveryScope(x.requestId,[99],x.clock()).recovery.state,'manual');
@@ -184,6 +184,32 @@ test('real evidence gates, stopped add, restart, predecessor resumes, then one g
    x.set({state:'stoppedDL'});
    const sent=await start();
    assert.equal(starts,1,JSON.stringify(sent));await start();assert.equal(starts,1);
+   // A different alias, worker restart or search pass cannot buy another stop.
+   const {DatabaseSync}=await import('node:sqlite');
+   const {recordEmpty}=await import('../src/acquisition/stall-ledger.mjs');
+   const db=new DatabaseSync(x.dbPath);
+   try{
+     for(let i=0;i<=60;i++){
+       x.advance();
+       recordEmpty(db,result.attemptId,x.clock(),{state:'stalledDL',signature:'b'.repeat(64)});
+     }
+     db.prepare("INSERT OR REPLACE INTO pure_move_completion_checks(attempt_id,pass,state,reason,checked_ms,next_due_ms,progress_bp,transfer_state) VALUES(?,1,'held','incomplete',?,?,0,'stalled')")
+       .run(result.attemptId,x.clock(),x.clock()+60000);
+   }finally{db.close();}
+   const reopened=openAcquisitionLedger(x.dbPath);
+   try{
+     const second=reopened.discoveryScope(x.requestId,[99],x.clock()).recovery;
+     assert.equal(second?.automaticSpent,true);
+     assert.equal(reopened.beginStallStop({...second,automaticSpent:false},x.clock(),{...x.alt,checkedMs:x.clock()}),false);
+     const process=createAcquisitionRequestProcessor({readRequest:id=>x.requests.getRequest(id),now:x.clock,
+       discoveryScope:reopened.discoveryScope,offerStallChoice:reopened.offerStallChoice,
+       discoverCandidates:async()=>assert.fail(),previewCandidate:async()=>assert.fail(),
+       loadDetail:async()=>assert.fail(),submitCandidate:async()=>assert.fail()});
+     assert.equal((await process({requestId:x.requestId})).reason,'stalled_alternatives_exhausted');
+     assert.equal(reopened.discoveryScope(x.requestId,[99],x.clock()).recovery.state,'manual');
+     assert.equal(x.posts(),1);
+   }finally{reopened.close();}
+
  }finally{acquisitions.close()}
 });
 
@@ -237,9 +263,9 @@ test('intermittent empty leechers preserve elapsed observation but never permit 
  for(let i=0;i<=48;i++){
    x.set({peer:i%2?{}:idle});
    await x.tick();
-   assert.equal(read(),null);
+   if(i%2===0||i<15)assert.equal(read(),null);
    if(i===24)x.restart();
-   x.advance(30);
+   x.advance(2);
  }
  x.set({peer:{}});
  await x.tick();
@@ -306,16 +332,17 @@ test('23h59 Initial D shape survives a peer count change without conferring stop
  db.close();
 });
 
-test('persistent non-supplying peers require a double window and fresh matching checks before a verified alternative',async t=>{
+test('persistent non-supplying peers require a confirmed window and fresh matching checks before a verified alternative',async t=>{
  const x=await fixture(t),a=x.acquisitions;
  const read=()=>a.discoveryScope(x.requestId,[99],x.clock()).recovery;
  x.set({peer:idle,state:'stalledDL',fraction:0});
- for(let i=0;i<96;i++){
-   await x.tick();assert.equal(read(),null);x.advance(30);
-   if(i===70)x.restart();
+ for(let i=0;i<15;i++){
+   await x.tick();assert.equal(read(),null);x.advance(2);
+   if(i===10)x.restart();
  }
  await x.tick();
- x.advance(1);await x.tick();
+ assert.equal(read().probing,true);
+ for(let i=0;i<15;i++){x.advance(2);await x.tick();}
  const row=read();
  assert.equal(row?.idlePeers,1);
  const alt={hash:'e'.repeat(40),plannedFiles:[{name:'new.mkv',size:2000,episodeIds:[99]}],
@@ -335,4 +362,18 @@ test('persistent non-supplying peers require a double window and fresh matching 
  x.set({peer:idle});
  assert.equal(await verifyParked(row,client,a,true,x.clock,alt),true);
  assert.equal(stops,1);
+});
+
+test('short outage suspends time, restart retains only observed intervals',async t=>{
+ const x=await fixture(t);
+ const read=()=>x.acquisitions.discoveryScope(x.requestId,[99],x.clock()).recovery;
+ x.set({state:'stalledDL',fraction:0});
+ await x.tick();for(let i=0;i<15;i++){x.advance(2);await x.tick();}
+ assert.equal(read()?.probing,true);
+ x.set({health:'disconnected'});x.advance(1);await x.tick();
+ assert.equal(read(),null);
+ x.restart();x.set({health:'connected'});x.advance(2);await x.tick();
+ assert.equal(read()?.probing,true);
+ for(let i=0;i<15;i++){x.advance(2);await x.tick();}assert.equal(read()?.probing,false);
+ x.set({bytes:1});x.advance();await x.tick();assert.equal(read(),null);
 });

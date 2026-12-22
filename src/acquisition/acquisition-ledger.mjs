@@ -846,7 +846,7 @@ export function openAcquisitionLedger(dbPath) {
       if(!validId(requestId))return false;
       return !!db.prepare(`SELECT 1 FROM stall_recovery s JOIN acquisition_target_claims c
         ON c.attempt_id=coalesce(s.successor,s.attempt_id) AND c.active=1
-        WHERE s.request_id=? AND (s.state!='watch' OR s.last_ms-s.first_ms>=86400000)
+        WHERE s.request_id=? AND (s.state!='watch' OR s.last_ms-s.first_ms>=1800000)
         AND c.episode_id IN (SELECT value FROM json_each(?))`).get(requestId,JSON.stringify(ids));
     },
     discoveryScope(requestId,ids,ms) {
@@ -856,12 +856,14 @@ export function openAcquisitionLedger(dbPath) {
         const aid=busyTarget.get(request.anidb_id,id)?.attempt_id;
         if(!aid || !stalls.live(aid) || replacementClaim(aid,request.anidb_id,id,requestId))continue;
         const row=stalls.eligible(aid,ms);
-        if(row?.requestId===requestId && row.episodeIds.every(target=>ids.includes(target)))
+        if(row?.requestId===requestId && row.episodeIds.every(target=>ids.includes(target))){
           recoveryRows.set(aid,row);
+          owned.push(id);
+        }
         else owned.push(id);
       }
       const recovery=[...recoveryRows.values()].sort((a,b)=>a.first_ms-b.first_ms)[0]??null;
-      return {owned,recovery};
+      return {owned:owned.filter(id=>!recovery?.episodeIds.includes(id)),recovery};
     },
     operations:ops,
     ...bonuses,
@@ -1078,7 +1080,7 @@ export function openAcquisitionLedger(dbPath) {
           continue;
         }
         if (!own && recovery && active?.attempt_id===recovery.attemptId &&
-            recovery.requestId===requestId && recovery.episodeIds.includes(id) && stalls.current(recovery,nowMs)) continue;
+            recovery.requestId===requestId && recovery.episodeIds.includes(id) && stalls.current(recovery,nowMs,true)) continue;
         // A finalized claim can reach the fresh absence gate; it still owns
         // the episode until a strictly verified replacement is reserved.
         if (active && !own && replacementClaim(active.attempt_id, request.anidb_id, id, requestId)) continue;

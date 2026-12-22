@@ -356,7 +356,7 @@ export function createRequestController({ api, byId, element, message, posterIma
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');
           const recovery = item.releaseSelection?.mode==='auto' && item.releaseSelection.phase==='consumed';
-          const choices = recovery ? [['manual','Manual Pick']] : item.releaseSelection?.reselectionRequired
+          const choices = recovery ? [['manual',item.progress.earlyRecovery?'Try another release':'Manual Pick']] : item.releaseSelection?.reselectionRequired
             ? [['manual','Choose remaining episodes']]
             : item.releaseSelection?.mode === 'manual' && item.releaseSelection?.phase === 'consumed'
               ? [['manual','Choose another release'],['auto','Auto-Pick remaining episodes']]
@@ -373,8 +373,8 @@ export function createRequestController({ api, byId, element, message, posterIma
             const labels = item.progress.manualEpisodeIds?.map(id =>
               item.episodeLabels?.[id] || item.episodeNames?.[id] || (item.kind==='movie' ? 'Film' : 'Episode ID '+id));
             const targets = labels?.length ? labels.slice(0,4).join(', ')+(labels.length>4?' and '+(labels.length-4)+' more':'')+': ' : '';
-            const why = item.progress.stalledRecovery
-              ? 'The download stalled and Auto-Pick found no safe alternative. The original is preserved.'
+            const why = item.progress.earlyRecovery ? 'No data received yet. You can choose another release or let Auto-Pick keep checking.' : item.progress.stalledRecovery
+              ? 'No viable automatic release. The stalled download is preserved.'
               : 'Auto-Pick hasn’t found a suitable release yet.';
             const explanation=element('div',undefined,'request-recovery');
             explanation.append(element('small',targets+why+' Manual Pick applies only to these targets. Auto-Pick stays on for the rest.'));

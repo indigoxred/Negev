@@ -65,7 +65,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // Server-side controlled-acquisition boundary. The caller must have chosen
 // the release and exact episode subset; a title match alone cannot do that.
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
-export async function submitMissingCandidate({ request, recovery, candidate, detail, episodeIds,
+export async function submitMissingCandidate({ request, recovery, candidate, minimumSeeders, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership, readSharedBonusOwnership,
   readRegisteredIdentity, inspectCorrespondence,
@@ -172,7 +172,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, det
     }
   }
   const prepared = await prepareStoppedCandidate({ ...prowlarr,
-    query: selectedQuery, candidate, saveRoot: qbittorrent.saveRoot });
+    query: selectedQuery, candidate, minimumSeeders, saveRoot: qbittorrent.saveRoot });
   if (prepared.state !== 'prepared_stopped') return inspectionResult(prepared);
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
     files: [] })) {

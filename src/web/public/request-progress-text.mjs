@@ -1,5 +1,5 @@
 export function supplyExplanation(progress) {
-  const labels = { zero:'zero seeders reported', unknown:'seed counts unavailable',
+  const labels = { low:'too few reported seeders for Auto-Pick', zero:'zero seeders reported', unknown:'seed counts unavailable',
     quality:'outside the quality profile', language:'audio or subtitle mismatch',
     installment:'different title or installment', ambiguous:'ambiguous episode selection',
     policy:'excluded release group', verification:'file verification failed' };
