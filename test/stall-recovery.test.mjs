@@ -398,6 +398,9 @@ test('a peer transition on each threshold defers the wake until stable evidence,
    observe(threshold,1);
    assert.equal(due(),99999999);
    assert.equal(db.prepare('SELECT COUNT(*) n FROM stall_recovery').get().n,0);
+   // A request turn that ran while the row was parked could only report
+   // transfer_in_progress. It did not use the threshold wake.
+   db.prepare('UPDATE acquisition_request_checks SET checked_ms=?').run(threshold*60000+2000);
    observe(threshold+1,1);
    assert.equal(due(),(threshold+1)*60000);
    db.prepare('UPDATE acquisition_request_checks SET checked_ms=?,next_due_ms=99999999').run((threshold+1)*60000);
