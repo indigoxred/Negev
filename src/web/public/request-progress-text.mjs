@@ -4,7 +4,10 @@ export function supplyExplanation(progress) {
     installment:'different title or installment', ambiguous:'ambiguous episode selection',
     policy:'excluded release group', verification:'file verification failed' };
   const reasons=progress?.supply?.map(key=>labels[key]).filter(Boolean);
-  return reasons?.length ? 'Last search: '+reasons.join(', ')+'.' : '';
+  if (!reasons?.length) return '';
+  // Rejections are recorded for a search, before matching the requested
+  // episode. Never present them as evidence about a recovery target.
+  return 'Some listings were skipped in the last search ('+reasons.join(', ')+').';
 }
 
 function scheduleDay(now, zone) {
