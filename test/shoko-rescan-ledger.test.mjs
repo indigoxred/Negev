@@ -600,3 +600,31 @@ test('covered recognition reviews yield without rewriting history, closing attri
   assert.equal(ledger.listReviewNeeded().length,1);
  }finally{ledger.close();d.close();await x.close();}
 });
+
+test('long-running pending imports back off only with complete, newer same-file proof', async () => {
+  const x = await fixture(), d = new DatabaseSync(x.dbPath);
+  const {attemptId} = x;
+  let missing, verifiedAtMs = 500000;
+  const ledger = openShokoRescanLedger(x.dbPath, {currentProof:({fileId,episodeId}) =>
+    fileId === episodeId && fileId !== missing ? {state:'available',verifiedAtMs} : null});
+  try {
+    for (const f of x.files) ledger.observeFile({attemptId,fileName:f.name,fileId:f.episodeIds[0],nowMs:300210});
+    d.exec("UPDATE shoko_rescan_files SET status=CASE WHEN file_id=1002 THEN 'dispatched' ELSE 'linked' END");
+    ledger.recordObservation({attemptId,state:'awaiting_shoko',reason:'shoko_processing',nowMs:600000});
+    const wait = (nowMs, pendingProcessing=true) => {
+      ledger.delayAttempt({attemptId,nowMs,nextDueMs:nowMs+60000,pendingProcessing});
+      return d.prepare('SELECT next_due_ms FROM shoko_rescan_attempts WHERE attempt_id=?').get(attemptId).next_due_ms-nowMs;
+    };
+    assert.equal(wait(700000),60000);
+    const old = 90000000;
+    assert.equal(wait(old,false),60000);
+    missing=1002;assert.equal(wait(old),60000);
+    missing=1003;assert.equal(wait(old),60000);
+    missing=null;verifiedAtMs=300210;assert.equal(wait(old),60000);
+    verifiedAtMs=500000;
+    assert.equal(wait(old),3600000);
+    assert.equal(ledger.getAttemptStatus(attemptId),'pending');
+    d.exec("UPDATE shoko_rescan_files SET status='observed' WHERE file_id=1002");
+    assert.equal(wait(old),60000);
+  } finally { ledger.close();d.close();await x.close(); }
+});
