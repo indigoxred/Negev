@@ -1,4 +1,4 @@
-import { supplyExplanation, requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition,
+import { requestPresentation, requestNeedsReleaseChoice, requestHasPendingAcquisition,
   requestCanEditReleasePreference, requestCanAutoPickFutureEpisodes } from './request-progress-text.mjs';
 import { preparationPresentation, requestFailureMessage } from './request-feedback.mjs';
 import { watchingNextAirLabel } from './episode-schedule.mjs';
@@ -375,7 +375,7 @@ export function createRequestController({ api, byId, element, message, posterIma
             const targets = labels?.length ? labels.slice(0,4).join(', ')+(labels.length>4?' and '+(labels.length-4)+' more':'')+': ' : '';
             const why = item.progress.stalledRecovery
               ? 'The download stalled and Auto-Pick found no safe alternative. The original is preserved.'
-              : supplyExplanation(item.progress) || 'Auto-Pick hasn’t found a suitable release yet.';
+              : 'Auto-Pick hasn’t found a suitable release yet.';
             const explanation=element('div',undefined,'request-recovery');
             explanation.append(element('small',targets+why+' Manual Pick applies only to these targets. Auto-Pick stays on for the rest.'));
             if (labels?.length>4) {

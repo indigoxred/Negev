@@ -165,3 +165,14 @@ test('private file and AniDB checks stay distinct from public playback', () => {
     note: 'Negev will check again.', group: 'active',
   });
 });
+
+test('a search-wide rejection cannot be attributed to the one missing episode', () => {
+  const progress = { ...base, waitingForRelease:true, manualRecovery:true,
+    manualEpisodeIds:[12], supply:['zero'] };
+  const result = requestPresentation(progress,'series');
+  assert.equal(result.stage,'Watching for a suitable release');
+  assert.match(result.detail,/Some listings were skipped in the last search/);
+  assert.match(result.detail,/Auto-Pick will keep checking/);
+  const general = requestPresentation({...base,waitingForRelease:true,supply:['zero']},'series');
+  assert.match(general.detail,/Some listings.*zero seeders reported/);
+});
