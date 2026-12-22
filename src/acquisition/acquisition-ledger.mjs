@@ -844,7 +844,11 @@ export function openAcquisitionLedger(dbPath) {
     },
     isStallScope(requestId,ids) {
       if(!validId(requestId))return false;
-      return !!db.prepare(`SELECT 1 FROM stall_recovery s JOIN acquisition_target_claims c
+      return !!db.prepare(`SELECT 1 FROM (
+        SELECT request_id,attempt_id,successor,state,last_ms,first_ms FROM stall_recovery
+        UNION ALL SELECT request_id,w.attempt_id,NULL,w.state,w.last_ms,w.first_ms
+          FROM stall_idle_windows w JOIN acquisition_attempts a ON a.id=w.attempt_id
+        ) s JOIN acquisition_target_claims c
         ON c.attempt_id=coalesce(s.successor,s.attempt_id) AND c.active=1
         WHERE s.request_id=? AND (s.state!='watch' OR s.last_ms-s.first_ms>=1800000)
         AND c.episode_id IN (SELECT value FROM json_each(?))`).get(requestId,JSON.stringify(ids));

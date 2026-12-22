@@ -409,3 +409,33 @@ test('a peer transition on each threshold defers the wake until stable evidence,
    next=threshold+4;
  }
 });
+
+test('a later missed opportunity retries after stability, backs off across reinitialization and ignores unrelated holds',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {installStalls,recordEmpty}=await import('../src/acquisition/stall-ledger.mjs');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec(`CREATE TABLE acquisition_attempts(id INTEGER PRIMARY KEY,request_id INTEGER);
+   INSERT INTO acquisition_attempts VALUES(592,373);
+   CREATE TABLE acquisition_target_claims(attempt_id,episode_id,active);
+   INSERT INTO acquisition_target_claims VALUES(592,6988,1),(592,6989,1);
+   CREATE TABLE acquisition_request_checks(request_id,state,reason,checked_ms,next_due_ms);
+   INSERT INTO acquisition_request_checks VALUES(373,'held','transfer_in_progress',1,99999999)`);
+ installStalls(db);
+ const due=()=>db.prepare('SELECT next_due_ms due FROM acquisition_request_checks').get().due;
+ const observe=(n,peers=0)=>recordEmpty(db,592,n*60000,{signature:'a'.repeat(64),state:'stalledDL',observeOnly:peers>0,stableIdlePeers:peers});
+
+ const finish=(n,reason='transfer_in_progress')=>db.prepare("UPDATE acquisition_request_checks SET checked_ms=?,next_due_ms=?,reason=?").run(n*60000,(n+30)*60000,reason);
+ for(let i=0;i<=60;i++){observe(i);if(i===30)finish(31);}
+ assert.equal(due(),60*60000);
+ observe(61,2);finish(61);
+ installStalls(db);observe(62,2);
+ assert.equal(due(),62*60000);
+ finish(63,'stall_predecessor_changed');
+ observe(64);assert.equal(due(),93*60000);
+ observe(65);assert.equal(due(),65*60000);
+ finish(66,'stall_import_unverified');
+ for(let n=66;n<70;n++){installStalls(db);observe(n);assert.equal(due(),96*60000);}
+ observe(70);assert.equal(due(),70*60000);
+ finish(71,'target_busy');observe(75);assert.equal(due(),101*60000);
+});

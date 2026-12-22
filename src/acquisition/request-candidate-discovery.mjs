@@ -202,12 +202,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           outcome, details });
       } catch { /* Diagnostics cannot change a search outcome. */ }
     }
+    const watchKey=!interactive && request.monitorFuture && !request.preview ?
+      JSON.stringify([requestId,request.episodeIds,searchTargetEpisodeId,searchTargetEpisodeIds]) : null;
+    const emptyBuckets=[];
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
       const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit]);
       const saved = queryCache.get(cacheKey);
-      const cached = saved && saved.until > now();
+      // A watch can traverse many result windows before the next check.
+      // Share a negative only inside its normal five-minute listing lifetime.
+      const cached = saved && saved.until > now() &&
+        (saved.result.items.length || (watchKey && saved.watchKey===watchKey) ||
+          now()-saved.queriedMs<20_000);
       let queriedMs;
       try {
         if (cached) {
@@ -246,9 +253,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         refinedKeys.add(`${item.indexerId}:${item.guid}`);
       }
       for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
-      queryCache.set(cacheKey, { result, anidbId: request.anidbId, queriedMs,
-        until: cached ? saved.until :
-          now() + (result.items.length ? 300_000 : 20_000) });
+      if(!cached)queryCache.set(cacheKey,{result,anidbId:request.anidbId,queriedMs,
+        until:now()+(result.items.length?300_000:20_000)});
+      if(!result.items.length && watchKey)emptyBuckets.push(queryCache.get(cacheKey));
       while (queryCache.size > 64) queryCache.delete(queryCache.keys().next().value);
       // Preserve which bucket answered the exact missing-episode query. This
       // is ordering evidence only; stopped metainfo and identity checks still
@@ -283,6 +290,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (successful === 0) {
       reportSearch('release_search_unavailable', 0);
       return held('release_search_unavailable');
+    }
+    // A wholly empty search can release unsent reservations. Keep its
+    // short lifetime. Only extend empty aliases in a populated, complete
+    // watch sweep, without sliding expiry on each continuation.
+    if(matchingKeys.size && watchKey && successful===queries.length){
+      for(const entry of emptyBuckets){
+        entry.watchKey=watchKey;
+        entry.until=entry.queriedMs+300_000;
+      }
     }
     // Aggregate before applying the cap: a later bucket can correct evidence
     // even when its copy would fall outside the first 50 visible releases.

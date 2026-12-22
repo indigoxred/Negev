@@ -29,7 +29,29 @@ export function installStalls(db) {
     attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
     state TEXT NOT NULL CHECK(state IN ('watch','manual')),
     episode_ids TEXT NOT NULL, signature TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, samples INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS stall_retry(
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    first_ms INTEGER NOT NULL, wake_ms INTEGER NOT NULL, retries INTEGER NOT NULL
   ) STRICT`);
+}
+
+function wakeRecovery(db,id,start,threshold,ms){
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get())return;
+  const last=db.prepare('SELECT coalesce(r.wake_ms,0) wake_ms,coalesce(r.retries,0) retries FROM stall_wake LEFT JOIN stall_retry r USING(attempt_id,first_ms) WHERE attempt_id=? AND first_ms=? AND threshold_ms>=?').get(id,start,threshold);
+  if(last && threshold<60*minute)return;
+  // Retry a later transient result only. Never revive a claimed queue row.
+  const retry=last ? Math.min(5,last.retries+1) : 0;
+  const delay=last ? Math.min(15,2**last.retries)*minute : 0;
+  const wake=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
+    WHERE request_id=(SELECT request_id FROM acquisition_attempts WHERE id=?)
+    AND state='held' AND reason IN ('transfer_in_progress','stall_predecessor_changed','stall_import_unverified')
+    AND next_due_ms>? AND (?=0 OR (checked_ms>? AND checked_ms<=?))`)
+    .run(ms,id,ms,retry,last?.wake_ms??0,ms-delay);
+  if(wake.changes===1){
+    db.prepare('INSERT OR REPLACE INTO stall_wake VALUES(?,?,?)').run(id,start,threshold);
+    db.prepare('INSERT OR REPLACE INTO stall_retry VALUES(?,?,?,?)').run(id,start,ms,retry);
+  }
 }
 
 // Called inside the exact completion pass transaction, never a UI telemetry read.
@@ -85,14 +107,7 @@ export function recordEmpty(db,id,ms,sample,reason='missing_sample',progress=fal
   // A request check during peer churn cannot search. Remember only actual
   // wake-ups. Give each threshold one opportunity once evidence is stable.
   const threshold=elapsed>=60*minute?60*minute:30*minute;
-  if(state==='watch' && elapsed>=threshold &&
-     !db.prepare('SELECT 1 FROM stall_wake WHERE attempt_id=? AND first_ms=? AND threshold_ms>=?').get(id,start,threshold) &&
-     db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get()){
-    const wake=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
-      WHERE request_id=(SELECT request_id FROM stall_recovery WHERE attempt_id=?)
-      AND state='held' AND reason='transfer_in_progress' AND next_due_ms>?`).run(ms,id,ms);
-    if(wake.changes===1)db.prepare('INSERT OR REPLACE INTO stall_wake VALUES(?,?,?)').run(id,start,threshold);
-  }
+  if(state==='watch' && elapsed>=threshold)wakeRecovery(db,id,start,threshold,ms);
   if(confirmed)db.prepare("INSERT INTO stall_confirmed_idle VALUES(?,?)").run(id,sample.stableIdlePeers);
 }
 

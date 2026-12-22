@@ -1,3 +1,4 @@
+const clipVariants=['Opening.Theme.TV.Size','Ending.Credits.Alternate','OP.Creditless','Textless.Opening.TV.Version','Opening.Theme.Song.TV.Size','Ending.No.Credits','NCED.2.TV.Size','Promotional.Video.2','OP2.Clean','PV.01'];
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {previewRequestCandidate} from '../src/acquisition/request-candidate-preflight.mjs';
@@ -249,7 +250,7 @@ test('generic caption requires a verified run of matching published episodes and
  assert.equal((await run(prior)).state,'preflight');
  for(const rows of [[],prior.slice(1),prior.map(s=>s.replace('Team','Other')),prior.map(s=>s.replace('14','15')),prior.map(s=>s.replace('Tree','Soup'))])
    assert.equal((await run(rows)).state,'held');
- for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version']){
+ for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version',...clipVariants]){
    const result=await run(prior,{prepare:input(label,filename(16,text)).prepare,loadDetail:async args=>{
      const d=await opts.loadDetail(args);
      if(args.anidbId===41)d.episodes[2].title='Operation Search for the Eldest Son';
@@ -308,7 +309,7 @@ test('consecutive placeholders allow verified history and independent exact pred
  assert.equal((await run('Next.Caption',204,{readCourHistory:()=>prior.slice(1)})).state,'held');
  assert.equal((await run('Next.Caption',204,{readCourHistory:()=>prior.map(f=>f.replace('Team','Other'))})).state,'held');
  assert.equal((await run('Next.Caption',204,{offlineLookup:input().offlineLookup})).state,'held');
- for(const t of ['Fresh.Caption','Example.Opening.Credits','Example.Small.Tree','Find.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version'])
+ for(const t of ['Fresh.Caption','Example.Opening.Credits','Example.Small.Tree','Find.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version',...clipVariants])
   assert.equal((await run(t)).state,'held',t);
 });
 
@@ -362,7 +363,7 @@ test('continuous selective pack rechecks after priority interruption and restart
  assert.deepEqual(x.files.map(f=>f.priority),[1,0,1,0,0,0,0,0,0,0,0,1]);
 });
 
-for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version']){
+for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version',...clipVariants]){
  test('recheck blocks a stale stopped reservation at Start for '+text,async t=>{
    const label='[Team] Example Family S02E16 1080p (Another Family, Multi-Subs)';
    const filename=n=>'Example.Family.S02E'+n+'.1080p.JPN.AAC2.0.H.264.MSubs-Team.mkv';
@@ -383,7 +384,8 @@ for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.
    const result=await x.start({loadDetail,releaseQueries:async args=>args.anidbId===42?
      [title,'Another Family (2026 2 Cour)','Example: Family (2026 2 Cour)']:opts.releaseQueries(args),
      offlineLookup:async()=>({status:204}),readRelatedTitles:opts.readRelatedTitles});
-   assert.equal(x.state.starts,0,JSON.stringify(result));assert.equal(result.reason,'related_installment_mismatch');
+   assert.equal(x.state.starts,0,JSON.stringify(result));
+   assert.equal(result.reason,clipVariants.slice(6).includes(text)?'file_wrong_identity':'related_installment_mismatch');
  });
 }
 

@@ -228,6 +228,9 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
       if (!validId(attemptId)) throw new TypeError('Invalid rescan attempt');
       return Boolean(eligible.get(attemptId));
     },
+    hasExactPublicationProof(attemptId,anidbId){
+      return hasFileProof(attemptId,anidbId,0,true);
+    },
     getAttemptStatus(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid rescan attempt');
       return attemptStatus.get(attemptId)?.status ?? null;

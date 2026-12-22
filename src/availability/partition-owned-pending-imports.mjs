@@ -22,7 +22,7 @@ const folderRelative = (value) => typeof value === 'string' &&
 // continue to hold. This is attribution, not proof of Shoko import or Plex.
 export function partitionOwnedPendingImports({ diskFiles, shokoPage,
   managedFolderId, getHandoff, getPureMove, target, ownedSubtree = '',
-  maxEntries = 256, nowMs = Date.now() } = {}) {
+  settled, maxEntries = 256, nowMs = Date.now() } = {}) {
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 ||
       maxEntries > 1_000 || !Array.isArray(diskFiles) ||
       diskFiles.length > maxEntries ||
@@ -101,6 +101,19 @@ export function partitionOwnedPendingImports({ diskFiles, shokoPage,
         video.episodeIds.some((id) => !validId(id)))) {
         return held('pending_handoff_unverified');
       }
+    }
+    // Require proof for every surviving path. An overlapping target, an
+    // unexplained extra file or even one remaining Shoko import row vetoes it.
+    const base=subtreePrefix+prefix+'/';
+    if(!handoff && settled && files.every(f=>settled.has(f.relativePath) &&
+       expected.some(e=>base+e.name===f.relativePath&&e.size===f.size)) &&
+       !videos.some(v=>v.episodeIds.some(id=>target.episodeIds.includes(id))) &&
+       !shokoPage.List.some(row=>row.Locations?.some(l=>folderRelative(l.RelativePath)?.startsWith(base)))){
+      for(const f of files){
+        excludedPaths.add(f.relativePath);
+        unrelatedPendingKeys.push(managedFolderId+':'+f.relativePath);
+      }
+      continue;
     }
     const actual = new Map(files.map((file) => [file.relativePath, file]));
     if (actual.size !== expected.length || files.length !== expected.length ||

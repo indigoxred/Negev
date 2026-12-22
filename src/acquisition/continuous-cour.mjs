@@ -239,8 +239,13 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
     .filter(t=>t&&!generic.test(t)).map(key));
   const variants=t=>[key(t),...(prefix?.length>=4 && t.startsWith(prefix+' ')?[key(t.slice(prefix.length+1))]:[])];
   // Classify the entire caption, never an ordinary title containing these words.
-  const credits=/^(?:(?:non ?credit(?:ed)?|creditless|textless|clean) )?(?:opening|ending|credits?|ncop|nced|op|ed)(?: (?:credits?|theme(?: song)?|song|sequence|animation))?(?: (?:version|ver|v)(?: (?:one|two|three|four|[a-z]|[0-9]+))?)?$/;
-  const isCredits=t=>credits.test(t)||Boolean(prefix&&t.startsWith(prefix+' ')&&credits.test(t.slice(prefix.length+1)));
+  const clip=t=>{
+    const tokens=t.split(' ');
+    const kind=/^(?:opening|ending|credits?|ncop|nced|op|ed|pv|promo|promotional|teaser|trailer|commercial|cm)(?:[0-9]+)?$/;
+    const qualifier=/^(?:non|no|credited|creditless|textless|clean|tv|size|theme|song|sequence|animation|video|alternate|alternative|short|full|version|ver|v|one|two|three|four|[a-z]|v?[0-9]+)$/;
+    return tokens.some(word=>kind.test(word)) && tokens.every(word=>kind.test(word)||qualifier.test(word));
+  };
+  const isCredits=t=>clip(t)||Boolean(prefix&&t.startsWith(prefix+' ')&&clip(t.slice(prefix.length+1)));
   const bonus=/\b(movie|ova|ona|recap|special|episode|part|season|cour|edition|cut|preview|trailer|summary)\b/;
   let continuity=false;
   const captions=[hint.episodeTitle,pos.episodeTitle].filter(Boolean);

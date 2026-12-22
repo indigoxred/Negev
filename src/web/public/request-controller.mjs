@@ -352,6 +352,11 @@ export function createRequestController({ api, byId, element, message, posterIma
               'Cancellation is unavailable once release processing starts, even before a download begins.', 'muted'));
           details.append(cancellationInfo);
         }
+        if (!item.ownershipUncertain && !item.metadataHidden && item.progress?.stallWait) {
+          details.append(element('small',item.progress.stallWait==='import'
+            ? 'Checking for a possible import before switching releases. Negev will retry automatically.'
+            : 'The current download changed during verification. Negev will check again before switching.', 'muted'));
+        }
         if (!item.ownershipUncertain && !item.metadataHidden && state.releaseSearch && requestNeedsReleaseChoice(item) &&
             (state.user?.role === 'admin' || item.requesterId === state.user?.id)) {
           const tools=element('div',undefined,'release-search-actions');

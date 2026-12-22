@@ -457,15 +457,17 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   if(recovery && (legacyCopy || packGroup || sharedPlan || recovery.hash===prepared.expected.hash ||
     recovery.requestId!==request.id || selectedEpisodeIds.length!==recovery.episodeIds.length ||
     selectedEpisodeIds.some(id=>!recovery.episodeIds.includes(id))))return held('target_busy');
+  let parkCause=40;
   const park=!recovery ? undefined : async alternative=>{
     if(await checkParkedChain(ledger,recovery.attemptId,qbittorrent))return null;
-    return await verifyParked(recovery,qbittorrent,ledger,true,now,alternative)?recovery:null;
+    return await verifyParked(recovery,qbittorrent,ledger,true,now,alternative,n=>{parkCause=n;})?recovery:null;
   };
   // Once reservation begins, held outcomes cannot release a quality fallback.
   beforeReservation = false;
   const reserved = await reserveMissingTargets({ request, candidate, episodeIds: selectedEpisodeIds, activeEpisodeIds,
     preparedHash:prepared.expected.hash,plannedFiles:selectedFiles,unsentReplacements,claimPreparedTorrent:true,
     readEvidence, readPublicCoverage, publicLibraryIds, ledger, firstTimePolicy, now, park, beforeReserve, authorizeRequest });
+  if(reserved.reason==='stall_predecessor_changed')return {...reserved,safetyPhase:1,safetyCause:parkCause};
   if (!['reserved', 'existing'].includes(reserved.state)) return reserved.reason === 'import_activity_unverified'
     ? {...reserved, safetyPhase: 1} : reserved;
   // Once the stopped torrent is recorded, start/completion workers own it.
