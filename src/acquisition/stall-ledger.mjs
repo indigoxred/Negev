@@ -16,6 +16,10 @@ export function installStalls(db) {
     attempt_id INTEGER PRIMARY KEY REFERENCES stall_recovery(attempt_id) ON DELETE CASCADE,
     peers INTEGER NOT NULL CHECK(peers>0)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS stall_wake(
+    attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    first_ms INTEGER NOT NULL, threshold_ms INTEGER NOT NULL
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS stall_timing(
     attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
     elapsed_ms INTEGER NOT NULL, last_valid_ms INTEGER, interruption TEXT, reset TEXT,
@@ -78,13 +82,16 @@ export function recordEmpty(db,id,ms,sample,reason='missing_sample',progress=fal
     SELECT a.id,a.request_id,json_group_array(c.episode_id ORDER BY c.episode_id),?,?,?,?,?,NULL,NULL
     FROM acquisition_attempts a JOIN acquisition_target_claims c ON c.attempt_id=a.id
     WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,state,id);
-  // Align normal request work with the two transitions without polling
-  // or advancing any provider, registration or administrative hold.
-  if(state==='watch' && [30,60].some(n=>elapsed>=n*minute && (clock?.elapsed_ms??0)<n*minute) &&
-      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get()){
-    db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
+  // A request check during peer churn cannot search. Remember only actual
+  // wake-ups. Give each threshold one opportunity once evidence is stable.
+  const threshold=elapsed>=60*minute?60*minute:30*minute;
+  if(state==='watch' && elapsed>=threshold &&
+     !db.prepare('SELECT 1 FROM stall_wake WHERE attempt_id=? AND first_ms=? AND threshold_ms>=?').get(id,start,threshold) &&
+     db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get()){
+    const wake=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
       WHERE request_id=(SELECT request_id FROM stall_recovery WHERE attempt_id=?)
       AND state='held' AND reason='transfer_in_progress' AND next_due_ms>?`).run(ms,id,ms);
+    if(wake.changes===1)db.prepare('INSERT OR REPLACE INTO stall_wake VALUES(?,?,?)').run(id,start,threshold);
   }
   if(confirmed)db.prepare("INSERT INTO stall_confirmed_idle VALUES(?,?)").run(id,sample.stableIdlePeers);
 }
