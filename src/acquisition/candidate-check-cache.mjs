@@ -5,7 +5,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
 const packBudgetRevision = 'completed-pack-capacity-v1';
 const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
-const titleEvidenceRevision = 9;
+const titleEvidenceRevision = 10;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
@@ -111,6 +111,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         counts.push(season,episode,Number.isSafeInteger(candidate.targetEpisodeId)?candidate.targetEpisodeId:0,
           stage==='inspection' && Number.isSafeInteger(details[8])?details[8]:0);
       }
+      if(stage==='inspection' && counts.length===18 && details.length===11)
+        counts.push(...details.slice(9).map(n=>Number.isSafeInteger(n)&&n>=0?n:null));
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
       pruneDecisions.run();

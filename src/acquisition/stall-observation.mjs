@@ -80,7 +80,7 @@ export async function connected(base,headers,fetchImpl,timeoutMs) {
   } catch { return false; }
 }
 
-export async function verifyParked(row,client,ledger,allowStop=false,now=Date.now,alternative) {
+export async function verifyParked(row,client,ledger,allowStop=false,now=Date.now,alternative,diagnostic=()=>{}) {
   const {observeTorrentCompletion}=await import('./qbittorrent-observation.mjs');
   const {baseUrl,sessionId,fetchImpl=fetch,saveRoot}=client;
   const expected={hash:row.hash,category:'negev',savePath:stagingSavePath(row.hash,{saveRoot})};
@@ -88,21 +88,24 @@ export async function verifyParked(row,client,ledger,allowStop=false,now=Date.no
     let sample;
     await observeTorrentCompletion({baseUrl,sessionId,fetchImpl,expected,
       stallSelection:ledger.getTorrentSelection(row.attemptId),onEmpty:value=>{sample=value;}});
-    if(!sample || sample.signature!==row.signature)return null;
+    if(!sample || sample.signature!==row.signature){diagnostic(sample?42:41);return null;}
     // Never let a newly arriving peer or a changing population authorize a stop.
-    if(sample.observeOnly && !(row.idlePeers>0 && row.idlePeers===sample.stableIdlePeers))return null;
+    if(sample.observeOnly && !(row.idlePeers>0 && row.idlePeers===sample.stableIdlePeers)){diagnostic(43);return null;}
     return sample.state;
   };
   const state=await inspect();
   if(state==='stoppedDL') return row.state==='stopping'||row.state==='replaced';
-  if(!allowStop || state!=='stalledDL' || !ledger.beginStallStop(row,now(),alternative))return false;
+  if(!allowStop || state!=='stalledDL')return false;
+  if(!ledger.beginStallStop(row,now(),alternative)){diagnostic(44);return false;}
   try {
     const receipt=await fetchImpl(new URL('/api/v2/torrents/stop',baseUrl),{
       method:'POST',headers:{Cookie:qbittorrentSessionCookie(sessionId)},
       body:new URLSearchParams({hashes:row.hash}),redirect:'manual',signal:AbortSignal.timeout(10000)});
     await cancelResponseBody(receipt);
   } catch { /* A lost reply requires fresh confirmation, never another blind stop. */ }
-  return await inspect()==='stoppedDL';
+  const stopped=await inspect()==='stoppedDL';
+  if(!stopped)diagnostic(45);
+  return stopped;
 }
 
 export async function checkParkedChain(ledger,attemptId,client) {

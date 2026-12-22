@@ -924,6 +924,9 @@ export function createAcquisitionRequestProcessor({ readRequest,
     trace('submit', selected.candidate, outcome?.reason ?? outcome?.state ?? 'submit_unavailable',
       [selected.preview.episodeIds.length, outcome?.attemptId ?? null,
        outcome?.safetyPhase ?? null, outcome?.safetyCause ?? null, selected.preview.episodeIds[0]]);
+    // Keep the same alternative eligible after a temporary import fence.
+    // An unsuccessful safety observation is not candidate rejection.
+    if(recovery && outcome?.reason==='import_activity_unverified')return held('stall_import_unverified');
     if (outcome?.reason === 'submit_unavailable' && outcome.state === 'held') return outcome;
     if (outcome?.state === 'stopped_observed' && validId(outcome.attemptId)) {
       if(requireReleasePolicy&&!pinned)qualityInspectionRetry.resolve(request,selected.candidate);

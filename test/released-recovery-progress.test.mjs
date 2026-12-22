@@ -130,6 +130,13 @@ for (const early of [false,true]) test('early='+early+' manual stall recovery ex
   const progress=f.progress.read(requestId);
   assert.equal(progress.stalledRecovery,true);
   assert.equal(!!progress.earlyRecovery,early);
+  if(early)for(const [reason,gate] of [['stall_import_unverified','import'],['stall_predecessor_changed','transfer']]){
+    db.prepare('UPDATE acquisition_request_checks SET reason=? WHERE request_id=?').run(reason,requestId);
+    const updated=f.progress.read(requestId);
+    assert.equal(updated.stallWait,gate);
+    assert.equal(updated.earlyRecovery,true);
+    assert.deepEqual(updated.manualEpisodeIds,[1001]);
+  }
   assert.deepEqual(progress.manualEpisodeIds,[1001]);
   const picker=createReleaseSelection({requests:f.requests,now:()=>clock,
     discoverCandidates:async()=>({state:'candidates',releaseState:'airing',items:['a','b','c'].map(n=>({

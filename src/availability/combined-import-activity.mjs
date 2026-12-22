@@ -30,7 +30,11 @@ function sourceCause(read, base) {
   if (read.reason === 'unrecognized_shoko_file') return base + 3;
   if (read.reason === 'active_or_unknown_sidecar') return base + 4;
   if (read.reason === 'shoko_location_mismatch') return base + 5;
-  return base;
+  const extra=['pending_handoff_tree_changed','target_pending_import','queue_active','inventory_changed',
+    'pending_handoff_unverified','pending_shoko_identity_unverified','pending_batch_budget_exceeded',
+    'import_inventory_unverified','unrecognized_import_video','unrecognized_import_file'];
+  const index=extra.indexOf(read.reason);
+  return index<0?base:index<4?base+6+index:30+index;
 }
 
 // A quiet manual Import folder does not make a separate automated Source

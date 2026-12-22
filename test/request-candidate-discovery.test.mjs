@@ -724,3 +724,17 @@ test('first-season hints keep the exact DVD remainder query within the Auto-Pick
   assert.ok(searches.length <= 16);
   assert.equal(result.items[0]?.sourceQuery, 'Canonical Anime 01 DVD');
 });
+
+test('unchanged monitored discovery reuses empty buckets across continuations but not interactive or expired searches',async()=>{
+ let clock=1000,reads=0;
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,monitorFuture:true}),
+   loadDetail:async()=>detail,releaseQueries:()=>['Other Official Name'],pause:async()=>{},now:()=>clock,
+   searchReleases:async({query})=>{reads++;return {state:'candidates',items:query==='Canonical Anime'?
+    [{indexerId:3,guid:'one',title:'Canonical Anime - 01',seeders:10,evidence:'unverified'}]:[]};}});
+ const run=()=>discover({requestId:12,searchTargetEpisodeId:1001});
+ await run();const first=reads;assert.ok(first>0);
+ for(let i=1;i<8;i++){clock+=30000;await run();}
+ assert.equal(reads,first);
+ await discover({requestId:12,interactive:true,query:"Other Official Name"});assert.ok(reads>first);
+ const before=reads;clock+=310000;await run();assert.equal(reads,before+first);
+});

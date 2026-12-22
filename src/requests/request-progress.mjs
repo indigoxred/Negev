@@ -432,7 +432,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
       // A season can have both a private import and different, unclaimed
       // episodes. Offer recovery only for the latter after search exhaustion.
       const recovery = !reviewRequired && available.size < item.target_count &&
-        ['no_safe_release','no_release_candidates','stalled_alternatives_exhausted','release_selection_pending','transfer_in_progress'].includes(requestCheck)
+        ['no_safe_release','no_release_candidates','stalled_alternatives_exhausted','release_selection_pending','transfer_in_progress','stall_import_unverified','stall_predecessor_changed'].includes(requestCheck)
         ? readManualRecovery(db,requestId,now()) : null;
       const manualEpisodeIds = recovery?.eligible.filter(id=>!available.has(id)) ?? [];
       const exhausted = manualEpisodeIds.length && (recovery?.exhausted || requestCheck==='release_selection_pending') &&
@@ -472,6 +472,8 @@ export function openRequestProgress(dbPath, { now = Date.now,
         ...(state==='saved' && requestCheck==='transfer_in_progress' &&
           recovery?.owned?.some(id=>!available.has(id)) ? {alreadyAcquiring:true} : {}),
         ...(supply.size ? {supply:[...supply]} : {}),
+        ...(requestCheck==='stall_import_unverified'?{stallWait:'import'}:
+          requestCheck==='stall_predecessor_changed'?{stallWait:'transfer'}:{}),
         ...(exhausted ? {manualRecovery:true,manualEpisodeIds,...(recovery.stalledAttempt?{stalledRecovery:true,...(recovery.early?{earlyRecovery:true}:{})}:{})} : {}),
         ...(state==='saved'&&available.size<item.target_count&&hasAcquisitionChecks.get()&&
           ['no_safe_release','no_release_candidates'].includes(requestCheck)?{waitingForRelease:true}:{}),

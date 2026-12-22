@@ -137,6 +137,8 @@ import { refreshFirstTimeMetadata } from
 import { openAcquisitionRuntime } from '../acquisition/acquisition-runtime.mjs';
 import { readShokoEpisodeFiles } from '../availability/shoko-episode-files.mjs';
 import { readShokoImportActivity } from '../availability/shoko-import-activity.mjs';
+import {observeStallImport,createResidualVerifier} from '../availability/stall-import.mjs';
+import {readBoundedJson as readWitnessJson,cancelResponseBody as cancelWitness} from '../http/bounded-response.mjs';
 import { observeImportPair } from '../availability/combined-import-activity.mjs';
 import { importFeedState } from
   '../acquisition/import-quiet-window.mjs';
@@ -757,13 +759,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
+      const calls=[0,0];
+      const counted=i=>(...args)=>{calls[i]++;return fetchImpl(...args);};
       const reportInspection = (result, cacheHit) => {
         if (!request || request.preview) return;
         try {
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
               result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop,
-              result.episodeIds?.length===1?result.episodeIds[0]:0] });
+              result.episodeIds?.length===1?result.episodeIds[0]:0,...calls] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
@@ -786,16 +790,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
         offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
-          filename, fetchImpl })),
+          filename, fetchImpl:counted(1) })),
         readVideoExtensions: () => metadata.run(() => readShokoVideoExtensions({
-          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl })),
+          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl:counted(1) })),
         readRequest: readSelectionRequest,
         loadDetail: loadReleaseDetail, readEpisode: readCurrentEpisode, today,
         readRelatedTitles, readStoryRelations,
         releaseQueries,
         prepare: (input) => releaseMetainfo.run(() => prepareStoppedCandidate({
           baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
-          indexerIds: prowlarr.indexerIds, ...input, fetchImpl,
+          indexerIds: prowlarr.indexerIds, ...input, fetchImpl:counted(0),
         })),
       });
       if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
@@ -878,13 +882,33 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         loadPage: readAiringPage,
       }),
     });
+    const verifyBytes=createResidualVerifier({root:acquisitionImportParent,now,readFile:async fileId=>{
+      const response=await fetchImpl(new URL('/api/v3/File/'+fileId+'?include=XRefs',shokoBaseUrl),
+        {method:'GET',headers:{Authorization:'Bearer '+shokoApiKey},redirect:'manual',signal:AbortSignal.timeout(10000)});
+      if(response.status!==200){await cancelWitness(response);return null;}
+      return readWitnessJson(response,200000);
+    }});
+    const verifyResidual=async(id,disk,file)=>{
+      const attempt=acquisitions.getAttempt(id);
+      const witness=shokoRescans?.getFile(id,file.name);
+      if(!witness || !attempt || attempt.status!=='torrent_observed' ||
+         !shokoRescans.hasExactPublicationProof(id,attempt.anidbId))return false;
+      // Never hold the shared metadata slot through a large local comparison.
+      // A timeout is a hold. Only a new full observation can use the result.
+      let timer;
+      try{
+        const comparison=track(verifyBytes(disk,file,{fileId:witness.fileId,
+          anidbId:attempt.anidbId,episodeId:file.episodeIds[0]}));
+        return await Promise.race([comparison,new Promise(resolve=>{timer=setTimeout(()=>resolve(false),1500);})]);
+      }finally{clearTimeout(timer);}
+    };
     const readImportActivity = shokoImportRoot !== null &&
       shokoImportFolderId !== null ? async (withFingerprint = false, target = null) => {
         const manual = () => readShokoImportActivity({
           baseUrl: shokoBaseUrl,
           apiKey: shokoApiKey, fetchImpl, importRoot: shokoImportRoot,
           managedFolderId: shokoImportFolderId, withFingerprint,
-          settledManual: withFingerprint && target?.episodeIds?.length === 1,
+          settledManual: withFingerprint && (target?.episodeIds?.length === 1 || target?.emptyRecovery===true),
           ...(qbitSidecarObserver === null ? {} : {
             readSidecarTorrent: qbitSidecarObserver.readTorrent,
             qbitImportSavePath: qbitSidecarObserver.importSavePath }) });
@@ -893,7 +917,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           importRoot: acquisitionImportParent,
           managedFolderId: acquisitionImportFolderId, withFingerprint,
           ...(target === null ? {} : { target,
-            ownedSubtree: 'Negev',
+            ownedSubtree: 'Negev', verifyResidual,
             getHandoff: (attemptId) => handoffs.getHandoff(attemptId),
             ...(pureMoves ? { getPureMove: (attemptId) =>
               pureMoves.getIntent(attemptId) } : {}) }),
@@ -1809,22 +1833,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         // A zero-byte stopped predecessor has not consumed media. Keep the
         // original target checks and additionally fence any pending import.
         const stall=acquisitions.isStallScope(requestId,input.episodeIds);
-        const before=stall ? await readImportActivity?.(true,input) : null;
-        if(stall && (before?.state!=='quiet_observed'||!before.fingerprint))
-          return {state:'held',reason:'import_activity_unverified'};
-        const metadataCache = new Map();
-        const observation = await metadata.run(() => collectTargetScopedUncertain({ ...input,
-        publicLibraryIds, now,
-        readEpisode: target => readAcquisitionEpisode(target,'first_time',metadataCache),
-        probePublic: (target) => plexObserver.probeFirstTimeSections(target),
-        }));
-        if (observation?.state === 'busy') return { state: 'held', reason: 'metadata_reader_busy' };
-        if(stall){
-          const after=await readImportActivity(true,input);
-          if(after?.state!=='quiet_observed'||after.fingerprint!==before.fingerprint ||
-            JSON.stringify(before.unrelatedPendingKeys)!==JSON.stringify(after.unrelatedPendingKeys))
-            return {state:'held',reason:'import_activity_unverified'};
-        }
+        const inspect=async()=>{
+          const metadataCache=new Map();
+          const result=await metadata.run(()=>collectTargetScopedUncertain({...input,publicLibraryIds,now,
+            readEpisode:target=>readAcquisitionEpisode(target,'first_time',metadataCache),
+            probePublic:target=>plexObserver.probeFirstTimeSections(target)}));
+          return result?.state==='busy'?{state:'held',reason:'metadata_reader_busy'}:result;
+        };
+        const observation=stall?await observeStallImport(input,readImportActivity,inspect):await inspect();
+        if(observation?.state==='held' && ['metadata_reader_busy','import_activity_unverified'].includes(observation.reason))return observation;
         return refreshFirstTimeMetadata({ anidbId: input.anidbId,
           episodeIds: input.episodeIds, observation,
           pendingClaim: hydration.getActiveClaim(now()),
