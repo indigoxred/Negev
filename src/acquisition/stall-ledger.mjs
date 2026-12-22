@@ -80,11 +80,16 @@ export function recordEmpty(db,id,ms,sample,reason='missing_sample',progress=fal
     WHERE a.id=? AND c.active=1 GROUP BY a.id`).run(sample.signature,start,ms,count,state,id);
   // Align normal request work with the two transitions without polling
   // or advancing any provider, registration or administrative hold.
-  if(state==='watch' && [30,60].some(n=>elapsed>=n*minute && (clock?.elapsed_ms??0)<n*minute) &&
+  // A changing peer count parks the clock in stall_idle_windows. The
+  // threshold may have passed there. Catch it on the next stable sample
+  // only if the request worker has not already considered this stage.
+  const threshold=elapsed>=60*minute?60*minute:30*minute;
+  if(state==='watch' && elapsed>=threshold && (idle || clock.elapsed_ms<threshold) &&
       db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get()){
     db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
       WHERE request_id=(SELECT request_id FROM stall_recovery WHERE attempt_id=?)
-      AND state='held' AND reason='transfer_in_progress' AND next_due_ms>?`).run(ms,id,ms);
+      AND state='held' AND reason='transfer_in_progress' AND checked_ms<? AND next_due_ms>?`)
+      .run(ms,id,ms-(elapsed-threshold),ms);
   }
   if(confirmed)db.prepare("INSERT INTO stall_confirmed_idle VALUES(?,?)").run(id,sample.stableIdlePeers);
 }

@@ -377,3 +377,32 @@ test('short outage suspends time, restart retains only observed intervals',async
  for(let i=0;i<15;i++){x.advance(2);await x.tick();}assert.equal(read()?.probing,false);
  x.set({bytes:1});x.advance();await x.tick();assert.equal(read(),null);
 });
+
+test('a peer transition on each threshold defers the wake until stable evidence, once per stage',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {installStalls,recordEmpty}=await import('../src/acquisition/stall-ledger.mjs');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec(`CREATE TABLE acquisition_attempts(id INTEGER PRIMARY KEY,request_id INTEGER);
+   INSERT INTO acquisition_attempts VALUES(592,373);
+   CREATE TABLE acquisition_target_claims(attempt_id,episode_id,active);
+   INSERT INTO acquisition_target_claims VALUES(592,6988,1),(592,6989,1);
+   CREATE TABLE acquisition_request_checks(request_id,state,reason,checked_ms,next_due_ms);
+   INSERT INTO acquisition_request_checks VALUES(373,'held','transfer_in_progress',1,99999999)`);
+ installStalls(db);
+ const due=()=>db.prepare('SELECT next_due_ms due FROM acquisition_request_checks').get().due;
+ const observe=(n,peers=0)=>recordEmpty(db,592,n*60000,{signature:'a'.repeat(64),state:'stalledDL',observeOnly:peers>0,stableIdlePeers:peers});
+ let next=0;
+ for(const threshold of [30,60]){
+   for(;next<threshold;next++)observe(next);
+   observe(threshold,1);
+   assert.equal(due(),99999999);
+   assert.equal(db.prepare('SELECT COUNT(*) n FROM stall_recovery').get().n,0);
+   observe(threshold+1,1);
+   assert.equal(due(),(threshold+1)*60000);
+   db.prepare('UPDATE acquisition_request_checks SET checked_ms=?,next_due_ms=99999999').run((threshold+1)*60000);
+   observe(threshold+2,2);observe(threshold+3,2);
+   assert.equal(due(),99999999);
+   next=threshold+4;
+ }
+});
