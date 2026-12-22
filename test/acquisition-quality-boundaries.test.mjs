@@ -56,7 +56,7 @@ for (const pack of [false, true]) {
 
 test('same viable quality tier retains exact filename-recognition preference', async () => {
   assert.equal(await select({ betterTitle: '- 01 WEB 1080p', worseTitle: '- 01 WEB 1080p',
-    betterSeeds: 10, worseSeeds: 3 }), 'exact');
+    betterSeeds: 10, worseSeeds: 11 }), 'exact');
 });
 
 test('healthy same-quality alternative beats barely seeded exact filename prediction', async () => {
@@ -66,7 +66,7 @@ test('healthy same-quality alternative beats barely seeded exact filename predic
 
 test('seeded1080p is not downgraded merely because720p reports more peers', async () => {
   assert.equal(await select({ betterTitle: '- 01 WEB 1080p', worseTitle: '- 01 WEB 720p',
-    betterSeeds: 1, worseSeeds: 10 }), 'better');
+    betterSeeds: 3, worseSeeds: 10 }), 'better');
 });
 
 test('720p remains available when the1080p release has no reported seeders',async()=>{

@@ -53,7 +53,7 @@ test('different coverage does not produce a misleading better-release comparison
 });
 
 test('AniDB correspondence cannot demote a seeded1080p candidate across a peer threshold',()=>{
- const high=selection('Show WEB 1080p','unknown',2),low=selection('Show WEB 480p','likely',3);
+ const high=selection('Show WEB 1080p','unknown',3),low=selection('Show WEB 480p','likely',12);
  assert.equal(chooseReleaseProposal([low,high]).selection,high);
 });
 

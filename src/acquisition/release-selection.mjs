@@ -33,7 +33,7 @@ export function publicRelease(c) {
       /\b(?:english|eng)[ ._-]*dub(?:bed)?\b|\bdub[ ._-]*only\b/i.test(title)?'English dub advertised; Japanese audio not advertised':
       /(?:eng(?:lish)?[ ._-]?subs?|multi[ ._-]?subs?|subsplease|erai[ ._-]?raws)/i.test(title)?
         'English subtitle hint advertised; tracks unverified':'Languages not advertised',
-    eligible:assessRelease(c).eligible,reason:assessRelease(c).reason};
+    eligible:assessRelease(c,{manual:true}).eligible,reason:assessRelease(c,{manual:true}).reason};
 }
 export function correspondenceLevel(preview) {
   const files=preview?.files;
@@ -233,7 +233,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
   // result or null. Run it after evidence awaits, immediately before saving.
   const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference,recoveryEpisodeIds}={})=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
-    if(!assessRelease(found.candidate).eligible) return held('release_not_eligible');
+    if(!assessRelease(found.candidate,{manual:true}).eligible) return held('release_not_eligible');
     if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
     const preview=await inspect(id,token);
     if(preview?.state!=='preflight') return preview?.state==='inspection'?held(preview.reason):preview??held('torrent_preflight_unavailable');
@@ -279,6 +279,13 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       }
       const found=await search(id,undefined,0,null);
       if(found.state!=='candidates') return found;
+      // The durable worker inspects the entire bounded pack sweep before singles.
+      if(found.seasonPolicy){
+        if(authorize){const denied=await authorize();if(denied)return denied;}
+        const updated=save(id,revision,{mode:'auto',phase:'consumed'});
+        if(updated.state==='updated')wake(id);
+        return updated;
+      }
       const coverage=await readPublicCoverage(request);
       const available=new Set([...(coverage.availableEpisodeIds??[]),...(coverage.uncertainEpisodeIds??[]),
         ...(requests.getRequest(id)?.packOwnedEpisodeIds??[])]);
@@ -286,7 +293,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       const inspected=[],transient=[];
       const eligible=found.items.filter(c=>c.eligible).map(c=>({...c,entry:receipt(id,c.token)}));
       if(eligible.some(c=>!c.entry))return held('release_search_expired');
-      for(const c of eligible.sort((a,b)=>compareReleases(
+      for(const c of eligible.filter(row=>assessRelease(row.entry.candidate).eligible).sort((a,b)=>Number(b.entry.candidate.titleHintMatch===true)-Number(a.entry.candidate.titleHintMatch===true)||compareReleases(
         a.entry.candidate,b.entry.candidate,{preferSeasonPack:preferPack})).slice(0,3)) {
         const preview=await inspect(id,c.token,coverage);
         if(eligible.some(row=>receipt(id,row.token)!==row.entry))return held('release_search_expired');
@@ -298,7 +305,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
       }
       const proposal=chooseReleaseProposal(inspected);
       const proposed=proposal.selection??proposal.registered;
-      if(proposal.state==='empty'||transient.some(c=>assessRelease(c).quality>assessRelease(proposed.candidate).quality&&
+      if(proposal.state==='empty'||transient.some(c=>assessRelease(c,{manual:true}).quality>assessRelease(proposed.candidate).quality&&
           (!c.targetedEpisode||!Number.isSafeInteger(c.targetEpisodeId)||proposed.preview.episodeIds.includes(c.targetEpisodeId)))||found.searchIncomplete===true&&
           (publicRelease(proposed.candidate).resolution??0)<1080) {
         // No interactive decision is useful; normal bounded acquisition can

@@ -1,3 +1,5 @@
+import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
+import {subtitleAssociatedWithVideo,exclusiveSubtitleNames} from './exclusive-subtitle-names.mjs';
 import {basename} from 'node:path/posix';
 import {collectAniDbDetail} from '../catalogue/collect-detail.mjs';
 import {evaluateOfflinePreview} from '../identity/evaluate-offline-preview.mjs';
@@ -127,13 +129,21 @@ const ordered=rows=>rows.length&&rows.every((e,i)=>e.number===i+1&&!e.editionAli
 // A range is never evidence for a file on its own. Rebuild at Add and Start.
 async function rangePlan({hint,prepared,current,offset,request,offlineLookup,offlineCache,maxElapsedMs}){
   const invalid=held('ambiguous_or_unrequested_video');
-  const rows=new Map();
+  const rows=new Map(), subtitles=[], paths=new Set();
+  const plainFolder=hint.label.replace(/^\[[^\]]+\]\s*/,'').replace(/\s+\[([^\]]+)\]$/, (tag,t)=>metadata(t)?'':tag);
+  const count=hint.end-hint.episode+1;
   if(hint.end-offset>current.length||hint.episode<=offset)return invalid;
   for(const file of prepared.files){
-    if(typeof file?.name!=='string'||torrentFileKind(file.name)!=='video'||
-        !validTorrentFileSize('video',file.size))return invalid;
+    const kind=torrentFileKind(file?.name);
+    if(!['video','subtitle','passive'].includes(kind)||!validTorrentFileSize(kind,file.size)||
+       file.name.split('/').some(part=>!part||part==='.'||part==='..'||part.length>255||/[\\:]/.test(part)))return invalid;
+    const key=file.name.normalize('NFKC').toLowerCase();
+    if(paths.has(key))return invalid;
+    paths.add(key);
+    if(kind==='passive')continue;
+    if(kind==='subtitle'){subtitles.push(file);continue;}
     const name=basename(file.name);
-    if(name.length>255 || file.name!==name && file.name!==hint.label+'/'+name)return invalid;
+    if(file.name!==name && file.name!==hint.label+'/'+name && file.name!==plainFolder+'/'+name)return invalid;
     const pos=fileCoordinate(name,hint);
     if(pos?.stem!==hint.stem||pos.localPart||pos.season!==hint.season||
        pos.episode<hint.episode||pos.episode>hint.end||rows.has(pos.episode))return invalid;
@@ -142,6 +152,8 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
         pos.episodeTitle && pos.episodeTitle!==words(target.title??''))return invalid;
     rows.set(pos.episode,{name:file.name,size:file.size,episodeIds:[target.id]});
   }
+  if(rows.size!==count || subtitles.some(sub=>[...rows.values()].filter(v=>
+    subtitleAssociatedWithVideo(sub.name,v.name)).length!==1))return invalid;
   const plannedFiles=[],excludedVideoNames=[],budget=createReadDeadline(maxElapsedMs);
   for(const file of rows.values()){
     const [id]=file.episodeIds;
@@ -160,13 +172,13 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
   }
   if(!plannedFiles.length)return invalid;
   return {state:'planned_targets',episodeIds:plannedFiles.flatMap(f=>f.episodeIds),plannedFiles,
-    numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:[]};
+    completeSeason:rows.size===current.length,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
 }
 
 export async function planContinuous({hint,readCourHistory,request,detail,prepared,related,readRelatedTitles,
   loadDetail,releaseQueries,offlineLookup,offlineCache,maxElapsedMs,progress=()=>{}}){
   const mismatch=held('related_installment_mismatch'), unavailable=held('provider_unavailable');
-  if(!Array.isArray(prepared.files)||prepared.files.length!==(hint.end?hint.end-hint.episode+1:1))return held('ambiguous_or_unrequested_video');
+  if(!Array.isArray(prepared.files)||(hint.end?prepared.files.length>MAX_TORRENT_FILES:prepared.files.length!==1))return held('ambiguous_or_unrequested_video');
   const [file]=prepared.files;
   let filename,pos;
   if(!hint.end){
@@ -226,7 +238,8 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
   const titles=new Set(partitions.flat().filter(e=>e!==target).map(e=>words(e.title??''))
     .filter(t=>t&&!generic.test(t)).map(key));
   const variants=t=>[key(t),...(prefix?.length>=4 && t.startsWith(prefix+' ')?[key(t.slice(prefix.length+1))]:[])];
-  const credits=/^(?:(?:non ?credit(?:ed)?|creditless|textless|clean) )?(?:opening|ending|credits?|opening credits?|ending credits?|(?:opening|ending) (?:theme|sequence|animation)|ncop|nced|op|ed)$/;
+  // Classify the entire caption, never an ordinary title containing these words.
+  const credits=/^(?:(?:non ?credit(?:ed)?|creditless|textless|clean) )?(?:opening|ending|credits?|ncop|nced|op|ed)(?: (?:credits?|theme(?: song)?|song|sequence|animation))?(?: (?:version|ver|v)(?: (?:one|two|three|four|[a-z]|[0-9]+))?)?$/;
   const isCredits=t=>credits.test(t)||Boolean(prefix&&t.startsWith(prefix+' ')&&credits.test(t.slice(prefix.length+1)));
   const bonus=/\b(movie|ova|ona|recap|special|episode|part|season|cour|edition|cut|preview|trailer|summary)\b/;
   let continuity=false;

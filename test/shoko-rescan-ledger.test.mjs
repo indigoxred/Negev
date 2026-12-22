@@ -628,3 +628,51 @@ test('long-running pending imports back off only with complete, newer same-file 
     assert.equal(wait(old),60000);
   } finally { ledger.close();d.close();await x.close(); }
 });
+
+// Exercise the installed queue, restart and bounded first/second-read path.
+for(const mode of ['slow','linked','fail'])test('bounded recognition under sustained contention: '+mode, async()=>{
+ const n=300;
+ const x=await fixture(),db=new DatabaseSync(x.dbPath);
+ let pipeline,ledger=x.rescan,now=400600000,old=0;
+ const events=[];
+ try{
+ const add=db.prepare("INSERT INTO acquisition_attempts(request_id,anidb_id,indexer_id,candidate_digest,status,torrent_hash,created_ms,updated_ms) SELECT request_id,anidb_id+?,indexer_id,?,status,torrent_hash,200,200 FROM acquisition_attempts WHERE id=?");
+ for(let i=0;i<n;i++){
+ const id=Number(add.run(i+1,(i+1).toString(16).padStart(64,'0'),x.attemptId).lastInsertRowid);
+ db.prepare("INSERT INTO acquisition_target_claims VALUES(?,?,?,1)").run(id,43+i,5000+i);
+ db.prepare("INSERT INTO pure_move_intents SELECT ?,torrent_hash,manifest_digest,manifest_json,status,200,200 FROM pure_move_intents WHERE attempt_id=?").run(id,x.attemptId);
+ db.prepare("INSERT INTO shoko_rescan_attempts VALUES(?,'review',?,300)").run(id,300+i);
+ }
+ db.prepare("UPDATE pure_move_intents SET updated_ms=400000000 WHERE attempt_id=?").run(x.attemptId);
+ const arrivals=new Map([[x.attemptId,now]]);
+ for(let i=1;i<34;i++){
+ const id=Number(add.run(400+i,(400+i).toString(16).padStart(64,'0'),x.attemptId).lastInsertRowid);
+ db.prepare("INSERT INTO acquisition_target_claims VALUES(?,?,?,1)").run(id,442+i,7000+i);
+ const due=now+i*80000;
+ db.prepare("INSERT INTO pure_move_intents SELECT ?,torrent_hash,manifest_digest,manifest_json,status,200,? FROM pure_move_intents WHERE attempt_id=?").run(id,due-300000,x.attemptId);
+ arrivals.set(id,due);
+ }
+ const open=async()=>{
+ pipeline=openAcquisitionPipeline({dbPath:x.dbPath,acquisitions:x.acquisition,pureMode:true,qbBaseUrl:'http://qb:8080/',sessionGate:{get:async()=>({state:'authenticated',sessionId:'fixture'}),invalidate:()=>{}},
+ shokoRescans:ledger,now:()=>now,processRequest:async()=>{},processStart:async()=>{},processCompletion:async()=>{},processPublish:async()=>{},processRescan:async({item})=>{
+ if(arrivals.has(item.attemptId)){
+ events.push((now-arrivals.get(item.attemptId))/1000);
+ ledger.delayAttempt({attemptId:item.attemptId,nextDueMs:now+7200000,nowMs:now});
+ if(mode==='slow')now+=6000;
+ return {state:mode==='fail'?'awaiting_shoko':'linked',requestId:1};
+ }
+ else old++;
+ ledger.delayAttempt({attemptId:item.attemptId,nextDueMs:now+60000,nowMs:now});
+ return {state:'awaiting_shoko'};
+ }});await pipeline.initialize()};
+ await open();
+
+ for(let k=0;k<48;k++){
+ if(k===17){await pipeline.close();ledger=openShokoRescanLedger(x.dbPath);await open();}
+ const before=now;await pipeline.tickRecovery();now=before+75000;
+ }
+ assert.equal(events.length,34);
+ assert.ok(Math.max(...events)<=(mode==='linked'?75:750));
+ assert.ok(old>=12 && old+events.length<= (mode==='linked'?96:48));
+ }finally{await pipeline?.close();if(ledger!==x.rescan)ledger.close();db.close();await x.close().catch(e=>{if(e.code!=='ERR_INVALID_STATE')throw e})}
+});

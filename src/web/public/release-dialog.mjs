@@ -665,6 +665,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
           `${basePath()}/releases${params.size ? `?${params}` : ''}`,
         );
         if (!current() || epoch !== version) return;
+        searchButton.textContent = 'Search again';
         nextButton?.remove();
         nextButton = null;
         updateContext(data);

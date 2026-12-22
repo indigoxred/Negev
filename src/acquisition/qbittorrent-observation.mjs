@@ -103,7 +103,9 @@ export async function observeTorrentCompletion({
     const transferState = ['downloading', 'forcedDL'].includes(after.state)
       ? 'active' : after.state === 'stalledDL' ? 'stalled' :
         after.state === 'queuedDL' ? 'queued' : 'paused';
-    try { onTransfer({ progressBasisPoints: Math.floor(after.progress * 10_000),
+    const usefulProgress=[before,after].some(row=>['progress','downloaded','completed','pieces_have','downloaded_session','dlspeed'].some(k=>row[k]>0)) ||
+      files.some(f=>f.progress>0)||filesAfter.some(f=>f.progress>0);
+    try { onTransfer({ ...(usefulProgress && after.progress<0.0001?{usefulProgress:true}:{}),progressBasisPoints: Math.floor(after.progress * 10_000),
       etaSeconds: eta, speedBytesPerSecond: speed, transferState }); }
     catch { /* Display telemetry must never authorize or block an import. */ }
   }

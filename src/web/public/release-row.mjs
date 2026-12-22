@@ -100,6 +100,7 @@ export function compactReleaseRow({ candidate: c, element, inspect, choose,
     english_dub_only:'English dub only', incompatible_audio:'Audio does not match',
     no_english_subtitles:'No English subtitles advertised',
   }[c.reason];
+  if(c.eligible && c.seeders<3) name.append(element('span','Low availability · Manual Pick only. Download may stall.','muted'));
   if (!c.eligible && reason) name.append(element('span',reason,'muted'));
   const group = element('span', facts.group ?? '—', 'release-group'); group.title = c.group;
   const quality = element('span', c.qualityLabel ?? ([facts.source, facts.resolution ? `${facts.resolution}p` : ''].filter(Boolean).join(' ') || '—'), 'release-quality');

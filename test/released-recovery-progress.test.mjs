@@ -112,7 +112,7 @@ for(const [outcome,pattern] of [
   if(outcome!=='no_reported_seeders')assert.doesNotMatch(view.detail,/zero seeders/i);
 });
 
-test('manual stall recovery excludes the previous hash, foreign targets and an expired stall', async t=>{
+for (const early of [false,true]) test('early='+early+' manual stall recovery excludes the previous hash, foreign targets and an expired stall', async t=>{
   const f=await fixture(t);
   const requestId=f.requestId;
   const db=new DatabaseSync(f.dbPath); f.cleanup(()=>db.close());
@@ -122,13 +122,18 @@ test('manual stall recovery excludes the previous hash, foreign targets and an e
     transfer:{progressBasisPoints:0,speedBytesPerSecond:0,etaSeconds:null,transferState:'stalled'}});
   db.prepare("INSERT INTO stall_recovery(attempt_id,request_id,episode_ids,signature,first_ms,last_ms,samples,state) VALUES (?,?,?,?,?,?,49,'manual')")
     .run(f.attemptId,requestId,'[1001]','a'.repeat(64),clock-86400000,clock);
-  f.queue.recordResult({...f.queue.claimNext({nowMs:clock}),state:'held',reason:'stalled_alternatives_exhausted',checkedMs:clock});
+  if(early){
+    db.prepare("INSERT INTO stall_timing VALUES(?,?,?,NULL,NULL,NULL,NULL)").run(f.attemptId,300000,clock);
+    db.prepare("UPDATE stall_recovery SET state='watch' WHERE attempt_id=?").run(f.attemptId);
+  }
+  f.queue.recordResult({...f.queue.claimNext({nowMs:clock}),state:'held',reason:early?'transfer_in_progress':'stalled_alternatives_exhausted',checkedMs:clock});
   const progress=f.progress.read(requestId);
   assert.equal(progress.stalledRecovery,true);
+  assert.equal(!!progress.earlyRecovery,early);
   assert.deepEqual(progress.manualEpisodeIds,[1001]);
   const picker=createReleaseSelection({requests:f.requests,now:()=>clock,
     discoverCandidates:async()=>({state:'candidates',releaseState:'airing',items:['a','b','c'].map(n=>({
-      title:'[G] Example - '+n+' 1080p',indexerId:1,guid:n,seeders:5,size:1000}))}),
+      title:'[G] Example - '+n+' 1080p',indexerId:1,guid:n,seeders:early?1:5,size:1000}))}),
     readPublicCoverage:async()=>({availableEpisodeIds:[],uncertainEpisodeIds:[]}),
     previewCandidate:async({candidate})=>{
       const episodeIds=[candidate.guid==='c'?1002:1001];
@@ -139,13 +144,15 @@ test('manual stall recovery excludes the previous hash, foreign targets and an e
   for (const key of ['a','c']) assert.notEqual((await picker.inspect(requestId,token(key))).selectionStatus,'eligible');
   assert.equal((await picker.inspect(requestId,token('b'))).selectionStatus,'eligible');
   assert.equal((await picker.choose(requestId,token('b'),0,false,async()=>{
-    db.prepare("UPDATE stall_recovery SET state='watch' WHERE attempt_id=?").run(f.attemptId);
+    db.prepare("UPDATE stall_recovery SET last_ms=0 WHERE attempt_id=?").run(f.attemptId);
   })).state,'held');
   assert.equal(f.requests.getReleaseControl(requestId).mode,'auto');
-  db.prepare("UPDATE stall_recovery SET state='manual' WHERE attempt_id=?").run(f.attemptId);
+  db.prepare("UPDATE stall_recovery SET last_ms=? WHERE attempt_id=?").run(clock,f.attemptId);
   const saved=await picker.choose(requestId,token('b'),0);
   assert.equal(saved.state,'updated');
   assert.equal(saved.control.resumeAuto,true);
+  assert.equal(db.prepare('SELECT state FROM stall_recovery WHERE attempt_id=?').get(f.attemptId).state,'manual');
+  assert.equal((await picker.choose(requestId,token('b'),0)).state,'held');
   assert.equal(f.acquisitions.getAttempt(f.attemptId).status,'torrent_observed');
 });
 

@@ -18,7 +18,7 @@ export const hasTargetEpisodeHint = (candidate, number) => {
     .some((match) => Number(match[1]) === number));
 };
 
-export function assessRelease(candidate) {
+export function assessRelease(candidate,{manual=false}={}) {
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
   const blocked = hasBlockedReleaseGroup(title);
   const qualityTitle = title.replaceAll('_', ' ');
@@ -42,11 +42,11 @@ export function assessRelease(candidate) {
   const subtitleHint = has(title,
     /\b(?:eng(?:lish)?[ ._-]*subs?|multi[ ._-]*subs?|subbed|subsplease|erai[ ._-]*raws)\b/i);
   return {
-    eligible: !blocked && seeders > 0 && language.eligible && (!fourK || allowUhd),
+    eligible: !blocked && seeders >= (manual ? 1 : 3) && language.eligible && (!fourK || allowUhd),
     reason: blocked ? 'blocked_release_group' : !language.eligible ? language.reason :
       fourK && !allowUhd ? 'outside_quality_profile' :
-        seeders < 0 ? 'seeders_unknown' : seeders === 0 ? 'no_reported_seeders' : null,
-    quality, resolution, seeders, healthyPeers: seeders >= 3,
+        seeders < 0 ? 'seeders_unknown' : seeders === 0 ? 'no_reported_seeders' : !manual && seeders<3 ? 'insufficient_seeders' : null,
+    quality, resolution, seeders, supplyTier: seeders>=10?3:seeders>=5?2:seeders>=3?1:0, healthyPeers: seeders >= 3,
     trusted: candidate?.trusted === true,
     subtitleHint, dualAudio, trackVerified: false,
   };
@@ -59,7 +59,7 @@ export function compareReleaseSuitability(left, right) {
   const b = assessRelease(right);
   if (a.eligible !== b.eligible) return Number(b.eligible) - Number(a.eligible);
   if (a.quality !== b.quality) return b.quality - a.quality;
-  return Number(b.healthyPeers) - Number(a.healthyPeers);
+  return b.supplyTier - a.supplyTier;
 }
 
 // Recognition and preferred-group ties cannot lower the resolution merely
@@ -68,7 +68,7 @@ export function compareReleaseSuitability(left, right) {
 export function compareReleaseRecognitionTier(left, right) {
   const a = assessRelease(left), b = assessRelease(right);
   if (a.eligible !== b.eligible) return Number(b.eligible)-Number(a.eligible);
-  return b.resolution-a.resolution || Number(b.healthyPeers)-Number(a.healthyPeers);
+  return b.resolution-a.resolution || b.supplyTier-a.supplyTier;
 }
 
 export function compareReleases(left, right, { preferSeasonPack = false } = {}) {

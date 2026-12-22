@@ -1,6 +1,19 @@
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
-import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
+export function seasonRules(request,detail,state,today) {
+  if(state!=='completed'||request.kind!=='series'||request.linkedExtraWork||
+     !['TV','TV Series'].includes(detail.format))return null;
+  const rows=detail.episodes.filter(e=>e.type==='Episode');
+  if(!request.episodeIds.every(id=>rows.some(e=>e.id===id))||
+     (detail.episodeCount??rows.length)<2)return null;
+  const end=parsePartialDate(detail.endDate)?.last ??
+    (rows.length===detail.episodeCount && rows.every(e=>parsePartialDate(e.airDate,true))
+      ? rows.map(e=>e.airDate).sort().at(-1):null);
+  const cutoff=String(Number(today.slice(0,4))-3)+today.slice(4);
+  return {older:!!end&&end<cutoff};
+}
+
+import { parsePartialDate, inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
@@ -64,7 +77,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           new Set(searchTargetEpisodeIds).size !== searchTargetEpisodeIds.length)) {
       return held('invalid_request');
     }
-    const releaseState = exact ? 'airing' : inferReleaseState({
+    const releaseState = exact && !first.endDate ? 'airing' : inferReleaseState({
       today: new Date(now()).toISOString().slice(0, 10), ...detail,
     }).state;
     const completed = request.kind==='series'&&releaseState==='completed';
@@ -85,7 +98,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const shortTitle = request.kind === 'series' ? trustedSingleLetterTitle(detail.title, aliases) : null;
     const completedSeries=interactive&&completed&&!shortTitle;
     const packsOnly=filters!==null&&(filters.packsOnly??(request.episodeIds.length>1));
-    const automaticPacks = !interactive && completed && !shortTitle && request.episodeIds.length > 1;
+    const seasonPolicy=seasonRules(request,detail,releaseState,new Date(now()).toISOString().slice(0,10));
+    const automaticPacks = !interactive && completed && !shortTitle && (seasonPolicy!==null || request.episodeIds.length > 1);
     // Indexers can return current TV episodes mentioning an OVA before the
     // exact standalone listing. Reuse the bounded pack window for this search.
     const standaloneStory = !interactive && !request.monitorFuture &&
@@ -279,9 +293,14 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     for (const bucket of buckets) for (const item of bucket) {
       const key = `${item.indexerId}:${item.guid}`;
       const prior = bestByCandidate.get(key);
-      if (!prior || evidenceRank(item) > evidenceRank(prior)) {
-        bestByCandidate.set(key, item);
-      }
+      const best=!prior || evidenceRank(item)>evidenceRank(prior)?item:prior;
+      // Alias order is relevance evidence only. Conflicting swarm estimates
+      // must never let a higher count mask a below-floor observation.
+      if(prior && prior.seeders!==item.seeders){
+        const seeders=[prior.seeders,item.seeders].every(Number.isSafeInteger)
+          ? Math.min(prior.seeders,item.seeders):null;
+        bestByCandidate.set(key,{...best,seeders});
+      }else bestByCandidate.set(key,best);
     }
     // A numbered title can be returned by both a regular-target query and
     // an untargeted title query (including Specials with the same number).
@@ -356,6 +375,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       successful === queries.length && Array.isArray(aliases) && Number.isSafeInteger(oldestQueryMs)
       ? oldestQueryMs : undefined;
     return { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
       ...(emptyQuerySinceMs === undefined ? {} : { emptyQuerySinceMs }),
       ...(interactiveTruncated?{searchIncomplete:true}:{}),

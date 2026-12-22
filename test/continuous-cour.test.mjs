@@ -249,7 +249,7 @@ test('generic caption requires a verified run of matching published episodes and
  assert.equal((await run(prior)).state,'preflight');
  for(const rows of [[],prior.slice(1),prior.map(s=>s.replace('Team','Other')),prior.map(s=>s.replace('14','15')),prior.map(s=>s.replace('Tree','Soup'))])
    assert.equal((await run(rows)).state,'held');
- for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending']){
+ for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version']){
    const result=await run(prior,{prepare:input(label,filename(16,text)).prepare,loadDetail:async args=>{
      const d=await opts.loadDetail(args);
      if(args.anidbId===41)d.episodes[2].title='Operation Search for the Eldest Son';
@@ -308,7 +308,7 @@ test('consecutive placeholders allow verified history and independent exact pred
  assert.equal((await run('Next.Caption',204,{readCourHistory:()=>prior.slice(1)})).state,'held');
  assert.equal((await run('Next.Caption',204,{readCourHistory:()=>prior.map(f=>f.replace('Team','Other'))})).state,'held');
  assert.equal((await run('Next.Caption',204,{offlineLookup:input().offlineLookup})).state,'held');
- for(const t of ['Fresh.Caption','Example.Opening.Credits','Example.Small.Tree','Find.the.Eldest.Son','Opening.Credits','Creditless.Ending'])
+ for(const t of ['Fresh.Caption','Example.Opening.Credits','Example.Small.Tree','Find.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version'])
   assert.equal((await run(t)).state,'held',t);
 });
 
@@ -319,7 +319,7 @@ function rangeFixture(){
  opts.readRequest=()=>({...request(),monitorFuture:false,episodeIds:[4201,4203,4212]});
  opts.prepare=async()=>({...await prepare(),files,totalBytes:files.reduce((n,f)=>n+f.size,0)});
  opts.offlineLookup=async o=>{
-   const r=await lookup(o),id=4201+files.findIndex(f=>f.name===o.filename);
+   const r=await lookup(o),id=4201+files.findIndex(f=>f.name.split('/').at(-1)===o.filename);
    r.release.CrossReferences[0].AnidbEpisodeID=id;r.release.ID='offline://42-'+id;return r;
  };
  return {opts,files};
@@ -362,7 +362,7 @@ test('continuous selective pack rechecks after priority interruption and restart
  assert.deepEqual(x.files.map(f=>f.priority),[1,0,1,0,0,0,0,0,0,0,0,1]);
 });
 
-for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending']){
+for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.Eldest.Son','Opening.Credits','Creditless.Ending','Opening.Theme.Song','Ending.Theme.Song','NCOP.Version.One','Creditless.Opening.Version','Ending.Credits.Version']){
  test('recheck blocks a stale stopped reservation at Start for '+text,async t=>{
    const label='[Team] Example Family S02E16 1080p (Another Family, Multi-Subs)';
    const filename=n=>'Example.Family.S02E'+n+'.1080p.JPN.AAC2.0.H.264.MSubs-Team.mkv';
@@ -384,5 +384,19 @@ for(const text of ['Example.Wedding.Anniversary.Wars','Operation.Search.for.the.
      [title,'Another Family (2026 2 Cour)','Example: Family (2026 2 Cour)']:opts.releaseQueries(args),
      offlineLookup:async()=>({status:204}),readRelatedTitles:opts.readRelatedTitles});
    assert.equal(x.state.starts,0,JSON.stringify(result));assert.equal(result.reason,'related_installment_mismatch');
+ });
+}
+
+for(const type of ['cover','subtitle','nested','orphan','unsafe']){
+ test('continuous pack companion '+type,async()=>{
+  const {opts,files}=rangeFixture();
+  if(type==='nested')for(const file of files)file.name='Example Family S02E13-24/'+file.name;
+  if(type==='subtitle'){
+   for(const i of [0,1])files.push({name:'Subs/'+files[i].name.replace('.mkv','.en.srt'),size:120});
+  }else files.push({name:type==='orphan'?'other.srt':type==='unsafe'?'x.exe':'Cover.jpg',size:100});
+  const r=await previewRequestCandidate(opts);
+  if(['orphan','unsafe'].includes(type))return assert.equal(r.state,'held');
+  assert.equal(r.state,'preflight',r.reason);assert.deepEqual(r.episodeIds,[4201,4203,4212]);
+  if(type==='subtitle')assert.deepEqual(r.subtitles.map(s=>s.name),[files[12].name]);
  });
 }
