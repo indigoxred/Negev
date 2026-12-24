@@ -1,3 +1,4 @@
+import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -15,7 +16,7 @@ import { checkAcquisitionAccess } from './acquisition-access.mjs';
 import { confirmReplacementDownloader, stoppedPrivateEntry } from './confirm-replacement-downloader.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
+import { coversRegularSeason, hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
@@ -65,7 +66,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // Server-side controlled-acquisition boundary. The caller must have chosen
 // the release and exact episode subset; a title match alone cannot do that.
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
-export async function submitMissingCandidate({ request, recovery, candidate, minimumSeeders, detail, episodeIds,
+export async function submitMissingCandidate({ request, recovery, candidate, minimumSeeders, requireCompleteSeason = false, detail, episodeIds,
   plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership, readSharedBonusOwnership,
   readRegisteredIdentity, inspectCorrespondence,
@@ -100,6 +101,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   if (!(isCompleteAniDbDetail(detail, request?.anidbId) || hasExactRegularTarget(detail, request)) ||
       detail.kind !== request.kind) return held('detail_unavailable');
   if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
+  if (plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   // Direct callers snapshot before provider/absence awaits. Processor callers
   // supply their earlier observation, including an explicit empty snapshot:
   // a reservation created during preflight must still win its claim race.
@@ -249,6 +251,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     seasonPartition ?? await planWithStandaloneSpecialPrediction(planInput, offlineLookup);
   if (requiresRegistered && !mapped) return held('provider_unavailable');
   if (requiresRegistered && mapped.state === 'held') return inspectionResult(mapped);
+  if (requireCompleteSeason && !coversRegularSeason(planInput, mapped,
+      !seasonPartition && !requiresRegistered && !shortTarget)) return inspectionResult(held('preflight_mapping_changed'));
   if (requiresRegistered && hasReleaseEditionConflict({ detail, trustedTitles: aliases,
     files: mapped.plannedFiles })) return held('related_installment_mismatch');
   if(readRelatedTitles && !seasonPartition){

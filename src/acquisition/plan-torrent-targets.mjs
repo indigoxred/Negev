@@ -595,3 +595,19 @@ export function planTorrentTargets({ request, detail, prepared,
     ...(excludedVideoNames.length ? { excludedVideoNames } : {}),
     ...(excludedSubtitleNames.length ? { excludedSubtitleNames } : {}) };
 }
+
+// Check full descriptor coverage without expanding the authorized selection.
+// Used both for ranking and again on freshly retrieved metainfo before Add.
+export function coversRegularSeason(input, plan, allowExpansion) {
+  if (plan?.state !== 'planned_targets') return false;
+  const {detail, request, prepared} = input;
+  const ids = detail.episodes.filter(e=>e.type==='Episode').map(e=>e.id);
+  if (ids.length < 2 || (detail.episodeCount && ids.length !== detail.episodeCount) ||
+      !request.episodeIds.every(id=>ids.includes(id))) return false;
+  const covers = p => p.state === 'planned_targets' && ids.every(id=>p.episodeIds.includes(id));
+  if (covers(plan) || plan.completeSeason === true) return true;
+  if (!allowExpansion || prepared.files.length < ids.length) return false;
+  const full = planTorrentTargets({...input,request:{...request,episodeIds:ids}});
+  return covers(full) && plan.plannedFiles.every(f=>full.plannedFiles.some(g=>
+    g.name===f.name && g.size===f.size && JSON.stringify(g.episodeIds)===JSON.stringify(f.episodeIds)));
+}

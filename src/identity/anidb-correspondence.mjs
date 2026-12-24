@@ -80,7 +80,10 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     if (inFlight.has(key)) return bounded(() => inFlight.get(key), budget.remaining());
     if (now() - minuteStart >= 60_000) { minuteStart = now(); minuteCalls = 0; }
     if (budget.calls >= maxLookups || budget.remaining() <= 0 ||
-        minuteCalls >= 60 || inFlight.size >= 2) return null;
+        minuteCalls >= 60 || inFlight.size >= 2) {
+      budget.exhausted = true;
+      return null;
+    }
     budget.calls++; minuteCalls++;
     const task = bounded(async (signal) => {
       const url = new URL('https://animap.id/api/anidb/file');
@@ -129,8 +132,12 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           basis: 'previously_downloaded_ed2k_and_size', ...exact };
       }
       const crc32 = advertisedCrc(file.name);
+      let reason = 'no_advertised_checksum';
       if (!result && crc32) {
+        budget.exhausted = false;
         const rows = await lookup('crc32', crc32, file.size, budget);
+        reason = rows === null ? (budget.exhausted ? 'lookup_budget_exhausted' : 'provider_unavailable') :
+          rows.length ? 'correspondence_unconfirmed' : 'registry_no_row';
         if (!checkedContradiction && verifyContradiction && contradictsFile(rows, anidbId, file, 'crc32', crc32)) {
           checkedContradiction = true;
           const [other] = rows;
@@ -149,8 +156,8 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       }
       evidence.push({ name: file.name, size: file.size,
         ...(result ?? (filenamePrediction ? { state: 'filename_prediction',
-          basis: 'shoko_filename_prediction', registration: 'unknown' } :
-          unknown(crc32 ? 'correspondence_unconfirmed' : 'no_advertised_checksum'))) });
+          basis: 'shoko_filename_prediction', registration: 'unknown', reason } :
+          unknown(reason))) });
     }
     const all = (state) => evidence.every((file) => file.state === state);
     const known = (file) => ['previously_verified', 'likely'].includes(file.state);

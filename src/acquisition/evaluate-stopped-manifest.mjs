@@ -1,6 +1,6 @@
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import path from 'node:path';
-import { isPackBonusVideo } from './pack-bonus-name.mjs';
+import { isPackBonusVideo, labelledClip } from './pack-bonus-name.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 
 const STOPPED_STATES = new Set(['stoppedDL', 'pausedDL']);
@@ -39,6 +39,9 @@ export function validTorrentFileSize(kind, size) {
 // An explicitly requested Special stays in the file plan.
 export function isOptionalClip(name) {
   if (torrentFileKind(name) !== 'video') return false;
+  // A second numeric coordinate can contradict the first. Keep it in
+  // the mapping step rather than silently excluding an ambiguous file.
+  if (labelledClip(name) && !/(?:menu|preview|cm)[ ._-]*\d/i.test(name)) return true;
   if (/^Specials\//i.test(name)) return true;
   const stem = path.posix.basename(name, path.posix.extname(name));
   const numberedSupplement = /(?:^| - )(?:menu|preview|cm)[ ._-]+\d{1,3}(?:v\d{1,2})?$/i

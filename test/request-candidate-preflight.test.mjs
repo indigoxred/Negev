@@ -1545,3 +1545,94 @@ test('monitored cour requires exact year, series and cour or independently verif
     assert.notEqual((await preview(name)).state,'preflight',name);
  }
 });
+
+import { openCandidateCheckCache } from '../src/acquisition/candidate-check-cache.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+for (const seeders of [3,4,5,10]) for (const count of [1,4,12]) {
+  test('completed pack retains threshold across worker restart '+seeders+'/'+count, async t=>{
+    const episodes=Array.from({length:12},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Story '+(i+1)}));
+    const full={...detail,total:12,episodes,airDate:'2020-01-01',endDate:'2020-04-01'};
+    const req={...request,episodeIds:episodes.slice(0,count).map(e=>e.id)};
+    const pack={...candidate,title:'Example (01-12) [Batch] 1080p',size:12000,evidence:'unverified',seeders};
+    const files=episodes.map(e=>({name:'Example - '+String(e.number).padStart(2,'0')+'.mkv',size:1000}));
+    const dir=mkdtempSync(join(tmpdir(),'pack-'));
+    const open=()=>openCandidateCheckCache(join(dir,'cache.sqlite'));
+    let cache=open(),submitted,hits=0;
+    t.after(()=>{cache.close();rmSync(dir,{recursive:true,force:true});});
+    const input={request:req,candidate:pack};
+    const inspect=async()=>{
+      const hit=cache.get(input);
+      if(hit){hits++;return {...hit,cacheHit:true};}
+      const result=await previewRequestCandidate({requestId:4,candidate:pack,readRequest:()=>req,
+        loadDetail:async()=>full,prepare:async()=>({...prepared,files,totalBytes:12000})});
+      cache.put({...input,result});
+      return result;
+    };
+    const turn=createAcquisitionRequestProcessor({readRequest:()=>req,requireReleasePolicy:true,
+      preferShokoPreview:true,preferRegisteredCorrespondence:true,loadDetail:async()=>full,
+      discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',
+        seasonPolicy:{older:true},items:[pack]}),previewCandidate:inspect,
+      submitCandidate:async x=>{submitted=x;return {state:'stopped_observed',attemptId:1};}});
+    let result=await turn({requestId:4});
+    cache.close();cache=open();
+    for(let i=0;i<4&&!submitted;i++)result=await turn({requestId:4,candidateOffset:result.nextCandidateOffset??0,
+      candidateFingerprint:result.nextCandidateFingerprint});
+    assert.ok(hits,JSON.stringify(result));
+    assert.equal(submitted?.minimumSeeders,3,JSON.stringify(result));
+    assert.equal(submitted.requireCompleteSeason,true);
+    assert.deepEqual(submitted.episodeIds,req.episodeIds);
+    assert.equal(submitted.plannedFiles.length,count);
+  });
+}
+for(const label of ['[NCED]','[NCOP]','[Sample]','[Trailer]','[Preview]','- Creditless Opening',
+  '(Textless Ending)','- Promotional Video','[Menu]','- Sample','- Preview','- PV']) {
+  test('ordinary numbered release excludes '+label,async()=>{
+    const result=await previewRequestCandidate({requestId:4,candidate,readRequest:()=>request,
+      loadDetail:async()=>detail,prepare:async()=>({...prepared,files:[{name:'Example - 01 '+label+'.mkv',size:1000}]})});
+    assert.equal(result.state,'held',JSON.stringify(result));
+  });
+}
+
+for(const [states,expected] of [[['likely','previously_verified'],'second'],[['unknown','partial'],'second'],[['unknown','likely'],'second']]){
+ test('worker recognition tier '+states.join('/'),async()=>{
+   let chosen;
+   const items=states.map((_,i)=>({...candidate,title:'Example 01-02 [Batch] 1080p',
+     guid:i?'second':'first',seeders:i?10:15,evidence:'unverified'}));
+   const process=createAcquisitionRequestProcessor({readRequest:()=>request,requireReleasePolicy:true,
+     preferShokoPreview:true,preferRegisteredCorrespondence:true,loadDetail:async()=>detail,
+     discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',items}),
+     previewCandidate:async({candidate:c})=>{
+       const state=states[c.guid==='first'?0:1];
+       const files=request.episodeIds.map((id,i)=>({name:'Example - 0'+(i+1)+'.mkv',size:500,episodeIds:[id]}));
+       return {state:'preflight',requestId:4,anidbId:42,episodeIds:request.episodeIds,files,
+         torrentHash:'a'.repeat(40),completeSeason:true,correspondence:{files:files.map((f,i)=>({...f,
+           state:state==='partial'?(i?'unknown':'likely'):state}))}};
+     },submitCandidate:async x=>{chosen=x.candidate.guid;return {state:'stopped_observed',attemptId:1};}});
+   const first=await process({requestId:4});
+   if(!chosen)await process({requestId:4,candidateFingerprint:first.nextCandidateFingerprint});
+   assert.equal(chosen,expected);
+ });
+}
+
+test('clip labels are excluded without dropping story captions or the regular episode',async()=>{
+  for (const title of ['A Preview of Tomorrow','The Trailer Park','Menu for Two','Sample Collection']) {
+    const name='Example - 01 - '+title+'.mkv';
+    const result=await previewRequestCandidate({requestId:4,candidate,readRequest:()=>request,
+      loadDetail:async()=>detail,prepare:async()=>({...prepared,totalBytes:1100,files:[
+        {name,size:1000},{name:'Example - 01 [Trailer].mkv',size:100}]})});
+    assert.equal(result.state,'preflight',JSON.stringify(result));
+    assert.deepEqual(result.files.map(f=>f.name),[name]);
+  }
+});
+test('a positive filename prediction cannot convert credits into a regular episode',async()=>{
+  const filename='Example - 01 [NCOP].mkv';
+  const result=await previewRequestCandidate({requestId:4,candidate,readRequest:()=>request,
+    loadDetail:async()=>detail,prepare:async()=>({...prepared,files:[{name:filename,size:1000}]}),
+    offlineLookup:async()=>({status:200,release:{ProviderName:'Offline Importer',IsCorrupted:false,
+      OriginalFilename:filename,ID:'offline://42-1001',CrossReferences:[{AnidbAnimeID:42,
+        AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}})});
+  assert.equal(result.state,'held');
+});

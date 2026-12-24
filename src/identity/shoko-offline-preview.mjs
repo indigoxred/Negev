@@ -1,11 +1,13 @@
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 
+// Only the selected provider id is reused within a single inspection.
+const providersByOperation = new WeakMap();
 const providerId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // A filename preview predicts an episode. It does not prove file bytes,
 // import, or public Plex availability.
 export async function previewOfflineRelease({ baseUrl, apiKey, filename,
-  signal, fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
+  providerScope, signal, fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
   let base;
   try { base = new URL(baseUrl); }
   catch { throw new TypeError('Invalid Shoko offline preview configuration'); }
@@ -24,26 +26,37 @@ export async function previewOfflineRelease({ baseUrl, apiKey, filename,
       Accept: 'application/json' },
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
   try {
-    const listing = await fetchImpl(new URL('/api/v3/ReleaseInfo/Provider',
-      base), options());
-    if (listing.status !== 200) await cancelResponseBody(listing);
-    if (listing.status !== 200) return { status: 0 };
-    const providers = await readBoundedJson(listing, 128_000);
-    if (!Array.isArray(providers) || providers.length > 100) return { status: 0 };
-    const enabled = providers.filter((item) =>
-      item?.Name === 'Offline Importer' && item.IsEnabled === true &&
-      providerId.test(item.ID));
-    if (enabled.length !== 1) return { status: 0 };
-    const url = new URL(`/api/v3/ReleaseInfo/Provider/${enabled[0].ID}` +
+    const cached = providersByOperation.get(providerScope);
+    let id = cached?.origin === base.origin && cached.until > performance.now() ? cached.id : null;
+    if (!id) {
+      const listing = await fetchImpl(new URL('/api/v3/ReleaseInfo/Provider',
+        base), options());
+      if (listing.status !== 200) await cancelResponseBody(listing);
+      if (listing.status !== 200) return { status: 0 };
+      const providers = await readBoundedJson(listing, 128_000);
+      if (!Array.isArray(providers) || providers.length > 100) return { status: 0 };
+      const enabled = providers.filter((item) =>
+        item?.Name === 'Offline Importer' && item.IsEnabled === true &&
+        providerId.test(item.ID));
+      if (enabled.length !== 1) return { status: 0 };
+      id = enabled[0].ID;
+      if (providerScope) providersByOperation.set(providerScope,
+        { id, origin: base.origin, until: performance.now() + 15000 });
+    }
+    const url = new URL(`/api/v3/ReleaseInfo/Provider/${id}` +
       '/Preview/By-Release', base);
     url.searchParams.set('id', `search://${filename}`);
     signal?.throwIfAborted();
     const response = await fetchImpl(url, options());
-    if (response.status !== 200) await cancelResponseBody(response);
+    if (response.status !== 200) {
+      providersByOperation.delete(providerScope);
+      await cancelResponseBody(response);
+    }
     if (response.status !== 200) return { status: response.status };
     return { status: 200,
       release: await readBoundedJson(response, 1_000_000) };
   } catch {
+    providersByOperation.delete(providerScope);
     // The caller never receives a URL, file name, or API key in an error.
     return { status: 0 };
   }

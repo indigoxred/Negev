@@ -778,6 +778,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         reportInspection(saved, true);
         return { ...saved, cacheHit: true };
       }
+      const providerScope = {};
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
@@ -788,7 +789,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
-        offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal,
+        offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal, providerScope,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
           filename, fetchImpl:counted(1) })),
         readVideoExtensions: () => metadata.run(() => readShokoVideoExtensions({

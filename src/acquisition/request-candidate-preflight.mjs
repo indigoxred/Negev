@@ -1,3 +1,4 @@
+import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
@@ -7,7 +8,7 @@ import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { checkDirectStoryRelease, readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
-import { planTorrentTargets, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
+import { coversRegularSeason, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
@@ -307,21 +308,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
     return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
   }
-  // Classify the descriptor independently of the permitted acquisition subset.
-  // Never pass an expanded selection to the downloader.
-  const regularIds=detail.episodes.filter(e=>e.type==='Episode').map(e=>e.id);
-  let completeSeason=false;
-  if(regularIds.length>1 && (!detail.episodeCount||regularIds.length===detail.episodeCount) &&
-     request.episodeIds.every(id=>regularIds.includes(id))){
-    const covers=p=>p.state==='planned_targets' && regularIds.every(id=>p.episodeIds.includes(id));
-    completeSeason=covers(plan)||plan.completeSeason===true;
-    if(!completeSeason && !plannedPartition && !registered && !shortTarget &&
-       mainPrepared.files.length>=regularIds.length){
-      const full=planTorrentTargets({...planInput,request:{...request,episodeIds:regularIds}});
-      completeSeason=covers(full)&&plan.plannedFiles.every(f=>full.plannedFiles.some(g=>
-        g.name===f.name && g.size===f.size && JSON.stringify(g.episodeIds)===JSON.stringify(f.episodeIds)));
-    }
-  }
+  if (plan.plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
+  const completeSeason = coversRegularSeason(planInput, plan, !plannedPartition && !registered && !shortTarget);
   const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
   if (partitioned) {
     const remainder = selectMissingFiles(plan.plannedFiles, plan.episodeIds, packOwned);

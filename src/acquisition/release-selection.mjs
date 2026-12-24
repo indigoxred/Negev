@@ -1,6 +1,6 @@
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { assessRelease, compareReleases } from './release-preference.mjs';
+import { assessRelease, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
 import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
@@ -43,6 +43,15 @@ export function correspondenceLevel(preview) {
     states.every(s=>['previously_verified','likely'].includes(s))?'likely':'unknown';
 }
 const coverageKey=s=>[...s.preview.episodeIds].sort((a,b)=>a-b).join(',');
+// Ranking only. Partial correspondence never changes the displayed proof
+// level or the identity required for any selected file.
+export function recognitionRank(preview) {
+  const level = correspondenceLevel(preview);
+  if (level === 'confirmed') return 3;
+  if (level === 'likely') return 2;
+  return preview?.files?.some(f => preview.correspondence?.files?.some(e =>
+    e.name === f.name && e.size === f.size && ['likely','previously_verified'].includes(e.state))) ? 1 : 0;
+}
 export function chooseReleaseProposal(selections) {
   const ordered=selections.filter(s=>assessRelease(s.candidate).eligible)
     .sort((a,b)=>compareReleases(a.candidate,b.candidate));
@@ -50,12 +59,15 @@ export function chooseReleaseProposal(selections) {
   if (!strongest) return {state:'empty'};
   // Registration is a recognition preference, never permission to drop the
   // resolution or viability tier. Source improvements can be offered explicitly.
-  const resolution=publicRelease(strongest.candidate).resolution;
-  const healthy=assessRelease(strongest.candidate).healthyPeers;
-  const registered=ordered.find(s=>correspondenceLevel(s.preview)!=='unknown' &&
-    publicRelease(s.candidate).resolution===resolution &&
-    assessRelease(s.candidate).healthyPeers===healthy && coverageKey(s)===coverageKey(strongest));
-  if (!registered) return {state:'selected',selection:strongest};
+  const peers=ordered.filter(s=>compareReleaseRecognitionTier(strongest.candidate,s.candidate)===0 &&
+    coverageKey(s)===coverageKey(strongest));
+  const registered=peers.find(s=>correspondenceLevel(s.preview)==='confirmed') ??
+    peers.find(s=>correspondenceLevel(s.preview)==='likely');
+  if (!registered) {
+    const partial = peers.find(s=>recognitionRank(s.preview)===1 &&
+      assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality);
+    return {state:'selected',selection:partial ?? strongest};
+  }
   const a=assessRelease(strongest.candidate),b=assessRelease(registered.candidate);
   const benefit=a.quality>b.quality?'Blu-ray source instead of the advertised web source':
     a.trusted&&!b.trusted?'Preferred trusted indexer source':

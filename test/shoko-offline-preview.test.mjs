@@ -56,3 +56,21 @@ test('rejects unsafe filename and URL before sending credentials', async () => {
       fetchImpl: () => { throw Error('should not fetch'); } }), TypeError);
   }
 });
+
+test('one provider discovery per bounded operation, still checks every filename',async()=>{
+  let lists=0,checks=0;
+  const run=async (count,providerScope)=>{
+    for(let n=0;n<count;n++){
+      const result=await previewOfflineRelease({...base,filename:'Story '+n+'.mkv',providerScope,
+        fetchImpl:async url=>{
+          if(url.pathname.endsWith('/Provider')){lists++;return Response.json([provider]);}
+          checks++;return Response.json({ID:'offline://42-1001'});
+        }});
+      assert.equal(result.status,200);
+    }
+  };
+  await run(24,{});
+  assert.deepEqual([lists,checks],[1,24]);
+  await run(1,{});
+  assert.deepEqual([lists,checks],[2,25]);
+});

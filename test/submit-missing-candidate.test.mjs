@@ -1146,3 +1146,13 @@ test('a saved OVA preview cannot send a regular season episode on the franchise 
     assert.equal(ledger.inspectRequestAttempts(request.id).state, 'no_attempt');
     assert.deepEqual(calls, []);
   }, { state: 'ready', anidbId: 42, kind: 'series', monitorFuture: false, episodeIds: [1001] }));
+
+test('a cached pack cannot authorize an individual descriptor at submission',async()=>
+  withLedgers(async({request,ledger})=>{
+    const calls=[];
+    const input=options({request,ledger,readEvidence:async()=>absent(),
+      prowlarrFetch:prowlarrFetch(),qbittorrentFetch:qbittorrentFetch(calls)});
+    const result=await submitMissingCandidate({...input,requireCompleteSeason:true});
+    assert.equal(result.reason,'preflight_mapping_changed');
+    assert.equal(calls.some(c=>c.endpoint.endsWith('/add')),false);
+  }));
