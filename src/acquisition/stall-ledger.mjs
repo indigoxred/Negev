@@ -58,7 +58,21 @@ function wakeRecovery(db,id,start,threshold,ms){
 export function recordEmpty(db,id,ms,sample,reason='missing_sample',progress=false) {
   const prior=db.prepare('SELECT * FROM stall_recovery WHERE attempt_id=?').get(id);
   if(prior?.state==='replaced')return;
-  if(prior?.state==='stopping' && (!sample || sample.state==='stoppedDL'))return;
+  if(prior?.state==='stopping' && (!sample || sample.state==='stoppedDL')){
+    // A stop receipt can arrive after the submission turn. Advance only the
+    // next evaluation, never the stop or claim transfer. Both are rechecked.
+    if(sample && !progress && !sample.observeOnly && sample.signature===prior.signature &&
+       prior.stop_ms!==null && ms>prior.stop_ms &&
+       db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_request_checks'").get()){
+      const wake=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
+        WHERE request_id=? AND state='held' AND reason='stall_predecessor_changed'
+        AND checked_ms>=? AND checked_ms<=? AND next_due_ms>?
+        AND NOT EXISTS(SELECT 1 FROM stall_retry WHERE attempt_id=? AND wake_ms>=?)`)
+        .run(ms,prior.request_id,prior.stop_ms,ms,ms,id,prior.stop_ms);
+      if(wake.changes)db.prepare('INSERT OR REPLACE INTO stall_retry VALUES(?,?,?,?)').run(id,prior.first_ms,ms,1);
+    }
+    return;
+  }
   // A changing population can carry time, never permission to stop.
   if(prior)db.prepare('DELETE FROM stall_confirmed_idle WHERE attempt_id=?').run(id);
   const idle=prior?null:db.prepare('SELECT * FROM stall_idle_windows WHERE attempt_id=?').get(id);

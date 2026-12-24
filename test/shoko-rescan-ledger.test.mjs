@@ -623,6 +623,7 @@ test('long-running pending imports back off only with complete, newer same-file 
     missing=null;verifiedAtMs=300210;assert.equal(wait(old),60000);
     verifiedAtMs=500000;
     assert.equal(wait(old),3600000);
+    assert.equal(wait(4*86400000),86400000);
     assert.equal(ledger.getAttemptStatus(attemptId),'pending');
     d.exec("UPDATE shoko_rescan_files SET status='observed' WHERE file_id=1002");
     assert.equal(wait(old),60000);

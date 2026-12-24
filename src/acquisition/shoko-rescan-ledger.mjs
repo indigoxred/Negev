@@ -385,7 +385,10 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
       const row = currentProof && coveredCandidate.get(attemptId);
       if (row && (row.status === 'review' ||
           (pendingProcessing && nowMs - row.publishedMs >= 86_400_000)) && canWait(row)) {
-        nextDueMs = Math.max(nextDueMs, nowMs + (row.status === 'review' ? 86_400_000 : 3_600_000));
+        // After three days, a fully covered displaced batch can share the
+        // daily review interval. Public proof still cannot close ownership.
+        const daily = row.status === 'review' || nowMs - row.publishedMs >= 3 * 86_400_000;
+        nextDueMs = Math.max(nextDueMs, nowMs + (daily ? 86_400_000 : 3_600_000));
       }
       upsertAttempt.run(attemptId, nextDueMs, nowMs);
     },

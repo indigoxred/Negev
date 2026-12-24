@@ -393,3 +393,23 @@ test('a pending bonus cannot keep an otherwise linked main pack in rescan',async
  const result=await processShokoRescan({item:{...item,manifest:withBonus},ledger:saved.ledger,importRoot,shokoMount,nowMs:400000,readQueue:async()=>({state:'queue_idle_unverified'}),readFile:async({sourcePath})=>{const i=manifest.files.findIndex(f=>sourcePath.endsWith(f.name));assert.notEqual(i,-1,'bonus must have its own observer');const f=manifest.files[i];return [linked(80+i,f.episodeIds[0],f.size,sourcePath)]},rescan:async()=>{throw Error('no rescan needed')},verifyPlex:async({episodeId})=>({state:'available',fileId:episodeId+69})});
  assert.equal(result.state,'linked',JSON.stringify(result));assert.equal(saved.completion(),'done');
 });
+
+test('old single unrecognized publication with changed inode yields without inventing a link',async()=>{
+ const saved=witness(),video={...manifest.files[0],dev:'1',ino:'2',mtimeNs:'3'};
+ saved.files.set(video.name,{fileId:80,status:'unresolved',firstSeenMs:300100,updatedMs:660100});
+ let delay,reads=0,probes=0;
+ saved.ledger.delayAttempt=x=>{delay=x.nextDueMs-x.nowMs;};
+ saved.ledger.getObservation=()=>({state:'review',reason:'shoko_unrecognized_file',observedMs:660100});
+ const run=(nowMs,id=80,associated=false)=>runShokoRescan(withRescanPublicProof({
+   item:{...item,manifest:{...manifest,files:[video]}},ledger:saved.ledger,importRoot,shokoMount,nowMs,now:()=>nowMs,
+   readQueue:async()=>assert.fail(),rescan:async()=>assert.fail(),
+   verifyPlex:async()=>assert.fail(),readFile:async({sourcePath})=>{reads++;return [associated?linked(id,11,video.size,sourcePath):unknown(id,video.size,sourcePath)]},
+   probeImpl:async()=>{probes++;return {state:'candidate',candidateKey:'1:4:1001:3'}}
+ }));
+ await run(700000);assert.equal(delay,60000);
+ await run(90000000);assert.equal(delay,900000);
+ await run(90000000,81);assert.equal(delay,60000);
+ await run(90000000,80,true);assert.equal(delay,60000);
+ assert.equal(saved.files.get(video.name).status,'unresolved');
+ assert.equal(reads,4);assert.equal(probes,4);
+});

@@ -673,6 +673,15 @@ async function runTurn({ item, ledger, importRoot,
     const physical = await physicallyMatches(file) && await confirmMatch(file.ID);
     if (!physical) {
       if (physical === null) { continueRecovery({ phase: 'physical' }); continue files; }
+      // A moved, still unassociated file cannot be attributed by its
+      // current path alone. Independent public availability stays live.
+      if (physical === false && videos.length === 1 && !sweep && prior?.status === 'unresolved' &&
+          prior.fileId === file.ID && !file.SeriesIDs.length && nowMs - prior.updatedMs >= 86_400_000) {
+        const observation = ledger.getObservation?.(attemptId);
+        if (observation?.state === 'review' && observation.reason === 'shoko_unrecognized_file') {
+          return delay('awaiting_shoko', 'published_file_unverified', 15 * 60_000);
+        }
+      }
       deferFile('awaiting_shoko', 'published_file_unverified');
       continue files;
     }
