@@ -39,7 +39,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   const queryCache = new Map();
   const discover = async ({ requestId, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    refineResidual = false, candidateRound = 0 }) => {
+    refineResidual = false, candidateRound = 0, recoveryAttempt = null }) => {
     if (filters !== null && (!interactive || !validReleaseFilters(filters))) return held('invalid_release_filters');
     if(!Number.isSafeInteger(resultOffset)||resultOffset<0||resultOffset>150||(!interactive&&resultOffset!==0))return held('invalid_request');
     if (typeof interactive !== 'boolean' || (query !== null && (!interactive ||
@@ -202,15 +202,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           outcome, details });
       } catch { /* Diagnostics cannot change a search outcome. */ }
     }
-    const watchKey=!interactive && request.monitorFuture && !request.preview ?
-      JSON.stringify([requestId,request.episodeIds,searchTargetEpisodeId,searchTargetEpisodeIds]) : null;
+    const recovering = Number.isSafeInteger(recoveryAttempt) && recoveryAttempt > 0;
+    // The primary hint rotates inside a fixed selection. Each query cache
+    // key still includes the exact query, episode number and result limit.
+    const hint = recovering && searchTargetEpisodeIds?.includes(searchTargetEpisodeId)
+      ? null : searchTargetEpisodeId;
+    const watchKey=!interactive && !request.preview && (request.monitorFuture || recovering) ?
+      JSON.stringify([requestId,recoveryAttempt,request.episodeIds,hint,searchTargetEpisodeIds]) : null;
     const emptyBuckets=[];
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
       const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit]);
       const saved = queryCache.get(cacheKey);
-      // A watch can traverse many result windows before the next check.
+      // A watch or empty-transfer retry can revisit the same search window.
       // Share a negative only inside its normal five-minute listing lifetime.
       const cached = saved && saved.until > now() &&
         (saved.result.items.length || (watchKey && saved.watchKey===watchKey) ||

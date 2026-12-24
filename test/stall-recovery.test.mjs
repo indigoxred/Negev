@@ -439,3 +439,54 @@ test('a later missed opportunity retries after stability, backs off across reini
  observe(70);assert.equal(due(),70*60000);
  finish(71,'target_busy');observe(75);assert.equal(due(),101*60000);
 });
+
+test('an inconclusive stop wakes only after an exact fresh stopped observation, once across restart',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {installStalls,recordEmpty}=await import('../src/acquisition/stall-ledger.mjs');
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(`CREATE TABLE acquisition_attempts(id INTEGER PRIMARY KEY,request_id INTEGER);
+ INSERT INTO acquisition_attempts VALUES(592,373);
+ CREATE TABLE acquisition_request_checks(request_id INTEGER PRIMARY KEY,state,reason,checked_ms,next_due_ms);
+ INSERT INTO acquisition_request_checks VALUES(373,'held','stall_predecessor_changed',61000,1861000)`);
+ installStalls(db);
+ const signature='a'.repeat(64);
+ db.prepare("INSERT INTO stall_recovery VALUES(592,373,'[1]',?,1,60000,80,'stopping',NULL,60500)").run(signature);
+ const due=()=>db.prepare('select next_due_ms from acquisition_request_checks').get().next_due_ms;
+ const sample={state:'stoppedDL',signature};
+ recordEmpty(db,592,62000,null);
+ recordEmpty(db,592,63000,{...sample,signature:'b'.repeat(64)});
+ recordEmpty(db,592,64000,{...sample,observeOnly:true});
+ assert.equal(due(),1861000);
+ db.exec("UPDATE acquisition_request_checks SET state='claimed'");
+ recordEmpty(db,592,65000,sample);
+ assert.equal(due(),1861000);
+ db.exec("UPDATE acquisition_request_checks SET state='held'");
+ installStalls(db);recordEmpty(db,592,66000,sample);
+ assert.equal(due(),66000);
+ db.exec('UPDATE acquisition_request_checks SET checked_ms=70000,next_due_ms=1870000');
+ installStalls(db);recordEmpty(db,592,71000,sample);
+ assert.equal(due(),1870000);
+ assert.equal(db.prepare('SELECT state FROM stall_recovery').get().state,'stopping');
+});
+
+test('ordinary completion confirms a delayed stop after restart and schedules only one earlier recheck',async t=>{
+ const x=await prolonged(t),{a,row,client}=x;
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(x.dbPath);
+ try {
+ db.exec('CREATE TABLE IF NOT EXISTS acquisition_request_checks(request_id INTEGER PRIMARY KEY,state,reason,checked_ms,next_due_ms)');
+ const delayed={...client,fetchImpl:async(url,init)=>{
+   if(init.method==='GET' && x.posts()) throw Error('temporarily offline');
+   return client.fetchImpl(url,init);
+ }};
+ assert.equal(await verifyParked(row,delayed,a,true,x.clock,x.alt),false);
+ const due=x.clock()+1800000;
+ db.prepare("INSERT INTO acquisition_request_checks(request_id,state,reason,checked_ms,next_due_ms) VALUES(?,'held','stall_predecessor_changed',?,?)").run(x.requestId,x.clock(),due);
+ x.restart();x.advance(2);await x.tick();
+ const next=()=>db.prepare('SELECT next_due_ms n FROM acquisition_request_checks').get().n;
+ assert.equal(next(),x.clock());
+ assert.equal(a.discoveryScope(x.requestId,[99],x.clock()).recovery.state,'stopping');
+ db.prepare('UPDATE acquisition_request_checks SET next_due_ms=?').run(due);
+ x.advance(2);await x.tick();assert.equal(next(),due);assert.equal(x.posts(),1);
+ } finally { db.close(); }
+});

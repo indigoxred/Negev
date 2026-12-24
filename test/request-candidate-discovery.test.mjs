@@ -738,3 +738,34 @@ test('unchanged monitored discovery reuses empty buckets across continuations bu
  await discover({requestId:12,interactive:true,query:"Other Official Name"});assert.ok(reads>first);
  const before=reads;clock+=310000;await run();assert.equal(reads,before+first);
 });
+
+test('same empty recovery window discovery reuses empty buckets across continuations but not interactive or expired searches',async()=>{
+ let clock=1000,reads=0;
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,monitorFuture:false}),
+   loadDetail:async()=>detail,releaseQueries:()=>['Other Official Name'],pause:async()=>{},now:()=>clock,
+   searchReleases:async({query})=>{reads++;return {state:'candidates',items:query==='Canonical Anime'?
+    [{indexerId:3,guid:'one',title:'Canonical Anime - 01',seeders:10,evidence:'unverified'}]:[]};}});
+ const run=()=>discover({requestId:12,searchTargetEpisodeId:1001,recoveryAttempt:72});
+ await run();const first=reads;assert.ok(first>0);
+ for(let i=1;i<8;i++){clock+=30000;await run();}
+ assert.equal(reads,first);
+ await discover({requestId:12,recoveryAttempt:73,searchTargetEpisodeId:1001});assert.ok(reads>first);
+ clock+=30000;
+ const prior=reads;
+ await discover({requestId:12,interactive:true,query:"Other Official Name"});assert.ok(reads>prior);
+ const before=reads;clock+=310000;await run();assert.equal(reads,before+first);
+});
+
+test('two-file empty recovery rotates episode hints without rerunning unchanged negative aliases',async()=>{
+ let clock=1000;
+ const calls=[];
+ const discover=createRequestCandidateDiscovery({
+   readRequest:()=>({...request,episodeIds:[1001,1002]}),
+   loadDetail:async()=>({...detail,total:2,episodes:[...detail.episodes,{id:1002,type:'Episode',number:2,title:'Second'}]}),
+   releaseQueries:()=>['Other Official Name'],pause:async()=>{},now:()=>clock,
+   searchReleases:async({query})=>{calls.push(query);return {state:'candidates',items:query==='Canonical Anime'?
+    [{indexerId:3,guid:'one',title:'Canonical Anime - 01',seeders:10,evidence:'unverified'}]:[]};}});
+ const run=id=>discover({requestId:12,searchTargetEpisodeId:id,searchTargetEpisodeIds:[1001,1002],recoveryAttempt:72});
+ await run(1001);clock+=120000;await run(1002);
+ assert.equal(calls.filter(q=>q==='Other Official Name').length,1,JSON.stringify(calls));
+});
