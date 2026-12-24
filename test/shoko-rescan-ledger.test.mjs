@@ -677,3 +677,38 @@ for(const mode of ['slow','linked','fail'])test('bounded recognition under susta
  assert.ok(old>=12 && old+events.length<= (mode==='linked'?96:48));
  }finally{await pipeline?.close();if(ledger!==x.rescan)ledger.close();db.close();await x.close().catch(e=>{if(e.code!=='ERR_INVALID_STATE')throw e})}
 });
+
+import { createFileProofInvalidator } from '../src/availability/file-proof-invalidator.mjs';
+
+for (const review of [false, true]) test('withdrawal wakes only the exact deferred recognition after reopen, review='+review,async()=>{
+  const x=await fixture(), d=new DatabaseSync(x.dbPath);
+  const {attemptId}=x, now=4*86400000;
+  const open=()=>openShokoRescanLedger(x.dbPath,{currentProof:({fileId,episodeId})=>
+    d.prepare('SELECT verified_ms verifiedAtMs,\'available\' state FROM file_availability_proofs WHERE file_id=? AND episode_id=?').get(fileId,episodeId)});
+  let ledger=open();
+  try {
+    d.exec('CREATE TABLE file_availability_proofs(anidb_id,episode_id,file_id,library_id,rating_key,verified_ms)');
+    for(const f of x.files){
+      const id=f.episodeIds[0];
+      ledger.observeFile({attemptId,fileName:f.name,fileId:id,nowMs:300210});
+      d.prepare('INSERT INTO file_availability_proofs VALUES(42,?,?,1,?,500000)').run(id,id,id);
+    }
+    d.exec("UPDATE shoko_rescan_files SET status='"+(review?'unresolved':'dispatched')+"'");
+    ledger.recordObservation({attemptId,state:review?'review':'awaiting_shoko',
+      reason:review?'shoko_unrecognized_file':'shoko_processing',nowMs:300211});
+    if(review)ledger.endAttempt({attemptId,review:true,nowMs:300211});
+    ledger.delayAttempt({attemptId,nowMs:now,nextDueMs:now+60000,pendingProcessing:!review});
+    ledger.close(); ledger=open();
+    const invalidator=createFileProofInvalidator(d);
+    d.exec('INSERT INTO file_availability_proofs VALUES(42,1002,999,1,999,500000)');
+    invalidator.invalidateFile(999);
+    assert.equal(ledger.listDue({nowMs:now+61000}).length,0);
+    d.exec('BEGIN');
+    invalidator.invalidateFile(1002);
+    d.exec('ROLLBACK');
+    assert.equal(ledger.listDue({nowMs:now+61000}).length,0);
+    assert.equal(invalidator.invalidateFile(1002),1);
+    assert.deepEqual(ledger.listDue({nowMs:now+61000}).map(x=>x.attemptId),[attemptId]);
+    assert.equal(ledger.getAttemptStatus(attemptId),review?'review':'pending');
+  } finally {ledger.close();d.close();await x.close();}
+});
