@@ -9,7 +9,7 @@ import { assessRelease, compareReleases, compareReleaseSuitability, compareRelea
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { correspondenceLevel, publicRelease } from './release-selection.mjs';
+import { correspondenceLevel, recognitionRank, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -541,6 +541,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     const seen = new Set();
     const offlineCache = new Map();
     let selected;
+    let ranked;
     let uncertainSelection;
     let groupWait;
     const deferredEpisodes=new Set();
@@ -553,6 +554,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     for (let index = start; index < ordered.length; index++) {
       if (freshReads >= maxPreflights) break;
       const candidate = ordered[index];
+      if (ranked && compareReleaseRecognitionTier(ranked.candidate, candidate) !== 0) break;
       nextIndex = index + 1;
       if (preferSeasonPack && !fallbackPhase &&
           hasSingleEpisodeHint(candidate)) continue;
@@ -798,8 +800,25 @@ export function createAcquisitionRequestProcessor({ readRequest,
             if (!prior) return false;
             return strongerRequiredTier(prior, candidate);
           })) continue;
+      if (preferRegisteredCorrespondence && preferShokoPreview && !pinned &&
+          !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
+        const rank = recognitionRank(preview);
+        if (ranked) {
+          if (ranked.preview.episodeIds.length !== preview.episodeIds.length ||
+              !preview.episodeIds.every(id=>ranked.preview.episodeIds.includes(id))) break;
+          if (rank <= ranked.rank) continue;
+        }
+        if (rank === 2 || (uncertainPackPhase && rank < 3)) {
+          ranked = { candidate, preview, index, rank };
+          continue;
+        }
+      }
       selected = { candidate, preview, packGroup: candidateGroup };
       break;
+    }
+    if (!selected && ranked) {
+      selected = ranked;
+      nextIndex = ranked.index + 1;
     }
     if (!selected && uncertainSelection && (!preferSeasonPack || fallbackPhase)) {
       selected = uncertainSelection;
@@ -910,6 +929,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       request: dispatchRequest,
       ...(recovery?{recovery}:{}),
       candidate: selected.candidate, detail,
+      ...(found.seasonPolicy && !pinned && selected.preview.completeSeason ? {requireCompleteSeason:true} : {}),
       ...(requireReleasePolicy?{minimumSeeders:pinned && control.mode==='manual'?1:
         found.seasonPolicy?.older && !selected.preview.completeSeason?5:3}:{}),
       episodeIds: [...selected.preview.episodeIds],

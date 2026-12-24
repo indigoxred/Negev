@@ -18,6 +18,7 @@ function safeVideoName(name) {
 // unrequested clip. A separate opening, ending or trailer marker must be
 // attached to this file, without an episode or season coordinate.
 export function isStandalonePackClip(name) {
+  if (labelledClip(name)) return true;
   if (!safeVideoName(name)) return false;
   const stem = path.posix.basename(name, path.posix.extname(name));
   if (/(?<![a-z0-9])(?:S\d+|E\d+|\d+x\d+)(?![a-z0-9])/i.test(stem) ||
@@ -59,3 +60,21 @@ export function isPackBonusVideo(name) {
 
 
 
+
+// Match metadata fields or a whole trailing label after an episode coordinate.
+// Leading release groups and words inside story captions are not clip labels.
+const clipLabel = /^(?:ncop|nced|op|ed|pv|cm|sample|trailer|teaser|preview|menu|promo(?:tional)?(?:[ ._-]+video)?|(?:clean|creditless|textless)[ ._-]+(?:opening|ending|op|ed))(?:[ ._-]*\d{1,3})?(?:v\d{1,2})?$/i;
+export function labelledClip(name) {
+  if (!safeVideoName(name)) return false;
+  const stem = path.posix.basename(name, path.posix.extname(name)).trim();
+  const groups = /\[([^\]]*)\]|\(([^)]*)\)/g;
+  for (const match of stem.matchAll(groups)) {
+    if (match.index > 0 && clipLabel.test((match[1] ?? match[2]).trim())) return true;
+  }
+  const bare = stem.replace(groups, ' ').trim();
+  for (const match of bare.matchAll(/(?:^|[ ._-])(?:s\d{1,3}e|e|ep)?\d{1,4}(?:v\d{1,2})?(?=[ ._-])/gi)) {
+    const label = bare.slice(match.index + match[0].length).replace(/^[ ._-]+/, '');
+    if (clipLabel.test(label)) return true;
+  }
+  return false;
+}

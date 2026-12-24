@@ -60,3 +60,13 @@ test('AniDB correspondence cannot demote a seeded1080p candidate across a peer t
 for(const [tag,source] of [['BD_1080p','Blu-ray'],['WEB_1080p','WEB'],['DVD_480p','DVD']])test('selected source label agrees with normalized release facts for '+tag,()=>{
  const shown=publicRelease(candidate('[Group] Example '+tag));assert.equal(shown.source,source);assert.match(shown.qualityLabel,new RegExp(tag.split('_')[0]));
 });
+
+test('recognition tier keeps supply then prefers verified over advertised',()=>{
+ const weak=selection('Example 1080p','likely',5);
+ const strong=selection('Example 1080p','unknown',10);
+ assert.equal(chooseReleaseProposal([weak,strong]).selection,strong);
+ const verified=selection('Example 1080p','previously_verified',10);
+ const advertised=selection('Example 1080p','likely',15);
+ assert.equal(chooseReleaseProposal([advertised,verified]).selection,verified);
+ assert.equal(chooseReleaseProposal([advertised,selection('Example 1080p','unknown',20)]).selection,advertised);
+});

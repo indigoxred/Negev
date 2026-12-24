@@ -190,3 +190,20 @@ test('actual digest identity keeps unknown, ambiguous, unavailable and wrong res
     assert.equal((await inspect.readActualIdentity(expected)).state, state);
   }
 });
+
+for(const length of [8,12,24])test('pack evidence accrues in bounded passes '+length,async()=>{
+  let calls=0;
+  const inspect=createAniDbCorrespondence({fetchImpl:async url=>{
+    calls++;
+    const crc32=url.searchParams.get('crc32');
+    return Response.json([{...row,crc32,anidb_episode_id:Number(crc32)}]);
+  }});
+  const files=Array.from({length},(_,i)=>({...file,name:'Story ['+String(1001+i).padStart(8,'0')+'].mkv',episodeIds:[1001+i]}));
+  for(let i=8;i<length+8;i+=8){
+    const result=await inspect({...input,files});
+    assert.equal(calls,Math.min(i,length));
+    assert.equal(result.files.filter(f=>f.state==='likely').length,calls);
+    assert.equal(result.state,calls===length?'likely':'partial');
+    if(calls<length)assert.equal(result.files[calls].reason,'lookup_budget_exhausted');
+  }
+});

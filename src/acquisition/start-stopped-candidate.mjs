@@ -1,3 +1,4 @@
+import { labelledClip } from './pack-bonus-name.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import {captionedInstallment} from './captioned-installment.mjs';
 import {checkParkedChain} from './stall-observation.mjs';
@@ -86,6 +87,7 @@ export async function startStoppedCandidate(options) {
   }
   const plannedFiles = ledger.getFilePlan(attemptId);
   if (!plannedFiles) return held('file_plan_missing');
+  if (plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   let singleLetterFile;
   let selection = ledger.getTorrentSelection?.(attemptId);
   let bonusSelectionChanged = false;
