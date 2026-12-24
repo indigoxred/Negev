@@ -38,7 +38,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
     if (!['file_id', 'library_id', 'rating_key', 'verified_ms'].every((name) =>
       columns.some((column) => column.name === name))) return null;
     if (columns.some(c=>c.name==='components_json') && sql.includes('WHERE file_id=?')) sql=sql.replace('WHERE file_id=?',"WHERE file_id=?1 OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) p WHERE json_extract(p.value,'$.fileId')=?1))");
-    return db.prepare(sql + ' RETURNING anidb_id,episode_id,verified_ms');
+    return db.prepare(sql + ' RETURNING anidb_id,episode_id,verified_ms,file_id');
   };
   const hasReusedTargets = () =>
     db.prepare('PRAGMA table_info(title_check_targets)').all().some(c => c.name === 'reused');
@@ -65,9 +65,29 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       }
     }
   };
+  // A long recognition delay depends on the same file still covering its
+  // claimed episode. Withdraw that delay in the proof transaction. The
+  // regular worker still checks retirement, ownership and physical identity.
+  let wake;
+  const wakeRecognition = removed => {
+    if (!removed.length) return;
+    if (!wake) {
+      const tables = db.prepare(`SELECT count(*) n FROM sqlite_master WHERE type='table'
+        AND name IN ('shoko_rescan_attempts','shoko_rescan_files','acquisition_target_claims')`).get();
+      if (tables.n !== 3) return;
+      wake = db.prepare(`UPDATE shoko_rescan_attempts SET next_due_ms=updated_ms
+        WHERE attempt_id IN (
+          SELECT c.attempt_id FROM acquisition_target_claims c
+          JOIN shoko_rescan_files f ON f.attempt_id=c.attempt_id
+          WHERE c.active=1 AND c.anidb_id=? AND c.episode_id=? AND f.file_id=?)
+        AND status IN ('pending','review') AND next_due_ms-updated_ms>=3600000`);
+    }
+    for (const row of removed) wake.run(row.anidb_id, row.episode_id, row.file_id);
+  };
   const removeProofs = (statement, ...params) => {
     const removed = statement?.all(...params) ?? [];
     requeueReusedTargets(removed);
+    wakeRecognition(removed);
     return removed.length;
   };
   const invalidateTitle = (where, params, { scoped = false } = {}) => {
@@ -210,7 +230,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         const component = columns.some(c => c.name === 'components_json');
         removeProofs(db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
           AND (file_id=?${component ? ' OR ' + referencesFile('components_json') : ''})
-          RETURNING anidb_id,episode_id,verified_ms`), ...params, ...(component ? [fileId] : []));
+          RETURNING anidb_id,episode_id,verified_ms,file_id`), ...params, ...(component ? [fileId] : []));
       }
     },
     invalidateEpisodeParts({ anidbId, episodeId, parts }) {
@@ -220,7 +240,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       if (!db.prepare('PRAGMA table_info(file_availability_proofs)').all().some(c=>c.name==='components_json')) return;
       removeProofs(db.prepare(`DELETE FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?
         AND components_json IS NOT NULL AND ${multipartMatches('components_json')}
-        RETURNING anidb_id,episode_id,verified_ms`), ...params);
+        RETURNING anidb_id,episode_id,verified_ms,file_id`), ...params);
     },
     invalidateFile(fileId) {
       witnessRevisions.changeFile(fileId);
@@ -243,7 +263,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         filesStatement = db.prepare(`DELETE FROM file_availability_proofs
           WHERE file_id ${matchId}${components
             ? ' OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) w WHERE ' + memberMatches + '))'
-            : ''} RETURNING anidb_id,episode_id,verified_ms`);
+            : ''} RETURNING anidb_id,episode_id,verified_ms,file_id`);
       }
       // Both predicates use the same named parameter.
       return removeProofs(filesStatement, { ids });
@@ -267,7 +287,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
       prioritizeCardFiles?.run(libraryId, ratingKey);
       prioritizeSplitCard(libraryId,ratingKey);
       if (hasComponents()) deleteSplitCardProofs ??= db.prepare(`DELETE FROM file_availability_proofs
-        WHERE ${splitCardMatch('?1','?2')} RETURNING anidb_id,episode_id,verified_ms`);
+        WHERE ${splitCardMatch('?1','?2')} RETURNING anidb_id,episode_id,verified_ms,file_id`);
       return removeProofs(deleteSplitCardProofs,libraryId,ratingKey) + removeProofs(cardStatement, libraryId, ratingKey);
     },
     reconcileCardParts(libraryId, ratingKey, partIds, previousSignature, signature) {
@@ -296,7 +316,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
               ? `OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) w
                 WHERE json_extract(w.value,'$.libraryId')=?1 AND json_extract(w.value,'$.ratingKey')=?2
                 AND json_extract(w.value,'$.partId') IN (SELECT value FROM json_each(?3))))`
-              : ''} RETURNING anidb_id,episode_id,verified_ms`).all(libraryId, ratingKey, ids);
+              : ''} RETURNING anidb_id,episode_id,verified_ms,file_id`).all(libraryId, ratingKey, ids);
         }
       }
       if (signature !== previousSignature &&
@@ -313,6 +333,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
           .run(previousSignature, signature, libraryId, ratingKey);
       }
       requeueReusedTargets(removed);
+      wakeRecognition(removed);
     },
   };
 }

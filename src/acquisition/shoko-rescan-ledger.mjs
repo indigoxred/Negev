@@ -379,18 +379,21 @@ export function openShokoRescanLedger(dbPath, { currentProof } = {}) {
           !eligible.get(attemptId)) {
         throw new TypeError('Invalid rescan delay');
       }
-      // Always let a corrected association try the physical sweep first.
-      // Preserve frequent checks on a new import, a provider failure,
-      // a continuation or a file still waiting for its first dispatch.
-      const row = currentProof && coveredCandidate.get(attemptId);
-      if (row && (row.status === 'review' ||
-          (pendingProcessing && nowMs - row.publishedMs >= 86_400_000)) && canWait(row)) {
-        // After three days, a fully covered displaced batch can share the
-        // daily review interval. Public proof still cannot close ownership.
-        const daily = row.status === 'review' || nowMs - row.publishedMs >= 3 * 86_400_000;
-        nextDueMs = Math.max(nextDueMs, nowMs + (daily ? 86_400_000 : 3_600_000));
-      }
-      upsertAttempt.run(attemptId, nextDueMs, nowMs);
+      // Serialize the proof-dependent deadline with source invalidations.
+      transact(() => {
+        // Always let a corrected association try the physical sweep first.
+        // Preserve frequent checks on a new import, a provider failure,
+        // a continuation or a file still waiting for its first dispatch.
+        const row = currentProof && coveredCandidate.get(attemptId);
+        if (row && (row.status === 'review' ||
+            (pendingProcessing && nowMs - row.publishedMs >= 86_400_000)) && canWait(row)) {
+          // After three days, a fully covered displaced batch can share the
+          // daily review interval. Public proof still cannot close ownership.
+          const daily = row.status === 'review' || nowMs - row.publishedMs >= 3 * 86_400_000;
+          nextDueMs = Math.max(nextDueMs, nowMs + (daily ? 86_400_000 : 3_600_000));
+        }
+        upsertAttempt.run(attemptId, nextDueMs, nowMs);
+      });
     },
     endAttempt({ attemptId, review, nowMs, digests = [], reason }) {
       if (!validId(attemptId) || typeof review !== 'boolean' ||
