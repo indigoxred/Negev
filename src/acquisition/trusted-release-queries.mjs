@@ -71,7 +71,7 @@ export function courHints(title,aliases) {
     .map(q=>q.replace(suffix,'')).filter(q=>q.length>=12 && /\S+\s+\S+/u.test(q)).slice(0,2);
 }
 
-export function trustedPackQueries(title, aliases = []) {
+export function trustedPackQueries(title, aliases = [], { saved = false } = {}) {
   const queries = trustedReleaseQueries(title, aliases);
   const batches = queries.map(query => `${query} batch`)
     .filter(query => query.length <= 120);
@@ -79,15 +79,12 @@ export function trustedPackQueries(title, aliases = []) {
   // Spell it out for retrieval while preserving the original identity names.
   const canonical = queries[0] === title ? title : '';
   const numbered = /^(.+[^\s]) ([2-9]|[1-9]\d)$/u.exec(canonical);
-  const base = withoutCatalogueYear(canonical);
-  if (base && !/\d|\b(?:season|part|volume|episode|final)\b/iu.test(base)) {
-    // First-season labels are retrieval hints even when the catalogue has
-    // no season suffix. Keep these outside trustedIdentityTitles.
-    const names = [...new Set(trustedIdentityTitles(title, aliases)
-      .map(withoutCatalogueYear).filter(name => name && !/\d|\b(?:season|part|volume|episode|final)\b/iu.test(name)))];
-    const first = names.slice(0, 2).flatMap(name => [`${name} Season 1`, `${name} S01`])
-      .filter(query => query.length <= 120);
-    return [...first, ...batches];
+  // Validate previously saved retrieval strings without emitting them on new searches.
+  if (saved && canonical && !/\d|\b(?:season|part|volume|episode|final)\b/iu.test(withoutCatalogueYear(canonical))) {
+    const names = [...new Set(trustedIdentityTitles(title,aliases).map(withoutCatalogueYear)
+      .filter(name=>name && !/\d|\b(?:season|part|volume|episode|final)\b/iu.test(name)))];
+    return [...names.slice(0,2).flatMap(name=>[name+' Season 1',name+' S01'])
+      .filter(q=>q.length<=120),...batches];
   }
   if (!numbered || !/\p{L}/u.test(numbered[1]) ||
       /\b(?:season|part|volume|episode)$/iu.test(numbered[1])) return batches;
@@ -156,18 +153,56 @@ export function trustedSingleLetterTitle(title, aliases) {
     typeof value === 'string' && [...value.trim()].length > 1) ? short : null;
 }
 
-export function trustedTargetedQueries(title, aliases, episodeNumber) {
+// A search coordinate is never an identity alias. Years, cours and parts do
+// not identify seasons. Use only consistent same-title evidence.
+export function retrievalSeason(title, aliases, linkedNames = []) {
+  const ordinals = ['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
+  const explicit = new Set();
+  for (const value of [title,...(aliases ?? []).slice(0,10)]) {
+    if (typeof value !== 'string') continue;
+    const m = /\s+(?:(?:season\s*|s)0?([1-9]\d?)|(\d{1,2})(?:st|nd|rd|th) season|([a-z]+) season)$/i.exec(withoutCatalogueYear(value));
+    const n = m && (Number(m[1] ?? m[2]) || ordinals.indexOf(m[3]?.toLowerCase())+1);
+    if (n) explicit.add(n);
+  }
+  if (explicit.size) return explicit.size===1 ? [...explicit][0] : null;
+  const seasons = new Set(), numbers = new Set();
+  for (const name of linkedNames) {
+    const m = /(?:^|[ ._-])S(\d{1,2})E(\d{1,4})(?=$|[ ._\-[\(])/i.exec(name);
+    if (!m || !Number(m[1]) || !Number(m[2])) continue;
+    seasons.add(Number(m[1]));
+    numbers.add(Number(m[2]));
+  }
+  return seasons.size===1 && numbers.size>=2 ? [...seasons][0] : null;
+}
+
+export function searchSeason(detail,aliases,source) {
+  if (!['TV','TV Series'].includes(detail.format)) return undefined;
+  try { return retrievalSeason(detail.title, aliases, source.linkedNames?.(detail.anidbId)); }
+  catch { return retrievalSeason(detail.title,aliases); }
+}
+
+export function trustedTargetedQueries(title, aliases, episodeNumber, season=retrievalSeason(title,aliases)) {
   if (!Number.isSafeInteger(episodeNumber) || episodeNumber < 1 ||
       episodeNumber > 9_999) return [];
   const suffix = ` ${String(episodeNumber).padStart(2, '0')}`;
   const queries = trustedReleaseQueries(title, aliases);
   const short = trustedSingleLetterTitle(title, aliases);
-  return (short && !queries.length ? [short] : queries).map((query) => `${query}${suffix}`)
-    .filter((query) => query.length <= 120).slice(0, 4);
+  const hints = [];
+  if (season && !short) {
+    for (const name of queries) {
+      const base = withoutCatalogueYear(name).replace(/\s+(?:(?:season\s*|s)\d{1,2}|(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) season)$/i,'');
+      if (/\b(?:part|cour)\b/i.test(base)) continue;
+      const query = base+' S'+String(season).padStart(2,'0')+'E'+suffix.trim();
+      if (query.length<=120 && !hints.includes(query)) hints.push(query);
+      if (hints.length===2) break;
+    }
+  }
+  return [...hints,...(short && !queries.length ? [short] : queries).map((query) => `${query}${suffix}`)
+    .filter((query) => query.length <= 120).slice(0, 4)];
 }
 
 export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
-  const targeted = trustedTargetedQueries(withoutCatalogueYear(title), aliases, episodeNumber)
+  const targeted = trustedTargetedQueries(withoutCatalogueYear(title), aliases, episodeNumber, null)
     .find(query => query.length <= 116);
   return targeted && !trustedSingleLetterTitle(title, aliases) ? `${targeted} DVD` : null;
 }

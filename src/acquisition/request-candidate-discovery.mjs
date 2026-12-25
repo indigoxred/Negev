@@ -15,7 +15,7 @@ export function seasonRules(request,detail,state,today) {
 
 import { parsePartialDate, inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
+import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
@@ -123,17 +123,18 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // A Special number is not a regular episode coordinate. Retrieve explicit
     // Specials through bounded trusted title aliases; exact metainfo/type
     // mapping remains mandatory before submission.
+    const season = searchSeason(detail,aliases,releaseQueries);
     const queryTargets = targets.filter(episode => episode.type === 'Episode');
     const targetByQuery = new Map();
     for (const episode of queryTargets) {
       for (const query of trustedTargetedQueries(detail.title, aliases,
-        episode.number)) targetByQuery.set(query, episode);
+        episode.number, season)) targetByQuery.set(query, episode);
     }
     const targeted = [...targetByQuery.keys()];
     // One canonical query per missing episode first, then broad aliases and
     // remaining targeted aliases. Never multiply ten episodes by every alias.
     const canonicalTargets = queryTargets.map(episode =>
-      trustedTargetedQueries(detail.title, aliases, episode.number)[0]).filter(Boolean);
+      trustedTargetedQueries(detail.title, aliases, episode.number, season)[0]).filter(Boolean);
     const primaryAliases = target ? targeted.filter(query =>
       targetByQuery.get(query)?.id === target.id) : [];
     const extras = shortTitle ? [] : trustedExtraRetrievalQueries(detail, request, aliases);
@@ -341,7 +342,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // Retain the same window throughout a scan. Rotate only on an exhausted
     // automatic watch, using the existing bounded in-memory query results.
     const rotate=!interactive && request.monitorFuture && !request.linkedExtraWork &&
-      Number.isSafeInteger(candidateRound) && candidateRound>0 && bestByCandidate.size>50;
+      Number.isSafeInteger(candidateRound) && candidateRound>=0 && bestByCandidate.size>50;
     const combinedLimit=interactive?200:rotate?bestByCandidate.size:50;
     for (let position = 0; position < combinedLimit && items.length < combinedLimit; position++) {
       let any = false;
@@ -380,8 +381,30 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
     }
     if (rotate) {
-      const start=(candidateRound % Math.ceil(items.length/50))*50;
-      items=items.slice(start,start+50);
+      // Reserve a few slots for the best relevant results across the entire
+      // in-memory pool. Rotate the remainder, including ambiguous spellings,
+      // so repeatedly rejected hits cannot starve the rest of the catalogue.
+      const priority = [];
+      if (queryTargets.length) {
+        const rank = item => {
+          if (!assessRelease(item).eligible) return 0;
+          const coord = /\bS(\d{1,2})E(\d{1,4})\b/i.exec(item.title);
+          if (season && coord && Number(coord[1]) !== season) return 0;
+          if (completed && seasonPolicy && item.titleHintMatch && !hasSingleEpisodeHint(item)) return 3;
+          if (!item.targetedEpisode) return 0;
+          return season && coord ? 2 : 1;
+        };
+        const relevant = items.map(item=>({item,score:rank(item)})).filter(x=>x.score);
+        relevant.sort((a,b)=>b.score-a.score || compareReleases(a.item,b.item,{preferSeasonPack:completed}));
+        priority.push(...relevant.slice(0,4).map(x=>x.item));
+      }
+      // Query order changes when a different missing episode leads the next
+      // pass. Page by stable provider identity instead of bucket position.
+      const rest = items.filter(item=>!priority.includes(item))
+        .sort((a,b)=>a.indexerId-b.indexerId || (a.guid<b.guid ? -1 : a.guid>b.guid ? 1 : 0));
+      const width = 50-priority.length;
+      const start = (candidateRound % Math.ceil(rest.length/width))*width;
+      items = [...priority,...rest.slice(start,start+width)];
     }
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
       reportSearch('release_search_incomplete', 0);

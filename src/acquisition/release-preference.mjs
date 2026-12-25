@@ -59,7 +59,8 @@ export function compareReleaseSuitability(left, right) {
   const b = assessRelease(right);
   if (a.eligible !== b.eligible) return Number(b.eligible) - Number(a.eligible);
   if (a.quality !== b.quality) return b.quality - a.quality;
-  return b.supplyTier - a.supplyTier;
+  if ((a.resolution===1440)!==(b.resolution===1440)) return a.resolution===1440 ? -1 : 1;
+  return b.supplyTier - a.supplyTier || Number(!!b.resolution)-Number(!!a.resolution);
 }
 
 // Recognition and preferred-group ties cannot lower the resolution merely

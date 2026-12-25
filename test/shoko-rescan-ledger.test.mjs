@@ -712,3 +712,15 @@ for (const review of [false, true]) test('withdrawal wakes only the exact deferr
     assert.equal(ledger.getAttemptStatus(attemptId),review?'review':'pending');
   } finally {ledger.close();d.close();await x.close();}
 });
+
+test('season retrieval evidence reads only current linked files of the exact title',async()=>{
+  const x=await fixture();
+  try {
+    const input={attemptId:x.attemptId,fileName:x.files[0].name,fileId:81};
+    x.rescan.observeFile({...input,nowMs:300209});
+    assert.deepEqual(x.acquisition.linkedNames(42),[]);
+    x.rescan.markLinked({...input,nowMs:300210});
+    assert.deepEqual(x.acquisition.linkedNames(42),[input.fileName]);
+    assert.deepEqual(x.acquisition.linkedNames(43),[]);
+  } finally { await x.close(); }
+});
