@@ -672,6 +672,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return status?.state === 'ready' || status?.state === 'stale'
           ? titleSource.releaseQueries(anidbId) : [];
       };
+    releaseQueries.linkedNames = acquisitions.linkedNames;
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       now,
       recordDecision: candidateChecks?.recordDecision,

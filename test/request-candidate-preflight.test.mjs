@@ -1636,3 +1636,19 @@ test('a positive filename prediction cannot convert credits into a regular episo
         AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}})});
   assert.equal(result.state,'held');
 });
+
+test('season search hint can be replayed only at the requested coordinate and never proves the file',async()=>{
+  const releaseQueries=async()=>[];
+  releaseQueries.linkedNames=()=>['Example.S02E02.mkv','Example.S02E03.mkv'];
+  const run=(query,file,title=candidate.title)=>previewRequestCandidate({requestId:4,candidate:{...candidate,title,
+    targetEpisodeId:1001,sourceQuery:query},readRequest:()=>request,
+    loadDetail:async()=>({...detail,format:'TV Series'}),releaseQueries,
+    offlineLookup:async({filename})=>({status:200,release:{ProviderName:'Offline Importer',
+      IsCorrupted:false,OriginalFilename:filename,ID:'offline://42-1001',CrossReferences:[{
+        AnidbAnimeID:filename===prepared.files[0].name?42:41,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}}),
+    prepare:async()=>({...prepared,files:[{name:file,size:1000}]})});
+  const good=await run('Example S02E01','Example - 01.mkv');assert.equal(good.state,'preflight',JSON.stringify(good));
+  assert.equal((await run('Example S01E01','Example - 01.mkv')).reason,'untrusted_release_query');
+  assert.equal((await run('Example S02E01','Different Show - 01.mkv')).reason,'shoko_preview_wrong_identity');
+  assert.notEqual((await run('Example S02E01','Different Show - 01.mkv','Different Show - 01')).state,'preflight');
+});

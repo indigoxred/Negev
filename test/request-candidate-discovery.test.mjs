@@ -699,7 +699,7 @@ test('empty-search receipt requires the full bounded set and preserves the oldes
   assert.equal((await discover({ requestId: 12 })).emptyQuerySinceMs, 23_000);
 });
 
-test('first-season hints keep the exact DVD remainder query within the Auto-Pick cap', async () => {
+test('generic batch hints keep the exact DVD remainder query within the Auto-Pick cap', async () => {
   const searches = [];
   const discover = createRequestCandidateDiscovery({
     readRequest: () => ({ ...request, episodeIds: [1001, 1002] }),
@@ -719,7 +719,7 @@ test('first-season hints keep the exact DVD remainder query within the Auto-Pick
     },
   });
   const result = await discover({ requestId: 12, searchTargetEpisodeId: 1001, refineResidual: true });
-  assert.ok(searches.some(row => row.query === 'Canonical Anime S01'));
+  assert.ok(searches.some(row => row.query === 'Canonical Anime batch'));
   assert.ok(searches.some(row => row.query === 'Canonical Anime 01 DVD' && row.targetEpisodeNumber === 1));
   assert.ok(searches.length <= 16);
   assert.equal(result.items[0]?.sourceQuery, 'Canonical Anime 01 DVD');

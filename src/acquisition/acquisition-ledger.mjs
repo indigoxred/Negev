@@ -2137,6 +2137,15 @@ export function openAcquisitionLedger(dbPath) {
       const row=db.prepare('SELECT audio,uhd FROM acquisition_track_policy WHERE attempt_id=?').get(attemptId);
       return row && {english:row.audio==='english',dual:row.audio==='dual',allowUhd:!!row.uhd};
     },
+    linkedNames(anidbId) {
+      if (!validId(anidbId)) return [];
+      return db.prepare(`SELECT f.file_name FROM acquisition_attempts a
+        JOIN shoko_rescan_files f ON f.attempt_id=a.id
+        WHERE a.anidb_id=? AND f.status='linked'
+          AND EXISTS (SELECT 1 FROM acquisition_target_claims c
+            WHERE c.attempt_id=a.id AND c.active=1 AND c.anidb_id=a.anidb_id)
+        ORDER BY a.id DESC, f.file_name LIMIT 32`).all(anidbId).map(row=>row.file_name);
+    },
     getFilePlan(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');
       if (!findAttempt.get(attemptId)) return null;

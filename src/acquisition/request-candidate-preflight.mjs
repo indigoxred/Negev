@@ -11,7 +11,7 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { coversRegularSeason, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
+import { searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -100,7 +100,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
   const queries = trustedReleaseQueries(detail.title, aliases);
-  const packQueries = [...trustedPackQueries(detail.title, aliases), ...courHints(detail.title,aliases),
+  const packQueries = [...trustedPackQueries(detail.title, aliases, { saved: true }), ...courHints(detail.title,aliases),
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));
@@ -138,7 +138,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       const target = detail.episodes.find((episode) =>
         episode.id === candidate.targetEpisodeId && episode.type === 'Episode');
       if (!target || !request.episodeIds.includes(target.id) ||
-          ![...trustedTargetedQueries(detail.title, aliases, target.number),
+          ![...trustedTargetedQueries(detail.title, aliases, target.number, searchSeason(detail,aliases,releaseQueries)),
             trustedResidualEpisodeQuery(detail.title, aliases, target.number)].includes(candidate.sourceQuery)) {
         return held('untrusted_release_query');
       }
