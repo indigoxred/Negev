@@ -1,3 +1,4 @@
+import { checkImportDestination } from './import-destination.mjs';
 import { cancelResponseBody, readBoundedJson, readBoundedText } from '../http/bounded-response.mjs';
 import { MAX_TORRENT_METAINFO_BYTES } from './torrent-metainfo-limits.mjs';
 import { inspectTorrentMetainfo } from './inspect-torrent-metainfo.mjs';
@@ -24,8 +25,10 @@ async function exactPreparedTorrent(prepared, saveRoot) {
   const form = prepared.form;
   const fields = [...form.keys()].sort();
   if (JSON.stringify(fields) !== JSON.stringify([
+    ...(prepared.expected.downloadPath === '' ? ['useDownloadPath','seedingTimeLimit'] : []),
     'autoTMM', 'category', 'contentLayout', 'savepath', 'skip_checking', 'stopped', 'torrents',
   ].sort()) || form.get('savepath') !== prepared.expected.savePath ||
+      (prepared.expected.downloadPath === '' && (form.get('useDownloadPath') !== 'false' || form.get('seedingTimeLimit') !== '0')) ||
       form.get('category') !== 'negev' || form.get('stopped') !== 'true' ||
       form.get('autoTMM') !== 'false' || form.get('skip_checking') !== 'false' ||
       form.get('contentLayout') !== 'NoSubfolder') return null;
@@ -156,7 +159,12 @@ async function submitOwnedCandidate({
       return held('availability_evidence_stale');
     }
     if (refreshedAccess || verifySelectedIdentity || replacement) observedAt = now;
-    const intent = ledger.beginDispatch({ storage, attemptId, nowMs: observedAt(),
+    if (expected.downloadPath === '') {
+      const blocked = await checkImportDestination({expected,hostPath,files:metainfo.files,
+        base,headers,fetchImpl,timeoutMs});
+      if (blocked) return blocked;
+    }
+    const intent = ledger.beginDispatch({ storage, ...(expected.downloadPath === '' ? {delivery:expected} : {}), attemptId, nowMs: observedAt(),
       futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
       restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
     if (intent.state === 'held') return intent;

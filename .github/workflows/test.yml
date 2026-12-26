@@ -30,18 +30,18 @@ jobs:
         run: node tools/qualify-reconstructed-acceptance.mjs .superpowers/acceptance-evidence
       - run: pnpm run test:browser
 
-  windows-file-hashing:
+  windows-native-delivery:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-      - name: Repeat Windows hashing safety tests
+      - name: Repeat Windows delivery safety tests
         shell: pwsh
         run: |
           for ($iteration = 1; $iteration -le 3; $iteration++) {
-            node --test test/ctime-fixture.test.mjs test/ed2k.test.mjs
+            node --test test/ctime-fixture.test.mjs test/local-staging-root.test.mjs test/native-delivery.test.mjs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -117,67 +117,15 @@ jobs:
       - run: |
           media_root="$(mktemp -d)"
           trap 'rm -rf "$media_root"' EXIT
-          mkdir -p "$media_root/holding" "$media_root/import"
-          chmod 755 "$media_root" "$media_root/holding" "$media_root/import"
-          docker run --rm --network none \
-            --mount "type=bind,src=$media_root,dst=/fixture,readonly" \
-            --entrypoint node negev-user-test:ci --input-type=module -e '
-              import { verifyHandoffMountRoots as verify } from "./src/acquisition/handoff-mount-roots.mjs";
-              const bound = await verify({ holdingRoot: "/fixture/holding", importRoot: "/fixture/import" });
-              if (bound.state !== "mounted_handoff_roots") throw Error("Parent bind was not accepted");
-              const overlay = await verify({ holdingRoot: "/app/src", importRoot: "/app" });
-              if (overlay.reason !== "handoff_mount_unavailable") throw Error("Container root was accepted");
-            '
-          docker run --rm --network none \
-            --mount "type=bind,src=$media_root/holding,dst=/holding,readonly" \
-            --mount "type=bind,src=$media_root/import,dst=/import,readonly" \
-            --entrypoint node negev-user-test:ci --input-type=module -e '
-              import { verifyHandoffMountRoots as verify } from "./src/acquisition/handoff-mount-roots.mjs";
-              const separate = await verify({ holdingRoot: "/holding", importRoot: "/import" });
-              if (separate.reason !== "handoff_mount_unavailable") throw Error("Separate binds were accepted");
-            '
-      - name: Verify socket-free acquisition roots in the built image
-        run: |
-          media_root="$(mktemp -d)"
-          trap 'sudo rm -rf "$media_root"' EXIT
-          mkdir -p "$media_root/staging" "$media_root/handoff/holding" "$media_root/handoff/source"
           chmod 0755 "$media_root"
-          sudo chown -R 1000:1000 "$media_root"
-          docker run --rm -i --network none --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --mount "type=bind,src=$media_root/staging,dst=/staging,readonly" \
-            --mount "type=bind,src=$media_root/handoff,dst=/handoff" \
-            --entrypoint node negev-user-test:ci --input-type=module - <<'NODE'
-          import { ensureImportChild } from './src/acquisition/ensure-import-child.mjs';
-          import { verifyLocalStagingRoot } from './src/acquisition/local-staging-root.mjs';
-          const holdingRoot = '/handoff/holding';
-          const importRoot = '/handoff/source/Negev';
-          const ready = await ensureImportChild({ holdingRoot, importRoot });
-          if (ready.state !== 'import_child_ready') throw Error('Import child was not prepared');
-          const staging = await verifyLocalStagingRoot({
-            stagingRoot: '/staging', holdingRoot, importRoot });
-          if (staging.state !== 'verified_staging_root') throw Error('Staging root was not verified');
-          NODE
-          test -d "$media_root/handoff/source/Negev"
-          sudo chown 0:100 "$media_root/staging"
-          sudo chmod 0750 "$media_root/staging"
-          docker run --rm --network none --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --mount "type=bind,src=$media_root/staging,dst=/staging,readonly" \
-            --mount "type=bind,src=$media_root/handoff,dst=/handoff" \
-            --entrypoint node negev-user-test:ci --input-type=module -e '
-              import { verifyLocalStagingRoot as verify } from "./src/acquisition/local-staging-root.mjs";
-              const result = await verify({ stagingRoot: "/staging",
-                holdingRoot: "/handoff/holding", importRoot: "/handoff/source/Negev" });
-              if (result.reason !== "staging_root_unverified") throw Error("Unreadable staging was accepted");
-            '
-          docker run --rm --network none --cap-drop ALL --group-add 100 \
-            --security-opt no-new-privileges \
-            --mount "type=bind,src=$media_root/staging,dst=/staging,readonly" \
-            --mount "type=bind,src=$media_root/handoff,dst=/handoff" \
-            --entrypoint node negev-user-test:ci --input-type=module -e '
-              import { verifyLocalStagingRoot as verify } from "./src/acquisition/local-staging-root.mjs";
-              const result = await verify({ stagingRoot: "/staging",
-                holdingRoot: "/handoff/holding", importRoot: "/handoff/source/Negev" });
-              if (result.state !== "verified_staging_root") throw Error("Readable staging was rejected");
-            '
+          for mode in ro rw; do
+            docker run --rm --network none --cap-drop ALL \
+              -v "$media_root:/import:$mode" -e EXPECT="$mode" \
+              --entrypoint node negev-user-test:ci --input-type=module -e '
+                import { verifyLocalStagingRoot as verify } from "./src/acquisition/local-staging-root.mjs";
+                const actual = await verify({stagingRoot:"/import"});
+                const expected = process.env.EXPECT==="ro" ? "verified_staging_root" : "held";
+                if (actual.state !== expected) throw Error("Unexpected Import mount access");
+                if ((await verify({stagingRoot:"/app"})).state!=="held") throw Error("Accepted overlay");
+              '
+          done

@@ -1,12 +1,11 @@
-const baseStages = ['tickCompletions', 'tickPublish', 'tickStarts', 'tickRequests'];
+const baseStages = ['tickCompletions', 'tickStarts', 'tickRequests'];
 const hasReviewHolds = (result) => [result?.requests, result?.starts,
-  result?.completions, result?.publishes]
+  result?.completions]
   .some((queue) => Array.isArray(queue?.held) && queue.held.length > 0);
 
-// One paced clock for the four durable acquisition stages. Each queue is
+// One paced clock for the three durable acquisition stages. Each queue is
 // reviewed before the first tick; unresolved claims stay excluded while
-// independent work proceeds. A slow legacy read has its own tracked worker
-// while this same clock keeps turning. The clock has no provider credentials.
+// independent work proceeds.
 export function createPipelineScheduler({ pipeline,
   initialDelayMs = 15_000, stepDelayMs = 15_000,
   failureDelayMs = 5 * 60_000,
@@ -23,12 +22,9 @@ export function createPipelineScheduler({ pipeline,
   }
   let timer;
   let scheduledDueMs;
-  const stages = pipeline.tickRecovery
-    ? ['tickCompletions', 'tickPublish', 'tickRecovery',
-      'tickStarts', 'tickRequests'] : baseStages;
+  const stages = baseStages;
   let running;
   let requestRunning;
-  const backgroundMediaTasks = new Map();
   let initialization;
   let stopping;
   let started = false;
@@ -58,8 +54,9 @@ export function createPipelineScheduler({ pipeline,
   const metadataRetries = new Map();
   let priorityServed = false;
   let priorityTurns = 0;
+  const maxPriorityTurns = 3;
   const retryAfter = new Map();
-  const canExpedite = () => !priorityServed && priorityTurns < stages.length - 1;
+  const canExpedite = () => !priorityServed && priorityTurns < maxPriorityTurns;
   const recordRequestResult = (result) => {
     if (!Array.isArray(result?.results)) return;
     for (const item of result.results) {
@@ -118,7 +115,7 @@ export function createPipelineScheduler({ pipeline,
     const pendingId = submittedId ?? dueMetadataId ?? freshRequests[0];
     // A request page contains just one item in production. Reserve a
     // durable cursor turn even during uninterrupted priority submissions.
-    const prioritized = priorityTurns < stages.length - 1 && !requestRunning && pendingId !== undefined &&
+    const prioritized = priorityTurns < maxPriorityTurns && !requestRunning && pendingId !== undefined &&
       (!priorityServed || stages[stageIndex] === 'tickRequests');
     const stage = prioritized ? 'tickRequests' : stages[stageIndex];
     const priorityRequestId = prioritized ? pendingId : null;
@@ -132,8 +129,6 @@ export function createPipelineScheduler({ pipeline,
     if (!extraTurn) stageIndex = (stageIndex + 1) % stages.length;
     priorityServed = extraTurn;
     activeStage = stage.slice(4).toLowerCase();
-    const backgroundMedia = stage === 'tickPublish' && pipeline.backgroundPublish === true ||
-      pipeline.backgroundLegacyMedia === true && (stage === 'tickCompletions' || stage === 'tickPublish');
     const coolingDown = now() < retryAfter.get(stage);
     try {
       if (coolingDown) {
@@ -148,15 +143,6 @@ export function createPipelineScheduler({ pipeline,
           .catch(() => { recordFinished('requests', { state: 'held',
             reason: 'worker_unavailable' }); })
           .finally(() => { requestRunning = undefined; });
-      } else if (backgroundMedia) {
-        const name = activeStage;
-        if (!backgroundMediaTasks.has(name)) {
-          const task = Promise.resolve().then(() => pipeline[stage]())
-            .then(result => recordFinished(name, result))
-            .catch(() => recordFinished(name, { state: 'held', reason: 'worker_unavailable' }))
-            .finally(() => backgroundMediaTasks.delete(name));
-          backgroundMediaTasks.set(name, task);
-        }
       } else {
         lastResult = await pipeline[stage](priorityRequestId === null
           ? undefined : { priorityRequestId });
@@ -164,7 +150,7 @@ export function createPipelineScheduler({ pipeline,
     }
     catch { retryAfter.set(stage,now()+failureDelayMs);
       lastResult = { state: 'held', reason: 'worker_unavailable' }; }
-    if (!coolingDown && stage !== 'tickRequests' && !backgroundMedia) recordFinished(activeStage, lastResult);
+    if (!coolingDown && stage !== 'tickRequests') recordFinished(activeStage, lastResult);
     activeStage = null;
     // Retry unresolved crash claims after a complete stage cycle. Their
     // queue rows stay excluded, but they cannot stall independent work.
@@ -182,7 +168,7 @@ export function createPipelineScheduler({ pipeline,
       ? Math.min(...metadataRetries.values()) : null;
     const metadataDelayMs = nextMetadataMs === null ? stepDelayMs :
       Math.max(1_000, nextMetadataMs - finished);
-    schedule(priorityTurns >= stages.length - 1 ? stepDelayMs : Math.min(stepDelayMs,
+    schedule(priorityTurns >= maxPriorityTurns ? stepDelayMs : Math.min(stepDelayMs,
       freshRequests.length > 0 && !priorityServed ? 1_000 :
         nextMetadataMs !== null && nextMetadataMs <= finished &&
         !priorityServed ? 1_000 : metadataDelayMs));
@@ -274,7 +260,6 @@ export function createPipelineScheduler({ pipeline,
           if (initialization) await Promise.allSettled([initialization]);
           if (running) await Promise.allSettled([running]);
           if (requestRunning) await Promise.allSettled([requestRunning]);
-          await Promise.allSettled(backgroundMediaTasks.values());
           await pipeline.close();
           stopped = true;
         })();
@@ -283,10 +268,9 @@ export function createPipelineScheduler({ pipeline,
     },
     getLastResult() { return lastResult; },
     getStatus() {
-      const backgroundStage = backgroundMediaTasks.keys().next().value;
       return { state: stopped ? 'stopped' : closed ? 'stopping' :
-        activeStage || backgroundStage || requestRunning ? 'running' : recoveryState,
-      activeStage: activeStage ?? backgroundStage ?? (requestRunning ? 'requests' : null), lastStage,
+        activeStage || requestRunning ? 'running' : recoveryState,
+      activeStage: activeStage ?? (requestRunning ? 'requests' : null), lastStage,
       lastResult: typeof lastResult?.state === 'string'
         ? lastResult.state : null,
       lastFinishedMs,

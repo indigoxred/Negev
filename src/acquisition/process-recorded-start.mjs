@@ -1,6 +1,6 @@
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { cancelResponseBody } from '../http/bounded-response.mjs';
-import { stagingSavePath } from './staging-save-path.mjs';
+import { deliveryPaths } from './staging-save-path.mjs';
 import { parkOwnedRetainedPack, reconcileOwnedRetainedPack, reconcileRetainedPack } from './retained-pack-observation.mjs';
 import { startStoppedCandidate } from './start-stopped-candidate.mjs';
 import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
@@ -44,6 +44,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   try {
     attempt = acquisitions.getAttempt(attemptId);
     if (!attempt) return held('attempt_missing');
+    if (qbitStagingRoot?.importPath && !acquisitions.nativeDelivery(attemptId)) return held('delivery_not_recorded');
     intent = acquisitions.getStart(attemptId);
     if (intent) return { state: intent.status, sendNow: false };
     const mainPlan=acquisitions.getFilePlan(attemptId);
@@ -55,7 +56,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   if(retained && legacyCopy) return held('retained_pack_unverified');
   if (retained && attempt.status === 'dispatch_unknown') {
     const expected = {hash:attempt.expectedHash,category:'negev',
-      savePath:stagingSavePath(attempt.expectedHash,{saveRoot:qbitStagingRoot})};
+      ...deliveryPaths(attempt.expectedHash,{saveRoot:qbitStagingRoot})};
     if(!selection) return held('retained_pack_unverified');
     const reconcile=attemptOperationHeld ? reconcileOwnedRetainedPack : reconcileRetainedPack;
     const recovered=await reconcile({ledger:acquisitions,attemptId,authorizeRequest,
@@ -68,7 +69,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
     // The indexer may no longer list the release after qBittorrent accepted
     // it. Reconcile the saved hash from qBittorrent; never send another add.
     const pending = { hash: attempt.expectedHash, category: 'negev',
-      savePath: stagingSavePath(attempt.expectedHash,
+      ...deliveryPaths(attempt.expectedHash,
         { saveRoot: qbitStagingRoot }) };
     let observed = await observeStoppedManifest({
       baseUrl: qbittorrent.baseUrl, sessionId: qbittorrent.sessionId,
@@ -149,7 +150,7 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
   }
   if (!plan) return held('file_plan_missing');
   const expected = { hash: attempt.torrentHash, category: 'negev',
-    savePath: stagingSavePath(attempt.torrentHash,
+    ...deliveryPaths(attempt.torrentHash,
       { saveRoot: qbitStagingRoot }) };
   const retireSatisfiedPack = !retained && typeof verifyStagingRoot === 'function' &&
     typeof acquisitions.getSatisfiedPackRetirement === 'function'

@@ -8,8 +8,8 @@ import test from 'node:test';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
-import { openHandoffLedger } from '../src/acquisition/handoff-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openHandoffLedger } from './helpers/historical-handoff-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 import { openCompletionQueue, createCompletionWorker } from '../src/acquisition/completion-queue.mjs';
 import { createPipelineScheduler } from '../src/acquisition/acquisition-pipeline-scheduler.mjs';
 import { evaluateHandoffEvidence } from '../src/acquisition/handoff-evidence.mjs';
@@ -92,7 +92,7 @@ test('cutover suspension refuses an active pure completion claim until its resul
   });
 });
 
-test('upgrade wakes obsolete media-scan holds without changing legacy or unrelated retries', async () => {
+test('upgrade preserves historical scan holds without waking retired work', async () => {
   await fixture(async (ctx) => {
     const moves = openPureMoveLedger(ctx.dbPath);
     let queue = openCompletionQueue(ctx.dbPath, { pureMode: true });
@@ -102,12 +102,8 @@ test('upgrade wakes obsolete media-scan holds without changing legacy or unrelat
         state: 'held', reason: 'media_read_budget_exhausted', checkedMs: 1000 });
       queue.close(); queue = null;
       queue = openCompletionQueue(ctx.dbPath, { pureMode: true });
-      assert.equal(queue.getResult(claim.attemptId).nextDueMs, 0);
+      assert.equal(queue.getResult(claim.attemptId).nextDueMs, 1801000);
       assert.equal(queue.getResult(claim.attemptId).reason, 'media_read_budget_exhausted');
-      const retried = [];
-      for (let i = 0; i < 5; i++) retried.push(queue.claimNext({ nowMs: 1001 }));
-      assert.ok(retried.some(x => x.attemptId === claim.attemptId),
-        'the saved cursor must wrap fairly and pick the woken hold');
     } finally { queue?.close(); moves.close(); }
   });
 });

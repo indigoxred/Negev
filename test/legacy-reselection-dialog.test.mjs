@@ -9,7 +9,7 @@ import {openRequestLedger} from '../src/requests/request-ledger.mjs';
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {openAcquisitionPipeline} from '../src/acquisition/acquisition-pipeline.mjs';
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
+import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 import {openAccountLedger} from '../src/auth/account-ledger.mjs';
 import {createReleaseSelection} from '../src/acquisition/release-selection.mjs';
 import {buildUserApp} from '../src/web/user-app.mjs';

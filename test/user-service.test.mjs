@@ -523,22 +523,14 @@ test('internal first-time observation rechecks targets without waiting for unrel
       qbBaseUrl: 'http://qb.internal:8080/',
       sessionGate: { get: async () => { throw Error('no login'); },
         invalidate: () => {} },
-      stagingHostPath: path.join(dir, 'staging'),
-      holdingRoot: path.join(dir, 'handoff', 'holding'),
-      importRoot: path.join(automatedImportParent, 'Negev'),
+      stagingHostPath: importRoot,qbitStagingRoot:{importPath:'/Shoko'},
+      verifyStagingRoot:async()=>({state:'verified_staging_root'}),
       inspectMounts: async () => { throw Error('no mount read'); },
       verifyShokoSource: async () => ({ state: 'verified_shoko_source' }),
       realpathImpl: async () => { throw Error('no path read'); },
       shokoProviderId: '11111111-2222-4333-8444-555555555555',
     };
-    assert.throws(() => service.openAcquisitionWorkers({
-      ...workerOptions, importRoot }), TypeError);
-    assert.throws(() => service.openAcquisitionWorkers({
-      ...workerOptions, importRoot: path.join(dir, 'Anime') }), TypeError);
-    assert.throws(() => service.openAcquisitionWorkers({
-      ...workerOptions, importRoot: path.join(importRoot, 'Negev') }), TypeError);
-    assert.throws(() => service.openAcquisitionWorkers({
-      ...workerOptions, holdingRoot: path.join(importRoot, 'holding') }), TypeError);
+    for(const stagingHostPath of [dir,path.join(importRoot,'child')]) assert.throws(()=>service.openAcquisitionWorkers({...workerOptions,stagingHostPath}),TypeError);
     const runtime = service.openAcquisitionWorkers(workerOptions);
     assert.equal((await runtime.start()).state, 'reconciled');
     assert.equal(runtime.getStatus().state, 'waiting');

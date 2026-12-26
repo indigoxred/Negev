@@ -1,3 +1,4 @@
+import { importVacant } from './import-destination.mjs';
 import path from 'node:path';
 import { lstat, readdir } from 'node:fs/promises';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
@@ -47,8 +48,13 @@ export async function retirePrestartMismatchAbsent({ ledger, attemptId,
   if (intent?.hash !== hash || intent.status !== 'delete_unknown') {
     return held('retirement_not_requested');
   }
-  const leaf = path.posix.join(stagingRoot, hash);
+  const native = ledger.nativeDelivery?.(attemptId);
   const emptyLeaf = async () => {
+    if (native) return native.hash === hash && native.savePath === '/Shoko' && native.downloadPath === '' &&
+      await importVacant(stagingRoot,hash,ledger.getTorrentSelection(attemptId)?.files);
+    return emptyAt(path.posix.join(stagingRoot, hash));
+  };
+  const emptyAt = async leaf => {
     let before;
     try { before = await lstatImpl(leaf, { bigint: true }); }
     catch (error) { return error?.code === 'ENOENT'; }

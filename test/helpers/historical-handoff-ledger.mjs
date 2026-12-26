@@ -1,6 +1,7 @@
+// Test-only writer for pre-cutover SQLite fixtures. Never shipped in the application.
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { evaluateHandoffEvidence } from './handoff-evidence.mjs';
+import { evaluateHandoffEvidence } from '../../src/acquisition/handoff-evidence.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const validId = (value) => Number.isSafeInteger(value) && value > 0;

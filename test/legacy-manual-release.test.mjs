@@ -7,7 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisition-request-processor.mjs';
-import { openHandoffLedger } from '../src/acquisition/handoff-ledger.mjs';
+import { openHandoffLedger } from './helpers/historical-handoff-ledger.mjs';
 import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openRequestProgress } from '../src/requests/request-progress.mjs';

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {classifyShokoImportBaseline} from '../src/availability/shoko-import-baseline.mjs';
-import {trackVerdict} from '../src/acquisition/handoff-media.mjs';
 import {requestNeedsReleaseChoice} from '../src/web/public/request-progress-text.mjs';
 
 test('only unmet exhausted Automatic requests offer recovery and never over a live transfer',()=>{
@@ -10,21 +9,6 @@ test('only unmet exhausted Automatic requests offer recovery and never over a li
   for(const p of [{manualRecovery:false},{transfer:{transferState:'active'}},
       {publicAvailability:'verified_recently',publicVerifiedTargets:2}])
     assert.ok(!requestNeedsReleaseChoice({...item,progress:{...item.progress,...p}}));
-});
-
-test('handoff requires playable tracks and rejects explicit conflicts without guessing missing language',()=>{
-  const check=(audio,sub,policy,height=1080)=>trackVerdict({streams:[
-    {codec_type:'video',codec_name:'h264',width:1920,height},
-    ...audio.map(language=>({codec_type:'audio',codec_name:'aac',tags:{language}})),
-    ...sub.map(language=>({codec_type:'subtitle',tags:{language}}))]},policy);
-  assert.equal(check(['jpn'],['eng']),null);
-  assert.equal(check(['jpn','eng'],['eng'],{dual:true}),null);
-  assert.equal(check(['eng'],[],{english:true}),null);
-  assert.equal(check(['und'],[]),null);
-  assert.equal(check(['eng'],['eng']),'audio_conflict');
-  assert.equal(check(['jpn'],['fra']),'subtitle_conflict');
-  assert.equal(check(['jpn'],[],{},2160),'quality_conflict');
-  assert.equal(check([],[]),'invalid_media_tracks');
 });
 
 test('only settled, indexed, hashed manual inventory can remain unassigned during target checks',()=>{

@@ -6,19 +6,22 @@ import { createRequestCompletionReader } from './request-completion-history.mjs'
 // Read-only journal summary for a request page. It never infers Plex playback
 // from a torrent, a Shoko import intent, or a private handoff record.
 export function openRequestProgress(dbPath, { now = Date.now,
-  pureMode = false } = {}) {
+  native = false, pureMode = native } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:' ||
       typeof now !== 'function' || typeof pureMode !== 'boolean') {
     throw new TypeError('Durable request database path required');
   }
-  const handoffTable = pureMode ? 'pure_move_intents' : 'handoff_intents';
-  const completionTable = pureMode ? 'pure_move_completion_checks' : 'completion_checks';
+  const priorTable = pureMode ? 'pure_move_intents' : 'handoff_intents';
+  const completionTable = native ? 'native_completion_checks' : pureMode ? 'pure_move_completion_checks' : 'completion_checks';
   const publishTable = pureMode ? 'pure_move_publish_checks' : 'handoff_publish_checks';
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
+  const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(priorTable);
+  const handoffTable = native ? `(SELECT attempt_id,'download_complete' status,NULL manifest_json
+    FROM native_completions ${legacy ? 'UNION ALL SELECT attempt_id,status,manifest_json FROM pure_move_intents' : ''})` : priorTable;
   try {
     for (const table of ['requests', 'request_targets', 'acquisition_attempts',
       'acquisition_starts', 'acquisition_target_claims', 'acquisition_rejections',
-      'acquisition_releases', 'acquisition_retirements', handoffTable]) {
+      'acquisition_releases', 'acquisition_retirements', native ? 'native_completions' : priorTable]) {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) {
         throw new TypeError('Request progress ledgers must be initialized first');
       }
@@ -31,7 +34,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
   let recognition;
   function publishedStages(requestIds, playable = []) {
     const stages = new Map();
-    if (!requestIds.length || !pureMode || (!recognition && hasRecognition.get().n !== 3)) return stages;
+    if (!legacy || !requestIds.length || !pureMode || (!recognition && hasRecognition.get().n !== 3)) return stages;
     recognition ??= db.prepare(`SELECT a.request_id req,c.episode_id ep,
         max(CASE WHEN i.state='linked' AND e.episode_id IS NOT NULL THEN 1
           WHEN f.status='unresolved' OR i.state='linked' THEN 3
@@ -102,6 +105,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
     COALESCE(SUM(CASE WHEN handoff_status IS NOT NULL THEN claimed_count ELSE 0 END),0) AS private_targets,
     COALESCE(SUM(CASE WHEN pending AND handoff_status IS NOT NULL THEN claimed_count ELSE 0 END),0) AS pending_private_targets,
     COALESCE(SUM(pending),0) AS pending_count,
+    COALESCE(MAX(pending AND handoff_status='download_complete'),0) AS native_pending,
     COALESCE(MAX(pending AND handoff_status<>'prepared'),0) AS pending_published,
     COALESCE(MAX(pending AND start_status IS NOT NULL),0) AS pending_started,
     COALESCE(MAX(pending AND status='torrent_observed'),0) AS pending_observed,
@@ -127,18 +131,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
   let transferCheck;
   let activeCompletionCheck;
   let activeRequestCheck;
-  let activePublishHold, publicationPhase;
-  function currentPublication(requestId, availableIds) {
-    if (!pureMode || !hasPublishChecks.get()) return null;
-    publicationPhase ??= db.prepare(`SELECT MAX(CASE WHEN h.status='publish_unknown' THEN 3
-      WHEN p.attempt_id IS NULL THEN 1 WHEN p.state IS NULL THEN 2 ELSE 0 END) phase
-      FROM acquisition_attempts a JOIN pure_move_intents h ON h.attempt_id=a.id
-      LEFT JOIN pure_move_publish_checks p ON p.attempt_id=a.id
-      WHERE a.request_id=? AND h.status IN ('prepared','publish_unknown')
-      AND EXISTS(SELECT 1 FROM acquisition_target_claims c WHERE c.active=1 AND c.attempt_id=a.id
-        AND c.episode_id NOT IN (SELECT value FROM json_each(?)))`);
-    return [null,'queued','verifying','publishing'][publicationPhase.get(requestId,availableIds).phase];
-  }
+  let activePublishHold;
   const authRetryReason = (reason) => ['provider_http_403',
     'authentication_backoff', 'authentication_unavailable'].includes(reason);
   let suspensionCheck;
@@ -314,14 +307,17 @@ export function openRequestProgress(dbPath, { now = Date.now,
         if (row.rejected || row.publication==='held' && row.due===null) state='review_needed';
         else if (row.publication==='held' && row.held==='extra_identity_unavailable' &&
             row.detail==='registry_no_matching_digest' && row.exact_file) state='import_identity_waiting';
+        else if (row.handoff==='download_complete') state='identifying';
         else if (row.handoff==='published_observed') {
           // Historical publication is not a new claim on a missing episode.
           const stage = published.get(row.req+':'+row.ep);
           if (!stage && (!row.monitor_future || row.watch_closed)) continue;
           state=stageNames[stage] ?? 'import_unverified';
-        } else if (row.handoff==='publish_unknown') state='publishing';
+        } else if (native && row.handoff) state='review_needed';
+        else if (row.handoff==='publish_unknown') state='publishing';
         else if (row.handoff==='prepared' && publish && !row.publishing) state='verification_queued';
         else if (row.handoff) state='private_verification';
+        else if (row.download==='transfer_interrupted') state='transfer_interrupted';
         else if (row.started) state=row.download==='incomplete' && row.progress!==null &&
           row.observed<=checked && row.observed>checked-900000 ?
           ({stalled:'waiting_peers',queued:'download_queued',paused:'download_paused'}[row.transfer] ?? 'downloading') : 'download_unverified';
@@ -387,11 +383,14 @@ export function openRequestProgress(dbPath, { now = Date.now,
       if (rejectedNeedsReview) state = 'review_needed';
       else if (interruptedCheck) state = 'request_interrupted';
       else if (ownerReviewPending) state = 'owner_review_pending';
+      else if (summary.native_pending && !summary.pending_started) state='identifying';
+      else if (native && pendingPrivateTargets && !summary.pending_published && !summary.pending_started) state='review_needed';
       else if (publishHold) state = publishHold;
       else if (pendingPrivateTargets > 0) {
         const stage = summary.pending_published
           ? Math.max(0,...publishedStages([requestId],availableEpisodeIds).values()) : 0;
-        if (stage) state=stageNames[stage];
+        if (summary.native_pending) state='identifying';
+        else if (stage) state=stageNames[stage];
         else state = privateVerifiedTargets >= item.target_count &&
           summary.pending_published
           ? 'import_unverified' :
@@ -418,6 +417,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         activeCompletionCheck ??= db.prepare(`SELECT state,reason
           FROM ${completionTable} WHERE attempt_id=?`);
         const check = activeCompletionCheck.get(latestStarted.attempt_id);
+        if (check?.reason === 'transfer_interrupted' && state==='download_unverified') state='transfer_interrupted';
         completionRetrying = check?.reason === 'interrupted_retry';
         completionChecking = check?.state === null;
         connectionRetrying = authRetryReason(check?.reason);
@@ -471,9 +471,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
         state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
         db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
-      const publicationStage = ['private_copy_recorded','partial_private_copy'].includes(state)
-        ? currentPublication(requestId,availableIdsJson) : null;
-      return { state, ...(publicationStage ? {publicationStage} : {}), targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
+      return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
         ...(state==='saved' && requestCheck==='transfer_in_progress' &&

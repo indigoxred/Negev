@@ -2,7 +2,7 @@ import {torrentFileKind} from './evaluate-stopped-manifest.mjs';
 import {createHash} from 'node:crypto';
 import {cancelResponseBody,readBoundedJson} from '../http/bounded-response.mjs';
 import {qbittorrentSessionCookie} from './qbittorrent-session-cookie.mjs';
-import {stagingSavePath} from './staging-save-path.mjs';
+import {deliveryPaths} from './staging-save-path.mjs';
 
 // In a selective torrent the first and last pieces may straddle excluded
 // files. Rebuild exactly the union of selected pieces from both the byte
@@ -49,7 +49,7 @@ export function emptyTransfer(before,after,files,selection) {
   if (before.hash!==after.hash || before.category!==after.category || before.save_path!==after.save_path ||
     before.download_path!==after.download_path || !selection || selection.torrentHash!==after.hash || files.length!==selection.files.length ||
     !['stalledDL','stoppedDL'].includes(after.state) ||
-    ![before,after].every(row=>row.state===after.state && row.progress===0 &&
+    ![before,after].every(row=>row.state===after.state && !(row.completion_on > 0) && row.progress===0 &&
       row.downloaded===0 && row.completed===0 && row.dlspeed===0 &&
       emptyPeers(row) && (!peerPresent || row.availability===0 && row.downloaded_session===0 &&
         row.total_wasted===0 && row.pieces_have===0 && row.connections_count===row.num_leechs) && row.amount_left>0)) return null;
@@ -83,7 +83,7 @@ export async function connected(base,headers,fetchImpl,timeoutMs) {
 export async function verifyParked(row,client,ledger,allowStop=false,now=Date.now,alternative,diagnostic=()=>{}) {
   const {observeTorrentCompletion}=await import('./qbittorrent-observation.mjs');
   const {baseUrl,sessionId,fetchImpl=fetch,saveRoot}=client;
-  const expected={hash:row.hash,category:'negev',savePath:stagingSavePath(row.hash,{saveRoot})};
+  const expected={hash:row.hash,category:'negev',...deliveryPaths(row.hash,{saveRoot})};
   const inspect=async()=>{
     let sample;
     await observeTorrentCompletion({baseUrl,sessionId,fetchImpl,expected,

@@ -7,11 +7,10 @@ const validReason = (reason) => typeof reason === 'string' &&
   /^[a-z][a-z0-9_]{0,79}$/.test(reason);
 
 // The three download stages use a single rate-limited login gate. No login or
-// provider call occurs while this is constructed. Publication is independent
-// of qBittorrent and can continue when its session is unavailable.
+// provider call occurs while this is constructed.
 export function createAcquisitionSessionRunners({ qbBaseUrl, sessionGate,
   fetchImpl = fetch, processRequest, processStart, processCompletion,
-  processPublish, processRecovery } = {}) {
+  } = {}) {
   let base;
   try { base = new URL(qbBaseUrl); }
   catch { throw new TypeError('Invalid qBittorrent runtime URL'); }
@@ -20,7 +19,7 @@ export function createAcquisitionSessionRunners({ qbBaseUrl, sessionGate,
       typeof sessionGate?.get !== 'function' ||
       typeof sessionGate.invalidate !== 'function' ||
       [fetchImpl, processRequest, processStart, processCompletion,
-        processPublish].some((fn) => typeof fn !== 'function')) {
+        ].some((fn) => typeof fn !== 'function')) {
     throw new TypeError('Invalid acquisition session runners');
   }
   const withSession = (processor, providers = {}, allowRenew = false) => async (input) => {
@@ -58,9 +57,6 @@ export function createAcquisitionSessionRunners({ qbBaseUrl, sessionGate,
       { providerFetchImpl: fetchImpl }, true),
     processStart: withSession(processStart, {}, true),
     processCompletion: withSession(processCompletion,
-      { shokoFetchImpl: fetchImpl }, true),
-    processPublish,
-    ...(processRecovery ? { processRecovery: withSession(processRecovery,
-      {}, true) } : {}),
+      {}, true),
   };
 }

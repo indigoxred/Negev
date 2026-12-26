@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 
 for (const publishedName of [undefined, 'Show/01 [negev-0123456789abcdef01234567].mkv'])
 test('one saved torrent gets one durable move intent and publish transition' +

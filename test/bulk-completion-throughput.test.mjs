@@ -5,13 +5,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline.mjs';
 import { createPipelineScheduler } from '../src/acquisition/acquisition-pipeline-scheduler.mjs';
-import { processPureCompletedAttempt } from '../src/acquisition/process-pure-completed-attempt.mjs';
-import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
-import { ed2kBuffer } from '../src/identity/ed2k.mjs';
-
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-bulk-completion-'));
   const dbPath = path.join(root, 'db.sqlite');
@@ -30,7 +26,7 @@ async function fixture(t) {
     acquisitions.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: 11 });
     acquisitions.recordFilePlan({ attemptId, hash, plannedFiles: [
       { name, size: 3, episodeIds: [ids[i]] }], nowMs: 12 });
-    acquisitions.beginDispatch({ attemptId, nowMs: 13 });
+    acquisitions.beginDispatch({ attemptId, delivery:{hash,savePath:'/Shoko',downloadPath:''}, nowMs: 13 });
     acquisitions.recordTorrent({ attemptId, hash, nowMs: 14 });
     acquisitions.beginStart({ attemptId, hash, manifestDigest: 'b'.repeat(64), nowMs: 15 });
     attempts.push({ attemptId, hash, name });
@@ -66,16 +62,6 @@ async function fixture(t) {
     async tick({ drainPublish = false } = {}) {
       const [id, timer] = timers.entries().next().value;
       timers.delete(id); clock += timer.ms; await timer.fn(); await new Promise(setImmediate);
-      if (drainPublish) {
-        // Let real asynchronous file I/O settle before advancing the synthetic
-        // clock another 15 seconds. The separate scheduler test holds this
-        // worker open to verify other lanes keep running during publication.
-        const timeout = AbortSignal.timeout(5000);
-        while (scheduler.getStatus().activeStage === 'publish') {
-          timeout.throwIfAborted();
-          await new Promise(resolve => setTimeout(resolve, 1));
-        }
-      }
     },
   };
 }
@@ -90,49 +76,9 @@ test('twenty started torrents receive their first completion check within ninety
   for (let n = 0; n < 15 && observed.length < 20; n++) await f.tick();
   assert.equal(observed.length, 20);
   assert.equal(new Set(observed.map(row => row.attemptId)).size, 20);
-  assert.equal(observed[19].elapsedMs, 90_000);
+  assert.equal(observed[19].elapsedMs, 60_000);
   console.log(JSON.stringify({ firstMs: observed[0].elapsedMs,
     twentiethMs: observed[19].elapsedMs, queue: 'production', scheduler: 'production' }));
-});
-
-test('twenty finished downloads prepare and publish through actual moves without a publication bottleneck', async t => {
-  const f = await fixture(t), published = [];
-  const stagingHostPath = path.join(f.root, 'stage'), holdingRoot = path.join(f.root, 'holding');
-  const importRoot = path.join(f.root, 'import');
-  await Promise.all([holdingRoot, importRoot].map(dir => mkdir(dir, { recursive: true })));
-  for (const row of f.attempts) {
-    await mkdir(path.join(stagingHostPath, row.hash), { recursive: true });
-    await writeFile(path.join(stagingHostPath, row.hash, row.name), 'abc');
-  }
-  f.build(async input => {
-    const row = f.attempts.find(row => row.attemptId === input.attemptId);
-    return processPureCompletedAttempt({ ...input, requests: f.requests, acquisitions: f.acquisitions,
-      pureMoves: f.moves, nowMs: f.now, stagingHostPath, qbitStagingRoot: '/Downloads/negev',
-      holdingRoot, importRoot, verifyStagingRoot: async () => ({ state: 'verified_staging_root' }),
-      verifyHandoffMounts: async () => ({ state: 'mounted_handoff_roots' }),
-      stop: async () => ({ state: 'complete', files: [{ name: row.name, size: 3 }], subtitles: [] }) });
-  }, async ({ attemptId }) => {
-    const result = await publishPureMove({ attemptId, ledger: f.moves, holdingRoot,
-      importRoot, nowMs: f.now, verifyMainIdentity: true,
-      readExtraIdentity: async ({ file, ed2k }) => {
-        assert.equal(ed2k, ed2kBuffer(Buffer.from('abc')));
-        return { state: 'accepted', isCorrupted: false,
-          coverage: file.episodeIds.map(episodeId => ({ episodeId, start: 0, end: 100 })) };
-      },
-    });
-    if (result.state === 'published_observed') published.push(attemptId);
-    return result;
-  });
-  await f.start();
-  for (let n = 0; n < 15 && published.length < 20; n++) await f.tick({ drainPublish: true });
-  assert.equal(published.length, 20);
-  assert.equal(new Set(published).size, 20);
-  assert.equal(f.now - 1000, 105_000);
-  for (const row of f.attempts) {
-    const intent = f.moves.getIntent(row.attemptId);
-    assert.equal(intent.status, 'published_observed');
-    assert.equal(await readFile(path.join(importRoot, path.basename(intent.manifest.holdingPath), row.name), 'utf8'), 'abc');
-  }
 });
 
 test('a slow completion gives other stages their turn after the in-flight record', async t => {
@@ -140,7 +86,7 @@ test('a slow completion gives other stages their turn after the in-flight record
   const pipeline = f.build(async () => { calls++; f.advance(6000);
     return { state: 'held', reason: 'incomplete' }; });
   await pipeline.initialize(); await pipeline.tickCompletions();
-  assert.equal(calls, 1); assert.equal((await pipeline.tickPublish()).state, 'idle');
+  assert.equal(calls, 1); assert.equal(pipeline.tickPublish,undefined);
 });
 
 test('a shared provider outage does not generate a burst across the backlog', async t => {

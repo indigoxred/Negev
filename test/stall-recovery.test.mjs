@@ -2,8 +2,8 @@ import test from'node:test';import assert from'node:assert/strict';
 import{mkdtemp,rm}from'node:fs/promises';import{tmpdir}from'node:os';import path from'node:path';
 import{openRequestLedger}from'../src/requests/request-ledger.mjs';
 import{openAcquisitionLedger}from'../src/acquisition/acquisition-ledger.mjs';
-import{openPureMoveLedger}from'../src/acquisition/pure-move-ledger.mjs';
-import{openHandoffLedger}from'../src/acquisition/handoff-ledger.mjs';
+import{openPureMoveLedger}from'./helpers/historical-pure-move-ledger.mjs';
+import{openHandoffLedger}from'./helpers/historical-handoff-ledger.mjs';
 import{openCompletionQueue,createCompletionWorker}from'../src/acquisition/completion-queue.mjs';
 import{createAcquisitionStageProcessors}from'../src/acquisition/acquisition-stage-processors.mjs';
 import{openRequestProgress}from'../src/requests/request-progress.mjs';
@@ -12,11 +12,11 @@ import{requestPresentation}from'../src/web/public/request-progress-text.mjs';
 async function fixture(t){
  const root=await mkdtemp(path.join(tmpdir(),'negev-pure-transfer-')),dbPath=path.join(root,'db.sqlite');
  const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath),pureMoves=openPureMoveLedger(dbPath);
- let queue=openCompletionQueue(dbPath,{pureMode:true}),clock=1000;
+ let queue=openCompletionQueue(dbPath,{native:true}),clock=1000;
  const requestId=requests.submit({requesterId:1,requestKey:'desired',nowMs:100,intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[99]}}).requestId;
- const hash='a'.repeat(40),savePath='/NegevPure/'+hash,candidate={guid:'r',indexerId:1};
+ const hash='a'.repeat(40),savePath='/Shoko',candidate={guid:'r',indexerId:1};
  const attemptId=acquisitions.reserve({requestId,candidate,episodeIds:[99],preparedHash:hash,nowMs:101}).attemptId;
- acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:102});acquisitions.recordFilePlan({attemptId,hash,plannedFiles:[{name:'01.mkv',size:1000,episodeIds:[99]}],nowMs:103});acquisitions.recordTorrentSelection({attemptId,hash,files:[{name:'01.mkv',size:1000}],excludedFileNames:[],nowMs:103});acquisitions.beginDispatch({attemptId,nowMs:104});acquisitions.recordTorrent({attemptId,hash,nowMs:105});acquisitions.beginStart({attemptId,hash,manifestDigest:'b'.repeat(64),nowMs:106});
+ acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:102});acquisitions.recordFilePlan({attemptId,hash,plannedFiles:[{name:'01.mkv',size:1000,episodeIds:[99]}],nowMs:103});acquisitions.recordTorrentSelection({attemptId,hash,files:[{name:'01.mkv',size:1000}],excludedFileNames:[],nowMs:103});acquisitions.beginDispatch({attemptId,delivery:{hash,savePath,downloadPath:''},nowMs:104});acquisitions.recordTorrent({attemptId,hash,nowMs:105});acquisitions.beginStart({attemptId,hash,manifestDigest:'b'.repeat(64),nowMs:106});
  let peer={},bytes=0,health='connected';let state='downloading',fraction=.375,mode='ok',category='negev',pathOverride=null,posts=0;
  const fetchImpl=async(url,init)=>{
   const u=new URL(url);assert.equal(u.origin,'http://qbit.internal:8080');assert.equal(init.method,'GET','incomplete downloads must never be stopped or moved');
@@ -32,13 +32,13 @@ async function fixture(t){
  const stages=createAcquisitionStageProcessors({requests,acquisitions,handoffs,pureMoves,pureMode:true,
   discoverCandidates:unused,previewCandidate:unused,loadDetail:unused,releaseQueries:unused,readEvidence:unused,readPublicCoverage:unused,
   publicSections:{episode:[1],movie:[2]},prowlarr:{baseUrl:'http://prowlarr',apiKey:'synthetic',indexerIds:[1]},shoko:{baseUrl:'http://shoko',apiKey:'synthetic',providerId:'AniDB'},
-  stagingHostPath:'/handoff/staging',qbitStagingRoot:'/NegevPure',holdingRoot:'/handoff/holding',importRoot:'/handoff/source',realpathImpl:unused,providerFetchImpl:unused,now:()=>clock,
+  stagingHostPath:'/handoff/staging',qbitStagingRoot:{importPath:'/Shoko'},holdingRoot:'/handoff/holding',importRoot:'/handoff/source',realpathImpl:unused,providerFetchImpl:unused,now:()=>clock,
   verifyStagingRoot:async()=>({state:'verified_staging_root'}),verifyShokoSource:async()=>({state:'verified_shoko_source'}),ensureImportRoot:async()=>({state:'import_child_ready'}),verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'})});
- const progress=openRequestProgress(dbPath,{pureMode:true,now:()=>clock});let renewals=0;
+ const progress=openRequestProgress(dbPath,{native:true,now:()=>clock});let renewals=0;
  const tick=async(renew=false)=>{const worker=createCompletionWorker({queue,now:()=>clock,processAttempt:input=>stages.processCompletion({...input,qbittorrent:{baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID'},fetchImpl,
   ...(renew?{renewQbittorrent:async()=>{renewals++;return{state:'authenticated',sessionId:'renewedSID',fetchImpl};}}:{})})});let result=await worker.runOnce();if(result.state==='pass_complete')result=await worker.runOnce();return result;};
  t.after(async()=>{progress.close();queue.close();pureMoves.close();handoffs.close();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});});
- return{dbPath,fetchImpl,acquisitions,requestId,attemptId,tick,progress,requests,queue:()=>queue,pureMoves,renewals:()=>renewals,advance:(n=1)=>clock+=n*60000,restart:()=>{queue.close();queue=openCompletionQueue(dbPath,{pureMode:true});},set:(next)=>{peer=next.peer??peer;bytes=next.bytes??bytes;health=next.health??health;state=next.state??state;fraction=next.fraction??fraction;mode=next.mode??mode;category=next.category??category;pathOverride=next.path??pathOverride;},clock:()=>clock};
+ return{root,dbPath,fetchImpl,acquisitions,requestId,attemptId,tick,progress,requests,queue:()=>queue,pureMoves,renewals:()=>renewals,advance:(n=1)=>clock+=n*60000,restart:()=>{queue.close();queue=openCompletionQueue(dbPath,{native:true});},set:(next)=>{peer=next.peer??peer;bytes=next.bytes??bytes;health=next.health??health;state=next.state??state;fraction=next.fraction??fraction;mode=next.mode??mode;category=next.category??category;pathOverride=next.path??pathOverride;},clock:()=>clock};
 }
 
 
@@ -68,7 +68,7 @@ async function prolonged(t){
  await x.tick();
  const a=x.acquisitions, row=a.discoveryScope(x.requestId,[99],x.clock()).recovery;
  let posts=0;
- const client={baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID',saveRoot:'/NegevPure',
+ const client={baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID',saveRoot:{importPath:'/Shoko'},
    fetchImpl:async(url,init)=>{
      if(init.method==='GET')return x.fetchImpl(url,init);
      assert.equal(url.pathname,'/api/v2/torrents/stop');assert.equal(init.body.get('hashes'),row.hash);
@@ -138,7 +138,7 @@ test('real evidence gates, stopped add, restart, predecessor resumes, then one g
  const x=await prolonged(t);
  const info=Buffer.from('d6:lengthi1000e4:name6:01.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');
  const bytes=Buffer.concat([Buffer.from('d4:info'),info,Buffer.from('e')]);
- const hash=createHash('sha1').update(info).digest('hex'),savePath='/NegevPure/'+hash;
+ const hash=createHash('sha1').update(info).digest('hex'),savePath='/Shoko';
  const candidate={indexerId:3,guid:'release-1',title:'Example 01',size:1000,seeders:4};
  const proxy='http://prowlarr.internal:9696/3/download?apikey=syntheticKey&link=abc123&file=Example';
  const detail={state:'details',anidbId:42,kind:'series',title:'Example',restricted:false,
@@ -151,18 +151,19 @@ test('real evidence gates, stopped add, restart, predecessor resumes, then one g
  const readPublicCoverage=async()=>({targetCount:1,verifiedTargets:Number(available),availableEpisodeIds:available?[99]:[]});
  const fetchImpl=async(url,init)=>{
    const u=new URL(url),endpoint=u.pathname;
+   if(endpoint.endsWith('/preferences'))return Response.json({incomplete_files_ext:true,temp_path_enabled:false});
    if(u.search.includes(x.row.hash)||endpoint.endsWith('/stop')||endpoint.endsWith('/transfer/info'))return x.client.fetchImpl(url,init);
    if(endpoint.endsWith('/version'))return new Response('v5.3.0');
    if(endpoint.endsWith('/add')){adds++;return new Response('Ok.')}
    if(endpoint.endsWith('/start')){assert.equal(init.body.get('hashes'),hash);starts++;return new Response('')}
-   if(endpoint.endsWith('/info'))return Response.json(adds?[{hash,category:'negev',save_path:savePath,state:'stoppedDL',
+   if(endpoint.endsWith('/info'))return Response.json(adds?[{hash,category:'negev',save_path:savePath,download_path:'',seeding_time_limit:0,state:'stoppedDL',
      progress:0,downloaded:0,amount_left:1000,auto_tmm:false,force_start:false}]:[]);
    if(endpoint.endsWith('/files'))return Response.json([{index:0,name:'01.mkv',size:1000,priority:1,progress:0,is_seed:false}]);
    if(endpoint.endsWith('/properties'))return Response.json({save_path:savePath,download_path:''});
    if(endpoint.endsWith('/export'))return new Response(bytes);
    throw Error(endpoint);
  };
- const qbittorrent={...x.client,hostPath:'/handoff/staging',fetchImpl,verifyStagingRoot};
+ const qbittorrent={...x.client,hostPath:x.root,fetchImpl,verifyStagingRoot};
  const common={now:x.clock,readEvidence,readPublicCoverage,publicLibraryIds:[102],qbittorrent,
    authorizeRequest:async()=>({state:'authorized',restricted:false})};
  const run=()=>submitMissingCandidate({...common,request:x.requests.getRequest(x.requestId),
@@ -193,7 +194,7 @@ test('real evidence gates, stopped add, restart, predecessor resumes, then one g
        x.advance();
        recordEmpty(db,result.attemptId,x.clock(),{state:'stalledDL',signature:'b'.repeat(64)});
      }
-     db.prepare("INSERT OR REPLACE INTO pure_move_completion_checks(attempt_id,pass,state,reason,checked_ms,next_due_ms,progress_bp,transfer_state) VALUES(?,1,'held','incomplete',?,?,0,'stalled')")
+     db.prepare("INSERT OR REPLACE INTO native_completion_checks(attempt_id,pass,state,reason,checked_ms,next_due_ms,progress_bp,transfer_state) VALUES(?,1,'held','incomplete',?,?,0,'stalled')")
        .run(result.attemptId,x.clock(),x.clock()+60000);
    }finally{db.close();}
    const reopened=openAcquisitionLedger(x.dbPath);
@@ -348,7 +349,7 @@ test('persistent non-supplying peers require a confirmed window and fresh matchi
  const alt={hash:'e'.repeat(40),plannedFiles:[{name:'new.mkv',size:2000,episodeIds:[99]}],
    candidate:{indexerId:1,guid:'new'},checkedMs:x.clock(),availableEpisodeIds:[],activeEpisodeIds:[]};
  let stops=0;
- const client={baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID',saveRoot:'/NegevPure',
+ const client={baseUrl:'http://qbit.internal:8080',sessionId:'syntheticSID',saveRoot:{importPath:'/Shoko'},
    fetchImpl:async(url,init)=>{
     if(init.method==='GET')return x.fetchImpl(url,init);
     assert.equal(url.pathname,'/api/v2/torrents/stop');assert.equal(init.body.get('hashes'),row.hash);

@@ -3,7 +3,7 @@ import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';impor
 import {DatabaseSync} from 'node:sqlite';
 import {openRequestLedger} from '../src/requests/request-ledger.mjs';
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
-import {openPureMoveLedger} from '../src/acquisition/pure-move-ledger.mjs';
+import {openPureMoveLedger} from './helpers/historical-pure-move-ledger.mjs';
 import {openCompletionQueue} from '../src/acquisition/completion-queue.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 async function fixture(t,episodeIds=[1001]){

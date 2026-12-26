@@ -5,7 +5,7 @@ import {createHeldRequestSubmitter} from '../src/requests/submit-held-request.mj
 
 const pack=()=>release('pack','[G] Example Batch 1080p',[1,2],20);
 
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
+import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {requestPresentation} from '../src/web/public/request-progress-text.mjs';

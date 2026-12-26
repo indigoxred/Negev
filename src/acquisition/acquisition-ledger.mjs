@@ -185,6 +185,15 @@ export function openAcquisitionLedger(dbPath) {
     ) STRICT`);
     initializeAccountDeletionReleases(db);
     initializeManualContinuationReleases(db);
+    db.exec(`CREATE TABLE IF NOT EXISTS native_deliveries (
+      attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
+      torrent_hash TEXT NOT NULL, save_path TEXT NOT NULL, download_path TEXT NOT NULL,
+      CHECK(save_path<>download_path)
+    ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS native_completions (
+      attempt_id INTEGER PRIMARY KEY REFERENCES native_deliveries(attempt_id),
+      observed_ms INTEGER NOT NULL CHECK(observed_ms>=0)
+    ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_starts (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       torrent_hash TEXT NOT NULL,
@@ -420,53 +429,11 @@ export function openAcquisitionLedger(dbPath) {
     WHERE attempt_id=? AND anidb_id=? AND episode_id=? AND active=1`);
   const recordPublishedReplacement = db.prepare(`INSERT INTO acquisition_published_claim_replacements
     VALUES (?,?,?,?)`);
-  // A private file is never treated as published. The same request may
-  // exchange its claim only inside the strict replacement transaction.
-  db.exec(`CREATE TABLE IF NOT EXISTS private_recovery_approvals(
-    attempt_id INTEGER NOT NULL REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
-    version INTEGER NOT NULL,actor_id INTEGER NOT NULL,confirmed_ms INTEGER NOT NULL,
-    control TEXT,episode_id INTEGER NOT NULL,PRIMARY KEY(attempt_id,version)) STRICT`);
-  db.exec(`CREATE TABLE IF NOT EXISTS private_recovery_choices(
-    attempt_id INTEGER NOT NULL, version INTEGER NOT NULL, torrent_hash TEXT NOT NULL,
-    PRIMARY KEY(attempt_id,version),
-    FOREIGN KEY(attempt_id,version) REFERENCES private_recovery_approvals(attempt_id,version) ON DELETE CASCADE) STRICT`);
-  let privateClaim;
-  function replacementClaim(attemptId, anidbId, episodeId, requestId) {
-    const completed = getCompletedClaim(attemptId, anidbId, episodeId);
-    if (completed || !hasTable('pure_move_publish_checks') || !hasTable('pure_move_intents')) return completed;
-    privateClaim ??= db.prepare(`SELECT a.torrent_hash,c.checked_ms completed_ms,1 AS private_hold,
-        (SELECT torrent_hash FROM private_recovery_choices WHERE attempt_id=a.id AND version=c.version) approved_hash
-      FROM acquisition_attempts a JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=a.torrent_hash
-      JOIN pure_move_intents p ON p.attempt_id=a.id AND p.torrent_hash=a.torrent_hash
-      JOIN pure_move_publish_checks c ON c.attempt_id=a.id
-      JOIN acquisition_target_claims t ON t.attempt_id=a.id AND t.active=1
-      WHERE a.id=? AND t.anidb_id=? AND t.episode_id=? AND a.request_id=?
-        AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
-        AND p.status='prepared' AND p.created_ms>=s.created_ms AND c.checked_ms>=p.updated_ms
-        AND c.state='held' AND (c.reason='manifest_changed' OR
-          (c.reason='extra_identity_unavailable' AND c.detail_reason='registry_no_matching_digest' AND c.reason_run>7))
-        AND EXISTS(SELECT 1 FROM private_recovery_approvals ok JOIN requests req ON req.id=a.request_id
-            WHERE ok.attempt_id=a.id AND ok.version=c.version AND ok.episode_id=t.episode_id
-              AND ok.control IS req.release_control AND req.cancelled_ms IS NULL
-              AND (json_extract(ok.control,'$.mode')='manual' OR EXISTS(
-                SELECT 1 FROM private_recovery_choices choice WHERE choice.attempt_id=a.id AND choice.version=c.version)))
-        AND json_array_length(p.manifest_json,'$.files')=1
-        AND json_array_length(p.manifest_json,'$.files[0].episodeIds')=1
-        AND json_extract(p.manifest_json,'$.files[0].episodeIds[0]')=t.episode_id
-        AND (SELECT count(*) FROM acquisition_target_claims WHERE attempt_id=a.id)=1
-        AND NOT EXISTS(SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=a.id)
-        AND NOT EXISTS(SELECT 1 FROM acquisition_releases WHERE attempt_id=a.id)
-        AND NOT EXISTS(SELECT 1 FROM acquisition_retirements WHERE attempt_id=a.id)
-        AND NOT EXISTS(SELECT 1 FROM acquisition_rejections WHERE attempt_id=a.id)
-        AND NOT EXISTS(SELECT 1 FROM recognition_recoveries WHERE attempt_id=a.id)
-        AND NOT EXISTS(SELECT 1 FROM acquisition_published_claim_replacements
-          WHERE previous_attempt_id=a.id)`);
-    return privateClaim.get(attemptId,anidbId,episodeId,requestId);
-  }
   let completedClaim;
+  const replacementClaim = (id, anime, episode) => getCompletedClaim(id, anime, episode);
   function getCompletedClaim(attemptId, anidbId, episodeId, activeOnly = true) {
     if (!completedClaim) {
-      // The pure-move and rescan stores open after this ledger.
+      // Only historical databases have publication and rescan receipts.
       if (!hasTable('pure_move_intents') || !hasTable('shoko_rescan_attempts')) return null;
       // Start records send intent before contacting the downloader. The exact
       // published move and completed rescan establish completion even when
@@ -1100,124 +1067,7 @@ export function openAcquisitionLedger(dbPath) {
           ...(unsentReplacements.length?{unsentReplacements}:{}) };
       return { state: 'eligible',...(unsentReplacements.length?{unsentReplacements}:{}) };
     },
-    privateImportReview(attemptId) {
-      if (!validId(attemptId) || !hasTable('pure_move_publish_checks')) return null;
-      const row=db.prepare(`SELECT a.request_id requestId,a.anidb_id anime,p.manifest_json manifest,
-        p.status,c.version,a.torrent_hash torrent,p.torrent_hash privateHash,a.expected_hash expected,c.reason,c.detail_reason detail,c.file_index fileIndex,c.checked_ms checkedMs,
-        c.reason_run run,c.next_due_ms nextDueMs,r.release_control control
-        FROM acquisition_attempts a JOIN requests r ON r.id=a.request_id
-        JOIN pure_move_intents p ON p.attempt_id=a.id
-        JOIN pure_move_publish_checks c ON c.attempt_id=a.id AND c.state='held'
-        WHERE a.id=? AND EXISTS(SELECT 1 FROM acquisition_target_claims t WHERE t.attempt_id=a.id AND t.active=1)`).get(attemptId);
-      if(!row)return null;
-      const files=JSON.parse(row.manifest).files;
-      const index=row.fileIndex ?? (files.length===1 && ['manifest_changed','extra_identity_unavailable','file_wrong_identity'].includes(row.reason)?0:null);
-      const affected=PREFLIGHT_PUBLISH_HOLDS.includes(row.reason)?null:files[index];
-      const episodeIds=affected?.episodeIds ?? [];
-      const episodeId=episodeIds.length===1?episodeIds[0]:null;
-      const replaced=db.prepare('SELECT 1 FROM acquisition_published_claim_replacements WHERE replacement_attempt_id=?').get(attemptId);
-      const canSearch=!!episodeId && !!replacementClaim(attemptId,row.anime,episodeId,row.requestId)?.private_hold &&
-          hasTable('acquisition_request_checks') && !!db.prepare(`SELECT 1 FROM acquisition_request_checks q
-            JOIN requests r ON r.id=q.request_id WHERE q.request_id=? AND q.state='held'
-            AND q.recovery_hold=0 AND q.next_due_ms IS NOT NULL AND r.cancelled_ms IS NULL
-            AND r.status='held' AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'`).get(row.requestId);
-      const guidance=canSearch?'eligible':
-        row.reason==='manifest_changed' && row.detail==='replacement_scope_check_pending'?'sweep':
-        row.reason==='manifest_changed' && row.detail==='registration_unverified'?'registration':
-        row.reason==='manifest_changed' && row.detail==='target_already_available'?'present':
-        row.reason==='manifest_changed' && row.detail==='import_activity_unverified'?'pending':
-        row.reason==='manifest_changed'?'changed':
-        replaced?'replaced':
-        JSON.parse(row.control??'null')?.mode==='manual'?'manual':
-        files.length!==1 || episodeIds.length>1?'shared':
-        row.detail==='registry_no_matching_digest' && row.run<=7?'waiting':
-        row.nextDueMs?'scheduled':'review';
-      const claims=db.prepare('SELECT episode_id,active FROM acquisition_target_claims WHERE attempt_id=?').all(attemptId);
-      const single=claims.length===1 && claims[0].active && claims[0].episode_id===episodeId &&
-        files.length===1 && row.status==='prepared' && row.torrent && row.torrent===row.privateHash &&
-        row.expected===row.torrent && !db.prepare('SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?').get(attemptId);
-      const original=JSON.parse(row.control??'null');
-      const manual=original?.mode==='manual';
-      const prior=db.prepare('SELECT control,episode_id FROM private_recovery_approvals WHERE attempt_id=? AND version=?')
-        .get(attemptId,row.version);
-      // Older releases stranded approval on the pre-preference revision.
-      // Require a fresh admin review instead of silently trusting stale consent.
-      const priorControl=JSON.parse(prior?.control??'null');
-      const recheck=manual && original.phase==='selecting' && prior?.episode_id===episodeId &&
-        priorControl?.mode==='manual' && priorControl.phase==='selecting' &&
-        Number.isSafeInteger(priorControl.revision) && original.revision>priorControl.revision &&
-        !db.prepare('SELECT 1 FROM private_recovery_choices WHERE attempt_id=? AND version=?').get(attemptId,row.version);
-      const eligible=single && !canSearch && (!manual||(original.phase==='consumed'||recheck) &&
-        db.prepare('SELECT count(*) n FROM request_targets WHERE request_id=?').get(row.requestId).n===1 &&
-        !hasReservationPackBinding(db,attemptId)) &&
-        (row.reason==='manifest_changed'||((manual||replaced) && row.detail==='registry_no_matching_digest'&&row.run>7)) &&
-        (!prior||recheck);
-      const confirmation=eligible?createHash('sha256').update(JSON.stringify([attemptId,row,claims])).digest('hex'):null;
-      return {confirmation,manual,requestId:row.requestId,anidbId:row.anime,torrent:row.torrent,bytes:affected?.size??null,claims:claims.filter(x=>x.active).length,
-        pinned:!!affected?.registeredEd2k,version:row.version,control:row.control,
-        run:row.run,episodeId,episodeIds,fileNumber:affected?index+1:null,checkedMs:row.checkedMs,
-        stage:row.status, nextDueMs:row.nextDueMs,canSearch,guidance};
-    },
-    approvedPrivateHash(requestId,episodeId){
-      if(!hasTable('pure_move_publish_checks'))return null;
-      return db.prepare(`SELECT choice.torrent_hash hash FROM acquisition_attempts a
-        JOIN private_recovery_choices choice ON choice.attempt_id=a.id
-        JOIN pure_move_publish_checks c ON c.attempt_id=a.id AND c.version=choice.version
-        JOIN acquisition_target_claims t ON t.attempt_id=a.id AND t.active=1
-        WHERE a.request_id=? AND t.episode_id=?`).get(requestId,episodeId)?.hash??null;
-    },
-    confirmPrivateRecovery({attemptId,actorId,nowMs,confirmation,torrentHash}){
-      if(!validId(actorId)||!validTime(nowMs)||!validId(attemptId)||!confirmation)return held('not_in_review');
-      return transact(()=>{
-        const review=this.privateImportReview(attemptId);
-        if(review?.confirmation!==confirmation||review.checkedMs>nowMs||
-          (!review.manual && (!validHash(torrentHash)||torrentHash!==torrentHash.toLowerCase()||torrentHash===review.torrent)))return held('not_in_review');
-        const changed=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
-          WHERE request_id=(SELECT request_id FROM acquisition_attempts WHERE id=?)
-          AND state='held' AND recovery_hold=0 AND next_due_ms IS NOT NULL
-          AND EXISTS (SELECT 1 FROM requests r WHERE r.id=acquisition_request_checks.request_id
-           AND r.cancelled_ms IS NULL AND r.status='held' AND r.release_control IS ?)`).run(nowMs,attemptId,review.control);
-        if(!changed.changes)return held('not_in_review');
-        if(review.manual){
-          const old=JSON.parse(review.control);
-          review.control=JSON.stringify({mode:'manual',phase:'selecting',revision:old.revision+1,preference:old.preference});
-          db.prepare('UPDATE requests SET release_control=? WHERE id=(SELECT request_id FROM acquisition_attempts WHERE id=?)')
-            .run(review.control,attemptId);
-        }
-        db.prepare(`INSERT INTO private_recovery_approvals VALUES (?,?,?,?,?,?)
-          ON CONFLICT(attempt_id,version) DO UPDATE SET actor_id=excluded.actor_id,
-          confirmed_ms=excluded.confirmed_ms,control=excluded.control`)
-          .run(attemptId,review.version,actorId,nowMs,review.control,review.episodeId);
-        if(!review.manual)db.prepare('INSERT INTO private_recovery_choices VALUES (?,?,?)')
-          .run(attemptId,review.version,torrentHash);
-        ops.record('administration','confirm_replacement',actorId,attemptId,'pending_verification');
-        return {state:'search_scheduled'};
-      });
-    },
-    searchPrivateAlternative({attemptId,actorId,nowMs}) {
-      if(!validId(actorId)||!validTime(nowMs))return held('not_in_review');
-      return transact(()=>{
-        if(!this.privateImportReview(attemptId)?.canSearch)return held('not_in_review');
-        const changed=db.prepare(`UPDATE acquisition_request_checks SET next_due_ms=?
-          WHERE request_id=(SELECT request_id FROM acquisition_attempts WHERE id=?)
-          AND state='held' AND recovery_hold=0 AND next_due_ms IS NOT NULL
-          AND EXISTS (SELECT 1 FROM requests r WHERE r.id=acquisition_request_checks.request_id
-           AND r.cancelled_ms IS NULL AND r.status='held'
-           AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto')`).run(nowMs,attemptId);
-        if(!changed.changes)return held('not_in_review');
-        db.exec('CREATE TABLE IF NOT EXISTS private_alternative_searches(attempt_id INTEGER,actor_id INTEGER,requested_ms INTEGER) STRICT');
-        db.prepare('INSERT INTO private_alternative_searches VALUES(?,?,?)').run(attemptId,actorId,nowMs);
-        return {state:'search_scheduled'};
-      });
-    },
-    privateReplacementHashes(attemptId) {
-      if(!hasTable('pure_move_publish_checks'))return [];
-      return db.prepare(`SELECT a.torrent_hash hash FROM acquisition_published_claim_replacements r
-        JOIN acquisition_attempts a ON a.id=r.previous_attempt_id
-        JOIN pure_move_publish_checks c ON c.attempt_id=a.id AND c.reason='private_replaced'
-        WHERE r.replacement_attempt_id=?`).all(attemptId).map(row=>row.hash);
-    },
-    listCompletedClaimHashes({privateOnly=false, requestId, episodeIds }) {
+    listCompletedClaimHashes({requestId, episodeIds }) {
       const request = requestRow.get(requestId);
       if (!request || !Array.isArray(episodeIds)) return [];
       const hashes = new Set();
@@ -1225,7 +1075,7 @@ export function openAcquisitionLedger(dbPath) {
         const active = busyTarget.get(request.anidb_id, episodeId);
         if (!active) continue;
         const done = replacementClaim(active.attempt_id, request.anidb_id, episodeId, requestId);
-        if (done && (!privateOnly || done.private_hold)) hashes.add(done.torrent_hash);
+        if (done) hashes.add(done.torrent_hash);
       }
       return [...hashes];
     },
@@ -1378,7 +1228,7 @@ export function openAcquisitionLedger(dbPath) {
     },
     reserve({ requestId, candidate, episodeIds, parked, activeEpisodeIds = [], preparedHash, plannedFiles, availableEpisodeIds = [], unsentReplacements=[],
       evidencePolicy = 'strict', nowMs, restricted, futureOnlyEvidence, claimPreparedTorrent = false,
-      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [], stoppedPrivateHashes = [], retainedTorrent }) {
+      missingEvidenceObservedMs, absentTorrentHash, absentTorrentObservedMs, absentPredecessorHashes = [], retainedTorrent }) {
       if (!validId(requestId) || !validTime(nowMs) ||
           !['strict', 'first_time_permissive'].includes(evidencePolicy) ||
           !validId(candidate?.indexerId) || typeof candidate.guid !== 'string' ||
@@ -1543,8 +1393,8 @@ export function openAcquisitionLedger(dbPath) {
             const old = replacementClaim(attemptId, request.anidb_id, episodeId, requestId);
             if (old && (!old.approved_hash || old.approved_hash===preparedNormalized) &&
                 old.completed_ms <= missingEvidenceObservedMs &&
-                (absentPredecessorHashes.includes(old.torrent_hash) || old.private_hold && Array.isArray(stoppedPrivateHashes) && stoppedPrivateHashes.includes(old.torrent_hash)) && old.torrent_hash !== preparedNormalized) {
-              completedReplacements.push({ episodeId, attemptId, privateHold: old.private_hold });
+                (absentPredecessorHashes.includes(old.torrent_hash)) && old.torrent_hash !== preparedNormalized) {
+              completedReplacements.push({ episodeId, attemptId });
             }
           }
         }
@@ -1615,11 +1465,7 @@ export function openAcquisitionLedger(dbPath) {
           insertRelease.run(oldId,nowMs);deactivateClaims.run(oldId);bonuses.deactivateBonuses(oldId,nowMs);
           db.prepare('INSERT INTO acquisition_unsent_replacements VALUES (?,?,?,?)').run(oldId,id,preparedHash.toLowerCase(),nowMs);
         }
-        for (const { episodeId, attemptId, privateHold } of completedReplacements) {
-          if (privateHold) {
-            const parked = db.prepare("UPDATE pure_move_publish_checks SET reason='private_replaced',detail_reason=NULL,next_due_ms=NULL WHERE attempt_id=? AND state='held'").run(attemptId);
-            if (parked.changes !== 1) throw new Error('Private import changed');
-          }
+        for (const { episodeId, attemptId } of completedReplacements) {
           replacePublishedClaim.run(attemptId, request.anidb_id, episodeId);
           recordPublishedReplacement.run(attemptId, episodeId, id, missingEvidenceObservedMs);
         }
@@ -1716,7 +1562,7 @@ export function openAcquisitionLedger(dbPath) {
         if (preserveRegistration || intent.satisfied_checked_ms!==null) {
           if (!preserveRegistration || basis!=='satisfied_pack' || findRelease.get(attemptId) ||
               findRejection.get(attemptId) || getRetainedPack(attemptId) ||
-              ['pure_move_intents','handoff_intents','completion_checks','pure_move_completion_checks','shoko_rescan_files']
+              ['pure_move_intents','handoff_intents','completion_checks','native_completion_checks','pure_move_completion_checks','shoko_rescan_files']
                 .some(name=>hasTable(name)&&db.prepare('SELECT 1 FROM '+name+' WHERE attempt_id=?').get(attemptId)))
             return held('prestart_state_changed');
           // All regular targets became available. Preserve the stopped
@@ -1906,7 +1752,7 @@ export function openAcquisitionLedger(dbPath) {
         if (hasReservationPackBinding(db,attemptId) || getRetainedPack(attemptId) ||
             db.prepare('SELECT 1 FROM acquisition_bonus_files WHERE attempt_id=?').get(attemptId) ||
             ['pure_move_intents','shoko_rescan_files','pure_move_publish_checks',
-              'completion_checks','pure_move_completion_checks'].some(table =>
+              'completion_checks','native_completion_checks','pure_move_completion_checks'].some(table =>
                 db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
                 db.prepare('SELECT 1 FROM '+table+' WHERE attempt_id=?'+
                   (table.endsWith('completion_checks') ? " AND (state IS NULL OR state!='held')" : '')).get(attemptId))) {
@@ -2138,7 +1984,7 @@ export function openAcquisitionLedger(dbPath) {
       return row && {english:row.audio==='english',dual:row.audio==='dual',allowUhd:!!row.uhd};
     },
     linkedNames(anidbId) {
-      if (!validId(anidbId)) return [];
+      if (!validId(anidbId) || !hasTable('shoko_rescan_files')) return [];
       return db.prepare(`SELECT f.file_name FROM acquisition_attempts a
         JOIN shoko_rescan_files f ON f.attempt_id=a.id
         WHERE a.anidb_id=? AND f.status='linked'
@@ -2158,7 +2004,22 @@ export function openAcquisitionLedger(dbPath) {
           attemptEpisodes.all(attemptId).map((item) => item.episode_id)) ? plan.files : null;
       } catch { return null; }
     },
-    beginDispatch({ attemptId, storage, nowMs, restricted, futureOnlyEvidence }) {
+    nativeDelivery(attemptId) {
+      return db.prepare('SELECT torrent_hash AS hash,save_path AS savePath,download_path AS downloadPath FROM native_deliveries WHERE attempt_id=?').get(attemptId);
+    },
+    recordNativeCompletion(attemptId, expected, nowMs) {
+      return transact(() => {
+        const delivery = this.nativeDelivery(attemptId);
+        if (!validTime(nowMs) || !delivery || delivery.hash !== expected.hash ||
+            delivery.savePath !== expected.savePath || delivery.downloadPath !== expected.downloadPath ||
+            findStart.get(attemptId)?.torrent_hash !== delivery.hash ||
+            findAttempt.get(attemptId)?.torrent_hash !== delivery.hash ||
+            findRelease.get(attemptId) || findRejection.get(attemptId)) return held('ownership_changed');
+        db.prepare('INSERT INTO native_completions VALUES (?,?) ON CONFLICT DO NOTHING').run(attemptId,nowMs);
+        return {state:'download_complete'};
+      });
+    },
+    beginDispatch({ attemptId, delivery, storage, nowMs, restricted, futureOnlyEvidence }) {
       if (!validId(attemptId) || !validTime(nowMs)) throw new TypeError('Invalid dispatch intent');
       return transact(() => {
         const row = findAttempt.get(attemptId);
@@ -2175,6 +2036,12 @@ export function openAcquisitionLedger(dbPath) {
           if (consentHold) return held(consentHold);
           const capacityHold=ops.check(attemptId,storage);
           if(capacityHold)return held(capacityHold);
+          if (delivery?.downloadPath !== undefined) {
+            if (delivery.hash !== row.expected_hash || delivery.savePath === delivery.downloadPath)
+              return held('storage_path_changed');
+            db.prepare('INSERT INTO native_deliveries VALUES (?,?,?,?)').run(
+              attemptId, delivery.hash, delivery.savePath, delivery.downloadPath);
+          }
           begin.run(nowMs, attemptId);
           return { state: 'dispatch_unknown', sendNow: true };
         }

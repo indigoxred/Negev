@@ -35,6 +35,7 @@ export function readRequests(db,complete){
     .some(column=>column.name==='scan_targets_json');
   // Reuse the same claim snapshot as scheduling. Legacy ledgers have no
   // snapshot column and keep the original advisory display.
+  const historical = complete && db.prepare("SELECT 1 FROM sqlite_master WHERE name='pure_move_publish_checks'").get();
   const checks=modern ? `WITH checked AS MATERIALIZED (
     SELECT c.request_id,c.checked_ms,c.next_due_ms,
       CASE WHEN c.reason='request_fully_available' AND NOT ${currentRequestCompletionSql}
@@ -51,7 +52,7 @@ export function readRequests(db,complete){
     ${complete?`LEFT JOIN ${modern?'checked':'acquisition_request_checks'} c ON c.request_id=r.id
       LEFT JOIN acquisition_target_claims k ON k.anidb_id=t.anidb_id AND k.episode_id=t.episode_id AND k.active=1
       AND EXISTS(SELECT 1 FROM acquisition_attempts x WHERE x.id=k.attempt_id AND x.request_id=r.id)
-      LEFT JOIN pure_move_publish_checks p ON p.attempt_id=k.attempt_id`:''}
+      LEFT JOIN ${historical ? "pure_move_publish_checks" : "(SELECT NULL attempt_id,NULL detail_reason,NULL state,NULL reason,NULL next_due_ms WHERE 0)"} p ON p.attempt_id=k.attempt_id`:''}
     WHERE r.cancelled_ms IS NULL ORDER BY r.id DESC`).all();
   const requests=new Map(),watches=new Map(),titles=new Map();
   for(const {a,id,title,kind,...r} of rows){

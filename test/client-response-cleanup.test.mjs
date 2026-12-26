@@ -21,18 +21,12 @@ const cases = [
   ['catalogue/anidb-weekly-schedule', 'createAniDbWeeklySchedule', {}, 'read'],
   ['catalogue/seasonal-catalogue', 'createSeasonalCatalogue', {}, 'read', {year:2026,season:'FALL'}],
   ['identity/previously-verified-file', 'readPreviouslyVerifiedFile', {...shoko,prior:{physical:{},fileId:5},shokoMount:{appRoot:'/pure',localRoot:process.cwd()}}],
-  ['identity/shoko-ed2k-mode', 'readShokoEd2kMode', shoko],
   ['identity/shoko-preview', 'previewAniDbRelease', {...shoko, providerId:provider, ed2k:'A'.repeat(32), size:1}],
   ['identity/shoko-offline-preview', 'previewOfflineRelease', {...shoko, filename:'Example.mkv'}],
-  ['acquisition/shoko-path-file', 'readShokoPathFile', {...shoko, sourcePath:'/Import/Example.mkv'}],
   ['acquisition/shoko-source-folder', 'verifyShokoSourceFolder', {...shoko, folderId:2, shokoPath:'/Import'}],
-  ['acquisition/shoko-episode-metadata', 'readShokoEpisodeMetadata', {...shoko, episodeId:11}],
-  ['acquisition/shoko-unrecognized-file', 'readShokoUnrecognizedFile', {...shoko, fileId:2}],
   ['acquisition/shoko-video-extensions', 'readShokoVideoExtensions', shoko],
   ['acquisition/qbittorrent-sidecar', 'readQbittorrentSidecarTorrent', {baseUrl:'http://qb/',sessionId:'SID123',hash}],
-  ['acquisition/read-stopped-recovery-torrent', 'readStoppedRecoveryTorrent', {baseUrl:'http://qb/',sessionId:'SID123',hash,saveRoot:'/Downloads/negev'}],
   ['acquisition/qbittorrent-login', 'loginQbittorrent', {baseUrl:'http://qb/',username:'synthetic',password:'synthetic'}],
-  ['acquisition/request-shoko-file-rescan', 'requestShokoFileRescan', {...shoko,fileId:2}],
 ];
 export function openResponse(status, mode, headers={}) {
   let cancels=0;
@@ -59,7 +53,6 @@ for(const [file,name,input,method,args] of cases){
 }
 const {readShokoPoster}=await import('../src/catalogue/shoko-poster.mjs');
 const {readAniDbPoster}=await import('../src/catalogue/anidb-poster.mjs');
-const {stopCompletedTorrent}=await import('../src/acquisition/stop-completed-torrent.mjs');
 const {deleteStalledTorrent}=await import('../src/acquisition/delete-stalled-torrent.mjs');
 const {deletePrestartMismatchTorrent}=await import('../src/acquisition/delete-prestart-mismatch-torrent.mjs');
 const {createCatalogueFetch}=await import('../src/catalogue/catalogue-fetch.mjs');
@@ -76,12 +69,6 @@ for(const mode of ['normal','pending','reject','throw']){
   });
  }
  for(const status of [200,302,403,503]){
-  test(`stop POST disposes unused ${status} with ${mode} cancellation`,async()=>{
-   const f=openResponse(status,mode);let observations=0;
-   const result=await promptly(stopCompletedTorrent({baseUrl:'http://qb/',sessionId:'SID123',expected:{hash,category:'negev',savePath:`/Downloads/negev/${hash}`},fetchImpl:async()=>f.response,observe:async()=>{observations++;return {state:'complete'};}}));
-   assert.equal(f.cancels(),1);assert.equal(observations,status===200?2:1);
-   assert.equal(result.state,status===200?'complete':'held');
-  });
   for(const [label,fn] of [['mismatch',deletePrestartMismatchTorrent]])test(`${label} deletion POST disposes unused ${status} with ${mode} cancellation`,async()=>{
    const f=openResponse(status,mode);let posts=0;
    const ledger={getAttempt:()=>attempt,getStalledRetirementIntent:()=>({hash,status:'requested'}),beginStalledDelete:()=>({state:'delete_unknown',sendNow:true}),getPrestartMismatchIntent:()=>({hash,status:'requested'}),beginPrestartMismatchDelete:()=>({state:'delete_unknown',sendNow:true})};
@@ -146,11 +133,3 @@ for(const mode of ['normal','pending','reject','throw']){
   await new Promise(resolve=>setImmediate(resolve));
  });
 }
-
-for(const mode of ['normal','pending','reject','throw'])test(`episode metadata disposes 404 while preserving missing with ${mode} cancellation`,async()=>{
- const {readShokoEpisodeMetadata}=await import('../src/acquisition/shoko-episode-metadata.mjs');
- const fixture=openResponse(404,mode);
- assert.deepEqual(await promptly(readShokoEpisodeMetadata({...shoko,episodeId:11,fetchImpl:async()=>fixture.response})),{state:'missing'});
- assert.equal(fixture.cancels(),1);assert.equal(fixture.response.body.locked,false);
- await new Promise(resolve=>setImmediate(resolve));
-});

@@ -1,15 +1,13 @@
+import { DatabaseSync } from 'node:sqlite';
+import { rename } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { access, mkdir, open, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { stoppedPack } from './helpers/stopped-pack.mjs';
 import { multiTorrentQbit } from './helpers/multi-torrent-qbit.mjs';
-import { withRescanPublicProof } from './helpers/rescan-public-proof.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
-import { processPureCompletedAttempt } from '../src/acquisition/process-pure-completed-attempt.mjs';
-import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
-import { openShokoRescanLedger } from '../src/acquisition/shoko-rescan-ledger.mjs';
-import { processShokoRescan } from '../src/acquisition/process-shoko-rescan.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
+import { openShokoRescanLedger } from './helpers/historical-shoko-rescan-ledger.mjs';
 import { createStartWorker, openStartQueue } from '../src/acquisition/start-queue.mjs';
 import { submitMissingCandidate } from '../src/acquisition/submit-missing-candidate.mjs';
 
@@ -96,34 +94,21 @@ for(const mode of ['ordinary','interrupted priority update','cancel before mutat
       const downloader=transfer();
       downloader.files[index].progress=1;
       downloader.files[0].is_seed=true;
-      Object.assign(downloader.torrent,{state:'uploading',progress:1,amount_left:0,downloaded:(index+1)*100});
+      Object.assign(downloader.torrent,{state:'stoppedUP',progress:1,amount_left:0,downloaded:(index+1)*100});
       if((mode==='sparse enable restart' || zeroPlaceholder) && index===1) await unlink(path.join(stagingRoot,file.name+'.!qB'));
       await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(file.size,index));
       f.state.clock+=100;
-      const completed=await processPureCompletedAttempt({
-        requests:f.requests,acquisitions:f.ledger,pureMoves:moves,attemptId,nowMs:f.state.clock,
-        stagingHostPath,qbitStagingRoot:f.saveRoot,holdingRoot,importRoot,
-        qbittorrent:{baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID'},
-        fetchImpl:fetch,verifyStagingRoot:f.verifyStagingRoot,
-        verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'}),
-      });
-      assert.equal(completed.state,'handoff_prepared',JSON.stringify(completed));
-      assert.equal(transfer().torrent.state,'stoppedUP');
-      assert.equal((await publishPureMove({attemptId,ledger:moves,holdingRoot,importRoot,nowMs:f.state.clock})).state,
-        'published_observed');
-      await assert.rejects(access(path.join(stagingRoot,file.name)),{code:'ENOENT'});
+      // Seed an immutable pre-cutover receipt. No current worker can create one.
+      const dir=path.join(importRoot,'negev-'+attemptId+'-'+f.hash.slice(0,16));
+      await mkdir(dir);
+      await rename(path.join(stagingRoot,file.name),path.join(dir,file.name));
+      const db=new DatabaseSync(f.dbPath);
+      try {
+        db.prepare("INSERT INTO pure_move_intents VALUES(?,?,?,?,'published_observed',?,?)")
+          .run(attemptId,f.hash,'a'.repeat(64),JSON.stringify({attemptId,torrentHash:f.hash,files:[file]}),f.state.clock,f.state.clock);
+        db.prepare("INSERT INTO shoko_rescan_attempts VALUES(?,'done',?,?)").run(attemptId,f.state.clock,f.state.clock);
+      } finally { db.close(); }
       f.state.clock+=301_000;
-      const item=rescans.listDue({nowMs:f.state.clock}).find(row=>row.attemptId===attemptId);
-      assert.ok(item);
-      const result=await processShokoRescan(withRescanPublicProof({item,ledger:rescans,importRoot,
-        shokoMount:{localRoot:root,appRoot:'/pure'},nowMs:f.state.clock,now:()=>f.state.clock,
-        readQueue:async()=>({state:'queue_idle_unverified'}),
-        readFile:async({sourcePath})=>[{ID:71+index,Size:file.size,
-          Locations:[{AbsolutePath:sourcePath,IsAccessible:true}],
-          SeriesIDs:[{SeriesID:{ID:4,AniDB:42},EpisodeIDs:[{AniDB:f.ids[index]}]}]}],
-        verifyPlex:async()=>({state:'available',fileId:71+index}),
-        rescan:async()=>assert.fail('ordinary observed linkage requires no rescan dispatch')}));
-      assert.equal(result.state,'linked',JSON.stringify(result));
       return path.join(importRoot,'negev-'+attemptId+'-'+f.hash.slice(0,16),file.name);
     };
     const originalPublished=await finish(original,0);

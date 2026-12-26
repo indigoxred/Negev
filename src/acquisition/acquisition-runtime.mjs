@@ -19,7 +19,7 @@ export function openAcquisitionRuntime(options = {}) {
     wakeHydratedTitle: () => [],
     getStatus: () => ({ state: 'disabled' }),
   };
-  const { dbPath, acquisitions, recognitionRecoveries, shokoRescans, qbBaseUrl,
+  const { dbPath, acquisitions, qbBaseUrl,
     sessionGate, allowedAnidbIds,
     ownershipGate = null, readinessGate = null,
     fetchImpl = fetch, now = Date.now, ...providers } = options;
@@ -27,19 +27,13 @@ export function openAcquisitionRuntime(options = {}) {
   try {
     qualityInspectionRetry = openQualityInspectionRetry(dbPath);
     const stages = createAcquisitionStageProcessors({ qualityInspectionRetry,
-      ...providers, acquisitions, recognitionRecoveries, shokoRescans,
+      ...providers, acquisitions,
       ownershipGate,
       providerFetchImpl: fetchImpl, now });
     pipeline = openAcquisitionPipeline({ dbPath, acquisitions,
-      recognitionRecoveries, shokoRescans,
-      holdingRoot: providers.holdingRoot,
       recheckRequestReleaseDate: providers.recheckRequestReleaseDate,
       qbBaseUrl, sessionGate, allowedAnidbIds, ownershipGate, readinessGate,
-      fetchImpl, now, pureMode: providers.pureMode === true,
-      advisoryRegistration: providers.pureMode === true,
-      // Give completed imports a turn between each potentially two-minute
-      // first-time request check. Legacy media reads have separate workers.
-      requestPageLimit: 1, ...stages });
+      fetchImpl, now, requestPageLimit: 1, ...stages });
     const scheduler = createPipelineScheduler({ pipeline, now });
     let stopPromise;
     return { start: () => scheduler.start(),
@@ -63,4 +57,3 @@ export function openAcquisitionRuntime(options = {}) {
     ],error);
   }
 }
-

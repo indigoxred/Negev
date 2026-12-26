@@ -1,3 +1,4 @@
+import { storageMatches } from './staging-save-path.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
 import { evaluateStoppedManifest, torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
@@ -65,8 +66,7 @@ export async function readStoppedTorrentSnapshot({
       beforePaths.download_path !== afterPaths.download_path) {
     return held('storage_path_changed');
   }
-  const safePath = (value) => value.save_path === expected.savePath &&
-    (value.download_path === '' || value.download_path === expected.savePath);
+  const safePath = value => storageMatches(expected, value);
   if (!safePath(beforePaths) || !safePath(afterPaths)) {
     return held('incomplete_path_outside_staging');
   }

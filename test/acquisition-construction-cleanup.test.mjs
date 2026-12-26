@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {stoppedPack} from './helpers/stopped-pack.mjs';
 import {openAcquisitionRuntime} from '../src/acquisition/acquisition-runtime.mjs';
 import {openAcquisitionPipeline} from '../src/acquisition/acquisition-pipeline.mjs';
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
+import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 
 for(const closeFails of [false,true])test(`runtime constructor closes its quality ledger after stage failure (closeFails=${closeFails})`,async t=>{
  const x=await stoppedPack(t),opened=new Set(),exec=DatabaseSync.prototype.exec,close=DatabaseSync.prototype.close;
@@ -20,7 +20,7 @@ test('pipeline construction preserves the open failure and closes later handles 
  const x=await stoppedPack(t),handoffs=openHandoffLedger(x.dbPath);handoffs.close();
  const opened=new Set(),exec=DatabaseSync.prototype.exec,close=DatabaseSync.prototype.close;let closes=0,caught;
  try{
-  DatabaseSync.prototype.exec=function(sql,...args){opened.add(this);if(sql.includes('CREATE TABLE IF NOT EXISTS handoff_publish_checks'))throw Error('injected queue open failure');return exec.call(this,sql,...args);};
+  DatabaseSync.prototype.exec=function(sql,...args){opened.add(this);if(sql.includes('CREATE TABLE IF NOT EXISTS native_completion_checks'))throw Error('injected queue open failure');return exec.call(this,sql,...args);};
   DatabaseSync.prototype.close=function(...args){close.apply(this,args);if(++closes===2)throw Error('injected partial close failure');};
   try{openAcquisitionPipeline({dbPath:x.dbPath,acquisitions:x.ledger,qbBaseUrl:'http://qbit.invalid/',sessionGate:{get:async()=>({state:'authenticated',sessionId:'synthetic'}),invalidate(){}},processRequest:async()=>{},processStart:async()=>{},processCompletion:async()=>{},processPublish:async()=>{}});}catch(error){caught=error;}
   assert.ok(caught instanceof AggregateError,String(caught?.stack));assert.match(caught.errors[0].message,/injected queue open failure/);

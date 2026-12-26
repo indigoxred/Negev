@@ -164,20 +164,10 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
       next.stalledSince!==recovery.stalledSince || !recoveryCovers(recovery,selectedTargets,next.selection.preview.torrentHash))) {
     return {state:'held',reason:'stale_release_selection'};
   }
-  const permission=current.mode==='manual' && current.phase==='selecting' && next.mode==='manual' &&
-    next.phase==='chosen' && selectedTargets.length===1 &&
-    db.prepare("SELECT 1 FROM sqlite_master WHERE name='private_recovery_approvals'").get() &&
-    db.prepare("SELECT 1 FROM sqlite_master WHERE name='pure_move_publish_checks'").get() &&
-    db.prepare(`SELECT ok.attempt_id,ok.version FROM private_recovery_approvals ok
-      JOIN acquisition_attempts a ON a.id=ok.attempt_id JOIN pure_move_publish_checks c
-      ON c.attempt_id=a.id AND c.version=ok.version AND c.state='held'
-      JOIN pure_move_intents p ON p.attempt_id=a.id AND p.status='prepared'
-      WHERE a.request_id=? AND ok.episode_id=? AND ok.control=? AND c.reason IN ('manifest_changed','extra_identity_unavailable')`)
-      .get(id,selectedTargets[0],row.release_control);
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_target_claims'").get() &&
       db.prepare(`SELECT c.episode_id,a.* FROM acquisition_target_claims c JOIN acquisition_attempts a ON a.id=c.attempt_id
         WHERE a.request_id=? AND c.active=1`).all(id).some(row=>
-          row.status === 'torrent_observed' ? selectedTargets.includes(row.episode_id) && permission?.attempt_id!==row.id && recovery?.stalledAttempt!==row.id :
+          row.status === 'torrent_observed' ? selectedTargets.includes(row.episode_id) && recovery?.stalledAttempt!==row.id :
             !isProvablyUnsentReservation(db, row, nowMs) || hasReservationPackBinding(db, row.id))) {
     return {state:'held',reason:'release_already_processing'};
   }
@@ -194,8 +184,6 @@ export function updateReleaseControl(db,id,revision,next,nowMs) {
   if(changed && recovery?.stalledAttempt && recovery.early &&
      db.prepare("UPDATE stall_recovery SET state='manual' WHERE attempt_id=? AND state='watch' AND first_ms=?")
        .run(recovery.stalledAttempt,recovery.stalledSince).changes!==1)throw Error('Stall changed');
-  if(changed&&permission)db.prepare('UPDATE private_recovery_approvals SET control=? WHERE attempt_id=? AND version=?')
-    .run(JSON.stringify(value),permission.attempt_id,permission.version);
   if (changed) releaseSupersededManualReservations(db, id, value, nowMs);
   return changed ? {state:'updated',control:value} : {state:'held',reason:'stale_release_selection'};
 }
@@ -215,19 +203,6 @@ export function updateReleasePreference(db,id,revision,preference,nowMs) {
       WHERE revision=? AND selection_json=? AND attempt_id IN
         (SELECT id FROM acquisition_attempts WHERE request_id=?)`)
       .run(control.revision,current.revision,JSON.stringify(current.selection),id);
-  }
-  // A preference-only edit cannot change the owner, selection, or publication
-  // check. Advance only an approval bound to the exact control we just read.
-  if (current.mode==='manual' && ['selecting','chosen'].includes(current.phase) &&
-      db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('private_recovery_approvals','pure_move_publish_checks')").get().n===2) {
-    db.prepare(`UPDATE private_recovery_approvals AS ok SET control=?
-      WHERE ok.control=? AND EXISTS (
-        SELECT 1 FROM acquisition_attempts a
-        JOIN pure_move_publish_checks c ON c.attempt_id=a.id AND c.version=ok.version AND c.state='held'
-        JOIN pure_move_intents p ON p.attempt_id=a.id AND p.status='prepared'
-        JOIN acquisition_target_claims t ON t.attempt_id=a.id AND t.active=1 AND t.episode_id=ok.episode_id
-        WHERE a.id=ok.attempt_id AND a.request_id=?)`)
-      .run(JSON.stringify(control),JSON.stringify(current),id);
   }
   db.prepare('UPDATE requests SET release_control=? WHERE id=?').run(JSON.stringify(control),id);
   if(preference===null)db.prepare('UPDATE preferred_release_waits SET closed_ms=? WHERE request_id=? AND closed_ms IS NULL AND first_seen_ms<=?').run(nowMs,id,nowMs);

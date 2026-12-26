@@ -291,31 +291,11 @@ test('acquisition opt-in requires guarded providers and portable staging paths',
   assert.throws(() => parseUserServerConfig({ ...valid,
     NEGEV_ACQUISITION_ALLOWED_ANIDB_IDS: '42' }), TypeError);
   assert.deepEqual(parsed.acquisition, {
-    stagingHostPath: configured.NEGEV_STAGING_HOST_PATH,
-    qbitStagingRoot: configured.NEGEV_QBITTORRENT_STAGING_ROOT,
-    holdingRoot: configured.NEGEV_HOLDING_ROOT,
-    importRoot: path.join(configured.NEGEV_ACQUISITION_IMPORT_PARENT, 'Negev'),
-    shokoSourcePath: '/negev/source', shokoSourceFolderId: 2,
+    stagingHostPath: importRoot, qbitStagingRoot: {importPath:'/Shoko'},
+    shokoSourcePath: '/negev/source', shokoSourceFolderId: 1,
     shokoProviderId: configured.NEGEV_SHOKO_RELEASE_PROVIDER_ID,
     allowedAnidbIds: [42],
   });
-  const pureConfigured = { ...configured, NEGEV_PURE_MOVE: '1',
-    NEGEV_STAGING_HOST_PATH: path.resolve('handoff', 'staging'),
-    NEGEV_QBITTORRENT_STAGING_ROOT: '/NegevPure' };
-  assert.equal(parseUserServerConfig(pureConfigured).acquisition.pureMode, true);
-  assert.equal(parseUserServerConfig(pureConfigured).acquisition.publishedNameMaxBytes, 230);
-  assert.equal(parseUserServerConfig({ ...pureConfigured,
-    NEGEV_PUBLISHED_NAME_MAX_BYTES: '220' }).acquisition.publishedNameMaxBytes, 220);
-  for (const limit of ['63', '248', '1e2', '220.0', '']) {
-    assert.throws(() => parseUserServerConfig({ ...pureConfigured,
-      NEGEV_PUBLISHED_NAME_MAX_BYTES: limit }), /NEGEV_PUBLISHED_NAME_MAX_BYTES/);
-  }
-  assert.throws(() => parseUserServerConfig({ ...configured,
-    NEGEV_PUBLISHED_NAME_MAX_BYTES: '220' }), /NEGEV_PUBLISHED_NAME_MAX_BYTES/);
-  assert.throws(() => parseUserServerConfig({ ...pureConfigured,
-    NEGEV_STAGING_HOST_PATH: configured.NEGEV_STAGING_HOST_PATH }), TypeError);
-  assert.throws(() => parseUserServerConfig({ ...pureConfigured,
-    NEGEV_PURE_MOVE: 'maybe' }), TypeError);
   for (const change of [
     { NEGEV_PROWLARR_DISCOVERY: '0' },
     { NEGEV_SHOKO_EVENTS: '0' },
@@ -323,10 +303,6 @@ test('acquisition opt-in requires guarded providers and portable staging paths',
     { NEGEV_DIRECT_AVAILABILITY: '0' },
     { NEGEV_PLEX_SOURCE_POLICY: undefined },
     { NEGEV_QBITTORRENT_SIDECAR_READ: '0' },
-    { NEGEV_STAGING_HOST_PATH: importRoot },
-    { NEGEV_HOLDING_ROOT: path.join(importRoot, 'holding') },
-    { NEGEV_HOLDING_ROOT: importRoot },
-    { NEGEV_HOLDING_ROOT: configured.NEGEV_STAGING_HOST_PATH },
     { NEGEV_ACQUISITION_IMPORT_PARENT: undefined },
     { NEGEV_ACQUISITION_IMPORT_FOLDER_ID: undefined },
     { NEGEV_ACQUISITION_IMPORT_FOLDER_ID: '1' },
@@ -334,12 +310,6 @@ test('acquisition opt-in requires guarded providers and portable staging paths',
     { NEGEV_ACQUISITION_SHOKO_SOURCE_PATH: '/negev/../source' },
     { NEGEV_ACQUISITION_IMPORT_PARENT: importRoot },
     { NEGEV_ACQUISITION_IMPORT_PARENT: path.join(importRoot, 'Negev') },
-    { NEGEV_ACQUISITION_IMPORT_PARENT: configured.NEGEV_HOLDING_ROOT },
-    { NEGEV_ACQUISITION_IMPORT_PARENT: path.resolve('other', 'source') },
-    { NEGEV_QBITTORRENT_STAGING_ROOT: '/data/torrents/../outside' },
-    { NEGEV_QBITTORRENT_STAGING_ROOT: '/' },
-    { NEGEV_QBITTORRENT_STAGING_ROOT: '/Shoko' },
-    { NEGEV_QBITTORRENT_STAGING_ROOT: '/Shoko/negev' },
     { NEGEV_MOUNT_WITNESS_SOCKET: path.join(dataDir, 'docker.sock') },
     { NEGEV_SHOKO_RELEASE_PROVIDER_ID: 'bad' },
   ]) assert.throws(() => parseUserServerConfig({ ...configured, ...change }), TypeError);

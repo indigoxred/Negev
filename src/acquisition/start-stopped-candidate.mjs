@@ -1,3 +1,5 @@
+import { checkImportDestination } from './import-destination.mjs';
+import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
 import {captionedInstallment} from './captioned-installment.mjs';
@@ -352,7 +354,7 @@ export async function startStoppedCandidate(options) {
   } catch (error) { return heldAfter(error, 'provider_unavailable'); }
   if (paths?.save_path !== expected.savePath ||
       typeof paths.download_path !== 'string') return held('storage_path_unverified');
-  if (paths.download_path !== '' && paths.download_path !== expected.savePath) {
+  if (!storageMatches(expected, paths)) {
     return held('incomplete_path_outside_staging');
   }
   if (!ledger.getStart?.(attemptId)) {
@@ -481,13 +483,18 @@ export async function startStoppedCandidate(options) {
   const predecessors = ledger.getPublishedReplacementPredecessors?.(attemptId) ?? [];
   if (predecessors.length) {
     const downloader = await confirmReplacementDownloader({ hashes: predecessors, baseUrl, saveRoot,
-      privateHashes:ledger.privateReplacementHashes?.(attemptId)??[],
       sessionId: activeSessionId, fetchImpl: activeFetch, timeoutMs });
     if (downloader) return downloader;
   }
   if(retained && !await verifyRetainedPackPaths(hostPath,expected.hash,retained)) return held('retained_pack_changed');
   const conflict=await checkParkedChain(ledger,attemptId,{baseUrl,saveRoot,sessionId:activeSessionId,fetchImpl:activeFetch});
   if(conflict)return conflict;
+  if (expected.downloadPath === '') {
+    const blocked = await checkImportDestination({expected,hostPath,files:selection?.files,base,
+      headers:{Cookie:qbittorrentSessionCookie(activeSessionId)},fetchImpl:activeFetch,timeoutMs,
+      own:ledger.nativeDelivery?.(attemptId),starting:true});
+    if (blocked) return blocked;
+  }
   let startMs;
   try { startMs = now(); }
   catch (error) { return heldAfter(error, 'availability_evidence_stale'); }

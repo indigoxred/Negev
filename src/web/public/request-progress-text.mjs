@@ -31,7 +31,7 @@ export function requestPresentation(progress, kind,
   }
   if(progress.storageWait)return {stage:'Waiting for storage',detail:'Negev will check disk space again automatically.',note:'',group:'active'};
   const watching = monitorFuture && !watchClosed;
-  const attention = ['review_needed', 'request_interrupted',
+  const attention = ['review_needed', 'transfer_interrupted', 'request_interrupted',
     'owner_review_pending', 'identification_review', 'import_held'].includes(progress.state);
   const attentionNote = progress.state === 'identification_review'
     ? 'Download preserved. An administrator needs to check identification.' :
@@ -133,38 +133,24 @@ export function requestPresentation(progress, kind,
       case 'release_retirement_pending': return { stage: 'Looking for another download',
         detail: 'The previous file could not be confirmed as the requested title.',
         note: '' };
-      case 'partial_private_copy': return { stage: ({queued:'Queued for verification',
-          verifying:'Verifying download',publishing:'Publishing to library'})[progress.publicationStage] ?? 'Adding to the library',
-        detail: progress.publicationStage ? 'Part of your request has downloaded. Plex playback is still pending.' :
-          `${progress.privateVerifiedTargets ?? 0} of ${progress.targetCount} requested files checked; Plex playback is not confirmed yet.`,
-        note: progress.identityCheckPending ?
-          'Another downloaded file still needs identity checking.' :
-          progress.identityRetirementPending ?
-            'Another release is being checked.' :
-            measuredDownload()?.detail ?? '' };
       case 'identification_review': return { stage:'Identification needs attention',
         detail:attentionNote, note:'' };
       case 'identifying': return { stage:'Downloaded — awaiting identification',
         detail:'The library is identifying your download.', note:'' };
-      case 'private_copy_recorded':
-        if (progress.publicationStage === 'queued') return {stage:'Queued for verification',
-          detail:'Download complete. Negev will check the files automatically.',note:''};
-        if (progress.publicationStage === 'verifying') return {stage:'Verifying download',
-          detail:'Negev is checking the files before adding them to the library.',note:''};
-        if (progress.publicationStage === 'publishing') return {stage:'Publishing to library',
-          detail:'Negev is confirming the handoff to the library.',note:''};
-        return {stage:'Adding to the library',
-        detail:'Your download is being added.',note:''};
+      case 'partial_private_copy': return {stage:'Previous download needs review',
+        detail:'Plex availability is unconfirmed.',note:measuredDownload()?.detail ?? ''};
+      case 'private_copy_recorded': return {stage:'Previous download needs review',detail:'Plex availability is unconfirmed.',note:''};
       case 'import_unverified': return { stage: 'Waiting for Plex availability',
         detail: 'The downloaded files were checked; Plex playback is not confirmed yet.',
         note: '' };
       case 'import_held': return { stage: 'Import needs attention',
         detail: 'An administrator needs to check the import.', note: '' };
-      case 'import_retrying': return { stage: 'Waiting to retry the import',
-        detail: 'Your request remains saved. Negev will check the import again.', note: '' };
+      case 'import_retrying': return { stage: 'Previous import needs review',
+        detail: 'Your request remains saved. The earlier import needs review.', note: '' };
       case 'import_identity_waiting': return { stage: 'Waiting to verify file identity',
-        detail: 'The file is downloaded. Negev will retry the checks before import.',
+        detail: 'An administrator needs to review this earlier download.',
         note: '' };
+      case 'transfer_interrupted': return {stage:'Download interrupted',detail:'The downloader reports missing files. Negev has paused this transfer for review to avoid downloading it twice.',note:''};
       case 'review_needed':
       case 'request_interrupted': return { stage: 'Needs attention',
         detail: 'The owner needs to check this request.', note: attentionNote };

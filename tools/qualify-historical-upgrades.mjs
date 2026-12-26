@@ -12,7 +12,7 @@ import {processRecordedStart} from '../src/acquisition/process-recorded-start.mj
 import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
 import {previewRequestCandidate} from '../src/acquisition/request-candidate-preflight.mjs';
 import {submitMissingCandidate} from '../src/acquisition/submit-missing-candidate.mjs';
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
+import {openHandoffLedger} from '../test/helpers/historical-handoff-ledger.mjs';
 
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const output=path.resolve(process.argv[2]??path.join(repo,'../../outputs/Negev-Reconstructed-Acceptance-20261129'));

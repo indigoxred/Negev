@@ -10,10 +10,9 @@ import { createAcquisitionStageProcessors } from
 import { createAcquisitionAccess } from '../src/acquisition/acquisition-access.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
-import { openHandoffLedger } from '../src/acquisition/handoff-ledger.mjs';
+import { openHandoffLedger } from './helpers/historical-handoff-ledger.mjs';
 import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline.mjs';
 import { openAcquisitionRuntime } from '../src/acquisition/acquisition-runtime.mjs';
-import { ED2K_CHUNK_SIZE } from '../src/identity/ed2k.mjs';
 import { evaluateHandoffEvidence } from '../src/acquisition/handoff-evidence.mjs';
 
 const info = Buffer.from('d6:lengthi1000e4:name6:01.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');

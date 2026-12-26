@@ -1,10 +1,11 @@
-import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
+// Test-only writer for pre-cutover SQLite fixtures. Never shipped in the application.
+import { MAX_TORRENT_FILES } from '../../src/acquisition/torrent-file-limits.mjs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { validRegisteredEd2k } from './registered-single-release.mjs';
-import { validPublishedNames } from './published-file-name.mjs';
+import { torrentFileKind } from '../../src/acquisition/evaluate-stopped-manifest.mjs';
+import { validRegisteredEd2k } from '../../src/acquisition/registered-single-release.mjs';
+import { validPublishedNames } from '../../src/acquisition/published-file-name.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
 const HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -66,6 +67,14 @@ export function openPureMoveLedger(dbPath) {
         throw new TypeError('Acquisition ledger must be initialized first');
       }
     }
+  db.exec(`CREATE TABLE IF NOT EXISTS private_recovery_approvals(
+    attempt_id INTEGER NOT NULL REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,actor_id INTEGER NOT NULL,confirmed_ms INTEGER NOT NULL,
+    control TEXT,episode_id INTEGER NOT NULL,PRIMARY KEY(attempt_id,version)) STRICT`);
+  db.exec(`CREATE TABLE IF NOT EXISTS private_recovery_choices(
+    attempt_id INTEGER NOT NULL, version INTEGER NOT NULL, torrent_hash TEXT NOT NULL,
+    PRIMARY KEY(attempt_id,version),
+    FOREIGN KEY(attempt_id,version) REFERENCES private_recovery_approvals(attempt_id,version) ON DELETE CASCADE) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS pure_move_intents (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       torrent_hash TEXT NOT NULL,
@@ -360,4 +369,4 @@ export function openPureMoveLedger(dbPath) {
   };
 }
 
-import { installRegistrations } from './publication-registration.mjs';
+import { installRegistrations } from '../../src/acquisition/publication-registration.mjs';

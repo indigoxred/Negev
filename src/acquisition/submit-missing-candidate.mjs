@@ -13,7 +13,7 @@ import { reserveMissingTargets } from './reserve-missing-targets.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
 import { inspectRetainedPack, reconcileRetainedPack } from './retained-pack-observation.mjs';
 import { checkAcquisitionAccess } from './acquisition-access.mjs';
-import { confirmReplacementDownloader, stoppedPrivateEntry } from './confirm-replacement-downloader.mjs';
+import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { submitStoppedCandidate } from './submit-stopped-candidate.mjs';
 import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { coversRegularSeason, hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
@@ -385,9 +385,6 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     if(retainedPredecessor?.state==='retained_pack_already_reserved') {
       return {state:'ready',retainedTorrent:{evidence:retainedPredecessor.evidence,observedAtMs:now()}};
     }
-    const privateHashes=predecessors.length ? ledger.listCompletedClaimHashes({
-      requestId:request.id,episodeIds:selectedEpisodeIds,privateOnly:true}) : [];
-    const stoppedPrivateHashes=[];
     const queried = [...new Set([desiredHash, ...predecessors])];
     let sid = qbittorrent.sessionId;
     let fetchImpl = qbittorrent.fetchImpl;
@@ -442,10 +439,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
           }
           return held(compatible ? 'compatible_transfer_pending' : 'candidate_hash_in_use');
         }
-        for(const row of existing){
-          if(stoppedPrivateHashes.includes(row.hash)||!stoppedPrivateEntry(row,privateHashes,qbittorrent.saveRoot))return held('target_busy');
-          stoppedPrivateHashes.push(row.hash);
-        }
+        if (existing.length) return held('target_busy');
         observedAtMs ??= now();
       }
     } catch { return held('provider_unavailable'); }
@@ -456,7 +450,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       sharedPlan = fresh.files.length ? { files: fresh.files, excludedVideoNames: [...sharedPlan.excludedVideoNames,
         ...fresh.skipped.map(file => file.name)] } : null;
     }
-    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors.filter(h=>!stoppedPrivateHashes.includes(h)), stoppedPrivateHashes, observedAtMs };
+    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors, observedAtMs };
   };
   if(recovery && (legacyCopy || packGroup || sharedPlan || recovery.hash===prepared.expected.hash ||
     recovery.requestId!==request.id || selectedEpisodeIds.length!==recovery.episodeIds.length ||
@@ -537,7 +531,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       if(conflict)return conflict;
     }
     return await confirmReplacementDownloader({ ...activeQbittorrent,
-      privateHashes:ledger.privateReplacementHashes?.(reserved.attemptId)??[], hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
+      hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
   } : undefined;
   let selectedBonuses = ledger.getRecordedBonusPlan?.(reserved.attemptId);
   if (extraSelection && !packGroup?.shared && selectedBonuses?.files?.length) {

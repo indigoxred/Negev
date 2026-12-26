@@ -133,27 +133,16 @@ All settings are environment variables. On/off settings take `1` or `0`, and uns
 | `NEGEV_QBITTORRENT_URL`, `NEGEV_QBITTORRENT_USERNAME`, `secrets/qbittorrent.password` | | qBittorrent connection |
 | `NEGEV_QBITTORRENT_IMPORT_SAVE_PATH` | | The Import folder as qBittorrent sees it |
 | `NEGEV_ACQUISITION_RUNTIME` | off | Start downloads. Needs Prowlarr, the Plex observer with source policy and GUID probe, qBittorrent, Shoko events, recent scan and direct availability, plus the settings below. The startup error names whichever is missing |
-| `NEGEV_STAGING_HOST_PATH` | | Download staging folder inside Negev |
-| `NEGEV_QBITTORRENT_STAGING_ROOT` | | The same staging folder as qBittorrent sees it |
-| `NEGEV_HOLDING_ROOT` | | Private holding folder, ending in `holding` |
-| `NEGEV_ACQUISITION_IMPORT_PARENT` | | Shoko Source parent, ending in `source`, beside `holding` |
-| `NEGEV_ACQUISITION_IMPORT_FOLDER_ID` | | Shoko managed-folder ID of that Source (not the Import folder) |
-| `NEGEV_ACQUISITION_SHOKO_SOURCE_PATH` | | That Source as Shoko sees it |
+| `NEGEV_ACQUISITION_IMPORT_PARENT`, `NEGEV_ACQUISITION_IMPORT_FOLDER_ID` | | Previously configured secondary source for monitoring existing imports only |
+| `NEGEV_ACQUISITION_SHOKO_SOURCE_PATH` | | Existing watched Import as seen by Shoko, e.g. `/pure/Import`. Must match `NEGEV_SHOKO_IMPORT_FOLDER_ID` |
 | `NEGEV_SHOKO_RELEASE_PROVIDER_ID` | | Shoko release-provider UUID |
-| `NEGEV_PURE_MOVE` | off | Move prepared files into the Source instead of copying them |
-| `NEGEV_PUBLISHED_NAME_MAX_BYTES` | `230` | Pure move only. Limit a newly published basename, including its extension, to 64–247 UTF-8 bytes. The original torrent name stays in the journal. |
 | Ownership guard | | One of: `NEGEV_ACQUISITION_ALLOWED_ANIDB_IDS` (comma list), `NEGEV_SONARR_OWNERSHIP_URL` with `secrets/sonarr.token`, or `NEGEV_ANIME_SOLE_OWNER=1` |
 
-**Acquisition mounts.** The mode determines staging access inside Negev:
+**Acquisition mounts**
 
-| Mode | Negev bind mounts | Paths inside Negev |
-| --- | --- | --- |
-| Pure move (`NEGEV_PURE_MOVE=1`) | `/srv/negev-acquisition:/acquisition:rw` | staging `/acquisition/staging`, holding `/acquisition/holding`, Source `/acquisition/source` |
-| Legacy copy (off) | `/srv/negev-staging:/staging:ro` and `/srv/negev-import:/acquisition:rw` | staging `/staging`, holding `/acquisition/holding`, Source `/acquisition/source` |
+Map the same existing Import into qBittorrent read-write and Negev read-only. For example, set `NEGEV_QBITTORRENT_IMPORT_SAVE_PATH=/Shoko` and `NEGEV_SHOKO_IMPORT_ROOT=/import`. Verify the existing Shoko source and both views before enabling acquisition. Do not create another watcher. Remove obsolete staging, holding and publication settings when upgrading.
 
-Create the directories first. Pure move requires all three beneath the same actual mount; three separate binds to one disk do not qualify. Legacy mode requires holding and Source beneath one mount. Give the container user access to these folders; keep holding private. The read-only container root filesystem can stay enabled.
-
-qBittorrent needs a writable mapping to the same staging storage. Set `NEGEV_QBITTORRENT_STAGING_ROOT` to its container path. Shoko watches the Source only; do not expose staging or private holding to Shoko or Plex. Set the managed-folder ID and Shoko-side Source path to that exact folder. These are acquisition examples; keep separate manual import mounts as configured.
+qBittorrent must append `.!qB` to incomplete files, have the separate temporary path disabled and support stopped adds with automatic management disabled. Verify the zero-minute seeding policy. If the existing configuration differs, leave acquisition disabled until reviewed. Legacy transfer records remain available for investigation. Do not restart old transfers to migrate them.
 
 Downloader login stops after rejected credentials (`401`, or older `200/Fails.`) or a forbidden response (`403`, including an IP ban). Correct the credentials or resolve the ban/access setting, then restart Negev. It does not keep retrying a rejected password. Temporary transport/server failures back off. This follows [qBittorrent 5.2's login implementation](https://github.com/qbittorrent/qBittorrent/blob/release-5.2.0/src/webui/api/authcontroller.cpp) and the [WebUI authentication documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29#authentication). Installed proxy responses still need separate qualification; do not deliberately trigger a production ban to test them.
 

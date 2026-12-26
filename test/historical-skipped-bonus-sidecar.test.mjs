@@ -9,9 +9,6 @@ import { stoppedPack } from './helpers/stopped-pack.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { processRecordedStart } from '../src/acquisition/process-recorded-start.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
-import { processPureCompletedAttempt } from '../src/acquisition/process-pure-completed-attempt.mjs';
-import { publishPureMove } from '../src/acquisition/publish-pure-move.mjs';
 import { evaluateCompletion } from '../src/acquisition/evaluate-completion.mjs';
 
 for (const [version,failure] of [['336','files'],['338','files'],['current','files'],['336','export']]) {
@@ -74,35 +71,12 @@ for (const [version,failure] of [['336','files'],['338','files'],['current','fil
       assert.equal(x.state.adds,1);assert.equal(x.state.starts,1,'recovery starts exactly once');
       assert.equal(x.files.find(file => file.name === exclusive.name).priority, 0);
       assert.equal(x.files.find(file => file.name === retained.name).priority, 1);
-      const stagingHostPath = path.join(x.root, 'staging');
-      const stagingRoot = path.join(stagingHostPath, x.hash);
-      const holdingRoot = path.join(x.root, 'holding'), importRoot = path.join(x.root, 'import');
-      for (const dir of [stagingRoot, holdingRoot, importRoot]) await mkdir(dir, { recursive: true });
-      for (const file of x.files.filter(file => file.priority > 0)) {
-        const dest = path.join(stagingRoot, file.name);
-        await mkdir(path.dirname(dest), { recursive: true });
-        await writeFile(dest, Buffer.alloc(file.size, 42));
-      }
       const complete = evaluateCompletion({ torrent: { ...x.torrent, state: 'stoppedUP', progress: 1, amount_left: 0 },
         files: x.files.map(file => ({ ...file, progress: file.priority > 0 ? 1 : 0,
           ...(file.index === 0 ? { is_seed: true } : {}) })), expected: x.prepared.expected });
       assert.equal(complete.state, 'complete', JSON.stringify(complete));
-      moves = openPureMoveLedger(x.dbPath);
-      const prepared = await processPureCompletedAttempt({ requests, acquisitions, pureMoves: moves,
-        attemptId: x.attemptId, nowMs: x.state.clock+1000, stagingHostPath, qbitStagingRoot: x.saveRoot, holdingRoot, importRoot,
-        qbittorrent: { baseUrl: 'http://fixture/', sessionId: 'synthetic' },
-        verifyStagingRoot: x.verifyStagingRoot, verifyHandoffMounts: async () => ({ state: 'mounted_handoff_roots' }),
-        stop: async () => complete });
-      assert.equal(prepared.state, 'handoff_prepared', JSON.stringify(prepared));
-      assert.equal((await publishPureMove({ attemptId: x.attemptId, ledger: moves,
-        holdingRoot, importRoot, nowMs: x.state.clock+1001 })).state, 'published_observed');
-      const destination = path.join(importRoot, path.basename(moves.getIntent(x.attemptId).manifest.holdingPath));
-      const published = (await readdir(destination, { recursive: true })).map(name => name.replaceAll(path.sep, '/'));
-      assert.equal(published.includes(exclusive.name), false);
-      assert.equal(published.includes(bonus.name), false);
-      assert.equal(published.includes(retained.name), true);
     } finally {
-      moves?.close(); acquisitions?.close(); requests?.close();
+      acquisitions?.close(); requests?.close();
       // The fixture's old handles have already been closed for the upgrade.
       try { await cleanup(); } catch (error) { if (!/not open/i.test(error.message)) throw error; }
     }

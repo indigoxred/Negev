@@ -68,26 +68,10 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
   // A long recognition delay depends on the same file still covering its
   // claimed episode. Withdraw that delay in the proof transaction. The
   // regular worker still checks retirement, ownership and physical identity.
-  let wake;
-  const wakeRecognition = removed => {
-    if (!removed.length) return;
-    if (!wake) {
-      const tables = db.prepare(`SELECT count(*) n FROM sqlite_master WHERE type='table'
-        AND name IN ('shoko_rescan_attempts','shoko_rescan_files','acquisition_target_claims')`).get();
-      if (tables.n !== 3) return;
-      wake = db.prepare(`UPDATE shoko_rescan_attempts SET next_due_ms=updated_ms
-        WHERE attempt_id IN (
-          SELECT c.attempt_id FROM acquisition_target_claims c
-          JOIN shoko_rescan_files f ON f.attempt_id=c.attempt_id
-          WHERE c.active=1 AND c.anidb_id=? AND c.episode_id=? AND f.file_id=?)
-        AND status IN ('pending','review') AND next_due_ms-updated_ms>=3600000`);
-    }
-    for (const row of removed) wake.run(row.anidb_id, row.episode_id, row.file_id);
-  };
   const removeProofs = (statement, ...params) => {
     const removed = statement?.all(...params) ?? [];
     requeueReusedTargets(removed);
-    wakeRecognition(removed);
+
     return removed.length;
   };
   const invalidateTitle = (where, params, { scoped = false } = {}) => {
@@ -333,7 +317,7 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
           .run(previousSignature, signature, libraryId, ratingKey);
       }
       requeueReusedTargets(removed);
-      wakeRecognition(removed);
+
     },
   };
 }

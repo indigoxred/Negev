@@ -29,7 +29,7 @@ for(const outcome of ['processed','rejected'])test('detached request lane report
  const pipeline={initialize:async()=>({state:'reconciled'}),
   tickRequests:async()=>{await pending;if(outcome==='rejected')throw Error('private provider detail');return{state:'processed'};},
   tickCompletions:async()=>{media.push('completion');return{state:'idle'};},
-  tickPublish:async()=>{media.push('publish');return{state:'processed'};},tickStarts:async()=>({state:'idle'}),close:async()=>{}};
+  tickStarts:async()=>{media.push('start');return{state:'processed'};},close:async()=>{}};
  const scheduler=createPipelineScheduler({pipeline,now:()=>time,setTimer:timer.setTimer,clearTimer:timer.clearTimer});
  try{
   await scheduler.start();scheduler.wakeRequest(7);await timer.advance();
@@ -37,7 +37,7 @@ for(const outcome of ['processed','rejected'])test('detached request lane report
   assert.deepEqual(scheduler.getStatus().requestLane,{state:'running',lastResult:null,lastFinishedMs:null});
   assert.equal(scheduler.getStatus().lastFinishedMs,null,'launch is not completion');
   time=200;await timer.advance();time=300;await timer.advance();
-  assert.deepEqual(media,['completion','publish']);
+  assert.deepEqual(media,['completion','start']);
   assert.equal(scheduler.getStatus().requestLane.state,'running');
   assert.equal(scheduler.getStatus().state,'running','idle between media ticks still has a live request');
   time=400;finish();await new Promise(resolve=>setImmediate(resolve));
@@ -46,27 +46,6 @@ for(const outcome of ['processed','rejected'])test('detached request lane report
   assert.equal(scheduler.getStatus().lastStage,'requests');assert.equal(scheduler.getStatus().lastResult,expected);
   assert.equal(scheduler.getStatus().lastFinishedMs,400);assert.equal(scheduler.getStatus().state,'waiting');
  }finally{finish();await scheduler.stop();}
-});
-
-test('enabled recovery receives a paced turn between publish and start', async () => {
-  const timer = clock();
-  const calls = [];
-  const pipeline = {
-    initialize: async () => ({ state: 'reconciled' }),
-    tickCompletions: async () => { calls.push('completion'); return { state: 'idle' }; },
-    tickPublish: async () => { calls.push('publish'); return { state: 'idle' }; },
-    tickRecovery: async () => { calls.push('recovery'); return { state: 'idle' }; },
-    tickStarts: async () => { calls.push('start'); return { state: 'idle' }; },
-    tickRequests: async () => { calls.push('request'); return { state: 'idle' }; },
-    close: async () => {},
-  };
-  const scheduler = createPipelineScheduler({ pipeline,
-    setTimer: timer.setTimer, clearTimer: timer.clearTimer });
-  await scheduler.start();
-  for (let i = 0; i < 5; i++) await timer.advance();
-  assert.deepEqual(calls,
-    ['completion', 'publish', 'recovery', 'start', 'request']);
-  await scheduler.stop();
 });
 
 test('a new request gets a prompt first turn before older queued work without starving stages', async () => {
@@ -146,10 +125,10 @@ test('a due saved candidate sweep gets prompt continuation turns while other sta
   await timer.advance();
   assert.deepEqual(calls, [74, 'completion', 74]);
   await timer.advance();
-  assert.deepEqual(calls, [74, 'completion', 74, 'publish']);
+  assert.deepEqual(calls, [74, 'completion', 74, 'start']);
   assert.deepEqual(timer.delays(), [1_000]);
   await timer.advance();
-  assert.deepEqual(calls, [74, 'completion', 74, 'publish', 74]);
+  assert.deepEqual(calls, [74, 'completion', 74, 'start', 74]);
   await scheduler.stop();
 });
 
@@ -356,7 +335,7 @@ test('a due collision retry leads restart backlog and reaches its saved request'
 });
 
 
-test('one paced clock reconciles first and visits all four stages without overlap', async () => {
+test('one paced clock reconciles first and visits all three stages without overlap', async () => {
   const timer = clock();
   const calls = [];
   const pipeline = {
@@ -372,15 +351,15 @@ test('one paced clock reconciles first and visits all four stages without overla
   assert.deepEqual(await scheduler.start(), { state: 'reconciled' });
   assert.deepEqual(calls, ['reconcile']);
   assert.deepEqual(timer.delays(), [15_000]);
-  for (let i = 0; i < 4; i++) await timer.advance();
-  assert.deepEqual(calls, ['reconcile', 'completion', 'publish', 'start', 'request']);
+  for (let i = 0; i < 3; i++) await timer.advance();
+  assert.deepEqual(calls, ['reconcile', 'completion', 'start', 'request']);
   assert.deepEqual(timer.delays(), [15_000]);
   await scheduler.stop();
   assert.deepEqual(timer.delays(), []);
   assert.equal(calls.at(-1), 'close');
 });
 
-test('completion and publication get a turn within one minute without overlapping stages', async () => {
+test('completion and starts get a turn within one minute without overlapping stages', async () => {
   const timer = clock();
   const calls = [];
   const pipeline = {
@@ -395,9 +374,9 @@ test('completion and publication get a turn within one minute without overlappin
     setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   await scheduler.start();
   assert.deepEqual(timer.delays(), [15_000]);
-  for (let i = 0; i < 5; i++) await timer.advance();
+  for (let i = 0; i < 4; i++) await timer.advance();
   assert.deepEqual(calls,
-    ['completion', 'publish', 'start', 'request', 'completion']);
+    ['completion', 'start', 'request', 'completion']);
   await scheduler.stop();
 });
 
@@ -420,7 +399,7 @@ test('a pending release search does not delay a completed transfer turn', async 
   const scheduler = createPipelineScheduler({ pipeline,
     setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   await scheduler.start();
-  for (let i = 0; i < 3; i++) await timer.advance();
+  for (let i = 0; i < 2; i++) await timer.advance();
   const searchTurn = timer.advance();
   await searchStarted;
   try {
@@ -511,8 +490,8 @@ test('unresolved crash claim allows other stages and is rechecked without a rest
     setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   assert.equal((await scheduler.start()).state, 'reconciled');
   assert.equal(scheduler.getStatus().state, 'waiting_with_review');
-  for (let i = 0; i < 4; i++) await timer.advance();
-  assert.deepEqual(stagesSeen, ['completion', 'publish', 'start', 'request']);
+  for (let i = 0; i < 3; i++) await timer.advance();
+  assert.deepEqual(stagesSeen, ['completion', 'start', 'request']);
   assert.equal(checks, 2);
   assert.equal(scheduler.getStatus().state, 'waiting');
   await scheduler.stop();
@@ -546,11 +525,9 @@ test('a held target does not delay unrelated acquisition stages', async () => {
   const calls = [];
   const pipeline = {
     initialize: async () => ({ state: 'reconciled' }),
-    tickPublish: async () => { calls.push('publish');
-      return { state: 'held', reason: 'import_activity_unverified' }; },
     tickCompletions: async () => { calls.push('completion');
-      return { state: 'idle' }; },
-    tickStarts: async () => ({ state: 'idle' }),
+      return { state: 'held', reason: 'torrent_unavailable' }; },
+    tickStarts: async () => {calls.push('start');return { state: 'idle' };},
     tickRequests: async () => ({ state: 'idle' }),
     close: async () => {},
   };
@@ -560,17 +537,16 @@ test('a held target does not delay unrelated acquisition stages', async () => {
   await timer.advance();
   assert.deepEqual(timer.delays(), [15_000]);
   await timer.advance();
-  assert.deepEqual(calls, ['completion', 'publish']);
+  assert.deepEqual(calls, ['completion', 'start']);
   await scheduler.stop();
 });
 
 test('a failed worker call keeps its longer retry delay without suspending healthy stages', async () => {
-  const timer = clock();let ms=0;const times=[],publishes=[];
+  const timer = clock();let ms=0;const times=[],starts=[];
   const pipeline = {
     initialize: async () => ({ state: 'reconciled' }),
-    tickPublish: async () => publishes.push(ms),
+    tickStarts: async () => starts.push(ms),
     tickCompletions: async () => { times.push(ms);throw new Error('provider unavailable'); },
-    tickStarts: async () => ({ state: 'idle' }),
     tickRequests: async () => ({ state: 'idle' }),
     close: async () => {},
   };
@@ -578,9 +554,9 @@ test('a failed worker call keeps its longer retry delay without suspending healt
     now:()=>ms,setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   await scheduler.start();
   await timer.advance();
-  for(let i=0;i<20;i++){ms+=timer.delays()[0];await timer.advance();}
-  assert.deepEqual(times,[0,300_000]);
-  assert.equal(publishes.length,5);
+  for(let i=0;i<21;i++){ms+=timer.delays()[0];await timer.advance();}
+  assert.deepEqual(times,[0,315_000]);
+  assert.equal(starts.length,7);
   await scheduler.stop();
 });
 
@@ -619,69 +595,6 @@ test('operator status distinguishes waiting, active work and a stopped worker', 
   assert.equal(scheduler.getStatus().state, 'stopped');
 });
 
-test('one clock serves starts and requests while legacy completion and publication await their read budget', async () => {
-  const timer = clock();
-  const calls = [];
-  let settleCompletion, settlePublish;
-  const completion = new Promise(resolve => { settleCompletion = resolve; });
-  const publication = new Promise(resolve => { settlePublish = resolve; });
-  const pipeline = {
-    backgroundLegacyMedia: true, initialize: async () => ({ state: 'reconciled' }),
-    tickCompletions: async () => { calls.push('completion'); return completion; },
-    tickPublish: async () => { calls.push('publish'); return publication; },
-    tickStarts: async () => { calls.push('start'); return { state: 'idle' }; },
-    tickRequests: async () => { calls.push('request'); return { state: 'idle' }; },
-    beginShutdown() {
-      calls.push('begin shutdown');
-      settleCompletion({ state: 'held', reason: 'service_stopping' });
-      settlePublish({ state: 'held', reason: 'service_stopping' });
-    },
-    close: async () => { calls.push('close'); },
-  };
-  const scheduler = createPipelineScheduler({ pipeline, setTimer: timer.setTimer, clearTimer: timer.clearTimer });
-  try {
-    await scheduler.start();
-    for (let i = 0; i < 8; i++) {
-      assert.equal(timer.delays().length, 1);
-      await timer.advance();
-    }
-    assert.deepEqual(calls, ['completion', 'publish', 'start', 'request', 'start', 'request']);
-    assert.equal(scheduler.getStatus().activeStage, 'completions');
-  } finally { await scheduler.stop(); }
-  assert.deepEqual(calls.slice(-2), ['begin shutdown', 'close']);
-  assert.deepEqual(timer.delays(), []);
-});
-
-test('pure publication stays on a single background lane and starts proceed during a long byte check', async () => {
-  const timer = clock();
-  const calls = [];
-  let releasePublish;
-  const hashing = new Promise(resolve => { releasePublish = resolve; });
-  const pipeline = {
-    backgroundPublish: true, initialize: async () => ({ state: 'reconciled' }),
-    tickCompletions: async () => { calls.push('completion'); return { state: 'idle' }; },
-    tickPublish: async () => { calls.push('publish'); await hashing; return { state: 'processed' }; },
-    tickStarts: async () => { calls.push('start'); return { state: 'idle' }; },
-    tickRequests: async () => { calls.push('request'); return { state: 'idle' }; },
-    close: async () => { calls.push('close'); },
-  };
-  const scheduler = createPipelineScheduler({ pipeline, setTimer: timer.setTimer, clearTimer: timer.clearTimer });
-  try {
-    await scheduler.start();
-    for (let turn = 0; turn < 6; turn++) await timer.advance();
-    assert.deepEqual(calls, ['completion', 'publish', 'start', 'request', 'completion']);
-    const closing = scheduler.stop();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.ok(!calls.includes('close'));
-    releasePublish();
-    await closing;
-    assert.equal(calls.at(-1), 'close');
-  } finally {
-    releasePublish();
-    await scheduler.stop();
-  }
-});
-
 test('continuous submissions do not postpone the first wake or starve durable work',async()=>{
  let ms=0,job;
  const calls=[];
@@ -698,7 +611,7 @@ test('continuous submissions do not postpone the first wake or starve durable wo
    s.wakeRequest(i+11);
    ms=job.due;await job.fn();
   }
-  const counts=Object.fromEntries(['ordinary','completion','publish','recovery','start'].map(n=>[n,calls.filter(([t])=>t===n).length]));
+  const counts=Object.fromEntries(['ordinary','completion','start'].map(n=>[n,calls.filter(([t])=>t===n).length]));
   console.log('sustained',JSON.stringify({first,counts,firstRequest:calls.find(x=>x[0]===1)?.[1]}));
   assert.equal(first,1000);assert.ok(calls.some(x=>x[0]===1));
   assert.ok(Object.values(counts).every(n=>n>0));

@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {observeImportPair} from '../src/availability/combined-import-activity.mjs';
-import {observeStallImport,createResidualVerifier} from '../src/availability/stall-import.mjs';
+import {observeStallImport} from '../src/availability/stall-import.mjs';
 import {partitionOwnedPendingImports} from '../src/availability/partition-owned-pending-imports.mjs';
 
 const target={anidbId:1,episodeIds:[3,4]};
@@ -34,40 +34,6 @@ test('two targets retain both import observations, distinguish causes and never 
    assert.equal(r.state,expected?'held':success.state);
  }
 });
-test('a stable remnant needs exact disjoint ownership, complete current proof and byte identity',async t=>{
- const root=await realpath(await mkdtemp(join(tmpdir(),'negev-identity-')));
- t.after(()=>rm(root,{recursive:true,force:true}));
- const name='one.mkv',path=join(root,name);
- await writeFile(path,'good');
- const s=await stat(path,{bigint:true});
- const disk={relativePath:name,size:4,modifiedAtMs:Number(s.mtimeNs/1000000n),changedAtMs:Number(s.ctimeNs/1000000n)};
- const now=()=>Date.now()+90000000;
- const file={name,size:4,episodeIds:[9],mtimeNs:String(s.mtimeNs)};
- const sha=createHash('sha1').update('good').digest('hex');
- const witness={fileId:555,anidbId:2,episodeId:9};
- const source={ID:555,Size:4,IsIgnored:false,SeriesIDs:[{SeriesID:{AniDB:2},EpisodeIDs:[{AniDB:9}]}],
-  Locations:[{IsAccessible:true}],Hashes:[{Type:'SHA1',Value:sha}]};
- let reads=0;
- const verify=createResidualVerifier({root,now,readFile:async()=>{reads++;return source}});
- const check=()=>verify(disk,file,witness);
- assert.equal(await check(),true);assert.equal(await check(),true);assert.equal(reads,1);
- assert.equal(await verify(disk,file,{...witness,episodeId:10}),false);
- assert.equal(await verify(disk,file,{...witness,anidbId:1}),false);
- assert.equal(await verify({...disk,relativePath:'../one.mkv'},file,witness),false);
- await writeFile(path,'evil');assert.equal(await check(),false);
- const prefix='negev-2-'+'a'.repeat(16),rel=prefix+'/'+name;
- const move={status:'published_observed',manifest:{attemptId:2,holdingPath:'/hold/'+prefix,torrentHash:'a'.repeat(40),files:[file,{name:'two.mkv',size:4,episodeIds:[10]}]}};
- const opts={target,diskFiles:[{...disk,relativePath:rel}],shokoPage:{Total:0,List:[]},managedFolderId:5,
- getHandoff:()=>null,getPureMove:()=>move};
- const run=extra=>partitionOwnedPendingImports({...opts,...extra});
- assert.equal(run({}).state,'held');
- const settled=new Set([rel]);
- assert.equal(run({settled}).state,'partitioned');
- assert.equal(run({settled,target:{...target,episodeIds:[10]}}).state,'held');
- assert.equal(run({settled,diskFiles:[...opts.diskFiles,{relativePath:prefix+'/unknown',size:4}]}).state,'held');
- assert.equal(run({settled,shokoPage:{Total:1,List:[{Locations:[{RelativePath:rel,ManagedFolderID:5}]}]}}).state,'held');
-});
-
 test('installed automated collector fences a partly moved batch and a separate unrecognized release',async t=>{
  const {mkdir}=await import('node:fs/promises');
  const {readShokoImportActivity}=await import('../src/availability/shoko-import-activity.mjs');
@@ -97,9 +63,9 @@ test('installed automated collector fences a partly moved batch and a separate u
  assert.equal((await read()).reason,'pending_handoff_tree_changed');
  verified=true;
  assert.equal((await read({target})).state,'busy');
- assert.equal((await read()).state,'quiet_observed');
+ assert.equal((await read()).state,'busy','a legacy residual must not be opened to waive a pending import');
  for(const id of [9,10,11])assert.equal((await read({target:{...target,emptyRecovery:true,episodeIds:[3,id]}})).state,'busy');
- scheduled=2;assert.equal((await read()).state,'scheduled_unverified');scheduled=0;
- active=true;assert.equal((await read()).reason,'queue_active');
+ scheduled=2;assert.equal((await read()).state,'busy');scheduled=0;
+ active=true;assert.equal((await read()).state,'busy');
  active=false;verified=false;assert.equal((await read()).state,'busy');
 });
