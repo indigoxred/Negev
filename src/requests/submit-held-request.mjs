@@ -1,3 +1,4 @@
+import { seasonRules } from '../acquisition/season-rules.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { planRequest } from './plan-request.mjs';
@@ -151,7 +152,11 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
     }
     if (releaseMode === 'manual' && missingIds.length === 0 &&
         (!allowManualWatchOnly || !intent.monitorFuture)) return held('release_selection_requires_targets');
-    return ledger.submit({ requesterId, requestKey, commandKey, releaseMode,
+    // Completed TV Auto has no interactive choice. Commit the ordinary
+    // queue entry even if the browser closes before receiving this reply.
+    const workerAuto = releaseMode === 'auto_review' && missingIds.length &&
+      seasonRules({kind:detail.kind,episodeIds:missingIds},detail,releaseState,currentDate);
+    return ledger.submit({ requesterId, requestKey, commandKey, releaseMode:workerAuto?'auto':releaseMode,
       reuseActiveEpisode: detail.kind === 'series' && !intent.monitorFuture,
       ...(eligibleAfterMs === null ? {} : { eligibleAfterMs }),
       intent: { ...intent,

@@ -9,7 +9,7 @@ const aliases=['The Ramparts of Ice (2026)'];
 const episodes=Array.from({length:13},(_,i)=>({id:101+i,title:'Episode '+(i+1),number:i+1,type:'Episode',airDate:'2026-01-01'}));
 const item=(guid,label,seeders=6)=>({guid:String(guid),title:label,indexerId:5,seeders,evidence:'unverified'});
 const request={id:37,anidbId:20168,status:'held',monitorFuture:true,watchClosed:true,kind:'series',episodeIds:episodes.map(e=>e.id)};
-function fixture({history=['X.S02E01.mkv','X.S02E02.mkv'],airing=false}={}){
+function fixture({history=['X.S02E01.mkv','X.S02E02.mkv'],custom,airing=false}={}){
  const queries=[];
  const releaseQueries=async()=>aliases;
  releaseQueries.linkedNames=()=>history;
@@ -19,6 +19,7 @@ function fixture({history=['X.S02E01.mkv','X.S02E02.mkv'],airing=false}={}){
      page:1,total:13,episodes,complete:true,nextPage:null,airDate:'2026-01-01',endDate:airing?'2027-01-01':'2026-04-01'}),
    searchReleases:async({query})=>{
      const bucket=queries.length%8;queries.push(query);
+     if(custom)return {state:"candidates",items:custom};
      return {state:'candidates',items:Array.from({length:20},(_,i)=>{
        const n=bucket*20+i;
        if(n===159)return item(n,'Koori no Jouheki S02E13 1080p English Subs',fresh?20:8);
@@ -28,7 +29,7 @@ function fixture({history=['X.S02E01.mkv','X.S02E02.mkv'],airing=false}={}){
        return item(n,'Koori no Jouheki S02E'+(n%12+1)+' 1080p',100);
      })};
    }});
- return {queries,advance(){now+=310000;fresh=true},run:candidateRound=>discover({requestId:37,searchTargetEpisodeId:113,candidateRound})};
+ return {discover,queries,advance(){now+=310000;fresh=true},run:candidateRound=>discover({requestId:37,searchTargetEpisodeId:113,candidateRound})};
 }
 for(const airing of [true,false])test('season-specific retrieval and bounded priority on round 46, airing='+airing,async()=>{
  const f=fixture({airing}),found=await f.run(46);
@@ -63,4 +64,16 @@ test('prefer advertised 1440 over comparable 1080, preserve low resolution conti
  assert.ok(releases.every(x=>assessRelease(x).eligible));
  assert.deepEqual(releases.sort(compareReleases).map(x=>x.guid),['4','3','2','1','0']);
  assert.ok(!assessRelease(item(0,'Series - 03 1440p',2)).eligible);
+});
+
+test('defer only a verified earlier single and preserve numbering and pack alternatives',async()=>{
+ const labels=['S02E01','S02E13','S02E02','S01E01','S02E01-13','S02E01 OVA','S02E01 Batch',
+   'S02E01 (13)','S02E01 + 13','S02E01 Special','S02E01 Part 2','S00E01','S02E25','S02E01 E13'];
+ const f=fixture({airing:true,custom:labels.map((label,i)=>item(i,'Koori no Jouheki '+label+' 1080p'))});
+ const query={requestId:37,searchTargetEpisodeId:113,coveredEpisodeIds:[101]};
+ const page=await f.discover(query);
+ assert.equal(page.items.length,labels.length);
+ assert.deepEqual([...page.deferredSingles].map(x=>x.guid),['0']);
+ assert.equal((await f.discover({...query,coveredEpisodeIds:[]})).deferredSingles,undefined);
+ assert.equal((await f.discover({...query,candidateRound:7})).deferredSingles,undefined);
 });

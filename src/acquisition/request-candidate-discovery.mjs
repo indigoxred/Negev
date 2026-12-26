@@ -1,19 +1,8 @@
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
-export function seasonRules(request,detail,state,today) {
-  if(state!=='completed'||request.kind!=='series'||request.linkedExtraWork||
-     !['TV','TV Series'].includes(detail.format))return null;
-  const rows=detail.episodes.filter(e=>e.type==='Episode');
-  if(!request.episodeIds.every(id=>rows.some(e=>e.id===id))||
-     (detail.episodeCount??rows.length)<2)return null;
-  const end=parsePartialDate(detail.endDate)?.last ??
-    (rows.length===detail.episodeCount && rows.every(e=>parsePartialDate(e.airDate,true))
-      ? rows.map(e=>e.airDate).sort().at(-1):null);
-  const cutoff=String(Number(today.slice(0,4))-3)+today.slice(4);
-  return {older:!!end&&end<cutoff};
-}
-
-import { parsePartialDate, inferReleaseState } from '../catalogue/infer-release-state.mjs';
+import { seasonRules } from './season-rules.mjs';
+export {seasonRules};
+import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
@@ -39,7 +28,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   const queryCache = new Map();
   const discover = async ({ requestId, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    refineResidual = false, candidateRound = 0, recoveryAttempt = null }) => {
+    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, recoveryAttempt = null }) => {
     if (filters !== null && (!interactive || !validReleaseFilters(filters))) return held('invalid_release_filters');
     if(!Number.isSafeInteger(resultOffset)||resultOffset<0||resultOffset>150||(!interactive&&resultOffset!==0))return held('invalid_request');
     if (typeof interactive !== 'boolean' || (query !== null && (!interactive ||
@@ -99,6 +88,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const completedSeries=interactive&&completed&&!shortTitle;
     const packsOnly=filters!==null&&(filters.packsOnly??(request.episodeIds.length>1));
     const seasonPolicy=seasonRules(request,detail,releaseState,new Date(now()).toISOString().slice(0,10));
+    if (interactive && delegateSeason && seasonPolicy) return {state:'candidates', requestId, anidbId:request.anidbId, items:[], seasonPolicy, releaseState};
     const automaticPacks = !interactive && completed && !shortTitle && (seasonPolicy!==null || request.episodeIds.length > 1);
     // Indexers can return current TV episodes mentioning an OVA before the
     // exact standalone listing. Reuse the bounded pack window for this search.
@@ -380,6 +370,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if (added.length) items = [...items.slice(0, combinedLimit - added.length), ...added];
       }
     }
+    let pages = 1;
     if (rotate) {
       // Reserve a few slots for the best relevant results across the entire
       // in-memory pool. Rotate the remainder, including ambiguous spellings,
@@ -403,7 +394,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const rest = items.filter(item=>!priority.includes(item))
         .sort((a,b)=>a.indexerId-b.indexerId || (a.guid<b.guid ? -1 : a.guid>b.guid ? 1 : 0));
       const width = 50-priority.length;
-      const start = (candidateRound % Math.ceil(rest.length/width))*width;
+      pages = Math.ceil(rest.length/width);
+      const start = (candidateRound % pages)*width;
       items = [...priority,...rest.slice(start,start+width)];
     }
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
@@ -418,7 +410,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const emptyQuerySinceMs = !interactive && !shortTitle && items.length === 0 &&
       successful === queries.length && Array.isArray(aliases) && Number.isSafeInteger(oldestQueryMs)
       ? oldestQueryMs : undefined;
+    // Keep the unfiltered page boundaries and empty-search evidence. One
+    // complete rotation in eight still checks misleading or reused labels.
+    let deferredSingles;
+    if (!interactive && !recoveryAttempt && request.monitorFuture && !request.linkedExtraWork &&
+        ['TV','TV Series'].includes(detail.format) && coveredEpisodeIds.length &&
+        targets.length === queryTargets.length && queryTargets.length && Math.floor(candidateRound/pages)%8 !== 7) {
+      const first = Math.min(...queryTargets.map(e=>e.number));
+      const verified = new Set(coveredEpisodeIds);
+      const covered = new Set(detail.episodes.filter(e=>e.type==='Episode' && e.number<first &&
+        verified.has(e.id)).map(e=>e.number));
+      deferredSingles = new Set(items.filter(item=>coveredSingle(item, covered, season)));
+    }
     return { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(deferredSingles?.size ? {deferredSingles} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
       ...(emptyQuerySinceMs === undefined ? {} : { emptyQuerySinceMs }),
@@ -435,4 +440,17 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
   };
   return discover;
+}
+
+// An explicit earlier single is low priority only while its exact local row
+// has current proof. Never treat the label as negative identity evidence.
+function coveredSingle(item, covered, season) {
+  const label = item.title.replaceAll('_', ' ');
+  if (item.targetedEpisode || !hasSingleEpisodeHint(item) ||
+      /\b(?:batch|complete|pack|vol(?:ume)?|ova|ona|oad|special|sp|cour|part|extras?|bonus|movie|film|s00e\d+)\b|[([]\s*\d{1,4}\s*[\])]|[+&~]|(?:\d|E\d+)\s*[-–]\s*\d/i.test(label)) return false;
+  const coords = [...label.matchAll(/(?:^|[ ._-])(?:S(\d{1,2}))?E(\d{1,4})(?:v\d+)?(?=$|[ ._\[(])|\s[-–]\s(\d{1,4})(?:v\d+)?(?=$|[ .\[(])/gi)];
+  if (coords.length !== 1) return false;
+  const [,s,e,n] = coords[0];
+  if (s && (!Number(s) || season && Number(s)!==season)) return false;
+  return covered.has(Number(e ?? n));
 }

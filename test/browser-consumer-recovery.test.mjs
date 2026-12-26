@@ -320,6 +320,9 @@ test('title and library controls recover from pending and failed reads without d
       heldSessionResponse = null;
       await until("document.querySelector('#detail')?.textContent.includes('The catalogue summary is already ready.')");
       assert.equal(await evaluate("document.querySelector('#session-loading').hidden"), true);
+      // Summary rendering can beat the independent full-detail GET.
+      for (let attempt=0; attempt<80 && !firstTitleResponse; attempt++) await wait(100);
+      assert.ok(firstTitleResponse, 'full detail GET reached the fixture');
       json(firstTitleResponse, { state: 'detail_pending', anidbId: 1,
         title: 'Pending title' });
       firstTitleResponse = null;
