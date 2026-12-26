@@ -244,6 +244,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
+      ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
       ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
       ...(missingIds.length === 1 && exactAvailable.size > 0 && exactAvailable.size === request.episodeIds.length - 1 &&
         request.episodeIds.length <= 30 && !request.monitorFuture ? { refineResidual: true } : {}),
@@ -320,7 +321,12 @@ export function createAcquisitionRequestProcessor({ readRequest,
     }
     const preferSeasonPack = requireReleasePolicy && request.kind === 'series' && found.standaloneEpisodesOnly !== true &&
       (missingIds.length > 1 || !!found.seasonPolicy) && found.releaseState === 'completed';
-    let safeTitles = found.items;
+    // Keep discovery intact for reservation reconciliation, even if every
+    // single on this page has already been verified.
+    const inspectable = found.deferredSingles && !anchorWithoutExtras
+      ? found.items.filter(item=>!found.deferredSingles.has(item)) : found.items;
+    if (!inspectable.length) return { ...held(found.searchIncomplete ? 'release_search_incomplete' : 'no_safe_release'), nextCandidateOffset:0 };
+    let safeTitles = inspectable;
     if (readRelatedTitles) {
       let related;
       try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
@@ -332,7 +338,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       let specialTargets;
       let specialDetailUnavailable = false;
       let shortPackDetail;
-      for (const item of found.items) {
+      for (const item of inspectable) {
         // Reject a known different installment before spending a metainfo
         // read or a place in the bounded three-candidate preview. File names
         // are checked again after metainfo is fetched for surviving titles.

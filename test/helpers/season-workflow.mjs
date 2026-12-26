@@ -36,7 +36,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
+export async function fixture(t,{title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
@@ -117,7 +117,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   };
   const readRequest=id=>requests.getRequest(id);const inspected=[],previews=[];
   const createDiscovery=()=>createRequestCandidateDiscovery({readRequest,loadDetail,readEpisode,releaseQueries,now:()=>clock,pause:async()=>{},
-    searchReleases:async()=>({state:'candidates',items:searchRows.filter(visibleCandidate).map(c=>({...c,evidence:'unverified'}))})});
+    searchReleases:async input=>(observeSearch(input),{state:'candidates',items:searchRows.filter(visibleCandidate).map(c=>({...c,evidence:'unverified'}))})});
   let discovery = createDiscovery();
   const discoverCandidates = input => discovery(input);
   const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,readEpisode,releaseQueries,readRelatedTitles,readStoryRelations,

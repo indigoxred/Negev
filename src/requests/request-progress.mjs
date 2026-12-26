@@ -422,13 +422,20 @@ export function openRequestProgress(dbPath, { now = Date.now,
         completionChecking = check?.state === null;
         connectionRetrying = authRetryReason(check?.reason);
       }
-      if (hasAcquisitionChecks.get()) {
-        activeRequestCheck ??= db.prepare(`SELECT reason FROM acquisition_request_checks
+      if (!activeRequestCheck && hasAcquisitionChecks.get()) {
+        const offset = db.prepare('PRAGMA table_info(acquisition_request_checks)').all()
+          .some(column=>column.name==='candidate_offset') ? 'candidate_offset' : '0';
+        activeRequestCheck = db.prepare(`SELECT reason, ${offset} AS position FROM acquisition_request_checks
           WHERE request_id=? AND state='held'`);
-        if (!completionRetrying && !completionChecking && !connectionRetrying)
-          connectionRetrying = authRetryReason(activeRequestCheck.get(requestId)?.reason);
       }
-      const requestCheck = activeRequestCheck?.get(requestId)?.reason;
+      const check = activeRequestCheck?.get(requestId);
+      if (!completionRetrying && !completionChecking && !connectionRetrying)
+        connectionRetrying = authRetryReason(check?.reason);
+      const requestCheck = check?.reason==='no_safe_release' && check.position>0 ? 'search_continues' : check?.reason;
+      const searchStage = ['release_search_unavailable','release_search_incomplete'].includes(requestCheck) ? 'interrupted' :
+        requestCheck==='release_preflight_unavailable' ? 'retry' :
+        ['search_continues','season_pack_search_pending','season_pack_scan_complete','season_pack_uncertain_complete'].includes(requestCheck)
+          ? 'searching' : null;
       // A season can have both a private import and different, unclaimed
       // episodes. Offer recovery only for the latter after search exhaustion.
       const recovery = !reviewRequired && available.size < item.target_count &&
@@ -471,6 +478,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
         ...(state==='saved' && requestCheck==='transfer_in_progress' &&
           recovery?.owned?.some(id=>!available.has(id)) ? {alreadyAcquiring:true} : {}),
+        ...(state==='saved' && searchStage && available.size<item.target_count ? {searchStage} : {}),
         ...(supply.size ? {supply:[...supply]} : {}),
         ...(requestCheck==='stall_import_unverified'?{stallWait:'import'}:
           requestCheck==='stall_predecessor_changed'?{stallWait:'transfer'}:{}),

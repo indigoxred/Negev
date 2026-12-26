@@ -217,9 +217,9 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     const request=requests.getRequest(id);
     if(!request||request.status!=='held') return held('request_missing');
     if(!request.episodeIds.length) return {state:'candidates',requestId:id,items:[],waitingFor:'first_episode'};
-    const registryRead=Promise.resolve().then(()=>readGroupRegistry()).catch(()=>null);
+    const registryRead=filters===null ? null : Promise.resolve().then(()=>readGroupRegistry()).catch(()=>null);
     let result;
-    try {result=await discoverCandidates({requestId:id,interactive:true,resultOffset,filters,...(query?{query}:{})});}
+    try {result=await discoverCandidates({requestId:id,interactive:true,resultOffset,filters,...(filters===null?{delegateSeason:true}:{}),...(query?{query}:{})});}
     catch (error) { return heldAfter(error, 'release_search_unavailable'); }
     if(result?.state!=='candidates') return result??held('release_search_unavailable');
     remember(id,request,result.releaseState);

@@ -85,6 +85,12 @@ export function requestPresentation(progress, kind,
     switch (progress.state) {
       case 'saved': return progress.alreadyAcquiring ? {
         stage:'Acquisition in progress',detail:'This selection is already being acquired. Negev will check for playback automatically.',note:'',
+      } : progress.searchStage==='interrupted' ? {
+        stage:'Release search interrupted', detail:'An indexer search did not finish. Negev will retry automatically.', note:'',
+      } : progress.searchStage==='retry' ? {
+        stage:'Checking releases again', detail:'Negev could not verify a release yet. It will retry automatically.', note:'',
+      } : progress.searchStage==='searching' ? {
+        stage:'Searching releases', detail:'Negev is checking possible matches. You can leave this page.', note:'',
       } : progress.waitingForRelease && supplyExplanation(progress) ? {
         stage:'Watching for a suitable release', detail:supplyExplanation(progress)+' Auto-Pick will keep checking.', note:'',
       } : progress.waitingForCompatibleTransfer ? {
@@ -197,7 +203,7 @@ export function requestPresentation(progress, kind,
     detail: `${publicCount} of ${progress.targetCount} requested ${targetName} playable in Plex.`,
     note: attentionNote || (progress.oneTimeAcquisitionComplete === true
       ? `Completed earlier; the other ${targetName} are not confirmed playable recently.`
-      : progress.state === 'saved' ? progress.alreadyAcquiring || progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
+      : progress.state === 'saved' ? progress.searchStage || progress.alreadyAcquiring || progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
         acquisition.stage === 'Downloading' ? acquisition.detail : acquisition.stage),
     group: attention ? 'attention' : watching ? 'watching' :
       progress.oneTimeAcquisitionComplete === true ? 'completed' : 'active',
