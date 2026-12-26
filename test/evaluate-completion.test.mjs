@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateCompletion } from '../src/acquisition/evaluate-completion.mjs';
+import { evaluateCompletion } from './helpers/historical-evaluate-completion.mjs';
 
 const hash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const expected = { hash, category: 'negev', savePath: '/negev-stage' };

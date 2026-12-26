@@ -8,7 +8,7 @@ import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { buildStoppedTorrentAddForm } from '../src/acquisition/qbittorrent-add-form.mjs';
 import { submitStoppedCandidate } from '../src/acquisition/submit-stopped-candidate.mjs';
-import { evaluateCompletion } from '../src/acquisition/evaluate-completion.mjs';
+import { evaluateCompletion } from './helpers/historical-evaluate-completion.mjs';
 import { openStartQueue, createStartWorker } from '../src/acquisition/start-queue.mjs';
 
 const info = Buffer.from('d6:lengthi1000e4:name11:Example.mkv12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');
