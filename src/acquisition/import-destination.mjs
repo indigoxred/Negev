@@ -44,7 +44,8 @@ export async function checkImportDestination({expected,hostPath,files,base,heade
       return held('incomplete_files_unprotected');
     const rows=await read('torrents/info?limit=4097',12000000);
     if (!Array.isArray(rows) || rows.length>4096) return held('destination_unverified');
-    let mine=0, lookups=0;
+    let mine=0;
+    const ambiguous=new Set();
     const prefix=expected.savePath+'/';
     const selected=new Set(files.flatMap(f=>{const top=key(f.name.split('/')[0]);return [top,top+'.!qb'];}));
     for (const row of rows) {
@@ -60,10 +61,37 @@ export async function checkImportDestination({expected,hostPath,files,base,heade
         if (root.startsWith(prefix) && selected.has(key(root.slice(prefix.length).split('/')[0])))
           return held('destination_in_use');
         if (root!==expected.savePath) continue;
-        if (++lookups>128 || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(row.hash)) return held('destination_unverified');
-        const other=await read('torrents/files?hash='+row.hash,2000000);
+        // qBittorrent's content_path is the file or common content root.
+        // A distinct, contained root rules out overlap even after relocation.
+        // Flat packs and unknown roots still need the bounded file listing.
+        if (typeof row.content_path==='string' && row.content_path.startsWith(prefix)) {
+          const parts=row.content_path.slice(prefix.length).split('/');
+          if (parts.every(p=>p && key(p)!=='.' && key(p)!=='..' && !/[\\/\0]/.test(key(p)))) {
+            if (selected.has(key(parts[0]))) return held('destination_in_use');
+            if (row.save_path===expected.savePath && !row.download_path) continue;
+          }
+        }
+        if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(row.hash)) return held('destination_unverified');
+        ambiguous.add(row.hash);
+      }
+    }
+    // Only flat or ambiguous roots need manifests. Bound concurrency, aggregate
+    // bytes and wall time across the inventory. Never accept a partial pass.
+    let budget=16_000_000;
+    const jobs=[...ambiguous];
+    for (let i=0;i<jobs.length;i+=3) {
+      if (deadline.aborted || budget<=0) return held('destination_unverified');
+      const batch=await Promise.allSettled(jobs.slice(i,i+3).map(hash=>
+        read('torrents/files?hash='+hash,Math.min(budget,2_000_000))));
+      for (const {value:other} of batch) {
         if (!Array.isArray(other) || !other.length) return held('destination_unverified');
-        if (other.some(f=>selected.has(key(f.name.split('/')[0])))) return held('destination_in_use');
+        budget-=Buffer.byteLength(JSON.stringify(other));
+        if (budget<0) return held('destination_unverified');
+        for (const file of other) {
+          if (typeof file?.name!=='string' || file.name.split('/').some(p=>!p || p==='.' || p==='..' || p.includes('\\')))
+            return held('destination_unverified');
+          if (selected.has(key(file.name.split('/')[0]))) return held('destination_in_use');
+        }
       }
     }
     if (starting && mine!==1) return held('torrent_unavailable');

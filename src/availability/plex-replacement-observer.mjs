@@ -15,13 +15,13 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
   shokoMount, plexMounts, readFileMutationRevision = () => 0, readCard, fetchImpl, checks, now, runShoko = operation => operation() }) {
   const working = new Set();
   const mounts = plexMounts.filter(validMount);
-  const physical = (part, sourcePath, readByte) => {
+  const physical = (part, sourcePath) => {
     const mount = mounts.find(candidate => localPath(part.plexPath, candidate));
     const shokoPath = localPath(sourcePath, shokoMount);
     if (!mount || !shokoPath) return unavailable();
     return provePhysicalPlexPart({ shokoPath, shokoRoot: shokoMount.localRoot,
       plexPath: localPath(part.plexPath, mount), plexRoot: mount.localRoot,
-      expectedSize: part.size, includeRevision: true, readByte });
+      expectedSize: part.size, includeRevision: true });
   };
 
   return async ({ identity, sections, generation, isCurrent, nominateFiles, sweep, importFingerprint, expectedCohort }) => {
@@ -101,7 +101,7 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
             fileId, fetchImpl: boundedFetch }));
           if (file.state !== 'candidate' || file.size !== part.size) return unavailable();
           for (const sourcePath of file.sourcePaths) {
-            const proof = await physical(part, sourcePath, true);
+            const proof = await physical(part, sourcePath);
             if (signal.aborted || !revisionValid(part, { fileId, fileRevision })) return unavailable();
             if (proof.state !== 'same_file') continue;
             if (hasTarget(file,identity,part)) return available();
@@ -115,7 +115,7 @@ export function createPlexReplacementObserver({ plexBaseUrl, plexToken, shokoBas
           plexBaseUrl, plexToken, shokoBaseUrl, shokoApiKey, shokoMount, fetchImpl: boundedFetch, signal, runShoko }),
         validate: async (part, witness) => {
           if (!revisionValid(part, witness)) return false;
-          const proof = await physical(part, witness.sourcePath, false);
+          const proof = await physical(part, witness.sourcePath);
           return proof.state === 'same_file' && proof.revision === witness.physicalRevision;
         },
         validateSnapshot: witnesses => witnesses.every((witness, index) => revisionValid(parts[index], witness)),

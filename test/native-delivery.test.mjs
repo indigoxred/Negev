@@ -70,8 +70,8 @@ test('restart after Shoko move keeps the claim without a new download or playbac
     qbittorrent:{baseUrl:'http://localhost',sessionId:'a'.repeat(32)},fetchImpl})});
   const result=await worker.runOnce();
   assert.equal(result.result?.state,'download_complete',JSON.stringify(result));
-  assert.equal(calls.length,6);
-  assert(calls.every(([op,method])=>['info','files','properties'].includes(op)&&method==='GET'));
+  assert.equal(calls.length,4);
+  assert(calls.every(([op,method])=>['info','properties'].includes(op)&&method==='GET'));
   assert.equal((await worker.runOnce()).state,'pass_complete');
   assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).state,'identifying');
   assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs:400}).sendNow,false);
@@ -123,7 +123,7 @@ test('interrupted pack after a move stays held, without Stop, Start or recheck',
         files:[{index:0,name:'01.mkv',size:1,priority:1,progress:0}]})[url.pathname.split('/').pop()]);
     }});
   assert.deepEqual(result,{state:'held',reason:'transfer_interrupted'});
-  assert.equal(calls,6);
+  assert.equal(calls,4);
 });
 
 import {fixture,release} from './helpers/season-workflow.mjs';
@@ -143,8 +143,8 @@ test('Auto selects a pack and starts only the missing episode, then observes wit
   const mark=trace.length;
   const result=await f.runCompletion(added.attemptId);
   assert.equal(result.state,'download_complete',JSON.stringify(result));
-  assert.equal(trace.length-mark,6);
-  assert(trace.slice(mark).every(([op,method])=>['info','properties','files'].includes(op)&&method==='GET'));
+  assert.equal(trace.length-mark,4);
+  assert(trace.slice(mark).every(([op,method])=>['info','properties'].includes(op)&&method==='GET'));
   assert.deepEqual(f.added,['pack']);
   assert.deepEqual(f.started,['pack']);
 });
@@ -169,4 +169,57 @@ test('authentication can renew once without issuing a downloader command',async(
     }});
   assert.equal(result.state,'complete');
   assert.deepEqual([attempts,renewals],[2,1]);
+});
+
+test('retained common roots narrow collision reads without dropping ambiguous jobs', async t=>{
+ const hostPath=mkdtempSync(join(tmpdir(),'negev-root-'));
+ t.after(()=>rmSync(hostPath,{recursive:true}));
+ const expected={hash,...deliveryPaths(hash,{saveRoot})};
+ const rows=Array.from({length:180},(_,i)=>({save_path:'/Shoko',hash:i.toString(16).padStart(40,'0'),
+   state:'missingFiles',content_path:'/Shoko/Old'+i+'.mkv'}));
+ let calls=0;
+ const check=()=>checkImportDestination({expected,hostPath,files:[{name:'Film.mkv'}],timeoutMs:4000,base:'http://test.invalid/',
+   fetchImpl:async url=>{
+     calls++;
+     if(url.pathname.endsWith('preferences'))return Response.json({incomplete_files_ext:true,temp_path_enabled:false});
+     if(url.pathname.endsWith('info'))return Response.json(rows);
+     return Response.json([{name:'Film.mkv'}]);
+   }});
+ assert.equal(await check(),null);
+ assert.equal(calls,2);
+ rows.at(-1).content_path='/Shoko/FILM.mkv.!qB';
+ assert.equal((await check()).reason,'destination_in_use');
+ rows.at(-1).content_path='/Shoko';
+ calls=0;
+ assert.equal((await check()).reason,'destination_in_use');
+ assert.equal(calls,3);
+});
+
+test('physical proof uses a readable handle and stable metadata without payload reads',()=>{
+ const source=readFileSync(new URL('../src/availability/physical-plex-part.mjs',import.meta.url),'utf8');
+ assert.match(source,/open\(plexPath, 'r'\)/);
+ assert.match(source,/handle\.stat/);
+ assert.doesNotMatch(source,/\.read\(|readFile|createReadStream/);
+});
+
+test('flat packs check the last registration with bounded concurrency',async t=>{
+ const hostPath=mkdtempSync(join(tmpdir(),'flat-root-'));
+ t.after(()=>rmSync(hostPath,{recursive:true}));
+ const rows=Array.from({length:129},(_,i)=>({save_path:'/Shoko',download_path:'',
+   content_path:'/Shoko',hash:i.toString(16).padStart(40,'0')}));
+ let conflict=false,active=0,peak=0;
+ const check=()=>checkImportDestination({expected:{hash,savePath:'/Shoko'},hostPath,files:[{name:'Film.mkv'}],
+   timeoutMs:4000,base:'http://test.invalid/',fetchImpl:async url=>{
+     if(url.pathname.endsWith('preferences'))return Response.json({incomplete_files_ext:true,temp_path_enabled:false});
+     if(url.pathname.endsWith('info'))return Response.json(rows);
+     peak=Math.max(peak,++active);
+     await Promise.resolve();
+     active--;
+     const last=url.searchParams.get('hash')===rows.at(-1).hash;
+     return Response.json([{name:conflict&&last?'Film.mkv':'Old.mkv'},{name:'Old2.mkv'}]);
+   }});
+ assert.equal(await check(),null);
+ assert.equal(peak,3);
+ conflict=true;
+ assert.equal((await check()).reason,'destination_in_use');
 });

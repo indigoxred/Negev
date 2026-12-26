@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';
-import {planTorrentTargets} from '../src/acquisition/plan-torrent-targets.mjs';import {exclusiveSubtitleNames} from '../src/acquisition/exclusive-subtitle-names.mjs';import {evaluateCompletion} from '../src/acquisition/evaluate-completion.mjs';
+import {planTorrentTargets} from '../src/acquisition/plan-torrent-targets.mjs';import {exclusiveSubtitleNames} from '../src/acquisition/exclusive-subtitle-names.mjs';import {evaluateCompletion} from './helpers/historical-evaluate-completion.mjs';
 import {openRequestLedger} from '../src/requests/request-ledger.mjs';import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';import {openPureMoveLedger} from './helpers/historical-pure-move-ledger.mjs';
 for(const folder of ['Subs','Subtitles','subs'])test('exclude only confidently matched '+folder+' sidecars through physical publication',async()=>{
  const root=await mkdtemp(path.join(tmpdir(),'negev-excluded-subs-')),dbPath=path.join(root,'db.sqlite'),requests=openRequestLedger(dbPath),ledger=openAcquisitionLedger(dbPath);let moves;

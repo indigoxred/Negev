@@ -1,5 +1,5 @@
-import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
-import { torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
+import { MAX_TORRENT_FILES } from '../../src/acquisition/torrent-file-limits.mjs';
+import { torrentFileKind, validTorrentFileSize } from '../../src/acquisition/evaluate-stopped-manifest.mjs';
 
 const COMPLETE_STATES = new Set(['uploading', 'pausedUP', 'queuedUP', 'stalledUP', 'forcedUP', 'stoppedUP']);
 const held = (reason) => ({ state: 'held', reason });

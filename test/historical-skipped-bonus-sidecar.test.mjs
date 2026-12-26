@@ -9,7 +9,7 @@ import { stoppedPack } from './helpers/stopped-pack.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { processRecordedStart } from '../src/acquisition/process-recorded-start.mjs';
-import { evaluateCompletion } from '../src/acquisition/evaluate-completion.mjs';
+import { evaluateCompletion } from './helpers/historical-evaluate-completion.mjs';
 
 for (const [version,failure] of [['336','files'],['338','files'],['current','files'],['336','export']]) {
   test(`durably skipped bonus sidecar is not published after ${version} upgrade (${failure} failure)`, async t => {
