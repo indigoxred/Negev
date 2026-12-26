@@ -2,7 +2,7 @@ import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 import { fetchProwlarrTorrentBytes } from './prowlarr-torrent-bytes.mjs';
 import { inspectTorrentMetainfo } from './inspect-torrent-metainfo.mjs';
 import { buildStoppedTorrentAddForm } from './qbittorrent-add-form.mjs';
-import { stagingSavePath } from './staging-save-path.mjs';
+import { deliveryPaths } from './staging-save-path.mjs';
 
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
@@ -21,7 +21,7 @@ export async function prepareStoppedCandidate(options) {
     return { state: 'held', reason: 'blocked_release_group' };
   }
   const expected = { hash: metadata.hash, category: 'negev',
-    savePath: stagingSavePath(metadata.hash, { saveRoot: options.saveRoot }) };
+    ...deliveryPaths(metadata.hash, { saveRoot: options.saveRoot }) };
   const form = buildStoppedTorrentAddForm({ torrentBytes: retrieved.bytes,
     category: expected.category, savePath: expected.savePath,
     saveRoot: options.saveRoot });

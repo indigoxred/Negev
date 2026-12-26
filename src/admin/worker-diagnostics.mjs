@@ -79,15 +79,14 @@ export async function readWorkerDiagnostics({ dataDir, nowMs = Date.now() } = {}
     const stages = {};
     for (const [name, table] of [
       ['acquisition', 'acquisition_request_checks'], ['start', 'start_checks'],
-      ['completion', 'completion_checks'], ['pureCompletion', 'pure_move_completion_checks'],
-      ['publish', 'handoff_publish_checks'], ['purePublish', 'pure_move_publish_checks'],
+      ['completion', 'native_completion_checks'],
     ]) {
       if (!exists(table)) { stages[name] = { state: 'not_initialized' }; continue; }
       const value = db.prepare(`SELECT COUNT(*) AS recorded,
         COALESCE(SUM(state IS NULL),0) AS unresolvedClaims,
         COALESCE(SUM(state IS NOT NULL AND next_due_ms<=?),0) AS dueRetries,
         MIN(CASE WHEN state IS NOT NULL AND next_due_ms<=? THEN next_due_ms END) AS oldestDueMs,
-        MAX(CASE WHEN state IN ('stopped_observed','handoff_prepared','published_observed','observed')
+        MAX(CASE WHEN state IN ('stopped_observed','download_complete','observed')
           THEN checked_ms END) AS lastSuccessfulMs
         FROM ${table}`).get(nowMs, nowMs);
       const reasons = db.prepare(`SELECT reason,COUNT(*) AS count FROM ${table}

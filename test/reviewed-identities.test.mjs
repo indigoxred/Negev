@@ -156,8 +156,8 @@ test('real proof join after restart, modified physical identity, ambiguity and c
   const ns=statSync(next,{bigint:true}),newKey=[ns.dev,ns.ino,ns.size].join(':');
   const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
   const {openAcquisitionLedger}=await import('../src/acquisition/acquisition-ledger.mjs');
-  const {openPureMoveLedger}=await import('../src/acquisition/pure-move-ledger.mjs');
-  const {openShokoRescanLedger}=await import('../src/acquisition/shoko-rescan-ledger.mjs');
+  const {openPureMoveLedger}=await import('./helpers/historical-pure-move-ledger.mjs');
+  const {openShokoRescanLedger}=await import('./helpers/historical-shoko-rescan-ledger.mjs');
   const requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
   const {requestId}=requests.submit({requesterId:1,requestKey:'replacement',nowMs:100,
     intent:{state:'ready',anidbId:2,kind:'series',monitorFuture:false,episodeIds:[101]}});

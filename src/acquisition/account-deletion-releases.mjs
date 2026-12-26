@@ -1,5 +1,5 @@
 const EXTERNAL_ATTEMPT_TABLES = ['acquisition_starts', 'handoff_intents', 'pure_move_intents',
-  'completion_checks', 'pure_move_completion_checks', 'start_checks', 'recognition_recoveries',
+  'completion_checks', 'native_completion_checks','pure_move_completion_checks', 'start_checks', 'recognition_recoveries',
   'acquisition_rejections', 'acquisition_dispatch_refusals', 'acquisition_start_rejections',
   'acquisition_retirements', 'acquisition_prestart_mismatch_retirements',
   'acquisition_stall_retirement_intents', 'acquisition_media_retirement_intents',

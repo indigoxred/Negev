@@ -48,9 +48,8 @@ test('enabled startup passes only guarded paths and waits for journal reconcilia
       return { state: 'import_child_ready' };
     },
     verifyRoot: async (input) => {
-      assert.equal(childReady, true);
-      assert.deepEqual(input, { stagingRoot: '/staging',
-        holdingRoot: '/holding', importRoot: '/import/Negev' });
+      assert.equal(childReady, false);
+      assert.deepEqual(input, { stagingRoot: '/staging' });
       return { state: 'verified_staging_root' };
     },
     realpathImpl,
@@ -62,7 +61,6 @@ test('enabled startup passes only guarded paths and waits for journal reconcilia
   assert.deepEqual([providers, calls[1]], [{ qbBaseUrl: 'http://qbit.internal:8080', sessionGate,
     stagingHostPath: acquisition.stagingHostPath,
     qbitStagingRoot: acquisition.qbitStagingRoot,
-    holdingRoot: acquisition.holdingRoot, importRoot: acquisition.importRoot,
     shokoSourcePath: acquisition.shokoSourcePath,
     realpathImpl,
     shokoProviderId: acquisition.shokoProviderId }, 'reconcile']);
@@ -89,7 +87,7 @@ test('unverified Shoko source holds before creating a watched import child', asy
   assert.equal(childCalls, 0);
 });
 
-test('a missing Import child holds the staging gate before any root approval', async () => {
+test('existing Import is verified without creating a child', async () => {
   let checked = 0;
   let gate;
   await startAcquisitionRuntime({
@@ -104,9 +102,8 @@ test('a missing Import child holds the staging gate before any root approval', a
     ensureChild: async () => ({ state: 'held' }),
     verifyRoot: async () => { checked++; return { state: 'verified_staging_root' }; },
   });
-  assert.deepEqual(await gate(), { state: 'held',
-    reason: 'import_child_unavailable' });
-  assert.equal(checked, 0);
+  assert.deepEqual(await gate(), {state:'verified_staging_root'});
+  assert.equal(checked,1);
 });
 
 test('held acquisition recovery leaves the request site able to start while retrying', async () => {

@@ -7,7 +7,6 @@ try{
   const built=readFileSync(new URL('../../build-revision.txt',import.meta.url),'utf8');
   if(/^[a-f0-9]{40}$/.test(built))revision=built;
 }catch{/* Local source checkouts have no image revision. */}
-import {recoveryMetrics} from './process-shoko-rescan.mjs';
 import pkg from '../../package.json' with {type:'json'};
 
 export function observeProviders(send,origins,ops){
@@ -53,9 +52,9 @@ export function observeProviders(send,origins,ops){
 }
 import {stat,statfs,realpath,readFile} from 'node:fs/promises';
 
-export function capacity(sample,required,now,pure){
+export function capacity(sample,required,now,pure,count=3){
   if(!sample || !Number.isSafeInteger(required) || required<=0 ||
-     now<sample.at || now-sample.at>30000 || sample.paths.length!==3 ||
+     now<sample.at || now-sample.at>30000 || sample.paths.length!==count ||
      (pure && new Set(sample.paths.map(p=>p.device)).size!==1))return 'storage_unavailable';
   for(const {free,headroom} of sample.paths){
     if(!Number.isSafeInteger(free)||!Number.isSafeInteger(headroom))return 'storage_unavailable';
@@ -68,7 +67,7 @@ export function capacity(sample,required,now,pure){
 // downloads in full until handoff, since sparse files can still need allocation.
 export function commitments(db,id){
   const exists=name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
-  const exclusions=['acquisition_releases','acquisition_retirements','pure_move_intents','handoff_intents']
+  const exclusions=['acquisition_releases','acquisition_retirements','native_completions','pure_move_intents','handoff_intents']
     .filter(exists).map(table=>'NOT EXISTS(SELECT 1 FROM '+table+' x WHERE x.attempt_id=a.id)').join(' AND ');
   const rows=db.prepare(`SELECT a.id,s.torrent_hash,s.manifest_json,s.excluded_json
     FROM acquisition_attempts a LEFT JOIN acquisition_torrent_selections s ON s.attempt_id=a.id
@@ -120,8 +119,7 @@ export function operations(db,readStorage=sample){
   return {record,
     install(){
       for(const [table,key,column] of [['acquisition_attempts','id','status'],['acquisition_starts','attempt_id','status'],
-        ['pure_move_intents','attempt_id','status'],['shoko_rescan_attempts','attempt_id','status'],
-        ['pure_move_publish_checks','attempt_id','reason'],['requests','id','status']]){
+        ['requests','id','status']]){
         const cols=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);
         if(!cols.includes(key)||!cols.includes(column))continue;
         for(const op of ['INSERT','UPDATE'])db.exec(`CREATE TRIGGER IF NOT EXISTS audit_${table}_${op}
@@ -140,28 +138,26 @@ export function operations(db,readStorage=sample){
     },
     issues(){
       const result=[];
-      for(const table of ['pure_move_publish_checks','handoff_publish_checks','start_checks','acquisition_request_checks']){
+      for(const table of ['pure_move_publish_checks','native_completion_checks','start_checks','acquisition_request_checks']){
         if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
         const intake=table==='acquisition_request_checks';
         // Journals retain old deadlines. Only surface work still admitted by its stage.
         const start=table==='start_checks';
+        const historical=table==='pure_move_publish_checks';
         const source=intake?'JOIN requests r ON r.id=c.request_id':
-          start?`JOIN ${START_ATTEMPTS} a ON a.id=c.attempt_id JOIN requests r ON r.id=a.request_id`:
-          `JOIN acquisition_attempts a ON a.id=c.attempt_id JOIN requests r ON r.id=a.request_id
-           JOIN ${table==='pure_move_publish_checks'?'pure_move_intents':'handoff_intents'} h ON h.attempt_id=a.id`;
-        const scope=intake||start?`r.status='held' AND r.cancelled_ms IS NULL AND ${activeRequestOwnerSql(db,'r.id')}
+          `JOIN ${historical?'acquisition_attempts':START_ATTEMPTS} a ON a.id=c.attempt_id JOIN requests r ON r.id=a.request_id${historical?' JOIN pure_move_intents h ON h.attempt_id=a.id':''}`;
+        const scope=historical?"h.status IN ('prepared','moving','publish_unknown')":`r.status='held' AND r.cancelled_ms IS NULL AND ${activeRequestOwnerSql(db,'r.id')}
           AND NOT EXISTS(SELECT 1 FROM acquisition_request_suspensions s WHERE s.request_id=r.id)
-          ${start?"AND a.status IN ('dispatch_unknown','torrent_observed') AND NOT EXISTS(SELECT 1 FROM acquisition_starts x WHERE x.attempt_id=a.id)":""}`:
-          "h.status IN ('moving','prepared','publish_unknown')";
+          ${start?"AND a.status IN ('dispatch_unknown','torrent_observed') AND NOT EXISTS(SELECT 1 FROM acquisition_starts x WHERE x.attempt_id=a.id)":""}`;
         const rows=db.prepare(`SELECT r.id AS requestId,c.reason,c.next_due_ms AS due
           FROM ${table} c ${source}
           WHERE ${scope} AND c.state='held' AND c.reason IS NOT NULL
           AND c.reason NOT IN ('private_replaced','request_cancelled','request_fully_available')
           ORDER BY c.next_due_ms IS NULL DESC,c.next_due_ms LIMIT 100`).all();
         for(const r of rows){
-          const kind=/storage/.test(r.reason)?'Storage':/identity_unavailable|registration/.test(r.reason)?'Registration':
+          const kind=historical?'Needs review':/storage/.test(r.reason)?'Storage':/identity_unavailable|registration/.test(r.reason)?'Registration':
             /provider|shoko|plex|indexer|downloader/.test(r.reason)?'Provider':
-            table.includes('publish')?'Publication':r.due===null?'Needs review':null;
+            r.due===null?'Needs review':null;
           if(kind||r.due&&r.due<Date.now()-900000)result.push({requestId:r.requestId,kind:kind??'Overdue work',due:r.due});
         }
       }
@@ -172,7 +168,7 @@ export function operations(db,readStorage=sample){
       const issues=this.issues().filter(i=>i.kind!=='Storage'||!storage||storage.reason);
       return {version:pkg.version,revision,
         database:db.prepare('SELECT count(*) n FROM users').get()?'readable':'unknown',
-        issues,providers:this.providers?.()??[],storage,worker:recoveryMetrics(),
+        issues,providers:this.providers?.()??[],storage,
         holds:issues.filter(i=>i.due===null).length,
         progress:db.prepare("SELECT at,action,outcome FROM operational_events WHERE category='acquisition' AND outcome IN ('done','published_observed','torrent_observed','prepared') ORDER BY id DESC LIMIT 1").get()??null};
     },
@@ -195,7 +191,7 @@ export function operations(db,readStorage=sample){
     check(id,reading){
       if(!config)return null;
       const required=commitments(db,id);
-      const reason=capacity(reading,required,Date.now(),config.pure);
+      const reason=capacity(reading,required,Date.now(),config.pure,config.roots.length);
       this.epoch=(this.epoch??0)+1;
       latest=reading;
       db.prepare(reason?'INSERT OR IGNORE INTO storage_waits VALUES(?)':'DELETE FROM storage_waits WHERE attempt_id=?').run(id);
@@ -209,11 +205,11 @@ export function operations(db,readStorage=sample){
       for(const {attempt_id:id} of db.prepare('SELECT attempt_id FROM storage_waits').all()){
         const required=commitments(db,id);
         if(required===null)continue;
-        const reason=capacity(latest,required,latest?.at,config.pure);
+        const reason=capacity(latest,required,latest?.at,config.pure,config.roots.length);
         if(reason)blocked.push({id,required,reason,requestId:db.prepare('SELECT request_id FROM acquisition_attempts WHERE id=?').get(id)?.request_id});
       }
       const reason=blocked[0]?.reason??(committed===null?'storage_unavailable':
-        capacity(latest,Math.max(1,committed),latest?.at,config.pure));
+        capacity(latest,Math.max(1,committed),latest?.at,config.pure,config.roots.length));
       return {...latest,committed,blocked,reason};
     }
   };

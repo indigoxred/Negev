@@ -31,19 +31,16 @@ const PURE_INCOMPLETE_RETRY_MS = 60_000;
 const INCONCLUSIVE_RETRY_MS = [RETRY_MS, 2 * 60 * 60_000,
   8 * 60 * 60_000, 24 * 60 * 60_000];
 
-// One durable cursor for the expensive completed-file path. Open only after
-// the acquisition and handoff ledgers have created their tables. A crash with
-// an unfinished claim is intentionally not auto-retried: a private copy may
-// exist even when the handoff journal write was interrupted.
-export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
+export function openCompletionQueue(dbPath, { native = false, pureMode = native } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:') {
     throw new TypeError('Durable completion queue path required');
   }
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
   if (typeof pureMode !== 'boolean') throw new TypeError('Invalid handoff mode');
-  const handoffTable = pureMode ? 'pure_move_intents' : 'handoff_intents';
-  const cursorTable = pureMode ? 'pure_move_completion_cursor' : 'completion_cursor';
-  const checksTable = pureMode ? 'pure_move_completion_checks' : 'completion_checks';
+  const finishedState = native ? 'download_complete' : 'handoff_prepared';
+  const handoffTable = native ? 'native_completions' : pureMode ? 'pure_move_intents' : 'handoff_intents';
+  const cursorTable = native ? 'native_completion_cursor' : pureMode ? 'pure_move_completion_cursor' : 'completion_cursor';
+  const checksTable = native ? 'native_completion_checks' : pureMode ? 'pure_move_completion_checks' : 'completion_checks';
   try {
     db.exec('PRAGMA journal_mode=WAL');
     db.exec('PRAGMA foreign_keys=ON');
@@ -63,7 +60,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
     db.exec(`CREATE TABLE IF NOT EXISTS ${checksTable} (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       pass INTEGER NOT NULL CHECK(pass>0),
-      state TEXT CHECK(state IN ('held','handoff_prepared','rejected_held')),
+      state TEXT CHECK(state IN ('held','${finishedState}','rejected_held')),
       reason TEXT,
       checked_ms INTEGER CHECK(checked_ms>=0),
       next_due_ms INTEGER CHECK(next_due_ms>=0),
@@ -90,18 +87,6 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
         db.exec(`ALTER TABLE ${checksTable} ADD COLUMN ${name} ${definition}`);
       }
     }
-    // Older pure-mode observers labelled a normal finish as torrent_changed.
-    // Re-observe the exact owner/files promptly; this is not permission to import.
-    if(pureMode)db.exec(`UPDATE pure_move_completion_checks SET next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),checked_ms+60000)
-      WHERE state='held' AND reason='torrent_changed' AND checked_ms IS NOT NULL`);
-    if (pureMode) {
-      // The mandatory media probe no longer runs. Revisit its saved holds
-      // through the ordinary worker; never scan unchanged bytes again.
-      db.exec(`UPDATE pure_move_completion_checks SET next_due_ms=0
-        WHERE state='held' AND reason IN
-        ('media_read_budget_exhausted','tracks_unavailable',
-         'subtitle_coverage_unverified')`);
-    }
     // Existing temporary-provider waits should use the same one-minute policy.
     // MIN never postpones a due row; outcomes and active claims are untouched.
     if (pureMode) {
@@ -123,6 +108,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
   const next = db.prepare(`SELECT a.id FROM ${LIVE_ATTEMPTS} a
     JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=a.torrent_hash
     LEFT JOIN acquisition_request_suspensions hold ON hold.request_id=a.request_id
+    ${native ? 'JOIN native_deliveries d ON d.attempt_id=a.id AND d.torrent_hash=a.torrent_hash' : ''}
     LEFT JOIN ${handoffTable} h ON h.attempt_id=a.id
     LEFT JOIN ${checksTable} c ON c.attempt_id=a.id
     WHERE a.id>? AND a.status='torrent_observed' AND
@@ -161,6 +147,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
   const reviewNeeded = db.prepare(`SELECT c.attempt_id AS attemptId
     FROM ${checksTable} c
     JOIN ${LIVE_ATTEMPTS} a ON a.id=c.attempt_id AND a.status='torrent_observed'
+    ${native ? 'JOIN native_deliveries d ON d.attempt_id=a.id AND d.torrent_hash=a.torrent_hash' : ''}
     LEFT JOIN ${handoffTable} h ON h.attempt_id=a.id
     WHERE c.attempt_id>? AND c.state IS NULL AND h.attempt_id IS NULL
     ORDER BY c.attempt_id LIMIT ?`);
@@ -198,7 +185,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
     recordResult({ attemptId, pass, state, reason = null, checkedMs,
       transfer = null }) {
       if (!validId(attemptId) || !validId(pass) ||
-          !['held', 'handoff_prepared', 'rejected_held'].includes(state) ||
+          !['held', finishedState, 'rejected_held'].includes(state) ||
           (state === 'held' ? typeof reason !== 'string' || !reasonPattern.test(reason) :
             reason !== null) || !validTime(checkedMs) ||
           (transfer !== null && (state !== 'held' || reason !== 'incomplete' ||
@@ -206,7 +193,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
         throw new TypeError('Invalid completion result');
       }
       return transact(() => {
-        if (state === 'handoff_prepared' && !prepared.get(attemptId)) {
+        if (state === finishedState && !prepared.get(attemptId)) {
           return held('handoff_not_recorded');
         }
         if (state === 'rejected_held' && !rejected.get(attemptId)) {
@@ -230,7 +217,7 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
           inconclusiveCount > 0 ? INCONCLUSIVE_RETRY_MS[inconclusiveCount - 1] : RETRY_MS;
         if (!validTime(checkedMs + delay)) throw new TypeError('Invalid completion clock');
         const outsideStagingHold = pureMode && state === 'held' &&
-          reason === 'incomplete_path_outside_staging';
+          (reason === 'incomplete_path_outside_staging' || native && reason === 'transfer_interrupted');
         if(pureMode)recordEmpty(db,attemptId,checkedMs,transfer?.emptySample,reason??state,
           !!(transfer?.usefulProgress||transfer?.progressBasisPoints||transfer?.speedBytesPerSecond||transfer?.transferState==='active'));
         return save.run(state, reason, checkedMs,
@@ -272,12 +259,9 @@ export function openCompletionQueue(dbPath, { pureMode = false } = {}) {
         const rows = this.listUnresolved({ afterId, limit });
         if (rows.length === 0) break;
         for (const row of rows) {
-          const state = prepared.get(row.attemptId) ? 'handoff_prepared' :
+          const state = prepared.get(row.attemptId) ? finishedState :
             rejected.get(row.attemptId) ? 'rejected_held' : null;
           if (!state) {
-            // The completion stage only writes to private holding until a
-            // handoff intent is durable. Recheck the original torrent after
-            // an interrupted private copy; never infer a published import.
             const retried = transact(() => retryInterrupted.run(nowMs, nowMs,
               row.attemptId, row.pass, row.attemptId, row.attemptId).changes === 1);
             if (retried) resolved.push(row.attemptId);
@@ -322,7 +306,7 @@ export function createCompletionWorker({ queue, processAttempt, now = Date.now }
         const state = result?.state;
         const reason = state === 'held' && typeof result.reason === 'string' &&
           reasonPattern.test(result.reason) ? result.reason : null;
-        const savedState = state === 'handoff_prepared' || state === 'rejected_held'
+        const savedState = state === 'download_complete' || state === 'handoff_prepared' || state === 'rejected_held'
           ? state : 'held';
         try {
           const saved = queue.recordResult({ attemptId: claim.attemptId,

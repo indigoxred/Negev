@@ -10,9 +10,8 @@ import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
-import {openPureMoveLedger} from '../src/acquisition/pure-move-ledger.mjs';
+import {openPureMoveLedger} from './helpers/historical-pure-move-ledger.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
-import {openHandoffPublishQueue} from '../src/acquisition/handoff-publish-queue.mjs';
 
 const details = (anidbId, extra = {}) => ({ state: 'details', anidbId,
   kind: 'series', airDate: '2026-01-01', endDate: null, episodeCount: 12,
@@ -27,10 +26,10 @@ test('newly appended final episodes remain attached during closure and worker re
   const dbPath=path.join(root,'requests.sqlite');
   const ledger = openRequestLedger(dbPath);
   const ac=openAcquisitionLedger(dbPath),moves=openPureMoveLedger(dbPath);
-  const q=openAcquisitionRequestQueue(dbPath), publish=openHandoffPublishQueue(dbPath,{pureMode:true});
+  const q=openAcquisitionRequestQueue(dbPath);
   const p=openRequestProgress(dbPath,{pureMode:true}),audit=new DatabaseSync(dbPath,{readOnly:true});
   t.after(async()=>{
-    for (const store of [audit,p,publish,q,moves,ac,ledger]) store.close();
+    for (const store of [audit,p,q,moves,ac,ledger]) store.close();
     await rm(root,{recursive:true,force:true});
   });
   const saved = ledger.submit({ requesterId: 1, requestKey: 'late-final',

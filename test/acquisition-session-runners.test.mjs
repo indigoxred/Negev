@@ -22,9 +22,7 @@ test('three qBittorrent stages share one gate and hold without invoking processo
   assert.deepEqual(await run.processCompletion({ attemptId: 2 }),
     { state: 'held', reason: 'authentication_backoff' });
   assert.deepEqual(calls, []);
-  assert.deepEqual(await run.processPublish({ attemptId: 2 }),
-    { state: 'published_observed' });
-  assert.deepEqual(calls, ['publish']);
+  assert.equal(run.processPublish,undefined);
 });
 
 test('one authenticated session is scoped to qBittorrent and invalidated on 403', async () => {
@@ -59,7 +57,7 @@ test('one authenticated session is scoped to qBittorrent and invalidated on 403'
   assert.equal(logins, 2);
 });
 
-test('completion gets a separate Shoko transport while sharing the qBittorrent session', async () => {
+test('completion receives no Shoko transport', async () => {
   const calls = [];
   const providerFetch = async (url) => {
     calls.push(String(url));
@@ -76,18 +74,18 @@ test('completion gets a separate Shoko transport while sharing the qBittorrent s
       shokoFetchImpl }) => {
       assert.equal(qbittorrent.sessionId, 'session_1');
       assert.notEqual(fetchImpl, providerFetch);
-      assert.equal(shokoFetchImpl, providerFetch);
-      await shokoFetchImpl('http://shoko:8111/api/v3/test');
+      assert.equal(shokoFetchImpl, undefined);
+
       return { state: 'held', reason: 'test_only' };
     },
     processPublish: async () => ({ state: 'held', reason: 'unused' }),
   });
   assert.deepEqual(await run.processCompletion({ attemptId: 1 }),
     { state: 'held', reason: 'test_only' });
-  assert.deepEqual(calls, ['http://shoko:8111/api/v3/test']);
+  assert.deepEqual(calls, []);
 });
 
-test('completion can renew one qBittorrent session after hashing without another worker login', async () => {
+test('completion can renew one qBittorrent session after expiry without another worker login', async () => {
   const cookies = [];
   let renewals = 0;
   const run = createAcquisitionSessionRunners({

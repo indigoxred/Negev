@@ -1,6 +1,6 @@
+import { nativeDeliveryRoot } from '../acquisition/staging-save-path.mjs';
 import path from 'node:path';
 import { validStagingSaveRoot } from '../acquisition/staging-save-path.mjs';
-import { DEFAULT_PUBLISHED_NAME_BYTES, validPublishedNameLimit } from '../acquisition/published-file-name.mjs';
 import { parsePlexWebUrl } from './public/plex-web-url.mjs';
 
 function baseUrl(value, label) {
@@ -372,9 +372,7 @@ export function parseUserServerConfig(env) {
   const plex = plexConfig(env, dataDir);
   const prowlarr = prowlarrConfig(env, dataDir);
   const qbitSidecar = qbitSidecarConfig(env, dataDir, shokoImportFolderId);
-  const acquisitionNames = ['NEGEV_STAGING_HOST_PATH', 'NEGEV_HOLDING_ROOT',
-    'NEGEV_PURE_MOVE', 'NEGEV_PUBLISHED_NAME_MAX_BYTES',
-    'NEGEV_QBITTORRENT_STAGING_ROOT', 'NEGEV_SHOKO_RELEASE_PROVIDER_ID',
+  const acquisitionNames = ['NEGEV_SHOKO_RELEASE_PROVIDER_ID',
     'NEGEV_ACQUISITION_IMPORT_PARENT', 'NEGEV_ACQUISITION_IMPORT_FOLDER_ID',
     'NEGEV_ACQUISITION_SHOKO_SOURCE_PATH',
     'NEGEV_ACQUISITION_ALLOWED_ANIDB_IDS', 'NEGEV_SONARR_OWNERSHIP_URL',
@@ -402,21 +400,12 @@ export function parseUserServerConfig(env) {
       }
       sonarrOwnership = { baseUrl: url.origin, keyPath };
     }
-    const stagingHostPath = env.NEGEV_STAGING_HOST_PATH;
-    const holdingRoot = env.NEGEV_HOLDING_ROOT;
+    const stagingHostPath = shokoImportRoot;
     acquisitionImportParent = env.NEGEV_ACQUISITION_IMPORT_PARENT;
     const rawAcquisitionFolderId = env.NEGEV_ACQUISITION_IMPORT_FOLDER_ID;
     acquisitionImportFolderId = Number(rawAcquisitionFolderId);
     const shokoSourcePath = env.NEGEV_ACQUISITION_SHOKO_SOURCE_PATH;
-    const qbitStagingRoot = env.NEGEV_QBITTORRENT_STAGING_ROOT;
-    const pureMode = flag(env, 'NEGEV_PURE_MOVE', 'Invalid pure move flag');
-    const configuredNameLimit = env.NEGEV_PUBLISHED_NAME_MAX_BYTES;
-    const publishedNameMaxBytes = configuredNameLimit === undefined ? DEFAULT_PUBLISHED_NAME_BYTES :
-      Number(configuredNameLimit);
-    if (configuredNameLimit !== undefined && (!pureMode || !/^\d{2,3}$/.test(configuredNameLimit) ||
-        !validPublishedNameLimit(publishedNameMaxBytes))) {
-      throw new TypeError('NEGEV_PUBLISHED_NAME_MAX_BYTES needs pure move and a limit of 64 to 247 bytes');
-    }
+
     const shokoProviderId = env.NEGEV_SHOKO_RELEASE_PROVIDER_ID;
     const rawAllowedIds = env.NEGEV_ACQUISITION_ALLOWED_ANIDB_IDS;
     let allowedAnidbIds = null;
@@ -454,19 +443,9 @@ export function parseUserServerConfig(env) {
     requireAcquisition(env.NEGEV_SHOKO_RECENT === '1', 'NEGEV_SHOKO_RECENT=1 is required');
     requireAcquisition(env.NEGEV_DIRECT_AVAILABILITY === '1', 'NEGEV_DIRECT_AVAILABILITY=1 is required');
     requireAcquisition(validRuntimePath(stagingHostPath),
-      'NEGEV_STAGING_HOST_PATH must be a normalized absolute path below the filesystem root');
-    requireAcquisition(validRuntimePath(holdingRoot),
-      'NEGEV_HOLDING_ROOT must be a normalized absolute path below the filesystem root');
+      'NEGEV_SHOKO_IMPORT_ROOT must be a normalized absolute path below the filesystem root');
     requireAcquisition(validRuntimePath(acquisitionImportParent),
       'NEGEV_ACQUISITION_IMPORT_PARENT must be a normalized absolute path below the filesystem root');
-    requireAcquisition(path.basename(holdingRoot) === 'holding',
-      'NEGEV_HOLDING_ROOT must end in a directory named "holding"');
-    requireAcquisition(path.basename(acquisitionImportParent) === 'source',
-      'NEGEV_ACQUISITION_IMPORT_PARENT must end in a directory named "source"');
-    requireAcquisition(path.dirname(holdingRoot) === path.dirname(acquisitionImportParent),
-      'NEGEV_HOLDING_ROOT and NEGEV_ACQUISITION_IMPORT_PARENT must share the same parent directory');
-    requireAcquisition(path.parse(path.dirname(holdingRoot)).root !== path.dirname(holdingRoot),
-      'the holding/source parent directory cannot be the filesystem root');
     requireAcquisition(typeof rawAcquisitionFolderId === 'string' &&
       /^[1-9]\d*$/.test(rawAcquisitionFolderId) && validId(acquisitionImportFolderId),
     'NEGEV_ACQUISITION_IMPORT_FOLDER_ID must be a positive integer');
@@ -474,36 +453,15 @@ export function parseUserServerConfig(env) {
       'NEGEV_ACQUISITION_IMPORT_FOLDER_ID must differ from NEGEV_SHOKO_IMPORT_FOLDER_ID');
     requireAcquisition(validSourceRoot(shokoSourcePath),
       'NEGEV_ACQUISITION_SHOKO_SOURCE_PATH must be a normalized absolute POSIX path');
-    requireAcquisition(validStagingSaveRoot(qbitStagingRoot),
-      'NEGEV_QBITTORRENT_STAGING_ROOT is not a valid qBittorrent save root');
-    requireAcquisition(!within(qbitStagingRoot, qbitSidecar.importSavePath) &&
-      !within(qbitSidecar.importSavePath, qbitStagingRoot),
-    'NEGEV_QBITTORRENT_STAGING_ROOT and NEGEV_QBITTORRENT_IMPORT_SAVE_PATH cannot overlap');
     requireAcquisition(!Object.hasOwn(env, 'NEGEV_MOUNT_WITNESS_SOCKET'),
       'NEGEV_MOUNT_WITNESS_SOCKET is no longer supported; remove it');
-    requireAcquisition(stagingHostPath !== shokoImportRoot && !overlaps(shokoImportRoot, stagingHostPath),
-      'NEGEV_STAGING_HOST_PATH cannot overlap NEGEV_SHOKO_IMPORT_ROOT');
-    requireAcquisition(!overlaps(shokoImportRoot, holdingRoot),
-      'NEGEV_HOLDING_ROOT cannot overlap NEGEV_SHOKO_IMPORT_ROOT');
     requireAcquisition(!overlaps(shokoImportRoot, acquisitionImportParent),
       'NEGEV_ACQUISITION_IMPORT_PARENT cannot overlap NEGEV_SHOKO_IMPORT_ROOT');
-    requireAcquisition(!overlaps(acquisitionImportParent, holdingRoot),
-      'NEGEV_ACQUISITION_IMPORT_PARENT and NEGEV_HOLDING_ROOT cannot overlap');
-    requireAcquisition(!overlaps(acquisitionImportParent, stagingHostPath),
-      'NEGEV_ACQUISITION_IMPORT_PARENT and NEGEV_STAGING_HOST_PATH cannot overlap');
-    requireAcquisition(!overlaps(stagingHostPath, holdingRoot),
-      'NEGEV_STAGING_HOST_PATH and NEGEV_HOLDING_ROOT cannot overlap');
     requireAcquisition(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shokoProviderId ?? ''),
       'NEGEV_SHOKO_RELEASE_PROVIDER_ID must be a UUID');
-    if (pureMode && (path.basename(stagingHostPath) !== 'staging' ||
-        path.dirname(stagingHostPath) !== path.dirname(holdingRoot))) {
-      throw new TypeError('Pure staging must share the handoff mount');
-    }
-    acquisition = { stagingHostPath, qbitStagingRoot, holdingRoot,
-      importRoot: path.join(acquisitionImportParent, 'Negev'),
-      shokoSourcePath, shokoSourceFolderId: acquisitionImportFolderId,
-      shokoProviderId, allowedAnidbIds,
-      ...(pureMode ? { pureMode: true, publishedNameMaxBytes } : {}) };
+    acquisition = { stagingHostPath, qbitStagingRoot: nativeDeliveryRoot(qbitSidecar.importSavePath),
+      shokoSourcePath, shokoSourceFolderId: shokoImportFolderId,
+      shokoProviderId, allowedAnidbIds };
   } else if (acquisitionNames.some((name) => Object.hasOwn(env, name))) {
     throw new TypeError('Acquisition runtime is disabled');
   }

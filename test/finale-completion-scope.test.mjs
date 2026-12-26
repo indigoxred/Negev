@@ -10,7 +10,7 @@ import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisitio
 import { pollAiringWatches } from '../src/requests/airing-watch-poll.mjs';
 import { openRequestProgress } from '../src/requests/request-progress.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 import { readWorkerDiagnostics } from '../src/admin/worker-diagnostics.mjs';
 import { createPipelineScheduler } from '../src/acquisition/acquisition-pipeline-scheduler.mjs';
 

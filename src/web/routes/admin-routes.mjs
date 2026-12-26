@@ -97,13 +97,10 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     }
     const raw = request.params.attemptId;
     const attemptId = Number(raw);
-    const { stage, action, confirmation } = request.body ?? {};
+    const { stage, action } = request.body ?? {};
     if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(attemptId) ||
-        !allowedBody(request.body, ['stage', 'action','confirmation']) ||
-        Object.keys(request.body).length !== (['preview','replace'].includes(action)?3:2) ||
-        (['preview','replace'].includes(action) && (stage!=='import_hold'||typeof confirmation!=='string'||!/^[a-f0-9]{64}$/.test(confirmation))) ||
-        !['start_hold', 'import_hold', 'removal_hold'].includes(stage) ||
-        !['retry', 'release', 'alternative','preview','replace'].includes(action) || (action === 'alternative' && stage !== 'import_hold') ||
+        !allowedBody(request.body, ['stage', 'action']) || Object.keys(request.body).length !== 2 ||
+        !['start_hold','removal_hold'].includes(stage) || !['retry','release'].includes(action) ||
         (action === 'release' && stage !== 'start_hold')) {
       return reply.code(400).send({ error: 'Invalid review action' });
     }
@@ -113,19 +110,12 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     let result;
     try {
       const actorId=request.negevUser.id;
-      result = await reviewOperationalItem({ stage, attemptId, action, actorId,...(confirmation?{confirmation}:{}),
+      result = await reviewOperationalItem({ stage, attemptId, action, actorId,
         ...(stage === 'removal_hold' || action !== 'retry' ? { authorizeAction: () => {
           const user=currentUser(request);
           return user?.id===actorId && user.role==='admin';
         } } : {}) });
     } catch (error) { request.negevError = error; return reply.code(503).send({ error: 'Review actions unavailable' }); }
-    if(action==='preview' && result?.state==='preview' && currentUser(request)?.role==='admin' &&
-      /^[0-9a-f]{40}$/.test(result.hash) && /^[a-f0-9]{64}$/.test(result.confirmation) &&
-      [result.bytes,result.seeders,result.indexerId].every(n=>Number.isSafeInteger(n)&&n>0)){
-      const {hash,bytes,seeders,indexerId,confirmation}=result;
-      return {state:'preview',hash,bytes,seeders,indexerId,confirmation};
-    }
-    if (result?.state === 'search_scheduled' && ['alternative','replace'].includes(action)) return {state:'search_scheduled'};
     if (result?.state === 'retry_scheduled') return { state: 'retry_scheduled' };
     if (stage === 'removal_hold' && ['retired_prestart_mismatch','retired_stalled'].includes(result?.state)) return {state:'removal_confirmed'};
     if (result?.state === 'retired_prestart_mismatch') return { state: 'released' };
@@ -134,13 +124,6 @@ export function registerAdminRoutes(app, { requireUser, currentUser, writeGuards
     if (['release_unavailable', 'service_stopping'].includes(reason)) {
       return reply.code(503).send({ error: 'Release is unavailable right now', reason });
     }
-    const message={
-      no_verified_alternative:'No verified alternative in the releases checked. Retry registration or check for new releases later.',
-      replacement_changed:'The release changed. Review it again.',
-      recovery_scope_unverified:'Library, import or downloader checks did not clear. The original stays private.',
-      recovery_busy:'Another review is running. Try again shortly.',
-    };
-    if(Object.hasOwn(message,reason))return reply.code(409).send({error:message[reason],reason});
     return reply.code(409).send({ error: reason === 'not_in_review'
       ? 'This item is no longer waiting for review'
       : 'The action did not finish. Refresh the review list to see where it stands.',

@@ -358,8 +358,8 @@ test('stale-evidence start retries remain automatic after more than one check an
 for (const mode of ['ready', 'slow', 'held', 'legacy']) {
   test('guarded Start lane yields after bounded work: ' + mode, () => fixture(async ({dbPath, acquisitions, ids}) => {
     const { openAcquisitionPipeline } = await import('../src/acquisition/acquisition-pipeline.mjs');
-    const { openHandoffLedger } = await import('../src/acquisition/handoff-ledger.mjs');
-    const { openPureMoveLedger } = await import('../src/acquisition/pure-move-ledger.mjs');
+    const { openHandoffLedger } = await import('./helpers/historical-handoff-ledger.mjs');
+    const { openPureMoveLedger } = await import('./helpers/historical-pure-move-ledger.mjs');
     const journal = mode === 'legacy' ? openHandoffLedger(dbPath) : openPureMoveLedger(dbPath);
     const calls = [];
     let time = 1000;
@@ -378,7 +378,7 @@ for (const mode of ['ready', 'slow', 'held', 'legacy']) {
     try {
       await pipeline.initialize();
       await pipeline.tickStarts();
-      assert.deepEqual(calls, mode === 'ready' ? [1,2] : [1]);
+      assert.deepEqual(calls, ['ready','legacy'].includes(mode) ? [1,2] : [1]);
       if (mode === 'ready') {
         await pipeline.tickStarts();
         await pipeline.tickStarts();

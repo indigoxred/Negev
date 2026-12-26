@@ -1,3 +1,4 @@
+import { storageMatches } from './staging-save-path.mjs';
 import {emptyTransfer,connected} from './stall-observation.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
@@ -74,8 +75,7 @@ export async function observeTorrentCompletion({
   if ([beforePaths, afterPaths].some((value) =>
     typeof value?.save_path !== 'string' ||
     typeof value?.download_path !== 'string')) return held('storage_path_unverified');
-  const safePath = (value) => value.save_path === expected.savePath &&
-    (value.download_path === '' || value.download_path === expected.savePath);
+  const safePath = value => storageMatches(expected, value);
   if (beforePaths?.save_path !== afterPaths?.save_path ||
       beforePaths?.download_path !== afterPaths?.download_path) {
     return held('storage_path_changed');
@@ -92,6 +92,16 @@ export async function observeTorrentCompletion({
     before.save_path === expected.savePath && after.save_path === expected.savePath &&
     before.auto_tmm === false && after.auto_tmm === false &&
     before.force_start === false && after.force_start === false;
+  // After Shoko relocates completed data, qBittorrent can restart with
+  // missingFiles and zero progress. Completion time survives the move.
+  if (expected.downloadPath !== undefined && sameOwner && before.state === 'missingFiles' &&
+      after.state === 'missingFiles' && Number.isSafeInteger(before.completion_on) &&
+      before.completion_on > 0 && before.completion_on === after.completion_on) {
+    return {state:'completed_before_move'};
+  }
+  if (sameOwner && expected.downloadPath !== undefined && after.state === 'missingFiles') {
+    return held('transfer_interrupted');
+  }
   if (sameOwner && onTransfer &&
       ['downloading', 'forcedDL', 'stalledDL', 'queuedDL', 'pausedDL', 'stoppedDL'].includes(after.state) &&
       Number.isFinite(after.progress) && after.progress >= 0 && after.progress < 1 &&
@@ -137,7 +147,7 @@ export async function observeTorrentCompletion({
     const sample=emptyTransfer(before,after,filesAfter,stallSelection);
     if(sample && await connected(base,headers,fetchImpl,timeoutMs))onEmpty(sample);
   }
-  if (requireStopped && (before.state !== 'stoppedUP' || after.state !== 'stoppedUP')) {
+  if (requireStopped && afterCompletion.state === 'complete' && (before.state !== 'stoppedUP' || after.state !== 'stoppedUP')) {
     return held('torrent_not_stopped');
   }
   return afterCompletion;

@@ -83,7 +83,7 @@ export function createMediaReconciliation({dbPath,now,today,projectedEvidence,li
       db.exec('BEGIN');
       const all=sql=>db.prepare(sql).all();
       const schema=new Set(all("SELECT name FROM sqlite_master WHERE type='table'").map(r=>r.name));
-      const complete=['acquisition_request_checks','pure_move_publish_checks','acquisition_target_claims'].every(name=>schema.has(name));
+      const complete=['acquisition_request_checks','acquisition_target_claims'].every(name=>schema.has(name));
       const {requests,watches,titles}=readRequests(db,complete);
       if(schema.has('acquisition_candidate_decisions')){
         const blocked=new Set(all(`SELECT request_id FROM acquisition_candidate_decisions

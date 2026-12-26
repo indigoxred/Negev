@@ -1,6 +1,7 @@
+// Test-only writer for pre-cutover SQLite fixtures. Never shipped in the application.
 import { createHash } from 'node:crypto';
-import { installRegistrations, restoreRegistrations } from './publication-registration.mjs';
-import { MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
+import { installRegistrations, restoreRegistrations } from '../../src/acquisition/publication-registration.mjs';
+import { MAX_ACQUISITION_VIDEOS } from '../../src/acquisition/torrent-file-limits.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;

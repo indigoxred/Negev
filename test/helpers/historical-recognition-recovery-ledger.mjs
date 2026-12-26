@@ -1,3 +1,4 @@
+// Test-only writer for pre-cutover SQLite fixtures. Never shipped in the application.
 import { DatabaseSync } from 'node:sqlite';
 
 const held = (reason) => ({ state: 'held', reason });

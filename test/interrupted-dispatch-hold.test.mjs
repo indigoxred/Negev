@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
 import { openAcquisitionPipeline } from '../src/acquisition/acquisition-pipeline.mjs';
 import { createAcquisitionRequestProcessor } from '../src/acquisition/acquisition-request-processor.mjs';

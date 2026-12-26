@@ -538,14 +538,15 @@ test('only an admin can retry or release a parked review item', async () => {
       assert.equal((await post(7, bad)).statusCode, 400, JSON.stringify(bad));
     }
     assert.equal((await post('07', { stage: 'start_hold', action: 'retry' })).statusCode, 400);
-    const retried = await post(7, { stage: 'import_hold', action: 'retry' });
+    assert.equal((await post(7, {stage:'import_hold',action:'retry'})).statusCode,400);
+    const retried = await post(7, { stage: 'start_hold', action: 'retry' });
     assert.equal(retried.statusCode, 200);
     assert.deepEqual(retried.json(), { state: 'retry_scheduled' });
     const released = await post(7, { stage: 'start_hold', action: 'release' });
     assert.deepEqual(released.json(), { state: 'released' });
     assert.equal((await post(9, { stage: 'start_hold', action: 'retry' })).statusCode, 409);
     assert.equal((await post(8, { stage: 'start_hold', action: 'release' })).statusCode, 503);
-    assert.deepEqual(calls[0], { stage: 'import_hold', attemptId: 7, action: 'retry', actorId: 1 });
+    assert.deepEqual(calls[0], { stage: 'start_hold', attemptId: 7, action: 'retry', actorId: 1 });
     user = { ...user, role: 'user' };
     assert.equal((await post(7, { stage: 'start_hold', action: 'retry' })).statusCode, 403);
     assert.equal(calls.length, 4);

@@ -9,7 +9,7 @@ import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 import { openStartQueue } from '../src/acquisition/start-queue.mjs';
 import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 
 async function withLedger(run) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-attempts-'));

@@ -1,3 +1,4 @@
+import { collectReplacementAbsence } from '../acquisition/collect-replacement-absence.mjs';
 import { createMediaReconciliation } from './media-reconciliation.mjs';
 import { loadIdentityInstallation } from '../availability/identity-installation.mjs';
 import { libraryBrowse } from './library-browse.mjs';
@@ -24,13 +25,6 @@ import { createPendingTitleWorker } from '../requests/pending-title-worker.mjs';
 import { openRequestProgress } from '../requests/request-progress.mjs';
 import { observeProviders } from '../acquisition/operations.mjs';
 import { openAcquisitionLedger } from '../acquisition/acquisition-ledger.mjs';
-import { openHandoffLedger } from '../acquisition/handoff-ledger.mjs';
-import { openPureMoveLedger } from '../acquisition/pure-move-ledger.mjs';
-import { openRecognitionRecoveryLedger } from
-  '../acquisition/recognition-recovery-ledger.mjs';
-import { openShokoRescanLedger } from
-  '../acquisition/shoko-rescan-ledger.mjs';
-import { openHandoffPublishQueue } from '../acquisition/handoff-publish-queue.mjs';
 import { openStartQueue } from '../acquisition/start-queue.mjs';
 import { openCompletionQueue } from '../acquisition/completion-queue.mjs';
 import { reconcilePendingRemoval } from '../acquisition/reconcile-pending-removal.mjs';
@@ -67,9 +61,6 @@ import { readAniDbRelatedTitles } from '../catalogue/shoko-related-titles.mjs';
 import { readAniDbRelatedTitles as readArchiveRelatedTitles,
   createCachedDisplayRelations, readDisplayRelations } from
   '../catalogue/anidb-related-titles.mjs';
-import { createPrivateReview } from '../acquisition/private-review.mjs';
-import { confirmReplacementDownloader } from '../acquisition/confirm-replacement-downloader.mjs';
-import { beginRelocation } from '../acquisition/private-relocation.mjs';
 import { loadAniDbDetail, readAniDbEpisode } from '../catalogue/shoko-detail.mjs';
 import { createStoryRelationReader } from '../catalogue/story-relations.mjs';
 import { requestAniDbHydration } from '../catalogue/shoko-hydration.mjs';
@@ -129,7 +120,6 @@ import { prepareStoppedCandidate } from '../acquisition/prepare-stopped-candidat
 import { probeTargetPresence } from '../acquisition/probe-target-presence.mjs';
 import { collectTargetScopedUncertain } from
   '../acquisition/collect-target-scoped-uncertain.mjs';
-import { collectReplacementAbsence } from '../acquisition/collect-replacement-absence.mjs';
 import { readAcquisitionAvailability, verifyCachedPositiveCoverage } from
   '../acquisition/verify-cached-positive-coverage.mjs';
 import { refreshFirstTimeMetadata } from
@@ -137,8 +127,7 @@ import { refreshFirstTimeMetadata } from
 import { openAcquisitionRuntime } from '../acquisition/acquisition-runtime.mjs';
 import { readShokoEpisodeFiles } from '../availability/shoko-episode-files.mjs';
 import { readShokoImportActivity } from '../availability/shoko-import-activity.mjs';
-import {observeStallImport,createResidualVerifier} from '../availability/stall-import.mjs';
-import {readBoundedJson as readWitnessJson,cancelResponseBody as cancelWitness} from '../http/bounded-response.mjs';
+import {observeStallImport} from '../availability/stall-import.mjs';
 import { observeImportPair } from '../availability/combined-import-activity.mjs';
 import { importFeedState } from
   '../acquisition/import-quiet-window.mjs';
@@ -237,11 +226,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
   let candidateChecks;
   let pendingTitles;
   let acquisitions;
-  let handoffs;
-  let pureMoves;
-  let recognitionRecoveries;
-  let shokoRescans;
-  let publishReview;
   let startReview;
   let completionReview;
   let progress;
@@ -273,19 +257,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const monitored={Shoko:shokoBaseUrl,Plex:plex?.plexBaseUrl,Prowlarr:prowlarr?.baseUrl,qBittorrent:null};
     fetchImpl=observeProviders(fetchImpl,monitored,acquisitions.operations);
     if (prowlarr) candidateChecks = openCandidateCheckCache(dbPath, { now });
-    handoffs = openHandoffLedger(dbPath);
-    if (acquisition?.pureMode === true) pureMoves = openPureMoveLedger(dbPath);
-    if (pureMoves) recognitionRecoveries = openRecognitionRecoveryLedger(dbPath,{finishOnly:true});
-    if (pureMoves) shokoRescans = openShokoRescanLedger(dbPath, {
-      currentProof: target => fileProofs?.getCurrent(target),
-    });
-    publishReview = openHandoffPublishQueue(dbPath,
-      { pureMode: acquisition?.pureMode === true });
     startReview = openStartQueue(dbPath);
-    completionReview = openCompletionQueue(dbPath,
-      { pureMode: acquisition?.pureMode === true });
-    progress = openRequestProgress(dbPath,
-      { pureMode: acquisition?.pureMode === true });
+    completionReview = openCompletionQueue(dbPath,{ native:true });
+    progress = openRequestProgress(dbPath,{ native:true });
     hydration = openHydrationLedger(dbPath);
     inventory = openShokoInventoryLedger(dbPath);
     if (shokoRecent) recent = openShokoRecentLedger(dbPath);
@@ -786,9 +760,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
         offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
-        legacyCopy: includeFileListing === true && acquisition?.pureMode !== true,
+        legacyCopy: includeFileListing === true && false,
         ...(scope ? { packExtras: scope } : {}),
-        readBonusOwnership: acquisition?.pureMode===true?readBonusOwnership:undefined,
+        readBonusOwnership: readBonusOwnership,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
         offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal, providerScope,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
@@ -851,7 +825,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         uncertainEpisodeIds:[...uncertain]};
     };
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
-      legacyCopy: acquisition?.pureMode !== true,
+      legacyCopy: false,
       requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
       readReselectionRequired:id=>acquisitions?.needsLegacyReleaseReselection(id)===true,
       loadDetail:loadReleaseDetail,verifyReleaseDates,
@@ -884,26 +858,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         loadPage: readAiringPage,
       }),
     });
-    const verifyBytes=createResidualVerifier({root:acquisitionImportParent,now,readFile:async fileId=>{
-      const response=await fetchImpl(new URL('/api/v3/File/'+fileId+'?include=XRefs',shokoBaseUrl),
-        {method:'GET',headers:{Authorization:'Bearer '+shokoApiKey},redirect:'manual',signal:AbortSignal.timeout(10000)});
-      if(response.status!==200){await cancelWitness(response);return null;}
-      return readWitnessJson(response,200000);
-    }});
-    const verifyResidual=async(id,disk,file)=>{
-      const attempt=acquisitions.getAttempt(id);
-      const witness=shokoRescans?.getFile(id,file.name);
-      if(!witness || !attempt || attempt.status!=='torrent_observed' ||
-         !shokoRescans.hasExactPublicationProof(id,attempt.anidbId))return false;
-      // Never hold the shared metadata slot through a large local comparison.
-      // A timeout is a hold. Only a new full observation can use the result.
-      let timer;
-      try{
-        const comparison=track(verifyBytes(disk,file,{fileId:witness.fileId,
-          anidbId:attempt.anidbId,episodeId:file.episodeIds[0]}));
-        return await Promise.race([comparison,new Promise(resolve=>{timer=setTimeout(()=>resolve(false),1500);})]);
-      }finally{clearTimeout(timer);}
-    };
     const readImportActivity = shokoImportRoot !== null &&
       shokoImportFolderId !== null ? async (withFingerprint = false, target = null) => {
         const manual = () => readShokoImportActivity({
@@ -918,27 +872,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl,
           importRoot: acquisitionImportParent,
           managedFolderId: acquisitionImportFolderId, withFingerprint,
-          ...(target === null ? {} : { target,
-            ownedSubtree: 'Negev', verifyResidual,
-            getHandoff: (attemptId) => handoffs.getHandoff(attemptId),
-            ...(pureMoves ? { getPureMove: (attemptId) =>
-              pureMoves.getIntent(attemptId) } : {}) }),
         });
         return observeImportPair(metadata, manual, automated, withFingerprint);
       } : null;
     // Set once acquisition workers open; an admin release needs qBittorrent.
     let releaseProviders = null;
-    let verifyRecoveryScope;
-    const reviewPrivate=createPrivateReview({
-      ledger:acquisitions, discover:discoverCandidates, inspect:previewCandidate, registered:readRegisteredIdentity, now,
-      authorize:async input=>!stopping && !!verifyRecoveryScope &&
-        (!acquisitionAllowedAnidbIds || acquisitionAllowedAnidbIds.includes(input.anidbId)) &&
-        (!acquisitionOwnershipGate || (await acquisitionOwnershipGate.refresh())?.state==='ready' &&
-          acquisitionOwnershipGate.status(input.anidbId)==='eligible') &&
-        (await authorizeRequest(input)).state==='authorized',
-      verifyScope:(...args)=>verifyRecoveryScope(...args),
-    });
-
     const publicAvailableIdsForTitle = (anidbId, checkedMs, results) =>
       plexObserver ? project(anidbId,new Set([
         ...directAvailability.getRecentAvailableIds({ anidbId, nowMs: checkedMs }),
@@ -1614,10 +1552,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       reviewOperationalItem: async ({ stage, attemptId, action, actorId, authorizeAction, confirmation }) => {
         if (stopping) return { state: 'held', reason: 'service_stopping' };
         const nowMs = now();
-        if(stage==='import_hold' && ['preview','replace'].includes(action) && authorizeAction?.()===true)
-          return track(reviewPrivate({attemptId,actorId,authorizeAction,action,confirmation}));
-        if (stage === 'import_hold' && action === 'alternative' && authorizeAction?.() === true)
-          return acquisitions.searchPrivateAlternative({attemptId,actorId,nowMs});
         if (stage === 'removal_hold' && action === 'retry') {
           if (!releaseProviders) return {state:'held',reason:'release_unavailable'};
           const p=releaseProviders;
@@ -1628,9 +1562,6 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (action === 'retry') {
           if (stage === 'start_hold') {
             return startReview.retryReview({ attemptId, actorId, nowMs });
-          }
-          if (stage === 'import_hold') {
-            return publishReview.retryReview({ attemptId, actorId, nowMs });
           }
           return { state: 'held', reason: 'action_unavailable' };
         }
@@ -1653,12 +1584,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       listOperationalReview: async (input) => {
         await titleSource?.refresh();
         const page = listOperationalReview({
-        acquisitions, publishQueue: publishReview,
-        startQueue: startReview, completionQueue: completionReview,
-        shokoRescans,
+        acquisitions, startQueue: startReview, completionQueue: completionReview,
         ...input });
         return page.state !== 'review' ? page : { ...page, items: page.items.map(item => ({ ...item,
-          ...(item.stage==='import_hold' ? {diagnostics: acquisitions.privateImportReview(item.attemptId)} : {}),
           title: titleSource?.getTitle(item.anidbId) ??
             titleRegistry.getTitle({ anidbId: item.anidbId }) ?? requests.getRequest(item.requestId)?.title ?? `Anime ${item.anidbId}`,
           englishTitle: titleSource?.getEnglishTitle(item.anidbId) ?? null })) };
@@ -1777,7 +1705,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if(importRoot===null||managedFolderId===null||!tokens.some(token=>token.key.startsWith(managedFolderId+':')))continue;
         const observation=await metadata.run(()=>readShokoImportActivity({baseUrl:shokoBaseUrl,
           apiKey:shokoApiKey,fetchImpl,importRoot,managedFolderId,withFingerprint:true,includeObservedPaths:true,now,
-          maxBaselineEntries:importRoot===acquisitionImportParent&&pureMoves?1000:256,
+          maxBaselineEntries:importRoot===acquisitionImportParent?1000:256,
           ...(importRoot===shokoImportRoot&&qbitSidecarObserver!==null?{
             readSidecarTorrent:qbitSidecarObserver.readTorrent,qbitImportSavePath:qbitSidecarObserver.importSavePath}:{}),
         }));
@@ -1970,30 +1898,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       getImportFeedState: readImportFeed,
       observeFirstTimeUncertain,
       openAcquisitionWorkers({ qbBaseUrl, sessionGate, stagingHostPath,
-        qbitStagingRoot, holdingRoot, importRoot, inspectMounts,
+        qbitStagingRoot, inspectMounts,
         verifyStagingRoot, verifyShokoSource, realpathImpl,
         shokoProviderId, shokoSourcePath, allowedAnidbIds,
-        ownershipGate, readPacer,
-        pureMode = false, publishedNameMaxBytes } = {}) {
-        if (stopping || acquisitionRuntime) {
-          throw new Error('Acquisition workers unavailable');
-        }
-        // Publication is restricted to Negev's child of its separate watched
-        // Shoko Source. Preparing inside that watched root is forbidden.
-        if (acquisitionImportParent === null ||
-            acquisitionImportFolderId === null ||
-            importRoot !== path.join(acquisitionImportParent, 'Negev') ||
-            typeof holdingRoot !== 'string' ||
-            !path.isAbsolute(holdingRoot) ||
-            path.normalize(holdingRoot) !== holdingRoot ||
-            path.basename(holdingRoot) !== 'holding' ||
-            path.basename(acquisitionImportParent) !== 'source' ||
-            path.dirname(holdingRoot) !==
-              path.dirname(acquisitionImportParent) ||
-            withinRoot(shokoImportRoot, holdingRoot) ||
-            withinRoot(acquisitionImportParent, holdingRoot) ||
-            withinRoot(holdingRoot, acquisitionImportParent)) {
-          throw new TypeError('Dedicated acquisition handoff roots required');
+        ownershipGate } = {}) {
+        if (stopping || acquisitionRuntime) throw new Error('Acquisition workers unavailable');
+        if (!shokoImportRoot || stagingHostPath !== shokoImportRoot ||
+            !qbitStagingRoot?.importPath || typeof verifyStagingRoot !== 'function') {
+          throw new TypeError('Verified Shoko Import required');
         }
         if (!prowlarr || !plexObserver || !readImportActivity ||
             typeof verifyShokoSource !== 'function' ||
@@ -2006,73 +1918,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           releaseProviders = { qbBaseUrl, sessionGate, stagingHostPath,
             qbitStagingRoot, verifyStagingRoot };
         }
-        if (pureMode && pureMoves && releaseProviders) {
-          const readRecoveryAbsence=async({anidbId,episodeIds})=>{
-            if((await plexObserver.ensureScope()).state!=='ready')return {reason:'availability_unavailable'};
-            return collectReplacementAbsence({anidbId,episodeIds,kind:'series',
-              publicLibraryIds:[...plex.publicSections.episode],now,readImportActivity,
-              readEpisode: input=>metadata.run(()=>readAcquisitionEpisode(input,'replacement')),
-              readPlex:(identity,options)=>plexObserver.readReplacementRoster(identity,
-                part=>fileProofs.nominateExactPartFiles(part),options)});
-          };
-          verifyRecoveryScope=async({anidbId,episodeIds},hash,proposed)=>{
-            const proof=await readRecoveryAbsence({anidbId,episodeIds});
-            if(proof.importFence?.state!=='settled')return false;
-            const session=await sessionGate.get();
-            if(session.state!=='authenticated')return false;
-            const conflict=await confirmReplacementDownloader({baseUrl:qbBaseUrl,sessionId:session.sessionId,
-              hashes:[hash,proposed],privateHashes:[hash],saveRoot:qbitStagingRoot,fetchImpl});
-            return !conflict && !stopping && plexObserver.isScopeCurrent() && now()>=proof.observedAtMs &&
-              now()-proof.importFence.beforeObservedAtMs<=25000 &&
-              !publicAvailableIdsForTitle(anidbId,now()).has(episodeIds[0]);
-          };
-          pureMoves.scheduleLegacyRelocations(now());
-          pureMoves.prepareRelocation=async manifest=>{
-            const probe=await beginRelocation({manifest,ledger:pureMoves,providers:releaseProviders,fetchImpl});
-            if (!probe) return null;
-            const {snapshot:{anidbId,episodeId,requestId},file}=probe;
-            const episodeIds=[episodeId];
-            const allowed=async()=>!stopping && (!allowedAnidbIds || allowedAnidbIds.includes(anidbId)) &&
-              (!ownershipGate || (await ownershipGate.refresh())?.state==='ready' &&
-                ownershipGate.status(anidbId)==='eligible') &&
-              (await authorizeRequest({requestId,attemptId:manifest.attemptId,episodeIds})).state==='authorized';
-            if (!await allowed()) return null;
-            // Complete both bounded Plex sweeps before paying for another
-            // media read. The checkpoint itself never grants permission.
-            probe.precheck=async()=>{
-              const evidence=await readRecoveryAbsence({anidbId,episodeIds});
-              return evidence.importFence?.state==='settled'?null:evidence.reason??'availability_unavailable';
-            };
-            probe.confirm=async ed2k=>{
-              const target={animeId:anidbId,episodeIds,ed2k,size:file.size};
-              if ((await inspectCorrespondence.readActualIdentity(target)).state!=='matching'){
-                probe.hold='registration_unverified';
-                return false;
-              }
-              const evidence=await readRecoveryAbsence({anidbId,episodeIds});
-              if(evidence.importFence?.state!=='settled'){
-                probe.hold=evidence.reason??'availability_unavailable';
-                return false;
-              }
-              if(!await allowed())return false;
-              await probe.stopped();
-              return !stopping && plexObserver.isScopeCurrent() && now()>=evidence.observedAtMs &&
-                now()-evidence.importFence.beforeObservedAtMs<=25000 &&
-                !publicAvailableIdsForTitle(anidbId,now()).has(episodeId);
-            };
-            return probe;
-          };
-        }
         monitored.qBittorrent=qbBaseUrl;
-        acquisitions.operations.configure([stagingHostPath,holdingRoot,importRoot],pureMode);
+        acquisitions.operations.configure([stagingHostPath],true);
         acquisitionRuntime = openAcquisitionRuntime({ enabled: true,
           readinessGate:()=>recent && recent.getBaselineState()!=='ready'?{state:'held',reason:'recent_baseline_required'}:{state:'ready'},
-          dbPath, requests, acquisitions, handoffs, pureMoves,
-          recognitionRecoveries, shokoRescans, pureMode, publishedNameMaxBytes,
+          dbPath, requests, acquisitions,
           qbBaseUrl, sessionGate,
-          stagingHostPath, qbitStagingRoot, holdingRoot, importRoot,
+          stagingHostPath, qbitStagingRoot,
           inspectMounts, verifyStagingRoot, verifyShokoSource,
-          realpathImpl, readPacer, fetchImpl, now, today,
+          realpathImpl, fetchImpl, now, today,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
           recheckRequestReleaseDate: async () => {
             const candidate = requests.claimReleaseDateRecheck(now());
@@ -2110,14 +1964,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             return observeCurrentPublic(target,{...live,files},true);
           },
           readPublicCoverage: readRequestCoverage,
-          discoverCandidates, previewCandidate:previewCandidate && (async input=>{
-            const p=await previewCandidate(input);
-            if(p?.state==='preflight' && p.episodeIds.some(id=>{
-              const hash=acquisitions.approvedPrivateHash(input.requestId,id);
-              return hash && hash!==p.torrentHash;
-            }))return {state:'held',reason:'replacement_changed'};
-            return p;
-          }), releaseQueries, readRegisteredIdentity, inspectCorrespondence,
+          discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity, inspectCorrespondence,
           recordDecision: candidateChecks?.recordDecision,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,
@@ -2166,12 +2013,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             ['progress',()=>progress?.close()],
             ['completionReview',()=>completionReview?.close()],
             ['startReview',()=>startReview?.close()],
-            ['publishReview',()=>publishReview?.close()],
-            ['shokoRescans',()=>shokoRescans?.close()],
-            ['recognitionRecoveries',()=>recognitionRecoveries?.close()],
-            ['pureMoves',()=>pureMoves?.close()],
             ['candidateChecks',()=>candidateChecks?.close()],
-            ['handoffs',()=>handoffs?.close()],
             ['acquisitions',()=>acquisitions?.close()],
             ['pendingTitles',()=>pendingTitles?.close()],
             ['requests',()=>requests?.close()],
@@ -2204,12 +2046,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       ['progress',()=>progress?.close()],
       ['completionReview',()=>completionReview?.close()],
       ['startReview',()=>startReview?.close()],
-      ['publishReview',()=>publishReview?.close()],
-      ['shokoRescans',()=>shokoRescans?.close()],
-      ['recognitionRecoveries',()=>recognitionRecoveries?.close()],
-      ['pureMoves',()=>pureMoves?.close()],
       ['candidateChecks',()=>candidateChecks?.close()],
-      ['handoffs',()=>handoffs?.close()],
       ['acquisitions',()=>acquisitions?.close()],
       ['pendingTitles',()=>pendingTitles?.close()],
       ['requests',()=>requests?.close()],

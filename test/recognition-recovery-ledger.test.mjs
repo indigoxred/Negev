@@ -6,9 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
-import { openPureMoveLedger } from '../src/acquisition/pure-move-ledger.mjs';
+import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 import { openRecognitionRecoveryLedger } from
-  '../src/acquisition/recognition-recovery-ledger.mjs';
+  './helpers/historical-recognition-recovery-ledger.mjs';
 
 test('a published unrecognized file releases one claim only after durable preservation', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-recognition-'));

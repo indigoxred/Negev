@@ -154,9 +154,9 @@ test('private file and AniDB checks stay distinct from public playback', () => {
   assert.deepEqual(requestPresentation({ ...base, state: 'partial_private_copy',
     targetCount: 2, privateVerifiedTargets: 1,
     identityCheckPending: true }, 'series'), {
-    stage: 'Adding to the library',
-    detail: '1 of 2 requested files checked; Plex playback is not confirmed yet.',
-    note: 'Another downloaded file still needs identity checking.', group: 'active',
+    stage: 'Previous download needs review',
+    detail: 'Plex availability is unconfirmed.',
+    note: '', group: 'active',
   });
   assert.deepEqual(requestPresentation({ ...base, state: 'release_identity_unverified',
     targetCount: 1 }, 'movie'), {

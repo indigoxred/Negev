@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {openRequestLedger} from '../src/requests/request-ledger.mjs';
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
+import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {openAcquisitionPipeline} from '../src/acquisition/acquisition-pipeline.mjs';
 import {openAcquisitionRuntime} from '../src/acquisition/acquisition-runtime.mjs';

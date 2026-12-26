@@ -3,10 +3,7 @@ import { collectAniDbDetail } from '../src/catalogue/collect-detail.mjs';
 import {openStartQueue,createStartWorker} from '../src/acquisition/start-queue.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdir,writeFile,readFile,rename} from 'node:fs/promises';
-import {openPureMoveLedger} from '../src/acquisition/pure-move-ledger.mjs';
-import {processPureCompletedAttempt} from '../src/acquisition/process-pure-completed-attempt.mjs';
-import {publishPureMove} from '../src/acquisition/publish-pure-move.mjs';
-import {observePureMoveImport} from '../src/acquisition/observe-pure-move-import.mjs';
+import {openPureMoveLedger} from './helpers/historical-pure-move-ledger.mjs';
 import {readShokoImportActivity} from '../src/availability/shoko-import-activity.mjs';
 import {evaluateExactAvailability} from '../src/availability/exact-availability.mjs';
 import { createReleaseSelection } from '../src/acquisition/release-selection.mjs';
@@ -46,27 +43,10 @@ test('whole-season Auto uses a full pack for only missing episodes and keeps com
  assert.deepEqual(f.acquisitions.getFilePlan(selected.attemptId).map(file=>file.episodeIds),[[1003],[1004],[1005],[1006]]);
  f.reopen();assert.equal((await f.runStart(selected.attemptId)).state,'start_unknown');
  assert.deepEqual(f.startPriorities[0].map(file=>file.priority),[0,0,1,1,1,1,0,1]);
- const hash=f.acquisitions.getAttempt(selected.attemptId).torrentHash;
- const stagingHostPath=path.join(f.root,'stage'),stagingRoot=path.join(stagingHostPath,hash),holdingRoot=path.join(f.root,'holding'),importRoot=path.join(f.root,'import');
- const originals=path.join(f.root,'existing');await mkdir(originals);for(const n of [1,2])await writeFile(path.join(originals,n+'.mkv'),'original-'+n);
- for(const dir of [stagingRoot,holdingRoot,importRoot])await mkdir(dir,{recursive:true});
- for(const file of f.startPriorities[0].filter(file=>file.priority!==0))await writeFile(path.join(stagingRoot,file.name),Buffer.alloc(1000,42));
- const moves=openPureMoveLedger(f.dbPath);f.cleanup(()=>moves.close());f.finishDownload();
- const completed=await processPureCompletedAttempt({attemptId:selected.attemptId,requests:f.requests,acquisitions:f.acquisitions,pureMoves:moves,nowMs:NOW+1000,stagingHostPath,qbitStagingRoot:'/Downloads/negev',holdingRoot,importRoot,qbittorrent:{baseUrl:'http://qb:8080/',sessionId:'syntheticSID'},fetchImpl:f.qbitFetch,verifyStagingRoot:async()=>({state:'verified_staging_root'}),verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'})});
- assert.equal(completed.state,'handoff_prepared',JSON.stringify(completed));
- assert.deepEqual(moves.getIntent(selected.attemptId).manifest.files.map(file=>file.name).sort(),[...names.slice(2),'Example - 03.en.ass'].sort());
- assert.equal((await publishPureMove({attemptId:selected.attemptId,ledger:moves,holdingRoot,importRoot,nowMs:NOW+2000})).state,'published_observed');
- const move=moves.getIntent(selected.attemptId),prefix=path.basename(move.manifest.holdingPath);
- const files=move.manifest.files.filter(file=>file.episodeIds).map((file,i)=>({fileId:2000+i,anidbId:42,size:file.size,episodeIds:file.episodeIds,coverage:file.episodeIds.map(episodeId=>({episodeId,start:0,end:100})),sourcePaths:['/pure/'+prefix+'/'+file.name],releaseEvidence:'offline_identified',storageKey:'file-'+i}));
- assert.equal((await observePureMoveImport({move,target:{anidbId:42,episodeIds:[1003,1004,1005,1006]},shokoMount:{localRoot:importRoot,appRoot:'/pure'},readEpisode:async({episodeId})=>({state:'ok',complete:true,files:files.filter(file=>file.episodeIds.includes(episodeId))})})).state,'shoko_files_identified');
- for(const id of [1003,1004,1005,1006]){assert.equal(evaluateExactAvailability({target:{anidbId:42,episodeId:id},publicLibraryIds:[102],shoko:{state:'ok',complete:true,files},plex:{state:'ok',complete:true,parts:files.map(file=>({storageKey:file.storageKey,libraryId:102,readable:true}))}}).state,'available');f.available.add(id);}
- let queue=openAcquisitionRequestQueue(f.dbPath);let visits=0;
- const run=()=>createAcquisitionPageWorker({queue,now:()=>NOW+3000,processRequest:async input=>{visits++;return f.run(input)}}).runOnce();
- await run();assert.equal(queue.getResult(f.requestId).reason,'request_fully_available');queue.close();f.reopen();queue=openAcquisitionRequestQueue(f.dbPath);await run();queue.close();assert.equal(visits,1);
- assert.deepEqual(f.added,['full']);assert.deepEqual(f.started,['full']);
- for(const n of [1,2])assert.equal(await readFile(path.join(originals,n+'.mkv'),'utf8'),'original-'+n);
+ f.reopen();
+ assert.equal(f.acquisitions.getFilePlan(selected.attemptId).length,4);
+ assert.deepEqual(f.started,['full']);
 });
-
 test('whole-season pack cannot start if the downloader ignores exclusions',async t=>{
  const f=await fixture(t,{episodes:6,wholeShow:true,owned:[1,2],completed:true,registered:true,ignorePriorities:true,
   items:[release('full','[G] Example Complete 1080p Batch',[1,2,3,4,5,6])]});
@@ -79,27 +59,12 @@ test('trusted year-suffixed textual season alias survives preflight, submission 
  assert.equal((await f.runStart(selected.attemptId)).state,'start_unknown');assert.deepEqual(f.started,['alias']);
 });
 
-for(const count of [52,220,500])test(`${count}-video pack passes actual completion, journal reopen, physical publication and exact import confirmation`,async t=>{
+for(const count of [52,220,500])test(`${count}-video pack persists the exact selection across a journal reopen`,async t=>{
  const numbers=Array.from({length:count},(_,i)=>i+1);
  const f=await fixture(t,{episodes:count,requested:numbers,completed:true,registered:true,pureMode:true,items:[release('pack','[G] Example Complete 1080p Batch',numbers)]});
  const selected=await f.run();assert.equal(selected.state,'stopped_observed',JSON.stringify(selected));await f.runStart(selected.attemptId);
- const hash=f.acquisitions.getAttempt(selected.attemptId).torrentHash;
- const stagingHostPath=path.join(f.root,'stage'),stagingRoot=path.join(stagingHostPath,hash),holdingRoot=path.join(f.root,'holding'),importRoot=path.join(f.root,'import');
- for(const dir of [stagingRoot,holdingRoot,importRoot])await mkdir(dir,{recursive:true});
- for(const file of f.records[0].metadata.files){const target=path.join(stagingRoot,file.name);await mkdir(path.dirname(target),{recursive:true});await writeFile(target,Buffer.alloc(file.size,42));}
- let moves=openPureMoveLedger(f.dbPath);f.cleanup(()=>moves.close());f.finishDownload();
- const completed=await processPureCompletedAttempt({attemptId:selected.attemptId,requests:f.requests,acquisitions:f.acquisitions,pureMoves:moves,nowMs:NOW+1000,stagingHostPath,qbitStagingRoot:'/Downloads/negev',holdingRoot,importRoot,qbittorrent:{baseUrl:'http://qb:8080/',sessionId:'syntheticSID'},fetchImpl:f.qbitFetch,verifyStagingRoot:async()=>({state:'verified_staging_root'}),verifyHandoffMounts:async()=>({state:'mounted_handoff_roots'})});
- assert.equal(completed.state,'handoff_prepared',JSON.stringify(completed));
- moves.close();moves=openPureMoveLedger(f.dbPath);
- const published=await publishPureMove({attemptId:selected.attemptId,ledger:moves,holdingRoot,importRoot,nowMs:NOW+2000,...(count>52?{renamePrepared:async(source,dest)=>{await rename(source,dest);throw Error('synthetic lost journal receipt')}}:{})});assert.equal(published.state,count>52?'held':'published_observed',JSON.stringify(published));
- const move=moves.getIntent(selected.attemptId),prefix=path.basename(move.manifest.holdingPath);
- const shokoFiles=move.manifest.files.map((file,i)=>({fileId:2000+i,anidbId:42,size:file.size,episodeIds:file.episodeIds,coverage:file.episodeIds.map(episodeId=>({episodeId,start:0,end:100})),sourcePaths:['/pure/'+prefix+'/'+file.name],releaseEvidence:'offline_identified',storageKey:'file-'+i}));
- const imported=await observePureMoveImport({move,target:{anidbId:42,episodeIds:f.requests.getRequest(f.requestId).episodeIds},shokoMount:{localRoot:importRoot,appRoot:'/pure'},readEpisode:async({episodeId})=>({state:'ok',complete:true,files:shokoFiles.filter(file=>file.episodeIds.includes(episodeId))})});
- assert.equal(imported.state,'shoko_files_identified',JSON.stringify(imported));assert.equal(imported.files.length,count);
- if(count>52)assert.equal(moves.recordContentPresent({attemptId:selected.attemptId,files:imported.files,nowMs:NOW+3000}).state,'content_present');
- const parts=shokoFiles.map(file=>({storageKey:file.storageKey,libraryId:102,readable:true}));
- for(const episodeId of f.requests.getRequest(f.requestId).episodeIds)assert.equal(evaluateExactAvailability({target:{anidbId:42,episodeId},publicLibraryIds:[102],shoko:{state:'ok',complete:true,files:shokoFiles},plex:{state:'ok',complete:true,parts}}).state,'available');
- for(const file of move.manifest.files)assert.equal((await readFile(path.join(importRoot,prefix,file.name))).length,file.size);
+ f.reopen();
+ assert.equal(f.acquisitions.getFilePlan(selected.attemptId).length,count);
  await f.run();assert.deepEqual(f.added,['pack']);assert.deepEqual(f.started,['pack']);
 });
 

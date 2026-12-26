@@ -7,7 +7,7 @@ import path from 'node:path';
 import {createAcquisitionStageProcessors} from '../src/acquisition/acquisition-stage-processors.mjs';
 import {openRequestLedger} from '../src/requests/request-ledger.mjs';
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
+import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 import {openAcquisitionRequestQueue,createAcquisitionPageWorker} from '../src/acquisition/acquisition-request-queue.mjs';
 import {openQualityInspectionRetry} from '../src/acquisition/quality-inspection-retry.mjs';
 import {openCandidateCheckCache} from '../src/acquisition/candidate-check-cache.mjs';

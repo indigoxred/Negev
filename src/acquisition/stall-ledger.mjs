@@ -153,11 +153,12 @@ export function stallLedger(db,{transact,hasTable,selection,canPark}) {
     return rows.map(p=>read(p.attempt_id));
   }
   function eligible(id,ms){
+    const checks = hasTable('native_completion_checks') ? 'native_completion_checks' : 'pure_move_completion_checks';
     const r=read(id);
-    if(!r || r.state==='replaced' || !live.get(id) || !hasTable('pure_move_completion_checks') ||
+    if(!r || r.state==='replaced' || !live.get(id) || !hasTable(checks) ||
        r.state==='watch' && (r.samples<2 || !(r.elapsedMs>=30*minute)) ||
        ms<r.last_ms || (r.state!=='stopping'&&ms-r.last_ms>5*minute))return null;
-    const c=db.prepare('SELECT * FROM pure_move_completion_checks WHERE attempt_id=?').get(id);
+    const c=db.prepare('SELECT * FROM '+checks+' WHERE attempt_id=?').get(id);
     if(c?.state!=='held'||c.reason!=='incomplete'||c.progress_bp!==0 ||
        !Number.isSafeInteger(c.checked_ms)||ms<c.checked_ms||ms-c.checked_ms>5*minute ||
        (c.transfer_state!=='stalled' && !(r.state==='stopping'&&c.transfer_state==='paused')))return null;

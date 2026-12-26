@@ -1,9 +1,5 @@
 FROM node:26-bookworm-slim
 
-# Bounded, local stream metadata inspection during private handoff.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && \
-    rm -rf /var/lib/apt/lists/* && ffprobe -version
-
 ENV NODE_ENV=production
 # Allow slow IPv4 image hosts to connect before Node tries the next address.
 ENV NODE_OPTIONS=--network-family-autoselection-attempt-timeout=2000

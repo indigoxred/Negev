@@ -1,9 +1,10 @@
+import { importVacant } from './import-destination.mjs';
 import path from 'node:path';
 import { lstat, readdir } from 'node:fs/promises';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
-import { stagingSavePath, validStagingSaveRoot } from './staging-save-path.mjs';
+import { deliveryPaths, storageMatches, stagingSavePath, validStagingSaveRoot } from './staging-save-path.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
@@ -28,7 +29,7 @@ export async function deletePrestartMismatchTorrent({ ledger, attemptId,
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000 ||
       typeof stagingRoot !== 'string' || !path.posix.isAbsolute(stagingRoot) ||
       stagingRoot === '/' || path.posix.normalize(stagingRoot) !== stagingRoot ||
-      /[\\\0\r\n]/.test(stagingRoot) || !validStagingSaveRoot(saveRoot) ||
+      /[\\\0\r\n]/.test(stagingRoot) || !(validStagingSaveRoot(saveRoot) || validStagingSaveRoot(saveRoot?.importPath)) ||
       typeof verifyStagingRoot !== 'function' ||
       (authorizeDelete !== undefined && typeof authorizeDelete !== 'function') ||
       typeof ledger?.getAttempt !== 'function' ||
@@ -50,8 +51,13 @@ export async function deletePrestartMismatchTorrent({ ledger, attemptId,
   }
   if (intent.status !== 'requested') return held('retirement_conflict');
   const savePath = stagingSavePath(hash, { saveRoot });
-  const leaf = path.posix.join(stagingRoot, hash);
+  const native = ledger.nativeDelivery?.(attemptId);
   const emptyLeaf = async () => {
+    if (native) return native.hash === hash && native.savePath === '/Shoko' && native.downloadPath === '' &&
+      await importVacant(stagingRoot,hash,ledger.getTorrentSelection(attemptId)?.files);
+    return emptyAt(path.posix.join(stagingRoot, hash));
+  };
+  const emptyAt = async leaf => {
     let before;
     try { before = await lstatImpl(leaf, { bigint: true }); }
     catch (error) { return error?.code === 'ENOENT'; }
@@ -94,14 +100,14 @@ export async function deletePrestartMismatchTorrent({ ledger, attemptId,
     const contentPath = torrent.content_path;
     if (torrent.category !== 'negev' || torrent.save_path !== savePath ||
         typeof contentPath !== 'string' ||
-        (contentPath !== savePath && !contentPath.startsWith(`${savePath}/`)) ||
+        ![savePath,native?.downloadPath].some(root => root && (contentPath===root || contentPath.startsWith(root+'/'))) ||
         path.posix.normalize(contentPath) !== contentPath ||
         /[\\\0\r\n]/.test(contentPath) ||
         torrent.auto_tmm !== false || torrent.force_start !== false ||
         torrent.state !== 'stoppedDL' || torrent.progress !== 0 ||
         torrent.downloaded !== 0 ||
         properties?.save_path !== savePath ||
-        !['', savePath].includes(properties?.download_path)) {
+        !storageMatches(deliveryPaths(hash,{saveRoot}),properties)) {
       return held('torrent_ownership_changed');
     }
   }

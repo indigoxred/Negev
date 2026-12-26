@@ -43,9 +43,6 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         [['retry', 'Retry now', 'Check this download again now? Every normal safety check runs again.']]),
       ['release', 'Release download', 'Release this download? Negev removes the stopped torrent from qBittorrent (no files are deleted) and frees its episodes so another release can be chosen.'],
     ];
-    if (stage === 'import_hold') return [
-      ['retry', 'Retry now', 'Check this import again now? Negev may read the files again.'],
-    ];
     return [];
   }
 
@@ -147,14 +144,9 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
       for (const item of page.items) {
         const row = element('div', undefined, 'request-row');
         row.classList.add('operational-review-row');
-        const label = item.reason === 'registry_no_matching_digest' && item.diagnostics?.nextDueMs
-          ? 'Waiting for AniDB registration · automatic retry scheduled'
-          : item.stage === 'release_rejected'
-          ? 'Downloaded file rejected' : item.stage === 'removal_hold' ? 'Download removal needs confirmation' : item.stage === 'start_hold'
-            ? 'Download start needs review' :
-            item.stage === 'completion_interrupted'
-              ? 'File check interrupted' : item.stage === 'shoko_rescan_hold'
-                ? 'Shoko import needs review' : 'Import held';
+        const label = item.stage === 'release_rejected' ? 'Release rejected'
+          : item.stage === 'removal_hold' ? 'Download removal needs confirmation'
+          : item.stage === 'start_hold' ? 'Download start needs review' : 'Download observation interrupted';
         const link=element('a',undefined,'text-link');link.href=requestRoute(item.requestId);
         link.append(titleLabel(item),element('span',`Request #${item.requestId}`,'request-number'));
         const copy=element('div');
@@ -164,44 +156,18 @@ export function createAdminController({ api, applyAdultVisibility, byId, element
         const actions = element('div', undefined, 'request-actions');
         if(!item.metadataHidden){const openTitle=element('a','View title →','text-link');openTitle.href=titleRoute(item.anidbId);actions.append(openTitle);}
         const options=reviewActionsFor(item.stage,item.reason);
-        if(item.diagnostics && !item.metadataHidden){
-          const {episodeId,episodeIds,fileNumber,checkedMs,stage,guidance,run,nextDueMs,canSearch}=item.diagnostics;
-          const target=episodeIds?.length ? 'AniDB episode '+episodeIds.join(', ') : episodeId ? 'AniDB episode '+episodeId : 'Attempt-level hold';
-          copy.append(element('small',`Attempt #${item.attemptId} · ${fileNumber?'File '+fileNumber+' · ':''}${target} · ${run} consecutive holds · ${nextDueMs ? 'Next check '+new Date(nextDueMs).toLocaleString() : 'No automatic retry'}`));
-          if(guidance)copy.append(element('small',`${stage==='prepared'?'Prepared privately':stage==='moving'?'Moving to private storage':'Publication pending'} · Last check ${new Date(checkedMs).toLocaleString()}. ${guidance}`));
-          const d=item.diagnostics;
-          if(d.bytes)copy.append(element('small',d.bytes.toLocaleString()+' bytes · '+(d.pinned?'Registered digest recorded':'No pinned registration')+' · '+d.claims+' active claims'));
-          if(d.confirmation)options.push(['replace','Review replacement',d.manual?'Reopen Manual Pick for episode '+episodeId+'? The member must choose a different verified release. The original stays private.':
-            'Request #'+item.requestId+', attempt #'+item.attemptId+', episode '+episodeId+'. Authorize one different verified Auto release? Negev will recheck availability, imports, the downloader and ownership. Only a verified alternative can take this claim. The old file remains private and will not be deleted.']);
-          if(canSearch) options.push(['alternative','Find replacement','Run Auto-Pick now? The original stays private. Its claim transfers only when a different release passes verification.']);
-        }
         for (const [action, label, prompt] of options) {
           const control = element('button', label, action === 'retry' ? 'primary' : 'quiet');
           control.type = 'button';
           control.addEventListener('click', async () => {
-            const preview=action==='replace' && !item.diagnostics.manual;
-            if (!preview && !window.confirm(prompt)) return;
+            if (!window.confirm(prompt)) return;
             const isCurrent = currentAdminSession();
             for (const button of actions.querySelectorAll('button')) button.disabled = true;
             try {
-              let confirmation=item.diagnostics?.confirmation;
-              if(preview){
-                control.textContent='Checking releases…';
-                const p=await api(`/api/admin/review/${item.attemptId}`,{
-                  method:'POST',body:JSON.stringify({stage:item.stage,action:'preview',confirmation})});
-                if(!isCurrent())return;
-                if(p?.state!=='preview'||!p.confirmation)throw Error('Release preview unavailable.');
-                control.textContent=label;
-                if(!window.confirm(`Request #${item.requestId} · attempt #${item.attemptId} · episode ${item.diagnostics.episodeId}\nIndexer ${p.indexerId} · ${p.seeders} reported seeders · ${p.bytes.toLocaleString()} bytes\nTorrent ${p.hash}\n\nAuthorize Auto-Pick for only this release? After fresh checks, the episode claim will transfer and the original file will stay private.`)){
-                  for(const button of actions.querySelectorAll('button'))button.disabled=false;
-                  return;
-                }
-                confirmation=p.confirmation;
-              }
               const result = await api(`/api/admin/review/${item.attemptId}`, {
-                method: 'POST', body: JSON.stringify({ stage: item.stage, action,...(action==='replace'?{confirmation}:{}) }) });
+                method: 'POST', body: JSON.stringify({ stage: item.stage, action }) });
               if (!isCurrent()) return;
-              message(result.state==='search_scheduled'&&item.diagnostics?.manual?'Manual Pick reopened. The original stays private.':result.state === 'search_scheduled' ? 'Replacement search scheduled. The existing file stays private.' : result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
+              message(result.state === 'removal_confirmed' ? 'Removal confirmed. Its episodes can be picked up again.' : result.state === 'released'
                 ? 'Download released. Its episodes can be picked up again. No media files were removed.'
                 : 'Retry scheduled. Negev will check this item again shortly.');
               void loadOperationalReview();

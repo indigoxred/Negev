@@ -1,6 +1,5 @@
 import { realpath } from 'node:fs/promises';
 import { verifyLocalStagingRoot } from './local-staging-root.mjs';
-import { ensureImportChild } from './ensure-import-child.mjs';
 import { verifyShokoSourceFolder } from './shoko-source-folder.mjs';
 
 // Account-server startup boundary. Configuration parsing rejects incomplete
@@ -9,13 +8,13 @@ import { verifyShokoSourceFolder } from './shoko-source-folder.mjs';
 // Disabled startup never touches the acquisition filesystem.
 export async function startAcquisitionRuntime({ config, service, sessionGate,
   shokoApiKey, ownershipGate = null,
-  verifyRoot = verifyLocalStagingRoot, ensureChild = ensureImportChild,
+  verifyRoot = verifyLocalStagingRoot,
   verifySource = verifyShokoSourceFolder,
   realpathImpl = realpath } = {}) {
   if (config?.acquisitionRuntime !== true) return null;
   const a = config.acquisition;
   if (!a || typeof service?.openAcquisitionWorkers !== 'function' ||
-      typeof verifyRoot !== 'function' || typeof ensureChild !== 'function' ||
+      typeof verifyRoot !== 'function' ||
       typeof verifySource !== 'function' ||
       typeof realpathImpl !== 'function') {
     throw new TypeError('Acquisition startup unavailable');
@@ -26,24 +25,14 @@ export async function startAcquisitionRuntime({ config, service, sessionGate,
   const runtime = service.openAcquisitionWorkers({
     qbBaseUrl: config.qbitSidecar?.baseUrl, sessionGate,
     stagingHostPath: a.stagingHostPath, qbitStagingRoot: a.qbitStagingRoot,
-    holdingRoot: a.holdingRoot,
-    importRoot: a.importRoot,
     shokoSourcePath: a.shokoSourcePath,
-    ...(a.pureMode ? { pureMode: true } : {}),
-    ...(a.publishedNameMaxBytes === undefined ? {} : { publishedNameMaxBytes: a.publishedNameMaxBytes }),
     verifyShokoSource,
     verifyStagingRoot: async () => {
       const source = await verifyShokoSource();
       if (source?.state !== 'verified_shoko_source') {
         return { state: 'held', reason: 'shoko_source_unverified' };
       }
-      const ready = await ensureChild({ holdingRoot: a.holdingRoot,
-        importRoot: a.importRoot });
-      return ready?.state === 'import_child_ready'
-        ? verifyRoot({ stagingRoot: a.stagingHostPath,
-          holdingRoot: a.holdingRoot, importRoot: a.importRoot,
-          ...(a.pureMode ? { writablePureMove: true } : {}) })
-        : { state: 'held', reason: 'import_child_unavailable' };
+      return verifyRoot({ stagingRoot: a.stagingHostPath });
     },
     realpathImpl, shokoProviderId: a.shokoProviderId,
     ...(ownershipGate ? { ownershipGate } : {}),

@@ -59,7 +59,7 @@ test('a running search allows media turns, retains wakes, and only advances a pe
   f.scheduler.wakeRequest(2);
   await f.fire(); await f.fire();
   assert.deepEqual(ids, [1]);
-  assert.deepEqual(f.calls, ['Completions', 'Publish']);
+  assert.deepEqual(f.calls, ['Completions', 'Starts']);
   const oldDue = f.due();
   search.resolve({ state: 'page', results: [{ requestId: 1, nextDueMs: f.now + 100_000 }] });
   await new Promise(r => setImmediate(r));

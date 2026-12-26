@@ -1,4 +1,3 @@
-import {settledRemnants} from './stall-import.mjs';
 import {createHash} from 'node:crypto';
 import { MAX_ACQUISITION_TARGETS } from '../acquisition/torrent-file-limits.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
@@ -17,7 +16,7 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0;
 // Shoko filters its full file collection before paging.
 export async function readShokoImportActivity({ baseUrl, apiKey,
   importRoot, managedFolderId, readSidecarTorrent, qbitImportSavePath,
-  target, getHandoff, getPureMove, verifyResidual, ownedSubtree = '',
+  target, getHandoff, getPureMove, ownedSubtree = '',
   withFingerprint = false, includeObservedPaths = false, settledManual = false, now = Date.now, fetchImpl = fetch,
   // Pure manifests can contain 500 selected files plus their directories.
   // Keep the existing hard inventory ceiling and conservative unknown state.
@@ -106,12 +105,10 @@ export async function readShokoImportActivity({ baseUrl, apiKey,
       }
       if (items.length !== total) return unavailable();
       const page = { Total: total, List: items };
-      const settled=target?.emptyRecovery && verifyResidual && withFingerprint ?
-        await settledRemnants({inventory,items,getPureMove,verifyResidual,ownedSubtree,target}):undefined;
       const attributed = target === undefined ? null :
         partitionOwnedPendingImports({ diskFiles: inventory.files,
           shokoPage: page, managedFolderId, getHandoff, getPureMove,
-          target, ownedSubtree, settled,
+          target, ownedSubtree,
           maxEntries: maxBaselineEntries, nowMs: now() });
       if (attributed?.state === 'held') return { state: 'busy',
         reason: attributed.reason };

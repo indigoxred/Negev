@@ -1,12 +1,11 @@
 import { requestRoute } from './consumer-route.mjs';
 
 const labels = {
-  import_identity_waiting:'Checking downloaded file', private_verification:'Verifying file',
+  import_identity_waiting:'Checking downloaded file',
   identifying:'Downloaded — awaiting episode identification',
   identification_review:'Downloaded — episode identification needs attention',
-  import_unverified:'Waiting for Plex verification', download_unverified:'Checking download',
+  import_unverified:'Waiting for Plex verification', transfer_interrupted:'Download interrupted', download_unverified:'Checking download',
   waiting_peers:'Waiting for peers', download_queued:'Download queued', download_paused:'Download paused',
-  verification_queued:'Queued for verification', publishing:'Publishing to library',
   downloading:'Downloading', release_preparing:'Preparing download', searching:'Searching',
   waiting_release:'Awaiting a suitable release', review_needed:'Needs review',
 };

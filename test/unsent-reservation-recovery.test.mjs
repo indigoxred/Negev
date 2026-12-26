@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';import test from 'node:test';import {Dat
 import {stoppedPack} from './helpers/stopped-pack.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {openAcquisitionPipeline} from '../src/acquisition/acquisition-pipeline.mjs';
-import {openHandoffLedger} from '../src/acquisition/handoff-ledger.mjs';
-import {openPureMoveLedger} from '../src/acquisition/pure-move-ledger.mjs';
+import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
+import {openPureMoveLedger} from './helpers/historical-pure-move-ledger.mjs';
 for(const mode of ['reserved-watch','reserved-manual','dispatch_unknown'])test('restart recovery admits only provably unsent work: '+mode,async t=>{
   let fixtureCleanup;const x=await stoppedPack({after:fn=>fixtureCleanup=fn},{priorityFailure:'none',reserve:false}),handoffs=openHandoffLedger(x.dbPath),moves=openPureMoveLedger(x.dbPath);
   const db=new DatabaseSync(x.dbPath);let pipeline,queue=openAcquisitionRequestQueue(x.dbPath);
