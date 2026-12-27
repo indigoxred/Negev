@@ -74,3 +74,16 @@ test('one provider discovery per bounded operation, still checks every filename'
   await run(1,{});
   assert.deepEqual([lists,checks],[2,25]);
 });
+
+test('204 keeps provider discovery for this pass, errors and another scope rediscover', async()=>{
+  let listings=0;
+  const scope={};
+  for(const [status,providerScope] of [[204,scope],[204,scope],[503,scope],[204,scope],[204,{}]]){
+    const response=await previewOfflineRelease({...base,providerScope,fetchImpl:async url=>{
+      if(url.pathname.endsWith('/Provider')){listings++;return Response.json([provider]);}
+      return new Response(null,{status});
+    }});
+    assert.equal(response.status,status);
+  }
+  assert.equal(listings,3);
+});

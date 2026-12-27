@@ -1,3 +1,4 @@
+import { decodePackComparison } from '../acquisition/pack-comparison.mjs';
 import { readManualRecovery } from './manual-recovery.mjs';
 import { pendingRecognitionSql, unreconciledAttemptSql } from '../acquisition/recognition-release-sql.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -471,7 +472,14 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const storageWait=['storage_low','storage_unavailable'].includes(requestCheck)||
         state==='torrent_stopped'&&db.prepare("SELECT 1 FROM sqlite_master WHERE name='start_checks'").get()&&
         db.prepare("SELECT 1 FROM start_checks c JOIN acquisition_attempts a ON a.id=c.attempt_id WHERE a.request_id=? AND c.state='held' AND c.reason IN ('storage_low','storage_unavailable') LIMIT 1").get(requestId);
-      return { state, targetCount: item.target_count,...(storageWait?{storageWait:true}:{}),
+      let comparison;
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_candidate_decisions'").get()) {
+        const row=db.prepare(`SELECT details_json FROM acquisition_candidate_decisions
+          WHERE request_id=? AND stage='submit' AND outcome='stopped_observed'
+          ORDER BY id DESC LIMIT 1`).get(requestId);
+        if(row) comparison=decodePackComparison(JSON.parse(row.details_json).slice(5));
+      }
+      return { state, targetCount: item.target_count,...(comparison?{comparison}:{}),...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
         ...(state==='saved' && requestCheck==='transfer_in_progress' &&

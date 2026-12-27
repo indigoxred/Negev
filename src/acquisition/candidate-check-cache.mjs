@@ -5,7 +5,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
 const packBudgetRevision = 'completed-pack-capacity-v2';
 const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
-const titleEvidenceRevision = 11;
+const titleEvidenceRevision = 12;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
@@ -87,7 +87,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         candidate.indexerId, candidate.guid
       ])).digest('hex') : null;
       const mismatch=stage==='inspection'&&(outcome==='release_title_mismatch'||details[3]===5);
-      const counts = details.slice(0, stage==='search'?46:mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
+      const counts = details.slice(0, stage==='search'?46:stage==='submit'?18:mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
       if(mismatch)counts.push(...inspectionCoordinates(candidate?.title),Number.isInteger(details[4])&&details[4]>=0&&details[4]<=12?details[4]:null);
       if(mismatch&&counts[5]>0&&counts[5]===counts[7]){
         const label=candidate?.title?.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,'')??'';

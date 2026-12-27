@@ -164,6 +164,7 @@ export function createAniDbTitleSource({ fetchImpl = fetch, now = Date.now,
       return Number.isSafeInteger(anidbId) && anidbId > 0
         ? index?.get(anidbId)?.englishTitle ?? null : null;
     },
+    aliases(anidbId) { return [...(index?.get(anidbId)?.aliases ?? [])]; },
     releaseQueries(anidbId) {
       return Number.isSafeInteger(anidbId) && anidbId > 0
         ? [...(index?.get(anidbId)?.releaseQueries ?? [])] : [];

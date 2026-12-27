@@ -1,3 +1,4 @@
+import { createSeasonReleaseReader } from '../catalogue/season-release-evidence.mjs';
 import { collectReplacementAbsence } from '../acquisition/collect-replacement-absence.mjs';
 import { createMediaReconciliation } from './media-reconciliation.mjs';
 import { loadIdentityInstallation } from '../availability/identity-installation.mjs';
@@ -648,6 +649,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           ? titleSource.releaseQueries(anidbId) : [];
       };
     releaseQueries.linkedNames = acquisitions.linkedNames;
+    releaseQueries.aliases = id => titleSource?.aliases?.(id) ?? [];
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       readSubscription: id=>requests.getReleaseControl(id,now())?.preference,
       takeFeedCandidates: (id,accept)=>requests.takeFeedCandidates(id,now(),accept)
@@ -733,6 +735,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       owns:input=>acquisitions.nativeSearchOwner(input),
       observe:fileId=>metadata.run(()=>readShokoOneFile({baseUrl:shokoBaseUrl,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
+    const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
+      fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
       offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
@@ -760,9 +764,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if (denied) return denied;
         }
         reportInspection(saved, true);
-        return { ...saved, cacheHit: true };
+        return seasonEvidence(candidate,{ ...saved, cacheHit: true },offlineCache);
       }
-      const providerScope = {};
+      const providerScope = offlineCache ?? {};
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
@@ -789,7 +793,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       });
       if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
       reportInspection(result, false);
-      return result;
+      return seasonEvidence(candidate,result,offlineCache);
     } : undefined;
     const historicalFor = target => ({ids:inventory.getObservedFileIds(target),mount:plex?.shokoMount});
     const readRequestCoverage = async (request) => {
