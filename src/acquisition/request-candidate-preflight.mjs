@@ -1,7 +1,7 @@
 import { selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
-import {continuousHint,planContinuous} from './continuous-cour.mjs';
+import {continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import { MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -112,8 +112,9 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const exactEpisodeIds=registeredEpisodeIds ?? (explicitEdition ? request.episodeIds : undefined);
   const requireRegistered = exactEpisodeIds?.length > 0;
   const courTrace={stop:1}; // not eligible for continuous numbering
-  const continuous = !firstQuery && !requireRegistered && offlineLookup && candidate?.title &&
-    continuousHint(request,detail,aliases,candidate.title,courTrace);
+  const continuous = !requireRegistered && offlineLookup && candidate?.title &&
+    (continuationHint(request,detail,aliases,candidate.title) ?? (!firstQuery &&
+    continuousHint(request,detail,aliases,candidate.title,courTrace)));
   const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null);
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&

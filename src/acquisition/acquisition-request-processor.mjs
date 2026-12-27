@@ -1,3 +1,4 @@
+import {continuationTitle} from './continuous-cour.mjs';
 import {installmentHint} from './captioned-installment.mjs';
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -379,6 +380,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           shortPackDetail ??= null;
         }
         if (checked.state === 'related_title_clear' ||
+            checked.reason==='related_installment_mismatch' && request.kind==='series' &&
+              typeof offlineLookup==='function' && related?.items?.filter(r=>r.relation?.toLowerCase()==='prequel').length===1 &&
+              continuationTitle(request.title,requestedAliases,item.title) ||
             checked.reason === 'related_installment_mismatch' && request.kind === 'series' && !request.monitorFuture &&
               typeof offlineLookup === 'function' && (canInspectMixedSeasonListing(titleEvidence) || installmentHint(titleEvidence.requestedTitle,item.title)) ||
             checked.reason === 'related_installment_mismatch' &&
@@ -489,6 +493,26 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         .digest('hex') : null;
     const saved = typeof candidateFingerprint === 'string' &&
       candidateFingerprint.length <= 3_400 ? candidateFingerprint.split(':') : [];
+    // A metadata hold happens before reservation. Resume the same finalist
+    // first only while the requested scope, competing offers and phase still
+    // agree. A cursor never supplies an episode map or download authority.
+    const retainFinalist=adaptive && requireReleasePolicy && !pinned && !request.monitorFuture &&
+      !control?.preference && !recovery && !boundChoices.size && !found.searchIncomplete;
+    const resumeKey=(phase,id)=>createHash('sha256').update(JSON.stringify([
+      'metadata-v1',requestId,request.anidbId,phase,id,missingIds.slice().sort((a,b)=>a-b),
+      [...currentById].map(([key,c])=>[key,c.title,c.size,c.seeders]).sort(([a],[b])=>a.localeCompare(b))
+    ])).digest('hex');
+    let recheck;
+    if(retainFinalist&&saved.length===2&&currentById.has(saved[1])){
+      const phase=[packFingerprint,uncertainPackFingerprint,fallbackFingerprint]
+        .find(p=>p&&resumeKey(p,saved[1])===saved[0]);
+      if(phase){
+        recheck=saved[1];
+        saved[0]=phase;
+        saved[1]=[...currentById.keys()].join(',')+'|';
+        candidateOffset=0;
+      }
+    }
     const knownPhase = (saved.length === 2 || saved.length === 3) &&
       (saved[0] === packFingerprint || saved[0] === fallbackFingerprint ||
         saved[0] === uncertainPackFingerprint);
@@ -576,6 +600,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       });
       order.splice(consumed.length,pending.length,...pending);
     }
+    if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
     const ordered = order.map((id) => currentById.get(id));
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
     // Save the actual inspected order or the offset would point at a different
@@ -1084,6 +1109,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return { ...held('release_preflight_unavailable'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
+    }
+    if(retainFinalist && outcome?.state==='held' && outcome.reason==='shoko_metadata_missing'){
+      const id=candidateId(selected.candidate);
+      return {...held(outcome.reason),nextCandidateOffset:0,
+        nextCandidateFingerprint:resumeKey(fingerprint,id)+':'+id};
     }
     // A replacement-only import fence is independent of first-time targets.
     // Yield one listing per paced claim. Never release a reservation, replay an

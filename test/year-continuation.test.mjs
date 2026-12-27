@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {previewRequestCandidate} from '../src/acquisition/request-candidate-preflight.mjs';
+const ids=[301318,301319,301320,301321,303382,303383,303384,303385,305259,305260];
+const base='Uma Musume Cinderella Gray';
+const detail=id=>{
+ const part=id===19419,n=part?10:13;
+ return {anidbId:id,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,nextPage:null,total:n,
+ title:'Uma Musume: Cinderella Gray'+(part?' (2025)':''),
+ episodes:Array.from({length:n},(_,i)=>({type:'Episode',number:i+1,title:'Episode '+(i+1),id:part?ids[i]:200001+i,airDate:part?'2025-10-01':'2025-04-01'}))};
+};
+function fixture(span='14-23',prefix='',from=14,to=23){
+ const files=Array.from({length:to-from+1},(_,i)=>({name:'[Demo] '+base+' - '+prefix+String(i+from).padStart(2,'0')+' [1080p].mkv',size:1000}));
+ const candidate={title:'[Demo] '+base+' '+span+' [1080p]',guid:'example',indexerId:5,size:files.length*1000};
+ return {requestId:4,candidate,readRequest:()=>({id:4,status:'held',kind:'series',anidbId:19419,monitorFuture:false,episodeIds:ids}),
+ loadDetail:async({anidbId})=>detail(anidbId),releaseQueries:async({anidbId})=>[detail(anidbId).title,detail(anidbId).title.replace('Uma Musume','Umamusume')],
+ readRelatedTitles:async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===19419?[{relation:'Prequel',title:detail(18829).title,anidbId:18829}]:[]}),
+ prepare:async()=>({state:'prepared_stopped',expected:{hash:'a'.repeat(40)},version:'v1',totalBytes:candidate.size,files}),
+ offlineLookup:async({filename})=>{
+ const n=+(filename.match(/(\d+)(?:v2)? \[/)?.[1]??0);
+ return {status:200,release:{ProviderName:'Offline Importer',ID:'offline://19419-'+ids[n>=14?n-14:n-1],OriginalFilename:filename,IsCorrupted:false,
+ CrossReferences:[{AnidbAnimeID:19419,AnidbEpisodeID:ids[n>=14?n-14:n-1],PercentageStart:0,PercentageEnd:100}]}};}};
+}
+for(const [span,prefix,first,last] of [['14-23','',14,23],['S01E14-E23','',14,23],['01-23','',1,23],['14','',14,14],['S01E14','S01E',14,14],['S01E14-E23','S01E',14,23]]){
+ test('verified second installment '+span+' files '+prefix,async()=>{
+ const r=await previewRequestCandidate(fixture(span,prefix,first,last));
+ assert.equal(r.state,'preflight',r.reason);
+ assert.deepEqual(r.episodeIds,ids.slice(0,last-13));
+ });
+}
+for(const [span,prefix] of [['S02E01-E10','S02E'],['Part 2 01-10',''],['Season 2 01-10','S02E']]){
+ test('local second installment '+span,async()=>{
+ const r=await previewRequestCandidate(fixture(span,prefix,1,10));
+ assert.equal(r.state,'preflight',r.reason);assert.deepEqual(r.episodeIds,ids);
+ });
+}
+test('shared first-part coordinates are not evidence of a restart',async()=>{
+ for(const span of ['01-10','S01E01-E10','S03E01-E10']){
+ const r=await previewRequestCandidate(fixture(span,'',1,10));
+ assert.equal(r.state,'held',span);}
+});
+import {stoppedPack} from './helpers/stopped-pack.mjs';
+import {submitMissingCandidate} from '../src/acquisition/submit-missing-candidate.mjs';
+for(const span of ['14-23','01-23','S02E01-E10']){
+ test('real reservation and mocked Start exclude the predecessor '+span, async t=>{
+ const local=span.startsWith('S02'), mixed=span==='01-23';
+ const opts=fixture(span,local?'S02E':'',local||mixed?1:14,local?10:23);
+ const names=(await opts.prepare()).files.map(f=>f.name);
+ const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:names.length,selected:[],reserve:false,
+ fileNames:names,priorityFailure:'none'});
+ const candidate={...x.candidate,title:opts.candidate.title,size:names.length*100};
+ const request={...opts.readRequest(),id:x.requestId,title:detail(19419).title};
+ const preview=await previewRequestCandidate({...opts,candidate,requestId:x.requestId,readRequest:()=>request,prepare:async()=>x.prepared});
+ assert.equal(preview.state,'preflight',preview.reason);
+ const result=await submitMissingCandidate({...opts,candidate,request,detail:detail(19419),
+ expectedHash:x.hash,searchQuery:preview.searchQuery,episodeIds:preview.episodeIds,plannedFiles:preview.files,
+ requireSeasonPartition:true,requireCompleteSeason:true,ledger:x.ledger,publicLibraryIds:[102],
+ readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+ prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+ Response.json([{...candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+ new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+ qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+ assert.equal(result.state,'stopped_observed',JSON.stringify(result));
+ x.useAttempt(result.attemptId);x.reopen();
+ const start=await x.start({loadDetail:opts.loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});
+ assert.equal(x.state.starts,1,JSON.stringify(start));
+ assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),names.slice(-10));
+ assert.deepEqual(preview.episodeIds,ids);
+ });
+}
+import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
+import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
+test('ambiguity and explicit contradictions never validate a second part',async()=>{
+ for(const bad of ['no relation','two','gap','duplicate','trailer','special','wrong title','opposing','incomplete','wrong season','unknown','timeout']){
+   const f=fixture(), prepared=await f.prepare(), rel=await f.readRelatedTitles({anidbId:19419});
+   if(bad==='two')rel.items.push({...rel.items[0],anidbId:999});
+   if(bad==='no relation')rel.items=[];
+   if(bad==='gap')prepared.files.splice(1,1);
+   if(bad==='duplicate')prepared.files[1]={...prepared.files[2]};
+   if(bad==='incomplete')f.loadDetail=async({anidbId})=>({...detail(anidbId),episodeCount:15});
+   if(['trailer','special','wrong title','wrong season'].includes(bad))
+     prepared.files[5].name=prepared.files[5].name.replace(base,{'trailer':base+' Trailer','special':base+' OVA','wrong title':'Another Story','wrong season':base+' S03'}[bad]);
+   if(bad==='opposing'||bad==='timeout'||bad==='unknown'){
+     const original=f.offlineLookup;
+     f.offlineLookup=async x=>{const r=await original(x);
+       if(!x.filename.includes(' - 17 '))return r;
+       if(bad==='opposing'){r.release.CrossReferences[0].AnidbAnimeID=18829;return r;}
+       return {status:bad==='timeout'?503:204};};
+   }
+   const r=await previewRequestCandidate({...f,prepare:async()=>prepared,
+     readRelatedTitles:async x=>x.anidbId===19419?rel:f.readRelatedTitles(x)});
+   assert.equal(r.state,'held',bad);
+ }
+});
+test('a different predecessor length, padded versions and airing residual single',async()=>{
+ const f=fixture('09-18','',9,18);
+ const original=f.loadDetail, prior=detail(18829), prepared=await f.prepare();
+ prior.total=8;prior.episodes.length=8;
+ f.loadDetail=async x=>x.anidbId===18829?prior:original(x);
+ f.releaseQueries=async({anidbId})=>[anidbId===18829?'North Star':'North Star Part 2'];
+ prior.title='North Star';
+ f.readRelatedTitles=async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===18829?[]:[{anidbId:18829,title:prior.title,relation:'Prequel'}]});
+ const read=f.offlineLookup;
+ f.offlineLookup=async({filename})=>{const r=await read({filename:filename.replace(/(\d+)v2/,(_,n)=>String(+n+5))});r.release.OriginalFilename=filename;return r;};
+ f.candidate.title='[Demo] North Star 009-018 [1080p]';
+ prepared.files.forEach((x,i)=>x.name='[Demo] North Star - '+String(i+9).padStart(3,'0')+'v2 [1080p].mkv');
+ f.loadDetail=async x=>x.anidbId===18829?prior:{...await original(x),title:'North Star Part 2'};
+ let result=await previewRequestCandidate(f);
+ assert.equal(result.state,'preflight',result.reason);assert.deepEqual(result.episodeIds,ids);
+ f.candidate.title='[Demo] North Star - 018v2 [1080p]';f.candidate.size=1000;
+ prepared.files=prepared.files.slice(-1);prepared.totalBytes=1000;f.prepare=async()=>prepared;
+ const request=f.readRequest(); f.readRequest=()=>({...request,episodeIds:[ids[9]],monitorFuture:true});
+ result=await previewRequestCandidate(f);
+ assert.equal(result.state,'preflight',result.reason);assert.deepEqual(result.episodeIds,[ids[9]]);
+});
+test('89 hits preserve a verifiable continuation in the first 50 and normal worker selection',async()=>{
+ const f=fixture(), request={...f.readRequest(),title:detail(19419).title};
+ const item={...f.candidate,seeders:12,evidence:'unverified'};
+ const items=[...Array.from({length:88},(_,i)=>({...item,guid:'p'+i,title:'[Team'+i+'] '+base+' 01-10 [1080p]',seeders:80})),item];
+ const loadDetail=async x=>({...await f.loadDetail(x),airDate:'2025-10-01',endDate:'2025-12-30',episodeCount:x.anidbId===19419?10:13});
+ const discover=createRequestCandidateDiscovery({...f,loadDetail,readRequest:()=>request,pause:async()=>{},today:()=> '2026-12-28',
+   searchReleases:async({query})=>({state:'candidates',items:query.includes('Umamusume')?items.slice(50):items.slice(0,50)})});
+ const page=await discover({requestId:4,searchTargetEpisodeId:ids[0]});
+ assert.equal(page.state,"candidates",JSON.stringify(page).slice(0,140));assert.equal(page.items.length,50);
+ assert.ok(page.items.some(x=>x.guid===item.guid));
+ let submitted;
+ const worker=createAcquisitionRequestProcessor({...f,readRequest:()=>request,loadDetail,
+   discoverCandidates:discover,requireReleasePolicy:true,preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
+   previewCandidate:async x=>previewRequestCandidate({...f,...x,loadDetail,prepare:x.candidate.guid===item.guid?f.prepare:fixture('01-10','',1,10).prepare}),
+   submitCandidate:async x=>{submitted=x;return {state:'stopped_observed',attemptId:1};}});
+ let r;for(let pass=1;pass<=40&&!submitted;pass++)r=await worker({requestId:4,pass,candidateFingerprint:r?.nextCandidateFingerprint,candidateOffset:r?.nextCandidateOffset});assert.equal(r.state,'stopped_observed',r.reason);assert.equal(submitted.candidate.guid,item.guid);assert.deepEqual(submitted.episodeIds,ids);
+});

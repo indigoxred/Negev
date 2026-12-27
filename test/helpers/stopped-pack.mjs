@@ -18,16 +18,16 @@ export function encode(value) {
     .flatMap(key => [encode(key), encode(value[key])]), Buffer.from('e')]);
 }
 
-export async function stoppedPack(t, { count = 2, selected = [2], priorityFailure = 'before',
+export async function stoppedPack(t, { anidbId = 42, episodeIds, count = 2, selected = [2], priorityFailure = 'before',
   exactSingle = false, fileNames, singleName, monitorFuture=false, reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-stopped-pack-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
-  const ids = Array.from({ length: count }, (_, i) => 1001 + i);
+  const ids = episodeIds ?? Array.from({ length: count }, (_, i) => 1001 + i);
   const saved = requests.submit({ requesterId: 1, requestKey: 'season', nowMs: 100,
-    intent: { state: 'ready', anidbId: 42, kind: 'series', monitorFuture, episodeIds: ids } });
+    intent: { state: 'ready', anidbId, kind: 'series', monitorFuture, episodeIds: ids } });
   let ledger = openAcquisitionLedger(dbPath);
-  const files = ids.map((id, index) => ({ index, name: fileNames?.[index] ?? singleName ?? `Example - ${String(index + 1).padStart(2, '0')}.mkv`,
+  const files = Array.from({ length: count }, (_, index) => ({ index, name: fileNames?.[index] ?? singleName ?? `Example - ${String(index + 1).padStart(2, '0')}.mkv`,
     size: 100, priority: 1, progress: 0 }));
   for (const extra of [...additionalFiles,...bonusFiles]) files.push({index:files.length,name:extra.name,size:extra.size,priority:1,progress:0});
   const info = exactSingle ? { name:files[0].name, length:100, 'piece length':16384,
@@ -76,10 +76,10 @@ export async function stoppedPack(t, { count = 2, selected = [2], priorityFailur
   };
   const authorizeRequest = async () => state.ownerAllowed
     ? { state: 'authorized', restricted: false } : { state: 'held', reason: 'account_access_changed' };
-  const evidence = async ({ episodeIds }) => ({ anidbId: 42, episodeIds, observedAtMs: state.clock,
+  const evidence = async ({ episodeIds }) => ({ anidbId, episodeIds, observedAtMs: state.clock,
     shoko: { state: 'ok', complete: true, files: [] },
     plex: { state: 'ok', complete: true, sourceVerified: true, libraryIds: [102], parts: [] },
-    importFence: { state: 'settled', anidbId: 42, episodeIds,
+    importFence: { state: 'settled', anidbId, episodeIds,
       beforeObservedAtMs: state.clock, afterObservedAtMs: state.clock } });
   const verifyStagingRoot = async () => state.mountReady
     ? { state: 'verified_staging_root' } : { state: 'held', reason: 'staging_root_unverified' };
@@ -88,7 +88,7 @@ export async function stoppedPack(t, { count = 2, selected = [2], priorityFailur
     form: buildStoppedTorrentAddForm({ torrentBytes: bytes, savePath, category: 'negev' }) };
   t.after(async () => { ledger.close(); requests.close(); await rm(root, { recursive: true, force: true }); });
   const context = { root, dbPath, requests, ids, files, selectedFiles, state, torrent, hash,
-    bytes, candidate, prepared, fetchImpl, authorizeRequest, verifyStagingRoot, saveRoot,
+    bytes, candidate, prepared, evidence, fetchImpl, authorizeRequest, verifyStagingRoot, saveRoot,
     requestId: saved.requestId,
     get attemptId() { return attemptId; },
     useAttempt(id) { attemptId = id; },

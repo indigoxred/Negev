@@ -1,3 +1,4 @@
+import {assessRelease} from './release-preference.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import {subtitleAssociatedWithVideo,exclusiveSubtitleNames} from './exclusive-subtitle-names.mjs';
 import {basename} from 'node:path/posix';
@@ -108,7 +109,67 @@ export function continuousHint(request,detail,aliases,label,trace){
   return {...pos,label,names,year:match[2],part:Number(match[3]),title:match[0],group};
 }
 
+// A title alone is never a mapping. These coordinates only admit a descriptor
+// to the same ancestry and filename checks at preview, reservation and Start.
+function numberedLabel(text) {
+  const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:(?:s(0?[12])e)|(?:part|cour|season)[ ._-]*0?(2)[ ._-]+(?:e)?)?(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
+  if(!m||!+m[4]||m[5]&&+m[5]<=+m[4]||[...m[6].matchAll(/\[([^\]]+)\]/g)].some(x=>!metadata(x[1])))return;
+  return {stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:Number(m[2]??m[3]??0)};
+}
+const second=/^(.+?)(?:\s+\(((?:19|20)\d{2})\)|[ :.-]+(?:(?:Season|Part|Cour)[ .-]*(?:2|II)|2nd (?:Season|Cour)))$/i;
+export function continuationTitle(title,aliases,label) {
+  const pos=numberedLabel(label);
+  if(!pos || pos.end-pos.episode>=50)return;
+  const names=[title,...aliases].filter(t=>typeof t==='string').map(t=>second.exec(t)).filter(Boolean);
+  const stems=names.map(m=>words(m[1]));
+  if(!stems.includes(pos.stem))return;
+  return {...pos,stems,year:names.find(m=>m[2])?.[2]};
+}
+export function continuationHint(request,detail,aliases,label) {
+  if(request.kind!=='series'||request.linkedExtraWork||!['TV Series','TV'].includes(detail.format))return;
+  const pos=continuationTitle(detail.title,aliases,label);
+  if(!pos)return;
+  const local=pos.season===2;
+  if(!local&&pos.end<=regular(detail).length)return;
+  return {...pos,local,season:local?2:1,part:2,label,title:detail.title,numbered:true};
+}
+
+// Preserve one candidate for each alternate coordinate system where a
+// crowded page only shows the predecessor. Never infer eligibility here.
+export function retainContinuation(page,pool,window,indexerId) {
+  if(!window?.titles?.some(t=>typeof t==='string'&&second.test(t))||page.length<4)return;
+  const scoped=x=>indexerId===undefined||x.indexerId===indexerId;
+  const slots=page.flatMap((x,i)=>scoped(x)?[i]:[]);
+  if(slots.length<4)return;
+  const count=window.count;
+  const kind=x=>{
+    if(!scoped(x)||!assessRelease(x).eligible)return;
+    const p=continuationTitle('',window.titles,x.title);
+    if(!p||p.end===p.episode)return;
+    if(p.season===2)return p.episode===1&&p.end===count?'restart':undefined;
+    if(p.end>count&&(p.end-p.episode+1===count||p.episode===1))return 'continuous';
+  };
+  const seen=new Set(page.map(kind));
+  for(const x of pool){
+    const type=kind(x);
+    if(!type||seen.has(type))continue;
+    const i=slots.findLast(i=>i!==slots[0]&&!kind(page[i])&&
+      (!page[i].fullRangeHint||slots.some(j=>j!==i&&page[j].fullRangeHint&&!kind(page[j]))) &&
+      assessRelease(page[i]).resolution<=assessRelease(x).resolution);
+    if(i===undefined)continue;
+    page[i]=x;
+    seen.add(type);
+    if(seen.has('restart')&&seen.has('continuous'))break;
+  }
+}
+
 function fileCoordinate(filename,hint){
+  if(hint.numbered){
+    const pos=numberedLabel(filename.replace(/\.[^.]+$/,''));
+    if(pos && pos.episode===pos.end && hint.stems.includes(pos.stem) &&
+        (!pos.season||pos.season===hint.season))return {...pos,stem:hint.stem,season:hint.season};
+    return;
+  }
   const plain=coordinate(filename,undefined,hint.names);
   if(plain || !hint.group)return plain;
   // Dotted names can include an episode caption before technical tags.
@@ -132,7 +193,7 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
   const rows=new Map(), subtitles=[], paths=new Set();
   const plainFolder=hint.label.replace(/^\[[^\]]+\]\s*/,'').replace(/\s+\[([^\]]+)\]$/, (tag,t)=>metadata(t)?'':tag);
   const count=hint.end-hint.episode+1;
-  if(hint.end-offset>current.length||hint.episode<=offset)return invalid;
+  if(hint.end-offset>current.length||(hint.episode<=offset&&!(hint.numbered&&hint.episode===1&&hint.end===offset+current.length)))return invalid;
   for(const file of prepared.files){
     const kind=torrentFileKind(file?.name);
     if(!['video','subtitle','passive'].includes(kind)||!validTorrentFileSize(kind,file.size)||
@@ -147,6 +208,7 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
     const pos=fileCoordinate(name,hint);
     if(pos?.stem!==hint.stem||pos.localPart||pos.season!==hint.season||
        pos.episode<hint.episode||pos.episode>hint.end||rows.has(pos.episode))return invalid;
+    if(pos.episode<=offset){rows.set(pos.episode,{name:file.name,episodeIds:[]});continue;}
     const target=current[pos.episode-offset-1];
     if(!target?.airDate || /\b(?:recap|summary|unaired)\b/i.test(target.title) ||
         pos.episodeTitle && pos.episodeTitle!==words(target.title??''))return invalid;
@@ -172,7 +234,7 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
   }
   if(!plannedFiles.length)return invalid;
   return {state:'planned_targets',episodeIds:plannedFiles.flatMap(f=>f.episodeIds),plannedFiles,
-    completeSeason:rows.size===current.length,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
+    ...(hint.numbered?{verifiedStems:hint.stems}:{}),completeSeason:hint.end===offset+current.length&&hint.episode<=offset+1,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
 }
 
 export async function planContinuous({hint,readCourHistory,request,detail,prepared,related,readRelatedTitles,
@@ -193,6 +255,8 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
   let id=request.anidbId,offset=0,rows=regular(detail);
   if(!ordered(rows)||!request.episodeIds.every(id=>rows.some(e=>e.id===id)))return mismatch;
   const partitions=[rows];
+  if(hint.numbered && (detail.complete!==true || detail.nextPage!=null ||
+      (detail.episodeCount!=null&&detail.episodeCount!==rows.length)))return mismatch;
   const current=rows,seen=new Set([id]);
   for(let part=hint.part-1;part>=1;part--){
     if(related?.state!=='related_titles'||related.anidbId!==id||!Array.isArray(related.items))return unavailable;
@@ -209,17 +273,31 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
       names=[d.title,prior[0].title,...(prior[0].aliases??[]),...await releaseQueries({anidbId:id})];
       if(part>1)related=await readRelatedTitles({anidbId:id,includeIndirect:false});
     }catch{return unavailable;}
-    const sameFamily=names.some(name=>{
+    if(hint.numbered){
+      if(!names.some(n=>typeof n==='string'&&words(n)===hint.stem)||
+          hint.year&&!rows[0].airDate?.startsWith(hint.year+'-'))return mismatch;
+      let ancestry;
+      try{ancestry=await readRelatedTitles({anidbId:id,includeIndirect:false});}catch{return unavailable;}
+      if(ancestry?.state!=='related_titles'||ancestry.anidbId!==id||!Array.isArray(ancestry.items))return unavailable;
+      if(ancestry.items.some(r=>r.relation?.toLowerCase()==='prequel'))return mismatch;
+    }
+    const sameFamily=hint.numbered || names.some(name=>{
       const m=cour.exec(name)??(part===1&&/^(.+?)\s+\(((?:19|20)\d\d)\)$/u.exec(name));
       return m&&m[2]===hint.year&&Number(m[3]??1)===part&&words(m[1])===hint.stem;
     });
     const season=catalogueSeasonForPartition(d.title,names,{items:[]});
-    if(names.some(n=>cour.test(n)&&cour.exec(n)[2]!==hint.year)||!sameFamily||(part===1||season!==null)&&season!==hint.season)return mismatch;
+    if(hint.numbered){
+      if(season!==null&&season!==1||names.some(n=>second.test(n)&&!second.exec(n)[2]))return mismatch;
+    }else if(names.some(n=>cour.test(n)&&cour.exec(n)[2]!==hint.year)||!sameFamily||
+        (part===1||season!==null)&&season!==hint.season)return mismatch;
     const before=regular(d);
+    if(hint.numbered && (d.episodeCount!=null&&d.episodeCount!==before.length ||
+        before.some(e=>current.some(x=>x.id===e.id))))return mismatch;
     if(!ordered(before)||!before.at(-1).airDate||!rows[0].airDate||
         before.at(-1).airDate>=rows[0].airDate)return mismatch;
     partitions.push(before);offset+=before.length;rows=before;
   }
+  if(hint.local)offset=0;
   if(hint.end)return rangePlan({hint,prepared,current,offset,request,offlineLookup,offlineCache,maxElapsedMs});
   const target=current.find(e=>e.number===hint.episode-(hint.localPart?0:offset));
   if(!target||!target.airDate||!request.episodeIds.includes(target.id)||/\b(?:recap|summary|unaired)\b/i.test(target.title))return mismatch;

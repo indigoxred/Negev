@@ -1,7 +1,7 @@
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
-import {continuousHint,planContinuous} from './continuous-cour.mjs';
+import {continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
 import {captionedInstallment} from './captioned-installment.mjs';
 import {checkParkedChain} from './stall-observation.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
@@ -140,7 +140,7 @@ export async function startStoppedCandidate(options) {
     const firstStart = !ledger.getStart?.(attemptId);
     const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
     if(captionLabel && firstStart){
-      const hint=continuousHint(request,detail,requestedAliases,captionLabel);
+      const hint=continuationHint(request,detail,requestedAliases,captionLabel) ?? continuousHint(request,detail,requestedAliases,captionLabel);
       const plan=hint ? await planContinuous({hint,request:{...request,episodeIds:attempt.episodeIds},detail,
         prepared:selection,related,readRelatedTitles,loadDetail,releaseQueries,offlineLookup,
         readCourHistory:(id,ids)=>ledger.courHistory?.(request.id,id,ids,publicLibraryIds,now())}) : await captionedInstallment({request:{...request,episodeIds:attempt.episodeIds},detail,

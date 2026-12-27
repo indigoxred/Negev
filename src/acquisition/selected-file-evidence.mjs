@@ -63,6 +63,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     if (!partition && suffix!==null && (suffix===0 || suffix!==(season || stated || 1))) return 'related_installment_mismatch';
     const linked = installment && (installment===(season || stated || 1) || partition);
     if (linked && stems.has(key(base(plain)))) continue;
+    if (partition?.verifiedStems?.some(t=>key(t)===normalized)) continue;
     if (relatives.has(normalized) && !linked) return 'related_installment_mismatch';
     // Allow a contiguous descriptive abbreviation of the requested title,
     // never a longer title that merely starts with the requested name.
