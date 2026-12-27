@@ -10,6 +10,9 @@ import { completeFilmComponentGroups, filmComponent, numberedFilmCollection } fr
 
 const held = (reason) => ({ state: 'held', reason });
 export const MAX_VIDEO_BYTES = 64 * 1024 ** 3;
+// Descriptor safety and selected payload are bounded independently. Only
+// real, distinct regular coordinates of a completed series earn headroom.
+export const packByteLimit = count => Math.max(64, Math.min(256, 3 * count)) * 1024 ** 3;
 const confirmedStandaloneSpecial = Symbol('confirmedStandaloneSpecial');
 
 export const hasExactRegularTarget = (detail, request) =>
@@ -489,7 +492,10 @@ export function planTorrentTargets({ request, detail, prepared,
     }
   }
   if (videos.length < 1 || videos.length > MAX_ACQUISITION_VIDEOS ||
-      !Number.isSafeInteger(totalBytes) || totalBytes > MAX_VIDEO_BYTES) {
+      !Number.isSafeInteger(totalBytes) || videos.some(file=>file.size>MAX_VIDEO_BYTES) ||
+      (totalBytes > MAX_VIDEO_BYTES && (request.kind!=='series' ||
+        inferReleaseState({...detail,today}).state!=='completed' ||
+        totalBytes>packByteLimit(regular.length)))) {
     return held('video_budget_exceeded');
   }
   if (hasExactRegularTarget(detail, request)) {
@@ -612,6 +618,13 @@ export function planTorrentTargets({ request, detail, prepared,
     plannedFiles.push({ name: file.name, size: file.size, episodeIds: ids });
   }
   if (plannedFiles.length === 0) return held('no_requested_video');
+  if (totalBytes > MAX_VIDEO_BYTES) {
+    const count = ids => new Set(regular.filter(e=>ids.has(e.id)).map(e=>e.id)).size;
+    if (totalBytes > packByteLimit(count(mappedTargets)) ||
+        plannedFiles.reduce((n,f)=>n+f.size,0) > packByteLimit(count(targets))) {
+      return held('video_budget_exceeded');
+    }
+  }
   const excludedSubtitleNames = exclusiveSubtitleNames(prepared.files, excludedVideoNames,
     plannedFiles.map(file => file.name));
   return { state: 'planned_targets',

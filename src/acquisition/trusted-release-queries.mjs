@@ -71,6 +71,21 @@ export function courHints(title,aliases) {
     .map(q=>q.replace(suffix,'')).filter(q=>q.length>=12 && /\S+\s+\S+/u.test(q)).slice(0,2);
 }
 
+// These extra canonical searches only retrieve candidates. Use a real
+// complete sequence and never infer a count or year from an indexer.
+export function seasonSearchHints(detail) {
+  const title=trustedReleaseQueries(detail.title)[0];
+  if(!title || title!==detail.title || !['TV','TV Series'].includes(detail.format))return [];
+  const rows=detail.episodes.filter(e=>e.type==='Episode'), n=rows.length;
+  if(n<2 || n>9999 || (detail.episodeCount??n)!==n ||
+    new Set(rows.map(e=>e.number)).size!==n ||
+    rows.some(e=>!Number.isSafeInteger(e.number)||e.number<1||e.number>n))return [];
+  const last=String(n).padStart(2,'0');
+  const year=/^(?:19|20)\d{2}\b/.exec(detail.airDate)?.[0];
+  return [year&&!title.includes(year)?title+' '+year:null,title+' 01-'+last,title+' '+last]
+    .filter(q=>q && q.length<=120);
+}
+
 export function trustedPackQueries(title, aliases = [], { saved = false } = {}) {
   const queries = trustedReleaseQueries(title, aliases);
   const batches = queries.map(query => `${query} batch`)

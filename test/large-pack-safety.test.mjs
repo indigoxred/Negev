@@ -57,3 +57,13 @@ test('bounded preview aborts the outstanding provider read and stops on outage',
   assert.equal(aborted,timeout);assert.equal(calls,1);assert.notEqual(result.shokoPreview,'exact');
  }
 });
+test('a 145.5 GiB season scales by distinct regular coordinates, with an independent selected limit',()=>{
+ const f=make(74);
+ for(const file of f.prepared.files)file.size=Math.floor(145.5*2**30/74);
+ assert.equal(planTorrentTargets(f).plannedFiles?.length,74);
+ f.request.episodeIds=[1001];
+ assert.equal(planTorrentTargets(f).plannedFiles?.length,1);
+ f.request.episodeIds=[1001,1002];
+ for(const file of f.prepared.files.slice(0,2))file.size=34*2**30;
+ assert.equal(planTorrentTargets(f).reason,'video_budget_exceeded');
+});

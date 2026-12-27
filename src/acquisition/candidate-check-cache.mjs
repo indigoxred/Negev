@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
-const packBudgetRevision = 'completed-pack-capacity-v1';
+const packBudgetRevision = 'completed-pack-capacity-v2';
 const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
 const titleEvidenceRevision = 11;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';

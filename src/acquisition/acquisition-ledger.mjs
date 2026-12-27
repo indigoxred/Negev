@@ -200,6 +200,11 @@ export function openAcquisitionLedger(dbPath) {
       attempt_id INTEGER PRIMARY KEY REFERENCES native_deliveries(attempt_id),
       observed_ms INTEGER NOT NULL CHECK(observed_ms>=0)
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS native_search_misses (
+      file_id INTEGER PRIMARY KEY, location_id INTEGER NOT NULL,
+      attempt_id INTEGER NOT NULL REFERENCES native_deliveries(attempt_id) ON DELETE CASCADE,
+      file_name TEXT NOT NULL, observed_ms INTEGER NOT NULL, completed_ms INTEGER NOT NULL
+    ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_starts (
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id),
       torrent_hash TEXT NOT NULL,
@@ -800,6 +805,51 @@ export function openAcquisitionLedger(dbPath) {
     }});
   return {
     ...stalls.api,
+    forgetSearchMiss(id){
+      if(db.prepare('SELECT 1 FROM native_search_misses WHERE file_id=?').get(id))
+        db.prepare('DELETE FROM native_search_misses WHERE file_id=?').run(id);
+    },
+    rememberSearchMiss({id,location,name,size,at,end}) {
+      // An import can race the next qBit status tick. Require a unique
+      // started delivery here and its completion receipt before any use.
+      const matches=db.prepare(`SELECT d.attempt_id FROM native_deliveries d
+        JOIN acquisition_starts s ON s.attempt_id=d.attempt_id AND s.torrent_hash=d.torrent_hash
+        JOIN acquisition_attempts a ON a.id=d.attempt_id AND a.torrent_hash=d.torrent_hash
+        JOIN acquisition_file_plans p ON p.attempt_id=d.attempt_id
+        LEFT JOIN native_completions n ON n.attempt_id=d.attempt_id
+        WHERE s.created_ms<=? AND d.save_path='/Shoko' AND p.file_name=? AND p.file_size=?
+          AND (n.observed_ms IS NULL OR n.observed_ms>=?) LIMIT 2`).all(at,name,size,at-300000);
+      if(matches.length!==1)return;
+      db.prepare('DELETE FROM native_search_misses WHERE completed_ms<?').run(end-30*86400000);
+      db.prepare('INSERT OR IGNORE INTO native_search_misses VALUES(?,?,?,?,?,?)')
+        .run(id,location,matches[0].attempt_id,name,at,end);
+    },
+    searchMisses({anidbId,torrentHash},nowMs) {
+      if(!validHash(torrentHash)||!validId(anidbId))return [];
+      return db.prepare(`SELECT m.file_id id,m.location_id location,m.file_name name,
+        m.observed_ms at,m.completed_ms end FROM native_search_misses m
+        JOIN acquisition_attempts a ON a.id=m.attempt_id
+        JOIN native_completions n ON n.attempt_id=m.attempt_id
+        WHERE a.anidb_id=? AND a.torrent_hash=? AND m.completed_ms BETWEEN ? AND ?
+        ORDER BY m.completed_ms DESC LIMIT 128`).all(anidbId,torrentHash.toLowerCase(),nowMs-30*86400000,nowMs);
+    },
+    // Match only the original native delivery, independently of mirror GUID.
+    nativeSearchOwner({anidbId,torrentHash,file,at}) {
+      if(!validHash(torrentHash)||!validId(anidbId)||!validTime(at))return false;
+      const rows=db.prepare(`SELECT a.id,a.anidb_id,a.torrent_hash,p.episode_key
+        FROM acquisition_file_plans p JOIN acquisition_attempts a ON a.id=p.attempt_id
+        JOIN native_deliveries d ON d.attempt_id=a.id AND d.torrent_hash=a.torrent_hash
+        JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=a.torrent_hash
+        JOIN native_completions n ON n.attempt_id=a.id
+        WHERE p.file_name=? AND p.file_size=? AND d.save_path='/Shoko'
+          AND a.status='torrent_observed' AND s.created_ms<=? AND n.observed_ms>=?
+          AND n.observed_ms>=s.created_ms
+        LIMIT 2`).all(file.name,file.size,at,at-300000);
+      if(rows.length!==1 || rows[0].anidb_id!==anidbId ||
+          rows[0].torrent_hash!==torrentHash.toLowerCase())return false;
+      const ids=readPlanFile(rows[0]).episodeIds;
+      return ids.length===file.episodeIds.length && ids.every(id=>file.episodeIds.includes(id));
+    },
     // A saved plan alone is insufficient. Tie each previous publication
     // to its own current, authorized public proof and Shoko file.
     courHistory(requestId,anidbId,ids,libraries,ms){

@@ -83,7 +83,9 @@ export async function readShokoOneFile({ baseUrl, apiKey, fileId,
       Number.isSafeInteger(raw.Size) && raw.Size > 0 && typeof raw.IsIgnored === 'boolean' &&
       Array.isArray(raw.SeriesIDs) && item.pairs.length <= 100 &&
       matchingShokoReleaseReferences(raw.Release, item.pairs) !== null;
-    return item?.fileId === fileId ? { state: 'file', item, ...(includePaths?{observedPaths}:{}) ,
+    return item?.fileId === fileId ? { state: 'file', item, ...(includePaths?{observedPaths,unlinkedSource:item.state==='provisional' && raw.IsIgnored===false &&
+        raw.Locations?.length===1 && raw.SeriesIDs?.length===0 && !raw.Release &&
+        (raw.MetadataCrossReferences===undefined || raw.MetadataCrossReferences?.length===0) ? {size:raw.Size,locationId:raw.Locations[0].ID} : null}:{}) ,
       ...(explicitLinks ? { explicitLinks: true } : {}),
       ...(metadataHint ? { metadataHint } : {}) } : { state: 'unavailable' };
   } catch { return { state: 'unavailable' }; }

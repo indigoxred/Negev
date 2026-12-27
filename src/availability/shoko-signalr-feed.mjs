@@ -59,6 +59,11 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
         .catch(flagConsumerFailure);
     } catch { flagConsumerFailure(); }
   }]));
+  if (typeof consumer.releaseSearch==='function') handlers.set('release:search.completed',event=>{
+    if (!stopping && ready) {
+      try { consumer.releaseSearch(event); } catch { /* advisory only */ }
+    }
+  });
   for (const [target, handler] of handlers) connection.on(target, handler);
   const bounded = (operation, cancellable = true) => {
     let timer, abort;
@@ -100,6 +105,10 @@ export async function startShokoSignalRFeed({ baseUrl, apiKey, consumer,
     const joined = await bounded(() => connection.invoke('feed.list_joined'));
     if (!Array.isArray(joined) || !joined.includes('file')) {
       throw new Error('Shoko file feed unavailable');
+    }
+    if (typeof consumer.releaseSearch==='function') {
+      // Optional: never delay readiness or disconnect the ordinary file feed.
+      void Promise.resolve().then(()=>connection.invoke('feed.join_single','release',null)).catch(()=>{});
     }
   };
   connection.onreconnecting(() => {

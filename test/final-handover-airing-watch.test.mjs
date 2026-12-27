@@ -43,10 +43,26 @@ for(const paused of [false,true])test('eleven aired, three held and a new episod
       const {attemptId}=a.reserve({requestId,candidate,episodeIds,nowMs:110});
       a.bindPreparedTorrent({attemptId,candidate,hash,nowMs:111});
       const delivery={hash,savePath:'/Shoko',downloadPath:''};
+      const file={name:'Example - '+number+'.mkv',size:1000,episodeIds};
+      assert.equal(a.recordFilePlan({attemptId,hash,plannedFiles:[file],nowMs:111}).state,'planned');
       a.beginDispatch({attemptId,delivery,nowMs:112});
       a.recordTorrent({attemptId,hash,nowMs:113});
       a.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:114});
+      const query={file,anidbId:42,torrentHash:hash,at:114};
+      assert.equal(a.nativeSearchOwner(query),false);
       assert.equal(a.recordNativeCompletion(attemptId,delivery,115).state,'download_complete');
+      assert.equal(a.nativeSearchOwner(query),true);
+      const receipt={id:number,location:50+number,name:file.name,size:file.size,at:114,end:120};
+      a.rememberSearchMiss(receipt);
+      const reopened=openAcquisitionLedger(x.file);
+      try{
+        assert.equal(reopened.searchMisses(query,130)[0].location,receipt.location);
+        assert.equal(reopened.searchMisses(query,31*86400000).length,0);
+        reopened.forgetSearchMiss(number);
+        assert.deepEqual(a.searchMisses(query,140),[]);
+      }finally{reopened.close();}
+      assert.equal(a.nativeSearchOwner({...query,torrentHash:'f'.repeat(40)}),false);
+      assert.equal(a.nativeSearchOwner({...query,file:{...file,episodeIds:[9999]}}),false);
     }
   }finally{a.close();}
   if(paused)x.ledger.setMonitoring({requestId,requesterId:1,revision:x.ledger.monitoring(requestId).revision,action:'pause',today:date});

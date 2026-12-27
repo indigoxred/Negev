@@ -45,6 +45,17 @@ export function correspondenceLevel(preview) {
   return states.every(s=>s==='previously_verified')?'confirmed':
     states.every(knownMatch)?'likely':'unknown';
 }
+// A provider response matched to every selected file is stronger than
+// source/peer labels. A registry CRC match stays 'likely' in member UI.
+export function fullRegistration(preview) {
+  return correspondenceLevel(preview)==='confirmed' ||
+    (correspondenceLevel(preview)==='likely' && preview.files.every(f=>
+      preview.correspondence.files.some(row=>row.name===f.name && row.size===f.size &&
+        Number.isSafeInteger(row.anidbFileId) && row.anidbFileId>0 &&
+        ['likely','previously_verified'].includes(row.state) &&
+        Array.isArray(row.episodeIds) && row.episodeIds.length===f.episodeIds.length &&
+        f.episodeIds.every(id=>row.episodeIds.includes(id)))));
+}
 const coverageKey=s=>[...s.preview.episodeIds].sort((a,b)=>a-b).join(',');
 // Ranking only. Partial correspondence never changes the displayed proof
 // level or the identity required for any selected file.
@@ -65,17 +76,25 @@ function matchedEpisodeCount(preview) {
   return preview.episodeIds.filter(id => matched.has(id) && !missing.has(id)).length;
 }
 export function strongerPartialMatch(next, prior) {
-  return assessRelease(next.candidate).quality === assessRelease(prior.candidate).quality &&
+  return compareReleaseRecognitionTier(next.candidate,prior.candidate)===0 &&
+    assessRelease(next.candidate).quality === assessRelease(prior.candidate).quality &&
     matchedEpisodeCount(next.preview) > matchedEpisodeCount(prior.preview);
 }
 export function chooseReleaseProposal(selections) {
   const ordered=selections.filter(s=>assessRelease(s.candidate).eligible)
     .sort((a,b)=>compareReleases(a.candidate,b.candidate));
-  const strongest=ordered[0];
+  const first=ordered[0];
+  const strongest=first?.missed ? ordered.find(s=>!s.missed &&
+    coverageKey(s)===coverageKey(first) && assessRelease(s.candidate).resolution===
+      assessRelease(first.candidate).resolution)??first : first;
   if (!strongest) return {state:'empty'};
   // Registration is a recognition preference, never permission to drop the
   // resolution or viability tier. Source improvements can be offered explicitly.
-  const peers=ordered.filter(s=>compareReleaseRecognitionTier(strongest.candidate,s.candidate)===0 &&
+  const full=ordered.filter(s=>fullRegistration(s.preview) &&
+    assessRelease(s.candidate).resolution===assessRelease(strongest.candidate).resolution &&
+    coverageKey(s)===coverageKey(strongest));
+  if(full.length)return {state:'selected',selection:full.find(s=>correspondenceLevel(s.preview)==='confirmed')??full[0]};
+  const peers=ordered.filter(s=>(!s.missed || s===strongest) && compareReleaseRecognitionTier(strongest.candidate,s.candidate)===0 &&
     coverageKey(s)===coverageKey(strongest));
   const registered=peers.find(s=>correspondenceLevel(s.preview)==='confirmed') ??
     peers.find(s=>correspondenceLevel(s.preview)==='likely');
@@ -96,7 +115,7 @@ export function chooseReleaseProposal(selections) {
 
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
-export function createReleaseSelection({requests,discoverCandidates,previewCandidate,
+export function createReleaseSelection({requests,priorMiss,discoverCandidates,previewCandidate,
   readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,suggestSubscription=()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
   today=()=>new Date(now()).toISOString().slice(0,10)}) {
   const receipts=new Map();
@@ -332,7 +351,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
         if(preview?.state!=='preflight'||preview.episodeIds.every(x=>available.has(x))||
           preview.episodeIds.some(x=>(coverage.uncertainEpisodeIds??[]).includes(x))) continue;
         if(preferPack&&request.episodeIds.some(x=>!available.has(x)&&!preview.episodeIds.includes(x))) continue;
-        inspected.push({candidate:c.entry.candidate,preview});
+        inspected.push({candidate:c.entry.candidate,preview,missed:await priorMiss?.(preview)});
       }
       const proposal=chooseReleaseProposal(inspected);
       const proposed=proposal.selection??proposal.registered;
