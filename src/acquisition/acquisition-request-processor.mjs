@@ -657,6 +657,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         JSON.stringify(preview.episodeIds)!==JSON.stringify(pinned.preview.episodeIds))) {
         return held(preview?.state==='held'?preview.reason:'release_choice_changed');
       }
+      // Contention belongs to this turn, not the release. Preserve the durable
+      // cursor and retry after the reader backoff without penalising candidates.
+      if (adaptive && preview?.state === 'held' && preview.reason === 'metadata_reader_busy')
+        return held('metadata_reader_busy');
       if (preview?.cacheHit !== true) freshReads++;
       if (transientInspectionFailure(preview)) {
         transientFailure = true;

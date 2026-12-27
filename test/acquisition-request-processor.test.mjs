@@ -2012,3 +2012,17 @@ test('completion holds claims without saying an owned download is running',async
     assert.equal((await process({requestId:4})).reason,completed?'awaiting_availability_evidence':'transfer_in_progress');
   }
 });
+
+test('busy metadata during preview preserves the page and stops inspecting other descriptors',async()=>{
+  const reads=[];
+  const process=createAcquisitionRequestProcessor({readRequest:()=>request,loadDetail:async()=>detail,
+    adaptive:true,requireReleasePolicy:true,
+    discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',
+      items:[1,2,3].map(i=>({...candidate(i),title:'[Team'+i+'] Example Complete 01-02 [1080p]',seeders:10}))}),
+    previewCandidate:async({candidate})=>{reads.push(candidate.guid);return {state:'held',reason:'metadata_reader_busy'}},
+    submitCandidate:async()=>assert.fail('busy')});
+  const result=await process({requestId:4});
+  assert.equal(result.reason,'metadata_reader_busy');
+  assert.equal(result.nextCandidateOffset,undefined);
+  assert.equal(reads.length,1);
+});
