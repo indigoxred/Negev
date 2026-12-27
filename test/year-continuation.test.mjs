@@ -41,8 +41,8 @@ test('shared first-part coordinates are not evidence of a restart',async()=>{
 });
 import {stoppedPack} from './helpers/stopped-pack.mjs';
 import {submitMissingCandidate} from '../src/acquisition/submit-missing-candidate.mjs';
-for(const span of ['14-23','01-23','S02E01-E10']){
- test('real reservation and mocked Start exclude the predecessor '+span, async t=>{
+for(const [span,changed] of [['14-23'],['01-23'],['S02E01-E10'],['01-23',true]]){
+ test('real reservation and mocked Start exclude the predecessor '+span+(changed?' with changed provider':''), async t=>{
  const local=span.startsWith('S02'), mixed=span==='01-23';
  const opts=fixture(span,local?'S02E':'',local||mixed?1:14,local?10:23);
  const names=(await opts.prepare()).files.map(f=>f.name);
@@ -62,7 +62,16 @@ for(const span of ['14-23','01-23','S02E01-E10']){
  qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
  assert.equal(result.state,'stopped_observed',JSON.stringify(result));
  x.useAttempt(result.attemptId);x.reopen();
+ if(changed){
+   const lookup=opts.offlineLookup;
+   opts.offlineLookup=async input=>{
+     const reply=await lookup(input);
+     reply.release.CrossReferences[0].AnidbAnimeID=18829;
+     return reply;
+   };
+ }
  const start=await x.start({loadDetail:opts.loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});
+ if(changed){assert.equal(x.state.starts,0);assert.equal(start.state,'held');return;}
  assert.equal(x.state.starts,1,JSON.stringify(start));
  assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),names.slice(-10));
  assert.deepEqual(preview.episodeIds,ids);
@@ -129,4 +138,13 @@ test('89 hits preserve a verifiable continuation in the first 50 and normal work
    previewCandidate:async x=>previewRequestCandidate({...f,...x,loadDetail,prepare:x.candidate.guid===item.guid?f.prepare:fixture('01-10','',1,10).prepare}),
    submitCandidate:async x=>{submitted=x;return {state:'stopped_observed',attemptId:1};}});
  let r;for(let pass=1;pass<=40&&!submitted;pass++)r=await worker({requestId:4,pass,candidateFingerprint:r?.nextCandidateFingerprint,candidateOffset:r?.nextCandidateOffset});assert.equal(r.state,'stopped_observed',r.reason);assert.equal(submitted.candidate.guid,item.guid);assert.deepEqual(submitted.episodeIds,ids);
+});
+
+test('trusted punctuation and joined aliases in a residual backfill',async()=>{
+ const f=fixture(),req=f.readRequest();
+ f.readRequest=()=>({...req,episodeIds:[ids[6]]});
+ f.candidate.title=f.candidate.title.replace(base,'Umamusume: Cinderella Gray');
+ const result=await previewRequestCandidate(f);
+ assert.equal(result.state,'preflight',result.reason);
+ assert.deepEqual(result.episodeIds,[ids[6]]);
 });
