@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessRelease, compareReleases, hasSeasonPackHint,
+import { assessRelease, compareReleases, pageComparator, hasSeasonPackHint,
   hasSingleEpisodeHint } from
   '../src/acquisition/release-preference.mjs';
 
@@ -167,5 +167,19 @@ test('separator parsing preserves explicit UHD policy and quality ranking',()=>{
   assert.deepEqual([fallback,uhd,bd].sort(compareReleases),[bd,fallback,uhd]);
   const allowed={...uhd,selectionPolicy:{allowUhd:true}};
   assert.equal(assessRelease(allowed).eligible,true);assert.equal([bd,fallback,allowed].sort(compareReleases)[0],allowed);
+ }
+});
+
+test('page comparison retains ordinary policy and does not reuse evidence across sorts',()=>{
+ const rows=['480p','1080p','BD1080p','S02E01 720p','Batch 1080p','1080p Dual Audio','2160p','1080p English Dub'].flatMap(
+  (tag,i)=>[2,3,12].map(n=>item('Example '+tag,n,{primaryTitleHint:i%2===0,fullRangeHint:i%3===0})));
+ for(const preferSeasonPack of [true,false]){
+  const sorted=()=>[...rows].sort(pageComparator(preferSeasonPack));
+  const normal=()=>[...rows].sort((a,b)=>compareReleases(a,b,{preferSeasonPack}));
+  assert.deepEqual(sorted(),normal());
+  const best=sorted()[0];
+  best.seeders=0;
+  assert.deepEqual(sorted(),normal());
+  assert.notEqual(sorted()[0],best);
  }
 });

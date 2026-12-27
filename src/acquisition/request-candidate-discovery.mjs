@@ -9,7 +9,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
+import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -391,7 +391,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           ?item.title.slice(0,suffix.index)+item.title.slice(suffix.index+suffix[0].length)
           :item.title;
         const titleHintMatch=matchesTrustedReleaseTitle(hintTitle,...identityTitles);
-        return {...item,titleHintMatch,...(packWindow && titleHintMatch && advertisedSeasonRange(item.title,count,packWindow.season)?{fullRangeHint:true}:{})};
+        return {...item,titleHintMatch,
+          ...(packWindow && titleHintMatch && primaryPackTitle(hintTitle,packWindow)?{primaryTitleHint:true}:{}),
+          ...(packWindow && titleHintMatch && advertisedSeasonRange(item.title,count,packWindow.season)?{fullRangeHint:true}:{})};
       })
         .sort((a,b)=>Number(matchesSubscription(b,preference))-Number(matchesSubscription(a,preference))||Number(b.titleHintMatch)-Number(a.titleHintMatch)||
           compareReleases(a,b,{preferSeasonPack:true}));
