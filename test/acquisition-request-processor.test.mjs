@@ -1980,3 +1980,35 @@ test('only a verified Auto watch without a prior group decision may learn contin
   assert.deepEqual(learned,Object.keys(option).length?[]:[[4,7,request.episodeIds]]);
  }
 });
+
+test('completed single fallback inspects missing episodes before stronger owned hints and keeps misleading labels',async()=>{
+  const {createRequestCandidateDiscovery}=await import('../src/acquisition/request-candidate-discovery.mjs');
+  const ids=[1001,1002,1003,1004];
+  const readRequest=()=>({...request,episodeIds:ids,monitorFuture:false});
+  const loadDetail=async()=>({...detail,format:'TV Series',total:4,airDate:'2020-01-01',endDate:'2020-04-01',
+    page:1,nextPage:null,episodes:ids.map((id,i)=>({id,number:i+1,title:'Episode '+(i+1),type:'Episode'}))});
+  const items=[1,1,1,4,2,3].map((n,i)=>({...candidate(i),title:'[Team'+i+'] Example - 0'+n+' [1080p]',seeders:100-i*10}));
+  const discoverCandidates=createRequestCandidateDiscovery({readRequest,loadDetail,pause:async()=>{},
+    searchReleases:async()=>({state:'candidates',items})});
+  const reads=[];
+  const process=createAcquisitionRequestProcessor({readRequest,loadDetail,discoverCandidates,
+    adaptive:true,requireReleasePolicy:true,maxPreflights:5,
+    readPublicCoverage:async()=>({targetCount:4,verifiedTargets:2,availableEpisodeIds:[1001,1004]}),
+    previewCandidate:async({candidate})=>{reads.push(candidate.guid);return {...preflight}},
+    submitCandidate:async()=>assert.fail('owned')});
+  const result=await process({requestId:4});
+  assert.deepEqual(reads.slice(0,2).sort(),['candidate-4','candidate-5'],JSON.stringify({result,reads}));
+  assert.equal(new Set(reads).size,5);
+  assert.equal(result.nextCandidateOffset,5);
+  await process({requestId:4,pass:2,candidateOffset:5,candidateFingerprint:result.nextCandidateFingerprint});
+  assert.equal(new Set(reads).size,6);
+  assert.equal(reads.length,6);
+});
+test('completion holds claims without saying an owned download is running',async()=>{
+  for(const completed of [true,false]){
+    const process=createAcquisitionRequestProcessor({readRequest:()=>request,loadDetail:async()=>detail,
+      discoveryScope:()=>({owned:request.episodeIds,allCompleted:completed}),
+      discoverCandidates:async()=>assert.fail(),previewCandidate:async()=>assert.fail(),submitCandidate:async()=>assert.fail()});
+    assert.equal((await process({requestId:4})).reason,completed?'awaiting_availability_evidence':'transfer_in_progress');
+  }
+});

@@ -526,7 +526,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         verified.has(e.id)).map(e=>e.number));
       deferredSingles = new Set(items.filter(item=>coveredSingle(item, covered, season)));
     }
+    // Preserve every listing for fallback, including mislabeled episodes.
+    const outside = scope && ['TV','TV Series'].includes(detail.format)
+      ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
+        !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),

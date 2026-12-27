@@ -71,6 +71,7 @@ test('restart after Shoko move keeps the claim without a new download or playbac
     qbittorrent:{baseUrl:'http://localhost',sessionId:'a'.repeat(32)},fetchImpl})});
   const result=await worker.runOnce();
   assert.equal(result.result?.state,'download_complete',JSON.stringify(result));
+  assert.equal(acquisitions.discoveryScope(requestId,[1002],301).allCompleted,true);
   assert.equal(calls.length,4);
   assert(calls.every(([op,method])=>['info','properties'].includes(op)&&method==='GET'));
   assert.equal((await worker.runOnce()).state,'pass_complete');

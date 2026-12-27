@@ -242,7 +242,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return held('transfer_in_progress');
     }
     missingIds=recovery ? recovery.episodeIds : unclaimed;
-    if(!missingIds.length)return held('transfer_in_progress');
+    if(!missingIds.length)return held(scope?.allCompleted?'awaiting_availability_evidence':'transfer_in_progress');
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
     const searchStartedMs = now();
@@ -477,7 +477,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       .digest('hex');
     const fallbackFingerprint = preferSeasonPack ? createHash('sha256')
       .update(JSON.stringify(['quality-policy-episode-fallback-v7',
-        ...sweepTargets]))
+        ...sweepTargets, ...(adaptive && missingIds.length < request.episodeIds.length ? [[...missingIds].sort((a,b)=>a-b)] : [])]))
       .digest('hex') : null;
     const uncertainPackFingerprint = preferSeasonPack && preferShokoPreview ?
       createHash('sha256').update(JSON.stringify(
@@ -551,6 +551,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...savedSweep.filter((id) => !hasSeasonPackHint(currentById.get(id))),
       ...savedSweep.filter((id) => hasSeasonPackHint(currentById.get(id))),
     ] : savedSweep;
+    if(fallbackPhase && found.laterSingles?.length && !pinned && !recovery && !boundChoices.size){
+      const later=new Set(found.laterSingles.map(candidateId));
+      const pending=order.slice(consumed.length);
+      pending.sort((a,b)=>Number(later.has(a))-Number(later.has(b)));
+      order.splice(consumed.length,pending.length,...pending);
+    }
     // One bounded grade per inspected listing survives paging. It can
     // prioritize a recheck, never authorize one or replace current evidence.
     const sampleSweep=requireReleasePolicy && preferRegisteredCorrespondence &&
