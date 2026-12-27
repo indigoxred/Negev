@@ -37,19 +37,19 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
 test('only a qualified exact feed hint for this missing episode replaces search',async()=>{
- for(const [strict,title,hit] of [[false,'[Team] Canonical Anime - 01 480p',false],
+ for(const endDate of ['2027-06-01','2026-12-09'])for(const [strict,title,hit] of [[false,'[Team] Canonical Anime - 01 480p',false],
    [true,'[Team] Canonical Anime - 01 1080p',true],[true,'[Team] Canonical Anime - 02 1080p',false],
    [true,'[Wrong] Canonical Anime - 01 1080p',false],[true,'[Team] Canonical Anime S02E01 1080p',false],
    [true,'[Team] Canonical Anime - 01 480p',false]]){
    let calls=0;
    const candidate={title,guid:'feed',protocol:'torrent',size:4321,seeders:8,evidence:'unverified',indexerId:1};
    const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,monitorFuture:true}),
-     loadDetail:async()=>({...detail,format:'TV Series',airDate:'2026-07-01',endDate:'2027-06-01'}),
+     loadDetail:async()=>({...detail,format:'TV Series',airDate:'2026-07-01',endDate}),
      now:()=>Date.parse('2026-12-12'),pause:async()=>{},
      readSubscription:()=>strict?{strict:true,group:'Team',audio:'japanese'}:null,
      takeFeedCandidates:()=>[candidate], searchReleases:async()=>{calls++;return {state:'candidates',items:[]}}});
    const result=await discover({requestId:12,searchTargetEpisodeId:1001});
    assert.equal(calls===0,hit,title+JSON.stringify(result));
-   if(hit)assert.equal(result.items[0].guid,'feed');
+   if(hit){assert.equal(result.items[0].guid,'feed');assert.equal(result.releaseState,endDate==='2026-12-09'?'completed':'airing');}
  }
 });

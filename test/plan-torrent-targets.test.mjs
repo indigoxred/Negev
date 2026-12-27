@@ -581,3 +581,18 @@ test('reads explicit episode coordinates delimited by underscores before media t
   assert.deepEqual(targetPlanning.episodeNumbers('[Group]Show_01_(2020).mkv'),
     { type: 'Unnumbered', numbers: [] });
 });
+
+test('complete Chapter labels can exclude explicit Extras, never infer missing or conflicting files',()=>{
+ const files=['Chapter 03 - Finale','Chapter 01 - Start','Extra 1 - Origin','Chapter 02 - Day 12'].map(text=>({name:'Example - '+text+'.mkv',size:1000}));
+ const run=(list,ids=request.episodeIds)=>planTorrentTargets({request:{...request,episodeIds:ids},
+  detail:{...detail,title:'Example',format:'TV Series',episodeCount:3,airDate:'2001-04-01',endDate:'2001-05-01'},
+  trustedTitle:'Example',releaseTitle:'Example 01 ~ 03 + Extra [1080p]',prepared:{...pack,files:list}});
+ const result=run(files);
+ assert.deepEqual(result.episodeIds,request.episodeIds);
+ assert.deepEqual(result.excludedVideoNames,[files[2].name]);
+ assert.deepEqual(run(files,[1002]).plannedFiles,[{...files[3],episodeIds:[1002]}]);
+ for(const other of ['Example - Chapter 03 - Duplicate','Other - Chapter 02 - End','Example - Chapter 02 - S02E03','Example - Chapter 02-03','Example - Chapter 02 - Chapter 03']){
+  assert.equal(run([...files.slice(0,3),{name:other+'.mkv',size:1500}]).state,'held',other);
+ }
+ assert.equal(run(files.slice(0,3)).state,'held');
+});

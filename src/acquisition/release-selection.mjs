@@ -35,12 +35,15 @@ export function publicRelease(c) {
         'English subtitle hint advertised; tracks unverified':'Languages not advertised',
     eligible:assessRelease(c,{manual:true}).eligible,reason:assessRelease(c,{manual:true}).reason};
 }
+const fileCorrespondence = (preview, file) => preview.correspondence?.files?.find(
+  entry => entry.name === file.name && entry.size === file.size)?.state;
+const knownMatch = state => state === 'likely' || state === 'previously_verified';
 export function correspondenceLevel(preview) {
   const files=preview?.files;
   if (!files?.length) return 'unknown';
-  const states=files.map(f=>preview.correspondence?.files?.find(e=>e.name===f.name&&e.size===f.size)?.state??'unknown');
+  const states=files.map(f=>fileCorrespondence(preview,f));
   return states.every(s=>s==='previously_verified')?'confirmed':
-    states.every(s=>['previously_verified','likely'].includes(s))?'likely':'unknown';
+    states.every(knownMatch)?'likely':'unknown';
 }
 const coverageKey=s=>[...s.preview.episodeIds].sort((a,b)=>a-b).join(',');
 // Ranking only. Partial correspondence never changes the displayed proof
@@ -49,8 +52,21 @@ export function recognitionRank(preview) {
   const level = correspondenceLevel(preview);
   if (level === 'confirmed') return 3;
   if (level === 'likely') return 2;
-  return preview?.files?.some(f => preview.correspondence?.files?.some(e =>
-    e.name === f.name && e.size === f.size && ['likely','previously_verified'].includes(e.state))) ? 1 : 0;
+  return preview?.files?.some(f => knownMatch(fileCorrespondence(preview,f))) ? 1 : 0;
+}
+// Compare only the existing evidence for the same targets. A multipart episode
+// counts once and only when every selected part has matching evidence.
+function matchedEpisodeCount(preview) {
+  const matched = new Set(), missing = new Set();
+  for (const file of preview.files) {
+    const ids = knownMatch(fileCorrespondence(preview, file)) ? matched : missing;
+    for (const id of file.episodeIds ?? []) ids.add(id);
+  }
+  return preview.episodeIds.filter(id => matched.has(id) && !missing.has(id)).length;
+}
+export function strongerPartialMatch(next, prior) {
+  return assessRelease(next.candidate).quality === assessRelease(prior.candidate).quality &&
+    matchedEpisodeCount(next.preview) > matchedEpisodeCount(prior.preview);
 }
 export function chooseReleaseProposal(selections) {
   const ordered=selections.filter(s=>assessRelease(s.candidate).eligible)
@@ -64,8 +80,9 @@ export function chooseReleaseProposal(selections) {
   const registered=peers.find(s=>correspondenceLevel(s.preview)==='confirmed') ??
     peers.find(s=>correspondenceLevel(s.preview)==='likely');
   if (!registered) {
-    const partial = peers.find(s=>recognitionRank(s.preview)===1 &&
-      assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality);
+    const partial = peers.filter(s=>recognitionRank(s.preview)===1 &&
+      assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality)
+      .reduce((best, s) => !best || strongerPartialMatch(s, best) ? s : best, null);
     return {state:'selected',selection:partial ?? strongest};
   }
   const a=assessRelease(strongest.candidate),b=assessRelease(registered.candidate);
@@ -98,7 +115,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     return {
     ...(suggested?{suggested}:{}),
     completedSeries:saved?.completedSeries===true,
-    confirmedAiring:saved?.confirmedAiring===true,
+    confirmedAiring:saved?.confirmedAiring===true || Boolean(control.preference?.strict && request.monitorFuture && request.watchClosed && request.status==='held'),
     preferredWait:request?.preview?null:requests.getPreferredWait?.(id,now())??null,
     preferredGroup:control?.preference?.group??null,
     ...(!request?.preview && control?.mode==='manual' && control.phase==='chosen' &&

@@ -9,7 +9,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
+import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -116,12 +116,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // Specials through bounded trusted title aliases; exact metainfo/type
     // mapping remains mandatory before submission.
     const season = searchSeason(detail,aliases,releaseQueries);
+    const regular=seasonPolicy && automaticPacks ? detail.episodes.filter(e=>e.type==='Episode') : [];
+    const count=detail.episodeCount??regular.length;
+    const packWindow=regular.length && count===regular.length && new Set(regular.map(e=>e.number)).size===count &&
+      regular.every(e=>Number.isSafeInteger(e.number)&&e.number>0&&e.number<=count)
+      ? {count,season:season??1,titles:trustedIdentityTitles(detail.title,aliases)} : null;
     const queryTargets = targets.filter(episode => episode.type === 'Episode');
     const preference=!interactive && request.monitorFuture && !request.linkedExtraWork
       ? readSubscription?.(requestId) : null;
-    if(preference?.strict && !recoveryAttempt && !shortTitle && !completed &&
-       target?.type==='Episode' && takeFeedCandidates && titleQueries.length && queryTargets.length===1){
-      const hints=takeFeedCandidates(requestId).filter(item=>{
+    const subscribedTarget=preference?.strict && !recoveryAttempt && !shortTitle &&
+       request.episodeIds.every(id=>id===target?.id || coveredEpisodeIds.includes(id)) &&
+       target?.type==='Episode' && titleQueries.length && queryTargets.length===1;
+    if(subscribedTarget && takeFeedCandidates && ['airing','completed'].includes(releaseState)){
+      const relevant=item=>{
         const coord=/\bS(\d{1,2})E\d/i.exec(item.title.replaceAll('_',' '));
         const resolution=releaseFacts(item.title).resolution;
         return matchesSubscription(item,preference) && item.seeders>=3 &&
@@ -130,8 +137,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           matchesTrustedReleaseTitle(item.title,...trustedIdentityTitles(detail.title,aliases)) &&
           matchesReleaseFilters(item,{audio:preference.audio==='japanese'?'japanese_dual':preference.audio,quality:'all'}) &&
           assessRelease(item).eligible;
-      });
-      if(hints.length)return {state:'candidates',requestId,anidbId,exhaustive:false,releaseState:'airing',
+      };
+      const hints=takeFeedCandidates(requestId,relevant).filter(relevant);
+      if(hints.length)return {state:'candidates',requestId,anidbId,exhaustive:false,releaseState,
         items:hints.map(item=>({...item,targetedEpisode:true,targetEpisodeId:target.id,sourceQuery:titleQueries[0]}))};
     }
     const targetByQuery = new Map();
@@ -185,7 +193,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       queries=[...new Set([...queries,...batchQueries])].slice(0,8);
     }
     if (queries.length === 0) return held('query_too_long');
-    if (automaticPacks) queries=[...new Set([
+    if (automaticPacks && !subscribedTarget) queries=[...new Set([
       ...trustedPackQueries(detail.title, aliases), ...queries])].slice(0,16);
     if(!interactive && request.monitorFuture && !shortTitle){
       const hints=courHints(detail.title,aliases);
@@ -198,6 +206,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       targetByQuery.set(refinement, target);
       queries = [...queries.filter(query => query !== refinement).slice(0, 15), refinement];
     }
+    // For a single outstanding subscription, search its episode aliases before broad catch-up.
+    if (subscribedTarget) queries=[...new Set([...primaryAliases,...queries])].slice(0,16);
     const buckets = [];
     const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
@@ -223,7 +233,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
-      const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit]);
+      const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit,automaticPacks,packWindow,preference?.strict?preference:null]);
       const saved = queryCache.get(cacheKey);
       // A watch or empty-transfer retry can revisit the same search window.
       // Share a negative only inside its normal five-minute listing lifetime.
@@ -240,6 +250,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           if (index > 0) await pause(1_000);
           queriedMs = now();
           result = await searchReleases({ query,
+            ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
+            ...(preference?.strict?{subscription:preference}:{}),
             ...(interactive || extendedWindow ? { limit: searchLimit } : {}),
             targetEpisodeNumber: queryTarget?.number ?? null });
         }
@@ -353,7 +365,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const rotate=!interactive && request.monitorFuture && !request.linkedExtraWork &&
       Number.isSafeInteger(candidateRound) && candidateRound>=0 && bestByCandidate.size>50;
     const combinedLimit=interactive?200:rotate?bestByCandidate.size:50;
-    for (let position = 0; position < Math.max(combinedLimit,bestByCandidate.size) && items.length < (completed&&!interactive?bestByCandidate.size:combinedLimit); position++) {
+    for (let position = 0; position < combinedLimit && items.length < combinedLimit; position++) {
       let any = false;
       for (const bucket of buckets) {
         const item = bucket[position];
@@ -363,7 +375,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if (seenCandidates.has(key)) continue;
         seenCandidates.add(key);
         items.push(bestByCandidate.get(key));
-        if (items.length === combinedLimit && (!completed||interactive)) break;
+        if (items.length === combinedLimit) break;
       }
       if (!any) break;
     }
@@ -378,9 +390,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const hintTitle=suffix&&matchesTrustedReleaseTitle(suffix[1],...identityTitles)
           ?item.title.slice(0,suffix.index)+item.title.slice(suffix.index+suffix[0].length)
           :item.title;
-        return {...item,titleHintMatch:matchesTrustedReleaseTitle(hintTitle,...identityTitles)};
+        const titleHintMatch=matchesTrustedReleaseTitle(hintTitle,...identityTitles);
+        return {...item,titleHintMatch,...(packWindow && titleHintMatch && advertisedSeasonRange(item.title,count,packWindow.season)?{fullRangeHint:true}:{})};
       })
-        .sort((a,b)=>Number(b.titleHintMatch)-Number(a.titleHintMatch)||
+        .sort((a,b)=>Number(matchesSubscription(b,preference))-Number(matchesSubscription(a,preference))||Number(b.titleHintMatch)-Number(a.titleHintMatch)||
           compareReleases(a,b,{preferSeasonPack:true}));
       items = ordered.slice(0, combinedLimit);
       if (refinedKeys.size) {

@@ -111,8 +111,10 @@ export function openAcquisitionLedger(dbPath) {
       UNIQUE(indexer_id,candidate_digest)
     ) STRICT`);
     db.exec('CREATE INDEX IF NOT EXISTS acquisition_attempts_by_request ON acquisition_attempts(request_id)');
-    if(!db.prepare('PRAGMA table_info(acquisition_attempts)').all().some(c=>c.name==='release_label'))
-      db.exec('ALTER TABLE acquisition_attempts ADD COLUMN release_label TEXT');
+    db.exec(`CREATE TABLE IF NOT EXISTS acquisition_release_labels (
+      attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
+      release_label TEXT NOT NULL
+    ) STRICT`);
     // A prior diagnostic ledger may lack the hash column. Such attempts stay
     // held; they are never upgraded into a second send.
     if (!db.prepare('PRAGMA table_info(acquisition_attempts)').all()
@@ -678,7 +680,7 @@ export function openAcquisitionLedger(dbPath) {
 
   function subscriptionHold(row,control) {
     if (!control.preference?.strict || control.mode==='manual' && control.phase==='chosen')return null;
-    const title=db.prepare('SELECT release_label FROM acquisition_attempts WHERE id=?').get(row.id)?.release_label;
+    const title=db.prepare('SELECT release_label FROM acquisition_release_labels WHERE attempt_id=?').get(row.id)?.release_label;
     const p=control.preference;
     return title && matchesSubscription({title},p) &&
       matchesReleaseFilters({title},{audio:p.audio==='japanese'?'japanese_dual':p.audio,quality:'all'})
@@ -1929,7 +1931,7 @@ export function openAcquisitionLedger(dbPath) {
         if (busyHash.get(normalizedHash, attemptId, row.anidb_id, reusedPredecessors.get(attemptId)?.preceding_attempts_json ?? '[]')) return held('torrent_claimed');
         if (row.status === 'reserved' && !row.expected_hash) {
           if (typeof candidate.title==='string' && candidate.title.length<=500 && !/[\x00-\x1f]/.test(candidate.title))
-            db.prepare('UPDATE acquisition_attempts SET release_label=? WHERE id=?').run(candidate.title,attemptId);
+            db.prepare('INSERT INTO acquisition_release_labels(release_label,attempt_id) VALUES(?,?)').run(candidate.title,attemptId);
           prepare.run(normalizedHash, nowMs, attemptId);
           return { state: 'prepared', expectedHash: normalizedHash };
         }
@@ -2202,7 +2204,9 @@ export function openAcquisitionLedger(dbPath) {
         manifestDigest: row.manifest_digest } : null;
     },
     suggestedSubscription(requestId,available) {
-      const rows=db.prepare(`SELECT a.id,a.release_label FROM acquisition_attempts a
+      const rows=db.prepare(`SELECT a.id,l.release_label,p.audio FROM acquisition_attempts a
+        LEFT JOIN acquisition_release_labels l ON l.attempt_id=a.id
+        LEFT JOIN acquisition_track_policy p ON p.attempt_id=a.id
         JOIN native_completions n ON n.attempt_id=a.id
         WHERE a.request_id=? AND NOT EXISTS(SELECT 1 FROM acquisition_releases r WHERE r.attempt_id=a.id)
         ORDER BY a.id DESC LIMIT 101`).all(requestId);
@@ -2212,7 +2216,9 @@ export function openAcquisitionLedger(dbPath) {
         if (!row.release_label) return null;
         const ids=activeAttemptEpisodes.all(row.id);
         if (!ids.length || !ids.every(x=>available(x.episode_id)))return null;
-        const {group,audio,resolution}=releaseFacts(row.release_label);
+        // Preserve the acquisition policy. A listing is not proof of actual tracks.
+        const {group,resolution}=releaseFacts(row.release_label);
+        const audio=row.audio;
         if (!validPreferredGroup(group) || !resolution || !['japanese','dual'].includes(audio))return null;
         const next={group,audio,resolution};
         if (suggestion && JSON.stringify(suggestion)!==JSON.stringify(next))return null;

@@ -575,7 +575,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     },
     // Take a bounded batch once. A lost or unusable hint falls back to the
     // regular scheduled search. No dispatch or ownership state lives here.
-    takeFeedCandidates(requestId,nowMs) {
+    takeFeedCandidates(requestId,nowMs,accept=()=>true) {
       if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='rss_release_wakes'").get())return [];
       return transact(()=>{
         const rows=db.prepare(`SELECT w.rowid,w.indexer_id,w.guid_hash,w.title,w.candidate_json
@@ -584,10 +584,12 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
           w.candidate_json IS NOT NULL AND w.observed_ms BETWEEN ? AND ?
           ORDER BY w.observed_ms DESC,w.rowid DESC LIMIT 8`).all(requestId,nowMs-3600000,nowMs);
         const consume=db.prepare('UPDATE rss_release_wakes SET candidate_json=NULL WHERE rowid=?');
-        return rows.map(row=>{
-          consume.run(row.rowid);
-          return {...JSON.parse(row.candidate_json),guid:'rss:'+row.guid_hash,indexerId:row.indexer_id,
+        return rows.flatMap(row=>{
+          const candidate={...JSON.parse(row.candidate_json),guid:'rss:'+row.guid_hash,indexerId:row.indexer_id,
             title:row.title,protocol:'torrent',evidence:'unverified'};
+          if(!accept(candidate))return [];
+          consume.run(row.rowid);
+          return [candidate];
         });
       });
     },

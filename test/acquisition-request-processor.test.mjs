@@ -1965,3 +1965,18 @@ test('an overlapping pack hold yields even if the pack disappears and new releas
     candidateFingerprint:first.nextCandidateFingerprint}),31);
   assert.deepEqual(seen,['candidate-3','candidate-2']);
 });
+
+test('only a verified Auto watch without a prior group decision may learn continuity',async()=>{
+ for (const option of [{},{preference:null},{preference:{group:'Team'}},{mode:'manual'},{closed:true},{partial:true}]){
+  const learned=[];
+  const process=createAcquisitionRequestProcessor({
+    readRequest:()=>({...request,monitorFuture:true,watchClosed:option.closed}),
+    readReleaseControl:()=>({mode:'auto',phase:'consumed',revision:7,...option}),
+    readPublicCoverage:async()=>({targetCount:2,verifiedTargets:2,...(!option.partial?{availableEpisodeIds:request.episodeIds}:{})}),
+    rememberSubscription:(id,revision,available)=>learned.push([id,revision,[...available]]),
+    discoverCandidates:assert.fail,previewCandidate:assert.fail,loadDetail:assert.fail,submitCandidate:assert.fail
+  });
+  await process({requestId:4});
+  assert.deepEqual(learned,Object.keys(option).length?[]:[[4,7,request.episodeIds]]);
+ }
+});

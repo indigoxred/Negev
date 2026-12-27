@@ -585,7 +585,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         results.append(
           element(
             'p',
-            control.preference.strict ? 'Only this group will be used. Change or clear it to allow other releases.' : preferredWait?.deadlineMs > Date.now()
+            control.preference.strict ? 'Only this group' + (control.preference.resolution ? ' at ' + control.preference.resolution + 'p' : '') + ' will be used. Change or clear it to allow other releases.' : preferredWait?.deadlineMs > Date.now()
               ? 'Until ' + new Date(preferredWait.deadlineMs).toLocaleString()
               : 'For new episodes, wait up to two hours after a suitable alternative appears.',
             'muted',

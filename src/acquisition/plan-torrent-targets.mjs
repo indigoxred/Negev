@@ -414,6 +414,25 @@ function planFilmParts({ regular, requested, videos, files, titles, titleMatched
     ...(excludedSubtitleNames.length ? { excludedSubtitleNames } : {}) };
 }
 
+// A chapter label is useful only as a complete, consistent TV sequence.
+function chapterSequence(videos, regular, titles) {
+  const numbers=new Map(), extras=[], invalid={state:'ambiguous'};
+  const labels=titles.filter(Boolean).map(t=>t.normalize('NFC').toLowerCase());
+  if (!videos.some(file=>/^.+? - Chapter \d+ - /i.test(path.posix.basename(file.name))) ||
+      !videos.every(file=>/^.+? - (Chapter|Extra) \d/i.test(path.posix.basename(file.name))))return null;
+  for(const file of videos) {
+    const name=path.posix.basename(file.name,path.posix.extname(file.name));
+    const match=/^(.+?) - (Chapter|Extra) (\d{1,4}) - (.+)$/i.exec(name);
+    if (!match || !labels.includes(match[1].normalize('NFC').toLowerCase()) ||
+        /\b(?:chapter|extra|s\d{1,2}e?|e(?:pisode)?)\s*\d| - \d+(?:\b|$)/i.test(match[4]))return invalid;
+    if (match[2].toLowerCase()==='extra')extras.push(file.name);
+    else numbers.set(file.name,Number(match[3]));
+  }
+  const seen=new Set(numbers.values());
+  return numbers.size===regular.length && seen.size===regular.length &&
+    regular.every(e=>seen.has(e.number)) ? {numbers,extras} : invalid;
+}
+
 export function planTorrentTargets({ request, detail, prepared,
   releaseTitle, trustedTitle, allowTitleMetadataVariation = false,
   [confirmedStandaloneSpecial]: specialMatch,
@@ -505,6 +524,12 @@ export function planTorrentTargets({ request, detail, prepared,
 
   const excludedVideoNames = hasRequestedSpecial ? [] : videos.filter((file) =>
     isOptionalClip(file.name)).map((file) => file.name);
+  const chapters = !hasRequestedSpecial && titleMatched && regular.length>=2 &&
+    ['TV Series','TV'].includes(detail.format) && (detail.episodeCount??regular.length)===regular.length &&
+    inferReleaseState({...detail,today}).state==='completed'
+    ? chapterSequence(videos,regular,[detail.title,trustedTitle]) : null;
+  if (chapters?.state==='ambiguous') return held('ambiguous_pack_numbering');
+  if (chapters) excludedVideoNames.push(...chapters.extras);
   const targetVideos = videos.filter((file) => !excludedVideoNames.includes(file.name));
 
   const requestedRegularNumbers = new Set(detail.episodes.filter((episode) =>
@@ -522,7 +547,7 @@ export function planTorrentTargets({ request, detail, prepared,
       return parsed?.type === 'Episode' && parsed.numbers.length === 1 &&
         !sequenceNumbers.has(parsed.numbers[0]);
     });
-  const packSequence = hasRequestedSpecial || (!needsSequence && !allowAbsolute) ? null :
+  const packSequence = chapters ? {state:'mapped',numbers:targetVideos.map(file=>chapters.numbers.get(file.name))} : hasRequestedSpecial || (!needsSequence && !allowAbsolute) ? null :
     completePackNumbers(targetVideos, sequenceNumbers, { allowAbsolute });
   if (packSequence?.state === 'ambiguous') return held('ambiguous_pack_numbering');
 
@@ -546,7 +571,7 @@ export function planTorrentTargets({ request, detail, prepared,
     regular[0].id === request.episodeIds[0] && trustedUnnumberedTitle
     ? regular[0].id : null;
   for (const [index, file] of targetVideos.entries()) {
-    const episode = episodeNumbers(file.name);
+    const episode = chapters ? {type:'Episode',numbers:[chapters.numbers.get(file.name)]} : episodeNumbers(file.name);
     if (hasRequestedSpecial && titleMatched && episode?.type === 'Unnumbered' &&
         isStandalonePackClip(file.name)) {
       excludedVideoNames.push(file.name);

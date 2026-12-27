@@ -1065,3 +1065,21 @@ test('a second verified candidate cannot leave a stranded claim on an occupied t
       assert.equal(two.reserve(request(secondId, 1003, 'second-alternative', 'b'.repeat(40))).state, 'reserved');
     } finally { one.close(); two.close(); }
   }));
+
+test('Auto learns only from completed, available releases, using saved policy for unlabelled audio',async()=>
+ withLedger(async({dbPath,firstId})=>{
+  const ledger=openAcquisitionLedger(dbPath),db=new DatabaseSync(dbPath);
+  try{
+   for(const [i,group] of ['SubsPlease','Other'].entries()){
+    const release={...candidate,guid:'new'+i,title:'['+group+'] Example - 0'+(i+1)+' (1080p) [3F8843CF].mkv'};
+    const hash=String(i+1).repeat(40);
+    const {attemptId}=ledger.reserve({requestId:firstId,candidate:release,episodeIds:[1001+i],nowMs:200});
+    ledger.bindPreparedTorrent({attemptId,candidate:release,hash,nowMs:201});
+    if(!i)assert.equal(ledger.suggestedSubscription(firstId,()=>true),null);
+    db.prepare("INSERT INTO native_deliveries VALUES(?,?,'/Shoko','')").run(attemptId,hash);
+    db.prepare('INSERT INTO native_completions VALUES(?,202)').run(attemptId);
+    assert.equal(ledger.suggestedSubscription(firstId,()=>false),null);
+    assert.deepEqual(ledger.suggestedSubscription(firstId,()=>true),i?null:{group:'SubsPlease',audio:'japanese',resolution:1080});
+   }
+  }finally{db.close();ledger.close();}
+ }));

@@ -124,3 +124,31 @@ test('a new feed release reaches matching watch 501 without reviving closed or s
   assert.deepEqual(wakes,[501]);
  }finally{feed?.close();await rm(dir,{recursive:true,force:true});}
 });
+
+import {openRequestLedger} from '../src/requests/request-ledger.mjs';
+test('only the undelivered closed finale wakes, and a queued descriptor survives restart once',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-rss-')),file=path.join(dir,'state.sqlite');
+ const requests=openRequestLedger(file);
+ let feed,db;
+ try {
+   db=new DatabaseSync(file);
+   db.exec("CREATE TABLE acquisition_request_suspensions(request_id INTEGER); CREATE TABLE acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,reason TEXT,next_due_ms INTEGER,scan_targets_json TEXT)");
+   for(let id=1;id<=4;id++){
+    const saved=requests.submit({requesterId:id,requestKey:'req'+id,nowMs:1,
+     intent:{state:'ready',kind:'series',anidbId:100+id,title:'Example Anime',monitorFuture:true,episodeIds:[101]}});
+    assert.equal(saved.requestId,id);
+    db.prepare("INSERT INTO acquisition_request_checks VALUES (?,'held',?,900000,'[[102,101]]')").run(id,id===2?'request_fully_available':'no_safe_release');
+   }
+   db.exec("UPDATE requests SET watch_closed=1,title='Example Anime';UPDATE requests SET cancelled_ms=8 WHERE id=3; INSERT OR REPLACE INTO request_monitoring VALUES(4,1,1,NULL)");
+   db.close();
+   feed=openReleaseFeedLedger(file);
+   feed.accept({indexerId:5,items:[],nowMs:10000});
+   const item={indexerId:5,title:'Example Anime 01',guid:'one',publishedMs:10500,size:128,seeders:10,proxyDescriptor:{version:1,link:'test'}};
+   assert.equal(feed.accept({indexerId:5,items:[item],nowMs:11000}).wokenRequests,1);
+   feed.close();feed=openReleaseFeedLedger(file);
+   assert.equal(feed.accept({indexerId:5,items:[item],nowMs:12000}).wokenRequests,0);
+   assert.deepEqual(requests.takeFeedCandidates(1,12500,()=>false),[]);
+   assert.equal(requests.takeFeedCandidates(1,13000)[0].proxyDescriptor.link,'test');
+   for(let id=1;id<=4;id++)assert.deepEqual(requests.takeFeedCandidates(id,13001),[]);
+ }finally{if(db?.isOpen)db.close();feed?.close();requests.close();await rm(dir,{recursive:true,force:true});}
+});

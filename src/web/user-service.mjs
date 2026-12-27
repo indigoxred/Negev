@@ -649,7 +649,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     releaseQueries.linkedNames = acquisitions.linkedNames;
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       readSubscription: id=>requests.getReleaseControl(id,now())?.preference,
-      takeFeedCandidates: id=>requests.takeFeedCandidates(id,now())
+      takeFeedCandidates: (id,accept)=>requests.takeFeedCandidates(id,now(),accept)
         .filter(c=>prowlarr.indexerIds.includes(c.indexerId))
         .map(c=>prowlarr.trustedIndexerIds?.includes(c.indexerId)?{...c,trusted:true}:c),
       now,
@@ -657,11 +657,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readRequest: readSelectionRequest,
       loadDetail: withSavedEpisodeEdition(loadCurrentDetail), readEpisode: readCurrentEpisode,
       releaseQueries,
-      searchReleases: ({ query, targetEpisodeNumber, limit = 25 }) => searchReleaseCandidates({
+      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit = 25 }) => searchReleaseCandidates({
         baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
         indexerIds: prowlarr.indexerIds,
         trustedIndexerIds: prowlarr.trustedIndexerIds ?? [],
-        includeProxyUrl: true, query, targetEpisodeNumber, limit, extended:limit>50, fetchImpl }),
+        includeProxyUrl: true, query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit, extended:limit>50, fetchImpl }),
     }) : undefined;
     // Preview, submission, and start must use identical relation evidence.
     // Shoko may not know an unowned season yet, while the AniDB archive does.

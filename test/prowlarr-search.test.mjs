@@ -189,3 +189,37 @@ test('an exact episode beyond the raw indexer page is retained and preferred', a
   assert.equal(untargeted.items[0].guid, 'release-0');
   assert.deepEqual(await search({ targetEpisodeNumber: 0 }), { state: 'invalid_query' });
 });
+
+test('bounded Auto retrieval preserves a late eligible pack and exact subscription before paging',async()=>{
+ const data=Array.from({length:80},(_,i)=>({guid:'r'+i,indexerId:7,protocol:'torrent',
+  title:'[Other] Example - 01 1080p',size:1000,seeders:12}));
+ data.push({...data[0],guid:'wanted',title:'[Team] Example - 01 1080p'});
+ data.push({...data[0],guid:'pack',title:'[Team] Example S01 01-12 Batch 1080p'});
+ for (const [expected,params] of [['pack',{preferSeasonPack:true}],['wanted',{targetEpisodeNumber:1,
+   subscription:{group:'Team',strict:true,resolution:1080,audio:'japanese'}}]]){
+  const result=await searchReleaseCandidates({...config,query:'Example',...params,fetchImpl:async()=>Response.json(data)});
+  assert.equal(result.items.length,25);
+  assert.equal(result.items[0].guid,expected);
+ }
+});
+
+for(const noise of ['Monster 01-12','Other Monster Complete 01-12']){
+ test('a full advertised range survives both page limits among '+noise,async()=>{
+  const episodes=Array.from({length:74},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Episode '+(i+1)}));
+  const detail={state:'details',anidbId:1539,page:1,total:74,episodeCount:74,title:'Monster',kind:'series',
+   format:'TV Series',restricted:false,complete:true,nextPage:null,episodes,airDate:'2004-04-07',endDate:'2005-09-28'};
+  const request={id:12,requesterId:1,status:'held',kind:'series',anidbId:1539,episodeIds:episodes.map(e=>e.id)};
+  const discover=createRequestCandidateDiscovery({readRequest:()=>request,loadDetail:async()=>detail,
+    now:()=>Date.parse('2026-12-27'),pause:async()=>{},searchReleases:input=>{
+     const row={protocol:'torrent',size:10000,indexerId:7,seeders:60};
+     const data=Array.from({length:55},(_,i)=>({...row,guid:input.query+i,title:'[Team'+i+'] '+noise+' [1080p]'}));
+     data.push({...row,guid:'full',title:'[Target] Monster 01 ~ 74 Complete [1080p]',seeders:14});
+     data.push({...row,guid:'weak',title:'[Low] Monster 01-74 Complete [480p]',seeders:14});
+     return searchReleaseCandidates({...config,...input,fetchImpl:async()=>Response.json(data)});
+    }});
+  const result=await discover({requestId:12,searchTargetEpisodeId:1001});
+  assert.equal(result.state,'candidates');
+  assert.equal(result.items[0].guid,'full');
+  assert.equal(result.items.length,50);
+ });
+}
