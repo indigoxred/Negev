@@ -15,7 +15,9 @@ for(const [base,prefix,ok,aliases=[]] of [
  ['Another World','Another World - ',false],['Another World','',false],['This Another Story','',false],
  ['Re:Another','',false],['Another S02','',false],['Another Season 2','',false],
  ['Another','Another - ',true],['Another','',true],['Another (2012)','Another - ',true],
- ['Another S01','',true],['Another World','',true,['Another World']]
+ ...['(2012) 2nd Season','Season II','2 (01-12)','(2012) Second Season','[World]','(Season 2)','[10bit] (Season 2)','[10bit] [World]','(2012) World'].map(tag=>['Another '+tag,'',false]),
+ ...['[10bit]','[Japanese Audio][English Sub]','[English Subs]','(TV)','Episodes 01-12','Ep01-12','[Hi10P]','[H.264]','[Sub]','[JP]','[AC3]','(Amazon Prime Video)','[JP][AC3][H.264][10bit]'].map(tag=>['Another '+tag,'',true]),
+ ['Another Season I','',true],['Another Season II','',true,['Another Season II']],['Another S01','',true],['Another World','',true,['Another World']]
 ]){
 const releaseQueries=async()=>aliases;
 const names=episodes.map(e=>prefix+String(e.number).padStart(2,'0')+'.mkv');

@@ -228,11 +228,23 @@ export function packTitleConflict(detail,aliases,source,label,files) {
       incidental=true;
       if(i && !tokens.slice(0,i).every(t=>marker.test(t)))continue;
       const rest=tokens.slice(i+name.length);
-      if(rest.length && !marker.test(rest[0]))continue;
+      // Parse whole metadata phrases. Brackets alone do not make an
+      // arbitrary subtitle or conflicting season a release attribute.
+      const trailing=rest.join(' ').replace(/^(?:(?:amazon prime video|japanese audio|english subs?|h 26[45]|(?:19|20)\d{2}|(?:8|10|12)bit|hi10p|ac3|sub|subs|jp|tv)(?: |$))+/,'');
+      const next=trailing.split(' ')[0];
+      if(next && !marker.test(next) && !/^(?:episodes?|ep)\d{0,4}$/.test(next))continue;
+      if (/^\d+$/.test(next) && Number(next)>1 && Number(next)<100)continue;
       if(rest.some((token,j)=>{
-        const explicit=/^s(\d{1,2})(?:e\d+)?$/.exec(token)?.[1] ??
-          (token==='season' && /^\d{1,2}$/.test(rest[j+1]) ? rest[j+1] : null);
-        return explicit && Number(explicit)!==season;
+        const number=/^s(\d{1,2})(?:e\d+)?$/.exec(token)?.[1];
+        if (number) return Number(number)!==season;
+        if (token!=='season') return false;
+        const ordinal=/^(\d{1,2})(?:st|nd|rd|th)$/.exec(rest[j-1])?.[1];
+        if (ordinal) return Number(ordinal)!==season;
+        const word=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'].indexOf(rest[j-1])+1;
+        if (word) return word!==season;
+        if (/^\d{1,2}$/.test(rest[j+1])) return Number(rest[j+1])!==season;
+        if (/^[ivxl]+$/.test(rest[j+1])) return ['i','ii','iii','iv','v','vi','vii','viii','ix','x'].indexOf(rest[j+1])+1!==season;
+        return false;
       }))continue;
       return false;
     }
