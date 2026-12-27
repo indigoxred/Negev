@@ -130,7 +130,8 @@ test('holds failed or malformed responses rather than claiming no release exists
     { status: 200, text: async () => JSON.stringify([{ guid: '', indexerId: 7, title: 'Bad', size: 12 }]) },
     { status: 200, text: async () => JSON.stringify([{ guid: 'x', indexerId: 12, title: 'Other indexer', size: 12 }]) },
   ]) {
-    assert.deepEqual(await searchReleaseCandidates({ ...config, query: 'Example', fetchImpl: async () => response }), { state: 'unavailable' });
+    assert.deepEqual(await searchReleaseCandidates({ ...config, query: 'Example', fetchImpl: async () => response }),
+      response.status===503 ? {state:'unavailable',status:503} : {state:'unavailable'});
   }
 });
 

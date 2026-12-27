@@ -874,7 +874,9 @@ export function openAcquisitionRequestQueue(dbPath,
       const rebasedWatch = watched?.monitor_future === 1 && state === 'held' &&
         reason === 'no_safe_release' && previous?.pass === pass && previous.state === null &&
         newlyInspected(previous, nextCandidateFingerprint, nextCandidateOffset);
-      const nextDueMs = reason==='metadata_reader_busy' ? checkedMs+15_000 : pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
+      const nextDueMs = reason==='release_search_unavailable' && preferredRetryMs!==null ?
+        Math.max(checkedMs+RELATED_RETRY_MS,preferredRetryMs) :
+        reason==='metadata_reader_busy' ? checkedMs+15_000 : pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
         ? null : reason === 'candidate_scan_time_budget'
           ? checkedMs + SESSION_RETRY_MS :
           REQUEST_RELATED_RETRY_HOLDS.includes(reason)

@@ -274,6 +274,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
     }
     if (found?.state !== 'candidates') {
+      if(found?.reason==='release_search_unavailable'&&Number.isSafeInteger(found.retryAtMs)&&
+          found.retryAtMs>now()+300_000)return {...held(found.reason),retryAtMs:found.retryAtMs};
       return held(validReason(found?.reason) ? found.reason :
         'release_search_unavailable');
     }

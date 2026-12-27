@@ -45,14 +45,24 @@ export async function searchReleaseCandidates({
   for (const id of indexerIds) url.searchParams.append('indexerIds', String(id));
   for (const id of categories) url.searchParams.append('categories', String(id));
 
+  let response;
   try {
-    const response = await fetchImpl(url, {
+    response = await fetchImpl(url, {
       method: 'GET',
       redirect: 'manual',
       headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (response.status !== 200) { await cancelResponseBody(response); return { state: 'unavailable' }; }
+    if (response.status !== 200) {
+      await cancelResponseBody(response);
+      const status=response.status;
+      if(!Number.isInteger(status)||status<300||status>599)return {state:'unavailable'};
+      const value=response.headers?.get?.('retry-after')?.trim();
+      const delay=/^\d{1,12}$/.test(value)?Number(value)*1000:
+        /^[A-Za-z]{3}, .{20,30} GMT$/.test(value)?Date.parse(value)-Date.now():0;
+      return {state:'unavailable',status,
+        ...([429,503].includes(status)&&delay>0?{retryAfterMs:Math.min(delay,86_400_000)}:{})};
+    }
     const data = await readBoundedJson(response, 2_000_000);
     if (!Array.isArray(data) || data.length > MAX_PROWLARR_ROWS_PER_INDEXER * indexerIds.length || data.some((item) =>
       typeof item?.guid !== 'string' || !item.guid || item.guid.length > MAX_RELEASE_GUID_LENGTH ||
@@ -132,7 +142,8 @@ export async function searchReleaseCandidates({
       })),
       ...(data.length === 0 ? { exhaustive: false } : {}),
     };
-  } catch {
-    return { state: 'unavailable' };
+  } catch (error) {
+    return { state: 'unavailable', ...(error?.name==='TimeoutError'?{timeout:true}:
+      !response?{transportFailure:true}:{}) };
   }
 }
