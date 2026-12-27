@@ -14,7 +14,7 @@ const mappingContextRevision = 5;
 const numberedLabel=(candidate,result)=>result.state==='held' &&
   ['related_installment_mismatch','release_title_mismatch','ambiguous_or_unrequested_video',
    'targeted_result_wrong_episode','file_wrong_identity','shoko_preview_wrong_identity'].includes(result.reason) &&
-  /(?:\bS0?[12]E|[ ._-])\d{1,4}(?:v\d+)?(?:$|[ .\[-])/i.test(candidate.title);
+  /(?:\bS0?[12]E|\bE(?:p(?:isode)?)?[ ._-]*|[ ._-])\d{1,4}(?:v\d+)?(?:$|[ .\[-])/i.test(candidate.title);
 const courLabel=(candidate,result)=>result.state==='held' &&
   ['release_title_mismatch','related_installment_mismatch','offline_lookup_inconclusive'].includes(result.reason) &&
   /\b(?:part|cour)[ ._-]*0?[1-4]\b|[1-4](?:st|nd|rd|th)[ ._-]+(?:part|cour)\b|s\d{1,2}[ ._-]*e\d/i.test(candidate.title);
@@ -146,9 +146,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._packSubsetRevision !== packSubsetRevision) return null;
         if (result.state === 'held' && result.reason === 'unsafe_or_unselected_file' &&
             result._manifestPolicyRevision !== manifestPolicyRevision) return null;
-        if(numberedLabel(input.candidate,result)&&result._numberedPolicy!==1)return null;
+        if(numberedLabel(input.candidate,result)&&result._numberedPolicy!==2)return null;
         delete result._numberedPolicy;
-        if(courLabel(input.candidate,result)&&result._courPolicy!==3)return null;
+        if(courLabel(input.candidate,result)&&result._courPolicy!==4)return null;
         delete result._courPolicy;
         if(compoundLabel(input.candidate,result) && result._captionFolders!==1)return null;
         delete result._captionFolders;
@@ -176,8 +176,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
       if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
       if (result.reason === 'unsafe_or_unselected_file') safe._manifestPolicyRevision = manifestPolicyRevision;
-      if(numberedLabel(candidate,result))safe._numberedPolicy=1;
-      if(courLabel(candidate,result))safe._courPolicy=3;
+      if(numberedLabel(candidate,result))safe._numberedPolicy=2;
+      if(courLabel(candidate,result))safe._courPolicy=4;
       if(compoundLabel(candidate,result))safe._captionFolders=1;
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;

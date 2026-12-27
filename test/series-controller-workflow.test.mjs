@@ -58,3 +58,31 @@ for(const mode of ['Manual Pick','Auto-Pick'])test(mode+' only submits the main 
  const jobs=mode==='Manual Pick'?x.opened[0]?.jobs.map(job=>job.body):submitted;
  assert.deepEqual(jobs?.map(job=>job.anidbId),[42,45]);
 });
+
+test('multiple saved seasons have individual receipt links and a shared Requests destination',async()=>{
+ const x=seriesFixture({entries:[42,43],releaseSearch:true,api:async()=>({items:[42,43].map(id=>({
+  anidbId:id,status:202,result:{state:'held',requestId:id+100,targetIds:[id],created:true,autoReviewPending:false}
+ }))})});
+ await settle();await x.selectAll();await x.button('Auto-Pick').click();await settle();
+ assert.equal(x.find('.request-receipt-link').href,'#/requests');
+ assert.deepEqual(x.all().filter(el=>el.tag==='a'&&el.href?.startsWith('#/requests?requestId=')).map(el=>el.href),
+   ['#/requests?requestId=142','#/requests?requestId=143']);
+});
+
+for(const partial of [false,true])test('saved links remain on the title when Auto review closes the chooser '+partial,async()=>{
+ let first=true;
+ const x=seriesFixture({entries:[42,43],releaseSearch:true,api:async()=>{
+  const fail=partial&&first;first=false;
+  return {items:[{anidbId:42,status:200,result:{state:'held',requestId:142,targetIds:[42],created:false}},
+   fail?{anidbId:43,status:503,result:{reason:'detail_unavailable'}}:
+    {anidbId:43,status:202,result:{state:'held',requestId:143,targetIds:[43],created:true,autoReviewPending:true}}]};
+ }});
+ await settle();await x.selectAll();await x.button('Auto-Pick').click();await settle();
+ if(partial){assert.equal(x.opened.length,0);await x.button('Auto-Pick').click();await settle();}
+ assert.equal(x.find('dialog').open,false);
+ assert.deepEqual(x.opened[0].jobs.map(j=>j.requestId),[143]);
+ const list=x.find('.saved-season-links');
+ assert.equal(list?.parentNode,x.panel);
+ assert.equal(list.hidden,false);
+ assert.deepEqual(list.querySelectorAll('a').map(el=>el.href),['#/requests?requestId=142','#/requests?requestId=143']);
+});

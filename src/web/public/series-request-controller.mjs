@@ -139,6 +139,17 @@ export function createSeriesRequestController(detailView) {
   const scopeHint=element('p','Select a season to continue.','request-scope-hint');scopeHint.setAttribute('role','status');
   const feedback = element('p', '', 'muted request-feedback');
   feedback.setAttribute('role', 'status');
+  const receipts = new Map();
+  const savedLinks = element('nav', undefined, 'saved-season-links');
+  savedLinks.setAttribute('aria-label', 'Saved season requests');
+  savedLinks.hidden = true;
+  function showReceipts(container) {
+    for (const [id, title] of receipts) {
+      const link = element('a', title + ' (#' + id + ')', 'text-link');
+      link.href = requestRoute(id);
+      container.append(element('br'), link);
+    }
+  }
   const view = element('a', 'View in My Requests →',
     'text-link request-receipt-link');
   view.href = '#/requests';
@@ -474,6 +485,9 @@ export function createSeriesRequestController(detailView) {
     refresh();
   });
   action.addEventListener('close', () => {
+    savedLinks.replaceChildren();
+    savedLinks.hidden = receipts.size < 2 || !isCurrentDetail();
+    if (!savedLinks.hidden) showReceipts(savedLinks);
     draftGeneration++;
     validatedSeasons.clear();
     validating=false;
@@ -608,7 +622,7 @@ export function createSeriesRequestController(detailView) {
     action.dataset.saving='true';
     refresh();
     const saved = [];
-    let savedRequestId = null;
+
 
     const failed = [];
     let alreadyMonitored = 0;
@@ -644,7 +658,7 @@ export function createSeriesRequestController(detailView) {
           payload, submittedKeys.get(row.anidbId));
         if (successfulStatus) {
           if (Number.isSafeInteger(payload.requestId) && payload.requestId > 0) {
-            savedRequestId ??= payload.requestId;
+            receipts.set(payload.requestId, row.title);
           }
           requestKeys.saved({ userId: requesterId, anidbId: row.anidbId },
             submittedKeys.get(row.anidbId));
@@ -708,8 +722,9 @@ export function createSeriesRequestController(detailView) {
         ? 'Anime requests for these titles are temporarily unavailable in Negev. Please try again later.'
         : failed.length ? `${failed.length} season${failed.length === 1 ? '' : 's'} could not be saved. Retry or open My Requests.`
         : 'Selected seasons are already available.';
-    view.hidden = savedRequestId === null && saved.length === 0;
-    view.href = savedRequestId !== null ? requestRoute(savedRequestId) : '#/requests';
+    view.hidden = !receipts.size && !saved.length;
+    view.href = receipts.size === 1 ? requestRoute(receipts.keys().next().value) : '#/requests';
+    if (receipts.size > 1) showReceipts(feedback);
     refresh();
     if (saved.length) loadRequests();
     if(!failed.length)deliverReviews();
@@ -747,6 +762,7 @@ export function createSeriesRequestController(detailView) {
   }
   panel.insertBefore(detailActionRow(availableButton, missingTrigger, trigger,
     monitoredButton, monitoredLink, extrasTrigger, reviewSaved), relatedHeading);
+  panel.insertBefore(savedLinks,relatedHeading);
   panel.insertBefore(reviewList,relatedHeading);
   panel.append(action);
   // Keep the actual controls mounted. A response can never click submit,

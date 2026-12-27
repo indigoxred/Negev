@@ -41,10 +41,13 @@ test('shared first-part coordinates are not evidence of a restart',async()=>{
 });
 import {stoppedPack} from './helpers/stopped-pack.mjs';
 import {submitMissingCandidate} from '../src/acquisition/submit-missing-candidate.mjs';
-for(const [span,changed] of [['14-23'],['01-23'],['S02E01-E10'],['01-23',true]]){
+const abstain=async({filename})=>({status:200,release:{ProviderName:'Offline Importer',ID:null,OriginalFilename:filename,IsCorrupted:false,CrossReferences:[]}});
+for(const [span,changed] of [['14-23'],['01-23'],['S02E01-E10'],['01-23',true],['E14-E23'],['Episode 14-23'],['2nd Cour 01-10'],['S01E14-E23'],['S01E14-E23',true]]){
  test('real reservation and mocked Start exclude the predecessor '+span+(changed?' with changed provider':''), async t=>{
- const local=span.startsWith('S02'), mixed=span==='01-23';
- const opts=fixture(span,local?'S02E':'',local||mixed?1:14,local?10:23);
+ const local=span.startsWith('S02')||span.startsWith('2nd'), mixed=span==='01-23';
+ const opts=fixture(span,span==='S01E14-E23'?'S01E':span.startsWith('Episode')?'Episode ':span.startsWith('E')?'E':local?'S02E':'',local||mixed?1:14,local?10:23);
+ const exact=opts.offlineLookup;
+ if(span==='S01E14-E23')opts.offlineLookup=abstain;
  const names=(await opts.prepare()).files.map(f=>f.name);
  const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:names.length,selected:[],reserve:false,
  fileNames:names,priorityFailure:'none'});
@@ -63,8 +66,9 @@ for(const [span,changed] of [['14-23'],['01-23'],['S02E01-E10'],['01-23',true]])
  assert.equal(result.state,'stopped_observed',JSON.stringify(result));
  x.useAttempt(result.attemptId);x.reopen();
  if(changed){
-   const lookup=opts.offlineLookup;
+   const lookup=exact;
    opts.offlineLookup=async input=>{
+     if(span==='S01E14-E23'&&!input.filename.includes('E23'))return abstain(input);
      const reply=await lookup(input);
      reply.release.CrossReferences[0].AnidbAnimeID=18829;
      return reply;
@@ -181,4 +185,63 @@ test('dotted technical labels with matching suffix preserve the verified scope',
  assert.equal(r.state,'preflight',r.reason);assert.deepEqual(r.episodeIds,ids);
  prepared.files[0].name=prepared.files[0].name.replace('Team','Other');
  assert.equal((await previewRequestCandidate(f)).state,'held');
+});
+
+test('alternative release coordinates match independently in listing and descriptor',async()=>{
+ for(const label of ['14','E14','Episode 14','Ep.14'])for(const prefix of ['','E','Episode ']){
+  const r=await previewRequestCandidate(fixture(label,prefix,14,14));
+  assert.equal(r.state,'preflight',label+' '+prefix+' '+r.reason);
+  assert.deepEqual(r.episodeIds,[ids[0]]);
+ }
+ for(const label of ['OVA E14','S03 E14','Recap Episode 14','Episode 09','Episode 3 - Stage 14','01 - Episode 14','2nd Cour 14','2nd Season E14']){
+  const r=await previewRequestCandidate(fixture(label,'E',14,14));
+  assert.equal(r.state,'held',label);
+ }
+});
+
+test('dated continuous run follows an additional same-family prequel only with verified regular rosters',async()=>{
+ const f=fixture('Episode 21-30','E',21,30);
+ const read=f.offlineLookup;
+ f.offlineLookup=async({filename})=>{
+  const r=await read({filename:filename.replace(/E(\d+)/,(_,n)=>String(+n-7))});r.release.OriginalFilename=filename;return r;
+ };
+ const older=detail(18829);
+ older.anidbId=777;older.episodes.length=7;older.total=7;
+ older.episodes.forEach((e,i)=>{e.id=80001+i;e.airDate='2024-01-01';});
+ const mid=detail(18829);mid.title+=' (2025)';
+ f.loadDetail=async({anidbId:id})=>id===777?older:id===18829?mid:detail(id);
+ f.releaseQueries=async x=>[(await f.loadDetail(x)).title];
+ f.readRelatedTitles=async({anidbId:id})=>({state:'related_titles',anidbId:id,items:id===777?[]:[{relation:'Prequel',anidbId:id===19419?18829:777,title:id===19419?mid.title:older.title}]});
+ const r=await previewRequestCandidate(f);
+ assert.equal(r.state,'preflight',r.reason);assert.deepEqual(r.episodeIds,ids);
+ for(const variant of ['cross-family','overlap','unordered','duplicate','unknown','cycle']){
+  const x=structuredClone(older);
+  if(variant==='cross-family')x.title='A Different Show';
+  if(variant==='overlap')x.episodes[6].id=ids[0];
+  if(variant==='unordered')x.episodes[6].airDate='2025-07-01';
+  if(variant==='duplicate')x.episodes[5].number=7;
+  if(variant==='unknown')x.complete=false;
+  const altered={...f,loadDetail:async y=>y.anidbId===777?x:f.loadDetail(y)};
+  if(variant==='cycle')altered.readRelatedTitles=async y=>y.anidbId===777?{state:'related_titles',anidbId:777,items:[{relation:'Prequel',anidbId:18829}]}:f.readRelatedTitles(y);
+  assert.equal((await previewRequestCandidate(altered)).state,'held',variant);
+ }
+});
+
+test('only a valid empty reply can stand in for 204 on fully explicit continuous files',async()=>{
+ const f=fixture('S01E14-E23','S01E');
+ for(const change of [{},{OriginalFilename:'other.mkv'},{ProviderName:'other'},{IsCorrupted:true},{ID:'offline://1-2'},{CrossReferences:null}]){
+   const result=await previewRequestCandidate({...f,offlineLookup:async x=>{
+     const reply=await abstain(x);
+     if(x.filename.includes('E23'))Object.assign(reply.release,change);
+     return reply;
+   }});
+   if(Object.keys(change).length)assert.equal(result.state,'held');
+   else {assert.equal(result.state,'preflight',result.reason);assert.equal(result.shokoPreview,'uncertain');}
+ }
+ for(const input of [fixture(),fixture('01-10','',1,10),fixture('S01E14-E23',''),fixture('Part 2 01-10','',1,10)]){
+   assert.equal((await previewRequestCandidate({...input,offlineLookup:abstain})).state,'held');
+ }
+ for(const reply of [{status:503},{status:204,release:{ID:'unexpected'}}]){
+   assert.equal((await previewRequestCandidate({...f,offlineLookup:async()=>reply})).state,'held');
+ }
 });

@@ -1,3 +1,4 @@
+import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativeDeliveryRoot, deliveryPaths, matchesStagingSavePath, storageMatches } from '../src/acquisition/staging-save-path.mjs';
@@ -37,7 +38,7 @@ import {openCandidateCheckCache} from '../src/acquisition/candidate-check-cache.
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 import {observeNativeTransfer} from '../src/acquisition/observe-native-transfer.mjs';
 
-test('restart after Shoko move keeps the claim without a new download or playback proof',async t=>{
+for(const partial of [false,true])test('restart after Shoko move keeps the claim without a new download or playback proof, partial='+partial,async t=>{
   const root=mkdtempSync(join(tmpdir(),'native-progress-'));
   const db=join(root,'test.sqlite');
   const requests=openRequestLedger(db);
@@ -46,7 +47,7 @@ test('restart after Shoko move keeps the claim without a new download or playbac
   const progress=openRequestProgress(db,{native:true});
   t.after(()=>{progress.close();queue.close();acquisitions.close();requests.close();rmSync(root,{recursive:true,force:true})});
   const {requestId}=requests.submit({requesterId:1,requestKey:'native-test-case',nowMs:100,
-    intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[1002]}});
+    intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:partial?[1001,1002]:[1002]}});
   const candidate={indexerId:7,guid:'test-film',title:'[Group] Example S01E02 1080p'};
   const {attemptId}=acquisitions.reserve({requestId,candidate,episodeIds:[1002],nowMs:200});
   const delivery={hash,...deliveryPaths(hash,{saveRoot})};
@@ -75,6 +76,27 @@ test('restart after Shoko move keeps the claim without a new download or playbac
   assert.equal(calls.length,4);
   assert(calls.every(([op,method])=>['info','properties'].includes(op)&&method==='GET'));
   assert.equal((await worker.runOnce()).state,'pass_complete');
+  if(partial){
+    acquisitions.close();
+    acquisitions=openAcquisitionLedger(db);
+    const now=()=>86_400_301;
+    const submitted=[],searched=[];
+    const check=createAcquisitionRequestProcessor({
+      readRequest:id=>requests.getRequest(id),now,
+      discoveryScope:(...args)=>acquisitions.discoveryScope(...args),
+      readPublicCoverage:async()=>({availableEpisodeIds:[],targetCount:2,verifiedTargets:0}),
+      discoverCandidates:async x=>{searched.push(x.searchTargetEpisodeId);return {state:'candidates',requestId,anidbId:42,items:[{...candidate,evidence:'unverified',guid:'other',title:'[Group] Example S01E01 1080p',size:1000}]};},
+      previewCandidate:async()=>({state:'preflight',requestId,anidbId:42,torrentHash:'b'.repeat(40),episodeIds:[1001],
+        files:[{name:'01.mkv',size:1000,episodeIds:[1001]}]}),
+      loadDetail:async()=>({state:'details',complete:true,total:2,anidbId:42,title:'Example',kind:'series',restricted:false,
+        episodes:[1,2].map(number=>({number,id:1000+number,type:'Episode'}))}),
+      submitCandidate:async x=>{submitted.push(x.episodeIds);return {state:'stopped_observed',attemptId:2};}});
+    const decision=await check({requestId});
+    assert.deepEqual(searched,[1001],JSON.stringify(decision));
+    assert.deepEqual(submitted,[[1001]],JSON.stringify(decision));
+    assert.equal(acquisitions.discoveryScope(requestId,[1002],now()).allCompleted,true);
+    return;
+  }
   assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).state,'identifying');
   const decisions=openCandidateCheckCache(db);
   try {
@@ -92,6 +114,29 @@ test('restart after Shoko move keeps the claim without a new download or playbac
     assert.ok(!comparison.includes(candidate.guid));
   } finally { decisions.close(); }
   assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs:400}).sendNow,false);
+  // Advance past both stall thresholds while the same completed transfer
+  // waits through identification, relocation and presentation.
+  let forbiddenCalls=0;
+  const forbidden=async()=>{forbiddenCalls++;throw Error('unexpected acquisition');};
+  for(const hours of [1,6,6,7,24,24,25,26]){
+    acquisitions.close();
+    acquisitions=openAcquisitionLedger(db);
+    const nowMs=300+hours*3_600_000, phase=hours===26?'ready':'pending';
+    const scope=acquisitions.discoveryScope(requestId,[1002],nowMs);
+    assert.deepEqual(scope.owned,[1002]);
+    assert.equal(scope.allCompleted,true);
+    assert.ok(!scope.recovery);
+    const availableEpisodeIds=phase==='ready'?[1002]:[];
+    const check=createAcquisitionRequestProcessor({readRequest:id=>requests.getRequest(id),now:()=>nowMs,
+      readPublicCoverage:async()=>({availableEpisodeIds,targetCount:1,verifiedTargets:availableEpisodeIds.length}),
+      discoveryScope:(...args)=>acquisitions.discoveryScope(...args),
+      discoverCandidates:forbidden,previewCandidate:forbidden,submitCandidate:forbidden,loadDetail:forbidden});
+    const decision=await check({requestId});
+    assert.equal(decision.reason,phase==='ready'?'request_fully_available':'awaiting_availability_evidence',phase+' '+JSON.stringify(decision));
+    assert.equal(acquisitions.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs}).sendNow,false);
+    assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs}).sendNow,false);
+  }
+  assert.equal(forbiddenCalls,0);
 });
 
 import {checkImportDestination} from '../src/acquisition/import-destination.mjs';
