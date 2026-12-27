@@ -22,6 +22,11 @@ test('only selected manifest videos count, neutral names and episode captions re
 });
 
 test('known installment and linked season names can use the base show',()=>{
+  const stage={detail:{title:'Example Second Stage',format:'TV Series'},candidate:{title:'Example Second Stage 1080p'},aliases:[]};
+  for(const n of [0,1,2,3]){
+    const result=run('',{...stage,files:[{name:'Example - '+n+'X02 - A Different Story.mkv'}]});
+    assert.equal(result===null,n===2);
+  }
   for(const name of ['Example.S02E02','Example - 2x02 - A Different Story']){
     assert.equal(run(name,{detail:{format:'TV Series',title:'Example Season 2'},aliases:[],
       files:[{name:name+'.mkv'}],candidate:{title:'Example Season 2 Complete [1080p]'}}),null);

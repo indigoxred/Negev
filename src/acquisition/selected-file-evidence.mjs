@@ -18,7 +18,9 @@ const year = /[ .([]+((?:19|20)\d{2})[)\]]?$/;
 export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related }) {
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
   const tv = ['TV','TV Series'].includes(detail.format);
-  const season = tv && (searchSeason(detail,aliases,releaseQueries) || suffixNumber(detail.title));
+  const season = tv && (searchSeason(detail,aliases,releaseQueries) || suffixNumber(detail.title) ||
+    searchSeason({...detail,title:detail.title.replace(/ stage$/i,' Season')},
+      aliases.map(t=>t.replace(/ stage$/i,' Season')),{}));
   const titles = [detail.title, ...aliases, ...(releaseQueries?.aliases?.(detail.anidbId) ?? [])]
     .filter(t=>typeof t==='string' && t.trim());
   const relatives = new Set(related?.items?.map(item=>key(item.title)));
@@ -41,7 +43,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     if (match?.length===2 && !detail.episodes?.some(e=>e.number===Number(match[1]) && file.episodeIds?.includes(e.id))) continue;
     if (!match) continue;
     const explicit = match.length===2 ? 0 : Number(match[1] ?? match[2]);
-    if (!partition && match.length!==2 && match[1]!==undefined && explicit===0) return 'related_installment_mismatch';
+    if (!partition && match.length!==2 && (match[1]??match[2])!==undefined && explicit===0) return 'related_installment_mismatch';
     if (!partition && explicit && explicit !== (season || stated || 1)) return 'related_installment_mismatch';
     const prefix = name.slice(0,match.index).replace(/^(?:\s*\[[^\]]+\]\s*)+/,'')
       .replace(/[\s.-]+$/,'');
@@ -51,7 +53,10 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     const stem = prefix.replace(year,'').trim();
     if (!stem || names.has(key(stem)) || explicit===season && stems.has(key(stem))) continue;
     // Unknown numeric labels, codec tags and bracketed metadata are neutral.
-    const plain = stem.replace(/\[[^\]]*\]/g,'').trim();
+    // A validated cour plan already checked season/cour coordinates and
+    // family ancestry. Only compare the show portion here.
+    let plain = stem.replace(/\[[^\]]*\]/g,'').trim();
+    if (partition) plain = plain.replace(/[ .-]+(?:(?:part|cour)[ .-]*\d+|\d+(?:st|nd|rd|th) cour)$/i,'');
     const normalized = key(plain);
     const suffix = suffixNumber(plain);
     const installment = explicit || suffix;
