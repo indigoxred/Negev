@@ -206,3 +206,36 @@ export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
     .find(query => query.length <= 116);
   return targeted && !trustedSingleLetterTitle(title, aliases) ? `${targeted} DVD` : null;
 }
+
+// An incidental word match can retrieve a pack, but cannot identify a
+// different catalogue title. Only apply this to regular TV pack plans.
+export function packTitleConflict(detail,aliases,source,label,files) {
+  if (!['TV','TV Series'].includes(detail.format) || !files?.length ||
+      !files.every(f=>f.episodeIds.every(id=>detail.episodes.some(e=>e.id===id&&e.type==='Episode'))))return false;
+  const allowed=trustedIdentityTitles(detail.title,aliases);
+  const season=searchSeason(detail,aliases,source)??1;
+  const words=s=>s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+  const tokens=words(label.replace(/^\s*\[[^\]]+\]\s*/,''));
+  const marker=/^(?:complete|batch|season|s\d{1,2}(?:e\d+)?|bd(?:rip|remux)?|blu|bluray|web|webrip|dvd|dual|multi|subbed|dubbed|remux|hevc|av1|flac|aac|eng|jpn|cr|nf|netflix|amzn|x26[45]|h26[45]|(?:bd|web|dvd)?\d{3,4}p|\d{1,4}|e\d+)$/;
+  const pack=files.length>1 || /\b(?:batch|complete|season\s*\d+|s\d{1,2})\b|\d+\s*[-~–]\s*\d+/i.test(label);
+  if(!pack)return false;
+  let incidental=false;
+  for(const value of allowed){
+    const name=words(value);
+    if(!name.length)continue;
+    for(let i=0;i<=tokens.length-name.length;i++){
+      if(!name.every((w,j)=>w===tokens[i+j]))continue;
+      incidental=true;
+      if(i && !tokens.slice(0,i).every(t=>marker.test(t)))continue;
+      const rest=tokens.slice(i+name.length);
+      if(rest.length && !marker.test(rest[0]))continue;
+      if(rest.some((token,j)=>{
+        const explicit=/^s(\d{1,2})(?:e\d+)?$/.exec(token)?.[1] ??
+          (token==='season' && /^\d{1,2}$/.test(rest[j+1]) ? rest[j+1] : null);
+        return explicit && Number(explicit)!==season;
+      }))continue;
+      return false;
+    }
+  }
+  return incidental;
+}

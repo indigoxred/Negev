@@ -258,3 +258,56 @@ test('primary-title hints use trusted labels and cannot overrule supply or quali
   for(const bad of [{...good,seeders:2},{...good,seeders:3},{...good,title:'Example 480p'}])
     assert.ok(compareReleases(good,{...bad,primaryTitleHint:true},{preferSeasonPack:true})<0);
 });
+
+test('a crowded page retains an eligible primary pack without placing it above stronger contenders',async()=>{
+  const episodes=Array.from({length:74},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Episode '+(i+1)}));
+  const detail={state:'details',anidbId:1539,page:1,total:74,episodeCount:74,title:'Monster',kind:'series',
+    format:'TV Series',restricted:false,complete:true,nextPage:null,episodes,airDate:'2004-04-07',endDate:'2005-09-28'};
+  const request={id:12,requesterId:1,status:'held',kind:'series',anidbId:1539,episodeIds:episodes.map(e=>e.id)};
+  for(const [count,seeders,quality,partial] of [[65,5,'BD1080p'],[65,12,'1080p'],[30,4,'BD1080p'],
+    [65,2,'BD1080p'],[65,8,'1080p',true],[65,2,'1080p',true]]){
+    const discover=createRequestCandidateDiscovery({readRequest:()=>request,loadDetail:async()=>detail,
+      now:()=>Date.parse('2026-12-27'),pause:async()=>{},searchReleases:input=>{
+        const row={protocol:'torrent',size:10000,indexerId:7,seeders:160};
+        const data=Array.from({length:count},(_,i)=>({...row,guid:input.query+i,
+          title:'[T'+i+'] Re:Monster Complete [BD1080p]'}));
+        if(partial)data.unshift({...row,guid:'partial',title:'[Other] Monster 01-12 [BD1080p]',seeders:200});
+        data.push({...row,guid:'wanted',title:'[Team] Monster '+(partial?'01-74':'Complete')+' ['+quality+']',seeders});
+        return searchReleaseCandidates({...config,...input,fetchImpl:async()=>Response.json(data)});
+      }});
+    const result=await discover({requestId:12,searchTargetEpisodeId:1001});
+    assert.equal(result.items.length,50);
+    if(partial)assert.equal(result.items[0].guid,'partial');
+    else assert.ok(result.items[0].title.includes('Re:Monster'));
+    assert.equal(result.items.filter(x=>x.guid==='wanted').length,seeders>=3?1:0);
+  }
+});
+
+test('retaining an explicit full range preserves the only other primary at the end of a full page',async()=>{
+  const data=['[A] Re:Example [BD1080p]','[B] Re:Example [BD1080p]','[C] Example 01-04 [1080p]',
+    '[D] Example 01-12 [1080p]'].map((title,i)=>({title,seeders:[100,90,70,8][i],
+    indexerId:7,guid:String(i),protocol:'torrent',size:1000}));
+  const result=await searchReleaseCandidates({...config,indexerIds:[7],query:'Example',limit:3,
+    preferSeasonPack:true,packWindow:{titles:['Example'],count:12,season:1},
+    fetchImpl:async()=>Response.json(data)});
+  assert.deepEqual(result.items.map(x=>x.guid).sort(),['0','2','3']);
+});
+
+test('primary pack recall preserves indexer counts, strict subscriptions and episode browsing',async()=>{
+  const page=[];
+  for(const indexerId of [7,9]){
+    for(let n=0;n<15;n++) page.push({indexerId,guid:indexerId+'-'+n,protocol:'torrent',size:1000,
+      title:'[Group] Re:Example S01 [BD1080p]',seeders:120-n});
+    page.push({indexerId,guid:indexerId+'-primary',protocol:'torrent',size:1000,
+      title:'[Other] Example S01 [1080p]',seeders:5});
+  }
+  const run=extra=>searchReleaseCandidates({...config,indexerIds:[7,9],query:'Example',limit:6,
+    fetchImpl:async()=>Response.json(page),...extra});
+  const packs={preferSeasonPack:true,packWindow:{titles:['Example'],count:12,season:1}};
+  const normal=await run(packs);
+  assert.deepEqual(normal.items.map(x=>x.guid),['7-0','9-0','7-1','9-1','7-primary','9-primary']);
+  for(const extra of [{},{...packs,subscription:{group:'Group',strict:true,resolution:1080}}]){
+    const result=await run(extra);
+    assert.deepEqual(result.items.map(x=>x.guid),['7-0','9-0','7-1','9-1','7-2','9-2']);
+  }
+});

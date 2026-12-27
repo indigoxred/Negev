@@ -11,7 +11,7 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { coversRegularSeason, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
+import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -309,6 +309,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
   }
   if (plan.plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
+  if (!registered && !plannedPartition && !shortTarget &&
+      packTitleConflict(detail,aliases,releaseQueries,candidate.title,plan.plannedFiles)) return held('release_title_mismatch');
   const completeSeason = coversRegularSeason(planInput, plan, !plannedPartition && !registered && !shortTarget);
   const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
   if (partitioned) {

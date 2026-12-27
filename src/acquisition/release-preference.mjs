@@ -96,6 +96,32 @@ export function primaryPackTitle(title, { titles, season = 1 }) {
   });
 }
 
+// Keep one slot for the best viable standalone pack on a saturated page.
+// Preserve the top result and each indexer's quota. Selection still compares
+// quality and supply normally, and every proposal still needs its own plan.
+export function retainPrimaryPack(page, ordered, indexerId) {
+  const inScope = item => indexerId === undefined || item.indexerId === indexerId;
+  const relevant = item => item.primaryTitleHint === true &&
+    !hasSingleEpisodeHint(item) && assessRelease(item).eligible;
+  const last = page.findLastIndex(inScope);
+  if (last <= page.findIndex(inScope)) return;
+  // A partial batch for the right title does not represent the full season.
+  const full = item => item.fullRangeHint === true && relevant(item);
+  if (page.some(item => inScope(item) && full(item))) return;
+  const existing = page.find(item => inScope(item) && relevant(item));
+  const best = existing ?? ordered.find(relevant);
+  if (!best) return;
+  const resolution = assessRelease(best).resolution;
+  const complete = ordered.find(item => full(item) && assessRelease(item).resolution >= resolution);
+  if (existing && !complete) return;
+  if (existing === page[last]) {
+    const previous = page.findLastIndex((item,i) => i < last && inScope(item));
+    if (previous <= page.findIndex(inScope)) return;
+    page[previous] = existing;
+  }
+  page[last] = complete ?? best;
+}
+
 // Retrieval hint only. Metainfo must still prove each selected episode.
 export function advertisedSeasonRange(title,count,season=1) {
   if (!Number.isSafeInteger(count) || count<2 || count>9999) return false;
