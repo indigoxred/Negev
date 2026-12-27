@@ -156,3 +156,18 @@ for(const variant of ['clean','no-row','outage','missing','duplicate','720p','tw
   }
  });
 }
+
+test('advertised pack markers cannot overturn a measured peer advantage across pages',async()=>{
+  const a=pack('a',0,89),b=pack('b',0,14);
+  for(const marker of ['S01.','']){
+    b.candidate.title='[b] Example '+marker+'Complete 01-74 [BD 1080p]';
+    b.candidate.fullRangeHint=true;
+    const options=[b,...['c','d','e','f'].map(id=>pack(id,0,8)),a];
+    assert.equal(chooseReleaseProposal(options).selection.candidate,a.candidate);
+    assert.equal(await automaticChoice(options),a.candidate);
+    b.preview.seasonGroup=true;
+    assert.equal(chooseReleaseProposal(options).selection.candidate,b.candidate);
+    assert.equal(await automaticChoice(options),b.candidate);
+    b.preview.seasonGroup=false;
+  }
+});

@@ -1,3 +1,4 @@
+import { selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
@@ -275,6 +276,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       !exactFilePlan(mainPrepared, plannedFiles, episodeIds, allowOptionalClips,
         mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
+  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
+  if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
   if (legacyCopy) {
     const retained = selectedFiles.map(file => file.name);

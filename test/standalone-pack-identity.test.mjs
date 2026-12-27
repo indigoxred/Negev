@@ -11,9 +11,11 @@ const {encode}=await import('../test/helpers/stopped-pack.mjs');
 const episodes=Array.from({length:12},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Ep '+(i+1)})),allIds=episodes.map(e=>e.id);
 
 const detail={state:'details',page:1,nextPage:null,complete:true,total:12,anidbId:42,kind:'series',format:'TV Series',title:'Another',restricted:false,episodeCount:12,airDate:'2012-01-01',endDate:'2012-04-01',episodes};
-for(const [base,prefix,ok,aliases=[],single=false] of [
+for(const [base,prefix,ok,aliases=[],single=false,last] of [
  ['Another World','Another World - ',false],['Another World','',false],['This Another Story','',false],
  ['Re:Another','',false],['Another S02','',false],['Another Season 2','',false],
+ ['Another','Cowboy Bebop - ',false],
+ ...['Cowboy Bebop - 12','Another - 12 [480p]','Another - 12 [French Subs Only]','Another - 12 [English Dub Only]'].map(last=>['Another','Another - ',false,[],false,last]),
  ['Another','Another - ',true],['Another','',true],['Another (2012)','Another - ',true],
  ...['(2012) 2nd Season','Season II','2 (01-12)','(2012) Second Season','[World]','(Season 2)','[10bit] (Season 2)','[10bit] [World]','(2012) World'].map(tag=>['Another '+tag,'',false]),
  ['Another 2nd Season - 07','Another - ',true,['Another Season 2','Another'],true],
@@ -28,6 +30,7 @@ const request={id:1,anidbId:42,kind:'series',episodeIds,status:'held',monitorFut
 const releaseQueries=async()=>aliases;
 if(aliases.includes('Another Season 2'))releaseQueries.linkedNames=()=>['Another S02E01.mkv','Another S02E02.mkv'];
 const names=(single?[episodes[6]]:episodes).map(e=>prefix+String(e.number).padStart(2,'0')+'.mkv');
+if(last)names[names.length-1]=last+'.mkv';
 const raw={name:base.replace(':',' '),files:names.map(name=>({length:1000,path:[name]})),'piece length':16384,pieces:Buffer.alloc(20,97)};
 const bytes=encode({info:raw});
 const now=()=>Date.parse('2026-12-27');

@@ -1,3 +1,4 @@
+import { selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -319,6 +320,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     plan = { ...plan, episodeIds: remainder.episodeIds, plannedFiles: remainder.files,
       excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
   }
+  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, files: plan.plannedFiles, partition: plannedPartition });
+  if (conflict && plan.plannedFiles.length>1) return held(conflict);
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));
@@ -448,6 +451,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
         filenameProviderUnavailable || scope.reason === 'provider_unavailable' ? 'provider_unavailable' : 'absolute_numbering_unverified');
     }
   }
+  if (conflict) return held(conflict);
   if (!registered && !verifiedIdentity && shokoPreview !== 'exact' && !plannedPartition?.catalogueCaption) {
     return held(filenameBudgetExpired ? 'metadata_reader_busy' :
       filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');

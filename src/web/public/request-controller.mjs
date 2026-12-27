@@ -624,6 +624,7 @@ export function createRequestController({ api, byId, element, message, posterIma
         element('span', `${presentation.progressPercent}%`, 'request-transfer-percent'));
       status.append(transfer);
     }
+    if (progress?.comparison) status.append(element('span',progress.comparison,'request-note'));
     if (note&&note!==detail) status.append(element('span', note,
       'request-note'));
   }

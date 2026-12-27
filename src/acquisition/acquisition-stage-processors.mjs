@@ -119,7 +119,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
   const relatedTitleReader = readRelatedTitles ?? (({ anidbId }) =>
     readAniDbRelatedTitles({ baseUrl: shoko.baseUrl,
       apiKey: shoko.apiKey, anidbId, fetchImpl: providerFetchImpl }));
-  const offlineLookup = ({ filename }, signal) => previewOfflineRelease({ signal,
+  const createLookup = (providerScope = {}) => ({ filename }, signal) => previewOfflineRelease({ signal, providerScope,
     baseUrl: shoko.baseUrl, apiKey: shoko.apiKey,
     filename, fetchImpl: providerFetchImpl });
   const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>readShokoEpisodeFiles({baseUrl:shoko.baseUrl,apiKey:shoko.apiKey,...target,purpose:'first_time',fetchImpl:providerFetchImpl})});
@@ -158,6 +158,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     async processRequest({ qbittorrent, fetchImpl, providerFetchImpl: searchFetch,
       renewQbittorrent,
       ...claim } = {}) {
+      const offlineLookup = createLookup();
       if (typeof fetchImpl !== 'function' ||
           typeof searchFetch !== 'function' ||
           typeof qbittorrent?.baseUrl !== 'string' ||
@@ -237,6 +238,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     },
     async processStart({ attemptId, qbittorrent, fetchImpl,
       renewQbittorrent } = {}) {
+      const offlineLookup = createLookup();
       let attempt, request;
       try {
         attempt = acquisitions.getAttempt(attemptId);

@@ -49,7 +49,7 @@ export async function previewOfflineRelease({ baseUrl, apiKey, filename,
     signal?.throwIfAborted();
     const response = await fetchImpl(url, options());
     if (response.status !== 200) {
-      providersByOperation.delete(providerScope);
+      if (response.status !== 204) providersByOperation.delete(providerScope);
       await cancelResponseBody(response);
     }
     if (response.status !== 200) return { status: response.status };

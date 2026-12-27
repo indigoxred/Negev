@@ -5,7 +5,7 @@ const normalize = value => typeof value === 'string' ? value.normalize('NFKC').t
 const neutral = Object.freeze({ match: () => null });
 function indexGroups(rows) {
   if (!Array.isArray(rows) || rows.length > 30_000) return null;
-  const aliases = new Map();
+  const aliases = new Map(), identities = new Map();
   for (const row of rows) {
     if (!Number.isSafeInteger(row?.anidb_group_id) || row.anidb_group_id < 1 ||
         typeof row.name !== 'string' || !normalize(row.name) || row.name.length > 300 ||
@@ -14,14 +14,24 @@ function indexGroups(rows) {
       name: row.name, source: 'https://animap.id/api/anidb/groups' });
     for (const name of [row.name, row.short_name]) {
       const key = normalize(name); if (!key) continue;
+      if (!identities.has(key)) identities.set(key,new Map());
+      identities.get(key).set(group.groupId,group);
       if (!aliases.has(key)) aliases.set(key, group);
       else if (aliases.get(key)?.groupId !== group.groupId) aliases.set(key, null);
     }
   }
-  return Object.freeze({ match: name => aliases.get(normalize(name)) ?? null });
+  return Object.freeze({ forTitle(name, rows) {
+    const groups=identities.get(normalize(name));
+    if (!groups) return null;
+    const possible=rows.filter(r=>groups.has(r?.GroupID));
+    if (possible.length!==1) return null;
+    const group=groups.get(possible[0].GroupID);
+    if (groups.size>1 && normalize(possible[0].GroupName)!==normalize(group.name)) return null;
+    return group;
+  }, match: name => aliases.get(normalize(name)) ?? null });
 }
 
-// Presentation only: a listed group is not proof of this show or exact files.
+// A global group name alone is not evidence for a show or exact files.
 // One public global-list GET serves every search; no anime/user data is sent.
 export function createAniDbGroupReader({ fetchImpl = fetch, now = Date.now, timeoutMs = 1_500 } = {}) {
   if (typeof fetchImpl !== 'function' || typeof now !== 'function' ||

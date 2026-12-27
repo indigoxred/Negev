@@ -23,13 +23,14 @@ const METADATA_SHORT_WINDOW_MS = 10 * 60_000;
 const validCandidateFingerprint = (value) => {
   if (typeof value !== 'string' || value.length > 3_400) return false;
   const parts = value.split(':');
-  if (parts.length < 1 || parts.length > 2 ||
+  if (parts.length < 1 || parts.length > 3 ||
       !/^[0-9a-f]{64}$/.test(parts[0])) return false;
   if (parts.length === 1) return true;
   const groups = parts[1].split('|');
   if (groups.length < 1 || groups.length > 2 || groups.some((group) =>
     !/^(?:[0-9a-f]{64}(?:,[0-9a-f]{64})*)?$/.test(group))) return false;
   const ids = groups.flatMap((group) => group ? group.split(',') : []);
+  if (parts.length===3 && (parts[2].length!==ids.length || !/^[0-7]+$/.test(parts[2]))) return false;
   return ids.length > 0 && ids.length <= 50 &&
     new Set(ids).size === ids.length;
 };

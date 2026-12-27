@@ -1,3 +1,4 @@
+import { reasonCode } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
@@ -85,7 +86,58 @@ export function strongerPartialMatch(next, prior) {
     assessRelease(next.candidate).quality === assessRelease(prior.candidate).quality &&
     matchedEpisodeCount(next.preview) > matchedEpisodeCount(prior.preview);
 }
+// Discovery hints have served their purpose once a descriptor is mapped.
+// Cursor grades only prioritize fresh inspections. Never submit from a grade.
+export function packGrade(preview, missed) {
+  if (fullRegistration(preview)) return correspondenceLevel(preview)==='confirmed'?7:6;
+  if (missed) return 1;
+  if (cleanPackSample(preview)) return 5;
+  if (recognitionRank(preview)) return 4;
+  return preview.seasonGroup ? 3 : 2;
+}
+
+export function packDecision(a,b) {
+  const x=assessRelease(a.candidate), y=assessRelease(b.candidate);
+  const left=a.grade??packGrade(a.preview,a.missed), right=b.grade??packGrade(b.preview,b.missed);
+  const matched=left===4 && right===4 && a.preview && b.preview;
+  const criteria=[
+    [Number(y.eligible)-Number(x.eligible),'eligibility'],
+    [y.resolution-x.resolution,'resolution'],
+    [Math.max(right,4)-Math.max(left,4),'file evidence'],
+    [Number(left===1)-Number(right===1),'previous identification'],
+    [y.quality-x.quality,'source quality'],
+    [y.supplyTier-x.supplyTier,'supply tier'],
+    [right-left,'release evidence'],
+    [matched ? matchedEpisodeCount(b.preview)-matchedEpisodeCount(a.preview):0,'more matching episodes'],
+    [Number(y.trusted)-Number(x.trusted),'trusted listing'],
+    [Number(y.subtitleHint)-Number(x.subtitleHint),'subtitle hint'],
+    [Number(y.dualAudio)-Number(x.dualAudio),'dual audio hint'],
+    [y.seeders-x.seeders,'reported seeders'],
+    [(a.candidate.size??0)-(b.candidate.size??0),'smaller size']
+  ];
+  return criteria.find(([n])=>n)??[0,'equivalent options'];
+}
+
+// Compact numeric fields in the existing bounded decision history. No
+// descriptor URLs, titles, file names or indexer credentials.
+export function comparisonFields(selected,others){
+  const second=others.filter(s=>s.candidate!==selected.candidate &&
+    s.preview.torrentHash!==selected.preview.torrentHash && coverageKey(s)===coverageKey(selected))
+    .sort(comparePacks)[0];
+  const describe=s=>{
+    const a=assessRelease(s.candidate);
+    return [s.preview.episodeIds.length,a.resolution,a.quality,a.seeders,packGrade(s.preview,s.missed),
+      s.preview.correspondence?.examinedMatches??0];
+  };
+  return [second?reasonCode(packDecision(selected,second)[1]):0,
+    ...describe(selected),...(second?describe(second):[])];
+}
+export function comparePacks(a,b) { return packDecision(a,b)[0]; }
+
 export function chooseReleaseProposal(selections) {
+  const packs=selections.filter(s=>s.preview.completeSeason && assessRelease(s.candidate).eligible);
+  if(packs.length && packs.every(s=>coverageKey(s)===coverageKey(packs[0])))
+    return {state:'selected',selection:packs.sort(comparePacks)[0]};
   const ordered=selections.filter(s=>assessRelease(s.candidate).eligible)
     .sort((a,b)=>compareReleases(a.candidate,b.candidate));
   const first=ordered[0];
