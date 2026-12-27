@@ -4,7 +4,7 @@ const valid=id=>Number.isSafeInteger(id)&&id>0;
 const day=86_400_000;
 // Unpaired events stay connection-local. Never reconstruct gaps.
 // Provider IDs describe the scheduled chain, not its execution.
-export function nativeSearchHistory({folderId,now,owns,observe,ledger}) {
+export function nativeSearchHistory({folderId,providerId,now,owns,observe,ledger}) {
   const arrivals=new Map();
   function forget(id){
     arrivals.delete(id);
@@ -47,12 +47,14 @@ export function nativeSearchHistory({folderId,now,owns,observe,ledger}) {
     if(!row){if(valid(event?.FileID))forget(event.FileID);return;}
     const start=Date.parse(event.StartedAt), end=Date.parse(event.CompletedAt);
     const providers=event.AttemptedProviders;
-    if(row.end!==undefined || !Number.isFinite(start)||!Number.isFinite(end) ||
+    if(row.end!==undefined || typeof event.StartedAt!=='string'||typeof event.CompletedAt!=='string'||
+      !Number.isFinite(start)||!Number.isFinite(end) ||
       start<row.at-5000 || start>end || end>now()+1000 || now()-end>60000 ||
       event.IsAutomatic!==true||event.IsSaved!==true||event.IsCancelled!==false||
       event.ExceptionMessage!==null||event.ReleaseInfo!==null||event.SelectedProvider!==null||
       !Array.isArray(providers)||providers.length<2||providers.length>32||
       !providers.every(x=>typeof x==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(x))||
+      (providerId && !providers.some(x=>x.toLowerCase()===providerId.toLowerCase())) ||
       new Set(providers.map(x=>x.toLowerCase())).size!==providers.length){
       forget(event.FileID);return;
     }

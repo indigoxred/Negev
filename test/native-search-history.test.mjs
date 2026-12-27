@@ -13,7 +13,7 @@ const preview={anidbId:42,torrentHash:'a'.repeat(40),files:[{episodeIds:[12],nam
 
 test('passive completion needs clean final event, matching delivery, and current unlinked location',async()=>{
  let calls=0, corrected=false;
- const history=nativeSearchHistory({folderId:1,now:()=>at+1500,
+ const history=nativeSearchHistory({folderId:1,providerId:done.AttemptedProviders[0],now:()=>at+1500,
    owns:q=>q.torrentHash===preview.torrentHash,observe:async fileId=>{
      calls++;
      return readShokoOneFile({fileId,baseUrl:'http://fixture',apiKey:'test',includePaths:true,
@@ -22,7 +22,7 @@ test('passive completion needs clean final event, matching delivery, and current
          SeriesIDs:corrected?[{SeriesID:{AniDB:42},EpisodeIDs:[{AniDB:12}]}]:[]})});
    }});
  for(const patch of [{IsCancelled:true},{ExceptionMessage:'offline'},{IsSaved:false},{IsAutomatic:false},
-    {AttemptedProviders:[]},{SelectedProvider:'some'},{ReleaseInfo:{}},{ExceptionMessage:undefined},
+    {AttemptedProviders:[]},{AttemptedProviders:[done.AttemptedProviders[1],'bbbbbbbb-1111-2222-3333-aaaaaaaaaaaa']},{SelectedProvider:'some'},{ReleaseInfo:{}},{ExceptionMessage:undefined},
     {CompletedAt:new Date(at-5000).toISOString()}]){
     history.fileEvent('file:hashed',event);history.completed({...done,...patch});
     assert.equal(await history.missed(preview),false);

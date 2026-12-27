@@ -729,7 +729,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         verify: expected => verifyRegistryIdentity(expected, input.checkingPack ? 12_000 : 5_000) }) : undefined;
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
-    const history=nativeSearchHistory({ledger:acquisitions,folderId:shokoImportFolderId,now,
+    const history=nativeSearchHistory({ledger:acquisitions,providerId:acquisition?.shokoProviderId,folderId:shokoImportFolderId,now,
       owns:input=>acquisitions.nativeSearchOwner(input),
       observe:fileId=>metadata.run(()=>readShokoOneFile({baseUrl:shokoBaseUrl,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});

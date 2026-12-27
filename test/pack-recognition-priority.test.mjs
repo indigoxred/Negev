@@ -115,3 +115,11 @@ test('an exact miss remains fallback across a three-preview boundary',async()=>{
  assert.equal((await automaticChoice([a,...noise,b],()=>false)).guid,'a');
  assert.equal((await automaticChoice([a,...noise,pack('e',0,40,'WEB 720p')],missed)).guid,'a');
 });
+
+test('complete per-file CRC registry matches rank as likely, never proven',async()=>{
+ const a=pack('a',0,92),b=pack('b',74,3,'WEB 1080p');
+ b.preview.correspondence.files.forEach((row,i)=>{row.anidbFileId=i+1;row.basis='advertised_crc32_and_size';});
+ assert.equal((await automaticChoice([a,b])).guid,'b');
+ assert.equal(chooseReleaseProposal([a,b]).selection,b);
+ assert.equal(correspondenceLevel(b.preview),'likely');
+});

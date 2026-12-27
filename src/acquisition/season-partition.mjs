@@ -3,7 +3,7 @@ import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
-import { episodeNumbers, matchesTrustedReleaseTitle, MAX_VIDEO_BYTES, planTorrentTargets } from './plan-torrent-targets.mjs';
+import { episodeNumbers, matchesTrustedReleaseTitle, MAX_VIDEO_BYTES, packByteLimit, planTorrentTargets } from './plan-torrent-targets.mjs';
 import { catalogueSeasonForPartition, checkRelatedInstallment } from './related-installment-guard.mjs';
 import { isOptionalClip, torrentFileKind, validTorrentFileSize } from './evaluate-stopped-manifest.mjs';
 import { MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
@@ -122,8 +122,11 @@ export async function planSeasonPartition({ input, allFiles, related, aliases,
     if (kind === 'video') fullVideos.push(file);
   }
   if (allFiles.length > MAX_TORRENT_FILES || fullVideos.length > MAX_ACQUISITION_VIDEOS ||
-      fullVideos.reduce((sum, file) => sum + file.size, 0) > MAX_VIDEO_BYTES) return held('video_budget_exceeded');
+      fullVideos.some(file=>file.size>MAX_VIDEO_BYTES) ||
+      fullVideos.reduce((sum,file)=>sum+file.size,0)>packByteLimit(rows.filter(row=>row.season===season).length)) return held('video_budget_exceeded');
   const today = input.today ?? new Date().toISOString().slice(0, 10);
+  if (fullVideos.reduce((sum,file)=>sum+file.size,0)>MAX_VIDEO_BYTES &&
+      inferReleaseState({...detail,today}).state!=='completed')return held('video_budget_exceeded');
   if (fullVideos.length > 50 && inferReleaseState({ ...detail, today }).state !== 'completed') {
     return held('large_pack_requires_completed_series');
   }
