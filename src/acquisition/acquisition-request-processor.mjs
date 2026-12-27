@@ -659,7 +659,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       // Contention belongs to this turn, not the release. Preserve the durable
       // cursor and retry after the reader backoff without penalising candidates.
-      if (adaptive && preview?.state === 'held' && preview.reason === 'metadata_reader_busy')
+      if (adaptive && preview?.readerBusy === true && preview.state === 'held' && preview.reason === 'metadata_reader_busy')
         return held('metadata_reader_busy');
       if (preview?.cacheHit !== true) freshReads++;
       if (transientInspectionFailure(preview)) {

@@ -154,6 +154,7 @@ test('a busy torrent metadata reader is retried without classifying the release'
     readRequest: () => request, loadDetail: async () => detail,
     prepare: async () => ({ state: 'busy' }) });
   assert.equal(result.reason, 'metadata_reader_busy');
+  assert.equal(result.readerBusy,true);
 });
 
 test('an explicit edition conflict also blocks independently registered candidates', async () => {

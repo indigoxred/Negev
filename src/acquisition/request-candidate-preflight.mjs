@@ -86,7 +86,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
   }
   catch (error) { return heldAfter(error, 'detail_unavailable'); }
-  if (detail.state === 'busy') return held('metadata_reader_busy');
+  if (detail.state === 'busy') return { ...held('metadata_reader_busy'), readerBusy:true };
   if (detail.state !== 'details' || detail.kind !== request.kind ||
       typeof detail.restricted !== 'boolean') {
     return held('detail_unavailable');
@@ -179,8 +179,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
   }
   if (prepared?.state !== 'prepared_stopped') {
-    return held(prepared?.state === 'busy' ? 'metadata_reader_busy' :
-      prepared?.reason ?? 'torrent_preflight_unavailable');
+    if (prepared?.state === 'busy') return { ...held('metadata_reader_busy'), readerBusy:true };
+    return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
   if(continuous)progress(2);
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
