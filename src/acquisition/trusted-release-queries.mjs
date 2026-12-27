@@ -208,17 +208,26 @@ export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
 }
 
 // An incidental word match can retrieve a pack, but cannot identify a
-// different catalogue title. Only apply this to regular TV pack plans.
+// different catalogue title. Only apply this to regular TV plans with a pack or episode label.
 export function packTitleConflict(detail,aliases,source,label,files) {
   if (!['TV','TV Series'].includes(detail.format) || !files?.length ||
       !files.every(f=>f.episodeIds.every(id=>detail.episodes.some(e=>e.id===id&&e.type==='Episode'))))return false;
   const allowed=trustedIdentityTitles(detail.title,aliases);
   const season=searchSeason(detail,aliases,source)??1;
   const words=s=>s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
-  const tokens=words(label.replace(/^\s*\[[^\]]+\]\s*/,''));
+  const title=label.replace(/^\s*\[[^\]]+\]\s*/,'');
+  // A subtitle after the episode number is not part of the show name.
+  // Keep Sxx so that a conflicting season still fails the check below.
+  const coordinate=/(?:^|[\s._-])(?:(s\d{1,2})e|e(?:p(?:isode)?)?[\s._-]*|-\s*)(\d{1,4})(?:v\d+)?\b(?!\s*[-~–]\s*\d)/i.exec(title);
+  const bare= /(?:^|[\s._-])(\d{2,3})(?:v\d+)?\b(?!\s*[-~–]\s*(?:\d|bit))/i.exec(title);
+  const numbered=coordinate ?? (bare && !/season[ ._-]*$/i.test(title.slice(0,bare.index)) &&
+    detail.episodes.some(e=>e.number===Number(bare[1]) && files[0].episodeIds.includes(e.id)) ? bare : null);
+  const stem=numbered && files.length===1
+    ? title.slice(0,numbered.index)+' '+(coordinate?.[1]??'') : title;
+  const tokens=words(stem.replace(/\b\d{1,4}\s*[-~–]\s*\d{1,4}\b/g,' batch '));
   const marker=/^(?:complete|batch|season|s\d{1,2}(?:e\d+)?|bd(?:rip|remux)?|blu|bluray|web|webrip|dvd|dual|multi|subbed|dubbed|remux|hevc|av1|flac|aac|eng|jpn|cr|nf|netflix|amzn|x26[45]|h26[45]|(?:bd|web|dvd)?\d{3,4}p|\d{1,4}|e\d+)$/;
   const pack=files.length>1 || /\b(?:batch|complete|season\s*\d+|s\d{1,2})\b|\d+\s*[-~–]\s*\d+/i.test(label);
-  if(!pack)return false;
+  if(!pack && !numbered)return false;
   let incidental=false;
   for(const value of allowed){
     const name=words(value);
@@ -230,7 +239,7 @@ export function packTitleConflict(detail,aliases,source,label,files) {
       const rest=tokens.slice(i+name.length);
       // Parse whole metadata phrases. Brackets alone do not make an
       // arbitrary subtitle or conflicting season a release attribute.
-      const trailing=rest.join(' ').replace(/^(?:(?:amazon prime video|japanese audio|english subs?|h 26[45]|(?:19|20)\d{2}|(?:8|10|12)bit|hi10p|ac3|sub|subs|jp|tv)(?: |$))+/,'');
+      const trailing=rest.join(' ').replace(/^(?:(?:amazon prime video|japanese audio|english subs?|h 26[45]|(?:19|20)\d{2}|(?:8|10|12) ?bit|hi10p|ac3|sub|subs|jp|tv)(?: |$))+/,'');
       const next=trailing.split(' ')[0];
       if(next && !marker.test(next) && !/^(?:episodes?|ep)\d{0,4}$/.test(next))continue;
       if (/^\d+$/.test(next) && Number(next)>1 && Number(next)<100)continue;
