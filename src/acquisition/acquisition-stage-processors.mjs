@@ -173,6 +173,16 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       }
       const process = createAcquisitionRequestProcessor({ qualityInspectionRetry, now, today, recordDecision,
         readRequest: (id) => requests.getRequest(id),
+        rememberSubscription(id,revision,available) {
+          const profile=acquisitions.suggestedSubscription?.(id,episode=>available.has(episode));
+          if (!profile) return;
+          const current=requests.getRequest(id);
+          if (!current?.monitorFuture || current.watchClosed || current.status!=='held' ||
+              current.episodeIds.some(episode=>!available.has(episode))) return;
+          const time=now();
+          requests.updateReleasePreference(id,revision,{...profile,strict:true,automatic:true,
+            knownEpisodeIds:[...available],createdMs:time},time);
+        },
         readReleaseControl: requests.getReleaseControl?.bind(requests),
         selectAutoRelease,
         consumeReleaseChoice: requests.consumeReleaseChoice?.bind(requests),

@@ -24,8 +24,14 @@ export function releaseCoverageHint(title = '') {
 // subtitles and including English. Audio declarations elsewhere still apply.
 const bracketedSubtitleRoster = /\[multi(?:ple)?[ .-]*(?:subs?|subtitles?)\]((?:\s*\[(?:en|eng|ja|jpn|ru|rus|fr|fra|fre|de|deu|ger|es|spa|pt|por|it|ita|ar|ara|ko|kor|zh|chi|zho|tr|tur|pl|pol|th|tha|vi|vie|id|ind|ms|msa|hi|hin)(?:-[a-z]{2})?\]){2,})/gi;
 
+// Some releases join the source to its resolution (e.g. 10bit_BD1080p_x265).
+// Split only whole tags, leaving the actual title and release group untouched.
+export function normalizeQualityTitle(title) {
+  return title.replaceAll('_', ' ').replace(
+    /\b(BD(?:Rip|Remux)?|Blu[ .-]?Ray|DVD(?:Rip)?|WEB(?:[ .-]?DL|Rip)?)(?=(?:\d{3,4}p|\d{3,4}x\d{3,4}|4K|UHD)\b)/gi, '$1 ');
+}
 export function releaseFacts(title = '') {
-  const qualityTitle = title.replaceAll('_', ' ');
+  const qualityTitle = normalizeQualityTitle(title);
   const source = /\b(?:BD(?:rip|remux)?|Blu[ ._-]?ray)\b/i.test(qualityTitle) ? 'BD' :
     /\bDVD(?:rip)?\b/i.test(qualityTitle) ? 'DVD' : /\bWEB(?:[ ._-]?DL|rip)?\b/i.test(qualityTitle) ? 'WEB' : null;
   const namedResolution = /\b(?:2160p?|4k|UHD)\b|3840x2160/i.test(qualityTitle) ? 2160 :
@@ -46,8 +52,8 @@ export function releaseFacts(title = '') {
     (dual || english && explicitJapanese) ? 'dual' : english ? 'english' : explicitJapanese ? 'japanese' : 'unknown';
   const bracket = [...title.matchAll(/\[([^\]]{1,80})\]/g)].map(m => m[1].trim()).find(value =>
     !/^(?:[a-f0-9]{8}|(?:19|20)\d{2}|\d{3,4}x\d{3,4}|4K|HDR10?\+?|WEB-DL)$/i.test(value) &&
-    !/^(?:\d{3,4}p|BD|Blu[ ._-]?ray|DVD|WEB|HEVC|AVC|AV1|x26[45]|H[ .]?26[45]|AAC|FLAC|OPUS|AC3|DTS|dual|multi|eng(?:lish)?|jpn|japanese|subs?|[0-9]+bit)(?:\b|[ ._-])/i.test(value));
-  const suffix = /-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(title)?.[1];
+    !/^(?:\d{3,4}p|BD(?:Rip|Remux)?|Blu[ ._-]?ray|DVD(?:Rip)?|WEB(?:Rip)?|HEVC|AVC|AV1|x26[45]|H[ .]?26[45]|AAC|FLAC|OPUS|AC3|DTS|dual|multi|eng(?:lish)?|jpn|japanese|subs?|[0-9]+bit)(?:\b|[ ._-])/i.test(normalizeQualityTitle(value)));
+  const suffix = /-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(title.replace(/\.(?:mkv|mp4|avi|m4v|ts)$/i,''))?.[1];
   const group = bracket ?? suffix ?? null;
   return { source, resolution, group, audio,
     audioLabel: audio === 'dual' ? 'JP+EN*' : audio === 'english' ? 'EN dub*' :

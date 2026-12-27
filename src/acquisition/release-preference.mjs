@@ -1,4 +1,4 @@
-import { releaseLanguageSuitability, releaseCoverageHint } from '../web/public/release-choice-fields.mjs';
+import { releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 // Search titles and tracker counts are hints for selection. Missing stream
 // tags do not disprove language suitability; Shoko identifies imported files.
@@ -21,7 +21,7 @@ export const hasTargetEpisodeHint = (candidate, number) => {
 export function assessRelease(candidate,{manual=false}={}) {
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
   const blocked = hasBlockedReleaseGroup(title);
-  const qualityTitle = title.replaceAll('_', ' ');
+  const qualityTitle = normalizeQualityTitle(title);
   const seeders = Number.isSafeInteger(candidate?.seeders) ?
     candidate.seeders : -1;
   const language = releaseLanguageSuitability(title, {
@@ -72,6 +72,17 @@ export function compareReleaseRecognitionTier(left, right) {
   return b.resolution-a.resolution || b.supplyTier-a.supplyTier;
 }
 
+// Retrieval hint only. Metainfo must still prove each selected episode.
+export function advertisedSeasonRange(title,count,season=1) {
+  if (!Number.isSafeInteger(count) || count<2 || count>9999) return false;
+  const label=title.replaceAll('_',' ').replace(/^\s*\[[^\]]+\]/,'');
+  if (/\bseason\s+0*1\s*[-~]/i.test(label))return false;
+  for (const m of label.matchAll(/(?:^|[ .(\[-])(?:S(\d{1,2}))?E?0{0,3}1(?:v\d+)?\s*[-~–]\s*(?:S(\d{1,2}))?E?(\d{1,4})(?:v\d+)?(?=$|[ .+()\[\]])/gi)) {
+    if (+m[3]===count && (!m[1]||+m[1]===season) && (!m[2]||+m[2]===season))return true;
+  }
+  return false;
+}
+
 export function compareReleases(left, right, { preferSeasonPack = false } = {}) {
   const a = assessRelease(left);
   const b = assessRelease(right);
@@ -84,6 +95,7 @@ export function compareReleases(left, right, { preferSeasonPack = false } = {}) 
   // quality downgrade: metainfo still has to prove the requested episode.
   const suitability = compareReleaseSuitability(left, right);
   if (suitability !== 0) return suitability;
+  if (preferSeasonPack && !!left.fullRangeHint!==!!right.fullRangeHint) return left.fullRangeHint ? -1 : 1;
   if (left.targetedEpisode !== right.targetedEpisode && !preferSeasonPack) {
     return Number(right.targetedEpisode === true) -
       Number(left.targetedEpisode === true);

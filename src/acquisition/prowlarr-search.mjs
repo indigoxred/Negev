@@ -1,14 +1,16 @@
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
 import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './release-candidate-limits.mjs';
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
-import { compareReleases, hasTargetEpisodeHint } from './release-preference.mjs';
+import { matchesSubscription } from './preferred-release.mjs';
+import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
+import { advertisedSeasonRange, compareReleases, hasTargetEpisodeHint } from './release-preference.mjs';
 
 // Prowlarr GET /api/v1/search only. A release is a search candidate, not
 // evidence that its video is registered in AniDB or safe to import.
 export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
-  targetEpisodeNumber = null,
+  targetEpisodeNumber = null, subscription, packWindow, preferSeasonPack=false,
   includeProxyUrl = false,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
@@ -69,14 +71,25 @@ export async function searchReleaseCandidates({
       const count=rowCounts.get(item.indexerId)+1;
       if(count>MAX_PROWLARR_ROWS_PER_INDEXER)return {state:'unavailable'};
       rowCounts.set(item.indexerId,count);
-      if (item.protocol === 'torrent') byIndexer.get(item.indexerId).push(item);
+      if (item.protocol !== 'torrent') continue;
+      // Ranking annotations must never come from untrusted provider fields.
+      delete item.fullRangeHint;
+      delete item.selectionPolicy;
+      if (packWindow && advertisedSeasonRange(item.title,packWindow.count,packWindow.season) &&
+          matchesTrustedReleaseTitle(item.title,...packWindow.titles)) item.fullRangeHint=true;
+      byIndexer.get(item.indexerId).push(item);
     }
     // Prowlarr can return a valid exact episode below its first page of
     // unrelated hits. Promote exact coordinates before the local page cap;
     // the later metainfo, Shoko identity and track checks still decide safety.
-    if (targetEpisodeNumber !== null) {
+    if (targetEpisodeNumber !== null || subscription?.strict || preferSeasonPack) {
       for (const bucket of byIndexer.values()) {
         bucket.sort((left, right) => {
+          if(subscription?.strict){
+            const exact=Number(matchesSubscription(right,subscription))-Number(matchesSubscription(left,subscription));
+            if(exact)return exact;
+          }
+          if(targetEpisodeNumber===null || packWindow)return compareReleases(left,right,{preferSeasonPack});
           const a = hasTargetEpisodeHint(left, targetEpisodeNumber);
           const b = hasTargetEpisodeHint(right, targetEpisodeNumber);
           if (a !== b) return Number(b) - Number(a);

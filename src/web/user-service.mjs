@@ -648,16 +648,20 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       };
     releaseQueries.linkedNames = acquisitions.linkedNames;
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
+      readSubscription: id=>requests.getReleaseControl(id,now())?.preference,
+      takeFeedCandidates: (id,accept)=>requests.takeFeedCandidates(id,now(),accept)
+        .filter(c=>prowlarr.indexerIds.includes(c.indexerId))
+        .map(c=>prowlarr.trustedIndexerIds?.includes(c.indexerId)?{...c,trusted:true}:c),
       now,
       recordDecision: candidateChecks?.recordDecision,
       readRequest: readSelectionRequest,
       loadDetail: withSavedEpisodeEdition(loadCurrentDetail), readEpisode: readCurrentEpisode,
       releaseQueries,
-      searchReleases: ({ query, targetEpisodeNumber, limit = 25 }) => searchReleaseCandidates({
+      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit = 25 }) => searchReleaseCandidates({
         baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
         indexerIds: prowlarr.indexerIds,
         trustedIndexerIds: prowlarr.trustedIndexerIds ?? [],
-        includeProxyUrl: true, query, targetEpisodeNumber, limit, extended:limit>50, fetchImpl }),
+        includeProxyUrl: true, query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit, extended:limit>50, fetchImpl }),
     }) : undefined;
     // Preview, submission, and start must use identical relation evidence.
     // Shoko may not know an unowned season yet, while the AniDB archive does.
@@ -827,6 +831,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
       legacyCopy: false,
       requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
+      suggestSubscription:request=>acquisitions?.suggestedSubscription(request.id,episodeId=>{
+        const target={anidbId:request.anidbId,episodeId,nowMs:now()};
+        return (resolveReview(target)??fileProofs?.getCurrent(target))?.state==='available';
+      }),
       readReselectionRequired:id=>acquisitions?.needsLegacyReleaseReselection(id)===true,
       loadDetail:loadReleaseDetail,verifyReleaseDates,
       wake:id=>acquisitionRuntime?.wakeRequest(id),now,today }):undefined;

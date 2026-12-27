@@ -2,6 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { releaseFacts, matchesReleaseFilters, validReleaseFilters } from '../src/web/public/release-choice-fields.mjs';
 const filters={quality:'bd1080',audio:'japanese'};
+test('compact source tags are quality metadata, never the preferred release group', () => {
+  for (const [tag, source, resolution] of [
+    ['BD1080p', 'BD', 1080], ['BDRip720p', 'BD', 720],
+    ['WEB-DL1080p', 'WEB', 1080], ['DVDRip480p', 'DVD', 480],
+  ]) {
+    const title = 'Example [' + tag + '] [Actual_Group]';
+    const facts = releaseFacts(title);
+    assert.equal(facts.source, source, title);
+    assert.equal(facts.resolution, resolution, title);
+    assert.equal(facts.group, 'Actual_Group', title);
+  }
+  assert.equal(matchesReleaseFilters({ title: 'Example [BD1080p]' }, filters), true);
+  assert.equal(releaseFacts('[ClubBD1080p] Example').source, null);
+  assert.equal(releaseFacts('[ClubBD1080p] Example').resolution, null);
+  assert.equal(releaseFacts('Example [BD1080plus]').group, 'BD1080plus');
+});
 test('quality default includes BD with or without a stated resolution and1080p+',()=>{
  for(const title of ['[G] Show [BD]','[G] Show BD 720p','[G] Show BD 1080p','[G] Show WEB 1080p','[G] Show 1440p','[G] Show 2160p'])
    assert.equal(matchesReleaseFilters({title},filters),true,title);

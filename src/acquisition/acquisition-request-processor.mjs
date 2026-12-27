@@ -9,9 +9,9 @@ import { assessRelease, compareReleases, compareReleaseSuitability, compareRelea
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { correspondenceLevel, recognitionRank, publicRelease } from './release-selection.mjs';
+import { correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
-import { matchesPreferredGroup } from './preferred-release.mjs';
+import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
@@ -35,7 +35,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
   recordDecision,
   readPublicCoverage, stallChoiceCurrent, discoveryScope, offerStallChoice, inspectCandidateTargets, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
-  readReleaseControl, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
+  readReleaseControl, rememberSubscription, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
   readBoundRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
   recoverUnlistedRequestGroupPack, releaseUnlistedRequestReservations,
@@ -171,6 +171,12 @@ export function createAcquisitionRequestProcessor({ readRequest,
         pendingCoverage=new Set(ids);
       }
       if (coverage.verifiedTargets === request.episodeIds.length) {
+        if(request.monitorFuture && !request.watchClosed && !request.linkedExtraWork &&
+            control?.mode==='auto' && control.phase==='consumed' && control.preference===undefined &&
+            exactAvailable.size && exactAvailable.size===request.episodeIds.length) {
+          try { rememberSubscription?.(requestId,control.revision,exactAvailable); }
+          catch(error) { return heldAfter(error,'metadata_reader_busy'); }
+        }
         let settled;
         if (anchorWithoutExtras && exactAvailable.size === request.episodeIds.length) {
           try { settled = settleAvailableRequestGroupPack?.({ requestId, availableEpisodeIds: [...exactAvailable], checkedMs, nowMs: now() }); }
@@ -251,7 +257,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
         { searchTargetEpisodeIds: missingIds } : {}) }); }
     catch (error) { found = heldAfter(error, 'release_search_unavailable'); }
-    if(!pinned&&control?.preference&&getPreferredFallback) {
+    if(!pinned&&control?.preference&&!control.preference.strict&&getPreferredFallback) {
       expiredFallback=getPreferredFallback(requestId,missingIds,now());
       if(found?.seasonPolicy)expiredFallback=null;
       if(expiredFallback && requireReleasePolicy){
@@ -380,6 +386,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
         else trace('title', item, checked.reason);
       }
       if (safeTitles.length === 0 && specialDetailUnavailable) return held('detail_unavailable');
+    }
+    if (!pinned && control?.preference?.strict && safeTitles.length) {
+      safeTitles=safeTitles.filter(item=>matchesSubscription(item,control.preference));
+      if(!safeTitles.length)return {...held('preferred_group_wait'),retryAtMs:now()+3600000};
     }
     if (requireReleasePolicy) {
       if(!pinned&&control?.preference){
@@ -812,7 +822,8 @@ export function createAcquisitionRequestProcessor({ readRequest,
         if (ranked) {
           if (ranked.preview.episodeIds.length !== preview.episodeIds.length ||
               !preview.episodeIds.every(id=>ranked.preview.episodeIds.includes(id))) break;
-          if (rank <= ranked.rank) continue;
+          if (rank < ranked.rank || (rank === ranked.rank &&
+              (rank !== 1 || !strongerPartialMatch({candidate, preview}, ranked)))) continue;
         }
         if (rank === 2 || (uncertainPackPhase && rank < 3)) {
           ranked = { candidate, preview, index, rank };

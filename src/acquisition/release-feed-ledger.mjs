@@ -1,3 +1,5 @@
+import {matchesSubscription} from './preferred-release.mjs';
+import {currentRequestCompletionSql} from '../requests/request-check-scope.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { trustedReleaseQueries } from './trusted-release-queries.mjs';
@@ -11,7 +13,7 @@ const matchesTitle = (title, release) => {
   return target.length >= 6 && (` ${found} `).includes(` ${target} `);
 };
 
-// A feed hit only advances a guarded request's next check. It cannot select
+// Matching descriptors enter ordinary selection. Feed evidence alone cannot start
 // a torrent, change an import, or revive a suspended/cancelled request.
 export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake = () => {} } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:' ||
@@ -46,15 +48,25 @@ export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake 
       title TEXT NOT NULL,published_ms INTEGER,observed_ms INTEGER NOT NULL,
       after_request_id INTEGER NOT NULL DEFAULT 0,through_request_id INTEGER NOT NULL,
       UNIQUE(indexer_id,guid_hash)) STRICT`);
+    for(const table of ['rss_release_wakes','rss_watch_pages']){
+      if (!db.prepare('PRAGMA table_info('+table+')').all().some(c=>c.name==='candidate_json'))
+        db.exec('ALTER TABLE '+table+' ADD COLUMN candidate_json TEXT');
+    }
   } catch (error) { db.close(); throw error; }
+  const has=name=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+  const pause=has('request_monitoring')?'AND NOT EXISTS (SELECT 1 FROM request_monitoring m WHERE m.request_id=r.id AND m.paused=1)':'';
+  const scoped=has('targets') && db.prepare('PRAGMA table_info(acquisition_request_checks)').all().some(x=>x.name==='scan_targets_json');
+  const eligible=scoped?`(r.watch_closed=0 OR (EXISTS(SELECT 1 FROM request_targets WHERE request_id=r.id)
+    AND NOT EXISTS(SELECT 1 FROM acquisition_request_checks c WHERE c.request_id=r.id AND ${currentRequestCompletionSql})))`:'r.watch_closed=0';
+  const control=db.prepare('PRAGMA table_info(requests)').all().some(c=>c.name==='release_control')?'r.release_control':'NULL';
   const state = db.prepare('SELECT last_success_ms FROM rss_feed_state WHERE indexer_id=?');
   const insertState = db.prepare(`INSERT INTO rss_feed_state VALUES (?,?)
     ON CONFLICT(indexer_id) DO UPDATE SET last_success_ms=excluded.last_success_ms`);
   const insertSeen = db.prepare('INSERT OR IGNORE INTO rss_seen VALUES (?,?,?)');
-  const watches = db.prepare(`SELECT r.id,r.title,r.anidb_id AS anidbId FROM requests r
+  const watches = db.prepare(`SELECT r.id,r.title,r.anidb_id AS anidbId,${control} AS control FROM requests r
     LEFT JOIN acquisition_request_suspensions s ON s.request_id=r.id
     WHERE r.id>? AND r.id<=? AND r.status='held' AND r.cancelled_ms IS NULL AND
-      r.monitor_future=1 AND r.watch_closed=0 AND s.request_id IS NULL AND
+      r.monitor_future=1 AND ${eligible} ${pause} AND s.request_id IS NULL AND
       r.title IS NOT NULL
     ORDER BY r.id LIMIT 500`);
   const interval = db.prepare(`SELECT MIN(CASE WHEN wt.rush_until_ms>? THEN 3600000
@@ -62,7 +74,7 @@ export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake 
     FROM requests r LEFT JOIN rss_watch_timing wt ON wt.request_id=r.id
     LEFT JOIN acquisition_request_suspensions s ON s.request_id=r.id
     WHERE r.status='held' AND r.cancelled_ms IS NULL AND
-      r.monitor_future=1 AND r.watch_closed=0 AND s.request_id IS NULL`);
+      r.monitor_future=1 AND ${eligible} ${pause} AND s.request_id IS NULL`);
   const rush = db.prepare(`INSERT INTO rss_watch_timing
     (request_id,next_metadata_ms,feed_interval_ms,rush_until_ms)
     VALUES (?,?,3600000,?) ON CONFLICT(request_id) DO UPDATE SET
@@ -70,7 +82,7 @@ export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake 
       rush_until_ms=MAX(rush_until_ms,excluded.rush_until_ms)`);
   const wake = db.prepare(`UPDATE acquisition_request_checks
     SET next_due_ms=? WHERE request_id=? AND state='held' AND
-      reason IN ('no_release_candidates','no_safe_release','request_fully_available','shoko_metadata_missing') AND next_due_ms>?`);
+      reason IN ('no_release_candidates','no_safe_release','request_fully_available','shoko_metadata_missing','preferred_group_wait') AND next_due_ms>?`);
   const prune = db.prepare('DELETE FROM rss_seen WHERE indexer_id=? AND observed_ms<?');
   const cap = db.prepare(`DELETE FROM rss_seen WHERE indexer_id=? AND guid_hash NOT IN
     (SELECT guid_hash FROM rss_seen WHERE indexer_id=?
@@ -87,10 +99,13 @@ export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake 
       try { aliases=aliasesForId(request.anidbId); } catch { /* Exact-ID aliases optional. */ }
       const terms=trustedReleaseQueries(request.title,Array.isArray(aliases)?aliases:[]);
       if (!terms.some(term=>matchesTitle(term,job.title))) continue;
+      const saved=JSON.parse(request.control??'null');
+      if (saved?.phase==='selecting' && saved.mode==='manual' ||
+          !matchesSubscription(job,saved?.preference)) continue;
       const timing=rush.run(request.id,job.observed_ms,job.observed_ms+24*60*60_000);
       const queue=wake.run(job.observed_ms,request.id,job.observed_ms);
-      db.prepare('INSERT OR IGNORE INTO rss_release_wakes VALUES(?,?,?,?,?,?,?)')
-        .run(request.id,job.indexer_id,job.guid_hash,job.title,job.published_ms,job.observed_ms,queue.changes);
+      db.prepare('INSERT OR IGNORE INTO rss_release_wakes VALUES(?,?,?,?,?,?,?,?)')
+        .run(request.id,job.indexer_id,job.guid_hash,job.title,job.published_ms,job.observed_ms,queue.changes,job.candidate_json);
       if(timing.changes===1 || queue.changes===1)woken.set(request.id,[job.title]);
     }
     if(active.length===500)db.prepare('UPDATE rss_watch_pages SET after_request_id=? WHERE id=?').run(active.at(-1).id,job.id);
@@ -131,9 +146,12 @@ export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake 
           if(insertSeen.run(indexerId,guidHash,nowMs).changes===0 || !seeded)continue;
           newItems++;
           db.prepare(`INSERT OR IGNORE INTO rss_watch_pages
-            (indexer_id,guid_hash,title,published_ms,observed_ms,through_request_id)
-            VALUES (?,?,?,?,?,COALESCE((SELECT MAX(id) FROM requests),0))`)
-            .run(indexerId,guidHash,item.title,item.publishedMs,nowMs);
+            (indexer_id,guid_hash,title,published_ms,observed_ms,candidate_json,through_request_id)
+            VALUES (?,?,?,?,?,?,COALESCE((SELECT MAX(id) FROM requests),0))`)
+            .run(indexerId,guidHash,item.title,item.publishedMs,nowMs,
+              item.proxyDescriptor?.version===1 && Number.isSafeInteger(item.size) && item.size>0 &&
+              Number.isSafeInteger(item.seeders) && item.seeders>=3
+                ? JSON.stringify({size:item.size,seeders:item.seeders,proxyDescriptor:item.proxyDescriptor}) : null);
         }
         const page=processPage();
         insertState.run(indexerId, nowMs);

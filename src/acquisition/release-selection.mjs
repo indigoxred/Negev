@@ -35,12 +35,15 @@ export function publicRelease(c) {
         'English subtitle hint advertised; tracks unverified':'Languages not advertised',
     eligible:assessRelease(c,{manual:true}).eligible,reason:assessRelease(c,{manual:true}).reason};
 }
+const fileCorrespondence = (preview, file) => preview.correspondence?.files?.find(
+  entry => entry.name === file.name && entry.size === file.size)?.state;
+const knownMatch = state => state === 'likely' || state === 'previously_verified';
 export function correspondenceLevel(preview) {
   const files=preview?.files;
   if (!files?.length) return 'unknown';
-  const states=files.map(f=>preview.correspondence?.files?.find(e=>e.name===f.name&&e.size===f.size)?.state??'unknown');
+  const states=files.map(f=>fileCorrespondence(preview,f));
   return states.every(s=>s==='previously_verified')?'confirmed':
-    states.every(s=>['previously_verified','likely'].includes(s))?'likely':'unknown';
+    states.every(knownMatch)?'likely':'unknown';
 }
 const coverageKey=s=>[...s.preview.episodeIds].sort((a,b)=>a-b).join(',');
 // Ranking only. Partial correspondence never changes the displayed proof
@@ -49,8 +52,21 @@ export function recognitionRank(preview) {
   const level = correspondenceLevel(preview);
   if (level === 'confirmed') return 3;
   if (level === 'likely') return 2;
-  return preview?.files?.some(f => preview.correspondence?.files?.some(e =>
-    e.name === f.name && e.size === f.size && ['likely','previously_verified'].includes(e.state))) ? 1 : 0;
+  return preview?.files?.some(f => knownMatch(fileCorrespondence(preview,f))) ? 1 : 0;
+}
+// Compare only the existing evidence for the same targets. A multipart episode
+// counts once and only when every selected part has matching evidence.
+function matchedEpisodeCount(preview) {
+  const matched = new Set(), missing = new Set();
+  for (const file of preview.files) {
+    const ids = knownMatch(fileCorrespondence(preview, file)) ? matched : missing;
+    for (const id of file.episodeIds ?? []) ids.add(id);
+  }
+  return preview.episodeIds.filter(id => matched.has(id) && !missing.has(id)).length;
+}
+export function strongerPartialMatch(next, prior) {
+  return assessRelease(next.candidate).quality === assessRelease(prior.candidate).quality &&
+    matchedEpisodeCount(next.preview) > matchedEpisodeCount(prior.preview);
 }
 export function chooseReleaseProposal(selections) {
   const ordered=selections.filter(s=>assessRelease(s.candidate).eligible)
@@ -64,8 +80,9 @@ export function chooseReleaseProposal(selections) {
   const registered=peers.find(s=>correspondenceLevel(s.preview)==='confirmed') ??
     peers.find(s=>correspondenceLevel(s.preview)==='likely');
   if (!registered) {
-    const partial = peers.find(s=>recognitionRank(s.preview)===1 &&
-      assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality);
+    const partial = peers.filter(s=>recognitionRank(s.preview)===1 &&
+      assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality)
+      .reduce((best, s) => !best || strongerPartialMatch(s, best) ? s : best, null);
     return {state:'selected',selection:partial ?? strongest};
   }
   const a=assessRelease(strongest.candidate),b=assessRelease(registered.candidate);
@@ -80,7 +97,7 @@ export function chooseReleaseProposal(selections) {
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
 export function createReleaseSelection({requests,discoverCandidates,previewCandidate,
-  readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
+  readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,suggestSubscription=()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
   today=()=>new Date(now()).toISOString().slice(0,10)}) {
   const receipts=new Map();
   const inFlight=new Map();
@@ -94,9 +111,11 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
   };
   const contextValue=(id,request,saved)=>{
     const control=snapshot(id);
+    const suggested=!control.preference && saved?.confirmedAiring && !request.preview ? suggestSubscription(request) : null;
     return {
+    ...(suggested?{suggested}:{}),
     completedSeries:saved?.completedSeries===true,
-    confirmedAiring:saved?.confirmedAiring===true,
+    confirmedAiring:saved?.confirmedAiring===true || Boolean(control.preference?.strict && request.monitorFuture && request.watchClosed && request.status==='held'),
     preferredWait:request?.preview?null:requests.getPreferredWait?.(id,now())??null,
     preferredGroup:control?.preference?.group??null,
     ...(!request?.preview && control?.mode==='manual' && control.phase==='chosen' &&
@@ -123,10 +142,10 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(!current&&contextReads.size<1)void context(id).catch(()=>{});
     return contextValue(id,request,current);
   };
-  const makePreference=(id,group,audio)=>{
+  const makePreference=(id,group,audio,resolution)=>{
     if(!validPreferredGroup(group))return null;
     const request=requests.getRequest(id),prior=snapshot(id).preference;
-    return {group,audio:['english','dual'].includes(audio)?audio:'japanese',
+    return {group,strict:true,...(resolution?{resolution}:{}),audio:['english','dual'].includes(audio)?audio:'japanese',
       knownEpisodeIds:prior?.knownEpisodeIds??[...request.episodeIds],createdMs:prior?.createdMs??now()};
   };
   const cache=(requestId,candidate,preview=null,recovery=null)=>{
@@ -265,7 +284,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     preserveFuturePreference ||= Boolean(canChangeFuturePreference && canChangeFuturePreference()!==true);
     if(preferFutureGroup&&!preserveFuturePreference){
       if(!ctx.confirmedAiring)return held('title_not_airing');
-      const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio);
+      const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio,facts.resolution);
       if(!preference)return held('release_group_unavailable');
     }else if(!recovery&&ctx.confirmedAiring&&!preserveFuturePreference)preference=null;
     const updated=save(id,revision,{mode:'manual',phase:'chosen',...(recovery?{resumeAuto:true}:{}),
@@ -395,7 +414,9 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(group!==null&&!(await context(id)).confirmedAiring)return held('title_not_airing');
     const current=snapshot(id);
     if(current.revision!==revision)return held('stale_release_selection');
-    const preference=group===null?null:makePreference(id,group,audio??current.preference?.audio??'japanese');
+    const suggestion=group!==null&&!current.preference?suggestSubscription(requests.getRequest(id)):null;
+    const profile=suggestion?.group===group?suggestion:current.preference?.group===group?current.preference:null;
+    const preference=group===null?null:makePreference(id,group,profile?.audio??audio??'japanese',profile?.resolution);
     if(group!==null&&!preference)return held('release_group_unavailable');
     if(authorize){const denied=await authorize();if(denied)return denied;}
     const updated=requests.updateReleasePreference(id,revision,preference,now());
