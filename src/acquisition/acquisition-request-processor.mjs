@@ -1017,7 +1017,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       } : {}) };
     }
     let outcome;
-    const finalist={...selected.candidate};
+    const finalist=found.refreshFinalist?{...selected.candidate}:selected.candidate;
     if(found.refreshFinalist){delete finalist.proxyUrl;delete finalist.proxyDescriptor}
     try { outcome = await submitCandidate({
       request: dispatchRequest,

@@ -104,7 +104,7 @@ export function createPipelineScheduler({ pipeline,
     }
     // RSS and metadata workers update durable due times outside this scheduler.
     // Refresh the small earliest-deadline page during a live run, not only startup.
-    if (typeof pipeline.listMetadataRetries === 'function') {
+    if (pending.size<requestSlots && typeof pipeline.listMetadataRetries === 'function') {
       try {
         const rows = pipeline.listMetadataRetries();
         metadataRetries.clear();
