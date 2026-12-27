@@ -16,6 +16,8 @@ for(const [base,prefix,ok,aliases=[],single=false] of [
  ['Re:Another','',false],['Another S02','',false],['Another Season 2','',false],
  ['Another','Another - ',true],['Another','',true],['Another (2012)','Another - ',true],
  ...['(2012) 2nd Season','Season II','2 (01-12)','(2012) Second Season','[World]','(Season 2)','[10bit] (Season 2)','[10bit] [World]','(2012) World'].map(tag=>['Another '+tag,'',false]),
+ ['Another 2nd Season - 07','Another - ',true,['Another Season 2','Another'],true],
+ ['Another 3rd Season - 07','Another - ',false,['Another Season 2','Another'],true],
  ...['Another World - 07','Another World - 07v2','Another S02E07','Another Story E07','Another World 07'].map(t=>[t,'Another World - ',false,[],true]),
  ...['Another - 07','Another - 07v2','Another S01E07 - Another World','Another E07','Another Episode 07','Another 07'].map(t=>[t,'Another - ',true,[],true]),
  ...['[10-bit][1080p]','07-12','[10bit]','[Japanese Audio][English Sub]','[English Subs]','(TV)','Episodes 01-12','Ep01-12','[Hi10P]','[H.264]','[Sub]','[JP]','[AC3]','(Amazon Prime Video)','[JP][AC3][H.264][10bit]'].map(tag=>['Another '+tag,'',true]),
@@ -24,6 +26,7 @@ for(const [base,prefix,ok,aliases=[],single=false] of [
 const episodeIds=single?[1007]:allIds;
 const request={id:1,anidbId:42,kind:'series',episodeIds,status:'held',monitorFuture:single,requesterId:1};
 const releaseQueries=async()=>aliases;
+if(aliases.includes('Another Season 2'))releaseQueries.linkedNames=()=>['Another S02E01.mkv','Another S02E02.mkv'];
 const names=(single?[episodes[6]]:episodes).map(e=>prefix+String(e.number).padStart(2,'0')+'.mkv');
 const raw={name:base.replace(':',' '),files:names.map(name=>({length:1000,path:[name]})),'piece length':16384,pieces:Buffer.alloc(20,97)};
 const bytes=encode({info:raw});

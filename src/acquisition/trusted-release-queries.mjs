@@ -240,7 +240,8 @@ export function packTitleConflict(detail,aliases,source,label,files) {
       // Parse whole metadata phrases. Brackets alone do not make an
       // arbitrary subtitle or conflicting season a release attribute.
       const trailing=rest.join(' ').replace(/^(?:(?:amazon prime video|japanese audio|english subs?|h 26[45]|(?:19|20)\d{2}|(?:8|10|12) ?bit|hi10p|ac3|sub|subs|jp|tv)(?: |$))+/,'');
-      const next=trailing.split(' ')[0];
+      // The season comparison below validates the complete ordinal.
+      const next=trailing.replace(/^(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) season(?: |$)/,'').split(' ')[0];
       if(next && !marker.test(next) && !/^(?:episodes?|ep)\d{0,4}$/.test(next))continue;
       if (/^\d+$/.test(next) && Number(next)>1 && Number(next)<100)continue;
       if(rest.some((token,j)=>{
