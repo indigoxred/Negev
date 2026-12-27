@@ -54,6 +54,7 @@ export function createPipelineScheduler({ pipeline,
   const metadataRetries = new Map();
   let priorityServed = false;
   let priorityTurns = 0;
+  let consecutiveSaves = 0;
   const maxPriorityTurns = 3;
   const retryAfter = new Map();
   const canExpedite = () => !priorityServed && priorityTurns < maxPriorityTurns;
@@ -112,7 +113,12 @@ export function createPipelineScheduler({ pipeline,
     }
     const dueMetadataId = [...metadataRetries].find(([, due]) => due <= now())?.[0];
     const submittedId = freshRequests.find(id => submittedRequests.has(id));
-    const pendingId = submittedId ?? dueMetadataId ?? freshRequests[0];
+    // The durable due list includes pack continuations. Treat it and
+    // recovered work as one lane, never two votes against a fresh save.
+    // Give new saves three turns per waiting continuation, retaining the
+    // independent cursor slot below for work absent from either list.
+    const dueId = dueMetadataId ?? freshRequests.find(id => !submittedRequests.has(id));
+    const pendingId = consecutiveSaves >= maxPriorityTurns && dueId !== undefined ? dueId : submittedId ?? dueId;
     // A request page contains just one item in production. Reserve a
     // durable cursor turn even during uninterrupted priority submissions.
     const prioritized = priorityTurns < maxPriorityTurns && !requestRunning && pendingId !== undefined &&
@@ -120,6 +126,7 @@ export function createPipelineScheduler({ pipeline,
     const stage = prioritized ? 'tickRequests' : stages[stageIndex];
     const priorityRequestId = prioritized ? pendingId : null;
     if (priorityRequestId !== null) {
+      consecutiveSaves = submittedRequests.has(priorityRequestId) ? Math.min(maxPriorityTurns,consecutiveSaves+1) : 0;
       const index = freshRequests.indexOf(priorityRequestId);
       if (index >= 0) freshRequests.splice(index, 1);
       submittedRequests.delete(priorityRequestId);

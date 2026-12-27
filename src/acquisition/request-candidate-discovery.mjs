@@ -244,14 +244,26 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // key still includes the exact query, episode number and result limit.
     const hint = recovering && searchTargetEpisodeIds?.includes(searchTargetEpisodeId)
       ? null : searchTargetEpisodeId;
-    const watchKey=!interactive && !request.preview && (request.monitorFuture || recovering) ?
+    const watchKey=!interactive && !request.preview && (request.monitorFuture || recovering || automaticPacks) ?
       JSON.stringify([requestId,recoveryAttempt,request.episodeIds,hint,searchTargetEpisodeIds]) : null;
+    const defaultMovieSearch=interactive && !request.preview && request.kind==='movie' && filters===null && !query;
     const emptyBuckets=[];
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
-      const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit,automaticPacks,packWindow,preference?.strict?preference:null]);
-      const saved = queryCache.get(cacheKey);
+      const keyFor = limit=>JSON.stringify([query,queryTarget?.number??null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
+      const cacheKey=keyFor(searchLimit);
+      let saved=queryCache.get(cacheKey);
+      // The Auto picker immediately hands a film to the same worker.
+      // Share only a fresh, nonempty page smaller than the worker window.
+      // Never slice a crowded ranking or extend the original expiry.
+      if (!interactive && !recovering && !request.preview && request.kind==='movie' &&
+          !request.monitorFuture && searchLimit===25 && (!saved || saved.until<=now())) {
+        const prior=queryCache.get(keyFor(200));
+        if (prior?.filmRequest===requestId && prior.anidbId===anidbId &&
+            prior.result.items.length>0 && prior.result.items.length<searchLimit &&
+            now()-prior.queriedMs<20_000) saved=prior;
+      }
       // A watch or empty-transfer retry can revisit the same search window.
       // Share a negative only inside its normal five-minute listing lifetime.
       const cached = saved && saved.until > now() &&
@@ -298,6 +310,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
       if(!cached)queryCache.set(cacheKey,{result,anidbId:request.anidbId,queriedMs,
+        filmRequest:defaultMovieSearch ? requestId : null,
         until:now()+(result.items.length?300_000:20_000)});
       if(!result.items.length && watchKey)emptyBuckets.push(queryCache.get(cacheKey));
       while (queryCache.size > 64) queryCache.delete(queryCache.keys().next().value);
@@ -337,7 +350,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // A wholly empty search can release unsent reservations. Keep its
     // short lifetime. Only extend empty aliases in a populated, complete
-    // watch sweep, without sliding expiry on each continuation.
+    // watch or season sweep, without sliding expiry on each continuation.
     if(matchingKeys.size && watchKey && successful===queries.length){
       for(const entry of emptyBuckets){
         entry.watchKey=watchKey;
