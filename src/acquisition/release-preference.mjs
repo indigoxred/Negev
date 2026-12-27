@@ -55,8 +55,10 @@ export function assessRelease(candidate,{manual=false}={}) {
 // Recognition may break a tie in this tier, never reverse it. Keep the same
 // viability/quality policy in initial ordering and final preview selection.
 export function compareReleaseSuitability(left, right) {
-  const a = assessRelease(left);
-  const b = assessRelease(right);
+  return compareSuitability(assessRelease(left),assessRelease(right));
+}
+
+function compareSuitability(a,b) {
   if (a.eligible !== b.eligible) return Number(b.eligible) - Number(a.eligible);
   if (a.quality !== b.quality) return b.quality - a.quality;
   if ((a.resolution===1440)!==(b.resolution===1440)) return a.resolution===1440 ? -1 : 1;
@@ -72,6 +74,28 @@ export function compareReleaseRecognitionTier(left, right) {
   return b.resolution-a.resolution || b.supplyTier-a.supplyTier;
 }
 
+// A word shared with a different show's title is weak retrieval evidence.
+// Boost a leading catalogue title followed by pack metadata. Leave all other
+// spellings eligible for the existing file and installment checks.
+export function primaryPackTitle(title, { titles, season = 1 }) {
+  const words = value => value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const release = words(normalizeQualityTitle(title).replace(/^\s*\[[^\]\r\n]{1,120}\]\s*(?=\S)/u, ''));
+  return titles.some(value => {
+    const name = words(value);
+    if (!name.length || !name.every((word,i) => release[i] === word)) return false;
+    for (let i=name.length;i<release.length;i++) {
+      const explicit=/^s(\d{1,2})(?:e\d+)?$/.exec(release[i])?.[1] ??
+        (release[i]==='season' && /^\d{1,2}$/.test(release[i+1]) ? release[i+1] : null);
+      if (explicit && Number(explicit)!==season) return false;
+    }
+    const tag = release[name.length];
+    if (!tag) return true;
+    if (tag === 'season') return Number(release[name.length+1]) === season;
+    if (/^s\d{1,2}$/.test(tag)) return Number(tag.slice(1)) === season;
+    return /^(?:batch|complete|dual|multi|bd(?:rip|remux)?|blu(?:ray)?|web(?:rip)?|dvd(?:rip)?|\d{3,4}p|(?:19|20)\d{2}|e?0*1)$/.test(tag);
+  });
+}
+
 // Retrieval hint only. Metainfo must still prove each selected episode.
 export function advertisedSeasonRange(title,count,season=1) {
   if (!Number.isSafeInteger(count) || count<2 || count>9999) return false;
@@ -83,18 +107,38 @@ export function advertisedSeasonRange(title,count,season=1) {
   return false;
 }
 
+// A provider page can have thousands of comparisons. Parse each listing
+// once per sort, without carrying facts into another request or policy.
+export function pageComparator(preferSeasonPack) {
+  const facts=new Map();
+  const read=item=>{
+    if (!facts.has(item)) facts.set(item,rankFacts(item,preferSeasonPack));
+    return facts.get(item);
+  };
+  return (left,right)=>compareRanked(left,right,preferSeasonPack,read(left),read(right));
+}
+
+function rankFacts(item,preferSeasonPack) {
+  const facts=assessRelease(item);
+  if (preferSeasonPack) facts.coverage=releaseCoverageHint(item?.title).kind;
+  return facts;
+}
+
 export function compareReleases(left, right, { preferSeasonPack = false } = {}) {
-  const a = assessRelease(left);
-  const b = assessRelease(right);
+  return compareRanked(left,right,preferSeasonPack,rankFacts(left,preferSeasonPack),rankFacts(right,preferSeasonPack));
+}
+
+function compareRanked(left,right,preferSeasonPack,a,b) {
   if (a.eligible !== b.eligible) return Number(b.eligible) - Number(a.eligible);
   if (preferSeasonPack) {
-    const rank=c=>Number(hasSingleEpisodeHint(c));
-    if(rank(left)!==rank(right))return rank(left)-rank(right);
+    const singles=Number(a.coverage==='single_episode')-Number(b.coverage==='single_episode');
+    if(singles)return singles;
   }
   // An episode-title hint helps retrieval and ties. It cannot authorize a
   // quality downgrade: metainfo still has to prove the requested episode.
-  const suitability = compareReleaseSuitability(left, right);
+  const suitability = compareSuitability(a,b);
   if (suitability !== 0) return suitability;
+  if (preferSeasonPack && !!left.primaryTitleHint!==!!right.primaryTitleHint) return left.primaryTitleHint ? -1 : 1;
   if (preferSeasonPack && !!left.fullRangeHint!==!!right.fullRangeHint) return left.fullRangeHint ? -1 : 1;
   if (left.targetedEpisode !== right.targetedEpisode && !preferSeasonPack) {
     return Number(right.targetedEpisode === true) -
@@ -106,8 +150,9 @@ export function compareReleases(left, right, { preferSeasonPack = false } = {}) 
   }
   // An advertised Batch label cannot lower the quality tier of a potential
   // complete pack. Metainfo still decides actual episode coverage.
-  if(preferSeasonPack&&hasSeasonPackHint(left)!==hasSeasonPackHint(right)) {
-    return Number(hasSeasonPackHint(right))-Number(hasSeasonPackHint(left));
+  if (preferSeasonPack) {
+    const packs=Number(b.coverage==='advertised_pack')-Number(a.coverage==='advertised_pack');
+    if(packs)return packs;
   }
   if (a.trusted !== b.trusted) return Number(b.trusted) - Number(a.trusted);
   if (a.subtitleHint !== b.subtitleHint) {

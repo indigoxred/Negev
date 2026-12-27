@@ -79,3 +79,15 @@ test('separator normalization preserves BD720 default and explicit audio filters
   assert.equal(matchesReleaseFilters({title:title(['Example','BD','1080p','Dual','Audio'])}),true);
  }
 });
+
+test('source and platform metadata cannot become an inferred subscription group',()=>{
+ for(const label of ['WEB-DL.mkv','WEB-DL (Multi-Subs)','Blu-Ray.mkv','[CR] [1080p]',
+  '[Netflix]','[Crunchyroll]','[NF]','[AMZN]','[ADN]','[WEB-DL]','[WEB-DL 1080p]']){
+  assert.equal(releaseFacts('Example S01E01 1080p '+label).group,null,label);
+ }
+ for(const title of ['[Team] Example 1080p WEB-DL.mkv','Example S01E01 1080p WEB-DL-Team.mkv',
+  'Example 1080p WEB-Team.mkv','[CR] [Team] Example 1080p','[Netflix] Example 1080p-Team.mkv']){
+  assert.equal(releaseFacts(title).group,'Team',title);
+ }
+ assert.equal(releaseFacts('[CR-Subs] Example 1080p').group,'CR-Subs');
+});

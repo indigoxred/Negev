@@ -3,7 +3,7 @@ import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './releas
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
 import { matchesSubscription } from './preferred-release.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
-import { advertisedSeasonRange, compareReleases, hasTargetEpisodeHint } from './release-preference.mjs';
+import { advertisedSeasonRange, pageComparator, hasTargetEpisodeHint, primaryPackTitle } from './release-preference.mjs';
 
 // Prowlarr GET /api/v1/search only. A release is a search candidate, not
 // evidence that its video is registered in AniDB or safe to import.
@@ -74,7 +74,12 @@ export async function searchReleaseCandidates({
       if (item.protocol !== 'torrent') continue;
       // Ranking annotations must never come from untrusted provider fields.
       delete item.fullRangeHint;
+      delete item.primaryTitleHint;
+      delete item.titleHintMatch;
       delete item.selectionPolicy;
+      delete item.targetedEpisode;
+      item.trusted=trustedIndexerIds.includes(item.indexerId);
+      if (packWindow && primaryPackTitle(item.title,packWindow)) item.primaryTitleHint=true;
       if (packWindow && advertisedSeasonRange(item.title,packWindow.count,packWindow.season) &&
           matchesTrustedReleaseTitle(item.title,...packWindow.titles)) item.fullRangeHint=true;
       byIndexer.get(item.indexerId).push(item);
@@ -84,16 +89,17 @@ export async function searchReleaseCandidates({
     // the later metainfo, Shoko identity and track checks still decide safety.
     if (targetEpisodeNumber !== null || subscription?.strict || preferSeasonPack) {
       for (const bucket of byIndexer.values()) {
+        const compare=pageComparator(preferSeasonPack);
         bucket.sort((left, right) => {
           if(subscription?.strict){
             const exact=Number(matchesSubscription(right,subscription))-Number(matchesSubscription(left,subscription));
             if(exact)return exact;
           }
-          if(targetEpisodeNumber===null || packWindow)return compareReleases(left,right,{preferSeasonPack});
+          if(targetEpisodeNumber===null || packWindow)return compare(left,right);
           const a = hasTargetEpisodeHint(left, targetEpisodeNumber);
           const b = hasTargetEpisodeHint(right, targetEpisodeNumber);
           if (a !== b) return Number(b) - Number(a);
-          return a ? compareReleases(left, right) : 0;
+          return a ? compare(left,right) : 0;
         });
       }
     }

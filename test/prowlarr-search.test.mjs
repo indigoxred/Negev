@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { searchReleaseCandidates } from '../src/acquisition/prowlarr-search.mjs';
 import { createRequestCandidateDiscovery } from '../src/acquisition/request-candidate-discovery.mjs';
+import { compareReleases, primaryPackTitle } from '../src/acquisition/release-preference.mjs';
 
 const config = { baseUrl: 'http://prowlarr.internal:9696', apiKey: 'synthetic-key', indexerIds: [7, 9] };
 
@@ -223,3 +224,37 @@ for(const noise of ['Monster 01-12','Other Monster Complete 01-12']){
   assert.equal(result.items.length,50);
  });
 }
+
+test('Auto keeps a short standalone title ahead of unrelated packs before both caps',async()=>{
+  const episodes=Array.from({length:74},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Episode '+(i+1)}));
+  const detail={state:'details',anidbId:1539,page:1,total:74,episodeCount:74,title:'Monster',kind:'series',
+    format:'TV Series',restricted:false,complete:true,nextPage:null,episodes,airDate:'2004-04-07',endDate:'2005-09-28'};
+  const request={id:12,requesterId:1,status:'held',kind:'series',anidbId:1539,episodeIds:episodes.map(e=>e.id)};
+  const noise=['Re:Monster','This Monster Wants To Eat Me','Monster Musume','Other & Monster Season','[Monster] Example'];
+  const discover=createRequestCandidateDiscovery({readRequest:()=>request,loadDetail:async()=>detail,
+    now:()=>Date.parse('2026-12-27'),pause:async()=>{},searchReleases:input=>{
+      const row={protocol:'torrent',size:10000,indexerId:7,seeders:190};
+      const data=Array.from({length:60},(_,i)=>({...row,guid:input.query+i,
+        title:noise[i%noise.length]+' Complete [BD1080p]',primaryTitleHint:true,titleHintMatch:true}));
+      data.push({...row,guid:'full',title:'[Team] Monster [Dual Audio 10bit BD1080p][HEVC-x265]',seeders:20});
+      data.push({...row,guid:'soft',title:'[Team] Monster 01-74 Complete [480p]',seeders:99});
+      data.push({...row,guid:'dead',title:'[Other] Monster 01-74 [BD1080p]',seeders:2});
+      return searchReleaseCandidates({...config,...input,fetchImpl:async()=>Response.json(data)});
+    }});
+  const result=await discover({requestId:12,searchTargetEpisodeId:1001});
+  assert.equal(result.state,'candidates');
+  assert.equal(result.items[0].guid,'full');
+  assert.equal(result.items.length,50);
+  assert.ok(result.items.slice(1).every(item=>!item.primaryTitleHint));
+});
+
+test('primary-title hints use trusted labels and cannot overrule supply or quality',()=>{
+  const scope={titles:['Monster','モンスター'],season:1};
+  for (const title of ['Monster (2004) 01 ~ 74 + Extra','[Team] Monster [Dual Audio]',
+    'Monster.S01.1080p','[Team] Monster BD1080p','Monster_WEB-DL1080p','モンスター Complete BD1080p']) assert.ok(primaryPackTitle(title,scope),title);
+  for (const title of ['Re:Monster','Trailer for Monster','Monster Hunter','[Monster] Other',
+    'Monster S02','Monster Season 2','Monster (2004) S02 1080p','Monster Complete Season 2','Monster #8']) assert.ok(!primaryPackTitle(title,scope),title);
+  const good={title:'[Group] Example 1080p',seeders:11,size:1000};
+  for(const bad of [{...good,seeders:2},{...good,seeders:3},{...good,title:'Example 480p'}])
+    assert.ok(compareReleases(good,{...bad,primaryTitleHint:true},{preferSeasonPack:true})<0);
+});
