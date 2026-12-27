@@ -777,7 +777,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return seasonEvidence(candidate,{ ...saved, cacheHit: true },offlineCache);
       }
       const providerScope = offlineCache ?? {};
+      let conflict;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
+        onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
@@ -801,6 +803,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           indexerIds: prowlarr.indexerIds, ...input, fetchImpl:counted(0),
         })),
       });
+      if(conflict && result.reason==='shoko_preview_wrong_identity' && request && !request.preview){
+        try { candidateChecks?.recordDecision({requestId,stage:'identity',candidate,
+          outcome:'preview_coordinate_conflict',details:conflict}); } catch { /* Diagnostic only. */ }
+      }
       if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);

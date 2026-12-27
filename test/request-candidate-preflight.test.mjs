@@ -1413,8 +1413,11 @@ test('an optional registry outage cannot veto an independently verified short-wo
   const verified = await previewRequestCandidate({ ...inputs, readRegisteredIdentity, offlineLookup: filenameProof(1001) });
   assert.equal(registryReads, 1);
   assert.deepEqual(verified, baseline);
-  const contradicted = await previewRequestCandidate({ ...inputs, readRegisteredIdentity, offlineLookup: filenameProof(1002) });
+  const conflicts=[];
+  const contradicted = await previewRequestCandidate({ ...inputs, readRegisteredIdentity,
+    onPreviewConflict:ids=>conflicts.push(ids),offlineLookup: filenameProof(1002) });
   assert.equal(contradicted.reason, 'shoko_preview_wrong_identity');
+  assert.deepEqual(conflicts,[[42,1001,42,1002]]);
   const inconclusive = await previewRequestCandidate({ ...inputs, readRegisteredIdentity, offlineLookup: async () => ({ status: 204 }) });
   assert.equal(inconclusive.reason, 'provider_unavailable');
   const pinned = await previewRequestCandidate({ ...inputs, readRegisteredIdentity,

@@ -32,7 +32,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // Read-only review of one saved request and one exact Prowlarr candidate.
 // This never sends the prepared FormData to qBittorrent and does not claim
 // that the future downloaded bytes are registered with AniDB.
-export async function previewRequestCandidate({ requestId, candidate, readCourHistory, onTitleGate, onCourProgress,
+export async function previewRequestCandidate({ requestId, candidate, readCourHistory, onTitleGate, onCourProgress, onPreviewConflict,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
@@ -384,6 +384,10 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
         return held('provider_unavailable');
       }
       if (verdict.state === 'rejected') {
+        const ref=result.release.CrossReferences[0];
+        try {
+          onPreviewConflict?.([request.anidbId,file.episodeIds[0],ref.AnidbAnimeID,ref.AnidbEpisodeID]);
+        } catch { /* Diagnostics must never change eligibility. */ }
         // A filename guess is weaker than an independently verified release.
         // Bind the full digest through submission, Start and handoff.
         if (singleRegular && !registration && !hasReleaseEditionConflict({

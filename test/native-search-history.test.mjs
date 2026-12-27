@@ -11,6 +11,20 @@ const done={FileID:10,IsSaved:true,IsAutomatic:true,IsCancelled:false,ExceptionM
   ReleaseInfo:null,SelectedProvider:null,StartedAt:new Date(at).toISOString(),CompletedAt:new Date(at+1000).toISOString()};
 const preview={anidbId:42,torrentHash:'a'.repeat(40),files:[{episodeIds:[12],name:'Example.mkv',size:101}]};
 
+test('a saved null completion can mask UDP authentication failure and alone says nothing about registration',async()=>{
+  let current={state:'unavailable'};
+  const writes=[];
+  const history=nativeSearchHistory({folderId:1,providerId:done.AttemptedProviders[0],now:()=>at+1500,
+    ledger:{rememberSearchMiss:r=>writes.push(r),forgetSearchMiss(){},searchMisses:()=>[]},
+    owns:()=>true,observe:async()=>current});
+  history.fileEvent('file:hashed',event);
+  history.completed(done);
+  assert.equal(await history.missed(preview),false);
+  current={state:'file',item:{fileId:10,state:'linked'}};
+  assert.equal(await history.missed(preview),false);
+  assert.deepEqual(writes,[]);
+});
+
 test('passive completion needs clean final event, matching delivery, and current unlinked location',async()=>{
  let calls=0, corrected=false;
  const history=nativeSearchHistory({folderId:1,providerId:done.AttemptedProviders[0],now:()=>at+1500,
