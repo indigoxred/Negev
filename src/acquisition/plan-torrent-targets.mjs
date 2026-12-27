@@ -424,7 +424,9 @@ function chapterSequence(videos, regular, titles) {
     const name=path.posix.basename(file.name,path.posix.extname(file.name));
     const match=/^(.+?) - (Chapter|Extra) (\d{1,4}) - (.+)$/i.exec(name);
     if (!match || !labels.includes(match[1].normalize('NFC').toLowerCase()) ||
-        /\b(?:chapter|extra|s\d{1,2}e?|e(?:pisode)?)\s*\d| - \d+(?:\b|$)/i.test(match[4]))return invalid;
+        !/\p{L}/u.test(match[4]) || isOptionalClip(file.name) ||
+        /\b(?:ova|oad|special|movie|trailer|preview|sample|ncop|nced|credits?|op|ed|pv)(?=\W|\d|$)/i.test(match[4]) ||
+        /\b(?:chapter|extra|s(?:eason)?|e(?:p(?:isode)?)?)[ ._#-]*\d|\b\d{1,3}\s*x\s*\d| - \d+(?:\b|$)/i.test(match[4].replaceAll('_',' ')))return invalid;
     if (match[2].toLowerCase()==='extra')extras.push(file.name);
     else numbers.set(file.name,Number(match[3]));
   }

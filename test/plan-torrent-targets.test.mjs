@@ -591,7 +591,8 @@ test('complete Chapter labels can exclude explicit Extras, never infer missing o
  assert.deepEqual(result.episodeIds,request.episodeIds);
  assert.deepEqual(result.excludedVideoNames,[files[2].name]);
  assert.deepEqual(run(files,[1002]).plannedFiles,[{...files[3],episodeIds:[1002]}]);
- for(const other of ['Example - Chapter 03 - Duplicate','Other - Chapter 02 - End','Example - Chapter 02 - S02E03','Example - Chapter 02-03','Example - Chapter 02 - Chapter 03']){
+ for(const other of ['Example - Chapter 03 - Duplicate','Other - Chapter 02 - End','Example - Chapter 02 - S02E03','Example - Chapter 02-03','Example - Chapter 02 - Chapter 03',
+  ...['02x10','Plot 2x04','OVA 02','S2 Ep 04','NCOP 01','Special 1','S01.E03','Episode 04','02'].map(label=>'Example - Chapter 02 - '+label)]){
   assert.equal(run([...files.slice(0,3),{name:other+'.mkv',size:1500}]).state,'held',other);
  }
  assert.equal(run(files.slice(0,3)).state,'held');
