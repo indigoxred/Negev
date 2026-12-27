@@ -236,7 +236,9 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
       offlineCache?.set(filename,preview);
     }
     const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds:[id],filename});
-    if(!(explicit && preview?.status===204 && !preview.release) && verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
+    const abstained=verdict.reason==='offline_lookup_inconclusive' &&
+      (preview.status===200 || (preview.status===204 && preview.release==null));
+    if(!(explicit && abstained) && verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
     plannedFiles.push(file);
   }
   if(!plannedFiles.length)return invalid;
