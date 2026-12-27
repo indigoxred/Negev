@@ -19,7 +19,7 @@ import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs
 import { coversRegularSeason, hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
+import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -251,6 +251,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     seasonPartition ?? await planWithStandaloneSpecialPrediction(planInput, offlineLookup);
   if (requiresRegistered && !mapped) return held('provider_unavailable');
   if (requiresRegistered && mapped.state === 'held') return inspectionResult(mapped);
+  if (!requiresRegistered && !seasonPartition && !shortTarget &&
+      packTitleConflict(detail,aliases,releaseQueries,candidate.title,mapped.plannedFiles)) return held('release_title_mismatch');
   if (requireCompleteSeason && !coversRegularSeason(planInput, mapped,
       !seasonPartition && !requiresRegistered && !shortTarget)) return inspectionResult(held('preflight_mapping_changed'));
   if (requiresRegistered && hasReleaseEditionConflict({ detail, trustedTitles: aliases,

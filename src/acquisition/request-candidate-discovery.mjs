@@ -9,7 +9,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle } from './release-preference.mjs';
+import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -398,6 +398,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         .sort((a,b)=>Number(matchesSubscription(b,preference))-Number(matchesSubscription(a,preference))||Number(b.titleHintMatch)-Number(a.titleHintMatch)||
           compareReleases(a,b,{preferSeasonPack:true}));
       items = ordered.slice(0, combinedLimit);
+      if (packWindow && !preference?.strict && ordered.length > combinedLimit && !refinedKeys.size) {
+        retainPrimaryPack(items, ordered);
+      }
       if (refinedKeys.size) {
         const added = ordered.slice(combinedLimit).filter(item => item.titleHintMatch && assessRelease(item).eligible &&
           refinedKeys.has(`${item.indexerId}:${item.guid}`)).slice(0, 2);
