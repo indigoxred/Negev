@@ -3,7 +3,7 @@ import { collectAniDbDetail } from './collect-detail.mjs';
 
 // Isolated coordinator. Every external operation is injected; constructing it
 // does not connect to Shoko or start an HTTP listener.
-export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requestHydration, now = Date.now }) {
+export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requestHydration, onReady, now = Date.now }) {
   if (typeof isKnownTitle !== 'function' || typeof loadDetail !== 'function' ||
       typeof ledger?.reserve !== 'function' ||
       typeof ledger.getActiveClaim !== 'function' ||
@@ -13,7 +13,28 @@ export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requ
     throw new TypeError('Invalid catalogue hydration configuration');
   }
 
+  // Piggyback one read on the existing scheduler for the sole outstanding
+  // refresh. Never request hydration here. A failed read leaves the lease
+  // and normal durable retry intact.
+  let nextCheck=0, pending;
+  const ready=(claim,detail)=>{
+    if(!isCompleteAniDbDetail(detail,claim.anidbId))return false;
+    if(pending?.id===claim.id && !detail.episodes.some(e=>
+      (!pending.missingEpisodeId || e.id===pending.missingEpisodeId) &&
+      (!pending.missingEpisodeNumber || e.type==='Episode' && e.number===pending.missingEpisodeNumber)))return false;
+    if(ledger.finishFromDetail(claim.id,detail,now())?.state!=='completed')return false;
+    onReady?.(claim.anidbId);
+    return true;
+  };
   return {
+    async inspectActive(){
+      if(now()<nextCheck)return false;
+      const claim=ledger.getActiveClaim(now());
+      if(!claim)return false;
+      nextCheck=now()+30_000;
+      const detail=await collectAniDbDetail({anidbId:claim.anidbId,loadPage:loadDetail});
+      return ledger.getActiveClaim(now())?.id===claim.id && ready(claim,detail);
+    },
     async load({ anidbId, missingEpisodeId, missingEpisodeNumber, authorizeCommit } = {}) {
       if (!Number.isSafeInteger(anidbId) || anidbId <= 0) {
         throw new TypeError('Invalid AniDB ID');
@@ -75,15 +96,15 @@ export function createCatalogueHydrator({ isKnownTitle, loadDetail, ledger, requ
         } catch { /* Keep the claim until exact detail can be read. */ }
         denied = authorizeCommit?.();
         if (denied) return denied;
-        if (isCompleteAniDbDetail(previous, active.anidbId)) {
-          ledger.finishFromDetail(active.id, previous, now());
-        }
+        ready(active,previous);
       }
       denied = authorizeCommit?.();
       if (denied) return denied;
       const claim = ledger.reserve({ anidbId, titleKnown: true,
         detailState: 'detail_pending', nowMs: now() });
       if (claim.state !== 'reserved') return { state: 'pending', reason: claim.reason };
+      pending={id:claim.claimId,missingEpisodeId,missingEpisodeNumber};
+      nextCheck=now()+5000;
       let submitted;
       try { submitted = await requestHydration({ anidbId }); }
       catch { submitted = { state: 'unavailable' }; }

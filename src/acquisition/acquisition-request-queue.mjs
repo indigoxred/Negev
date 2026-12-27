@@ -496,7 +496,7 @@ export function openAcquisitionRequestQueue(dbPath,
     LEFT JOIN acquisition_request_suspensions s ON s.request_id=r.id
     WHERE r.anidb_id=? AND r.status='held' AND r.cancelled_ms IS NULL
       AND s.request_id IS NULL AND c.state='held'
-      AND c.reason='shoko_metadata_missing' AND c.next_due_ms>?`);
+      AND c.reason='shoko_metadata_missing' AND c.next_due_ms IS NOT NULL AND c.recovery_hold=0`);
   // An RSS observation permits a fresh guarded search during a group wait.
   // Only scheduling changes: the independent per-episode fallback deadline,
   // unfinished claims, recovery holds and migration suspensions remain intact.
@@ -699,9 +699,10 @@ export function openAcquisitionRequestQueue(dbPath,
         return [];
       }
       return transact(() => {
-        const ids = waitingForMetadata.all(anidbId, nowMs)
+        const ids = waitingForMetadata.all(anidbId)
           .map((row) => row.id);
-        return ids.filter((id) => wakeMetadata.run(nowMs, id, nowMs).changes === 1);
+        for(const id of ids)wakeMetadata.run(nowMs,id,nowMs);
+        return ids;
       });
     },
     listMetadataRetries({ limit = 32, nowMs = Date.now() } = {}) {
@@ -873,7 +874,7 @@ export function openAcquisitionRequestQueue(dbPath,
       const rebasedWatch = watched?.monitor_future === 1 && state === 'held' &&
         reason === 'no_safe_release' && previous?.pass === pass && previous.state === null &&
         newlyInspected(previous, nextCandidateFingerprint, nextCandidateOffset);
-      const nextDueMs = pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
+      const nextDueMs = reason==='metadata_reader_busy' ? checkedMs+15_000 : pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
         ? null : reason === 'candidate_scan_time_budget'
           ? checkedMs + SESSION_RETRY_MS :
           REQUEST_RELATED_RETRY_HOLDS.includes(reason)
@@ -947,19 +948,19 @@ export function openAcquisitionRequestQueue(dbPath,
 
 // One bounded page. Each request is claimed before processing, so a failure
 // in one title cannot stop later titles or issue two claims in the same pass.
-export function createAcquisitionPageWorker({ queue, processRequest,
+export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
   limit = 3, now = Date.now } = {}) {
-  if (typeof queue?.claimNext !== 'function' ||
+  if (![1,2].includes(slots) || typeof queue?.claimNext !== 'function' ||
       typeof queue?.recordResult !== 'function' ||
       typeof processRequest !== 'function' || typeof now !== 'function' ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 10) {
     throw new TypeError('Invalid acquisition page worker');
   }
-  let busy = false;
+  let busy = 0;
   return {
     async runOnce({ priorityRequestId = null } = {}) {
-      if (busy) return held('page_in_progress');
-      busy = true;
+      if (busy>=slots) return held('page_in_progress');
+      busy++;
       const results = [];
       try {
         for (let i = 0; i < limit; i++) {
@@ -1016,7 +1017,7 @@ export function createAcquisitionPageWorker({ queue, processRequest,
             ...(Number.isSafeInteger(check?.nextDueMs) ? { nextDueMs: check.nextDueMs } : {}) });
         }
         return { state: 'page', results };
-      } finally { busy = false; }
+      } finally { busy--; }
     },
   };
 }

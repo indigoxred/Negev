@@ -39,3 +39,22 @@ for(const outcome of ['success','failure'])for(const action of ['closed','close'
       assert.equal(button.disabled,revoked);assert.equal(form.draft,revoked?'new input':'');}
   });
 }
+
+test('service health and events render without the retired Shoko worker',async t=>{
+  const nodes=new Map(),byId=id=>{
+    if(!nodes.has(id))nodes.set(id,element());
+    return nodes.get(id);
+  };
+  const old=globalThis.document;
+  globalThis.document={createElement:element};
+  t.after(()=>{if(old===undefined)delete globalThis.document;else globalThis.document=old});
+  byId('service-status').open=true;
+  mountManagement({byId,sessionResponses:{current:()=>1,isCurrent:()=>true},
+    api:async path=>path==='/api/admin/status'?
+      {version:'0.0.481',database:'ready',providers:[{name:'Shoko',state:'ready'}],holds:0}:
+      {artworkSinceStart:{reads:885,transientFailures:72,missing:16,queues:{},throttled429:72,
+        unavailable503:0,probes:44,repeatedGets:276},events:[{at:1,action:'sample',outcome:'ok'}]}});
+  await byId('refresh-status').onclick();
+  assert.match(byId('status-details').textContent,/72 HTTP 429.*Shoko · ready.*Actions and holds/);
+  assert.match(byId('event-log').textContent,/sample · ok/);
+});

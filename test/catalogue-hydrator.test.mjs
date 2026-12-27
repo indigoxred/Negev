@@ -220,3 +220,19 @@ for(const boundary of ['known','detail','complete-detail','previous-claim'])test
  const result=await hydrator.load({anidbId:1234,authorizeCommit:()=>authorized?null:{state:'held',reason:'account_access_changed'}});
  assert.equal(result.reason,'account_access_changed');assert.equal(reservations,0);assert.equal(finishes,0);assert.equal(posts,0);
 }));
+
+test('pending metadata wakes the exact title after the requested episode appears without a second refresh',()=>withLedger(async ledger=>{
+ let clock=nowMs,posts=0,reads=0,current=detail;
+ const signals=[];
+ const hydrator=createCatalogueHydrator({ledger,now:()=>clock,isKnownTitle:async()=>true,
+   loadDetail:async()=>{reads++;return current},onReady:id=>signals.push(id),
+   requestHydration:async()=>{posts++;return {state:'queued'}}});
+ const claim=await hydrator.load({anidbId:1234,missingEpisodeId:1002});
+ assert.equal(claim.reason,'refresh_queued');
+ clock+=5000;assert.equal(await hydrator.inspectActive(),false);
+ current={...detail,total:2,episodes:[...detail.episodes,{id:1002,number:2,type:'Episode',title:'Second'}]};
+ clock+=1000;assert.equal(await hydrator.inspectActive(),false);
+ clock+=30000;assert.equal(await hydrator.inspectActive(),true);
+ assert.deepEqual(signals,[1234]);assert.equal(posts,1);assert.equal(reads,3);
+ assert.equal(ledger.getClaim(claim.claimId).status,'completed');
+}));

@@ -228,9 +228,9 @@ test('a busy-reader deadline from the real request worker reaches the live sched
     stepDelayMs: 120_000, setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   try {
     await scheduler.start(); scheduler.wakeRequest(1); await timer.advance();
-    assert.deepEqual(timer.delays(), [60_000]);
-    nowMs = 60_000; await timer.advance();
-    nowMs = 61_000; await timer.advance();
+    assert.deepEqual(timer.delays(), [15_000]);
+    nowMs = 15_000; await timer.advance();
+    nowMs = 16_000; await timer.advance();
     assert.deepEqual(seen, [1, 1]);
   } finally { await scheduler.stop(); queue.close(); ledger.close();
     await rm(dir, { recursive: true, force: true }); }
@@ -616,4 +616,55 @@ test('continuous submissions do not postpone the first wake or starve durable wo
   assert.equal(first,1000);assert.ok(calls.some(x=>x[0]===1));
   assert.ok(Object.values(counts).every(n=>n>0));
  }finally{await s.stop();}
+});
+
+// Rounded save offsets, illustrative durations, real detached timer scheduling.
+async function burst(makeScheduler){
+ const arrivals=[33,92,106,123,123,204,227,245,297,297,363,363,382,401,410,446,475];
+ const durations=[26,27,37,67,62,16,45,37,74,71,85,72,50,50,50,50,50];
+ const due=new Map(),turns=new Map(),waits=[],gaps=[],last=new Map(),metadata=[];
+ let ms=0,timer,finish,index=0;
+ const list=()=>[...due].map(([requestId,nextDueMs])=>({requestId,nextDueMs})).sort((a,b)=>a.nextDueMs-b.nextDueMs);
+ const pipeline={
+ initialize:async()=>({state:'reconciled'}),close:async()=>{},listMetadataRetries:list,
+ tickCompletions:async()=>({state:'idle'}),tickStarts:async()=>({state:'idle'}),
+ tickRequests:({priorityRequestId:id}={})=>{
+   id??=list().find(x=>x.nextDueMs<=ms)?.requestId;
+   if(!id)return {state:'idle'};
+   const count=turns.get(id)??0, pack=[381,383,384,388,390].includes(id);
+   if(!count)waits.push(ms/1000-arrivals[id-380]);
+   else if(pack)gaps.push((ms-last.get(id))/1000);
+   else metadata.push((ms-due.get(id))/1000);
+   due.delete(id);turns.set(id,count+1);
+   return new Promise(resolve=>{finish={at:ms+1000*(count?8:durations[id-380]),run(){
+     finish=null;last.set(id,ms);
+     const item={requestId:id};
+     if(pack && count<4)item.nextDueMs=item.continuationDueMs=ms;
+     if(!count&&[386,387,389].includes(id))item.nextDueMs=ms+60_000;
+     if(item.nextDueMs)due.set(id,item.nextDueMs);
+     resolve({state:'page',results:[item]});
+   }}});
+ }};
+ const scheduler=makeScheduler({pipeline,now:()=>ms,
+ setTimer:(fn,delay)=>timer={fn,at:ms+delay},clearTimer:()=>{timer=null}});
+ await scheduler.start();
+ for(let i=0;i<2000 && (index<17||finish||due.size||waits.length<17);i++){
+   ms=Math.min((arrivals[index]??Infinity)*1000,timer?.at??Infinity,finish?.at??Infinity);
+   if(ms===arrivals[index]*1000)scheduler.wakeRequest(380+index++);
+   else if(ms===finish?.at)finish.run();
+   else await timer.fn();
+   await new Promise(resolve=>setImmediate(resolve));
+ }
+ await scheduler.stop();
+ return {first:waits.length,worst:Math.max(...waits),total:ms/1000,expired:gaps.filter(x=>x>=300).length,metadata,gaps};
+}
+test('mixed 17-save burst limits repeat search gaps without starving fresh saves',async()=>{
+ const result=await burst(createPipelineScheduler);
+ assert.equal(result.first,17);
+ assert.equal(result.gaps.length,20);
+ assert.equal(result.metadata.length,3);
+ // v481 simulation: 531s last first turn, 1264s total, 7 long gaps,
+ // longest overdue metadata 625s. Bounds are fixture-specific.
+ assert.ok(result.worst<=600 && result.total<=1264);
+ assert.ok(result.expired<=5 && Math.max(...result.metadata)<=500);
 });

@@ -47,7 +47,7 @@ test('restart after Shoko move keeps the claim without a new download or playbac
   t.after(()=>{progress.close();queue.close();acquisitions.close();requests.close();rmSync(root,{recursive:true,force:true})});
   const {requestId}=requests.submit({requesterId:1,requestKey:'native-test-case',nowMs:100,
     intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:false,episodeIds:[1002]}});
-  const candidate={indexerId:7,guid:'test-film'};
+  const candidate={indexerId:7,guid:'test-film',title:'[Group] Example S01E02 1080p'};
   const {attemptId}=acquisitions.reserve({requestId,candidate,episodeIds:[1002],nowMs:200});
   const delivery={hash,...deliveryPaths(hash,{saveRoot})};
   acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:201});
@@ -77,6 +77,13 @@ test('restart after Shoko move keeps the claim without a new download or playbac
   assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).state,'identifying');
   const decisions=openCandidateCheckCache(db);
   try {
+    decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
+      details:[1,attemptId,null,null,1002]});
+    assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).comparison,undefined);
+    decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
+      details:[1,attemptId,null,null,1002,0,1,1080,5,37,2,0]});
+    assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).comparison,
+      'Auto chose 1 episode, 1080p, BD, 37 reported seeders, registration unknown.');
     decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
       details:[1,attemptId,null,null,1002,12,1,1080,5,92,2,0,1,1080,5,14,2,0]});
     const {comparison}=progress.read(requestId,{availableEpisodeIds:[]});

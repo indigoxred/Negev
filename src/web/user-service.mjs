@@ -1,3 +1,4 @@
+import {paceListingSearch,measurePredictions} from '../acquisition/discovery-budget.mjs';
 import { createSeasonReleaseReader } from '../catalogue/season-release-evidence.mjs';
 import { collectReplacementAbsence } from '../acquisition/collect-replacement-absence.mjs';
 import { createMediaReconciliation } from './media-reconciliation.mjs';
@@ -562,7 +563,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       loadDetail: (input) => metadata.run(() => loadDetail(input)),
       observeTarget: (target) => observeCurrentPublic(target, undefined, true),
     }) : null;
+    const signalReady=anidbId=>{
+      try {
+        candidateChecks?.invalidateTitle(anidbId);
+        acquisitionRuntime?.wakeHydratedTitle(anidbId);
+      } catch { /* Durable queue retry remains the fallback. */ }
+    };
     const hydrator = createCatalogueHydrator({
+      onReady:signalReady,
       isKnownTitle: confirmKnownTitle,
       loadDetail, ledger: hydration, now,
       requestHydration: ({ anidbId }) => requestAniDbHydration({
@@ -575,9 +583,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       if(denied)return denied;
       if (result?.state === 'detail_ready' &&
           result.detail?.anidbId === input.anidbId) {
-        candidateChecks?.invalidateTitle(input.anidbId);
-        try { acquisitionRuntime?.wakeHydratedTitle(input.anidbId); }
-        catch { /* Durable queue retry remains the fallback. */ }
+        signalReady(input.anidbId);
       }
       return result;
     };
@@ -650,6 +656,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       };
     releaseQueries.linkedNames = acquisitions.linkedNames;
     releaseQueries.aliases = id => titleSource?.aliases?.(id) ?? [];
+    // A second request may evaluate while another searches. Keep one
+    // listing operation at a time and retain the existing provider gap.
+    const pacedListings=paceListingSearch(searchReleaseCandidates);
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       readSubscription: id=>requests.getReleaseControl(id,now())?.preference,
       takeFeedCandidates: (id,accept)=>requests.takeFeedCandidates(id,now(),accept)
@@ -660,7 +669,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readRequest: readSelectionRequest,
       loadDetail: withSavedEpisodeEdition(loadCurrentDetail), readEpisode: readCurrentEpisode,
       releaseQueries,
-      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit = 25 }) => searchReleaseCandidates({
+      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit = 25 }) => pacedListings({
         baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
         indexerIds: prowlarr.indexerIds,
         trustedIndexerIds: prowlarr.trustedIndexerIds ?? [],
@@ -748,6 +757,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ? candidateChecks.get({ request, candidate }) : null;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const calls=[0,0];
+      const previewStats=measurePredictions(offlineCache);
       const counted=i=>(...args)=>{calls[i]++;return fetchImpl(...args);};
       const reportInspection = (result, cacheHit) => {
         if (!request || request.preview) return;
@@ -755,7 +765,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
               result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop,
-              result.episodeIds?.length===1?result.episodeIds[0]:0,...calls] });
+              result.episodeIds?.length===1?result.episodeIds[0]:0,...calls,...previewStats.counts] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
@@ -777,11 +787,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ...(scope ? { packExtras: scope } : {}),
         readBonusOwnership: readBonusOwnership,
         allowRestrictedBonuses: canAcquireRestrictedBonuses(request),
-        offlineLookup: ({ filename }, signal) => metadata.run(() => previewOfflineRelease({ signal, providerScope,
+        offlineLookup: ({ filename }, signal) => metadata.run(() => previewStats.run(filename,fetchImpl=>previewOfflineRelease({ signal, providerScope,
           baseUrl: shokoBaseUrl, apiKey: shokoApiKey,
-          filename, fetchImpl:counted(1) })),
+          filename, fetchImpl }),counted(1))),
         readVideoExtensions: () => metadata.run(() => readShokoVideoExtensions({
-          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl:counted(1) })),
+          baseUrl: shokoBaseUrl, apiKey: shokoApiKey, fetchImpl:previewStats.extensions(counted(1)) })),
         readRequest: readSelectionRequest,
         loadDetail: loadReleaseDetail, readEpisode: readCurrentEpisode, today,
         readRelatedTitles, readStoryRelations,
@@ -1950,6 +1960,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           inspectMounts, verifyStagingRoot, verifyShokoSource,
           realpathImpl, fetchImpl, now, today,
           allowedAnidbIds, ownershipGate, canAcquireRestrictedBonuses, authorizeRequest,
+          inspectHydration:shokoHydration ? ()=>metadata.run(()=>hydrator.inspectActive()) : undefined,
           recheckRequestReleaseDate: async () => {
             const candidate = requests.claimReleaseDateRecheck(now());
             if (!candidate) return null;

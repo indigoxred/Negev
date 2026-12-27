@@ -111,7 +111,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         counts.push(season,episode,Number.isSafeInteger(candidate.targetEpisodeId)?candidate.targetEpisodeId:0,
           stage==='inspection' && Number.isSafeInteger(details[8])?details[8]:0);
       }
-      if(stage==='inspection' && counts.length===18 && details.length===11)
+      if(stage==='inspection' && counts.length===18 && [11,18].includes(details.length))
         counts.push(...details.slice(9).map(n=>Number.isSafeInteger(n)&&n>=0?n:null));
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);

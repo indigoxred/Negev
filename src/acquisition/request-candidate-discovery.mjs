@@ -28,7 +28,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     throw new TypeError('Invalid request discovery configuration');
   }
   const queryCache = new Map();
-  const discover = async ({ requestId, searchTargetEpisodeId = null,
+  // Retain only ranked, successful season windows, never file evidence,
+  // empty responses, RSS, interactive choices or interrupted searches.
+  const windows = new Map();
+  const discover = async ({ requestId, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
     coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, recoveryAttempt = null }) => {
     if (filters !== null && (!interactive || !validReleaseFilters(filters))) return held('invalid_release_filters');
@@ -225,6 +228,21 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // For a single outstanding subscription, search its episode aliases before broad catch-up.
     if (subscribedTarget) queries=[...new Set([...primaryAliases,...queries])].slice(0,16);
+    const scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
+      !recoveryAttempt && !preference && Array.isArray(sweepTargets) && sweepTargets.length
+      ? JSON.stringify([anidbId,request.episodeIds,sweepTargets,detail.title,aliases,
+        seasonPolicy,packWindow,refinement,releaseState,detail.episodes.map(e=>[e.id,e.type,e.number])])
+      : null;
+    const savedWindow = windows.get(requestId);
+    if(scope && savedWindow?.scope===scope && savedWindow.until>now()){
+      const found=structuredClone(savedWindow.found);
+      try{recordDecision?.({requestId,stage:'search',outcome:'season_window_reused',
+        details:[0,0,found.items.length,found.items.length,found.items.length]})}catch{}
+      // Do not use the old download proxy as evidence of current supply.
+      // Submission re-queries the exact source and checks identity and peers.
+      return {...found,refreshFinalist:true};
+    }
+    if(scope)windows.delete(requestId);
     const buckets = [];
     const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
@@ -244,14 +262,26 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // key still includes the exact query, episode number and result limit.
     const hint = recovering && searchTargetEpisodeIds?.includes(searchTargetEpisodeId)
       ? null : searchTargetEpisodeId;
-    const watchKey=!interactive && !request.preview && (request.monitorFuture || recovering) ?
+    const watchKey=!interactive && !request.preview && (request.monitorFuture || recovering || automaticPacks) ?
       JSON.stringify([requestId,recoveryAttempt,request.episodeIds,hint,searchTargetEpisodeIds]) : null;
+    const defaultMovieSearch=interactive && !request.preview && request.kind==='movie' && filters===null && !query;
     const emptyBuckets=[];
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
-      const cacheKey = JSON.stringify([query, queryTarget?.number ?? null,searchLimit,automaticPacks,packWindow,preference?.strict?preference:null]);
-      const saved = queryCache.get(cacheKey);
+      const keyFor = limit=>JSON.stringify([query,queryTarget?.number??null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
+      const cacheKey=keyFor(searchLimit);
+      let saved=queryCache.get(cacheKey);
+      // The Auto picker immediately hands a film to the same worker.
+      // Share only a fresh, nonempty page smaller than the worker window.
+      // Never slice a crowded ranking or extend the original expiry.
+      if (!interactive && !recovering && !request.preview && request.kind==='movie' &&
+          !request.monitorFuture && searchLimit===25 && (!saved || saved.until<=now())) {
+        const prior=queryCache.get(keyFor(200));
+        if (prior?.filmRequest===requestId && prior.anidbId===anidbId &&
+            prior.result.items.length>0 && prior.result.items.length<searchLimit &&
+            now()-prior.queriedMs<20_000) saved=prior;
+      }
       // A watch or empty-transfer retry can revisit the same search window.
       // Share a negative only inside its normal five-minute listing lifetime.
       const cached = saved && saved.until > now() &&
@@ -298,6 +328,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
       if(!cached)queryCache.set(cacheKey,{result,anidbId:request.anidbId,queriedMs,
+        filmRequest:defaultMovieSearch ? requestId : null,
         until:now()+(result.items.length?300_000:20_000)});
       if(!result.items.length && watchKey)emptyBuckets.push(queryCache.get(cacheKey));
       while (queryCache.size > 64) queryCache.delete(queryCache.keys().next().value);
@@ -337,7 +368,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // A wholly empty search can release unsent reservations. Keep its
     // short lifetime. Only extend empty aliases in a populated, complete
-    // watch sweep, without sliding expiry on each continuation.
+    // watch or season sweep, without sliding expiry on each continuation.
     if(matchingKeys.size && watchKey && successful===queries.length){
       for(const entry of emptyBuckets){
         entry.watchKey=watchKey;
@@ -440,13 +471,32 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           return season && coord ? 2 : 1;
         };
         const relevant = items.map(item=>({item,score:rank(item)})).filter(x=>x.score);
-        relevant.sort((a,b)=>b.score-a.score || compareReleases(a.item,b.item,{preferSeasonPack:completed}));
+        relevant.sort((a,b)=>b.score-a.score || compareReleases(a.item,b.item,{preferSeasonPack:completed}) || a.item.indexerId-b.item.indexerId || (a.item.guid<b.item.guid?-1:a.item.guid>b.item.guid?1:0));
         priority.push(...relevant.slice(0,4).map(x=>x.item));
       }
       // Query order changes when a different missing episode leads the next
       // pass. Page by stable provider identity instead of bucket position.
       const rest = items.filter(item=>!priority.includes(item))
         .sort((a,b)=>a.indexerId-b.indexerId || (a.guid<b.guid ? -1 : a.guid>b.guid ? 1 : 0));
+      if(!completed && !preference?.strict && queryTargets.length>1 && !recovering){
+        // Keep the strongest per-episode hint in the first window. Partition
+        // before paging so no skipped spelling or pack vanishes on rotation.
+        const titles=trustedIdentityTitles(detail.title,aliases);
+        const representatives=new Map();
+        for(const item of rest){
+          if(!assessRelease(item).eligible || !hasSingleEpisodeHint(item) ||
+            !matchesTrustedReleaseTitle(item.title,...titles))continue;
+          const coord=/\bS(\d{1,2})E\d+/i.exec(item.title);
+          if(season && coord && Number(coord[1])!==season)continue;
+          const hits=queryTargets.filter(e=>hasTargetEpisodeHint(item,e.number));
+          if(hits.length!==1)continue;
+          if(priority.some(leading=>hasTargetEpisodeHint(leading,hits[0].number)))continue;
+          const id=hits[0].id, prior=representatives.get(id);
+          if(!prior || compareReleases(item,prior)<0)representatives.set(id,item);
+        }
+        const keep=new Set(representatives.values());
+        rest.sort((a,b)=>Number(keep.has(b))-Number(keep.has(a)));
+      }
       const width = 50-priority.length;
       pages = Math.ceil(rest.length/width);
       const start = (candidateRound % pages)*width;
@@ -476,7 +526,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         verified.has(e.id)).map(e=>e.number));
       deferredSingles = new Set(items.filter(item=>coveredSingle(item, covered, season)));
     }
-    return { state: 'candidates', requestId, anidbId: request.anidbId,
+    const found = { state: 'candidates', requestId, anidbId: request.anidbId,
       ...(deferredSingles?.size ? {deferredSingles} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
@@ -487,8 +537,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(failedQueries.length > 0 ? {
         searchIncomplete: true, failedQueries } : {}),
       ...(releaseState === 'unknown' ? {} : { releaseState }) };
+    if(scope && found.items.length && !found.searchIncomplete && Number.isFinite(oldestQueryMs)){
+      windows.set(requestId,{scope,found:structuredClone(found),until:oldestQueryMs+20*60_000});
+      while(windows.size>32)windows.delete(windows.keys().next().value);
+    }
+    return found;
   };
+  discover.forgetSweep=id=>windows.delete(id);
   discover.invalidateTitle = (anidbId) => {
+    for(const [id,row] of windows)if(row.found.anidbId===anidbId)windows.delete(id);
     for (const [key, value] of queryCache) {
       if (value.anidbId === anidbId) queryCache.delete(key);
     }

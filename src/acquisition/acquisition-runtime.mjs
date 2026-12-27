@@ -33,8 +33,8 @@ export function openAcquisitionRuntime(options = {}) {
     pipeline = openAcquisitionPipeline({ dbPath, acquisitions,
       recheckRequestReleaseDate: providers.recheckRequestReleaseDate,
       qbBaseUrl, sessionGate, allowedAnidbIds, ownershipGate, readinessGate,
-      fetchImpl, now, requestPageLimit: 1, ...stages });
-    const scheduler = createPipelineScheduler({ pipeline, now });
+      fetchImpl, now, requestPageLimit: 1, requestSlots: 2, ...stages });
+    const scheduler = createPipelineScheduler({ pipeline, now, requestSlots: 2, inspectHydration:providers.inspectHydration });
     let stopPromise;
     return { start: () => scheduler.start(),
       stop: () => stopPromise ??= closeInOrder([['pipeline scheduler',()=>scheduler.stop()],['quality inspection ledger',()=>qualityInspectionRetry.close()]]),
@@ -46,7 +46,7 @@ export function openAcquisitionRuntime(options = {}) {
       },
       wakeHydratedTitle: (anidbId) => {
         const ids = pipeline.wakeHydratedTitle({ anidbId, nowMs: now() });
-        for (const id of ids) scheduler.wakeRequest(id);
+        for (const id of ids) scheduler.wakeRequest(id,true);
         return ids;
       },
       getStatus: () => scheduler.getStatus() };
