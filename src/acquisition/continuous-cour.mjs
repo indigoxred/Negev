@@ -114,9 +114,9 @@ export function continuousHint(request,detail,aliases,label,trace){
 function numberedLabel(text) {
   const dotted=/^(.+\.s\d{1,2}e\d{1,4}(?:v\d+)?(?:-e?\d{1,4})?)\.(\d{3,4}p(?:\.[a-z0-9.-]+)?)-([a-z0-9]+)$/i.exec(text);
   if(dotted && metadata(dotted[2]))text=dotted[1];
-  const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:(?:s(0?[12])e)|(?:part|cour|season)[ ._-]*0?(2)[ ._-]+(?:e)?)?(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
+  const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:s(0?[12])e|(?:(2nd[ ._-]+(?:part|cour|season)|(?:part|cour|season)[ ._-]*0?2)[ ._-]+)?(?:e(?:p(?:isode)?)?[ ._-]*)?)(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
   if(!m||!+m[4]||m[5]&&+m[5]<=+m[4]||[...m[6].matchAll(/\[([^\]]+)\]/g)].some(x=>!metadata(x[1].replace(/^BD(?=\d{3,4}p)/i,"BD "))))return;
-  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:Number(m[2]??m[3]??0)};
+  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:m[3]?2:Number(m[2]??0)};
 }
 const second=/^(.+?)(?:\s+\(((?:19|20)\d{2})\)|[ :.-]+(?:(?:Season|Part|Cour)[ .-]*(?:2|II)|2nd (?:Season|Cour)))$/i;
 export function continuationTitle(title,aliases,label) {
@@ -125,7 +125,7 @@ export function continuationTitle(title,aliases,label) {
   const names=[title,...aliases].filter(t=>typeof t==='string').map(t=>second.exec(t)).filter(Boolean);
   const stems=names.map(m=>words(m[1]));
   if(!stems.includes(pos.stem))return;
-  return {...pos,stems,year:names.find(m=>m[2])?.[2]};
+  return {...pos,stems,datedOnly:names.every(m=>m[2]),year:names.find(m=>m[2])?.[2]};
 }
 export function continuationHint(request,detail,aliases,label) {
   if(request.kind!=='series'||request.linkedExtraWork||!['TV Series','TV'].includes(detail.format))return;
@@ -197,7 +197,7 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
   const count=hint.end-hint.episode+1;
   // Fully explicit season coordinates previously qualified through the
   // absolute sequence planner even if the filename provider abstained.
-  let explicit=hint.numbered && numberedLabel(hint.label)?.season===1 &&
+  let explicit=hint.numbered && !hint.requirePrediction && numberedLabel(hint.label)?.season===1 &&
     hint.episode===offset+1 && count===current.length && offset>0;
   if(hint.end-offset>current.length||(hint.episode<=offset&&!(hint.numbered&&hint.episode===1&&hint.end===offset+current.length)))return invalid;
   for(const file of prepared.files){
@@ -265,7 +265,8 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
   if(hint.numbered && (detail.complete!==true || detail.nextPage!=null ||
       (detail.episodeCount!=null&&detail.episodeCount!==rows.length)))return mismatch;
   const current=rows,seen=new Set([id]);
-  for(let part=hint.part-1;part>=1;part--){
+  for(let part=hint.part-1;part>=1;){
+    let extend=false;
     if(related?.state!=='related_titles'||related.anidbId!==id||!Array.isArray(related.items))return unavailable;
     const prior=related.items.filter(r=>r.relation?.toLowerCase()==='prequel');
     if(prior.length!==1)return mismatch;
@@ -281,12 +282,22 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
       if(part>1)related=await readRelatedTitles({anidbId:id,includeIndirect:false});
     }catch{return unavailable;}
     if(hint.numbered){
-      if(!names.some(n=>typeof n==='string'&&words(n)===hint.stem)||
-          hint.year&&!rows[0].airDate?.startsWith(hint.year+'-'))return mismatch;
+      if(!names.some(n=>typeof n==='string'&&words(n.replace(/\s+\((?:19|20)\d{2}\)$/,''))===hint.stem)||
+          hint.year&&!current[0].airDate?.startsWith(hint.year+'-'))return mismatch;
       let ancestry;
       try{ancestry=await readRelatedTitles({anidbId:id,includeIndirect:false});}catch{return unavailable;}
       if(ancestry?.state!=='related_titles'||ancestry.anidbId!==id||!Array.isArray(ancestry.items))return unavailable;
-      if(ancestry.items.some(r=>r.relation?.toLowerCase()==='prequel'))return mismatch;
+      if(ancestry.items.some(r=>r.relation?.toLowerCase()==='prequel')){
+        // Numbered Part 2 cannot silently become Part 3. Year-labelled
+        // continuations may span more than one earlier regular roster.
+        if(!hint.datedOnly || hint.local || seen.size>4)return mismatch;
+        related=ancestry;
+        extend=true;
+      }
+      if(extend || seen.size>2){
+        const stem=words(d.title.replace(/\s+\((?:19|20)\d{2}\)$/,''));
+        if(!hint.stems.includes(stem))return mismatch;
+      }
     }
     const sameFamily=hint.numbered || names.some(name=>{
       const m=cour.exec(name)??(part===1&&/^(.+?)\s+\(((?:19|20)\d\d)\)$/u.exec(name));
@@ -299,12 +310,14 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
         (part===1||season!==null)&&season!==hint.season)return mismatch;
     const before=regular(d);
     if(hint.numbered && (d.episodeCount!=null&&d.episodeCount!==before.length ||
-        before.some(e=>current.some(x=>x.id===e.id))))return mismatch;
+        before.some(e=>partitions.some(roster=>roster.some(x=>x.id===e.id)))))return mismatch;
     if(!ordered(before)||!before.at(-1).airDate||!rows[0].airDate||
         before.at(-1).airDate>=rows[0].airDate)return mismatch;
     partitions.push(before);offset+=before.length;rows=before;
+    if(!extend)part--;
   }
   if(hint.local)offset=0;
+  if(hint.numbered && seen.size>2)hint={...hint,requirePrediction:true};
   if(hint.end)return rangePlan({hint,prepared,current,offset,request,offlineLookup,offlineCache,maxElapsedMs});
   const target=current.find(e=>e.number===hint.episode-(hint.localPart?0:offset));
   if(!target||!target.airDate||!request.episodeIds.includes(target.id)||/\b(?:recap|summary|unaired)\b/i.test(target.title))return mismatch;
