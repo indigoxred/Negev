@@ -208,6 +208,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let detail;
       try { detail = await loadDetail({ anidbId: request.anidbId }); }
       catch (error) { return heldAfter(error, 'detail_unavailable'); }
+      if (detail?.state === 'busy') return held('metadata_reader_busy');
       if (!isCompleteAniDbDetail(detail, request.anidbId)) return held('detail_unavailable');
       excluded = new Set(futureOnlyExcludedTargets(control, detail, request.episodeIds, today()));
     }
@@ -242,7 +243,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return held('transfer_in_progress');
     }
     missingIds=recovery ? recovery.episodeIds : unclaimed;
-    if(!missingIds.length)return held('transfer_in_progress');
+    if(!missingIds.length)return held(scope?.allCompleted?'awaiting_availability_evidence':'transfer_in_progress');
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
     const searchStartedMs = now();
@@ -273,6 +274,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
     }
     if (found?.state !== 'candidates') {
+      if(found?.reason==='release_search_unavailable'&&Number.isSafeInteger(found.retryAtMs)&&
+          found.retryAtMs>now()+300_000)return {...held(found.reason),retryAtMs:found.retryAtMs};
       return held(validReason(found?.reason) ? found.reason :
         'release_search_unavailable');
     }
@@ -477,7 +480,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       .digest('hex');
     const fallbackFingerprint = preferSeasonPack ? createHash('sha256')
       .update(JSON.stringify(['quality-policy-episode-fallback-v7',
-        ...sweepTargets]))
+        ...sweepTargets, ...(adaptive && missingIds.length < request.episodeIds.length ? [[...missingIds].sort((a,b)=>a-b)] : [])]))
       .digest('hex') : null;
     const uncertainPackFingerprint = preferSeasonPack && preferShokoPreview ?
       createHash('sha256').update(JSON.stringify(
@@ -551,6 +554,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...savedSweep.filter((id) => !hasSeasonPackHint(currentById.get(id))),
       ...savedSweep.filter((id) => hasSeasonPackHint(currentById.get(id))),
     ] : savedSweep;
+    if(fallbackPhase && found.laterSingles?.length && !pinned && !recovery && !boundChoices.size){
+      const later=new Set(found.laterSingles.map(candidateId));
+      const pending=order.slice(consumed.length);
+      pending.sort((a,b)=>Number(later.has(a))-Number(later.has(b)));
+      order.splice(consumed.length,pending.length,...pending);
+    }
     // One bounded grade per inspected listing survives paging. It can
     // prioritize a recheck, never authorize one or replace current evidence.
     const sampleSweep=requireReleasePolicy && preferRegisteredCorrespondence &&
@@ -651,6 +660,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         JSON.stringify(preview.episodeIds)!==JSON.stringify(pinned.preview.episodeIds))) {
         return held(preview?.state==='held'?preview.reason:'release_choice_changed');
       }
+      // Contention belongs to this turn, not the release. Preserve the durable
+      // cursor and retry after the reader backoff without penalising candidates.
+      if (adaptive && preview?.readerBusy === true && preview.state === 'held' && preview.reason === 'metadata_reader_busy')
+        return held('metadata_reader_busy');
       if (preview?.cacheHit !== true) freshReads++;
       if (transientInspectionFailure(preview)) {
         transientFailure = true;
@@ -965,6 +978,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     let detail;
     try { detail = await loadDetail({ anidbId: request.anidbId, request }); }
     catch (error) { return heldAfter(error, 'detail_unavailable'); }
+    if (detail?.state === 'busy') return held('metadata_reader_busy');
     if (!(isCompleteAniDbDetail(detail, request.anidbId) || hasExactRegularTarget(detail, request)) ||
         detail.kind !== request.kind || typeof detail.restricted !== 'boolean') {
       return held('detail_unavailable');

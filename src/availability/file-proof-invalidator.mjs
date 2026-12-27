@@ -274,11 +274,12 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
         WHERE ${splitCardMatch('?1','?2')} RETURNING anidb_id,episode_id,verified_ms,file_id`);
       return removeProofs(deleteSplitCardProofs,libraryId,ratingKey) + removeProofs(cardStatement, libraryId, ratingKey);
     },
-    reconcileCardParts(libraryId, ratingKey, partIds, previousSignature, signature) {
+    reconcileCardParts(libraryId, ratingKey, partIds, previousSignature, signature, retained) {
       let removed = [];
       if (partIds.length) {
         witnessRevisions.changeParts(libraryId, ratingKey, partIds);
         const ids = JSON.stringify(partIds);
+        const keep = retained ? [retained.anidbId,retained.episodeId,retained.fileId] : [];
         const includesPart = `json_extract(w.value,'$.libraryId')=? AND json_extract(w.value,'$.ratingKey')=?
           AND json_extract(w.value,'$.partId') IN (SELECT value FROM json_each(?))`;
         invalidateReferencedParts(includesPart, [libraryId, ratingKey, ids]);
@@ -289,18 +290,21 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
             verified_ms=NULL,proof_file_id=NULL,proof_library_id=NULL,
             proof_rating_key=NULL,proof_part_id=NULL
             WHERE proof_library_id=? AND proof_rating_key=? AND state='available'
-              AND proof_part_id IN (SELECT value FROM json_each(?))`).run(libraryId, ratingKey, ids);
+              AND proof_part_id IN (SELECT value FROM json_each(?))
+              ${retained ? "AND NOT (anidb_id=? AND episode_id=? AND proof_file_id IS ? AND proof_components_json IS NULL AND COALESCE(proof_presentation,'exact')='exact')" : ''}`)
+            .run(libraryId, ratingKey, ids,...keep);
         }
         prioritizeSplitCard(libraryId,ratingKey);
         const file = db.prepare('PRAGMA table_info(file_availability_proofs)').all();
         if (file.some(c => c.name === 'part_id')) {
           const multipart = file.some(c => c.name === 'components_json');
           removed = db.prepare(`DELETE FROM file_availability_proofs WHERE
-            (library_id=?1 AND rating_key=?2 AND part_id IN (SELECT value FROM json_each(?3))) ${multipart
+            (library_id=?1 AND rating_key=?2 AND part_id IN (SELECT value FROM json_each(?3))
+              ${retained ? "AND NOT (anidb_id=?4 AND episode_id=?5 AND file_id=?6 AND components_json IS NULL AND presentation='exact')" : ''}) ${multipart
               ? `OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) w
                 WHERE json_extract(w.value,'$.libraryId')=?1 AND json_extract(w.value,'$.ratingKey')=?2
                 AND json_extract(w.value,'$.partId') IN (SELECT value FROM json_each(?3))))`
-              : ''} RETURNING anidb_id,episode_id,verified_ms,file_id`).all(libraryId, ratingKey, ids);
+              : ''} RETURNING anidb_id,episode_id,verified_ms,file_id`).all(libraryId, ratingKey, ids,...keep);
         }
       }
       if (signature !== previousSignature &&

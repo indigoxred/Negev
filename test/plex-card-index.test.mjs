@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openPlexCardIndex } from '../src/availability/plex-card-index.mjs';
+import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { openDirectAvailabilityQueue } from
   '../src/availability/direct-availability-queue.mjs';
 import { createPlexCardPageWorker, indexPlexCardPage, retryOnePlexCard } from
@@ -22,6 +23,63 @@ async function index() {
 const card = (ratingKey = 500, size = 5) => ({ libraryId: 102,
   ratingKey, kind: 'episode', parts: [{ partId: ratingKey + 100,
     libraryId: 102, plexPath: `/source-pure/${ratingKey}.mkv`, size }] });
+
+test('revalidated storage moves during a delayed season refresh do not withdraw sibling proofs',async()=>{
+  const {path:dbPath,ledger}=await index();
+  let cards=ledger;
+  const q=openDirectAvailabilityQueue(dbPath);
+  const files=openFileProofLedger(dbPath,{positiveLifetimeMs:3600000,now:()=>5000});
+  const target=n=>({anidbId:42,episodeId:1000+n});
+  const item=(n,extra={})=>{
+    const row=card(500+n);
+    Object.assign(row.parts[0],{candidateKey:'1:'+n+':5',singleMediaId:700+n,parentShowKey:499,
+      itemGuid:'tv.plex.agents.custom.shoko://episode/e'+n,
+      showGuid:'tv.plex.agents.custom.shoko://show/42',externalGuids:[]},extra);
+    return row;
+  };
+  const publish=n=>{
+    const row=item(n);
+    cards.recordCard({...row,observedMs:10});
+    const proof={fileId:2000+n,libraryId:102,ratingKey:500+n,partId:600+n};
+    q.enqueue({...target(n),observedMs:100+n});
+    q.recordResult({claim:q.claimNext({nowMs:100+n}),state:'available',checkedMs:100+n,proof});
+    files.observe({...target(n),proof,checkedMs:100+n});
+  };
+  const exact=n=>({expectedRevision:cards.getCardRevision(item(n)),exactVersion:cards.getWitnessVersion()});
+  const available=n=>q.getStatus({...target(n),nowMs:3000}).state==='available';
+  const count=()=>files.listCurrentTitles().items[0]?.verifiedEpisodeCount??0;
+  try{
+    for(let n=1;n<=12;n++)if(n!==6)publish(n);
+    assert.equal(count(),11);
+    const delayed=exact(1);
+    for(let n=12;n>=1;n--)if(n!==6){
+      const storageKey='1:'+(500+n)+':5';
+      cards.recordCard({...item(n,{candidateKey:storageKey}),...exact(n),observedMs:500,
+        revalidated:{...target(n),fileId:2000+n,libraryId:102,ratingKey:500+n,partId:600+n,storageKey}});
+    }
+    assert.equal(count(),11);
+    assert.equal(available(6),false);
+    assert.equal(cards.recordCard({...item(1,{inaccessible:true}),...delayed,observedMs:501}).state,'stale_card');
+    publish(6);
+    cards.close();cards=openPlexCardIndex(dbPath);
+    cards.recordCard({...item(2,{candidateKey:'1:502:5'}),observedMs:600});
+    cards.recordCard({...item(3,{candidateKey:null}),...exact(3),observedMs:650});
+    assert.equal(count(),12);
+    for(let n=1;n<=12;n++)assert.equal(available(n),true);
+    const mutations=[{candidateKey:'2:91:5'},{inaccessible:true},{itemGuid:'local://77'},
+      {showGuid:'tv.plex.agents.custom.shoko://show/90'},{parentShowKey:78},{singleMediaId:84},
+      {externalGuids:['tv.plex.agents.custom.shoko://episode/e99']},{physicalSizeMismatch:true,candidateKey:null}];
+    for(const [i,change] of mutations.entries()){
+      cards.recordCard({...item(i+1,{candidateKey:i===5?'1:6:5':'1:'+(501+i)+':5',...change}),...exact(i+1),observedMs:700});
+      assert.equal(available(i+1),false,JSON.stringify(change));
+      assert.equal(count(),11-i);
+    }
+    cards.forgetCard({...item(9),observedMs:800});
+    assert.equal(count(),3);
+    assert.equal(available(9),false);
+    assert.equal(available(10),true);
+  }finally{files.close();q.close();cards.close()}
+});
 
 test('a durable physical identity selects one of many same-size Parts', async () => {
   const { path: dbPath, ledger } = await index();

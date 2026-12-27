@@ -314,6 +314,7 @@ export function openAcquisitionLedger(dbPath) {
     JOIN targets t ON t.id=rt.target_id
     WHERE rt.request_id=? AND t.anidb_id=? AND t.episode_id=? LIMIT 1`);
   const candidateRow = db.prepare('SELECT id,request_id,anidb_id,status,evidence_policy,expected_hash,torrent_hash,updated_ms FROM acquisition_attempts WHERE indexer_id=? AND candidate_digest=?');
+  const nativeDone = db.prepare('SELECT 1 FROM native_completions WHERE attempt_id=?');
   const busyTarget = db.prepare(`WITH target(aid,eid) AS (VALUES (?,?))
     SELECT c.attempt_id FROM acquisition_target_claims c,target WHERE c.anidb_id=target.aid AND c.episode_id=target.eid AND c.active=1
     UNION ALL SELECT b.attempt_id FROM acquisition_bonus_files b,target WHERE b.anidb_id=target.aid AND b.episode_id=target.eid AND b.active=1 LIMIT 1`);
@@ -889,10 +890,11 @@ export function openAcquisitionLedger(dbPath) {
     },
     discoveryScope(requestId,ids,ms) {
       const request=requestRow.get(requestId);
-      const owned=[], recoveryRows=new Map();
+      const owned=[], recoveryRows=new Map(), attempts=new Set();
       for(const id of ids){
         const aid=busyTarget.get(request.anidb_id,id)?.attempt_id;
         if(!aid || !stalls.live(aid) || replacementClaim(aid,request.anidb_id,id,requestId))continue;
+        attempts.add(aid);
         const row=stalls.eligible(aid,ms);
         if(row?.requestId===requestId && row.episodeIds.every(target=>ids.includes(target))){
           recoveryRows.set(aid,row);
@@ -901,7 +903,10 @@ export function openAcquisitionLedger(dbPath) {
         else owned.push(id);
       }
       const recovery=[...recoveryRows.values()].sort((a,b)=>a.first_ms-b.first_ms)[0]??null;
-      return {owned:owned.filter(id=>!recovery?.episodeIds.includes(id)),recovery};
+      const allCompleted = !recovery && owned.length===ids.length && attempts.size>0 &&
+        [...attempts].every(id=>nativeDone.get(id));
+      return {owned:owned.filter(id=>!recovery?.episodeIds.includes(id)),recovery,
+        ...(allCompleted?{allCompleted:true}:{})};
     },
     operations:ops,
     ...bonuses,

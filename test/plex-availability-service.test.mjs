@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createPlexAvailabilityService } from '../src/availability/plex-availability-service.mjs';
 import { readShokoEpisodeFiles } from '../src/availability/shoko-episode-files.mjs';
 import { openPlexCardIndex } from '../src/availability/plex-card-index.mjs';
+import {openFileProofLedger} from '../src/availability/file-proof-ledger.mjs';
+import {openDirectAvailabilityQueue} from '../src/availability/direct-availability-queue.mjs';
 import { probePhysicalCandidate } from '../src/availability/physical-plex-part.mjs';
 import { readShokoFileCandidate } from '../src/availability/shoko-file-candidate.mjs';
 import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-worker.mjs';
@@ -110,6 +112,37 @@ async function fixture({ detailedPage = false, densePage = false,
     fetchImpl, now: () => 100 };
   return { config, calls };
 }
+
+test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness',async()=>{
+  const {config}=await fixture();
+  let time=100;
+  const service=createPlexAvailabilityService({...config,guidProbe:true,now:()=>time++});
+  const files=openFileProofLedger(config.dbPath,{positiveLifetimeMs:3600000,now:()=>time});
+  const queue=openDirectAvailabilityQueue(config.dbPath);
+  const target={anidbId:42,episodeId:1001,kind:'series'};
+  const observe=async()=>service.observeTarget(target,await readShokoEpisodeFiles({
+    baseUrl:config.shokoBaseUrl,apiKey:config.shokoApiKey,...target,purpose:'availability',
+    fetchImpl:config.fetchImpl}),{includeProof:true});
+  try{
+    const initial=await observe();
+    assert.equal(initial.state,'available');
+    const {proof}=initial;
+    queue.enqueue({...target,observedMs:time++});
+    const claim=queue.claimNext({nowMs:time++});
+    queue.recordResult({claim,state:'available',proof,checkedMs:time++});
+    files.observe({...target,proof,checkedMs:time++});
+    assert.equal(files.getCurrent(target).state,'available');
+    const file=path.join(config.shokoMount.localRoot,'Anime','one.mkv');
+    const {rename}=await import('node:fs/promises');
+    await rename(file,file+'.old');
+    await writeFile(file,'video');
+    const moved=await observe();
+    assert.equal(files.getCurrent(target).state,'available');
+    assert.equal(queue.getStatus({...target,nowMs:time}).state,'available');
+    assert.equal(moved.state,'available');
+    assert.notEqual(moved.proof.storageKey,proof.storageKey);
+  }finally{files.close();queue.close();service.close()}
+});
 
 test('first-time section probe reports only Plex health even when a card exists', async () => {
   const { config, calls } = await fixture();

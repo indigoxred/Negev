@@ -341,7 +341,7 @@ export function openPlexCardIndex(dbPath) {
       }
     },
     recordCard({ libraryId, ratingKey, kind, parts, observedMs, expectedRevision,
-      exactVersion, changesOnly = false }) {
+      exactVersion, changesOnly = false, revalidated }) {
       if (!validId(libraryId) || !validId(ratingKey) ||
           !['episode', 'movie'].includes(kind) ||
           !Number.isSafeInteger(observedMs) || observedMs < 0 ||
@@ -424,8 +424,24 @@ export function openPlexCardIndex(dbPath) {
           db.prepare('DELETE FROM plex_library_dates WHERE library_id=? AND rating_key=?').run(libraryId,ratingKey);
         }
         if (changed && exact) {
+          // Only a freshly proven singleton can keep its existing scalar
+          // rows. Require byte-for-byte identical card metadata except for
+          // the physical key. Never infer a move from size or path alone.
+          let retained;
+          if (revalidated && kind==='episode' && expectedRevision && Number.isSafeInteger(exactVersion) &&
+              exact.changed.length===1 && parts.length===1 && !parts[0].inaccessible &&
+              !parts[0].physicalSizeMismatch && parts[0].partCount==null &&
+              revalidated.libraryId===libraryId && revalidated.ratingKey===ratingKey &&
+              revalidated.partId===parts[0].partId && validCandidateKey(revalidated.storageKey,parts[0].size) &&
+              revalidated.storageKey===parts[0].candidateKey &&
+              [revalidated.fileId,revalidated.anidbId,revalidated.episodeId].every(validId)) {
+            const oldKey=JSON.parse(old.identity_signature)[1][0]?.[6];
+            if (validCandidateKey(oldKey,parts[0].size) && oldKey!==revalidated.storageKey &&
+                old.identity_signature===cardSignature(kind,[{...parts[0],candidateKey:oldKey}]) &&
+                !witnessRevisions.changed(revalidated,exactVersion,revalidated)) retained=revalidated;
+          }
           invalidateFileProof.reconcileCardParts(libraryId, ratingKey, exact.changed,
-            old.identity_signature, signature);
+            old.identity_signature, signature, retained);
         } else if (changed) {
           saveChange.run(libraryId, ratingKey, observedMs);
           invalidateProvenCard(observedMs, libraryId, ratingKey);

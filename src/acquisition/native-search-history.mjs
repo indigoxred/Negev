@@ -4,6 +4,9 @@ const valid=id=>Number.isSafeInteger(id)&&id>0;
 const day=86_400_000;
 // Unpaired events stay connection-local. Never reconstruct gaps.
 // Provider IDs describe the scheduled chain, not its execution.
+// Even a saved completion with no exception can mask a UDP login failure.
+// This advisory describes only a still-unlinked exact delivery. It cannot
+// establish a registry rejection, exclude a release or trigger a retry.
 export function nativeSearchHistory({folderId,providerId,now,owns,observe,ledger}) {
   const arrivals=new Map();
   function forget(id){

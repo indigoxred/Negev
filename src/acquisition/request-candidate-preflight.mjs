@@ -32,7 +32,7 @@ const validId = (value) => Number.isSafeInteger(value) && value > 0;
 // Read-only review of one saved request and one exact Prowlarr candidate.
 // This never sends the prepared FormData to qBittorrent and does not claim
 // that the future downloaded bytes are registered with AniDB.
-export async function previewRequestCandidate({ requestId, candidate, readCourHistory, onTitleGate, onCourProgress,
+export async function previewRequestCandidate({ requestId, candidate, readCourHistory, onTitleGate, onCourProgress, onPreviewConflict,
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
@@ -86,7 +86,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
   }
   catch (error) { return heldAfter(error, 'detail_unavailable'); }
-  if (detail.state === 'busy') return held('metadata_reader_busy');
+  if (detail.state === 'busy') return { ...held('metadata_reader_busy'), readerBusy:true };
   if (detail.state !== 'details' || detail.kind !== request.kind ||
       typeof detail.restricted !== 'boolean') {
     return held('detail_unavailable');
@@ -179,8 +179,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
   }
   if (prepared?.state !== 'prepared_stopped') {
-    return held(prepared?.state === 'busy' ? 'metadata_reader_busy' :
-      prepared?.reason ?? 'torrent_preflight_unavailable');
+    if (prepared?.state === 'busy') return { ...held('metadata_reader_busy'), readerBusy:true };
+    return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
   if(continuous)progress(2);
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
@@ -384,6 +384,10 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
         return held('provider_unavailable');
       }
       if (verdict.state === 'rejected') {
+        const ref=result.release.CrossReferences[0];
+        try {
+          onPreviewConflict?.([request.anidbId,file.episodeIds[0],ref.AnidbAnimeID,ref.AnidbEpisodeID]);
+        } catch { /* Diagnostics must never change eligibility. */ }
         // A filename guess is weaker than an independently verified release.
         // Bind the full digest through submission, Start and handoff.
         if (singleRegular && !registration && !hasReleaseEditionConflict({

@@ -60,6 +60,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     const detail = exact ?? await collectAniDbDetail({ anidbId,
       loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
+    if (detail.state === 'busy') return held('metadata_reader_busy');
     if (detail.state !== 'details') return held('detail_unavailable');
     if (detail.kind !== request.kind) return held('identity_changed');
     if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
@@ -266,6 +267,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       JSON.stringify([requestId,recoveryAttempt,request.episodeIds,hint,searchTargetEpisodeIds]) : null;
     const defaultMovieSearch=interactive && !request.preview && request.kind==='movie' && filters===null && !query;
     const emptyBuckets=[];
+    let cooldown;
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
@@ -293,6 +295,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           result = saved.result;
           queriedMs = saved.queriedMs;
         }
+        else if(cooldown?.retryAtMs>now())result={...cooldown,deferred:true};
         else {
           if (index > 0) await pause(1_000);
           queriedMs = now();
@@ -315,7 +318,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             typeof item.title !== 'string' || !item.title || item.evidence !== 'unverified')) {
         if (query === refinement) refinementFailed = true;
         else failedQueries.push(query);
-        reportQuery(query, 'provider_unavailable', [searchLimit]);
+        if(result?.retryAtMs>now())cooldown=result;
+        // Keep cache-hit slot zero. Failure kind 1 HTTP, 2 timeout, 3 other,
+        // 4 deferred locally, 5 transport. No body, raw header or exception text.
+        reportQuery(query, 'provider_unavailable', [searchLimit,result?.status??0,0,
+          result?.retryAfterMs??0,result?.deferred?4:result?.status?1:result?.timeout?2:result?.transportFailure?5:3]);
         continue;
       }
       reportQuery(query, 'candidates', [searchLimit, result.items.length, Number(Boolean(cached))]);
@@ -364,6 +371,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if (successful === 0) {
       reportSearch('release_search_unavailable', 0);
+      const at=now();
+      if(cooldown?.retryAtMs>at+300_000)return {...held('release_search_unavailable'),
+        retryAtMs:Math.min(at+7_200_000,cooldown.retryAtMs)};
       return held('release_search_unavailable');
     }
     // A wholly empty search can release unsent reservations. Keep its
@@ -526,7 +536,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         verified.has(e.id)).map(e=>e.number));
       deferredSingles = new Set(items.filter(item=>coveredSingle(item, covered, season)));
     }
+    // Preserve every listing for fallback, including mislabeled episodes.
+    const outside = scope && ['TV','TV Series'].includes(detail.format)
+      ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
+        !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),

@@ -345,6 +345,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         typeof proof.storageKey !== 'string') return changedCard();
     const kind = publicSections.movie.includes(proof.libraryId)
       ? 'movie' : 'episode';
+    let deferredChange;
     try {
       const bound = scopedIndex(generation, authorizeCommit);
       if (proof.splitEpisode) {
@@ -370,9 +371,20 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       const input = { libraryId: proof.libraryId, ratingKey: proof.ratingKey, expectedType: kind };
       const read = beginExactCardRead(bound, input, exactVersion);
       const card = await readCardForIndex(input, undefined, fetchForOperation, { detectSizeMismatch: true });
-      const changes = admitCardChanges(bound, read, card);
-      if (changes.state === 'stale_card') return changedCard();
-      if (changes.state === 'recorded_card') read.expectedRevision = bound.getCardRevision(proof);
+      // A storage relocation changes the physical key. The first observation
+      // has already bound this exact Shoko file and Plex part to the new key.
+      // Finish the normal independent reread before committing a key change.
+      const scalar = kind==='episode' && target.kind==='series' && !result.multipart &&
+        !proof.presentation && card?.complete && card.parts?.length===1 &&
+        card.parts[0].partId===proof.partId && card.parts[0].candidateKey===proof.storageKey &&
+        card.parts[0].itemGuid==='tv.plex.agents.custom.shoko://episode/e'+shoko?.shokoEpisodeId &&
+        card.parts[0].showGuid==='tv.plex.agents.custom.shoko://show/'+shoko?.shokoSeriesId;
+      if (scalar) deferredChange=()=>admitCardChanges(bound,read,card);
+      else {
+        const changes = admitCardChanges(bound, read, card);
+        if (changes.state === 'stale_card') return changedCard();
+        if (changes.state === 'recorded_card') read.expectedRevision = bound.getCardRevision(proof);
+      }
       if (card?.state !== 'ok' || card.complete !== true ||
           !card.parts.some((part) => part.partId === proof.partId &&
             part.candidateKey === proof.storageKey)) return changedCard();
@@ -406,7 +418,10 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       if (denied) return denied;
       if(!sameScope(generation)) return changedCard();
       if (!result.multipart && scalarSourceChanged(rechecked.proof)) return sourceGenerationChanged();
-      const saved=bound.recordCard({ ...read, parts: card.parts });
+      const saved=bound.recordCard({ ...read, parts: card.parts,
+        ...(scalar && !rechecked.proof.presentation ? {revalidated:{
+          ...rechecked.proof,anidbId:target.anidbId,episodeId:target.episodeId}} : {}) });
+      deferredChange=null;
       if(!['recorded_card','unchanged_card'].includes(saved.state))return changedCard();
       const cardRevision = bound.getCardRevision({ libraryId: proof.libraryId,
         ratingKey: proof.ratingKey });
@@ -415,6 +430,10 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
           sourceFence.observationVersion, metadata.providerRevisions) } : {}),
         ...(metadata?.sourceRevisions?{sourceRevisions:metadata.sourceRevisions}:{}) } : changedCard();
     } catch { return changedCard(); }
+    finally {
+      // A failed or superseded reread cannot vouch for a replacement.
+      if(deferredChange)try{deferredChange()}catch{/* Scope and generation fences still apply. */}
+    }
   };
   return {
     playbackServer:()=>isScopeCurrent()?machineId:null,
