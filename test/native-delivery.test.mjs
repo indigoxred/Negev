@@ -1,3 +1,4 @@
+import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativeDeliveryRoot, deliveryPaths, matchesStagingSavePath, storageMatches } from '../src/acquisition/staging-save-path.mjs';
@@ -92,6 +93,29 @@ test('restart after Shoko move keeps the claim without a new download or playbac
     assert.ok(!comparison.includes(candidate.guid));
   } finally { decisions.close(); }
   assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs:400}).sendNow,false);
+  // Advance past both stall thresholds while the same completed transfer
+  // waits through identification, relocation and presentation.
+  let forbiddenCalls=0;
+  const forbidden=async()=>{forbiddenCalls++;throw Error('unexpected acquisition');};
+  for(const [i,phase] of ['unrecognised','delayed_match','relocated','indexing','ready'].entries()){
+    acquisitions.close();
+    acquisitions=openAcquisitionLedger(db);
+    const nowMs=(i+1)*3_700_000;
+    const scope=acquisitions.discoveryScope(requestId,[1002],nowMs);
+    assert.deepEqual(scope.owned,[1002]);
+    assert.equal(scope.allCompleted,true);
+    assert.ok(!scope.recovery);
+    const availableEpisodeIds=phase==='ready'?[1002]:[];
+    const check=createAcquisitionRequestProcessor({readRequest:id=>requests.getRequest(id),now:()=>nowMs,
+      readPublicCoverage:async()=>({availableEpisodeIds,targetCount:1,verifiedTargets:availableEpisodeIds.length}),
+      discoveryScope:(...args)=>acquisitions.discoveryScope(...args),
+      discoverCandidates:forbidden,previewCandidate:forbidden,submitCandidate:forbidden,loadDetail:forbidden});
+    const decision=await check({requestId});
+    assert.equal(decision.reason,phase==='ready'?'request_fully_available':'awaiting_availability_evidence',phase+' '+JSON.stringify(decision));
+    assert.equal(acquisitions.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs}).sendNow,false);
+    assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs}).sendNow,false);
+  }
+  assert.equal(forbiddenCalls,0);
 });
 
 import {checkImportDestination} from '../src/acquisition/import-destination.mjs';

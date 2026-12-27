@@ -58,3 +58,13 @@ for(const mode of ['Manual Pick','Auto-Pick'])test(mode+' only submits the main 
  const jobs=mode==='Manual Pick'?x.opened[0]?.jobs.map(job=>job.body):submitted;
  assert.deepEqual(jobs?.map(job=>job.anidbId),[42,45]);
 });
+
+test('multiple saved seasons have individual receipt links and a shared Requests destination',async()=>{
+ const x=seriesFixture({entries:[42,43],releaseSearch:true,api:async()=>({items:[42,43].map(id=>({
+  anidbId:id,status:202,result:{state:'held',requestId:id+100,targetIds:[id],created:true,autoReviewPending:false}
+ }))})});
+ await settle();await x.selectAll();await x.button('Auto-Pick').click();await settle();
+ assert.equal(x.find('.request-receipt-link').href,'#/requests');
+ assert.deepEqual(x.all().filter(el=>el.tag==='a'&&el.href?.startsWith('#/requests?requestId=')).map(el=>el.href),
+   ['#/requests?requestId=142','#/requests?requestId=143']);
+});

@@ -608,7 +608,7 @@ export function createSeriesRequestController(detailView) {
     action.dataset.saving='true';
     refresh();
     const saved = [];
-    let savedRequestId = null;
+    const receipts = new Map();
 
     const failed = [];
     let alreadyMonitored = 0;
@@ -644,7 +644,7 @@ export function createSeriesRequestController(detailView) {
           payload, submittedKeys.get(row.anidbId));
         if (successfulStatus) {
           if (Number.isSafeInteger(payload.requestId) && payload.requestId > 0) {
-            savedRequestId ??= payload.requestId;
+            receipts.set(payload.requestId, row.title);
           }
           requestKeys.saved({ userId: requesterId, anidbId: row.anidbId },
             submittedKeys.get(row.anidbId));
@@ -708,8 +708,15 @@ export function createSeriesRequestController(detailView) {
         ? 'Anime requests for these titles are temporarily unavailable in Negev. Please try again later.'
         : failed.length ? `${failed.length} season${failed.length === 1 ? '' : 's'} could not be saved. Retry or open My Requests.`
         : 'Selected seasons are already available.';
-    view.hidden = savedRequestId === null && saved.length === 0;
-    view.href = savedRequestId !== null ? requestRoute(savedRequestId) : '#/requests';
+    view.hidden = !receipts.size && !saved.length;
+    view.href = receipts.size === 1 ? requestRoute(receipts.keys().next().value) : '#/requests';
+    if (receipts.size > 1) {
+      for (const [id, title] of receipts) {
+        const link = element('a', title + ' (#' + id + ')', 'text-link');
+        link.href = requestRoute(id);
+        feedback.append(element('br'), link);
+      }
+    }
     refresh();
     if (saved.length) loadRequests();
     if(!failed.length)deliverReviews();
