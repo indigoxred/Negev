@@ -45,12 +45,15 @@ test('Airing score refresh cannot replace a list after continuation starts or as
  const previous=globalThis.IntersectionObserver;globalThis.IntersectionObserver=class{observe(){}disconnect(){}};
  t.after(()=>{globalThis.IntersectionObserver=previous;});const calls=[],timers=[];let finish;const pending=new Promise(resolve=>finish=resolve);
  const f=createBrowseFixture({location:{hash:'#/airing'},setTimeout:fn=>{timers.push(fn);},
-  api:async url=>{calls.push(url);return calls.length===1?{state:'ready',orderState:'score_loading',items:[],availableTags:[],nextAfter:12,catalogueRevision:'a'.repeat(64)}:pending;}});
+  api:async (url,options)=>{calls.push(options);return calls.length===1?{state:'ready',orderState:'score_loading',items:[],availableTags:[],nextAfter:12,catalogueRevision:'a'.repeat(64)}:pending;}});
  f.deps.state.routePage='airing';f.byId('airing-form').querySelector=()=>f.deps.element();
  await f.controller.loadCurrentAiring(f.deps.sessionResponses.current(),f.deps.airingSeasonResponses.current(),1);
  const marker=f.byId('airing-season-list').nextSibling;assert.equal(timers.length,1);
  marker.children.find(x=>x.textContent==='Load more titles').listeners.get('click')();
  await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,2);
+ assert.match(marker.textContent,/Waiting to load more titles/);
+ calls[1].catalogueOnStart();
+ assert.match(marker.textContent,/Loading more titles/);
  timers[0]();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,2,'a pending continuation must suppress first-page refresh');
  finish({state:'changed'});await new Promise(resolve=>setImmediate(resolve));
  timers[0]();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,2,'changed continuation requires explicit refresh');

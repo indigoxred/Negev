@@ -97,8 +97,6 @@ export function mountManagement({api,sessionResponses,byId,clearWorkspace,messag
       const history=filter=>{byId('event-category').value=filter;pages=[null];void overview().then(()=>events.scrollIntoView({block:'start'}))};
       line(panel,'Last worker progress · '+(d.progress?d.progress.outcome+' '+time(d.progress.at):'No recent receipt')+' · '+d.holds+' parked checks');
       for(const p of d.providers)line(panel,p.name+' · '+p.state+(p.reason&&p.state!=='stale'?' · '+p.reason.replaceAll('_',' '):'')+(p.at?' · '+time(p.at):''));
-      const m=d.worker;
-      line(panel,'Shoko recovery since startup · '+m.turns+' turns · '+m.linked+' linked · '+m.bytesHashed.toLocaleString()+' bytes hashed · '+m.probes+' probes · '+m.providerUnits+' provider units · '+m.elapsedMs+' ms');
       const disk=d.storage;
       const gib=n=>Number.isFinite(n)?(n/2**30).toFixed(2)+' GiB':'unknown';
       if(!disk?.paths)line(panel,disk?'Storage unavailable. Check the mounts.':'Storage monitoring inactive');

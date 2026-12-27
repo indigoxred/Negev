@@ -1,4 +1,4 @@
-import { attachPosterRecovery, createPosterQueue } from './poster-recovery.mjs';
+import { createPosterQueue } from './poster-recovery.mjs';
 import { detailAliasText, displayTitlePunctuation } from './title-preference.mjs';
 
 // Owns DOM construction, title presentation and poster rendering. Construction does not register event handlers.
@@ -61,7 +61,6 @@ export function createViewHelpers({ onTitlePreferenceChange,byId, state, documen
     poster.alt = '';
     poster.loading = 'lazy';
     if (className) poster.className = className;
-    attachPosterRecovery(poster);
     queuePoster(poster,posterUrl(item));
     return poster;
   }
