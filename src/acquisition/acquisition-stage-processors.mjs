@@ -154,6 +154,14 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
       return readBonusOwnership(target);
     };
   };
+  // Request claims can overlap. Keep slow evaluation and all submission
+  // side effects serial, independent of the paced listing reads.
+  let evaluations=Promise.resolve();
+  const serial=fn=>{
+    const result=evaluations.then(fn);
+    evaluations=result.then(()=>{},()=>{});
+    return result;
+  };
   return {
     async processRequest({ qbittorrent, fetchImpl, providerFetchImpl: searchFetch,
       renewQbittorrent,
@@ -173,6 +181,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         if (ownership) return ownership;
       }
       const process = createAcquisitionRequestProcessor({ qualityInspectionRetry, now, today, recordDecision,
+        adaptive:true, maxPreflights:5,
         readRequest: (id) => requests.getRequest(id),
         rememberSubscription(id,revision,available) {
           const profile=acquisitions.suggestedSubscription?.(id,episode=>available.has(episode));
@@ -212,10 +221,10 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         discoveryScope: acquisitions.discoveryScope?.bind(acquisitions),
         offerStallChoice: acquisitions.offerStallChoice?.bind(acquisitions),
         inspectCandidateTargets: acquisitions.inspectCandidateTargets?.bind(acquisitions),
-        discoverCandidates, previewCandidate, loadDetail, releaseQueries, offlineLookup, readRegisteredIdentity,
+        discoverCandidates, previewCandidate:input=>serial(()=>previewCandidate(input)), loadDetail, releaseQueries, offlineLookup, readRegisteredIdentity,
         preferShokoPreview: true, requireReleasePolicy: true, legacyCopy: !qbitStagingRoot?.importPath && !pureMode,
         ...(readRelatedTitles ? { readRelatedTitles: relatedTitleReader } : {}),
-        submitCandidate: async ({ request, ...selected }) => {
+        submitCandidate: ({ request, ...selected }) => serial(async()=>{
           const ownership = await checkOwnership(request.anidbId);
           if (ownership) return ownership;
           return submitMissingCandidate({ request, ...selected, authorizeRequest: authorizeSend,
@@ -232,7 +241,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
               saveRoot: qbitStagingRoot, inspectMounts, verifyStagingRoot,
               realpathImpl, fetchImpl },
           });
-        },
+        }),
       });
       return process(claim);
     },

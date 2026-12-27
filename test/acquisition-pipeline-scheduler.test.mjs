@@ -228,9 +228,9 @@ test('a busy-reader deadline from the real request worker reaches the live sched
     stepDelayMs: 120_000, setTimer: timer.setTimer, clearTimer: timer.clearTimer });
   try {
     await scheduler.start(); scheduler.wakeRequest(1); await timer.advance();
-    assert.deepEqual(timer.delays(), [60_000]);
-    nowMs = 60_000; await timer.advance();
-    nowMs = 61_000; await timer.advance();
+    assert.deepEqual(timer.delays(), [15_000]);
+    nowMs = 15_000; await timer.advance();
+    nowMs = 16_000; await timer.advance();
     assert.deepEqual(seen, [1, 1]);
   } finally { await scheduler.stop(); queue.close(); ledger.close();
     await rm(dir, { recursive: true, force: true }); }

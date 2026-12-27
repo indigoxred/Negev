@@ -7,11 +7,11 @@ const hasReviewHolds = (result) => [result?.requests, result?.starts,
 // reviewed before the first tick; unresolved claims stay excluded while
 // independent work proceeds.
 export function createPipelineScheduler({ pipeline,
-  initialDelayMs = 15_000, stepDelayMs = 15_000,
+  requestSlots = 1, inspectHydration, initialDelayMs = 15_000, stepDelayMs = 15_000,
   failureDelayMs = 5 * 60_000,
   now = Date.now,
   setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  if (typeof pipeline?.initialize !== 'function' ||
+  if (![1,2].includes(requestSlots) || typeof pipeline?.initialize !== 'function' ||
       typeof pipeline.close !== 'function' ||
       baseStages.some((name) => typeof pipeline[name] !== 'function') ||
       typeof now !== 'function' || typeof setTimer !== 'function' ||
@@ -24,7 +24,9 @@ export function createPipelineScheduler({ pipeline,
   let scheduledDueMs;
   const stages = baseStages;
   let running;
-  let requestRunning;
+  const pending = new Set();
+  let hydrationRead;
+  const hydrated = new Set();
   let initialization;
   let stopping;
   let started = false;
@@ -97,6 +99,9 @@ export function createPipelineScheduler({ pipeline,
     }, delay);
   };
   const tick = async () => {
+    if(inspectHydration && !hydrationRead && !closed){
+      hydrationRead=Promise.resolve().then(inspectHydration).catch(()=>{}).finally(()=>{hydrationRead=undefined});
+    }
     // RSS and metadata workers update durable due times outside this scheduler.
     // Refresh the small earliest-deadline page during a live run, not only startup.
     if (typeof pipeline.listMetadataRetries === 'function') {
@@ -112,16 +117,16 @@ export function createPipelineScheduler({ pipeline,
       } catch { /* Existing recorded deadlines remain the fallback. */ }
     }
     const dueMetadataId = [...metadataRetries].find(([, due]) => due <= now())?.[0];
-    const submittedId = freshRequests.find(id => submittedRequests.has(id));
+    const submittedId = freshRequests.find(id=>hydrated.has(id)) ?? freshRequests.find(id => submittedRequests.has(id));
     // The durable due list includes pack continuations. Treat it and
     // recovered work as one lane, never two votes against a fresh save.
     // Give new saves three turns per waiting continuation, retaining the
     // independent cursor slot below for work absent from either list.
     const dueId = dueMetadataId ?? freshRequests.find(id => !submittedRequests.has(id));
-    const pendingId = consecutiveSaves >= maxPriorityTurns && dueId !== undefined ? dueId : submittedId ?? dueId;
+    const pendingId = !hydrated.has(submittedId) && consecutiveSaves >= maxPriorityTurns && dueId !== undefined ? dueId : submittedId ?? dueId;
     // A request page contains just one item in production. Reserve a
     // durable cursor turn even during uninterrupted priority submissions.
-    const prioritized = priorityTurns < maxPriorityTurns && !requestRunning && pendingId !== undefined &&
+    const prioritized = priorityTurns < maxPriorityTurns && pending.size < requestSlots && pendingId !== undefined &&
       (!priorityServed || stages[stageIndex] === 'tickRequests');
     const stage = prioritized ? 'tickRequests' : stages[stageIndex];
     const priorityRequestId = prioritized ? pendingId : null;
@@ -130,6 +135,7 @@ export function createPipelineScheduler({ pipeline,
       const index = freshRequests.indexOf(priorityRequestId);
       if (index >= 0) freshRequests.splice(index, 1);
       submittedRequests.delete(priorityRequestId);
+      hydrated.delete(priorityRequestId);
     }
     if (priorityRequestId !== null) metadataRetries.delete(priorityRequestId);
     const extraTurn = prioritized && stages[stageIndex] !== 'tickRequests';
@@ -140,16 +146,17 @@ export function createPipelineScheduler({ pipeline,
     try {
       if (coolingDown) {
         // A thrown provider failure backs off this stage alone.
-      } else if (stage === 'tickRequests' && requestRunning) {
+      } else if (stage === 'tickRequests' && pending.size >= requestSlots) {
         // The detached lane is still working; this rotation is not a result.
       } else if (stage === 'tickRequests') {
         priorityTurns = prioritized ? priorityTurns+1 : 0;
-        requestRunning = Promise.resolve().then(() => pipeline[stage](
+        const task = Promise.resolve().then(() => pipeline[stage](
           priorityRequestId === null ? undefined : { priorityRequestId }))
           .then((result) => { recordFinished('requests', result); recordRequestResult(result); })
           .catch(() => { recordFinished('requests', { state: 'held',
             reason: 'worker_unavailable' }); })
-          .finally(() => { requestRunning = undefined; });
+          .finally(() => { pending.delete(task); });
+        pending.add(task);
       } else {
         lastResult = await pipeline[stage](priorityRequestId === null
           ? undefined : { priorityRequestId });
@@ -229,12 +236,13 @@ export function createPipelineScheduler({ pipeline,
     return initialization;
   };
   return {
-    wakeRequest(requestId) {
+    wakeRequest(requestId, ready = false) {
       if (!Number.isSafeInteger(requestId) || requestId < 1) {
         throw new TypeError('Invalid fresh request ID');
       }
       if (closed) return;
       const queued = freshRequests.indexOf(requestId);
+      if (ready && hydrated.size<32) hydrated.add(requestId);
       if (submittedRequests.has(requestId)) return;
       if (queued >= 0) freshRequests.splice(queued, 1);
       // FIFO among submissions, ahead of recovered continuations. Overflow
@@ -266,7 +274,7 @@ export function createPipelineScheduler({ pipeline,
         stopping = (async () => {
           if (initialization) await Promise.allSettled([initialization]);
           if (running) await Promise.allSettled([running]);
-          if (requestRunning) await Promise.allSettled([requestRunning]);
+          await Promise.allSettled([...pending,hydrationRead]);
           await pipeline.close();
           stopped = true;
         })();
@@ -276,12 +284,12 @@ export function createPipelineScheduler({ pipeline,
     getLastResult() { return lastResult; },
     getStatus() {
       return { state: stopped ? 'stopped' : closed ? 'stopping' :
-        activeStage || requestRunning ? 'running' : recoveryState,
-      activeStage: activeStage ?? (requestRunning ? 'requests' : null), lastStage,
+        activeStage || pending.size ? 'running' : recoveryState,
+      activeStage: activeStage ?? (pending.size ? 'requests' : null), lastStage,
       lastResult: typeof lastResult?.state === 'string'
         ? lastResult.state : null,
       lastFinishedMs,
-      requestLane: { state: requestRunning ? 'running' : 'idle',
+      requestLane: { state: pending.size ? 'running' : 'idle',
         lastResult: requestLastResult, lastFinishedMs: requestLastFinishedMs } };
     },
   };

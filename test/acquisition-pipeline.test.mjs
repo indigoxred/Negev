@@ -429,3 +429,36 @@ test('missing recent baseline holds startup until explicit initialization withou
   ready=true;assert.equal((await pipeline.initialize()).state,'reconciled');
  }finally{await pipeline.close();handoffs.close();acquisitions.close();requests.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('two bounded request claims exclude duplicate work and shutdown drains both',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-overlap-')),dbPath=path.join(dir,'state.sqlite');
+ const requests=openRequestLedger(dbPath);
+ for(let id=1;id<=3;id++)requests.submit({requesterId:1,requestKey:'slot-'+id,nowMs:id,
+   intent:{state:'ready',anidbId:40+id,kind:'series',episodeIds:[1000+id],monitorFuture:false}});
+ const acquisitions=openAcquisitionLedger(dbPath),handoffs=openHandoffLedger(dbPath);
+ const waiting=new Map();
+ const pipeline=openAcquisitionPipeline({dbPath,acquisitions,qbBaseUrl,sessionGate:authorizedSession,
+   requestPageLimit:1,requestSlots:2,processStart:async()=>{},processCompletion:async()=>{},now:()=>100,
+   processRequest:async({requestId})=>{
+     assert.ok(!waiting.has(requestId));
+     await new Promise(resolve=>waiting.set(requestId,resolve));
+     return {state:'held',reason:'no_release_candidates'};
+   }});
+ try{
+   await pipeline.initialize();
+   const one=pipeline.tickRequests({priorityRequestId:2});
+   const two=pipeline.tickRequests({priorityRequestId:2});
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.deepEqual([...waiting.keys()],[2,1]);
+   assert.equal((await pipeline.tickRequests()).reason,'pipeline_busy');
+   await pipeline.initialize();
+   let closed=false;const drained=pipeline.close().then(()=>{closed=true});
+   waiting.get(1)();await two;assert.equal(closed,false);
+   assert.equal((await pipeline.tickRequests()).reason,'pipeline_closed');
+   waiting.get(2)();await one;await drained;
+ }finally{
+   for(const release of waiting.values())release();
+   await pipeline.close();handoffs.close();acquisitions.close();requests.close();
+   await rm(dir,{recursive:true,force:true});
+ }
+});

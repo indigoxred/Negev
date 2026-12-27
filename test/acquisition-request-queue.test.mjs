@@ -249,7 +249,10 @@ test('exact title metadata readiness wakes its held original request',
       assert.deepEqual(queue.wakeHydratedTitle({ anidbId: 43, nowMs: 1_000 }), []);
       assert.deepEqual(queue.wakeHydratedTitle({ anidbId: 41, nowMs: 1_000 }), [1]);
       assert.equal(queue.getResult(1).nextDueMs, 1_000);
-      assert.equal(queue.claimNext({ nowMs: 1_000, priorityRequestId: 1 }).requestId, 1);
+      assert.deepEqual(queue.wakeHydratedTitle({anidbId:41,nowMs:10_000}),[1]);
+      assert.equal(queue.getResult(1).nextDueMs, 1_000);
+      assert.equal(queue.claimNext({ nowMs: 10_000, priorityRequestId: 1 }).requestId, 1);
+      assert.deepEqual(queue.wakeHydratedTitle({anidbId:41,nowMs:11_000}),[]);
     } finally { queue.close(); }
   }));
 

@@ -14,11 +14,11 @@ export function openAcquisitionPipeline({ dbPath, acquisitions,
   readinessGate = null,
   qbBaseUrl, sessionGate, allowedAnidbIds = null, ownershipGate = null,
   fetchImpl = fetch, now = Date.now,
-  requestPageLimit = 3 } = {}) {
+  requestSlots = 1, requestPageLimit = 3 } = {}) {
   if (typeof dbPath !== 'string' || !dbPath ||
       typeof acquisitions?.inspectRequestAttempts !== 'function' ||
       (readinessGate!==null && typeof readinessGate!=='function') ||
-      !Number.isSafeInteger(requestPageLimit) || requestPageLimit < 1 ||
+      ![1,2].includes(requestSlots) || !Number.isSafeInteger(requestPageLimit) || requestPageLimit < 1 ||
       requestPageLimit > 3 ||
       [processRequest, processStart, processCompletion, now]
         .some((fn) => typeof fn !== 'function')) {
@@ -39,7 +39,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions,
   const [requestQueue, startQueue, completionQueue] = queues;
   const requestWorker = createAcquisitionPageWorker({ queue: requestQueue,
     processRequest: sessionRunners.processRequest, now,
-    limit: requestPageLimit });
+    slots: requestSlots, limit: requestPageLimit });
   const startWorker = createStartWorker({ queue: startQueue,
     processAttempt: sessionRunners.processStart, now });
   const completionWorker = createCompletionWorker({ queue: completionQueue,
@@ -51,15 +51,15 @@ export function openAcquisitionPipeline({ dbPath, acquisitions,
   const mediaRecoveryNeeded={starts:false,completions:false};
   let closed = false;
   let closing;
-  const running = { request: false, media: false };
+  const running = { request: 0, media: 0 };
   const beginShutdown = () => { closed = true; };
   const withLane = async (lane, previous, action) => {
     if (running[lane]) {
       return { state: 'deferred', resolved: [],
         held: Array.isArray(previous?.held) ? previous.held : [] };
     }
-    running[lane] = true;
-    try { return await action(); } finally { running[lane] = false; }
+    running[lane]++;
+    try { return await action(); } finally { running[lane]--; }
   };
   const reconcileRequests = async () => {
     const reviewed = await reconcileUnresolvedAcquisitionClaims({
@@ -72,13 +72,16 @@ export function openAcquisitionPipeline({ dbPath, acquisitions,
   const run = (worker, lane = 'media') => {
     if (closed) return Promise.resolve(held('pipeline_closed'));
     if (!recovery) return Promise.resolve(held('reconciliation_required'));
-    if (running[lane]) return Promise.resolve(held('pipeline_busy'));
-    running[lane] = true;
+    // Never admit another claim during reconciliation. Multiple request
+    // slots share the same transactional cursor and the same submit gate.
+    if (running[lane] >= (lane==='media'||initialization||requestRecoveryNeeded ? 1 : requestSlots))
+      return Promise.resolve(held('pipeline_busy'));
+    running[lane]++;
     const task = Promise.resolve().then(() => worker.runOnce());
     active.add(task);
     void task.finally(() => {
       active.delete(task);
-      running[lane] = false;
+      running[lane]--;
     }).catch(() => {});
     return task;
   };
@@ -164,7 +167,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions,
       // This callback owns the request lane, so a failed result write is now
       // a finished worker claim, never a live search. Reuse crash recovery's
       // ledger proof: no attempt can retry; any durable attempt stays held.
-      if (requestRecoveryNeeded) {
+      if (requestRecoveryNeeded && running.request===1) {
         const requests = await reconcileRequests();
         recovery = { ...recovery, requests };
       }

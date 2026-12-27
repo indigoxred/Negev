@@ -42,7 +42,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
   preferRegisteredCorrespondence = false,
   preferShokoPreview = false, requireReleasePolicy = false,
   qualityInspectionRetry = openQualityInspectionRetry(),
-  maxPreflights = 3, legacyCopy = false, now = Date.now,
+  adaptive = false, maxPreflights = 3, legacyCopy = false, now = Date.now,
   today = () => new Date(now()).toISOString().slice(0, 10) } = {}) {
   if ([readRequest, discoverCandidates, previewCandidate, loadDetail,
     submitCandidate].some((fn) => typeof fn !== 'function') ||
@@ -249,6 +249,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const pinnedAuto=pinned && requireReleasePolicy && control.mode==='auto';
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds}:{}),
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
       ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
       ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
@@ -501,10 +502,15 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // Renew the pack pass when fresh non-single listings appear during fallback.
     const newPack=found.seasonPolicy && candidates.some(item=>!hasSingleEpisodeHint(item) &&
       !savedOrder.includes(candidateId(item)));
-    const fallbackPhase = preferSeasonPack && !newPack &&
+    // When every retained candidate advertises one episode, both pack
+    // passes would skip every entry. Enter the same guarded fallback now.
+    const singlesOnly=adaptive && preferSeasonPack && candidates.length>0 &&
+      candidates.every(hasSingleEpisodeHint);
+    if(singlesOnly)trace('policy',null,'only_single_hints',[candidates.length]);
+    const fallbackPhase = singlesOnly || preferSeasonPack && !newPack &&
       saved[0] === fallbackFingerprint &&
       validSavedOrder;
-    const uncertainPackPhase = preferSeasonPack && preferShokoPreview &&
+    const uncertainPackPhase = !singlesOnly && preferSeasonPack && preferShokoPreview &&
       saved[0] === uncertainPackFingerprint &&
       validSavedOrder;
     const fingerprint = fallbackPhase ? fallbackFingerprint :
@@ -582,10 +588,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const start = consumed.length < ordered.length ? consumed.length : 0;
     let nextIndex = start;
     let freshReads = 0;
+    const turnStarted = now();
     let transientFailure = false;
     let exceedsLegacyLimit = false;
     for (let index = start; index < ordered.length; index++) {
-      if (freshReads >= maxPreflights) break;
+      if (freshReads >= maxPreflights || (adaptive && freshReads>0 &&
+          now()-turnStarted >= 8_000 && !ranked && !uncertainSelection)) break;
       const candidate = ordered[index];
       // A completed sweep already inspected the remaining packs. Once
       // both leading options revalidate, avoid fresh weaker-source previews.
@@ -1009,10 +1017,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       } : {}) };
     }
     let outcome;
+    const finalist={...selected.candidate};
+    if(found.refreshFinalist){delete finalist.proxyUrl;delete finalist.proxyDescriptor}
     try { outcome = await submitCandidate({
       request: dispatchRequest,
       ...(recovery?{recovery}:{}),
-      candidate: selected.candidate, detail,
+      candidate: finalist, detail,
       ...(found.seasonPolicy && !pinned && selected.preview.completeSeason ? {requireCompleteSeason:true} : {}),
       ...(requireReleasePolicy?{minimumSeeders:pinned && control.mode==='manual'?1:
         found.seasonPolicy?.older && !selected.preview.completeSeason?5:3}:{}),
@@ -1026,6 +1036,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...(selected.preview.searchQuery === undefined ? {} :
         { searchQuery: selected.preview.searchQuery }) }); }
     catch (error) { outcome = heldAfter(error, 'submit_unavailable'); }
+    if(found.refreshFinalist && ['candidate_changed','release_not_eligible','untrusted_proxy'].includes(outcome?.reason))
+      discoverCandidates.forgetSweep?.(requestId);
     trace('submit', selected.candidate, outcome?.reason ?? outcome?.state ?? 'submit_unavailable',
       [selected.preview.episodeIds.length, outcome?.attemptId ?? null,
        outcome?.safetyPhase ?? null, outcome?.safetyCause ?? null, selected.preview.episodeIds[0],
