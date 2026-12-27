@@ -30,6 +30,9 @@ export function normalizeQualityTitle(title) {
   return title.replaceAll('_', ' ').replace(
     /\b(BD(?:Rip|Remux)?|Blu[ .-]?Ray|DVD(?:Rip)?|WEB(?:[ .-]?DL|Rip)?)(?=(?:\d{3,4}p|\d{3,4}x\d{3,4}|4K|UHD)\b)/gi, '$1 ');
 }
+// A standalone platform tag is not evidence of a release group. Keep
+// compound team names and explicitly saved member preferences intact.
+const platformTag=/^(?:CR|Crunchyroll|NF|Netflix|AMZN|Amazon Prime Video|ADN|HIDIVE|Hulu|DSNP|Disney\+|B-Global|Bilibili)$/i;
 export function releaseFacts(title = '') {
   const qualityTitle = normalizeQualityTitle(title);
   const source = /\b(?:BD(?:rip|remux)?|Blu[ ._-]?ray)\b/i.test(qualityTitle) ? 'BD' :
@@ -51,10 +54,11 @@ export function releaseFacts(title = '') {
   const audio = other && !explicitJapanese ? 'other' :
     (dual || english && explicitJapanese) ? 'dual' : english ? 'english' : explicitJapanese ? 'japanese' : 'unknown';
   const bracket = [...title.matchAll(/\[([^\]]{1,80})\]/g)].map(m => m[1].trim()).find(value =>
+    !platformTag.test(value) &&
     !/^(?:[a-f0-9]{8}|(?:19|20)\d{2}|\d{3,4}x\d{3,4}|4K|HDR10?\+?|WEB-DL)$/i.test(value) &&
     !/^(?:\d{3,4}p|BD(?:Rip|Remux)?|Blu[ ._-]?ray|DVD(?:Rip)?|WEB(?:Rip)?|HEVC|AVC|AV1|x26[45]|H[ .]?26[45]|AAC|FLAC|OPUS|AC3|DTS|dual|multi|eng(?:lish)?|jpn|japanese|subs?|[0-9]+bit)(?:\b|[ ._-])/i.test(normalizeQualityTitle(value)));
-  const suffix = /-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(title.replace(/\.(?:mkv|mp4|avi|m4v|ts)$/i,''))?.[1];
-  const group = bracket ?? suffix ?? null;
+  const suffix = /(?!(?<=\bWEB)-DL\b|(?<=\bBlu)-Ray\b)-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(title.replace(/\.(?:mkv|mp4|avi|m4v|ts)$/i,''))?.[1];
+  const group = bracket ?? (suffix && !platformTag.test(suffix) ? suffix : null);
   return { source, resolution, group, audio,
     audioLabel: audio === 'dual' ? 'JP+EN*' : audio === 'english' ? 'EN dub*' :
       audio === 'japanese' ? 'JP*' : audio === 'other' ? 'Other*' : 'Not specified' };
