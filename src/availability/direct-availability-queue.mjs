@@ -125,6 +125,8 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       CREATE INDEX IF NOT EXISTS direct_availability_priority_observations
       ON direct_availability_targets(observed_ms DESC,anidb_id,episode_id,due_ms,version,priority)
       WHERE state IN ('pending','unknown') AND priority=1 AND interactive_until_ms=0;
+      CREATE INDEX IF NOT EXISTS direct_event_backlog ON direct_availability_targets(due_ms,anidb_id,episode_id)
+      WHERE state IN ('pending','unknown') AND priority=1 AND interactive_until_ms=0 AND event_observed_ms IS NOT NULL;
       DROP INDEX IF EXISTS direct_availability_new_arrivals;
       DROP INDEX IF EXISTS direct_availability_pending_arrivals;
       DROP INDEX IF EXISTS direct_availability_priority_due`);
@@ -150,6 +152,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   const due = db.prepare(directAvailabilityQueries.due);
   const pendingDue = db.prepare(directAvailabilityQueries.pendingDue);
   const unprovedDue = db.prepare(directAvailabilityQueries.unprovedDue);
+  const oldestPriority = db.prepare(directAvailabilityQueries.oldestPriority);
   const newestPriority = db.prepare(directAvailabilityQueries.newestPriority);
   const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
   const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry,prefer_pending AS preferPending
@@ -300,8 +303,14 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         // Interactive work keeps precedence. Give unproved work every other
         // ordinary turn in due order, so renewals cannot dominate it.
         const { preferNew, preferRetry, preferPending } = fairness.get();
-        const fast = interactiveDue.get(nowMs, nowMs) ??
-          (preferNew ? newestPriority.get(nowMs) : null);
+        const interactive = interactiveDue.get(nowMs, nowMs);
+        const latest = preferNew && !interactive ? newestPriority.get(nowMs) : null;
+        // While arrivals keep coming, alternate fast turns with overdue
+        // events. Use due time so a retry cannot jump its own backoff or
+        // repeatedly take the slot from an earlier outstanding episode.
+        const overdue = latest && !preferRetry && nowMs-latest.observedMs<recentEventRetryMs
+          ? oldestPriority.get(nowMs-60_000) : null;
+        const fast = interactive ?? overdue ?? latest;
         // Split retry turns between overdue pending work and oldest unproved
         // work. Don't accelerate repeated busy responses in their first minute.
         const row = fast ?? (preferRetry && preferPending ? pendingDue.get(nowMs - 60_000) : null) ??

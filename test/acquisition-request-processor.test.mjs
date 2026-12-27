@@ -2046,3 +2046,35 @@ test('final title check defers a busy reader without submitting or widening the 
     assert.equal(result.nextCandidateOffset,undefined);
   }
 });
+test('metadata readiness resumes the exact late finalist through fresh checks across restart',async()=>{
+  const rows=Array.from({length:6},(_,n)=>({...candidate(n+1),title:'[Team'+n+'] Example Complete 01-02 [1080p]',seeders:30-n}));
+  const ids=request.episodeIds;
+  const inspected=[], submitted=[];
+  let ready=false;
+  const build=()=>createAcquisitionRequestProcessor({
+    adaptive:true,requireReleasePolicy:true,maxPreflights:3,
+    readRequest:()=>request,loadDetail:async()=>detail,
+    discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',items:rows}),
+    previewCandidate:async({candidate:c})=>{
+      inspected.push(c.guid);
+      return c===rows.at(-1)?{...preflight,completeSeason:true,episodeIds:ids,files:ids.map((id,i)=>({
+        name:'Example - 0'+(i+1)+'.mkv',size:500,episodeIds:[id]}))}:{state:'held',reason:'release_title_mismatch'};
+    },
+    submitCandidate:async input=>{
+      submitted.push(input.candidate.guid);
+      return ready?{state:'stopped_observed',attemptId:15}:{state:'held',reason:'shoko_metadata_missing'};
+    }});
+  const call=(p,last,pass)=>p({requestId:4,pass,candidateOffset:last?.nextCandidateOffset,candidateFingerprint:last?.nextCandidateFingerprint});
+  const cold=build(), first=await call(cold,null,1), held=await call(cold,first,2);
+  assert.equal(held.reason,'shoko_metadata_missing',JSON.stringify(held));
+  assert.equal(held.nextCandidateOffset,0);
+  inspected.length=0;ready=true;
+  const done=await call(build(),held,3);
+  assert.equal(done.state,'stopped_observed',JSON.stringify(done));
+  assert.deepEqual(inspected,['candidate-6']);
+  assert.deepEqual(submitted,['candidate-6','candidate-6']);
+  rows[5].seeders=2;inspected.length=0;
+  await call(build(),held,3);
+  assert.equal(submitted.length,2);
+  assert.ok(!inspected.includes('candidate-6'));
+});

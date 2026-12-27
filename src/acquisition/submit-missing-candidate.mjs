@@ -2,7 +2,7 @@ import { selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
-import {continuousHint,planContinuous} from './continuous-cour.mjs';
+import {continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
 import { matchesSharedChoice } from '../requests/request-group-ledger.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
@@ -159,8 +159,9 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
-  const continuous = !identityQuery && !requiresRegistered && offlineLookup && candidate?.title &&
-    continuousHint(request,detail,aliases,candidate.title);
+  const continuous = !requiresRegistered && offlineLookup && candidate?.title &&
+    (continuationHint(request,detail,aliases,candidate.title) ?? (!identityQuery &&
+    continuousHint(request,detail,aliases,candidate.title)));
   const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!requiresRegistered && !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate?.title, [detail.title, ...aliases]) : null);
   if (!requiresRegistered && (!identityQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup)) {

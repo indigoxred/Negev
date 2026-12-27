@@ -433,3 +433,17 @@ test('duplicate or older arrival events cannot bypass the persisted retry backof
 test('a definitive source transition retires only its captured arrival generation',()=>arrivalFixture(async f=>{
  f.cursor.prioritizeFile({fileId:51,observedMs:100});const first=f.cursor.claim({inventory:emptyHints,nowMs:101,limit:1});f.cursor.prioritizeFile({fileId:51,observedMs:102});f.cursor.record({claim:first,outcomes:[{fileId:51,state:'unknown',terminal:true}],nowMs:103});const next=f.cursor.claim({inventory:emptyHints,nowMs:104,limit:1});assert.deepEqual(next.fileIds,[51]);f.cursor.record({claim:next,outcomes:[{fileId:51,state:'unknown',terminal:true}],nowMs:105});assert.equal(f.cursor.claim({inventory:emptyHints,nowMs:106,limit:1}).state,'idle');
 }));
+
+test('a later burst of lower file IDs cannot displace the oldest pending arrival',()=>arrivalFixture(async f=>{
+ f.cursor.prioritizeFile({fileId:900,observedMs:100});
+ for(let fileId=1;fileId<=12;fileId++) f.cursor.prioritizeFile({fileId,observedMs:101+fileId});
+ const take=nowMs=>{
+   const claim=f.cursor.claim({inventory:emptyHints,nowMs,limit:1});
+   assert.equal(f.cursor.record({claim,outcomes:[{fileId:claim.fileIds[0],state:'available'}],nowMs}).state,'recorded');
+   return claim.fileIds[0];
+ };
+ assert.equal(take(201),900);
+ f.reopen();
+ assert.equal(take(202),1);
+ assert.equal(take(203),2);
+}));

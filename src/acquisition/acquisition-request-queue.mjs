@@ -882,7 +882,7 @@ export function openAcquisitionRequestQueue(dbPath,
           REQUEST_RELATED_RETRY_HOLDS.includes(reason)
             ? checkedMs + RELATED_RETRY_MS :
           state === 'stopped_observed' ? checkedMs + 60_000 :
-          (advanced || newScanPolicy) ?
+          (!metadataMissing && (advanced || newScanPolicy)) ?
             checkedMs : checkedMs +
           (REQUEST_SESSION_RETRY_HOLDS.includes(reason)
             ? SESSION_RETRY_MS : metadataMissing ? metadataDelayMs :

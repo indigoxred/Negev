@@ -1,3 +1,4 @@
+import {retainContinuation} from './continuous-cour.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
 import {releaseFacts} from '../web/public/release-choice-fields.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
@@ -458,6 +459,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       items = ordered.slice(0, combinedLimit);
       if (packWindow && !preference?.strict && ordered.length > combinedLimit && !refinedKeys.size) {
         retainPrimaryPack(items, ordered);
+      }
+      if(!preference?.strict && !refinedKeys.size && !rotate && ordered.length>50){
+        const window=packWindow??{titles:identityTitles,count:detail.episodes.filter(e=>e.type==='Episode').length};
+        const first=items.slice(0,50);
+        retainContinuation(first,ordered,window);
+        const retained=new Set(first);
+        items=[...first,...ordered.filter(item=>!retained.has(item))].slice(0,combinedLimit);
       }
       if (refinedKeys.size) {
         const added = ordered.slice(combinedLimit).filter(item => item.titleHintMatch && assessRelease(item).eligible &&

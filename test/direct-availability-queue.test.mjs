@@ -946,3 +946,47 @@ for (const interactive of ['available', 'unknown']) test(
     } finally { db.close(); }
   });
 });
+
+test('an invalidated arrival progresses during newer arrivals and overdue ordinary work across restart',async()=>{
+ await fixture(async ctx=>{
+  const first={anidbId:42,episodeId:1};
+  ctx.queue.enqueue({...first,observedMs:10,priority:'event'});
+  await createDirectAvailabilityWorker({queue:ctx.queue,observeTarget:async()=>({state:'available'}),now:()=>20}).runOnce();
+  ctx.queue.enqueue({...first,observedMs:100,priority:'event'});
+  for(let i=1;i<=20;i++)ctx.queue.enqueue({anidbId:1,episodeId:i,observedMs:1});
+  const seen=[];
+  for(let turn=0;turn<4;turn++){
+   ctx.reopen();
+   const nowMs=70000+turn*10000;
+   ctx.queue.enqueue({anidbId:42,episodeId:turn+2,observedMs:nowMs,priority:'event'});
+   const worker=createDirectAvailabilityWorker({queue:ctx.queue,observeTarget:async item=>{
+    seen.push(item);return {state:'available',proof:{fileId:51,libraryId:102,ratingKey:500,partId:600}};
+   },now:()=>nowMs});
+   await worker.runOnce();
+  }
+  assert.ok(seen.some(x=>x.anidbId===1));
+  assert.ok(seen.some(x=>x.anidbId===42&&x.episodeId>1));
+  assert.equal(ctx.queue.getStatus({...first,nowMs:100001}).state,'available');
+ });
+});
+
+for(const initial of ['pending','unknown'])test('overdue '+initial+' event survives continuous arrivals and renewals',()=>fixture(async ctx=>{
+ const first={anidbId:42,episodeId:100};
+ ctx.queue.enqueue({...first,observedMs:100,priority:'event'});
+ if(initial==='unknown'){
+   const claim=ctx.queue.claimNext({nowMs:101});
+   ctx.queue.recordResult({claim,state:'unknown',checkedMs:102});
+ }
+ for(let i=1;i<=90;i++)ctx.queue.enqueue({anidbId:1,episodeId:i,observedMs:1});
+ const seen=[];
+ for(let turn=0;turn<40;turn++){
+   ctx.reopen();
+   const nowMs=200+turn*10000;
+   ctx.queue.enqueue({anidbId:42,episodeId:200+turn,observedMs:nowMs,priority:'event'});
+   const claim=ctx.queue.claimNext({nowMs});
+   if(claim.target.episodeId===100){seen.push(nowMs);break;}
+   ctx.queue.recordResult({claim,state:'unknown',checkedMs:nowMs});
+ }
+ assert.equal(seen.length,1);
+ assert.ok(seen[0]>=(initial==='unknown'?30102:100));
+}));

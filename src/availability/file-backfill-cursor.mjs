@@ -105,7 +105,9 @@ export function openFileBackfillCursor(dbPath) {
     pending_json=NULL,claimed_ms=NULL,pair_offset=0,fingerprint=NULL,
     priority_claim=0 WHERE id=1 AND receipt=? AND pending_json IS NOT NULL`);
   const nextPriority = db.prepare(`SELECT file_id AS fileId
-    FROM file_backfill_priority ORDER BY rank DESC,file_id LIMIT ?`);
+    FROM file_backfill_priority p ORDER BY rank DESC,
+      CASE WHEN rank=1 THEN (SELECT due_ms FROM file_backfill_arrivals a WHERE a.file_id=p.file_id) END,
+      file_id LIMIT ?`);
   const removePriority = db.prepare(`DELETE FROM file_backfill_priority
     WHERE file_id=?`);
   const hasPriority = db.prepare(`SELECT file_id FROM file_backfill_priority
