@@ -33,6 +33,7 @@ import {join} from 'node:path';
 import {openRequestLedger} from '../src/requests/request-ledger.mjs';
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
 import {openCompletionQueue,createCompletionWorker} from '../src/acquisition/completion-queue.mjs';
+import {openCandidateCheckCache} from '../src/acquisition/candidate-check-cache.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 import {observeNativeTransfer} from '../src/acquisition/observe-native-transfer.mjs';
 
@@ -74,6 +75,14 @@ test('restart after Shoko move keeps the claim without a new download or playbac
   assert(calls.every(([op,method])=>['info','properties'].includes(op)&&method==='GET'));
   assert.equal((await worker.runOnce()).state,'pass_complete');
   assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).state,'identifying');
+  const decisions=openCandidateCheckCache(db);
+  try {
+    decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
+      details:[1,attemptId,null,null,1002,12,1,1080,5,92,2,0,1,1080,5,14,2,0]});
+    const {comparison}=progress.read(requestId,{availableEpisodeIds:[]});
+    assert.match(comparison,/92 reported seeders.*registration unknown.*14 reported seeders.*based on reported seeders/);
+    assert.ok(!comparison.includes(candidate.guid));
+  } finally { decisions.close(); }
   assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs:400}).sendNow,false);
 });
 

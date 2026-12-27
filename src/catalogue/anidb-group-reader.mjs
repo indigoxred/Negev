@@ -31,7 +31,7 @@ function indexGroups(rows) {
   }, match: name => aliases.get(normalize(name)) ?? null });
 }
 
-// Presentation only: a listed group is not proof of this show or exact files.
+// A global group name alone is not evidence for a show or exact files.
 // One public global-list GET serves every search; no anime/user data is sent.
 export function createAniDbGroupReader({ fetchImpl = fetch, now = Date.now, timeoutMs = 1_500 } = {}) {
   if (typeof fetchImpl !== 'function' || typeof now !== 'function' ||

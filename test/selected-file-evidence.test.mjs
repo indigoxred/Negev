@@ -10,11 +10,11 @@ const run=(name,overrides={})=>selectedFileConflict({candidate,detail:{anidbId:4
   files:[{name:'Example.S01E01.mkv'},{name:name+'.mkv'}],...overrides});
 
 test('only selected manifest videos count, neutral names and episode captions remain eligible',()=>{
-  for(const name of ['Another.Story.1998.S01E02','Example World - 02','Example.S02E02','Example.S01E02.720p',
+  for(const name of ['Another.Story.1998.S01E02','Example World - 02','Example S00 - 01','Example 0th Season - 01','Example S00E01','Example.S02E02','Example.S01E02.720p',
     'Example.S01E02.2160p','Example.S01E02.480p','Example.S01E02.[English Dub Only]',
     'Example.S01E02.[French Subs Only]','Example.S01E02.WEB-DL','Example.S01E02.[No English Subs]'])
     assert.ok(run(name),name);
-  for(const name of ['02','S01E02','The.Example - 02','Ejemplo.S01E02','Example.2004.S01E02.Another.Story.1080p',
+  for(const name of ['02','S01E02','Example S01 - 01','The.Example - 02','Ejemplo.S01E02','Example.2004.S01E02.Another.Story.1080p',
     'Example - 02 [Dual Audio] [English Subs]','Example - 480'])
     assert.equal(run(name),null,name);
   assert.equal(run('Example - 02 [English Dub Only]',{candidate:{...candidate,selectionPolicy:{allowEnglishDub:true}}}),null);

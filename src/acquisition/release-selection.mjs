@@ -1,3 +1,4 @@
+import { reasonCode } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
@@ -119,7 +120,6 @@ export function packDecision(a,b) {
 
 // Compact numeric fields in the existing bounded decision history. No
 // descriptor URLs, titles, file names or indexer credentials.
-import { reasonCode } from './pack-comparison.mjs';
 export function comparisonFields(selected,others){
   const second=others.filter(s=>s.candidate!==selected.candidate &&
     s.preview.torrentHash!==selected.preview.torrentHash && coverageKey(s)===coverageKey(selected))

@@ -587,6 +587,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     for (let index = start; index < ordered.length; index++) {
       if (freshReads >= maxPreflights) break;
       const candidate = ordered[index];
+      // A completed sweep already inspected the remaining packs. Once
+      // both leading options revalidate, avoid fresh weaker-source previews.
+      if (finalists.length>=2 && !ranked?.missed && grades.get(order[index])===2 &&
+          assessRelease(candidate).quality<assessRelease(ranked.candidate).quality) break;
       if (ranked && assessRelease(ranked.candidate).resolution !== assessRelease(candidate).resolution) break;
       nextIndex = index + 1;
       if (preferSeasonPack && !fallbackPhase &&
