@@ -648,6 +648,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       };
     releaseQueries.linkedNames = acquisitions.linkedNames;
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
+      readSubscription: id=>requests.getReleaseControl(id,now())?.preference,
+      takeFeedCandidates: id=>requests.takeFeedCandidates(id,now())
+        .filter(c=>prowlarr.indexerIds.includes(c.indexerId))
+        .map(c=>prowlarr.trustedIndexerIds?.includes(c.indexerId)?{...c,trusted:true}:c),
       now,
       recordDecision: candidateChecks?.recordDecision,
       readRequest: readSelectionRequest,
@@ -827,6 +831,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
       legacyCopy: false,
       requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
+      suggestSubscription:request=>acquisitions?.suggestedSubscription(request.id,episodeId=>{
+        const target={anidbId:request.anidbId,episodeId,nowMs:now()};
+        return (resolveReview(target)??fileProofs?.getCurrent(target))?.state==='available';
+      }),
       readReselectionRequired:id=>acquisitions?.needsLegacyReleaseReselection(id)===true,
       loadDetail:loadReleaseDetail,verifyReleaseDates,
       wake:id=>acquisitionRuntime?.wakeRequest(id),now,today }):undefined;

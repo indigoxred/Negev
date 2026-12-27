@@ -11,7 +11,7 @@ import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { correspondenceLevel, recognitionRank, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
-import { matchesPreferredGroup } from './preferred-release.mjs';
+import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
@@ -251,7 +251,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
         { searchTargetEpisodeIds: missingIds } : {}) }); }
     catch (error) { found = heldAfter(error, 'release_search_unavailable'); }
-    if(!pinned&&control?.preference&&getPreferredFallback) {
+    if(!pinned&&control?.preference&&!control.preference.strict&&getPreferredFallback) {
       expiredFallback=getPreferredFallback(requestId,missingIds,now());
       if(found?.seasonPolicy)expiredFallback=null;
       if(expiredFallback && requireReleasePolicy){
@@ -380,6 +380,10 @@ export function createAcquisitionRequestProcessor({ readRequest,
         else trace('title', item, checked.reason);
       }
       if (safeTitles.length === 0 && specialDetailUnavailable) return held('detail_unavailable');
+    }
+    if (!pinned && control?.preference?.strict && safeTitles.length) {
+      safeTitles=safeTitles.filter(item=>matchesSubscription(item,control.preference));
+      if(!safeTitles.length)return {...held('preferred_group_wait'),retryAtMs:now()+3600000};
     }
     if (requireReleasePolicy) {
       if(!pinned&&control?.preference){

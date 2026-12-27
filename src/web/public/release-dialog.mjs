@@ -160,7 +160,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       element('span', 'Prefer this release group for future episodes'),
     );
     preferLabel.title =
-      'For new airing episodes, wait up to two hours after another suitable release appears, then use an available alternative.';
+      'Only use this group for new episodes. If it stops releasing, change or clear the group here.';
     const preferenceEditor = element('details', undefined, 'release-preference-editor');
     preferenceEditor.hidden = true;
     const preferenceSummary = element('summary', 'Edit future release preference');
@@ -277,11 +277,11 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         preferenceInitialized = true;
       }
       if (document.activeElement !== groupInput)
-        groupInput.value = ctx.preferredGroup ?? '';
+        groupInput.value = ctx.preferredGroup ?? ctx.suggested?.group ?? '';
       groupInput.placeholder=preferredGroupHidden?'Saved group hidden; enter a replacement':'Preferred release group';
       preferenceSummary.textContent = preferredGroupHidden ? 'Saved group hidden by account permissions' : ctx.preferredGroup
         ? 'Preferred group: ' + ctx.preferredGroup
-        : 'Edit future release preference';
+        : ctx.suggested ? 'Suggested after delivery: '+ctx.suggested.group+' · '+ctx.suggested.resolution+'p · '+ctx.suggested.audio+' (save to subscribe)' : 'Edit future release preference';
     };
     const refresh = async (cachedContext = false) => {
       const data = await api(
@@ -367,7 +367,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         preferenceEditor.hidden = !confirmedAiring && !control.preference?.group && !control.preference?.groupHidden;
         preferenceEditor.open = true;
         status.textContent = confirmedAiring
-          ? 'For new episodes, wait up to two hours after a suitable alternative appears, then use an eligible fallback.'
+          ? 'Wait for this exact group. Change or clear it to allow another release.'
           : 'Only currently airing titles can set a preferred group. An existing preference can still be cleared.';
         results.replaceChildren();
         buttons(false);
@@ -585,7 +585,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         results.append(
           element(
             'p',
-            preferredWait?.deadlineMs > Date.now()
+            control.preference.strict ? 'Only this group will be used. Change or clear it to allow other releases.' : preferredWait?.deadlineMs > Date.now()
               ? 'Until ' + new Date(preferredWait.deadlineMs).toLocaleString()
               : 'For new episodes, wait up to two hours after a suitable alternative appears.',
             'muted',

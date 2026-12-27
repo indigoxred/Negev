@@ -1,4 +1,4 @@
-import { releaseLanguageSuitability, releaseCoverageHint } from '../web/public/release-choice-fields.mjs';
+import { releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 // Search titles and tracker counts are hints for selection. Missing stream
 // tags do not disprove language suitability; Shoko identifies imported files.
@@ -21,7 +21,7 @@ export const hasTargetEpisodeHint = (candidate, number) => {
 export function assessRelease(candidate,{manual=false}={}) {
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
   const blocked = hasBlockedReleaseGroup(title);
-  const qualityTitle = title.replaceAll('_', ' ');
+  const qualityTitle = normalizeQualityTitle(title);
   const seeders = Number.isSafeInteger(candidate?.seeders) ?
     candidate.seeders : -1;
   const language = releaseLanguageSuitability(title, {

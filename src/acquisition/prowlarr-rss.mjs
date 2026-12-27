@@ -1,3 +1,4 @@
+import {proxyDescriptor,resolveProxyDescriptor} from './durable-release-candidate.mjs';
 import { readBoundedText, cancelResponseBody } from '../http/bounded-response.mjs';
 
 const unavailable = (retryAfterMs) => ({ state: 'unavailable',
@@ -84,7 +85,16 @@ export async function readProwlarrRss({ baseUrl, apiKey, indexerId,
       const publishedMs = published === null ? null : Date.parse(published);
       if (!title || title.length > 500 || !guid || guid.length > 3_400 ||
           (published !== null && !Number.isFinite(publishedMs))) return unavailable(null);
-      items.push({ guid, title, indexerId, publishedMs });
+      // Only retain a validated local descriptor. Never persist the signed link.
+      const descriptor=proxyDescriptor(field(match[1],'link'),indexerId);
+      const size=Number(field(match[1],'size'));
+      const attrs=[...match[1].matchAll(/<torznab:attr\s+[^>]*?\/>/gi)].map(m=>m[0])
+        .filter(a=>/\sname=["']seeders["']/i.test(a));
+      const seeders=attrs.length===1?Number(/\svalue=["'](\d+)["']/i.exec(attrs[0])?.[1]):null;
+      const direct=descriptor && resolveProxyDescriptor(descriptor,base,apiKey,indexerId) &&
+        Number.isSafeInteger(size) && size>0 && Number.isSafeInteger(seeders) && seeders>=0;
+      items.push({ guid, title, indexerId, publishedMs,
+        ...(direct?{size,seeders,proxyDescriptor:descriptor}:{}) });
     }
     return { state: 'feed', items };
   } catch { return unavailable(null); }

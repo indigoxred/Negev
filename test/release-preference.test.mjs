@@ -8,6 +8,25 @@ const item = (title, seeders = 12, extra = {}) => ({
   title, seeders, size: 1_000_000_000, indexerId: 5, ...extra,
 });
 
+test('a compact Blu-ray tag ranks above equivalent 720p and 480p releases', () => {
+  const hd = item('[Cleo] Monster (Dual Audio_10bit_BD1080p_x265)');
+  const sd = item('[G] Monster WEB 480p', 80);
+  const low = item('[G] Monster WEB 720p', 30);
+  assert.deepEqual([sd, low, hd].sort(compareReleases), [hd, low, sd]);
+  assert.equal(assessRelease(hd).quality, 5);
+  assert.equal(assessRelease({ ...hd, seeders: 2 }).eligible, false);
+});
+
+test('compact UHD tags cannot bypass the quality profile', () => {
+  for (const tag of ['BD2160p', 'BDRip2160p', 'WEB-DL2160p', 'BluRay4K', 'WEB3840x2160']) {
+    const candidate = item('[G] Example [' + tag + ']');
+    assert.equal(assessRelease(candidate).reason, 'outside_quality_profile', tag);
+    const allowed = assessRelease({ ...candidate, selectionPolicy: { allowUhd: true } });
+    assert.equal(allowed.eligible, true, tag);
+    assert.equal(allowed.resolution, 2160, tag);
+  }
+});
+
 test('rejects zero peers, explicit English dub only, unsubbed, and 4K', () => {
   assert.equal(assessRelease(item('[Group] Show 1080p', 0)).eligible, false);
   assert.equal(assessRelease(item('[Group] Show English Dub 1080p')).eligible, false);

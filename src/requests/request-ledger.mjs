@@ -573,6 +573,24 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     updateReleasePreference(id,revision,preference,nowMs=Date.now()) {
       return transact(()=>updateReleasePreference(db,id,revision,preference,nowMs));
     },
+    // Take a bounded batch once. A lost or unusable hint falls back to the
+    // regular scheduled search. No dispatch or ownership state lives here.
+    takeFeedCandidates(requestId,nowMs) {
+      if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='rss_release_wakes'").get())return [];
+      return transact(()=>{
+        const rows=db.prepare(`SELECT w.rowid,w.indexer_id,w.guid_hash,w.title,w.candidate_json
+          FROM rss_release_wakes w JOIN requests r ON r.id=w.request_id
+          WHERE r.id=? AND r.monitor_future=1 AND r.cancelled_ms IS NULL AND
+          w.candidate_json IS NOT NULL AND w.observed_ms BETWEEN ? AND ?
+          ORDER BY w.observed_ms DESC,w.rowid DESC LIMIT 8`).all(requestId,nowMs-3600000,nowMs);
+        const consume=db.prepare('UPDATE rss_release_wakes SET candidate_json=NULL WHERE rowid=?');
+        return rows.map(row=>{
+          consume.run(row.rowid);
+          return {...JSON.parse(row.candidate_json),guid:'rss:'+row.guid_hash,indexerId:row.indexer_id,
+            title:row.title,protocol:'torrent',evidence:'unverified'};
+        });
+      });
+    },
     checkPreferredRelease(input) {
       return transact(()=>checkPreferredRelease(db,readReleaseControl(db,input.requestId,input.nowMs).preference,input));
     },

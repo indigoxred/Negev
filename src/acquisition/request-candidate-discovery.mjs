@@ -1,3 +1,5 @@
+import {matchesSubscription} from './preferred-release.mjs';
+import {releaseFacts} from '../web/public/release-choice-fields.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { seasonRules } from './season-rules.mjs';
@@ -17,7 +19,7 @@ const heldAfter = heldReporter('acquisition/request-candidate-discovery');
 // This joins a saved exact request to a current Shoko title before searching.
 // Neither a title nor a Prowlarr hit proves the release's AniDB file identity.
 export function createRequestCandidateDiscovery({ readRequest, loadDetail, readEpisode,
-  searchReleases, releaseQueries = async () => [], recordDecision,
+  searchReleases, takeFeedCandidates, readSubscription, releaseQueries = async () => [], recordDecision,
   now = Date.now,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   if (typeof readRequest !== 'function' || typeof loadDetail !== 'function' ||
@@ -115,6 +117,23 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // mapping remains mandatory before submission.
     const season = searchSeason(detail,aliases,releaseQueries);
     const queryTargets = targets.filter(episode => episode.type === 'Episode');
+    const preference=!interactive && request.monitorFuture && !request.linkedExtraWork
+      ? readSubscription?.(requestId) : null;
+    if(preference?.strict && !recoveryAttempt && !shortTitle && !completed &&
+       target?.type==='Episode' && takeFeedCandidates && titleQueries.length && queryTargets.length===1){
+      const hints=takeFeedCandidates(requestId).filter(item=>{
+        const coord=/\bS(\d{1,2})E\d/i.exec(item.title.replaceAll('_',' '));
+        const resolution=releaseFacts(item.title).resolution;
+        return matchesSubscription(item,preference) && item.seeders>=3 &&
+          (preference.resolution || resolution===1080) && (!coord || +coord[1]===(season||1)) &&
+          hasTargetEpisodeHint(item,target.number) && hasSingleEpisodeHint(item) &&
+          matchesTrustedReleaseTitle(item.title,...trustedIdentityTitles(detail.title,aliases)) &&
+          matchesReleaseFilters(item,{audio:preference.audio==='japanese'?'japanese_dual':preference.audio,quality:'all'}) &&
+          assessRelease(item).eligible;
+      });
+      if(hints.length)return {state:'candidates',requestId,anidbId,exhaustive:false,releaseState:'airing',
+        items:hints.map(item=>({...item,targetedEpisode:true,targetEpisodeId:target.id,sourceQuery:titleQueries[0]}))};
+    }
     const targetByQuery = new Map();
     for (const episode of queryTargets) {
       for (const query of trustedTargetedQueries(detail.title, aliases,
@@ -334,7 +353,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const rotate=!interactive && request.monitorFuture && !request.linkedExtraWork &&
       Number.isSafeInteger(candidateRound) && candidateRound>=0 && bestByCandidate.size>50;
     const combinedLimit=interactive?200:rotate?bestByCandidate.size:50;
-    for (let position = 0; position < combinedLimit && items.length < combinedLimit; position++) {
+    for (let position = 0; position < Math.max(combinedLimit,bestByCandidate.size) && items.length < (completed&&!interactive?bestByCandidate.size:combinedLimit); position++) {
       let any = false;
       for (const bucket of buckets) {
         const item = bucket[position];
@@ -344,7 +363,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if (seenCandidates.has(key)) continue;
         seenCandidates.add(key);
         items.push(bestByCandidate.get(key));
-        if (items.length === combinedLimit) break;
+        if (items.length === combinedLimit && (!completed||interactive)) break;
       }
       if (!any) break;
     }

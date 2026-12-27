@@ -5,9 +5,17 @@ import { compareReleases, compareReleaseRecognitionTier } from './release-prefer
 export const PREFERRED_GROUP_WAIT_MS = 2 * 60 * 60_000;
 const key = value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') : '';
 export const matchesPreferredGroup = (candidate, group) => !!key(group) && key(releaseFacts(candidate?.title).group) === key(group);
+const exact = value => typeof value==='string' ? value.trim().normalize('NFC').toLowerCase() : '';
+export function matchesSubscription(candidate, preference) {
+  if (!preference?.strict) return true;
+  const facts=releaseFacts(candidate?.title);
+  return !!exact(facts.group) && exact(facts.group)===exact(preference.group) &&
+    (!preference.resolution || facts.resolution===preference.resolution);
+}
 export const validPreferredGroup = value => typeof value === 'string' && value.length > 0 && value.length <= 80 &&
   value.trim() === value && !/[\x00-\x1f\x7f/\\:<>]/.test(value) && !!key(value);
 export const validReleasePreference = value => value === null || value && validPreferredGroup(value.group) &&
+  (value.strict===undefined || value.strict===true) && (!value.resolution || Number.isSafeInteger(value.resolution)) &&
   ['japanese','dual','english'].includes(value.audio) && Number.isSafeInteger(value.createdMs) && value.createdMs >= 0 &&
   Array.isArray(value.knownEpisodeIds) && value.knownEpisodeIds.length <= 2000 &&
   value.knownEpisodeIds.every(id => Number.isSafeInteger(id) && id > 0);
@@ -30,6 +38,8 @@ export function initializePreferredReleases(db) {
   }
 }
 export function checkPreferredRelease(db, preference, { requestId, candidate, preview, releaseState, nowMs }) {
+  if (preference?.strict) return matchesSubscription(candidate,preference)
+    ? {state:'ready'} : {state:'held',reason:'preferred_group_wait',retryAtMs:nowMs+3600000};
   if (!preference || releaseState === 'completed' || matchesPreferredGroup(candidate, preference.group)) return { state: 'ready' };
   const watch = db.prepare('SELECT monitor_future,watch_closed,cancelled_ms FROM requests WHERE id=?').get(requestId);
   if (!watch || !watch.monitor_future || watch.watch_closed || watch.cancelled_ms !== null) return { state: 'ready' };

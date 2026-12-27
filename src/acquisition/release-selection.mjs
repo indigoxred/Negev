@@ -80,7 +80,7 @@ export function chooseReleaseProposal(selections) {
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
 export function createReleaseSelection({requests,discoverCandidates,previewCandidate,
-  readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
+  readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,suggestSubscription=()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
   today=()=>new Date(now()).toISOString().slice(0,10)}) {
   const receipts=new Map();
   const inFlight=new Map();
@@ -94,7 +94,9 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
   };
   const contextValue=(id,request,saved)=>{
     const control=snapshot(id);
+    const suggested=!control.preference && saved?.confirmedAiring && !request.preview ? suggestSubscription(request) : null;
     return {
+    ...(suggested?{suggested}:{}),
     completedSeries:saved?.completedSeries===true,
     confirmedAiring:saved?.confirmedAiring===true,
     preferredWait:request?.preview?null:requests.getPreferredWait?.(id,now())??null,
@@ -123,10 +125,10 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(!current&&contextReads.size<1)void context(id).catch(()=>{});
     return contextValue(id,request,current);
   };
-  const makePreference=(id,group,audio)=>{
+  const makePreference=(id,group,audio,resolution)=>{
     if(!validPreferredGroup(group))return null;
     const request=requests.getRequest(id),prior=snapshot(id).preference;
-    return {group,audio:['english','dual'].includes(audio)?audio:'japanese',
+    return {group,strict:true,...(resolution?{resolution}:{}),audio:['english','dual'].includes(audio)?audio:'japanese',
       knownEpisodeIds:prior?.knownEpisodeIds??[...request.episodeIds],createdMs:prior?.createdMs??now()};
   };
   const cache=(requestId,candidate,preview=null,recovery=null)=>{
@@ -265,7 +267,7 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     preserveFuturePreference ||= Boolean(canChangeFuturePreference && canChangeFuturePreference()!==true);
     if(preferFutureGroup&&!preserveFuturePreference){
       if(!ctx.confirmedAiring)return held('title_not_airing');
-      const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio);
+      const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio,facts.resolution);
       if(!preference)return held('release_group_unavailable');
     }else if(!recovery&&ctx.confirmedAiring&&!preserveFuturePreference)preference=null;
     const updated=save(id,revision,{mode:'manual',phase:'chosen',...(recovery?{resumeAuto:true}:{}),
@@ -395,7 +397,9 @@ export function createReleaseSelection({requests,discoverCandidates,previewCandi
     if(group!==null&&!(await context(id)).confirmedAiring)return held('title_not_airing');
     const current=snapshot(id);
     if(current.revision!==revision)return held('stale_release_selection');
-    const preference=group===null?null:makePreference(id,group,audio??current.preference?.audio??'japanese');
+    const suggestion=group!==null&&!current.preference?suggestSubscription(requests.getRequest(id)):null;
+    const profile=suggestion?.group===group?suggestion:current.preference?.group===group?current.preference:null;
+    const preference=group===null?null:makePreference(id,group,profile?.audio??audio??'japanese',profile?.resolution);
     if(group!==null&&!preference)return held('release_group_unavailable');
     if(authorize){const denied=await authorize();if(denied)return denied;}
     const updated=requests.updateReleasePreference(id,revision,preference,now());

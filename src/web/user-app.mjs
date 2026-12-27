@@ -1830,7 +1830,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     ...selectionExtraCoverage(s.preview.extraCoverage)},registration:correspondenceLevel(s.preview)}:undefined;
   const publicControl=c=>c?{mode:c.mode,phase:c.phase,revision:c.revision,
     ...(c.resumeAuto ? {resumeAuto:true} : {}),
-    ...(c.preference?{preference:{group:c.preference.group,audio:c.preference.audio}}:{}),
+    ...(c.preference?{preference:{group:c.preference.group,audio:c.preference.audio,...(c.preference.strict?{strict:true,resolution:c.preference.resolution}:{})}}:{}),
     ...(c.expiresMs?{expiresMs:c.expiresMs}:{}),
     ...(c.selection?{selection:publicSelection(c.selection)}:{}),
     ...(c.proposal?{proposal:{registered:publicSelection(c.proposal.registered),
