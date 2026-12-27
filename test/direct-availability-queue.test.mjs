@@ -946,3 +946,26 @@ for (const interactive of ['available', 'unknown']) test(
     } finally { db.close(); }
   });
 });
+
+test('an invalidated arrival progresses during newer arrivals and overdue ordinary work across restart',async()=>{
+ await fixture(async ctx=>{
+  const first={anidbId:42,episodeId:1};
+  ctx.queue.enqueue({...first,observedMs:10,priority:'event'});
+  await createDirectAvailabilityWorker({queue:ctx.queue,observeTarget:async()=>({state:'available'}),now:()=>20}).runOnce();
+  ctx.queue.enqueue({...first,observedMs:100,priority:'event'});
+  for(let i=1;i<=20;i++)ctx.queue.enqueue({anidbId:1,episodeId:i,observedMs:1});
+  const seen=[];
+  for(let turn=0;turn<4;turn++){
+   ctx.reopen();
+   const nowMs=70000+turn*10000;
+   ctx.queue.enqueue({anidbId:42,episodeId:turn+2,observedMs:nowMs,priority:'event'});
+   const worker=createDirectAvailabilityWorker({queue:ctx.queue,observeTarget:async item=>{
+    seen.push(item);return {state:'available',proof:{fileId:51,libraryId:102,ratingKey:500,partId:600}};
+   },now:()=>nowMs});
+   await worker.runOnce();
+  }
+  assert.ok(seen.some(x=>x.anidbId===1));
+  assert.ok(seen.some(x=>x.anidbId===42&&x.episodeId>1));
+  assert.equal(ctx.queue.getStatus({...first,nowMs:100001}).state,'available');
+ });
+});

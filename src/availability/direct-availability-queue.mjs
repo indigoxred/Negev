@@ -150,6 +150,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   const due = db.prepare(directAvailabilityQueries.due);
   const pendingDue = db.prepare(directAvailabilityQueries.pendingDue);
   const unprovedDue = db.prepare(directAvailabilityQueries.unprovedDue);
+  const oldestPriority = db.prepare(directAvailabilityQueries.oldestPriority);
   const newestPriority = db.prepare(directAvailabilityQueries.newestPriority);
   const interactiveDue = db.prepare(directAvailabilityQueries.interactiveDue);
   const fairness = db.prepare(`SELECT prefer_new AS preferNew,prefer_retry AS preferRetry,prefer_pending AS preferPending
@@ -301,7 +302,12 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         // ordinary turn in due order, so renewals cannot dominate it.
         const { preferNew, preferRetry, preferPending } = fairness.get();
         const fast = interactiveDue.get(nowMs, nowMs) ??
-          (preferNew ? newestPriority.get(nowMs) : null);
+          (preferNew ? (
+            // Reuse the durable retry turn to split priority slots between
+            // fresh arrivals and overdue events under sustained ingestion.
+            (!preferRetry ? oldestPriority.get(nowMs - 60_000) : null) ??
+            newestPriority.get(nowMs)
+          ) : null);
         // Split retry turns between overdue pending work and oldest unproved
         // work. Don't accelerate repeated busy responses in their first minute.
         const row = fast ?? (preferRetry && preferPending ? pendingDue.get(nowMs - 60_000) : null) ??

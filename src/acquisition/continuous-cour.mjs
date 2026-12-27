@@ -112,9 +112,11 @@ export function continuousHint(request,detail,aliases,label,trace){
 // A title alone is never a mapping. These coordinates only admit a descriptor
 // to the same ancestry and filename checks at preview, reservation and Start.
 function numberedLabel(text) {
-  const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:(?:s(0?[12])e)|(?:part|cour|season)[ ._-]*0?(2)[ ._-]+(?:e)?)?(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
-  if(!m||!+m[4]||m[5]&&+m[5]<=+m[4]||[...m[6].matchAll(/\[([^\]]+)\]/g)].some(x=>!metadata(x[1])))return;
-  return {stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:Number(m[2]??m[3]??0)};
+  const dotted=/^(.+\.s\d{1,2}e\d{1,4}(?:v\d+)?(?:-e?\d{1,4})?)\.(\d{3,4}p(?:\.[a-z0-9.-]+)?)-([a-z0-9]+)$/i.exec(text);
+  if(dotted && metadata(dotted[2]))text=dotted[1];
+  const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:(?:s(0?[12])e)|(?:part|cour|season)[ ._-]*0?(2)[ ._-]+(?:e)?)?(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
+  if(!m||!+m[4]||m[5]&&+m[5]<=+m[4]||[...m[6].matchAll(/\[([^\]]+)\]/g)].some(x=>!metadata(x[1].replace(/^BD(?=\d{3,4}p)/i,"BD "))))return;
+  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:Number(m[2]??m[3]??0)};
 }
 const second=/^(.+?)(?:\s+\(((?:19|20)\d{2})\)|[ :.-]+(?:(?:Season|Part|Cour)[ .-]*(?:2|II)|2nd (?:Season|Cour)))$/i;
 export function continuationTitle(title,aliases,label) {
@@ -130,7 +132,7 @@ export function continuationHint(request,detail,aliases,label) {
   const pos=continuationTitle(detail.title,aliases,label);
   if(!pos)return;
   const local=pos.season===2;
-  if(!local&&pos.end<=regular(detail).length)return;
+  if(!local&&pos.episode===1&&pos.end<=regular(detail).length)return;
   return {...pos,local,season:local?2:1,part:2,label,title:detail.title,numbered:true};
 }
 
@@ -166,7 +168,7 @@ export function retainContinuation(page,pool,window,indexerId) {
 function fileCoordinate(filename,hint){
   if(hint.numbered){
     const pos=numberedLabel(filename.replace(/\.[^.]+$/,''));
-    if(pos && pos.episode===pos.end && hint.stems.includes(pos.stem) &&
+    if(pos && (!pos.suffix || pos.suffix===hint.suffix) && pos.episode===pos.end && hint.stems.includes(pos.stem) &&
         (!pos.season||pos.season===hint.season))return {...pos,stem:hint.stem,season:hint.season};
     return;
   }
@@ -193,6 +195,10 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
   const rows=new Map(), subtitles=[], paths=new Set();
   const plainFolder=hint.label.replace(/^\[[^\]]+\]\s*/,'').replace(/\s+\[([^\]]+)\]$/, (tag,t)=>metadata(t)?'':tag);
   const count=hint.end-hint.episode+1;
+  // Fully explicit season coordinates previously qualified through the
+  // absolute sequence planner even if the filename provider abstained.
+  let explicit=hint.numbered && numberedLabel(hint.label)?.season===1 &&
+    hint.episode===offset+1 && count===current.length && offset>0;
   if(hint.end-offset>current.length||(hint.episode<=offset&&!(hint.numbered&&hint.episode===1&&hint.end===offset+current.length)))return invalid;
   for(const file of prepared.files){
     const kind=torrentFileKind(file?.name);
@@ -208,6 +214,7 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
     const pos=fileCoordinate(name,hint);
     if(pos?.stem!==hint.stem||pos.localPart||pos.season!==hint.season||
        pos.episode<hint.episode||pos.episode>hint.end||rows.has(pos.episode))return invalid;
+    if(explicit && numberedLabel(name.replace(/\.[^.]+$/,""))?.season!==1)explicit=false;
     if(pos.episode<=offset){rows.set(pos.episode,{name:file.name,episodeIds:[]});continue;}
     const target=current[pos.episode-offset-1];
     if(!target?.airDate || /\b(?:recap|summary|unaired)\b/i.test(target.title) ||
@@ -229,12 +236,12 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
       offlineCache?.set(filename,preview);
     }
     const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds:[id],filename});
-    if(verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
+    if(!(explicit && preview?.status===204 && !preview.release) && verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
     plannedFiles.push(file);
   }
   if(!plannedFiles.length)return invalid;
   return {state:'planned_targets',episodeIds:plannedFiles.flatMap(f=>f.episodeIds),plannedFiles,
-    ...(hint.numbered?{verifiedStems:hint.stems}:{}),completeSeason:hint.end===offset+current.length&&hint.episode<=offset+1,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
+    ...(explicit?{catalogueCaption:true}:{}),...(hint.numbered?{verifiedStems:hint.stems}:{}),completeSeason:hint.end===offset+current.length&&hint.episode<=offset+1,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
 }
 
 export async function planContinuous({hint,readCourHistory,request,detail,prepared,related,readRelatedTitles,

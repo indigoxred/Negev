@@ -116,6 +116,12 @@ test('a different predecessor length, padded versions and airing residual single
  f.loadDetail=async x=>x.anidbId===18829?prior:{...await original(x),title:'North Star Part 2'};
  let result=await previewRequestCandidate(f);
  assert.equal(result.state,'preflight',result.reason);assert.deepEqual(result.episodeIds,ids);
+ for(const monitorFuture of [true,false])for(const [span,prefix] of [['09',''],['S01E09','S01E'],['10',''],['09-10','']]){
+   const n=span==='10'?1:0,items=prepared.files.slice(n,n+(span.includes('-')?2:1));
+   const selected=await previewRequestCandidate({...f,candidate:{...f.candidate,title:'[Demo] North Star '+span+' [1080p]',size:items.length*1000},
+    readRequest:()=>({...f.readRequest(),monitorFuture}),prepare:async()=>({...prepared,files:items.map((x,i)=>({...x,name:'[Demo] North Star - '+prefix+String(n+i+9).padStart(2,'0')+'v2 [1080p].mkv'})),totalBytes:items.length*1000})});
+   assert.equal(selected.state,'preflight',span+' '+selected.reason);assert.deepEqual(selected.episodeIds,ids.slice(n,n+items.length));
+ }
  f.candidate.title='[Demo] North Star - 018v2 [1080p]';f.candidate.size=1000;
  prepared.files=prepared.files.slice(-1);prepared.totalBytes=1000;f.prepare=async()=>prepared;
  const request=f.readRequest(); f.readRequest=()=>({...request,episodeIds:[ids[9]],monitorFuture:true});
@@ -147,4 +153,32 @@ test('trusted punctuation and joined aliases in a residual backfill',async()=>{
  const result=await previewRequestCandidate(f);
  assert.equal(result.state,'preflight',result.reason);
  assert.deepEqual(result.episodeIds,[ids[6]]);
+});
+
+test('explicit full continuous coordinates retain native eligibility on empty prediction only',async()=>{
+ const f=fixture('S01E14-E23','S01E');
+ const result=await previewRequestCandidate({...f,offlineLookup:async()=>({status:204})});
+ assert.equal(result.state,'preflight',result.reason);
+ assert.equal(result.shokoPreview,'uncertain');
+ const mismatch=await previewRequestCandidate({...f,offlineLookup:async x=>{const r=await f.offlineLookup(x);r.release.CrossReferences[0].AnidbAnimeID=18829;return r;}});
+ assert.equal(mismatch.state,'held');
+});
+test('technical range spelling preserves coordinates',async()=>{
+ for(const suffix of ['[BD1080p]','[BD 1080p]']){
+ const f=fixture('14 ~ 23'); f.candidate.title=f.candidate.title.replace('[1080p]',suffix);
+ const result=await previewRequestCandidate(f);
+ assert.equal(result.state,'preflight',result.reason);}
+});
+
+test('dotted technical labels with matching suffix preserve the verified scope',async()=>{
+ const f=fixture(),prepared=await f.prepare(),read=f.offlineLookup;
+ f.candidate.title='Uma.Musume.Cinderella.Gray.S01E14-E23.1080p.WEB-DL-Team';
+ f.offlineLookup=async({filename})=>{
+   const r=await read({filename:filename.replace('.1080p',' [1080p]')});r.release.OriginalFilename=filename;return r;
+ };
+ prepared.files.forEach((x,i)=>x.name='Uma.Musume.Cinderella.Gray.S01E'+(14+i)+'.1080p.WEB-DL-Team.mkv');
+ const r=await previewRequestCandidate(f);
+ assert.equal(r.state,'preflight',r.reason);assert.deepEqual(r.episodeIds,ids);
+ prepared.files[0].name=prepared.files[0].name.replace('Team','Other');
+ assert.equal((await previewRequestCandidate(f)).state,'held');
 });
