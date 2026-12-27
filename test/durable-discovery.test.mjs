@@ -47,7 +47,7 @@ for(const outage of [false,true])test('completed TV explicit Auto delegates with
  const worker=await f.run({});
  t.diagnostic(JSON.stringify({queries,upfront,state:worker.state,result:result.state,reason:result.reason}));
  assert.equal(result.state,'updated');assert.equal(upfront,0);
- assert.equal(queries.length,3);assert.equal(new Set(queries).size,3);
+ assert.deepEqual(queries,['Example batch','Example 01','Example','Example 2026','Example 01-02','Example 02']);
  assert.equal(worker.state,'stopped_observed');assert.equal(f.added.length,1);
 });
 test('completed TV Auto survives closure before any interactive follow-up',async t=>{

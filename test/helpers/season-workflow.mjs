@@ -72,9 +72,9 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     requests.submit({requesterId:1,requestKey:'desired',nowMs:100,intent});
   group ??= saved.group;
   const records=items.map(c=>{
-    const names=c.names??['Example - 01.mkv'];const size=names.length*1000;
-    const info={name:names.length===1?names[0]:'Pack','piece length':16384,pieces:Buffer.alloc(Math.ceil(size/16384)*20,97),
-      ...(names.length===1?{length:1000}:{files:names.map(name=>({length:1000,path:name.split('/')}))})};
+    const names=c.names??['Example - 01.mkv'];const length=c.fileSize??1000,size=names.length*length,piece=c.fileSize?4*1024**2:16384;
+    const info={name:names.length===1?names[0]:'Pack','piece length':piece,pieces:Buffer.alloc(Math.ceil(size/piece)*20,97),
+      ...(names.length===1?{length}:{files:names.map(name=>({length,path:name.split('/')}))})};
     const bytes=encode({info});const metadata=inspectTorrentMetainfo({bytes});assert.equal(metadata.state,'metainfo_checked');
     const proxy='http://prowlarr:9696/3/download?apikey=synthetic&link='+c.guid+'&file=release';
     return {...c,size,bytes,metadata,protocol:'torrent',downloadUrl:proxy};
@@ -90,7 +90,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
        : Response.json({ID:episodeId,AnimeID:episodeId===groupRelatedExtra?.episodeId?groupRelatedExtra.anidbId:42});
    }
    if(url.pathname==='/api/v3/ReleaseInfo/Provider')return Response.json([{Name:'Offline Importer',IsEnabled:true,ID:'11111111-2222-4333-8444-555555555555'}]);const predicted=await offlineLookup({filename:url.searchParams.get('id')?.slice(9)});return predicted.status===200?Response.json(predicted.release):new Response(null,{status:predicted.status||503});}
- if(url.pathname==='/api/v1/search')return Response.json(searchRows.filter(visibleCandidate));
+ if(url.pathname==='/api/v1/search')return Response.json(searchRows.filter(c=>visibleCandidate(c,url.searchParams.get('query'))));
     const record=records.find(c=>c.guid===url.searchParams.get('link'));assert.ok(record,'only known synthetic descriptor');return new Response(record.bytes,{headers:{"content-type":"application/x-bittorrent"}});};
   const related={state:'related_titles',anidbId:42,items:prequelEpisodes!==null?[{anidbId:41,title:'Example Season 1',relation:'Prequel'}]:aliases.length?[{anidbId:41,title:'Example',relation:'Prequel'}]:sequel?[{anidbId:43,title:'Example: New Arc',relation:'Sequel'}]:[]};
   if(groupRelatedExtra && !groupRelatedExtra.archiveOnly)related.items.push({anidbId:groupRelatedExtra.anidbId,title:groupRelatedExtra.title,relation:'SideStory'});
@@ -114,7 +114,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   };
   const readRequest=id=>requests.getRequest(id);const inspected=[],previews=[];
   const createDiscovery=()=>createRequestCandidateDiscovery({readRequest,loadDetail,readEpisode,releaseQueries,now:()=>clock,pause:async()=>{},
-    searchReleases:async input=>(observeSearch(input),{state:'candidates',items:searchRows.filter(visibleCandidate).map(c=>({...c,evidence:'unverified'}))})});
+    searchReleases:async input=>(observeSearch(input),{state:'candidates',items:searchRows.filter(c=>visibleCandidate(c,input.query)).map(c=>({...c,evidence:'unverified'}))})});
   let discovery = createDiscovery();
   const discoverCandidates = input => discovery(input);
   const previewCandidate=async input=>{inspected.push(input.candidate.guid);const checked=await previewRequestCandidate({...input,readRequest,loadDetail,readEpisode,releaseQueries,readRelatedTitles,readStoryRelations,

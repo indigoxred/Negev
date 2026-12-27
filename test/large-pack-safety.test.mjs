@@ -57,3 +57,37 @@ test('bounded preview aborts the outstanding provider read and stops on outage',
   assert.equal(aborted,timeout);assert.equal(calls,1);assert.notEqual(result.shokoPreview,'exact');
  }
 });
+test('a 145.5 GiB season scales by distinct regular coordinates, with an independent selected limit',()=>{
+ const f=make(74);
+ for(const file of f.prepared.files)file.size=Math.floor(145.5*2**30/74);
+ assert.equal(planTorrentTargets(f).plannedFiles?.length,74);
+ f.request.episodeIds=[1001];
+ assert.equal(planTorrentTargets(f).plannedFiles?.length,1);
+ f.request.episodeIds=[1001,1002];
+ for(const file of f.prepared.files.slice(0,2))file.size=34*2**30;
+ assert.equal(planTorrentTargets(f).reason,'video_budget_exceeded');
+});
+
+import {fixture,release} from './helpers/season-workflow.mjs';
+for(const gap of [false,true])test('145.5 GiB native season reaches Start, single gap='+gap,async t=>{
+ const numbers=Array.from({length:74},(_,i)=>i+1);
+ const item={...release('big','[Team] Example Complete 01-74 [1080p]',numbers,5),fileSize:Math.floor(145.5*2**30/74)};
+ const f=await fixture(t,{native:true,episodes:74,requested:gap?[7]:numbers,completed:true,registered:true,
+   items:[item],visibleCandidate:(_,query)=>gap||query==='Example 2026'});
+ f.detail.format='TV Series';
+ const added=await f.run({});
+ assert.equal(added.state,'stopped_observed',JSON.stringify(added));
+ const started=await f.runStart(added.attemptId);
+ assert.equal(f.started.length,1,JSON.stringify(started));
+ assert.equal(f.acquisitions.getFilePlan(added.attemptId).length,gap?1:74);
+});
+
+test('duplicate coordinates and optional videos cannot manufacture season headroom',()=>{
+ const f=make(74);
+ const large={name:'Example - NCOP.mkv',size:65*2**30};
+ f.prepared.files.push(large);
+ assert.equal(planTorrentTargets(f).reason,'video_budget_exceeded');
+ f.prepared.files.pop();
+ f.prepared.files[1]={name:'Example - 01v2.mkv',size:2**30};
+ assert.equal(planTorrentTargets(f).state,'held');
+});

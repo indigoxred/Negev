@@ -6,7 +6,7 @@ import { seasonRules } from './season-rules.mjs';
 export {seasonRules};
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
+import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
@@ -195,6 +195,23 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (queries.length === 0) return held('query_too_long');
     if (automaticPacks && !subscribedTarget) queries=[...new Set([
       ...trustedPackQueries(detail.title, aliases), ...queries])].slice(0,16);
+    if(automaticPacks && packWindow && !preference?.strict && !request.monitorFuture &&
+        request.episodeIds.length>1) {
+      // Keep the original canonical searches, spending spare alias slots
+      // on season-specific retrieval when the window is already crowded.
+      const hints=seasonSearchHints(detail);
+      const seen=new Set();
+      const distinct=q=>!seen.has(q.toLowerCase()) && seen.add(q.toLowerCase());
+      const base=queries.filter(distinct);
+      const extra=hints.filter(distinct);
+      const priority=new Set([detail.title,detail.title+' batch',...canonicalTargets]);
+      while(base.length+extra.length>16){
+        const drop=base.findLastIndex(q=>!priority.has(q));
+        if(drop<0)break;
+        base.splice(drop,1);
+      }
+      queries=[...base,...extra].slice(0,16);
+    }
     if(!interactive && request.monitorFuture && !shortTitle){
       const hints=courHints(detail.title,aliases);
       queries=[...new Set([...queries.slice(0,16-hints.length),...hints,...queries])].slice(0,16);

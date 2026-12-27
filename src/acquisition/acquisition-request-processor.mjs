@@ -9,7 +9,7 @@ import { assessRelease, compareReleases, compareReleaseSuitability, compareRelea
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
+import { cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -30,7 +30,7 @@ const validReason = (value) => typeof value === 'string' &&
 // One request, at most a few read-only candidate inspections, and at most one
 // stopped submission. The submit callback must be the guarded coordinator;
 // this processor cannot authorize absence or start the resulting torrent.
-export function createAcquisitionRequestProcessor({ readRequest,
+export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
   discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup, readRegisteredIdentity,
   recordDecision,
   readPublicCoverage, stallChoiceCurrent, discoveryScope, offerStallChoice, inspectCandidateTargets, readRecoveredTargets,
@@ -545,6 +545,21 @@ export function createAcquisitionRequestProcessor({ readRequest,
       ...savedSweep.filter((id) => !hasSeasonPackHint(currentById.get(id))),
       ...savedSweep.filter((id) => hasSeasonPackHint(currentById.get(id))),
     ] : savedSweep;
+    // Policy sweeps already merge newcomers. Use their otherwise empty
+    // second cursor group to mark where the best clean sample starts.
+    // This changes inspection order only: no saved grade or authorization.
+    const sampleSweep=requireReleasePolicy && preferRegisteredCorrespondence &&
+      preferSeasonPack && !fallbackPhase && !pinned && !recovery;
+    let sampleId=sampleSweep && sameTarget && currentById.has(appendedOrder[0]) ? appendedOrder[0] : null;
+    if(uncertainPackPhase && sampleId) {
+      const at=order.indexOf(sampleId);
+      const resolution=assessRelease(currentById.get(sampleId)).resolution;
+      const first=order.findIndex((id,i)=>i>=consumed.length &&
+        assessRelease(currentById.get(id)).resolution===resolution);
+      // Compare with the best ordinary result first, even when the hint
+      // became stale after a provider refresh or change of eligibility.
+      if(first>=0 && at>first+1)order.splice(first+1,0,...order.splice(at,1));
+    }
     const ordered = order.map((id) => currentById.get(id));
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
     // Save the actual inspected order or the offset would point at a different
@@ -553,7 +568,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       order.filter((id) => originalIds.has(id)) : order;
     const tailIds = sameTarget && !requireReleasePolicy ?
       order.filter((id) => !originalIds.has(id)) : [];
-    const cursor = `${fingerprint}:${primaryIds.join(',')}|${tailIds.join(',')}`;
+
     const seen = new Set();
     const offlineCache = new Map();
     let selected;
@@ -570,7 +585,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
     for (let index = start; index < ordered.length; index++) {
       if (freshReads >= maxPreflights) break;
       const candidate = ordered[index];
-      if (ranked && compareReleaseRecognitionTier(ranked.candidate, candidate) !== 0) break;
+      if (ranked && assessRelease(ranked.candidate).resolution !== assessRelease(candidate).resolution) break;
       nextIndex = index + 1;
       if (preferSeasonPack && !fallbackPhase &&
           hasSingleEpisodeHint(candidate)) continue;
@@ -791,15 +806,28 @@ export function createAcquisitionRequestProcessor({ readRequest,
       if (!pinned && preferShokoPreview && !uncertainPackPhase &&
           !(control?.preference&&found.releaseState==='airing'&&matchesPreferredGroup(candidate,control.preference.group))&&
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)==='unknown' : preview.shokoPreview !== 'exact')) {
-        if (!uncertainSelection || compareReleases(candidate,
+        const missed=await priorMiss?.(preview);
+        if(sampleSweep && !resumingReservation && !missed && cleanPackSample(preview) && !candidateGroup &&
+           (!sampleId||compareReleases(candidate,currentById.get(sampleId),{preferSeasonPack})<0)){
+          sampleId=candidateId(candidate);
+        }
+        const comparable=uncertainSelection && assessRelease(candidate).resolution===assessRelease(uncertainSelection.candidate).resolution &&
+          preview.episodeIds.length===uncertainSelection.preview.episodeIds.length &&
+          preview.episodeIds.every(id=>uncertainSelection.preview.episodeIds.includes(id));
+        if (comparable && missed && !uncertainSelection.missed)continue;
+        if (!uncertainSelection || (comparable && uncertainSelection.missed && !missed) || compareReleases(candidate,
           uncertainSelection.candidate, { preferSeasonPack }) < 0) {
-          uncertainSelection = { candidate, preview, index, packGroup: candidateGroup };
+          uncertainSelection = { candidate, preview, index, packGroup: candidateGroup, missed };
         }
         continue;
       }
       if (uncertainSelection && requireReleasePolicy &&
           !uncertainPackPhase) {
-        if (strongerRequiredTier(uncertainSelection.candidate, candidate)) {
+        if (strongerRequiredTier(uncertainSelection.candidate, candidate) &&
+            !(preferRegisteredCorrespondence && fullRegistration(preview) &&
+              assessRelease(uncertainSelection.candidate).resolution===assessRelease(candidate).resolution &&
+              uncertainSelection.preview.episodeIds.length===preview.episodeIds.length &&
+              preview.episodeIds.every(id=>uncertainSelection.preview.episodeIds.includes(id)))) {
           selected = uncertainSelection;
           nextIndex = uncertainSelection.index + 1;
           break;
@@ -814,25 +842,53 @@ export function createAcquisitionRequestProcessor({ readRequest,
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)!=='unknown' : preview.shokoPreview === 'exact') && consumed.some((id) => {
             const prior = currentById.get(id);
             if (!prior) return false;
-            return strongerRequiredTier(prior, candidate);
+            return strongerRequiredTier(prior, candidate) && !(preferRegisteredCorrespondence &&
+              fullRegistration(preview) && assessRelease(prior).resolution===assessRelease(candidate).resolution &&
+              preview.episodeIds.length===missingIds.length && preview.episodeIds.every(id=>missingIds.includes(id)));
           })) continue;
       if (preferRegisteredCorrespondence && preferShokoPreview && !pinned &&
           !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
         const rank = recognitionRank(preview);
+        const missed=uncertainPackPhase && rank<2 && await priorMiss?.(preview);
         if (ranked) {
           if (ranked.preview.episodeIds.length !== preview.episodeIds.length ||
               !preview.episodeIds.every(id=>ranked.preview.episodeIds.includes(id))) break;
+          if (rank<2 && ranked.rank<2 && Boolean(missed)!==Boolean(ranked.missed)){
+            if(!missed)ranked={candidate,preview,index,rank,missed};
+            continue;
+          }
+          if (ranked.rank===0 && !missed && cleanPackSample(preview)){
+            ranked={candidate,preview,index,rank,missed};
+            continue;
+          }
+          if (!fullRegistration(preview) && (compareReleaseRecognitionTier(ranked.candidate,candidate)<0 ||
+              (rank===1 && !strongerPartialMatch({candidate,preview},ranked)))) continue;
           if (rank < ranked.rank || (rank === ranked.rank &&
               (rank !== 1 || !strongerPartialMatch({candidate, preview}, ranked)))) continue;
         }
         if (rank === 2 || (uncertainPackPhase && rank < 3)) {
-          ranked = { candidate, preview, index, rank };
+          ranked = { candidate, preview, index, rank, missed };
           continue;
         }
       }
       selected = { candidate, preview, packGroup: candidateGroup };
       break;
     }
+    // Keep a previously missed pack as a fallback while another page can
+    // still offer the same resolution. Revalidate the fallback on resume
+    // within the normal budget and advance past the other inspected rows.
+    if(!selected && ranked?.missed && uncertainPackPhase && requireReleasePolicy &&
+       nextIndex-start>1 && nextIndex<ordered.length &&
+       assessRelease(ordered[nextIndex]).resolution===assessRelease(ranked.candidate).resolution){
+      const resume=order.slice();
+      resume.splice(nextIndex-1,0,...resume.splice(ranked.index,1));
+      return {...held('season_pack_search_pending'),nextCandidateOffset:nextIndex-1,
+        nextCandidateFingerprint:fingerprint+':'+resume.join(',')+'|'};
+    }
+    const split=sampleId ? primaryIds.indexOf(sampleId) : -1;
+    const sweep=split<0 ? primaryIds.join(',')+'|'+tailIds.join(',') :
+      primaryIds.slice(0,split).join(',')+'|'+primaryIds.slice(split).join(',');
+    const cursor=fingerprint+':'+sweep;
     if (!selected && ranked) {
       selected = ranked;
       nextIndex = ranked.index + 1;
@@ -858,7 +914,7 @@ export function createAcquisitionRequestProcessor({ readRequest,
       const exhausted = nextIndex >= ordered.length;
       const nextPhaseFingerprint = uncertainPackPhase || !preferShokoPreview ?
         fallbackFingerprint : uncertainPackFingerprint;
-      const nextPhaseCursor = `${nextPhaseFingerprint}:${primaryIds.join(',')}|${tailIds.join(',')}`;
+      const nextPhaseCursor=nextPhaseFingerprint+':'+sweep;
       return { ...held(exhausted ? uncertainPackPhase ?
         'season_pack_uncertain_complete' : 'season_pack_scan_complete' :
         'season_pack_search_pending'),

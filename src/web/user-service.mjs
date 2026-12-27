@@ -73,6 +73,7 @@ import { createAiringPageWorker } from '../requests/airing-page-worker.mjs';
 import { buildUserApp } from './user-app.mjs';
 import { createMetadataLimiter } from './metadata-limiter.mjs';
 import { readShokoFilePage } from '../availability/shoko-file-page.mjs';
+import { nativeSearchHistory } from '../acquisition/native-search-history.mjs';
 import { readShokoOneFile } from '../availability/shoko-one-file.mjs';
 import { currentDisplayAvailability } from '../availability/current-display-availability.mjs';
 import { readShokoRecentPage } from '../availability/shoko-recent-catchup.mjs';
@@ -728,6 +729,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         verify: expected => verifyRegistryIdentity(expected, input.checkingPack ? 12_000 : 5_000) }) : undefined;
     const readBonusOwnership=createBonusOwnershipReader({readEpisode:target=>metadata.run(()=>readShokoEpisodeFiles({baseUrl:shokoBaseUrl,apiKey:shokoApiKey,...target,purpose:'first_time',fetchImpl}))});
     const canAcquireRestrictedBonuses=request=>Number.isSafeInteger(request?.requesterId)&&accounts.getActiveUser({userId:request.requesterId})?.adultAllowed===true;
+    const history=nativeSearchHistory({ledger:acquisitions,providerId:acquisition?.shokoProviderId,folderId:shokoImportFolderId,now,
+      owns:input=>acquisitions.nativeSearchOwner(input),
+      observe:fileId=>metadata.run(()=>readShokoOneFile({baseUrl:shokoBaseUrl,
+        apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const previewCandidate = prowlarr ? async ({ requestId, candidate,
       offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
@@ -830,7 +835,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     };
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
       legacyCopy: false,
-      requests,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
+      requests,priorMiss:history.missed,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
       suggestSubscription:request=>acquisitions?.suggestedSubscription(request.id,episodeId=>{
         const target={anidbId:request.anidbId,episodeId,nowMs:now()};
         return (resolveReview(target)??fileProofs?.getCurrent(target))?.state==='available';
@@ -839,7 +844,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       loadDetail:loadReleaseDetail,verifyReleaseDates,
       wake:id=>acquisitionRuntime?.wakeRequest(id),now,today }):undefined;
     releasePreviews = releaseSelection ? createReleasePreviews({requests,prepare:preparePreview,now,
-      selectionOptions:{discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
+      selectionOptions:{priorMiss:history.missed,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
         loadDetail:loadReleaseDetail,verifyReleaseDates},
       wake:id=>acquisitionRuntime?.wakeRequest(id),
       onCommitted: result=>autoTrackSavedAiringRequest({result,requesterId:result.requesterId,
@@ -1648,6 +1653,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           explicitLinks: result.explicitLinks });
         if (saved.state !== 'recorded_file') return saved;
         // Capture the persisted normalization before yielding to any event.
+        try{history.observed(result);}catch{history.clear();}
         const observed = inventory.getFile(fileId);
         const receipt = { ...saved, fileId, recognition: observed?.state,
           observedRevision: observed?.observedMs ?? null, generation: startingGeneration };
@@ -1899,8 +1905,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return track(Promise.resolve(resolveReview(target)??observeCurrentPublic(target)));
       },
       refreshShokoFile,
-      acceptShokoEvent: (target, args) => eventConsumer.accept(target, args),
-      flagShokoReconciliation: (reason) => eventConsumer.flagReconciliation(reason),
+      observeReleaseSearch:history.completed,
+      acceptShokoEvent: (target, args) => {
+        try{history.fileEvent(target,args?.[0]);}catch{history.clear();}
+        return eventConsumer.accept(target, args);
+      },
+      flagShokoReconciliation: (reason) => {history.clear();return eventConsumer.flagReconciliation(reason);},
       getShokoEventState: () => eventConsumer.getState(),
       getShokoArrivalState: () => eventConsumer.getArrivalState(),
       getImportFeedState: readImportFeed,
@@ -1972,7 +1982,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             return observeCurrentPublic(target,{...live,files},true);
           },
           readPublicCoverage: readRequestCoverage,
-          discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity, inspectCorrespondence,
+          priorMiss:history.missed,discoverCandidates, previewCandidate, releaseQueries, readRegisteredIdentity, inspectCorrespondence,
           recordDecision: candidateChecks?.recordDecision,
           selectAutoRelease: releaseSelection ? (id, revision) => releaseSelection.auto(id, revision) : undefined,
           hydrateMetadata: shokoHydration ? hydrateAndWake : null,

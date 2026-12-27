@@ -177,6 +177,7 @@ try {
               target, args,
             });
           },
+          releaseSearch: service.observeReleaseSearch,
           flagReconciliation: flagShokoGap,
         } }),
       onGap: flagShokoGap,

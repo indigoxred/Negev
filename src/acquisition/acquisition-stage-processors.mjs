@@ -23,7 +23,7 @@ const heldAfter = heldReporter('acquisition/acquisition-stage-processors');
 // availability, path, credential and Import gates before starting a pipeline.
 export function createAcquisitionStageProcessors({ requests, acquisitions,
   qualityInspectionRetry = openQualityInspectionRetry(),
-  discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease,
+  discoverCandidates, previewCandidate, loadDetail, hydrateMetadata = null, selectAutoRelease, priorMiss,
   readRegisteredIdentity, inspectCorrespondence, recordDecision,
   releaseQueries, readEvidence, readPublicCoverage, observePublicTarget,
   publicSections, prowlarr,
@@ -184,7 +184,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
             knownEpisodeIds:[...available],createdMs:time},time);
         },
         readReleaseControl: requests.getReleaseControl?.bind(requests),
-        selectAutoRelease,
+        selectAutoRelease, priorMiss,
         consumeReleaseChoice: requests.consumeReleaseChoice?.bind(requests),
         retryOverBudgetAuto: (id, revision, when) =>
           requests.updateReleaseControl?.(id, revision, { mode: 'auto', phase: 'consumed' }, when),

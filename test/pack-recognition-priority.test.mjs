@@ -27,10 +27,10 @@ function pack(group, matches, seeders, quality = 'BD 1080p') {
   };
 }
 
-async function automaticChoice(packs) {
+async function automaticChoice(packs,priorMiss) {
   let chosen;
   const run = createAcquisitionRequestProcessor({
-    readRequest: () => request, loadDetail: async () => detail,
+    priorMiss,readRequest: () => request, loadDetail: async () => detail,
     requireReleasePolicy: true, preferShokoPreview: true, preferRegisteredCorrespondence: true,
     discoverCandidates: async () => ({ state: 'candidates', requestId: 4, anidbId: 42,
       releaseState: 'completed', seasonPolicy: { older: true }, items: packs.map(p => p.candidate) }),
@@ -40,11 +40,11 @@ async function automaticChoice(packs) {
       return { state: 'stopped_observed', attemptId: 1 };
     },
   });
-  const first = await run({ requestId: 4 });
-  if (!chosen) {
-    assert.equal(first.reason, 'season_pack_scan_complete');
-    await run({ requestId: 4, pass: 2, candidateOffset: first.nextCandidateOffset,
-      candidateFingerprint: first.nextCandidateFingerprint });
+  let page;
+  for(let pass=1;pass<=8&&!chosen;pass++){
+    page=await run({requestId:4,pass,candidateOffset:page?.nextCandidateOffset,
+      candidateFingerprint:page?.nextCandidateFingerprint});
+    if(!chosen)assert.match(page.reason,/^season_pack_(scan_complete|search_pending)$/);
   }
   return chosen;
 }
@@ -84,3 +84,75 @@ test('partial evidence cannot override quality, viable supply or break a tie by 
     assert.equal(chooseReleaseProposal([b, a]).selection.candidate.guid, 'a');
   }
 });
+
+for(const seeders of [3,5,41]) test('full file evidence beats source and surplus peers at '+seeders+' seeds',async()=>{
+  const a=pack('a',0,92), b=pack('b',74,seeders,'WEB 1080p');
+  for(const row of b.preview.correspondence.files)row.state='previously_verified';
+  assert.equal((await automaticChoice([a,b])).guid,'b');
+  assert.equal(chooseReleaseProposal([a,b]).selection,b);
+});
+test('sparse evidence and ineligible or weaker files cannot override quality',async()=>{
+  const a=pack('a',0,92);
+  for(const b of [pack('b',1,41,'WEB 1080p'),pack('b',0,41,'WEB 1080p'),pack('b',74,2),pack('b',74,41,'BD 720p')]){
+    assert.equal((await automaticChoice([a,b])).guid,'a');
+    assert.equal(chooseReleaseProposal([a,b]).selection,a);
+  }
+});
+
+test('a corroborated exact miss is only an advisory tie breaker',async()=>{
+ const a=pack('a',0,92),b=pack('b',0,41);
+ const prior=p=>p.torrentHash===a.preview.torrentHash;
+ assert.equal((await automaticChoice([a,b],prior)).guid,'b');
+ assert.equal((await automaticChoice([a],prior)).guid,'a');
+ assert.equal(chooseReleaseProposal([{...a,missed:true},b]).selection,b);
+});
+
+test('an exact miss remains fallback across a three-preview boundary',async()=>{
+ const a=pack('a',0,92),b=pack('b',0,41,'WEB 1080p');
+ const noise=['c','d'].map(id=>({...pack(id,0,50),preview:{state:'held',reason:'release_title_mismatch'}}));
+ const missed=p=>p.torrentHash===a.preview.torrentHash;
+ assert.equal((await automaticChoice([a,...noise,b],missed)).guid,'b');
+ assert.equal((await automaticChoice([a,...noise,b],()=>false)).guid,'a');
+ assert.equal((await automaticChoice([a,...noise,pack('e',0,40,'WEB 720p')],missed)).guid,'a');
+});
+
+test('complete per-file CRC registry matches rank as likely, never proven',async()=>{
+ const a=pack('a',0,92),b=pack('b',74,3,'WEB 1080p');
+ b.preview.correspondence.files.forEach((row,i)=>{row.anidbFileId=i+1;row.basis='advertised_crc32_and_size';});
+ assert.equal((await automaticChoice([a,b])).guid,'b');
+ assert.equal(chooseReleaseProposal([a,b]).selection,b);
+ assert.equal(correspondenceLevel(b.preview),'likely');
+});
+
+import {createAniDbCorrespondence} from '../src/identity/anidb-correspondence.mjs';
+for(const variant of ['clean','no-row','outage','missing','duplicate','720p','two-seeds','one-file-id','different-target']){
+ test('cold 74-file registry sample ranks only distinct positive evidence: '+variant,async()=>{
+  let calls=0;
+  const inspect=createAniDbCorrespondence({fetchImpl:async url=>{
+    const crc32=url.searchParams.get('crc32'),id=parseInt(crc32,16);
+    calls++;
+    if(calls===4 && variant==='outage')return new Response(null,{status:503});
+    if(calls===4 && variant==='no-row')return new Response(null,{status:404});
+    return Response.json([{anidb_id:42,anidb_file_id:variant==='one-file-id'?9:id,
+       anidb_episode_id:variant==='different-target'?id+1:id,size:1000,crc32,ed2k:'e'.repeat(32)}]);
+  }});
+  const a=pack('a',0,92),b=pack('b',0,variant==='two-seeds'?2:41,variant==='720p'?'WEB 720p':'WEB 1080p');
+  for(const f of b.preview.files){
+    let id=f.episodeIds[0];
+    if(variant==='missing'&&id===1074)continue;
+    if(variant==='duplicate'&&id===1074)id=1001;
+    f.name=f.name.replace('.mkv',' ['+id.toString(16).padStart(8,'0')+'].mkv');
+  }
+  b.preview.correspondence=await inspect({...b.preview,filenamePrediction:true});
+  const winner=variant==='clean'?b:a;
+  assert.equal(calls,8);
+  assert.equal(correspondenceLevel(b.preview),'unknown');
+  assert.equal((await automaticChoice([a,b])).guid,winner.candidate.guid);
+  assert.equal(chooseReleaseProposal([a,b]).selection,winner);
+  if(variant==='clean'){
+    const noise=['c','d','e','f'].map(id=>({...pack(id,0,50),preview:{state:'held',reason:'release_title_mismatch'}}));
+    assert.equal((await automaticChoice([a,...noise,b])).guid,'b');
+    assert.equal(calls,8);
+  }
+ });
+}

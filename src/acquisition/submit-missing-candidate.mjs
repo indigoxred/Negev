@@ -19,7 +19,7 @@ import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs
 import { coversRegularSeason, hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, trustedResidualEpisodeQuery,
+import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -144,7 +144,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
         trustedResidualEpisodeQuery(detail.title, aliases, episode.number)?.toLocaleLowerCase('en') === queryKey);
     });
     if (!trusted.some(matchesQuery) && !targeted &&
-        ![...trustedPackQueries(detail.title, aliases, { saved: true }), ...courHints(detail.title,aliases),
+        ![...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
           ...trustedExtraRetrievalQueries(detail, request, aliases)].some(matchesQuery)) {
       return held('untrusted_release_query');
     }

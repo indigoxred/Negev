@@ -170,3 +170,23 @@ for (const mode of ['single', 'second_disconnect', 'current_failure']) {
     } finally { await supervisor.close(); }
   });
 }
+
+for (const supported of [true,false]) test('optional release events preserve the file subscription, supported='+supported,async()=>{
+ const connection=fakeConnection(),invoke=connection.invoke,files=[],searches=[];
+ connection.invoke=async(name,...args)=>{
+   if(name==='feed.join_single'&&args[0]==='release'){
+     if(!supported)throw Error('optional group unavailable');
+     return true;
+   }
+   return invoke(name,...args);
+ };
+ const feed=await startShokoSignalRFeed({baseUrl:'http://fixture/',apiKey:'synthetic',
+   consumer:{releaseSearch:e=>searches.push(e),accept:t=>files.push(t),flagReconciliation(){}},
+   createConnection:()=>connection});
+ try{
+   if(supported)connection.handlers.get('release:search.completed')({FileID:42});
+   connection.handlers.get('file:hashed')({FileID:42});
+   assert.deepEqual(files,['file:hashed']);
+   assert.equal(searches.length,Number(supported));
+ }finally{await feed.close();}
+});
