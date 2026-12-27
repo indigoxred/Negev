@@ -75,6 +75,11 @@ function matchedEpisodeCount(preview) {
   }
   return preview.episodeIds.filter(id => matched.has(id) && !missing.has(id)).length;
 }
+export function cleanPackSample(preview) {
+  return preview.completeSeason===true && preview.correspondence?.state==='partial' &&
+    preview.correspondence.examinedMatches>=8 && preview.correspondence.sampledPackLength===preview.files.length && preview.files.length>8 &&
+    preview.files.length===preview.episodeIds.length;
+}
 export function strongerPartialMatch(next, prior) {
   return compareReleaseRecognitionTier(next.candidate,prior.candidate)===0 &&
     assessRelease(next.candidate).quality === assessRelease(prior.candidate).quality &&
@@ -99,6 +104,10 @@ export function chooseReleaseProposal(selections) {
   const registered=peers.find(s=>correspondenceLevel(s.preview)==='confirmed') ??
     peers.find(s=>correspondenceLevel(s.preview)==='likely');
   if (!registered) {
+    const sample=recognitionRank(strongest.preview)===0 && ordered.find(s=>
+      !s.missed && cleanPackSample(s.preview) && coverageKey(s)===coverageKey(strongest) &&
+      assessRelease(s.candidate).resolution===assessRelease(strongest.candidate).resolution);
+    if(sample)return {state:'selected',selection:sample};
     const partial = peers.filter(s=>recognitionRank(s.preview)===1 &&
       assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality)
       .reduce((best, s) => !best || strongerPartialMatch(s, best) ? s : best, null);

@@ -123,3 +123,36 @@ test('complete per-file CRC registry matches rank as likely, never proven',async
  assert.equal(chooseReleaseProposal([a,b]).selection,b);
  assert.equal(correspondenceLevel(b.preview),'likely');
 });
+
+import {createAniDbCorrespondence} from '../src/identity/anidb-correspondence.mjs';
+for(const variant of ['clean','no-row','outage','missing','duplicate','720p','two-seeds','one-file-id','different-target']){
+ test('cold 74-file registry sample ranks only distinct positive evidence: '+variant,async()=>{
+  let calls=0;
+  const inspect=createAniDbCorrespondence({fetchImpl:async url=>{
+    const crc32=url.searchParams.get('crc32'),id=parseInt(crc32,16);
+    calls++;
+    if(calls===4 && variant==='outage')return new Response(null,{status:503});
+    if(calls===4 && variant==='no-row')return new Response(null,{status:404});
+    return Response.json([{anidb_id:42,anidb_file_id:variant==='one-file-id'?9:id,
+       anidb_episode_id:variant==='different-target'?id+1:id,size:1000,crc32,ed2k:'e'.repeat(32)}]);
+  }});
+  const a=pack('a',0,92),b=pack('b',0,variant==='two-seeds'?2:41,variant==='720p'?'WEB 720p':'WEB 1080p');
+  for(const f of b.preview.files){
+    let id=f.episodeIds[0];
+    if(variant==='missing'&&id===1074)continue;
+    if(variant==='duplicate'&&id===1074)id=1001;
+    f.name=f.name.replace('.mkv',' ['+id.toString(16).padStart(8,'0')+'].mkv');
+  }
+  b.preview.correspondence=await inspect({...b.preview,filenamePrediction:true});
+  const winner=variant==='clean'?b:a;
+  assert.equal(calls,8);
+  assert.equal(correspondenceLevel(b.preview),'unknown');
+  assert.equal((await automaticChoice([a,b])).guid,winner.candidate.guid);
+  assert.equal(chooseReleaseProposal([a,b]).selection,winner);
+  if(variant==='clean'){
+    const noise=['c','d','e','f'].map(id=>({...pack(id,0,50),preview:{state:'held',reason:'release_title_mismatch'}}));
+    assert.equal((await automaticChoice([a,...noise,b])).guid,'b');
+    assert.equal(calls,8);
+  }
+ });
+}

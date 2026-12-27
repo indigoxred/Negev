@@ -9,7 +9,7 @@ import { assessRelease, compareReleases, compareReleaseSuitability, compareRelea
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
+import { cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -545,6 +545,21 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...savedSweep.filter((id) => !hasSeasonPackHint(currentById.get(id))),
       ...savedSweep.filter((id) => hasSeasonPackHint(currentById.get(id))),
     ] : savedSweep;
+    // Policy sweeps already merge newcomers. Use their otherwise empty
+    // second cursor group to mark where the best clean sample starts.
+    // This changes inspection order only: no saved grade or authorization.
+    const sampleSweep=requireReleasePolicy && preferRegisteredCorrespondence &&
+      preferSeasonPack && !fallbackPhase && !pinned && !recovery;
+    let sampleId=sampleSweep && sameTarget && currentById.has(appendedOrder[0]) ? appendedOrder[0] : null;
+    if(uncertainPackPhase && sampleId) {
+      const at=order.indexOf(sampleId);
+      const resolution=assessRelease(currentById.get(sampleId)).resolution;
+      const first=order.findIndex((id,i)=>i>=consumed.length &&
+        assessRelease(currentById.get(id)).resolution===resolution);
+      // Compare with the best ordinary result first, even when the hint
+      // became stale after a provider refresh or change of eligibility.
+      if(first>=0 && at>first+1)order.splice(first+1,0,...order.splice(at,1));
+    }
     const ordered = order.map((id) => currentById.get(id));
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
     // Save the actual inspected order or the offset would point at a different
@@ -553,7 +568,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       order.filter((id) => originalIds.has(id)) : order;
     const tailIds = sameTarget && !requireReleasePolicy ?
       order.filter((id) => !originalIds.has(id)) : [];
-    const cursor = `${fingerprint}:${primaryIds.join(',')}|${tailIds.join(',')}`;
+
     const seen = new Set();
     const offlineCache = new Map();
     let selected;
@@ -792,6 +807,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           !(control?.preference&&found.releaseState==='airing'&&matchesPreferredGroup(candidate,control.preference.group))&&
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)==='unknown' : preview.shokoPreview !== 'exact')) {
         const missed=await priorMiss?.(preview);
+        if(sampleSweep && !resumingReservation && !missed && cleanPackSample(preview) && !candidateGroup &&
+           (!sampleId||compareReleases(candidate,currentById.get(sampleId),{preferSeasonPack})<0)){
+          sampleId=candidateId(candidate);
+        }
         const comparable=uncertainSelection && assessRelease(candidate).resolution===assessRelease(uncertainSelection.candidate).resolution &&
           preview.episodeIds.length===uncertainSelection.preview.episodeIds.length &&
           preview.episodeIds.every(id=>uncertainSelection.preview.episodeIds.includes(id));
@@ -838,6 +857,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
             if(!missed)ranked={candidate,preview,index,rank,missed};
             continue;
           }
+          if (ranked.rank===0 && !missed && cleanPackSample(preview)){
+            ranked={candidate,preview,index,rank,missed};
+            continue;
+          }
           if (!fullRegistration(preview) && (compareReleaseRecognitionTier(ranked.candidate,candidate)<0 ||
               (rank===1 && !strongerPartialMatch({candidate,preview},ranked)))) continue;
           if (rank < ranked.rank || (rank === ranked.rank &&
@@ -862,6 +885,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return {...held('season_pack_search_pending'),nextCandidateOffset:nextIndex-1,
         nextCandidateFingerprint:fingerprint+':'+resume.join(',')+'|'};
     }
+    const split=sampleId ? primaryIds.indexOf(sampleId) : -1;
+    const sweep=split<0 ? primaryIds.join(',')+'|'+tailIds.join(',') :
+      primaryIds.slice(0,split).join(',')+'|'+primaryIds.slice(split).join(',');
+    const cursor=fingerprint+':'+sweep;
     if (!selected && ranked) {
       selected = ranked;
       nextIndex = ranked.index + 1;
@@ -887,7 +914,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const exhausted = nextIndex >= ordered.length;
       const nextPhaseFingerprint = uncertainPackPhase || !preferShokoPreview ?
         fallbackFingerprint : uncertainPackFingerprint;
-      const nextPhaseCursor = `${nextPhaseFingerprint}:${primaryIds.join(',')}|${tailIds.join(',')}`;
+      const nextPhaseCursor=nextPhaseFingerprint+':'+sweep;
       return { ...held(exhausted ? uncertainPackPhase ?
         'season_pack_uncertain_complete' : 'season_pack_scan_complete' :
         'season_pack_search_pending'),

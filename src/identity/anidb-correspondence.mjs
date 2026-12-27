@@ -81,6 +81,8 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     if (now() - minuteStart >= 60_000) { minuteStart = now(); minuteCalls = 0; }
     if (budget.calls >= maxLookups || budget.remaining() <= 0 ||
         minuteCalls >= 60 || inFlight.size >= 2) {
+      if (budget.calls < maxLookups || budget.remaining() <= 0 || minuteCalls >= 60 || inFlight.size >= 2)
+        budget.interrupted=true;
       budget.exhausted = true;
       return null;
     }
@@ -161,7 +163,15 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     }
     const all = (state) => evidence.every((file) => file.state === state);
     const known = (file) => ['previously_verified', 'likely'].includes(file.state);
-    return { state: all('previously_verified') ? 'previously_verified' :
+    // Advisory ranking only. Distinguish a clean count-limited sample
+    // from an absent checksum, provider outage or elapsed time limit.
+    const hits=evidence.filter(f=>f.state==='likely');
+    const sampled=!budget.interrupted && budget.calls===maxLookups && hits.length>=8 &&
+      hits.length<files.length && evidence.every(f=>f.state==='likely'||f.reason==='lookup_budget_exhausted') &&
+      new Set(hits.map(f=>f.anidbFileId)).size===hits.length &&
+      files.every(f=>f.episodeIds.length===1) && new Set(files.map(f=>f.episodeIds[0])).size===files.length &&
+      new Set(files.map(f=>advertisedCrc(f.name))).size===files.length;
+    return { ...(sampled?{sampledPackLength:files.length,examinedMatches:hits.length}:{}),state: all('previously_verified') ? 'previously_verified' :
       evidence.every(known) ? 'likely' : evidence.some(known) ? 'partial' :
         all('filename_prediction') ? 'filename_prediction' : 'unknown', files: evidence };
   };
