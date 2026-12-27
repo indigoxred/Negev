@@ -808,3 +808,21 @@ test('completed season keeps empty alias buckets only within the same populated 
  clock+=20_000;await run(13);assert.ok(reads>first);
  const before=reads;clock+=310_000;await run(12);assert.equal(reads,before+first);
 });
+
+for (const [caseName,count,id] of [['different request',1,13],['full worker window',25,12],['empty page',0,12]]) {
+ test('movie discovery does not borrow interactive results for '+caseName,async()=>{
+   const calls=[];
+   const discover=createRequestCandidateDiscovery({
+     readRequest:id=>({...request,id,kind:'movie'}),
+     loadDetail:async()=>({...detail,kind:'movie',format:'Movie'}),
+     pause:async()=>{},searchReleases:async({limit=25})=>{
+       calls.push(limit);
+       return {state:'candidates',items:Array.from({length:count},(_,i)=>({
+         guid:'movie'+i,title:'Canonical Anime 1080p',indexerId:1,seeders:37,evidence:'unverified'}))};
+     }});
+   await discover({requestId:12,interactive:true});
+   const initial=calls.length;
+   await discover({requestId:id});
+   assert.ok(initial>0 && calls.slice(initial).includes(25));
+ });
+}

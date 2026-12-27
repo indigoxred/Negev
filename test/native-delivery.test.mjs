@@ -81,6 +81,10 @@ test('restart after Shoko move keeps the claim without a new download or playbac
       details:[1,attemptId,null,null,1002]});
     assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).comparison,undefined);
     decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
+      details:[1,attemptId,null,null,1002,0,1,1080,5,37,2,0]});
+    assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).comparison,
+      'Auto chose 1 episode, 1080p, BD, 37 reported seeders, registration unknown.');
+    decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
       details:[1,attemptId,null,null,1002,12,1,1080,5,92,2,0,1,1080,5,14,2,0]});
     const {comparison}=progress.read(requestId,{availableEpisodeIds:[]});
     assert.match(comparison,/92 reported seeders.*registration unknown.*14 reported seeders.*based on reported seeders/);
