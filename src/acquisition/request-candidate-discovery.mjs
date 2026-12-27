@@ -60,6 +60,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     const detail = exact ?? await collectAniDbDetail({ anidbId,
       loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
+    if (detail.state === 'busy') return held('metadata_reader_busy');
     if (detail.state !== 'details') return held('detail_unavailable');
     if (detail.kind !== request.kind) return held('identity_changed');
     if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');

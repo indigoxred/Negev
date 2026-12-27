@@ -2031,3 +2031,18 @@ test('busy metadata during preview preserves the page and stops inspecting other
   assert.equal((await process({requestId:4})).reason,'release_preflight_unavailable');
   assert.ok(reads.length>2);
 });
+
+test('final title check defers a busy reader without submitting or widening the choice',async()=>{
+  for(const [state,reason] of [['busy','metadata_reader_busy'],['unavailable','detail_unavailable']]){
+    let reads=0;
+    const process=createAcquisitionRequestProcessor({
+      readRequest:()=>request,
+      loadDetail:async()=>{reads++;return {state}},
+      discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,items:[candidate(1)]}),
+      previewCandidate:async()=>preflight,submitCandidate:async()=>assert.fail('unchecked title')});
+    const result=await process({requestId:4});
+    assert.equal(reads,1);
+    assert.equal(result.reason,reason);
+    assert.equal(result.nextCandidateOffset,undefined);
+  }
+});

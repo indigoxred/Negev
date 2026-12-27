@@ -80,6 +80,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
     const request = requests.getRequest(requestId);
     if (request?.status !== 'held') return held('request_missing');
     const detail = await loadDetail({ anidbId: request.anidbId });
+    if (detail?.state === 'busy') return held('metadata_reader_busy');
     if (!isCompleteAniDbDetail(detail, request.anidbId) || typeof detail.restricted !== 'boolean') {
       return held('detail_unavailable');
     }

@@ -208,6 +208,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let detail;
       try { detail = await loadDetail({ anidbId: request.anidbId }); }
       catch (error) { return heldAfter(error, 'detail_unavailable'); }
+      if (detail?.state === 'busy') return held('metadata_reader_busy');
       if (!isCompleteAniDbDetail(detail, request.anidbId)) return held('detail_unavailable');
       excluded = new Set(futureOnlyExcludedTargets(control, detail, request.episodeIds, today()));
     }
@@ -975,6 +976,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     let detail;
     try { detail = await loadDetail({ anidbId: request.anidbId, request }); }
     catch (error) { return heldAfter(error, 'detail_unavailable'); }
+    if (detail?.state === 'busy') return held('metadata_reader_busy');
     if (!(isCompleteAniDbDetail(detail, request.anidbId) || hasExactRegularTarget(detail, request)) ||
         detail.kind !== request.kind || typeof detail.restricted !== 'boolean') {
       return held('detail_unavailable');

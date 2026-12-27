@@ -431,6 +431,7 @@ test('does not search for missing, changed, restricted or incomplete identity', 
     [request, { ...detail, restricted: null }, 'restricted_or_unverified'],
     [request, { ...detail, episodes: [{ ...detail.episodes[0], id: 9999 }] }, 'target_missing'],
     [request, { state: 'detail_pending', anidbId: 1234 }, 'detail_unavailable'],
+    [request, { state: 'busy' }, 'metadata_reader_busy'],
   ]) {
     let searches = 0;
     const discover = createRequestCandidateDiscovery({ readRequest: () => existing,
