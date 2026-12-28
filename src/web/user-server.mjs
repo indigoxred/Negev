@@ -145,6 +145,7 @@ try {
     shokoApiKey, ownershipGate: acquisitionOwnershipGate });
   if (config.acquisitionRuntime && prowlarr) {
     releaseFeedLedger = openReleaseFeedLedger(config.dbPath, {
+      providerScope: prowlarr.baseUrl,
       aliasesForId: service.cachedReleaseAliases,
       onWake: (id, notification) => service.wakeReleaseRequest(id, notification) });
     releaseFeedScheduler = createReleaseFeedScheduler({

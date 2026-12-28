@@ -1,3 +1,4 @@
+import {createReleaseFeedScheduler} from '../src/acquisition/release-feed-scheduler.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +28,19 @@ test('seeds existing feed, wakes only a matching waiting request, and survives r
       (2,'held','no_release_candidates',9000000),
       (3,'held','no_release_candidates',9000000);`);
     db.close();
+    async function poll(nowMs, scope='provider-A'){
+      const ledger=openReleaseFeedLedger(dbPath,{providerScope:scope}),calls=[],timers=[];
+      const scheduler=createReleaseFeedScheduler({feedLedger:ledger,indexerIds:[5,6],now:()=>nowMs,
+        readFeed:async id=>{calls.push(id);return {state:'unavailable',retryAfterMs:id===5?7200000:0}},
+        setTimer:fn=>timers.push(fn),clearTimer:()=>{}});
+      try{scheduler.start();await timers.shift()();return calls}
+      finally{scheduler.stop();ledger.close()}
+    }
+    assert.deepEqual(await poll(60000),[5,6]);
+    assert.deepEqual(await poll(2000),[6]);
+    assert.deepEqual(await poll(121000),[6]);
+    assert.deepEqual(await poll(121000,'provider-B'),[5,6]);
+    assert.deepEqual(await poll(7260000),[5,6]);
     const first = openReleaseFeedLedger(dbPath);
     const old = { guid: 'https://nyaa.si/view/1', title: 'Example Anime 01',
       indexerId: 5, publishedMs: 1_000 };

@@ -15,17 +15,23 @@ const matchesTitle = (title, release) => {
 
 // Matching descriptors enter ordinary selection. Feed evidence alone cannot start
 // a torrent, change an import, or revive a suspended/cancelled request.
-export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake = () => {} } = {}) {
+export function openReleaseFeedLedger(dbPath, { providerScope = "default", aliasesForId = () => [], onWake = () => {} } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:' ||
       typeof aliasesForId !== 'function' || typeof onWake !== 'function') {
     throw new TypeError('Durable feed ledger path required');
   }
+  const providerKey=hashGuid(String(providerScope));
   const db = new DatabaseSync(dbPath, { timeout: 5_000 });
   try {
     db.exec('PRAGMA journal_mode=WAL');
     db.exec(`CREATE TABLE IF NOT EXISTS rss_feed_state (
       indexer_id INTEGER PRIMARY KEY CHECK(indexer_id>0),
       last_success_ms INTEGER NOT NULL CHECK(last_success_ms>=0)) STRICT;
+      CREATE TABLE IF NOT EXISTS rss_retry_deadlines (
+        provider TEXT NOT NULL,indexer_id INTEGER NOT NULL CHECK(indexer_id>0),
+        observed_ms INTEGER NOT NULL,until_ms INTEGER NOT NULL,
+        PRIMARY KEY(provider,indexer_id),
+        CHECK(until_ms>observed_ms AND until_ms-observed_ms<=86400000)) STRICT;
       CREATE TABLE IF NOT EXISTS rss_seen (
       indexer_id INTEGER NOT NULL CHECK(indexer_id>0),
       guid_hash TEXT NOT NULL CHECK(length(guid_hash)=64),
@@ -119,6 +125,16 @@ export function openReleaseFeedLedger(dbPath, { aliasesForId = () => [], onWake 
   };
 
   return {
+    retryUntil(indexerId,nowMs){
+      const row=db.prepare('SELECT until_ms,observed_ms FROM rss_retry_deadlines WHERE provider=? AND indexer_id=?').get(providerKey,indexerId);
+      if(!row || row.until_ms<=nowMs)return 0;
+      // A reversed clock must not turn a short delay into an unbounded wait.
+      return Math.min(row.until_ms,nowMs+(row.until_ms-row.observed_ms));
+    },
+    rememberRetry(indexerId,nowMs,delayMs){
+      db.prepare('DELETE FROM rss_retry_deadlines WHERE until_ms<=?').run(nowMs);
+      db.prepare('INSERT OR REPLACE INTO rss_retry_deadlines VALUES (?,?,?,?)').run(providerKey,indexerId,nowMs,nowMs+delayMs);
+    },
     getPollIntervalMs({ nowMs = Date.now() } = {}) {
       if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
         throw new TypeError('Invalid feed clock');

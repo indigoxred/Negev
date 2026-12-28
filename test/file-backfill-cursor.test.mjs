@@ -447,3 +447,21 @@ test('a later burst of lower file IDs cannot displace the oldest pending arrival
  assert.equal(take(202),1);
  assert.equal(take(203),2);
 }));
+
+for(const lane of ['ordinary','due'])test('confirmation during '+lane+' survives a stale miss and reopen',async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-confirm-')),dbPath=path.join(dir,'state.sqlite');
+ let cursor=openFileBackfillCursor(dbPath);
+ try{
+  cursor.prioritizeFile({fileId:51,observedMs:100});
+  const empty={listFileHintIds:()=>[]};
+  const early=cursor.claim({inventory:empty,nowMs:101});
+  cursor.record({claim:early,outcomes:[{fileId:51,state:'unknown'}],nowMs:102});
+  const t=lane==='ordinary'?104:60109;
+  const claim=cursor.claim({inventory:lane==='ordinary'?{listFileHintIds:()=>[51]}:empty,nowMs:t});
+  assert.deepEqual(claim.fileIds,[51]);
+  assert.equal(cursor.confirmRecentFile({fileId:51,nowMs:t+1}).state,'queued');
+  cursor.close();cursor=openFileBackfillCursor(dbPath);
+  cursor.record({claim,outcomes:[{fileId:51,state:'unknown'}],nowMs:t+2});
+  assert.deepEqual(cursor.claim({inventory:empty,nowMs:t+3}).fileIds,[51]);
+ }finally{cursor.close();await rm(dir,{recursive:true,force:true})}
+});

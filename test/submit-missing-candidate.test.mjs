@@ -965,9 +965,10 @@ test('final submission vetoes contrary registry evidence before any torrent muta
   });
 });
 
-test('a mixed-season preflight is re-derived after reopening the ledger', async () => {
+for(const prefix of ['', '[Team] ', '3x01 ', 'S03P2 ', 'NCOP ', 'PV01 ', 'suffix']){
+test('a mixed-season preflight is re-derived after reopening the ledger '+prefix, async () => {
   const { encode } = await import('./helpers/stopped-pack.mjs');
-  const names = ['Season 1/Example S01E01.mkv', 'Season 1/Example S01E02.mkv',
+  const names = ['Season 1/'+(prefix==='suffix'?'Example S01E01 3x02':prefix+'Example S01E01')+'.mkv', 'Season 1/Example S01E02.mkv',
     'Season 2/Example S02E01.mkv', 'Season 2/Example S02E02.mkv', 'Specials/Example S00E01.mkv'];
   const metainfo = { name: 'Example', files: names.map(name => ({ length: 1000, path: name.split('/') })),
     'piece length': 16384, pieces: Buffer.alloc(20, 97) };
@@ -980,7 +981,7 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
   const bonusOptions = { readBonusOwnership: async () => ({ state: 'missing' }),
     readVideoExtensions: async () => ({ state: 'extensions', values: ['.mkv'] }) };
   const offline = wrong => async ({ filename }) => {
-    const id = filename.includes('S00') ? 1023 : filename.endsWith('E01.mkv') ? 1001 : 1002;
+    const id = filename.includes('S00') ? 1023 : filename.includes('E01') ? 1001 : 1002;
     const animeId = wrong ? 43 : 42;
     return { status: 200, release: { ProviderName: 'Offline Importer', IsCorrupted: false,
       OriginalFilename: filename, ID: `offline://${animeId}-${id}`,
@@ -1017,7 +1018,9 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
       readRelatedTitles: related, offlineLookup: offline(false), ...bonusOptions,
       prepare: async () => ({ state: 'prepared_stopped', files: live, version: 'v1',
         expected: { hash: original.hash }, totalBytes: 5000 }) });
-    assert.equal(preview.state, 'preflight', JSON.stringify(preview));
+    const conflict=prefix!=='' && prefix!=='[Team] ';
+    if(conflict)assert.equal(preview.state,'held');
+    else assert.equal(preview.state, 'preflight', JSON.stringify(preview));
     const ledger = openAcquisitionLedger(dbPath);
     try {
       const run = (descriptor, wrong, submission = {}) => submitMissingCandidate({
@@ -1028,6 +1031,11 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
         plannedFiles: preview.files, episodeIds: preview.episodeIds, readRelatedTitles: related,
         offlineLookup: offline(wrong), ...bonusOptions, ...submission,
       });
+      if(conflict){
+        const held=await run(original,false,{expectedHash:original.hash,searchQuery:'Example',episodeIds:[1001,1002],
+          plannedFiles:live.slice(0,2).map((x,i)=>({name:x.name,size:x.size,episodeIds:[1001+i]}))});
+        assert.equal(held.state,'held');assert.equal(added,0);return;
+      }
       assert.equal((await run(original, true)).reason, 'shoko_preview_wrong_identity');
       assert.equal((await run(changed, false)).reason, 'preflight_torrent_changed');
       const staleBonus = { ...ledger, getRecordedBonusPlan: () => ({ state: 'planned',
@@ -1047,6 +1055,7 @@ test('a mixed-season preflight is re-derived after reopening the ledger', async 
     } finally { ledger.close(); }
   });
 });
+}
 
 for (const scenario of ['shared alias', 'clear alias', 'mixed residual','watch singleton']) test(`a registered season pack requires fresh proof on final stopped add (${scenario})`, async () => {
   for (const completeProof of [false, true]) {
