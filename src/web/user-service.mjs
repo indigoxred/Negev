@@ -1,3 +1,4 @@
+import {weeklyCoordinates} from './weekly-coordinates.mjs';
 import {paceListingSearch,measurePredictions} from '../acquisition/discovery-budget.mjs';
 import { createSeasonReleaseReader } from '../catalogue/season-release-evidence.mjs';
 import { collectReplacementAbsence } from '../acquisition/collect-replacement-absence.mjs';
@@ -1292,9 +1293,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         const present = new Map();
         const episodeStatus=item=>{
           const roster=rawLibraryCardIndex(item.anidbId)?.regularEpisodes??[];
-          const matches=roster.filter(e=>Number(e.number)===Number(item.episodeNumber));
-          if(matches.length!==1)return {};
-          const id=matches[0].id;
+          const id=weeklyCoordinates(roster,new Set([Number(item.episodeNumber)])).values().next().value;
+          if(!id)return {};
           return {requested:scheduled.has(item.anidbId+':'+id),
             playable:durableIds(item.anidbId).has(id)};
         };
@@ -1527,7 +1527,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             title, file: acquisitionProofs.get(episode.id) ?? file }) };
         }) };
       },
-      readVisiblePresence(anidbId, view) {
+      readVisiblePresence(anidbId, view, weekly) {
         const durable = view === 'airing';
         const reviews=new Map();
         const ids = durable ? durableIds(anidbId)
@@ -1537,14 +1537,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           verifiedEpisodeCount: ids.size,
           regularCoverage: index ? cachedRegularCoverage({index,verifiedIds:ids,asOf:today()}) : undefined};
         if (durable) {
-          const roster = index?.regularEpisodes ?? [];
-          const unique = new Map();
-          for (const ep of roster) {
-            const n = Number(ep.number);
-            unique.set(n, unique.has(n) ? null : ep.id);
-          }
-          presence.playableNumbers = [...unique].filter(([n,id]) =>
-            Number.isSafeInteger(n) && ids.has(id)).map(([n])=>n).slice(0,1000);
+          const roster = rawLibraryCardIndex(anidbId)?.regularEpisodes ?? [];
+          presence.playableNumbers = [...weeklyCoordinates(roster,weekly)]
+            .filter(([,id])=>ids.has(id)).map(([n])=>n).slice(0,1000);
         }
         if (view === 'title') presence.revision = presenceDigest([[...ids].sort((a,b)=>a-b),
           today(),index?.episodeCount,index?.regularEpisodes,index?.numberedRoster,

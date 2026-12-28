@@ -1052,10 +1052,11 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
   app.get('/api/catalogue/visible', { preHandler: requireUser,
     config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
   async (request, reply) => {
-    const { ids, view } = request.query;
+    const { ids, view, weekly } = request.query;
     if (typeof ids !== 'string' || ids.length > 263 ||
         !['discover','airing','title'].includes(view) ||
-        Object.keys(request.query).length !== 2) {
+        (weekly!==undefined && (view!=='airing'||typeof weekly!=='string'||weekly.length>1007)) ||
+        Object.keys(request.query).length !== (weekly===undefined?2:3)) {
       return reply.code(400).send({error:'Invalid visible titles'});
     }
     const list = ids.split(',');
@@ -1064,7 +1065,11 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       return reply.code(400).send({error:'Invalid visible titles'});
     }
     if (!readVisiblePresence) return reply.code(503).send({error:'Availability unavailable'});
-    return { items: list.map(id => readVisiblePresence(Number(id), view)) };
+    const wanted=weekly?.split(',')??[];
+    if(wanted.length>48 || wanted.some(pair=>!/^([1-9]\d{0,9})\.[1-9]\d{0,8}$/.test(pair) ||
+        !list.includes(pair.split('.')[0])))return reply.code(400).send({error:'Invalid weekly coordinates'});
+    return { items: list.map(id => readVisiblePresence(Number(id), view,
+      weekly===undefined?undefined:new Set(wanted.filter(pair=>pair.startsWith(id+'.')).map(pair=>Number(pair.split('.')[1]))))) };
   });
   app.get('/api/catalogue/:id/presence', { preHandler: requireUser,
     config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },

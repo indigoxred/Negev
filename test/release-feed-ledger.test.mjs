@@ -127,12 +127,12 @@ test('a new feed release reaches matching watch 501 without reviving closed or s
    CREATE TABLE acquisition_request_suspensions(request_id INTEGER);
    CREATE TABLE acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,reason TEXT,next_due_ms INTEGER);`);
   const insert=db.prepare("INSERT INTO requests VALUES (?, ?, ?, 'held',NULL,1,0)");
-  for(let i=1;i<=502;i++)insert.run(i,i===501?'Target Anime':'Other Anime',i);
+  for(let i=1;i<=502;i++)insert.run(i,i===501?'Pluto':'Other Anime',i);
   db.prepare('INSERT INTO acquisition_request_suspensions VALUES (?)').run(502);
   db.close();const wakes=[];
   feed=openReleaseFeedLedger(dbPath,{onWake:id=>wakes.push(id)});
   feed.accept({indexerId:5,items:[],nowMs:1000});
-  feed.accept({indexerId:5,items:[{indexerId:5,guid:'later',title:'Target Anime 01',publishedMs:2000}],nowMs:2000});
+  feed.accept({indexerId:5,items:[{indexerId:5,guid:'later',title:'[Team] Pluto - 01 [1080p]',publishedMs:2000}],nowMs:2000});
   feed.close();feed=openReleaseFeedLedger(dbPath,{onWake:id=>wakes.push(id)});
   feed.drainPendingWatches();
   assert.deepEqual(wakes,[501]);
@@ -165,4 +165,37 @@ test('only the undelivered closed finale wakes, and a queued descriptor survives
    assert.equal(requests.takeFeedCandidates(1,13000)[0].proxyDescriptor.link,'test');
    for(let id=1;id<=4;id++)assert.deepEqual(requests.takeFeedCandidates(id,13001),[]);
  }finally{if(db?.isOpen)db.close();feed?.close();requests.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('short subscribed shows only wake on the complete leading name or a trusted alias',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-short-')),file=path.join(dir,'state.sqlite');
+ const requests=openRequestLedger(file);
+ let feed;
+ try{
+  const db=new DatabaseSync(file);
+  db.exec("CREATE TABLE acquisition_request_suspensions(request_id INTEGER); CREATE TABLE acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,reason TEXT,next_due_ms INTEGER,scan_targets_json TEXT)");
+  const titles=['Nana','Pluto','86','らんま','Another Name','Nanana','K-On!'];
+  for(const [i,title] of titles.entries()){
+    const {requestId}=requests.submit({requesterId:1,requestKey:'short'+i,nowMs:1,
+      intent:{state:'ready',kind:'series',anidbId:100+i,title,monitorFuture:true,episodeIds:[1001+i]}});
+    requests.updateReleasePreference(requestId,0,{group:'Team',strict:true,audio:'japanese',resolution:1080,knownEpisodeIds:[1001+i],createdMs:2},2);
+    db.prepare("INSERT INTO acquisition_request_checks VALUES (?,'held','no_safe_release',900000,NULL)").run(requestId);
+  }
+  db.close();
+  feed=openReleaseFeedLedger(file);feed.accept({indexerId:5,items:[],nowMs:10000});feed.close();
+  const ids=[];
+  feed=openReleaseFeedLedger(file,{aliasesForId:id=>id===104?['星空']:[],onWake:id=>ids.push(id)});
+  let seq=0;
+  function check(label,expected,team='Team',quality=1080){
+    const item={indexerId:5,guid:'short'+(++seq),title:'['+team+'] '+label+' ['+quality+'p]',publishedMs:10500};
+    feed.accept({indexerId:5,items:[item],nowMs:11000+seq});
+    feed.accept({indexerId:5,items:[item],nowMs:11000+seq});
+    assert.deepEqual(ids.splice(0),expected,label);
+  }
+  for(const name of ['Nana World','Other Nana','Nana Part 2','Nana S02','Nana 2nd Cour','Nana II','Nana 2','1986','Other - 86','Other (1986)','らんまん'])check(name+' - 03',[]);
+  for(const name of ['03.5','1080 WEB-DL','- 03 (2×04)','- 03 (2nd Season)','- 03 (2nd Cour)','- 03 - Preview'])check('Nana '+name,[]);
+  for(const suffix of ['NCOP','S02E07','- E04','OVA','+ 04','PV01','[E04]'])check('Nana - 03 '+suffix,[]);
+  check('Nana - 03',[],'Wrong');check('Pluto - 03',[],'Team',720);
+  for(const [i,name] of ['Nana','Pluto','86','らんま','星空','Nanana','K-ON!'].entries())check(name+' - 03',[i+1]);
+ }finally{feed?.close();requests.close();await rm(dir,{recursive:true,force:true})}
 });
