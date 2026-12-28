@@ -1,3 +1,4 @@
+import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -159,6 +160,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         delete result._previewIdentityRevision;
         delete result._packSubsetRevision;
         delete result._manifestPolicyRevision;
+        if (reusedRegistration(result.correspondence?.files)) {
+          result.correspondence = {state:'unknown',files:[]};
+        }
         return result;
       } catch { return null; }
     },
