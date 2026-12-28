@@ -340,8 +340,13 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
   let scope,broadcast,busy=false;
   const independent=async budget=>{
     if(!completed)return false;
+    const bounded=read=>typeof read!=='function'?undefined:async input=>{
+      const result=await budget.read(()=>read(input));
+      if(result?.state==='busy'||result?.readerBusy===true)busy=true;
+      return result;
+    };
     scope??=await verifyAbsoluteNumberingScope({anidbId:request.anidbId,offset,related,
-      readRelatedTitles,loadDetail,successor:detail,
+      readRelatedTitles:bounded(readRelatedTitles),loadDetail:bounded(loadDetail),successor:detail,
       family:(prior,edge)=>{
         const stripYear=title=>key(title.replace(/\s+\((?:19|20)\d{2}\)$/,''));
         if(stripYear(prior.title)!==base||stripYear(edge.title)!==base)return false;
@@ -350,6 +355,8 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
           return names && !names.has(key(folder));
         }catch{return false;}
       }});
+    if(budget.expired)return false;
+    if(busy)return 'busy';
     if(scope.state==='scope_confirmed')return true;
     if(typeof readRelatedTitles?.broadcast!=='function')return false;
     broadcast??=await broadcastScope({read:async path=>{

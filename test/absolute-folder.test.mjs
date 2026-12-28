@@ -119,6 +119,20 @@ for(const anchored of [true,false,"broadcast"])test('a complete distinct absolut
  }
  assert.equal((await previewRequestCandidate({...args,...conflict})).state,'held');
  if(anchored==='broadcast'){
+   for(const slow of ['loadDetail','readRelatedTitles']){
+     let slowReads=0;
+     const override=async input=>{
+       if(input.anidbId!==42){slowReads++;await new Promise(r=>setTimeout(r,85));}
+       return deep[slow](input);
+     };
+     const late=await previewRequestCandidate({...args,...deep,[slow]:override,maxFilenamePreviewMs:45,offlineLookup:undefined});
+     assert.equal(late.state,'held');
+     assert.equal(late.readerBusy===true,false);
+     await new Promise(r=>setTimeout(r,90));
+     assert.equal(slowReads,1,slow);
+     const denied=await previewRequestCandidate({...args,...deep,[slow]:input=>input.anidbId===42?deep[slow](input):{state:'busy'}});
+     assert.equal(denied.readerBusy,true,slow);
+   }
    const series=Array.from({length:46},(_,i)=>{
      const n=i+1,aid=n<=20?40:n<=42?41:42,local=n<=20?n:n<=42?n-20:n-42;
      return {ID:5000+n,ShowID:7,EpisodeNumber:local,SeasonNumber:aid-39,IsHidden:false,
