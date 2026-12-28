@@ -1,5 +1,23 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+// Only a complete short show stem followed by one explicit episode can
+// supply a hint. The caller matching a watch also compares the exact stem.
+const stemKey=text=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
+export function shortFeedEpisode(release,expected){
+  const clean=release.normalize('NFKC').trim().replace(/\[[a-f0-9]{8}\]|\[(?:19|20)\d{2}-\d{2}-\d{2}\]/gi,' ');
+  const name=clean.replace(/^(?:\[[^\]]{1,80}\]\s*)+/u,'');
+  const split=/^(.{1,80}?)\s+(?:[-–—]\s+|s0*1e|e(?:p(?:isode)?)?[ ._-]*)?(0*[1-9]\d{0,3})(?:v\d+)?(?=$|\s|[.\[(])/iu.exec(name);
+  if(!split)return;
+  const stem=stemKey(split[1]);
+  if(!stem || stem.length>=6 || expected!==undefined && stem!==stemKey(expected) ||
+     /^(?:19|20)\d{2}$/.test(split[2]))return;
+  const rest=clean.slice(0,clean.length-name.length)+' '+name.slice(split[0].length);
+  if(/^\s*[-–—~+&,/]\s*\d/.test(name.slice(split[0].length)) ||
+     /\b(?:s(?:eason)?|part|cour|e(?:p(?:isode)?)?)[ ._-]*\d|\b\d{1,2}x\d/i.test(rest) ||
+     /\b(?:ncop|nced|op|ed|pv|ova|oad|special|trailer|recap|batch|complete|pack)(?:\d+)?(?:v\d+)?\b/i.test(rest))return;
+  return Number(split[2]);
+}
+
 // Episode coordinates here only request metadata; they never establish file identity.
 export function observedReleaseEpisodes(titles = []) {
   if (!Array.isArray(titles) || titles.length > 32) return [];
@@ -13,6 +31,8 @@ export function observedReleaseEpisodes(titles = []) {
     const seasons=[...clean.matchAll(/\b(?:s(?:eason)?[ ._-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
       .map(m=>Number(m[1]??m[2]));
     if(seasons.includes(0)||new Set(seasons).size>1)continue;
+    const short=shortFeedEpisode(title);
+    if(short!==undefined){numbers.add(short);continue}
     const label=clean.replace(/\b(?:s(?:eason)?|part|cour)[ ._-]*\d{1,2}(?=\s+[-–]\s+)/gi,' ');
     if(/\d(?:v\d+)?\s*[-–~+&,/]\s*(?:s\d+)?(?:ep?)?\d/i.test(label))continue;
     const matches=[...label.matchAll(/(?:\bS\d{1,2}E|\s[-–]\s)(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi)];

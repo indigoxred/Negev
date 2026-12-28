@@ -134,11 +134,17 @@ export function createVisibleRefresh({state, api, browse, search, detail, epochs
       const nodes = visibleCards(document.querySelectorAll(view === 'airing'
         ? '#airing-season-list .tracked-title, #airing-list .tracked-title'
         : '#season-list .tracked-title, #results .tracked-title'), window.innerHeight, Infinity);
-      const ids = nextCards([...new Set(nodes.map(n => Number(n.dataset.anidbId)).filter(Boolean))],24);
+      const turn=view==='airing'?nextCards(nodes,24):nodes;
+      const titles=[...new Set(turn.map(n=>Number(n.dataset.anidbId)).filter(Boolean))];
+      const ids=view==='airing'?titles:nextCards(titles,24);
       if (!ids.length) return;
-      const page = await read('/api/catalogue/visible?view='+view+'&ids='+ids.join(','));
+      const weekly = view==='airing' ? [...new Set(turn.filter(n=>ids.includes(Number(n.dataset.anidbId)) &&
+        /^[1-9]\d{0,8}$/.test(n.dataset.weeklyNumber)).map(n=>n.dataset.anidbId+'.'+n.dataset.weeklyNumber))] : [];
+      const page = await read('/api/catalogue/visible?view='+view+'&ids='+ids.join(',')+
+        (weekly.length?'&weekly='+weekly.join(','):''));
+
       if (!current()) return;
-      for (const node of nodes) {
+      for (const node of turn) {
         const id = Number(node.dataset.anidbId);
         const entry = page.items.find(x => x.anidbId === id);
         if (!node.isConnected || !entry || !node.querySelector('a, button')) continue;

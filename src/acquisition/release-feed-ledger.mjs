@@ -1,3 +1,4 @@
+import {shortFeedEpisode} from './release-wake.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
 import {currentRequestCompletionSql} from '../requests/request-check-scope.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +11,8 @@ const normalized = (value) => value.normalize('NFKD').toLowerCase()
 const matchesTitle = (title, release) => {
   const target = normalized(title);
   const found = normalized(release);
-  return target.length >= 6 && (` ${found} `).includes(` ${target} `);
+  if(target.length<6)return shortFeedEpisode(release,title)!==undefined;
+  return (` ${found} `).includes(` ${target} `);
 };
 
 // Matching descriptors enter ordinary selection. Feed evidence alone cannot start

@@ -25,7 +25,7 @@ async function fixture(run) {
  readPoster:async()=>({state:'image',type:'image/jpeg',bytes:Buffer.from('SECRET-image')}),readPosterTitle:async()=>2,
  getTitleCheck:async()=>({state:'done',generation:1,totalCount:1,checkedCount:1,recentAvailableCount:1}),observePublicTarget:async()=>({state:'available'}),releaseSelection:selection};
  options.releasePreviews={selection,access:(previewId,userId)=>previewId==='synthetic-preview'&&userId===7?1:null,readRequest:id=>items[id-1],command:(_previewId,_userId,body)=>selection.inspect(1,body.token)};
- options.readVisiblePresence=anidbId=>({anidbId,presence:{state:'in_library',verifiedEpisodeCount:1}});
+ options.readVisiblePresence=(anidbId,view,weekly)=>({anidbId,presence:{state:'in_library',verifiedEpisodeCount:1,...(weekly?{playableNumbers:[...weekly]}:{})}});
  const app=await buildUserApp(options);
  try {const login=await app.inject({method:'POST',url:'/api/login',headers:{origin},payload:{username:'Viewer',password:'long-passphrase'}});const cookie=login.headers['set-cookie'].split(';')[0];const session=await app.inject({url:'/api/session',headers:{cookie}});await run({app,headers:{cookie,origin,'x-negev-csrf':session.json().csrfToken},classes,selection,options,gate,submissions,items,allow:value=>{allowed=value},revoke:()=>{valid=false}});}finally{await app.close();}
 }
@@ -215,6 +215,11 @@ test('visible coverage is bounded, private and subject to current account classi
   assert.equal((await app.inject({url})).statusCode,401);
   for(const ids of ['0','1,1','2147483648','1,2,x',Array.from({length:25},(_,i)=>i+1).join(',')])
     assert.equal((await app.inject({url:'/api/catalogue/visible?view=discover&ids='+ids,headers})).statusCode,400);
+  const weekly='/api/catalogue/visible?view=airing&ids=1,2&weekly=';
+  const exact=await app.inject({url:weekly+'1.1500,2.777,1.1500',headers});
+  assert.deepEqual(exact.json().items.map(x=>x.presence.playableNumbers),[[1500]]);
+  for(const invalid of ['1.0','1.NaN','3.1',Array(49).fill('1.11').join(',')])
+    assert.equal((await app.inject({url:weekly+invalid,headers})).statusCode,400);
   const visible=await app.inject({url,headers});
   assert.equal(visible.statusCode,200);
   assert.equal(visible.headers['cache-control'],'no-store');
