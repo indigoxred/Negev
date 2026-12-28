@@ -239,7 +239,11 @@ export function retainResidualSingles(items, ordered, window, titleMatches, inde
   if(continuationTitle)for(const item of ordered){
     const pos=continuationTitle('',window.titles,item.title);
     if(!pos || pos.end!==pos.episode || !assessRelease(item).eligible)continue;
-    const key=pos.season+':'+pos.episode;
+    // A Part, Cour, Season or compact Sxx label may correspond to a
+    // different installment. Keep at most one per explicit form only
+    // for missing local coordinates, without trusting it as evidence.
+    const form=local.has(pos.episode)&&pos.season===2?pos.qualifier??'compact':'';
+    const key=pos.season+':'+pos.episode+':'+form;
     if(alternatives.has(key)){
       if(outside.has(pos.episode) && !item.targetedEpisode)redundant.add(item);
       continue;

@@ -146,7 +146,8 @@ function numberedLabel(text) {
   if(dotted && metadata(dotted[2]))text=dotted[1];
   const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:s(0?[12])e|(?:(2nd[ ._-]+(?:part|cour|season)|(?:part|cour|season)[ ._-]*0?2)[ ._-]+)?(?:e(?:p(?:isode)?)?[ ._-]*)?)(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
   if(!m||!+m[4]||m[5]&&+m[5]<=+m[4]||[...m[6].matchAll(/\[([^\]]+)\]/g)].some(x=>!metadata(x[1].replace(/^BD(?=\d{3,4}p)/i,"BD "))))return;
-  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:m[3]?2:Number(m[2]??0)};
+  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),
+    qualifier:m[3]?.match(/part|cour|season/i)?.[0].toLowerCase(),season:m[3]?2:Number(m[2]??0)};
 }
 const second=/^(.+?)(?:\s+\(((?:19|20)\d{2})\)|[ :.-]+(?:(?:Season|Part|Cour)[ .-]*(?:2|II)|2nd (?:Season|Cour)))$/i;
 export function continuationTitle(title,aliases,label) {
