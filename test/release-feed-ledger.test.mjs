@@ -195,13 +195,13 @@ test('short subscribed shows only wake on the complete leading name or a trusted
   }
   for(const name of ['Another World','This Another Story','Monster Hunter','Monster NCOP','Monster OVA','Initial D Fourth Stage']) check(name+' - 03',[]);
   for(const [stem,id] of [['Northern Skies',11],['Mika',12],['91',13]]){
-    for(const suffix of ['[S03P2]','[Movie]','[S03P2E04]','[BD_Movie]']){
+    for(const suffix of ['[S03P2]','[Movie]','[S03P2E04]','[BD_Movie]','[S03Part2]','[Season3Part2]','[S03Cour2]','[S03EP04]','[MOVIE01]','[Film]']){
       const label=stem+' S02E03 '+suffix;
       check(label,[]);
       assert.deepEqual(observedReleaseEpisodes(['[Team] '+label+' [1080p]']),[]);
     }
     for(const wrong of ['S01E03','S00E03','1x03','0x03','(S01) - 03','[S01] - 03','S01.E03','S01E03v2'])check(stem+' '+wrong,[]);
-    for(const good of ['S02E03','S02E03v2','2x03','2×03','(S02) - 03','[S02] - 03','S02.E03','- 03']){
+    for(const good of ['S02E03 (A Movie Night)','S02E03','S02E03v2','2x03','2×03','(S02) - 03','[S02] - 03','S02.E03','- 03']){
       check(stem+' '+good,[id]);
       assert.deepEqual(observedReleaseEpisodes(['[Team] '+stem+' '+good+' [1080p]']),[3],good);
     }
