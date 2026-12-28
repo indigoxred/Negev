@@ -338,7 +338,22 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     // A file-centric worker may reserve a few other episodes from the same
     // Shoko file before reading it. Each episode keeps its own version and
     // change-event fence; unrelated queue work is not claimed here.
-    claimAssociated({ targets, nowMs, limit = 3 }) {
+    // Snapshot before the existing public read. A failed or partial file
+    // observation must never take a lease or delay the normal direct check.
+    beginFileObservation({anidbId,episodeId}, startedMs) {
+      const row=dueTarget.get(anidbId,episodeId,startedMs);
+      if(row?.priority!==1)return;
+      const changeId=latestChange.get().id, shokoChangeId=latestShokoChange.get().id;
+      const witnessVersion=witnessRevisions.version();
+      return (proof,checkedMs)=>{
+        if(!validProof(proof)||proof.parts||checkedMs<startedMs||checkedMs-startedMs>=leaseMs)return;
+        const [receipt]=this.claimAssociated({targets:[{anidbId,episodeId}],nowMs:checkedMs,expectedVersion:row.version});
+        if(!receipt)return;
+        return this.recordResult({claim:{...receipt,startedMs,changeId,shokoChangeId,witnessVersion},
+          state:'available',checkedMs,proof});
+      };
+    },
+    claimAssociated({ targets, nowMs, limit = 3, expectedVersion }) {
       if (!validTime(nowMs) || !Array.isArray(targets) ||
           targets.length > 100 || !Number.isSafeInteger(limit) ||
           limit < 1 || limit > 3 || targets.some((target) =>
@@ -356,7 +371,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
         for (const target of targets) {
           if (receipts.length >= limit) break;
           const row = dueTarget.get(target.anidbId, target.episodeId, nowMs);
-          if (!row || claim.run(nowMs + leaseMs, target.anidbId,
+          if (!row || (expectedVersion!==undefined && row.version!==expectedVersion) || claim.run(nowMs + leaseMs, target.anidbId,
             target.episodeId, row.version).changes !== 1) continue;
           receipts.push({ state: 'claimed', target: { anidbId: target.anidbId,
             episodeId: target.episodeId }, observedMs: row.observedMs,

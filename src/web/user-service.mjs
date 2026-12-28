@@ -545,7 +545,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return index?.supplementalIds?.includes(episodeId)&&!index.regularIds.includes(episodeId)&&
           !index.specialEpisodes?.some(row=>row.id===episodeId)&&!index.alternateIds?.includes(episodeId);
       },
-      cursor: fileCursor, inventory, proofs: fileProofs, now,
+      cursor: fileCursor, inventory, proofs: fileProofs, directQueue: directAvailability, now,
       maxFilesPerTick: fileBackfillFilesPerTick,
       readCandidate: ({ fileId }) => metadata.run(() =>
         readShokoFileCandidate({ baseUrl: shokoBaseUrl,
