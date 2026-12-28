@@ -55,6 +55,7 @@ export function createPipelineScheduler({ pipeline,
   const submittedRequests = new Set();
   const metadataRetries = new Map();
   let priorityServed = false;
+  let resumeAt;
   let priorityTurns = 0;
   let consecutiveSaves = 0;
   const maxPriorityTurns = 3;
@@ -67,7 +68,7 @@ export function createPipelineScheduler({ pipeline,
   const earliestRetry=()=>metadataRetries.size?Math.min(...[...metadataRetries].map(
     ([id,due])=>Math.max(due,retryAfter.get(id)??0))):null;
   const canExpedite = () => !priorityServed && priorityTurns < maxPriorityTurns;
-  const recordRequestResult = (result,eligible) => {
+  const recordRequestResult = (result,eligible,borrowed) => {
     if (!Array.isArray(result?.results)) return;
     for (const item of result.results) {
       if (!Number.isSafeInteger(item?.requestId) || item.requestId < 1) continue;
@@ -92,6 +93,19 @@ export function createPipelineScheduler({ pipeline,
       }
     }
     if (!closed && timer !== undefined) {
+      // When three priority turns have used the allowance, spend an
+      // otherwise idle gap on the ordinary cursor. Keep the next media
+      // deadline and never borrow twice from the same gap.
+      if (borrowed || resumeAt !== undefined) return;
+      if (requestSlots === 2 && priorityTurns >= maxPriorityTurns &&
+          pending.size === 1 && scheduledDueMs > now()+1000 &&
+          result.results.some(x=>Number.isSafeInteger(x?.continuationDueMs) &&
+            x.continuationDueMs <= now())) {
+        resumeAt = scheduledDueMs;
+        clearTimer(timer);
+        schedule(1000);
+        return;
+      }
       const metadataDue = earliestRetry();
       const wantedDue = freshRequests.some(requestReady) && canExpedite()
         ? now() + 1_000 : metadataDue;
@@ -112,12 +126,13 @@ export function createPipelineScheduler({ pipeline,
     }, delay);
   };
   const tick = async () => {
-    if(inspectHydration && !hydrationRead && !closed){
+    const borrowed = resumeAt !== undefined;
+    if(!borrowed && inspectHydration && !hydrationRead && !closed){
       hydrationRead=Promise.resolve().then(inspectHydration).catch(()=>{}).finally(()=>{hydrationRead=undefined});
     }
     // RSS and metadata workers update durable due times outside this scheduler.
     // Refresh the small earliest-deadline page during a live run, not only startup.
-    if (pending.size<requestSlots && typeof pipeline.listMetadataRetries === 'function') {
+    if (!borrowed && pending.size<requestSlots && typeof pipeline.listMetadataRetries === 'function') {
       try {
         const rows = pipeline.listMetadataRetries();
         metadataRetries.clear();
@@ -144,7 +159,7 @@ export function createPipelineScheduler({ pipeline,
     // durable cursor turn even during uninterrupted priority submissions.
     const prioritized = priorityTurns < maxPriorityTurns && pending.size < requestSlots && pendingId !== undefined &&
       (!priorityServed || stages[stageIndex] === 'tickRequests');
-    const stage = prioritized ? 'tickRequests' : stages[stageIndex];
+    const stage = borrowed || prioritized ? 'tickRequests' : stages[stageIndex];
     const priorityRequestId = prioritized ? pendingId : null;
     if (priorityRequestId !== null) {
       if(submittedRequests.has(priorityRequestId))preferReady=!hydrated.has(priorityRequestId);
@@ -156,8 +171,8 @@ export function createPipelineScheduler({ pipeline,
     }
     if (priorityRequestId !== null) metadataRetries.delete(priorityRequestId);
     const extraTurn = prioritized && stages[stageIndex] !== 'tickRequests';
-    if (!extraTurn) stageIndex = (stageIndex + 1) % stages.length;
-    priorityServed = extraTurn;
+    if (!borrowed && !extraTurn) stageIndex = (stageIndex + 1) % stages.length;
+    priorityServed = borrowed || extraTurn;
     activeStage = stage.slice(4).toLowerCase();
     const coolingDown = priorityRequestId===null && now() < retryAfter.get(stage);
     try {
@@ -180,7 +195,7 @@ export function createPipelineScheduler({ pipeline,
         };
         const task = Promise.resolve().then(() => pipeline[stage](
           priorityRequestId === null ? undefined : { priorityRequestId }))
-          .then((result) => { report(result); recordRequestResult(result,eligible); })
+          .then((result) => { report(result); recordRequestResult(result,eligible,borrowed); })
           .catch(() => {
             if(priorityRequestId===null&&sequence<cursorSettled)return;
             retryAfter.set(priorityRequestId??stage,now()+failureDelayMs);
@@ -199,8 +214,13 @@ export function createPipelineScheduler({ pipeline,
       lastResult = { state: 'held', reason: 'worker_unavailable' }; }
     if (!coolingDown && stage !== 'tickRequests') recordFinished(activeStage, lastResult);
     activeStage = null;
-    // Retry unresolved crash claims after a complete stage cycle. Their
-    // queue rows stay excluded, but they cannot stall independent work.
+    if (borrowed) {
+      const delay = Math.max(1, resumeAt - now());
+      resumeAt = undefined;
+      schedule(delay);
+      return;
+    }
+    // Recheck unresolved claims after a complete stage cycle.
     if (!extraTurn && stageIndex === 0 && reviewHeld) {
       try {
         const checked = await pipeline.initialize();
@@ -235,6 +255,16 @@ export function createPipelineScheduler({ pipeline,
         recoveryState = result?.state === 'reconciled'
           ? reviewHeld ? 'waiting_with_review' : 'waiting' : 'reconciliation_held';
         if (result?.state === 'reconciled') {
+          let unvisited = [];
+          try { unvisited = pipeline.listUnvisited?.() ?? []; }
+          catch { /* The ordinary cursor still owns fresh work. */ }
+          for (const id of unvisited) {
+            if (freshRequests.length >= 32) break;
+            if (Number.isSafeInteger(id) && id>0 && !freshRequests.includes(id)) {
+              freshRequests.splice(submittedRequests.size,0,id);
+              submittedRequests.add(id);
+            }
+          }
           if (Array.isArray(result.resumedRequests)) {
             for (const id of result.resumedRequests) {
               if (Number.isSafeInteger(id) && id > 0 &&

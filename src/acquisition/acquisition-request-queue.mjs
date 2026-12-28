@@ -453,6 +453,10 @@ export function openAcquisitionRequestQueue(dbPath,
           SELECT COUNT(*) FROM request_targets rt2 WHERE rt2.request_id=r.id))))
     ORDER BY r.id LIMIT 1`;
   const next = db.prepare(nextSql);
+  // Rebuild only the bounded, never-claimed part of the volatile save queue.
+  // claimNext still applies eligibility and ownership again at dispatch time.
+  const unvisited = db.prepare(nextSql.replace('r.id>?','r.id>? AND c.request_id IS NULL')
+    .replace('ORDER BY r.id LIMIT 1','ORDER BY r.id LIMIT 32'));
   // A freshly saved request can take its first turn ahead of older due rows.
   // The same eligibility guards apply, and the ordinary cursor stays put.
   const fresh = db.prepare(nextSql.replace('r.id>?', 'r.id=?'));
@@ -720,6 +724,13 @@ export function openAcquisitionRequestQueue(dbPath,
         for(const id of ids)wakeMetadata.run(nowMs,id,nowMs);
         return ids;
       });
+    },
+    listUnvisited({ nowMs = Date.now() } = {}) {
+      if (!validTime(nowMs)) throw new TypeError('Invalid save recovery time');
+      return unvisited.all(0,nowMs,...(hasRequestDate ? [nowMs] : []),
+        ...(allowedAnidbIds ?? []),nowMs)
+        .filter(row=>!ownershipGate || ownershipGate.status(row.anidbId)==='eligible')
+        .map(row=>row.id);
     },
     listMetadataRetries({ limit = 32, nowMs = Date.now() } = {}) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32 ||

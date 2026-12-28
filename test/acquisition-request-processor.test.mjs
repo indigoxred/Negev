@@ -2069,10 +2069,18 @@ test('metadata readiness resumes the exact late finalist through fresh checks ac
   assert.equal(held.reason,'shoko_metadata_missing',JSON.stringify(held));
   assert.equal(held.nextCandidateOffset,0);
   inspected.length=0;ready=true;
+  rows[0].seeders++; // unrelated rejected candidate remains first in the same tier
   const done=await call(build(),held,3);
   assert.equal(done.state,'stopped_observed',JSON.stringify(done));
   assert.deepEqual(inspected,['candidate-6']);
   assert.deepEqual(submitted,['candidate-6','candidate-6']);
+  for (const change of [{seeders:24},{title:'Changed label'},{size:2048},{guid:'new'}]) {
+    const original=rows[0];rows[0]={...original,...change};inspected.length=0;
+    await call(build(),held,3);
+    assert.equal(submitted.length,2);
+    assert.ok(!inspected.includes('candidate-6'));
+    rows[0]=original;
+  }
   rows[5].seeders=2;inspected.length=0;
   await call(build(),held,3);
   assert.equal(submitted.length,2);
