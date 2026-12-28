@@ -1,3 +1,4 @@
+import { retrievalSeason } from './trusted-release-queries.mjs';
 import { releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 // Search titles and tracker counts are hints for selection. Missing stream
@@ -199,7 +200,7 @@ export function coveredSingle(item, covered, season) {
   return !item.targetedEpisode && covered.has(singleHintNumber(item,season));
 }
 
-function singleHintNumber(item,season) {
+function singleHintNumber(item,season,info) {
   const label = item.title.replaceAll('_', ' ');
   if (!hasSingleEpisodeHint(item) ||
       /\b(?:batch|complete|pack|vol(?:ume)?|ova|ona|oad|special|sp|cour|part|extras?|bonus|movie|film|s00e\d+)\b|[([]\s*\d{1,4}\s*[\])]|[+&~]|(?:\d|E\d+)\s*[-–]\s*\d/i.test(label)) return false;
@@ -207,6 +208,7 @@ function singleHintNumber(item,season) {
   if (coords.length !== 1) return false;
   const [,s,e,n] = coords[0];
   if (s && (!Number(s) || season && Number(s)!==season)) return false;
+  if (info) info.season=Number(s) || retrievalSeason(label.slice(0,coords[0].index).trim());
   return Number(e ?? n);
 }
 
@@ -216,12 +218,21 @@ export function retainResidualSingles(items, ordered, window, titleMatches, inde
   if (!window?.missingNumbers?.length || !window.outsideNumbers?.length) return;
   const needed=new Set(window.missingNumbers), outside=new Set(window.outsideNumbers);
   const selected=new Set(items);
-  let slot=items.length-1;
+  const best=new Map();
   for (const item of ordered) {
+    const info={};
+    const n=singleHintNumber(item,window.season,info);
+    if (!needed.has(n) || info.season && info.season!==window.season ||
+        !titleMatches(item) || !assessRelease(item).eligible) continue;
+    // An unqualified episode could belong to the previous installment.
+    // Reserve the slot for an explicit match when present, keeping the
+    // existing quality order within each class.
+    if (info.season || !best.has(n)) best.set(n,item);
+    if (info.season) needed.delete(n);
     if (!needed.size) break;
-    const n=singleHintNumber(item,window.season);
-    if (!needed.has(n) || !titleMatches(item) || !assessRelease(item).eligible) continue;
-    needed.delete(n);
+  }
+  let slot=items.length-1;
+  for (const item of best.values()) {
     if (selected.has(item)) continue;
     while (slot>=0 && ((indexerId!==undefined && items[slot].indexerId!==indexerId) ||
         !coveredSingle(items[slot],outside,window.season))) slot--;

@@ -333,3 +333,16 @@ test('a completed residual sweep retains missing singles inside each indexer sha
  }
  }
 });
+
+test('a missing episode keeps a matching installment alongside a stronger ambiguous hit',async()=>{
+ for(const prefix of ['','1st Season - ','Season 1 - ','S01E']){
+  const items=Array.from({length:70},(_,i)=>({guid:'owned'+i,title:'[Team] Northern Skies 2nd Season - 02 [1080p]',seeders:200-i}));
+  items.push({guid:'competitor',title:'[Team] Northern Skies '+(prefix||'- ')+'03 [1080p]',seeders:300},
+    {guid:'missing',title:'[Other] Northern Skies 2nd Season - 03 [1080p]',seeders:13});
+  const result=await searchReleaseCandidates({...config,indexerIds:[7],query:'Northern Skies',limit:50,
+    preferSeasonPack:true,packWindow:{titles:['Northern Skies 2nd Season','Northern Skies'],season:2,count:13,missingNumbers:[1,3],outsideNumbers:[2]},
+    fetchImpl:async()=>Response.json(items.map(i=>({...i,protocol:'torrent',indexerId:7,size:1000})))});
+  assert.ok(result.items.some(i=>i.guid==='missing'),prefix||'bare');
+  assert.ok(result.items.some(i=>i.guid==='competitor'));
+ }
+});
