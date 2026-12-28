@@ -426,6 +426,22 @@ test('legacy Auto season receipt replays only an existing series under the origi
    intent:{state:'ready',kind:'series',anidbId:100,episodeIds:[1],monitorFuture:false}});
  const post=async releaseMode=>(await app.inject({method:'POST',url:'/api/requests/seasons',headers,payload:{seasons:[{anidbId:100,requestKey:'legacy',releaseMode}]}})).json().items[0];
  assert.equal((await post('auto')).result.requestId,saved.requestId);
+ const replay=await post('auto_review');
+ assert.equal(replay.status,202);
+ assert.equal(replay.result.requestId,saved.requestId);
+ assert.equal(replay.result.created,false);
+ assert.equal(replay.result.autoReviewPending,false);
  assert.equal((await post('manual')).status,409);
  assert.equal(state.pending,undefined);
+});
+
+for(const mode of ['auto_review','manual'])test('legacy UI retry respects saved '+mode+' control',async t=>{
+ const {app,headers,requests}=await fixture(t,{state:{busy:true}});
+ const saved=requests.submit({requesterId:1,requestKey:'old',nowMs:Date.now(),releaseMode:mode,
+   commandKey:JSON.stringify([100,'installment',null]),
+   intent:{state:'ready',kind:'series',anidbId:100,episodeIds:[1],monitorFuture:false}});
+ const retry=(await app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{seasons:[{anidbId:100,requestKey:'old',releaseMode:'auto_review'}]}})).json().items[0];
+ assert.equal(retry.status,mode==='manual'?409:202);
+ if(mode==='auto_review')assert.equal(retry.result.requestId,saved.requestId);
 });

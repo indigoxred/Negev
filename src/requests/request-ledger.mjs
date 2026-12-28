@@ -529,10 +529,12 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         // Before scoped receipts an ordinary season saved the three-field
         // command. Only acknowledge a matching saved series in Auto mode.
         // Never create a new choice or rewrite its historical command.
+        const raw = db.prepare('SELECT release_control FROM requests WHERE id=?').get(existing.id)?.release_control;
+        const review = commandKey===JSON.stringify([existing.anidb_id,'installment',null,'series','auto_review']);
         if (existing.kind!=='series' ||
             existing.command_key!==JSON.stringify([existing.anidb_id,'installment',null]) ||
-            commandKey!==JSON.stringify([existing.anidb_id,'installment',null,'series','auto']) ||
-            db.prepare('SELECT release_control FROM requests WHERE id=?').get(existing.id)?.release_control!==null)
+            (!review && commandKey!==JSON.stringify([existing.anidb_id,'installment',null,'series','auto'])) ||
+            (raw!==null && (!review || JSON.parse(raw)?.mode!=='auto')))
           return held('idempotency_key_conflict');
       }
       return { state: 'held', reason: REASON, requestId: existing.id,
