@@ -1165,3 +1165,43 @@ test('a cached pack cannot authorize an individual descriptor at submission',asy
     assert.equal(result.reason,'preflight_mapping_changed');
     assert.equal(calls.some(c=>c.endpoint.endsWith('/add')),false);
   }));
+
+for(const version of ['1.0 You Are (Not) Alone','1.11 You Are (Not) Alone','1.11v2 You Are (Not) Alone','2.22v2 You Can (Not) Advance','3.0+1.01v3 Thrice Upon a Time','2.22 You Can (Not) Advance','3.0+1.01 Thrice Upon a Time'])
+test('movie decimal installment checked before reservation '+version,()=>withLedgers(async({request,ledger})=>{
+ const title='Example: 1.0 You Are (Not) Alone',name='Example '+version+' (2007) [1080p].mkv';
+ const chosen={...candidate,title:'[Team] '+title+' [1080p]',seeders:10};
+ const info=Buffer.from('d6:lengthi1000e4:name'+name.length+':'+name+'12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae');
+ const bytes=Buffer.concat([Buffer.from('d4:info'),info,Buffer.from('e')]);
+ const hash=createHash('sha1').update(info).digest('hex'),root='/Downloads/negev/'+hash;
+ const detail={state:'details',page:1,nextPage:null,complete:true,total:1,restricted:false,anidbId:42,kind:'movie',format:'Movie',title,
+   episodes:[{id:5001,number:1,type:'Episode',title:'Feature'}]};
+ const related=async()=>({state:'related_titles',anidbId:42,items:[]});
+ const preview=await previewRequestCandidate({requestId:request.id,candidate:chosen,readRequest:()=>request,
+   loadDetail:async()=>detail,readRelatedTitles:related,offlineLookup:async()=>({status:204}),
+   prepare:async()=>({state:'prepared_stopped',files:[{...files[0],name}],version:'v1',expected:{hash},totalBytes:1000})});
+ let adds=0;
+ const input=options({request,ledger,readEvidence:async()=>({...absent(),episodeIds:[5001],importFence:{...absent().importFence,episodeIds:[5001]}}),
+  prowlarrFetch:async url=>new URL(url).pathname.endsWith('/search')?Response.json([{...chosen,protocol:'torrent',downloadUrl:proxy}]):new Response(bytes,{headers:{'content-type':'application/x-bittorrent'}}),
+  qbittorrentFetch:async url=>{
+   const op=new URL(url).pathname.split('/').pop();
+   if(op==='add'){adds++;return new Response('Ok.')}
+   if(op==='version')return new Response('v5.3.0');
+   return Response.json(({info:adds?[{...torrent,hash,save_path:root}]:[],files:[{...files[0],name}],properties:{save_path:root,download_path:''}})[op]);
+  }});
+ const result=await submitMissingCandidate({...input,candidate:chosen,detail,episodeIds:undefined,plannedFiles:undefined,
+   readRelatedTitles:related,offlineLookup:async()=>({status:204})});
+ const correct=version.startsWith('1.');
+ assert.equal(adds,Number(correct),JSON.stringify({result,preview:preview.reason}));
+ assert.equal(preview.state,correct?'preflight':'held',JSON.stringify(preview));
+ assert.equal(result.state,correct?'stopped_observed':'held');
+},{state:'ready',anidbId:42,kind:'movie',monitorFuture:false,episodeIds:[5001]}));
+
+test('a decimal revision of a compound film number never proves or contradicts it by itself',async()=>{
+ const {selectedFileConflict}=await import('../src/acquisition/selected-file-evidence.mjs');
+ const title='Example: 3.0+1.01 Thrice Upon a Time';
+ for(const [version,conflict] of [['3.0+1.0',false],['3.33',true],['1.11',true],['3.0+2.0',true]]){
+  const held=selectedFileConflict({detail:{kind:'movie',title},aliases:[],candidate:{title,seeders:10},
+   files:[{name:'Example '+version+' (2021) [1080p].mkv'}]});
+  assert.equal(!!held,conflict,version);
+ }
+});

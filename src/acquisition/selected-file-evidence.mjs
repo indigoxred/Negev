@@ -13,6 +13,23 @@ function suffixNumber(text) {
 const base = s => s.replace(seasonSuffix,'');
 const year = /[ .([]+((?:19|20)\d{2})[)\]]?$/;
 
+// Compare explicit numbered film titles only within the same named stem.
+// A decimal is not a year, an episode offset, or evidence of file identity.
+function filmEdition(text) {
+  const clean=text.normalize('NFKC').replace(/^(?:\s*\[[^\]]+\]\s*)+/,'');
+  const m=/^(.+?)[ .:_-]+(\d{1,2}\.\d{1,3}(?:\+\d{1,2}\.\d{1,3})*)(?:v\d{1,2})?(?=$|[ .:_\[(\]-])/iu.exec(clean);
+  if(!m || !/\p{L}/u.test(m[1]) || /\b(?:aac|ac3|eac3|ddp?|audio|dts|flac|opus|web|bd|\d{3,4}p)\b/i.test(m[1]))return null;
+  // Revisions within a numbered film neither authorize nor disqualify
+  // a candidate. Preserve compound installment numbers as a whole.
+  return {stem:key(m[1]),parts:m[2].split('+').map(x=>Number(x.split('.')[0])).join('+')};
+}
+function filmConflict(titles,text) {
+  const file=filmEdition(text);
+  if(!file)return false;
+  const known=titles.map(filmEdition).filter(x=>x?.stem===file.stem);
+  return known.length>0 && !known.some(x=>x.parts===file.parts);
+}
+
 // Only selected video names from the descriptor, never a read of local media.
 // Episode captions after the coordinate are not alternate show titles.
 export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related }) {
@@ -38,6 +55,8 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
         quality.reason==='outside_quality_profile') return 'outside_quality_profile';
     const fileSource = releaseFacts(name).source;
     if (source && fileSource && source!==fileSource) return 'release_title_mismatch';
+    if(detail.kind==='movie' && (filmConflict(titles,name)||filmConflict(titles,candidate.title)))
+      return 'related_installment_mismatch';
     if (!tv) continue;
     const match = coordinate.exec(name) ?? /(?:^|[ .-])(\d{2,3})(?:v\d+)?(?=$|[ .(\[-])/i.exec(name);
     if (match?.length===2 && !detail.episodes?.some(e=>e.number===Number(match[1]) && file.episodeIds?.includes(e.id))) continue;
