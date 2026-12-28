@@ -91,3 +91,10 @@ test('short numeric title before a single episode does not authorize ranges',()=
  assert.deepEqual(observedReleaseEpisodes(['[Team] 86 - 03 [1080p]']),[3]);
  assert.deepEqual(observedReleaseEpisodes(['[Team] 86 - 03 + 04 [1080p]']),[]);
 });
+
+test('no partial episodes, extra coordinates or clip titles from RSS',()=>{
+ for(const label of ['03.5','03 (2×04)','03 (2nd Season)','03 (2nd Cour)','03 - Preview','03 NCOP'])
+   assert.deepEqual(observedReleaseEpisodes(['[Team] Example Anime - '+label+' [1080p]']),[],label);
+ for(const label of ['03.mkv','03v2.mkv','03 [1920x1080]','03 - Room 204'])
+   assert.deepEqual(observedReleaseEpisodes(['[Team] Nana - '+label]),[3],label);
+});

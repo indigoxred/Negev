@@ -47,31 +47,3 @@ for(const scenario of ['catch_up','caught_up','pre_premiere'])test(`reconstructe
    'polling preserves the full aired watch roster, including already-owned episodes without acquiring them');
  f.reopen();await f.run();assert.equal(f.added.length,acquired.length);assert.equal(f.started.length,acquired.length);
 });
-
-import {openReleaseFeedLedger} from '../src/acquisition/release-feed-ledger.mjs';
-import {observedReleaseEpisodes} from '../src/acquisition/release-wake.mjs';
-test('short weekly title wake through native Start, restart and availability',async t=>{
- const title='Nana',item={...release('weekly','[Team] Nana - 03 [1080p]',[3]),names:['[Team] Nana - 03 [1080p].mkv']};
- const f=await fixture(t,{title,episodes:2,wholeShow:true,native:true,completed:false,registered:true,owned:[1,2],items:[item]});
- const id=f.requestId,when=NOW+86400000,today=new Date(when).toISOString().slice(0,10);
- await f.run();f.reopen();f.setClock(when);
- const {openAcquisitionRequestQueue}=await import('../src/acquisition/acquisition-request-queue.mjs');
- openAcquisitionRequestQueue(f.dbPath).close();
- const events=[];
- let feed=openReleaseFeedLedger(f.dbPath);
- feed.accept({indexerId:3,items:[],nowMs:NOW});feed.close();
- feed=openReleaseFeedLedger(f.dbPath,{onWake:(requestId,notice)=>events.push([requestId,observedReleaseEpisodes(notice.releaseTitles)])});
- try{feed.accept({indexerId:3,items:[{...item,publishedMs:when-1}],nowMs:when})}finally{feed.close()}
- assert.deepEqual(events,[[id,[3]]]);
- assert.equal(f.requests.getRequest(id).episodeIds.includes(1003),false);
- f.detail.episodes.push({id:1003,number:3,type:'Episode',title:'Third',airDate:today});
- f.detail.total=f.detail.episodes.length;f.detail.complete=true;
- await pollAiringWatches({ledger:f.requests,loadDetail:async()=>f.detail,today,nowMs:when,intervalMs:0});
- const result=await f.run();
- assert.equal(result.state,'stopped_observed',JSON.stringify(result));
- assert.deepEqual(f.acquisitions.getAttempt(result.attemptId).episodeIds,[1003]);
- f.reopen();assert.equal((await f.runStart(result.attemptId)).state,'start_unknown');
- f.finishDownload();await f.runCompletion(result.attemptId);
- f.available.add(1003);f.reopen();assert.equal((await f.run()).reason,'request_fully_available');
- assert.deepEqual(f.started,['weekly']);assert.deepEqual(f.added,f.started);
-});

@@ -1,5 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+function conflictingTail(tail){
+  return /^\.\d/.test(tail) ||
+    /\b\d{1,2}[x×]\d{1,3}\b|\b\d+(?:st|nd|rd|th)[ ._-]+(?:season|cour|part)\b/i.test(tail) ||
+    /\b(?:ncop|nced|op|ed|pv|ova|oad|special|preview|trailer|recap|batch|complete|pack)(?:\d+)?(?:v\d+)?\b/i.test(tail);
+}
 // Only a complete short show stem followed by one explicit episode can
 // supply a hint. The caller matching a watch also compares the exact stem.
 const stemKey=text=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
@@ -7,14 +12,16 @@ export function shortFeedEpisode(release,expected){
   const clean=release.normalize('NFKC').trim().replace(/\[[a-f0-9]{8}\]|\[(?:19|20)\d{2}-\d{2}-\d{2}\]/gi,' ');
   const name=clean.replace(/^(?:\[[^\]]{1,80}\]\s*)+/u,'');
   const split=/^(.{1,80}?)\s+(?:[-–—]\s+|s0*1e|e(?:p(?:isode)?)?[ ._-]*)?(0*[1-9]\d{0,3})(?:v\d+)?(?=$|\s|[.\[(])/iu.exec(name);
-  if(!split)return;
+  if(!split || conflictingTail(name.slice(split[0].length)) ||
+     /^(?:480|576|720|1080|1440|2160|4320)$/.test(split[2]) &&
+     !/(?:[-–—]\s+|e(?:p(?:isode)?)?[ ._-]*)\d+$/i.test(split[0]))return;
   const stem=stemKey(split[1]);
   if(!stem || stem.length>=6 || expected!==undefined && stem!==stemKey(expected) ||
      /^(?:19|20)\d{2}$/.test(split[2]))return;
   const rest=clean.slice(0,clean.length-name.length)+' '+name.slice(split[0].length);
   if(/^\s*[-–—~+&,/]\s*\d/.test(name.slice(split[0].length)) ||
      /\b(?:s(?:eason)?|part|cour|e(?:p(?:isode)?)?)[ ._-]*\d|\b\d{1,2}x\d/i.test(rest) ||
-     /\b(?:ncop|nced|op|ed|pv|ova|oad|special|trailer|recap|batch|complete|pack)(?:\d+)?(?:v\d+)?\b/i.test(rest))return;
+     conflictingTail(rest))return;
   return Number(split[2]);
 }
 
@@ -36,7 +43,7 @@ export function observedReleaseEpisodes(titles = []) {
     const label=clean.replace(/\b(?:s(?:eason)?|part|cour)[ ._-]*\d{1,2}(?=\s+[-–]\s+)/gi,' ');
     if(/\d(?:v\d+)?\s*[-–~+&,/]\s*(?:s\d+)?(?:ep?)?\d/i.test(label))continue;
     const matches=[...label.matchAll(/(?:\bS\d{1,2}E|\s[-–]\s)(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi)];
-    if(matches.length!==1)continue;
+    if(matches.length!==1 || conflictingTail(label.slice(matches[0].index+matches[0][0].length)))continue;
     const rest=label.replace(matches[0][0],' ');
     if(/\b(?:s\d+)?(?:ep?|episode)[ ._-]*\d/i.test(rest))continue;
     numbers.add(Number(matches[0][1]));
