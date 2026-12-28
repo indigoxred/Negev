@@ -38,13 +38,25 @@ function splitLabel(text){
   if(!ordinal(season,m[4])||!ordinal(part,m[7]))return;
   return [text,m[1],season,m[8],m[9],part];
 }
+const clipKind=/^(?:opening|ending|credits?|ncop|nced|op|ed|pv|promo|promotional|teaser|trailer|commercial|cm)(?:[0-9]+)?$/;
+// A bracket can carry an installment, coordinate or clip instead of a team.
+// Match the coordinate prefix before any compact part/episode/version suffix.
+function competingTag(value){
+  const label=words(value);
+  if(!label||metadata(value))return false;
+  if(/\b(?:s|season|part|cour|pt|p|e|ep|episode) *\d|\b(?:part|cour|season|episode)\b|\b\d+(?:x\d|(?:st|nd|rd|th) *(?:part|cour|season)|\b)/.test(label))return true;
+  return label.split(' ').some(token=>{
+    const stem=token.replace(/v\d+$/,'');
+    return clipKind.test(stem)||/^(?:movies?|ovas?|onas?|oads?|sp|specials?|recap|extras?|sample|preview|summary)\d*$/.test(stem);
+  });
+}
 function coordinate(label,trace,names=[]){
   let text=label.normalize('NFKC').trim();
   const group=/^\[([^\[\]()]{1,120})\]\s*/.exec(text);
   if(group){
     if(trace)trace.stop=2; // ambiguous leading group
     // Group names may be arbitrary, but never consume a competing label.
-    if(!metadata(group[1])&&/(?:\b(?:s|season|ep?|episode|part|cour)[ ._-]*\d|\b(?:ova|ona|movie|special|recap|season|part|cour)\b|(?:^|[\s._-])\d{1,4}(?:$|[\s._~–-]))/i.test(group[1]))return;
+    if(competingTag(group[1]))return;
     text=text.slice(group[0].length);
   }
   if(trace)trace.stop=3; // no single explicit coordinate
@@ -118,13 +130,14 @@ function numberedLabel(text) {
     // A leading tag is not necessarily a team. Never strip a second
     // installment, episode coordinate or non-regular classification.
     const prefix=/^\[([\w.-]+)\]/.exec(volume.prefix)?.[1];
-    if(prefix && !/^(?:s|season)0?1$/i.test(prefix) &&
-      /(?:^|[._-])(?:(?:s(?:eason)?|part|cour|pt|e(?:p(?:isode)?)?)[._-]?\d+(?:e\d+)?(?:v\d+)?|\d+x\d+|\d+(?:st|nd|rd|th)[._-]?(?:part|cour|season)|(?:ncop|nced|op|ed|ova|oad|ona|sp|specials?|extras?|recap|sample|trailer|movie|pv)\d*)(?:$|[._-])/i.test(prefix))return;
+    if(prefix && !/^(?:s|season)0?1$/i.test(prefix) && competingTag(prefix))return;
     const header=/^(?:\[[\w.-]+\]\s*)?(.+?)\s+s0?1\s+([^()]+?)\s+\(Vol(?:umes?)?\.?\s*[1-9]\d?(?:\s*[-–&+,]\s*(?:Vol(?:umes?)?\.?\s*)?[1-9]\d?){0,15}\)(?: \(Multi-Subs\))?(?: \(([^()]+)\))?$/i.exec(volume.prefix);
     if(volume.season!==1||!header||!metadata(header[2]))return;
     return {stem:words(header[1]),alternate:header[3]&&words(header[3]),enumerated:true,
       season:1,episode:volume.episode,end:volume.end};
   }
+  const tag=/^\[([\w.-]+)\]/.exec(text);
+  if(tag && competingTag(tag[1]))return;
   const dotted=/^(.+\.s\d{1,2}e\d{1,4}(?:v\d+)?(?:-e?\d{1,4})?)\.(\d{3,4}p(?:\.[a-z0-9.-]+)?)-([a-z0-9]+)$/i.exec(text);
   if(dotted && metadata(dotted[2]))text=dotted[1];
   const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:s(0?[12])e|(?:(2nd[ ._-]+(?:part|cour|season)|(?:part|cour|season)[ ._-]*0?2)[ ._-]+)?(?:e(?:p(?:isode)?)?[ ._-]*)?)(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
@@ -356,7 +369,7 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
   // Classify the entire caption, never an ordinary title containing these words.
   const clip=t=>{
     const tokens=t.split(' ');
-    const kind=/^(?:opening|ending|credits?|ncop|nced|op|ed|pv|promo|promotional|teaser|trailer|commercial|cm)(?:[0-9]+)?$/;
+    const kind=clipKind;
     const qualifier=/^(?:non|no|credited|creditless|textless|clean|tv|size|theme|song|sequence|animation|video|alternate|alternative|short|full|version|ver|v|one|two|three|four|[a-z]|v?[0-9]+)$/;
     return tokens.some(word=>kind.test(word)) && tokens.every(word=>kind.test(word)||qualifier.test(word));
   };

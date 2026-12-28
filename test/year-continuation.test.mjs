@@ -255,7 +255,7 @@ function localRelease(source,episode=1){
  f.prepare=async()=>({...await prepare(),files:[{name,size:1000}]});
  return f;
 }
-for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','volume 17','volume team',...['S02E01','S02','Season2','Part.1','E01','NCOP','OVA','Special'].map(tag=>'bad '+tag)]){
+for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','volume 17','volume team',...['S02E01','S02','Season2','Part.1','E01','NCOP','OVA','Special','S02P01E01','S02EP01','NCOPv2','Opening','Ending','Team.S03P2','OVA2v3','PV01v2'].map(tag=>'bad '+tag)]){
  test('Part qualifier survives descriptor punctuation through Auto and reopened Start '+source,async t=>{
  const begin=source==='volume 14'?14:source==='volume 17'||source==='volume team'||source.startsWith('bad ')?17:0;
  const opts=begin?volume(begin,begin===14?16:23):localRelease(source);
