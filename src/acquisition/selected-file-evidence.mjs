@@ -41,6 +41,10 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
   const titles = [detail.title, ...aliases, ...(releaseQueries?.aliases?.(detail.anidbId) ?? [])]
     .filter(t=>typeof t==='string' && t.trim());
   const relatives = new Set(related?.items?.map(item=>key(item.title)));
+  const relativeStems = new Set((related?.items ?? [])
+    .filter(item=>item.anidbId!==detail.anidbId)
+    .flatMap(item=>[item.title,...(Array.isArray(item.aliases)?item.aliases:[])])
+    .filter(value=>typeof value==='string').map(value=>key(value.trim().replace(year,''))));
   const names = new Set(titles.map(key));
   const stated = Number(/(?:^|[ ._-])(?:S|Season[ ._-]*)(\d{1,2})(?=E\d|$|[ ._\]-])/i.exec(candidate.title)?.[1]);
   const stems = new Set(titles.map(t => key(base(t.replace(year,'')))));
@@ -89,7 +93,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     const short = key(base(plain));
     // The default first-season coordinate cannot turn an exact related
     // title into an abbreviation of a different work.
-    if (!partition && installment===1 && relatives.has(short) && !stems.has(short))
+    if (!partition && installment===1 && relativeStems.has(short) && !stems.has(short))
       return 'related_installment_mismatch';
     if (short.length>=6 && (!suffix || linked) &&
         (linked || /[ .-]/.test(plain)) && [...stems].some(t=>t.includes(short))) continue;

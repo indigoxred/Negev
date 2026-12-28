@@ -425,7 +425,7 @@ for(const params of [['14-23'],['S01E14-E23'],['01-23','',1,23],['S02E01-E10','S
  });
 }
 
-for(const qualifier of ['2','II','III','Next','Returns','2 Beyond'])for(const relation of ['same setting','Prequel'])for(const last of ['S01E10','Season 1 - 10','2 - 10']){
+for(const qualifier of ['2','II','III','Next','Returns','2 Beyond'])for(const relation of (qualifier==='2'?['same setting','Prequel','alias','year']:['same setting','Prequel']))for(const last of ['S01E10','Season 1 - 10','2 - 10']){
 test('a literal sequel number cannot be dropped by '+last+' with '+relation+' '+qualifier, async t=>{
  const root='Example: Night Runners',title=root+' '+qualifier,prefix='[Team] Example - Night Runners ';
  const files=ids.map((_,i)=>prefix+(i===9&&last!=='2 - 10'?last:qualifier+' - '+String(i+1).padStart(2,'0'))+' [1080p NF WEB-DL HEVC EAC3][MultiSub].mkv');
@@ -437,7 +437,7 @@ test('a literal sequel number cannot be dropped by '+last+' with '+relation+' '+
    episodes:detail(anidbId).episodes.slice(0,10),total:10,endDate:'2025-12-30',airDate:'2025-10-01'});
  const args={pause:async()=>{},candidate,requestId:x.requestId,readRequest:()=>request,prepare:async()=>x.prepared,loadDetail,
    releaseQueries:async({anidbId})=>[(await loadDetail({anidbId})).title],offlineLookup:async()=>({status:204}),
-   readRelatedTitles:async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===19419?[{relation,title:root,anidbId:18829}]:[]})};
+   readRelatedTitles:async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===19419?[{relation:relation==='Prequel'?relation:'same setting',title:relation==='year'?root+' (2022)':relation==='alias'?'Earlier alternative':root,aliases:relation==='alias'?[root]:[],anidbId:18829}]:[]})};
  const preview=await previewRequestCandidate(args);
  const discover=createRequestCandidateDiscovery({ ...args,today:()=> '2026-12-28',searchReleases:async()=>({state:'candidates',items:[candidate]})});
  let chosen;
