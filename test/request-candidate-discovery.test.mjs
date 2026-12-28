@@ -868,3 +868,28 @@ test('completed residual episodes retain distinct singles before the window cap'
  assert.equal(calls,original);
  }
 });
+
+test('only complete provider pages can span residual target changes during the original listing lifetime',async()=>{
+ const title='Northern Skies 2nd Season';
+ const episodes=Array.from({length:13},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const ids=episodes.map(e=>e.id);
+ for(const count of [13,50,52]){
+  const rows=Array.from({length:count},(_,i)=>({guid:'g'+i,indexerId:7,protocol:i>=13&&count===52?'usenet':'torrent',size:1000,
+    title:'[Team] '+title+' - '+String(1+i%13).padStart(2,'0')+' [1080p]',seeders:20}));
+  let clock=Date.parse('2026-12-28'),calls=0;
+  const discover=createRequestCandidateDiscovery({now:()=>clock,readRequest:()=>({...request,episodeIds:ids,monitorFuture:false}),
+   loadDetail:async()=>({...detail,title,episodes,total:13,episodeCount:13,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+   releaseQueries:()=>[title,'Northern Skies S2'],pause:async()=>{},today:()=> '2026-12-28',
+   searchReleases:options=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',
+    indexerIds:[7],limit:50,...options,fetchImpl:async()=>{calls++;return Response.json(rows)}})});
+  const read=n=>discover({requestId:12,sweepTargets:ids.slice(0,n),searchTargetEpisodeId:ids[0]});
+  await read(13);
+  const initial=calls;
+  assert.ok(initial>0);
+  for(let n=12;n>=2;n--){clock+=20000;await read(n)}
+  assert.equal(calls,count===13?initial:12*initial);
+  clock+=81000;
+  await read(3);
+  assert.ok(calls>initial);
+ }
+});

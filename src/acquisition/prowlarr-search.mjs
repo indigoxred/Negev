@@ -135,6 +135,7 @@ export async function searchReleaseCandidates({
     }
     return {
       state: 'candidates',
+      ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: selected.map((item) => ({
         guid: item.guid, indexerId: item.indexerId, title: item.title,
         size: item.size, protocol: item.protocol,

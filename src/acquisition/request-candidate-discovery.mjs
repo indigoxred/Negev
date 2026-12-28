@@ -280,7 +280,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const queryTarget = targetByQuery.get(query);
       const keyFor = limit=>JSON.stringify([query,queryTarget?.number??null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
       const cacheKey=keyFor(searchLimit);
+      // Only an uncapped provider response is independent of which single
+      // episodes occupied reserved slots. Rerank it for this exact request
+      // without extending the lifetime or reusing any past authorization.
+      const completeKey=scope && packWindow ? JSON.stringify(['complete-season',requestId,anidbId,
+        request.episodeIds,query,queryTarget?.number??null,searchLimit,packWindow.titles,packWindow.count,packWindow.season]) : null;
       let saved=queryCache.get(cacheKey);
+      if(completeKey && (!saved || saved.until<=now())) saved=queryCache.get(completeKey);
       // The Auto picker immediately hands a film to the same worker.
       // Share only a fresh, nonempty page smaller than the worker window.
       // Never slice a crowded ranking or extend the original expiry.
@@ -341,7 +347,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         refinedKeys.add(`${item.indexerId}:${item.guid}`);
       }
       for(const item of result.items){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
-      if(!cached)queryCache.set(cacheKey,{result,anidbId:request.anidbId,queriedMs,
+      const reusable=completeKey && result.underLimit===true && result.items.length>0 && result.items.length<searchLimit;
+      if(!cached)queryCache.set(reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
         filmRequest:defaultMovieSearch ? requestId : null,
         until:now()+(result.items.length?300_000:20_000)});
       if(!result.items.length && watchKey)emptyBuckets.push(queryCache.get(cacheKey));
