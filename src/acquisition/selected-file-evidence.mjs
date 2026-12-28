@@ -72,7 +72,7 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
 export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related, rootName }) {
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
-  if (!partition && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
+  if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
   const tv = ['TV','TV Series'].includes(detail.format);
   const season = tv && (searchSeason(detail,aliases,releaseQueries) || (hints.size===1&&[...hints][0]) || suffixNumber(detail.title) ||

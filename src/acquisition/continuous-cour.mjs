@@ -1,3 +1,4 @@
+import {catalogueSeasonHints} from './trusted-release-queries.mjs';
 import {verifyAbsoluteNumberingScope,broadcastScope} from './absolute-numbering-scope.mjs';
 import {inferReleaseState} from '../catalogue/infer-release-state.mjs';
 import {MAX_VIDEO_BYTES} from './plan-torrent-targets.mjs';
@@ -298,10 +299,42 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
 // A range across installments is not a season offset. Only consider a whole,
 // distinct named folder at the end of a gapless manifest. Its name must also
 // survive in each basename, since that is all the importer may receive.
-export async function planAbsoluteFolder({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
+export async function planCaptionedSeason({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
   offlineCache,maxElapsedMs,releaseQueries,readRelatedTitles,loadDetail,today=new Date().toISOString().slice(0,10)}) {
   const key=s=>words(s)??'';
   const technical=s=>metadata(s.replace(/(^|[ _])bd(?=\d{3,4}p)/ig,'$1BD '));
+  // " - S02" alone may be a special. Only resolve the separated form
+  // for a complete, independently corroborated regular season. Keep the
+  // original names intact for every prediction, selection and Start.
+  if(Array.isArray(files)&&files.length>1&&files.every(f=>/ - S\d{2} - E\d/i.test(f.name))){
+    const invalid=held('ambiguous_pack_numbering');
+    const listing=/^(?:\[([\w.-]+)\]\s*)?([^()[\]]+?)\s+(?:- )?(?:\(Season (\d{2})\)|S(\d{2}))((?:\s*\[[^\]]+\])*)$/i.exec(releaseTitle);
+    const season=Number(listing?.[3]??listing?.[4]);
+    const tags=value=>[...value.matchAll(/\[([^\]]+)\]/g)].every(m=>technical(m[1]));
+    if(!listing)return null;
+    if(!season||listing[1]&&competingTag(listing[1])||
+       !tags(listing[5].replace(/\[batch\]/ig,''))||request.monitorFuture||!offlineLookup||
+       !isCompleteAniDbDetail(detail,request.anidbId)||inferReleaseState({...detail,today}).state!=='completed'||
+       files.length<2||files.length>30||!Array.isArray(aliases))return invalid;
+    const seasons=catalogueSeasonHints(detail,aliases,releaseQueries);
+    const stem=key(listing[2]);
+    const current=regular(detail);
+    if(!stem||seasons.size!==1||!seasons.has(season)||!ordered(current)||current.length!==files.length||
+       current.length!==detail.episodeCount||new Set(current.map(e=>e.id)).size!==current.length||
+       request.episodeIds.length!==current.length||!current.every(e=>request.episodeIds.includes(e.id))||
+       ![detail.title,...aliases].some(t=>key(t.replace(/\s+\((?:19|20)\d{2}\)$/,''))===stem))return invalid;
+    const rows=new Map();
+    let total=0;
+    for(const {name,size} of files){
+      const m=/^(?:\[([\w.-]+)\]\s*)?([^()[\]\/\\]+?) - S(\d{2}) - E(\d{2,3})(?:v[1-9]\d?)?((?:\s*\[[^\]]+\])*)\.mkv$/i.exec(name);
+      if(!m||m[1]&&competingTag(m[1])||key(m[2])!==stem||+m[3]!==season||!tags(m[5])||
+         !current[+m[4]-1]||rows.has(+m[4])||!validTorrentFileSize('video',size)||(total+=size)>MAX_VIDEO_BYTES)return invalid;
+      rows.set(+m[4],{name,size,episodeIds:[current[+m[4]-1].id]});
+    }
+    const plan=await verifyRange({rows,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
+      catalogueCaption:true,completeSeason:true});
+    return plan.state==='planned_targets'?{...plan,localSeason:season}:plan;
+  }
   const label=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+\((\d{1,4})-(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/u.exec(releaseTitle);
   if(request.kind!=='series'||detail.kind!=='series'||!label || competingTag(label[1]) || request.monitorFuture ||
      !isCompleteAniDbDetail(detail,request.anidbId)||
