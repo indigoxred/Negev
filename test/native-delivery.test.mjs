@@ -1,3 +1,4 @@
+import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,6 +55,15 @@ for(const partial of [false,true])test('restart after Shoko move keeps the claim
   acquisitions.bindPreparedTorrent({attemptId,candidate,hash,nowMs:201});
   acquisitions.recordFilePlan({attemptId,hash,plannedFiles:[{name:'02.mkv',size:567,episodeIds:[1002]}],nowMs:202});
   assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs:203}).sendNow,true);
+  if(partial){
+    const turns=openAcquisitionRequestQueue(db);
+    try{
+      const {pass}=turns.claimNext({nowMs:199,priorityRequestId:requestId});
+      turns.recordResult({requestId,pass,state:'held',reason:'torrent_changed',checkedMs:203,nextCandidateOffset:50});
+      assert.ok(turns.getResult(requestId).nextDueMs>300);
+      assert.equal(turns.claimNext({nowMs:203,priorityRequestId:requestId}).state,'pass_complete');
+    } finally {turns.close()}
+  }
   acquisitions.recordTorrent({attemptId,hash,nowMs:204});
   acquisitions.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:205});
   acquisitions.close();
@@ -70,6 +80,11 @@ for(const partial of [false,true])test('restart after Shoko move keeps the claim
   const worker=createCompletionWorker({queue,now:()=>300,processAttempt:input=>observeNativeTransfer({
     ...input,requests,acquisitions,qbitStagingRoot:saveRoot,nowMs:300,
     qbittorrent:{baseUrl:'http://localhost',sessionId:'a'.repeat(32)},fetchImpl})});
+  if(partial){
+    const turns=openAcquisitionRequestQueue(db);
+    try{assert.equal(turns.claimNext({nowMs:299,priorityRequestId:requestId}).state,'pass_complete')}
+    finally{turns.close()}
+  }
   const result=await worker.runOnce();
   assert.equal(result.result?.state,'download_complete',JSON.stringify(result));
   assert.equal(acquisitions.discoveryScope(requestId,[1002],301).allCompleted,true);
@@ -79,6 +94,14 @@ for(const partial of [false,true])test('restart after Shoko move keeps the claim
   if(partial){
     acquisitions.close();
     acquisitions=openAcquisitionLedger(db);
+    const turns=openAcquisitionRequestQueue(db);
+    try{
+      const turn=turns.claimNext({nowMs:301,priorityRequestId:requestId});
+      assert.equal(turn.state,'claimed');
+      assert.equal(turn.candidateOffset,undefined);
+      turns.recordResult({requestId,pass:turn.pass,state:'held',reason:'torrent_changed',checkedMs:302});
+      assert.equal(turns.claimNext({nowMs:303,priorityRequestId:requestId}).state,'pass_complete');
+    }finally{turns.close()}
     const now=()=>86_400_301;
     const submitted=[],searched=[];
     const check=createAcquisitionRequestProcessor({
