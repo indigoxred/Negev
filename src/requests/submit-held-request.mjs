@@ -39,7 +39,8 @@ export function createHeldRequestSubmitter({ titleRegistry, confirmKnownTitle =
       return held('invalid_request');
     }
     const commandKey = JSON.stringify([anidbId, scope,
-      scope === 'episodes' ? [...new Set(episodeIds)].sort((a, b) => a - b) : null]);
+      scope === 'episodes' ? [...new Set(episodeIds)].sort((a, b) => a - b) : null,
+      ...(expectedKind==='series'?['series',releaseMode]:[])]);
     const previous = ledger.findSubmission({ requesterId, requestKey, commandKey });
     if (previous) return previous;
     if (!(await confirmKnownTitle({ anidbId }))) return held('unknown_title');

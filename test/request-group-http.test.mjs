@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -33,7 +34,7 @@ const payload = {
   residualMode: 'auto', extras: [{ anidbId: 100, episodeId: 21 }, { anidbId: 200, episodeId: 2 }],
 };
 
-async function fixture(t, { pauseOnRelated, owned = null, seasonState,
+async function fixture(t, { state={},pauseOnRelated, owned = null, seasonState,
   titles = catalogue, alreadyAvailable = [] } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'negev-request-group-'));
   const dbPath = path.join(dir, 'negev.sqlite');
@@ -52,7 +53,7 @@ async function fixture(t, { pauseOnRelated, owned = null, seasonState,
     return { ...detail, airDate, endDate: null, episodes: detail.episodes.map(entry => ({ ...entry, airDate })) };
   };
   const recentlyAvailable = ({ episodeId }) => available.has(episodeId);
-  const prepareRequest = createHeldRequestSubmitter({ now, today, loadDetail, recentlyAvailable,
+  const prepareRequest = createHeldRequestSubmitter({ now, today, loadDetail:input=>state.busy?{state:"busy"}:loadDetail(input), recentlyAvailable,
     confirmKnownTitle: known, ledger: { ...requests, submit: submission => ({ state: 'prepared', submission }) },
     authorizeRequester: ({ requesterId }) => ({
       active: Boolean(accounts.getActiveUser({ userId: requesterId })),
@@ -80,8 +81,10 @@ async function fixture(t, { pauseOnRelated, owned = null, seasonState,
     discoverCandidates: () => assert.fail('a watch without current episodes does not search for a release') });
   const app = await buildUserApp({ accounts, sessionKey: randomBytes(32), publicOrigin: origin, releaseSelection,
     secureCookies: false, loadDetail, readTitleClassification: loadDetail, confirmKnownTitle: known,
-    readRequestKind: input => titles.get(input.anidbId)?.kind,
+    hydrateTitle:async()=>({state:"busy"}),findSubmission:requests.findSubmission,queuePendingTitle:async input=>{state.pending=input;return {state:"pending",intentId:4}},
+    readRequestKind: input => state.busy?null:titles.get(input.anidbId)?.kind,
     storyExtras, submitRequest: async input => {
+      if(state.denied)return {state:"busy"};
       const prepared=await prepareRequest(input);
       return prepared.state==='prepared' ? requests.submit(prepared.submission) : prepared;
     }, readRequest: id => requests.getRequest(id) });
@@ -357,4 +360,88 @@ test('authenticated overlapping final-episode submissions reuse the active close
   const retry=await submit('fresh',[2,3]);
   assert.equal(retry.json().created,true,retry.body);
   assert.notEqual(retry.json().requestId,requestId);
+});
+
+test('a series receipt survives a lost reply and a busy catalogue without changing mode',async t=>{
+ const state={busy:false};
+ const {app,headers}=await fixture(t,{state});
+ const post=async (releaseMode='auto')=>(await app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{seasons:[{anidbId:100,requestKey:'stable',releaseMode}]}})).json().items[0];
+ const first=await post();
+ assert.equal(first.status,202);
+ state.busy=true;
+ const retry=await post();
+ assert.equal(retry.status,202);
+ assert.equal(retry.result.requestId,first.result.requestId);
+ assert.equal(retry.result.created,false);
+ assert.equal((await post('manual')).status,409);
+});
+test('a busy season intake preserves the series constraint',async t=>{
+ const state={busy:true};
+ const {app,headers}=await fixture(t,{state});
+ const post=async ()=>(await app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{seasons:[{anidbId:100,requestKey:'busy',releaseMode:'auto_review'}]}})).json().items[0];
+ const result=await post();
+ assert.equal(result.status,202);
+ assert.equal(result.result.state,'pending');
+ assert.equal(state.pending.expectedKind,'series');
+ assert.equal(state.pending.releaseMode,'auto_review');
+});
+
+test('concurrent season replies keep the first scope and require current access',async t=>{
+ const titles=new Map(catalogue);
+ const {app,headers,dbPath}=await fixture(t,{titles});
+ const post=(anidbId=100)=>app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{seasons:[{anidbId,requestKey:'concurrent'}]}});
+ const [a,b]=await Promise.all([post(),post()]);
+ const results=[a,b].map(r=>r.json().items[0].result);
+ assert.equal(results.filter(r=>r.created).length,1);
+ assert.equal(results[0].requestId,results[1].requestId);
+ assert.equal((await post(200)).json().items[0].status,409);
+ const changed=await app.inject({method:'POST',url:'/api/requests',headers,payload:{anidbId:100,scope:'episodes',episodeIds:[1],requestKey:'concurrent'}});
+ assert.equal(changed.statusCode,409);
+ const db=new DatabaseSync(dbPath);
+ try{
+   titles.set(100,{...titles.get(100),restricted:true});
+   db.exec('UPDATE users SET adult_allowed=0');
+   assert.equal((await post()).json().items[0].status,403);
+   db.exec('UPDATE users SET session_version=session_version+1');
+   assert.equal((await post()).statusCode,401);
+ }finally{db.close()}
+});
+
+test('hydration and season submission have different busy receipts',async t=>{
+ const state={denied:true};
+ const {app,headers}=await fixture(t,{state});
+ const hydrate=await app.inject({method:'POST',url:'/api/catalogue/100/load-detail',headers,payload:{}});
+ assert.equal(hydrate.statusCode,503);
+ const post=await app.inject({method:'POST',url:'/api/requests/seasons',headers,payload:{seasons:[{anidbId:100,requestKey:'denied'}]}});
+ assert.equal(post.json().items[0].status,202);
+ assert.equal(state.pending.expectedKind,'series');
+});
+test('legacy Auto season receipt replays only an existing series under the original owner',async t=>{
+ const state={busy:true};
+ const {app,headers,requests}=await fixture(t,{state});
+ const saved=requests.submit({requesterId:1,requestKey:'legacy',nowMs:100,commandKey:JSON.stringify([100,'installment',null]),
+   intent:{state:'ready',kind:'series',anidbId:100,episodeIds:[1],monitorFuture:false}});
+ const post=async releaseMode=>(await app.inject({method:'POST',url:'/api/requests/seasons',headers,payload:{seasons:[{anidbId:100,requestKey:'legacy',releaseMode}]}})).json().items[0];
+ assert.equal((await post('auto')).result.requestId,saved.requestId);
+ const replay=await post('auto_review');
+ assert.equal(replay.status,202);
+ assert.equal(replay.result.requestId,saved.requestId);
+ assert.equal(replay.result.created,false);
+ assert.equal(replay.result.autoReviewPending,false);
+ assert.equal((await post('manual')).status,409);
+ assert.equal(state.pending,undefined);
+});
+
+for(const mode of ['auto_review','manual'])test('legacy UI retry respects saved '+mode+' control',async t=>{
+ const {app,headers,requests}=await fixture(t,{state:{busy:true}});
+ const saved=requests.submit({requesterId:1,requestKey:'old',nowMs:Date.now(),releaseMode:mode,
+   commandKey:JSON.stringify([100,'installment',null]),
+   intent:{state:'ready',kind:'series',anidbId:100,episodeIds:[1],monitorFuture:false}});
+ const retry=(await app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{seasons:[{anidbId:100,requestKey:'old',releaseMode:'auto_review'}]}})).json().items[0];
+ assert.equal(retry.status,mode==='manual'?409:202);
+ if(mode==='auto_review')assert.equal(retry.result.requestId,saved.requestId);
 });

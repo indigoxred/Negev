@@ -788,7 +788,7 @@ export function createSeriesRequestController(detailView) {
       const row=rows.get(item.anidbId);
       if(!row)throw Error('Season unavailable');
       const scope=d=>JSON.stringify([d.releaseState,d.regularSeason,d.regularEpisodeGaps,
-        d.episodes?.filter(e=>e.type==='Episode').map(e=>[e.id,e.number,e.availability,e.requestEligible])]);
+        d.episodes?.filter(e=>e.type==='Episode').map(e=>[e.id,e.number,e.availability,e.requestEligible]).sort((a,b)=>a[0]-b[0])]);
       // Refresh selected related seasons in bounded groups. Hold submission
       // until each current revision has been checked for this dialog.
       const pending=selectedRows().filter(r=>r!==row && revisions.has(r.anidbId) &&

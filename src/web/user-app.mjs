@@ -57,7 +57,7 @@ const privateLanHost = (hostname) => {
 // separately; no browser can supply a requester ID or torrent URL.
 export async function buildUserApp({ operations, accounts, sessionKey, publicOrigin,
   localOrigin = null, secureCookies = true, plexWebUrl = null,
-  now = Date.now, submitRequest, queuePendingTitle,
+  now = Date.now, submitRequest, findSubmission, queuePendingTitle,
   cancelRequest, reviewHeldRequest, readRequest, listRequests, setMonitoring,
   findActiveWatch = () => null,
   findOtherActiveWatch = () => false,
@@ -1482,9 +1482,21 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       if (!Number.isSafeInteger(body.anidbId) || body.anidbId < 1) {
         return reply.code(400).send({ error: 'Invalid season selection' });
       }
-      const kind = await readRequestKind?.({ anidbId: body.anidbId });
-      if (kind !== 'series') return reply.code(kind === 'movie' ? 409 : 503)
-        .send({ state: 'held', reason: kind === 'movie' ? 'invalid_season_selection' : 'detail_unavailable' });
+      if (findSubmission && !preview && body.episodeIds===undefined && typeof body.requestKey==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.requestKey)) {
+        // The production submitter verifies kind on the same detail used to
+        // form the intent. Replay an authorized receipt before mutable reads.
+        const commandKey=JSON.stringify([body.anidbId,'installment',null,'series',body.releaseMode??'auto']);
+        const saved=findSubmission({requesterId:requester.id,requestKey:body.requestKey,commandKey});
+        if(saved){
+          if(!Number.isSafeInteger(saved.requestId))return reply.code(409).send(saved);
+          return reply.code(202).send(body.releaseMode==='auto_review' ?
+            {...saved,autoReviewPending:hasPendingAutoReview(saved,body,requester)} : saved);
+        }
+      } else {
+        const kind = await readRequestKind?.({ anidbId: body.anidbId });
+        if (kind !== 'series') return reply.code(kind === 'movie' ? 409 : 503)
+          .send({ state: 'held', reason: kind === 'movie' ? 'invalid_season_selection' : 'detail_unavailable' });
+      }
     }
     if (typeof body.requestKey === 'string' &&
         /^[A-Za-z0-9_-]{1,64}$/.test(body.requestKey) &&
@@ -1493,7 +1505,8 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         requesterId: requester.id, requestKey: body.requestKey });
       if (pending) {
         if (body.scope !== 'installment' ||
-            pending.anidbId !== body.anidbId ||
+            pending.anidbId !== body.anidbId || pending.expectedKind!==body.expectedKind ||
+            (pending.releaseMode??'auto')!==(body.releaseMode??'auto') ||
             Array.isArray(body.episodeIds)) {
           return reply.code(409).send({ state: 'held',
             reason: 'idempotency_key_conflict' });
@@ -1522,6 +1535,8 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         typeof readActivePendingTitle === 'function') {
       const active = readActivePendingTitle({
         requesterId: requester.id, anidbId: body.anidbId });
+      if(active && (active.expectedKind!==body.expectedKind || (active.releaseMode??'auto')!==(body.releaseMode??'auto')))
+        return reply.code(409).send({state:'held',reason:'idempotency_key_conflict'});
       if (active) return reply.code(202).send({ state: 'pending',
         intentId: active.id, created: false });
     }
@@ -1585,7 +1600,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     const result = await submitRequest({ ...body, requesterId: requester.id,
       ...(authorizeCommit ? { authorizeCommit } : {}) });
     if (commitDeniedStatus || authorizeCommit?.()) return commitDenied();
-    if (result.state === 'busy') return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
+    if (result.state === 'busy' && !(body.expectedKind==='series' && queuePendingTitle)) return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
     if (result.state === 'held' && Number.isSafeInteger(result.requestId)) {
       if (body.releaseMode === 'auto_review' && typeof releaseSelection?.snapshot === 'function') {
         // The request may have committed before its acknowledgement was lost.
@@ -1595,13 +1610,15 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       }
       return reply.code(202).send(result);
     }
+    const pendingReason=body.expectedKind==='series' && (result.state==='busy'||result.reason==='season_details_unavailable')?'detail_unavailable':result.reason;
     if (body.scope === 'installment' &&
         ['detail_pending', 'detail_unavailable', 'detail_incomplete',
-          'release_state_unknown'].includes(result.reason) &&
+          'release_state_unknown'].includes(pendingReason) &&
         typeof queuePendingTitle === 'function') {
       const pending = await queuePendingTitle({
         requesterId: requester.id, anidbId: body.anidbId,
-        requestKey: body.requestKey, initialReason: result.reason,
+        requestKey: body.requestKey, initialReason: pendingReason,
+        ...(body.expectedKind?{expectedKind:body.expectedKind}:{}),
         ...(authorizeCommit ? { authorizeCommit } : {}),
         ...(body.releaseMode?{releaseMode:body.releaseMode}:{}) });
       if (commitDeniedStatus) return commitDenied();

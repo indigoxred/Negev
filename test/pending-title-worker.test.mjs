@@ -328,3 +328,25 @@ test('a restricted pending title cannot become a request after adult access is d
       assert.equal(requests.countRequests(), 0);
     } finally { requests.close(); }
   }));
+
+for(const kind of ['movie','series'])test('a deferred series key verifies '+kind+' after restart',async()=>withLedger(async({ledger,dbPath})=>{
+ const requests=openRequestLedger(dbPath);
+ const intent={...item,expectedKind:'series',releaseMode:'auto_review'};
+ const first=ledger.enqueue(intent);
+ assert.equal(ledger.enqueue({...intent,releaseMode:'manual'}).reason,'idempotency_key_conflict');
+ const reopened=openPendingTitleLedger(dbPath);
+ try{
+  const submitRequest=createHeldRequestSubmitter({ledger:requests,confirmKnownTitle:async()=>true,
+   loadDetail:async()=>({anidbId:item.anidbId,state:'details',page:1,total:1,complete:true,nextPage:null,kind,
+    format:kind==='movie'?'Movie':'TV Series',title:item.title,restricted:false,episodeCount:1,
+    airDate:'2025-01-01',endDate:'2025-01-01',episodes:[{id:55,number:1,type:'Episode',title:'First',airDate:'2025-01-01'}]}),
+   now:()=>2000,today:()=> '2026-12-01',authorizeRequester:async()=>({active:true,adultAllowed:true})});
+  const worker=createPendingTitleWorker({ledger:reopened,authorize:()=>true,now:()=>2000,submitRequest});
+  await worker.runOnce();
+  const receipt=reopened.get(first.intentId);
+  assert.equal(receipt.expectedKind,'series');
+  assert.equal(receipt.releaseMode,'auto_review');
+  if(kind==='movie'){assert.equal(receipt.reason,'invalid_season_selection');assert.equal(receipt.normalRequestId,null)}
+  else assert.equal(requests.getRequest(receipt.normalRequestId).kind,'series');
+ }finally{reopened.close();requests.close()}
+}));

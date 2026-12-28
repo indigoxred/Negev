@@ -1057,7 +1057,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       publicAvailabilityConfigured: Boolean(plexObserver),
       now, storyExtras, submitRequest: (input) => submitRequest(input),
       queuePendingTitle: async ({ requesterId, anidbId, requestKey,
-        initialReason, releaseMode = 'auto', authorizeCommit }) => {
+        initialReason, expectedKind, releaseMode = 'auto', authorizeCommit }) => {
         if (!Number.isSafeInteger(requesterId) || requesterId < 1 ||
             !Number.isSafeInteger(anidbId) || anidbId < 1 ||
             typeof requestKey !== 'string') {
@@ -1077,7 +1077,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if (denied) return denied;
         }
         return pendingTitles.enqueue({ requesterId, anidbId,
-          title, requestKey, nowMs: now(), initialReason, releaseMode });
+          title, requestKey, nowMs: now(), initialReason, expectedKind, releaseMode });
       },
       listPendingTitles: async (input) => {
         await titleSource?.refresh();
@@ -1547,6 +1547,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return {anidbId,presence};
       },
       readCataloguePresence: anidbId => publicPresenceForTitle(anidbId, now()),
+      findSubmission: requests.findSubmission,
       readRequestKind: async ({ anidbId }) => {
         const detail = await loadReleaseDetail({ anidbId, page: 1 });
         return detail?.state === 'details' ? detail.kind : null;
