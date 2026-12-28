@@ -59,6 +59,11 @@ export function createPipelineScheduler({ pipeline,
   let consecutiveSaves = 0;
   const maxPriorityTurns = 3;
   const retryAfter = new Map();
+  let issued=0, reported=0, cursorSettled=0;
+  const activePriorities=new Set();
+  const requestReady=id=>!activePriorities.has(id)&&!(now()<retryAfter.get(id));
+  const earliestRetry=()=>metadataRetries.size?Math.min(...[...metadataRetries].map(
+    ([id,due])=>Math.max(due,retryAfter.get(id)??0))):null;
   const canExpedite = () => !priorityServed && priorityTurns < maxPriorityTurns;
   const recordRequestResult = (result) => {
     if (!Array.isArray(result?.results)) return;
@@ -78,9 +83,8 @@ export function createPipelineScheduler({ pipeline,
       }
     }
     if (!closed && timer !== undefined) {
-      const metadataDue = metadataRetries.size > 0
-        ? Math.min(...metadataRetries.values()) : null;
-      const wantedDue = freshRequests.length > 0 && canExpedite()
+      const metadataDue = earliestRetry();
+      const wantedDue = freshRequests.some(requestReady) && canExpedite()
         ? now() + 1_000 : metadataDue;
       if (wantedDue !== null && wantedDue < scheduledDueMs) {
         clearTimer(timer);
@@ -116,13 +120,14 @@ export function createPipelineScheduler({ pipeline,
         }
       } catch { /* Existing recorded deadlines remain the fallback. */ }
     }
-    const dueMetadataId = [...metadataRetries].find(([, due]) => due <= now())?.[0];
-    const submittedId = freshRequests.find(id=>hydrated.has(id)) ?? freshRequests.find(id => submittedRequests.has(id));
+    for(const [key,until] of retryAfter)if(until<=now())retryAfter.delete(key);
+    const dueMetadataId = [...metadataRetries].find(([id, due]) => requestReady(id) && due <= now())?.[0];
+    const submittedId = freshRequests.find(id=>requestReady(id)&&hydrated.has(id)) ?? freshRequests.find(id => requestReady(id)&&submittedRequests.has(id));
     // The durable due list includes pack continuations. Treat it and
     // recovered work as one lane, never two votes against a fresh save.
     // Give new saves three turns per waiting continuation, retaining the
     // independent cursor slot below for work absent from either list.
-    const dueId = dueMetadataId ?? freshRequests.find(id => !submittedRequests.has(id));
+    const dueId = dueMetadataId ?? freshRequests.find(id => requestReady(id)&&!submittedRequests.has(id));
     const pendingId = !hydrated.has(submittedId) && consecutiveSaves >= maxPriorityTurns && dueId !== undefined ? dueId : submittedId ?? dueId;
     // A request page contains just one item in production. Reserve a
     // durable cursor turn even during uninterrupted priority submissions.
@@ -142,20 +147,34 @@ export function createPipelineScheduler({ pipeline,
     if (!extraTurn) stageIndex = (stageIndex + 1) % stages.length;
     priorityServed = extraTurn;
     activeStage = stage.slice(4).toLowerCase();
-    const coolingDown = now() < retryAfter.get(stage);
+    const coolingDown = priorityRequestId===null && now() < retryAfter.get(stage);
     try {
       if (coolingDown) {
-        // A thrown provider failure backs off this stage alone.
+        // The ordinary cursor can cool without suppressing independent saves.
+        if(stage==='tickRequests')priorityTurns=0;
       } else if (stage === 'tickRequests' && pending.size >= requestSlots) {
         // The detached lane is still working; this rotation is not a result.
       } else if (stage === 'tickRequests') {
         priorityTurns = prioritized ? priorityTurns+1 : 0;
+        const sequence=++issued;
+        if(priorityRequestId!==null)activePriorities.add(priorityRequestId);
+        const report=result=>{
+          if(priorityRequestId===null)cursorSettled=Math.max(cursorSettled,sequence);
+          if(sequence<reported)return;
+          reported=sequence;
+          recordFinished('requests',result);
+        };
         const task = Promise.resolve().then(() => pipeline[stage](
           priorityRequestId === null ? undefined : { priorityRequestId }))
-          .then((result) => { recordFinished('requests', result); recordRequestResult(result); })
-          .catch(() => { recordFinished('requests', { state: 'held',
-            reason: 'worker_unavailable' }); })
-          .finally(() => { pending.delete(task); });
+          .then((result) => { report(result); recordRequestResult(result); })
+          .catch(() => {
+            if(priorityRequestId===null&&sequence<cursorSettled)return;
+            retryAfter.set(priorityRequestId??stage,now()+failureDelayMs);
+            if(priorityRequestId!==null && !freshRequests.includes(priorityRequestId) && freshRequests.length<32)
+              freshRequests.push(priorityRequestId);
+            report({state:'held',reason:'worker_unavailable'});
+          })
+          .finally(() => { activePriorities.delete(priorityRequestId); pending.delete(task); });
         pending.add(task);
       } else {
         lastResult = await pipeline[stage](priorityRequestId === null
@@ -178,12 +197,11 @@ export function createPipelineScheduler({ pipeline,
     const finished = now();
     // A durable worker may hold one target while later targets remain ready.
     // Reserve the longer backoff for an actual worker failure.
-    const nextMetadataMs = metadataRetries.size > 0
-      ? Math.min(...metadataRetries.values()) : null;
+    const nextMetadataMs = earliestRetry();
     const metadataDelayMs = nextMetadataMs === null ? stepDelayMs :
       Math.max(1_000, nextMetadataMs - finished);
     schedule(priorityTurns >= maxPriorityTurns ? stepDelayMs : Math.min(stepDelayMs,
-      freshRequests.length > 0 && !priorityServed ? 1_000 :
+      freshRequests.some(requestReady) && !priorityServed ? 1_000 :
         nextMetadataMs !== null && nextMetadataMs <= finished &&
         !priorityServed ? 1_000 : metadataDelayMs));
   };
