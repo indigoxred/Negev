@@ -53,6 +53,27 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   const trusted=[detail.title,...aliases].filter(t=>typeof t==='string');
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
   if(!seasons.size)return false;
+  // A descriptor root may name a collection including extras. Only a
+  // standalone contradictory label for the same work vetoes a whole season.
+  if(rootName && files.length>1 && detail.complete && detail.nextPage==null){
+    const roster=detail.episodes.filter(e=>e.type==='Episode');
+    const selected=new Set(files.flatMap(f=>f.episodeIds));
+    const root=rootName.normalize('NFKC').trim();
+    const names=new Set(trusted.map(t=>key(t.replace(year,''))));
+    if(roster.length===detail.episodeCount && roster.length===selected.size &&
+       roster.every(e=>selected.has(e.id)) && !names.has(key(root))){
+      let token=root;
+      for(const gap of root.matchAll(/\s+-\s+/g)){
+        if(names.has(key(root.slice(0,gap.index))))token=root.slice(gap.index+gap[0].length);
+      }
+      const unwrapped=/^(?:\[([^\[\]]+)\]|\(([^()]+)\))$/.exec(token);
+      const single=(unwrapped?.[1]??unwrapped?.[2]??token)
+        .replace(/(^|\s+-\s+)(\d{1,2})[x\u00d7](\d{1,3})(v\d+)?$/iu,'$1S$2E$3$4');
+      const marker=/^(?:S(?:\d{1,2})[ ._-]*)?(?:E(\d{1,4})|(?:PV|NCOP|NCED|OVA|OAV|OAD|SP|Special|Trailer)\d*)(?:v\d+)?$/i.exec(single);
+      if(marker &&
+          (!marker[1] || !roster.some(e=>e.number===Number(marker[1]))))return true;
+    }
+  }
   const labels=[label,rootName,...files.flatMap(file=>file.name.split(/[\\/]/))];
   return labels.some(value=>{
     if(typeof value!=='string')return false;
@@ -72,7 +93,7 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
 export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related, rootName }) {
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
-  if (!partition && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
+  if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
   const tv = ['TV','TV Series'].includes(detail.format);
   const season = tv && (searchSeason(detail,aliases,releaseQueries) || (hints.size===1&&[...hints][0]) || suffixNumber(detail.title) ||
