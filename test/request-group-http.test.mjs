@@ -460,3 +460,14 @@ test('season confirmation only reads exact committed scopes, with no new intent 
  assert.equal(state.pending,undefined);
  assert.equal((await post('saved',true,'manual')).status,409);
 });
+
+test('season confirmations have a separate bounded account quota even after five saves',async t=>{
+ const {app,headers,requests}=await fixture(t,{state:{busy:false}});
+ const post=(n,confirmOnly)=>app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{confirmOnly,seasons:[{anidbId:100,requestKey:'batch'+n,releaseMode:'auto_review'}]}});
+ for(let n=0;n<5;n++)assert.equal((await post(n,true)).json().items[0].status,404);
+ assert.equal((await post(5,true)).statusCode,429);
+ assert.equal(requests.countRequests(),0);
+ for(let n=0;n<5;n++)assert.equal((await post(n,false)).statusCode,200);
+ assert.equal((await post(5,false)).statusCode,429);
+});

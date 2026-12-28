@@ -647,7 +647,7 @@ export function createSeriesRequestController(detailView) {
           const matches=Array.isArray(result?.items)?result.items.filter(item=>item?.anidbId===anidbId):[];
           if(matches.length!==1)continue;
           const [item]=matches;
-          if(!Number.isInteger(item.status) || item.status<200 || (item.status>=500 && item.result?.reason!=='provider_unavailable') ||
+          if(!Number.isInteger(item.status) || item.status<200 || (item.status>=500 && !['provider_unavailable','detail_unavailable'].includes(item.result?.reason)) ||
               item.result?.reason==='request_receipt_unconfirmed' ||
               (item.status<300 && !isSavedRequestReceipt(item.result??{})))continue;
           returnedSeasons.set(anidbId,item);

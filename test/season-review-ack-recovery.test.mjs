@@ -26,7 +26,7 @@ for (const scenario of ['selecting', 'proposal', 'chosen', 'consumed', 'expired'
       confirmKnownTitle: async () => true, loadDetail: async input => detail(input),
       recentlyAvailable: () => scenario === 'no_targets', now: () => nowMs, today: () => '2026-11-29' });
     const origin = 'http://localhost:3000';
-    const app = await buildUserApp({ accounts, submitRequest: submit, readRequest: id => ledger.getRequest(id), loadDetail: async input => detail(input),
+    const app = await buildUserApp({ accounts, submitRequest: submit, findSubmission:ledger.findSubmission, readRequest: id => ledger.getRequest(id), loadDetail: async input => detail(input),
       readRequestKind: () => 'series',
       releaseSelection: { snapshot: id => ledger.getReleaseControl(id, nowMs) },
       sessionKey: randomBytes(32), publicOrigin: origin, secureCookies: false, now: () => nowMs });
@@ -36,6 +36,7 @@ for (const scenario of ['selecting', 'proposal', 'chosen', 'consumed', 'expired'
     const cookie = login.headers['set-cookie'].split(';')[0];
     const session = await app.inject({ method: 'GET', url: '/api/session', headers: { cookie } });
     const headers = { cookie, origin, 'x-negev-csrf': session.json().csrfToken };
+    const resume = Promise.withResolvers();
     let calls = 0;
     const replies = [], keys = [], finished = [Promise.withResolvers(), Promise.withResolvers()];
     const x = seriesFixture({ entries: [42, 43], releaseSearch: true, api: async (url, options) => {
@@ -43,6 +44,7 @@ for (const scenario of ['selecting', 'proposal', 'chosen', 'consumed', 'expired'
       try {
       const payload = JSON.parse(options.body);
       keys.push(payload.seasons.map(row => row.requestKey));
+      if(turn===1){assert.equal(payload.confirmOnly,true);await resume.promise;}
       const response = await app.inject({ method: 'POST', url, headers, payload });
       assert.equal(response.statusCode, 200, response.body);
       replies.push(response.json());
@@ -71,7 +73,7 @@ for (const scenario of ['selecting', 'proposal', 'chosen', 'consumed', 'expired'
       assert.equal(ledger.updateReleaseControl(id, control.revision, { mode: 'auto', phase: 'consumed' }, nowMs).state, 'updated');
     }
     if (['expired', 'expired_proposal'].includes(scenario)) nowMs += 300001;
-    await x.button('Auto-Pick').click(); await finished[1].promise; await settle();
+    resume.resolve(); await finished[1].promise; await settle();
     assert.equal(ledger.countRequests(), 2, 'retry must not create additional requests');
     assert.deepEqual(keys[1], keys[0]);
     assert.deepEqual(replies[1].items.map(row => row.result.requestId), ids);

@@ -1650,7 +1650,8 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     return processRequest(request.body, request.negevUser, reply);
   });
   app.post('/api/requests/seasons', { preHandler: writeGuards,
-    config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (request, reply) => {
+    config: { rateLimit: { hook:'preValidation',
+      keyGenerator:request => (request.body?.confirmOnly===true?'receipt:':'save:')+accountRateKey(request), max: 5, timeWindow: '1 minute' } } }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const body = request.body;
     if (!allowedBody(body, ['seasons','confirmOnly']) || (body.confirmOnly!==undefined && typeof body.confirmOnly!=='boolean') || !Array.isArray(body.seasons) ||
