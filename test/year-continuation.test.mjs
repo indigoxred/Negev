@@ -1,3 +1,4 @@
+import {contradictsCatalogueSeason} from '../src/acquisition/selected-file-evidence.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {previewRequestCandidate} from '../src/acquisition/request-candidate-preflight.mjs';
@@ -457,3 +458,124 @@ test('a literal sequel number cannot be dropped by '+last+' with '+relation+' '+
  assert.deepEqual([preview.state,!!chosen,final.state],[ok?'preflight':'held',ok,ok?'stopped_observed':'held'],JSON.stringify([preview.reason,turn,final.reason]));
 });
 }
+
+test('same-ID season synonyms veto a conflicting first season even when retrieval names are dated',async t=>{
+ const roster=Array.from({length:12},(_,i)=>7001+i);
+ const title='Kita no Hoshi ga Mieru!';
+ const other='A Star in the North!';
+ const aliases=[title+' (2026)',other+' (2026)'];
+ const releases=async()=>aliases;
+ releases.aliases=()=>[...aliases,other+' Season 2',title.slice(0,-1)+' 2nd Season'].map(x=>x.toLowerCase());
+ const episodes=roster.map((id,i)=>({id,type:'Episode',number:i+1,title:'Episode '+(i+1),airDate:'2026-10-01'}));
+ const sizes=roster.map(id=>350000000+id);
+ const crc=roster.map(id=>id.toString(16).padStart(8,'A'));
+ const tags=' [1080p][HEVC x265 10bit][Multi-Subs]';
+ const files=sizes.map((size,i)=>({size,name:'[Team] '+title.slice(0,-1)+' - S01E'+String(i+1).padStart(2,'0')+tags+'['+crc[i]+'].mkv'}));
+ const candidate={title:'[Team] '+title+' - (Season 01)'+tags+'[Batch]',guid:'example',indexerId:5,size:sizes.reduce((a,b)=>a+b),seeders:8};
+ const opts={requestId:4,candidate,readRequest:()=>({id:4,status:'held',kind:'series',anidbId:8712,monitorFuture:false,episodeIds:roster}),
+ loadDetail:async()=>({...detail(19419),anidbId:8712,title:aliases[0],total:12,episodes}),
+ releaseQueries:releases,readRelatedTitles:async()=>({state:'related_titles',anidbId:8712,items:[]}),
+ prepare:async()=>({state:'prepared_stopped',expected:{hash:'a'.repeat(40)},version:'v1',totalBytes:candidate.size,files}),
+ offlineLookup:abstain};
+ const r=await previewRequestCandidate(opts);
+ assert.equal(r.state,'held',JSON.stringify([r.state,r.reason,r.shokoPreview,r.seasonPartition,r.episodeIds]));
+ assert.equal(r.reason,'release_title_mismatch');
+ const show=await opts.loadDetail();
+ const seasonTwo=files.map(f=>({...f,name:f.name.replace('S01E','S02E')}));
+ const second={...candidate,title:candidate.title.replace('Season 01','Season 02')};
+ for(const [listing,members] of [[candidate,seasonTwo],[second,files],[candidate,files]]){
+   const prepared={...await opts.prepare(),files:members};
+   const check=await previewRequestCandidate({...opts,candidate:listing,prepare:async()=>prepared,
+     readRelatedTitles:async()=>({state:'related_titles',anidbId:8712,items:[{anidbId:8711,title,relation:'Prequel'}]})});
+   assert.equal(check.state,'held');
+ }
+ const good=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),files:seasonTwo})});
+ assert.equal(good.state,'preflight',JSON.stringify(good));
+ assert.equal((await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName:candidate.title,files:seasonTwo})})).state,'held');
+ const selected=files.map((file,i)=>({...file,episodeIds:[roster[i]]}));
+ for(const [label,members] of [[candidate.title,selected],[candidate.title,selected.map(f=>({...f,name:f.name.replace('S01E','S02E')}))],
+     [second.title,selected],[second.title,selected.map(f=>({...f,name:'Season 01/'+f.name.replace('S01E','S02E')}))]]){
+   assert.ok(contradictsCatalogueSeason(show,aliases,releases,label,members));
+ }
+ for(const sep of ['x','\u00d7']){
+   for(const prefix of ['1','01']){
+     const changed=seasonTwo.map((f,i)=>i<11?f:{...f,name:f.name.replace('S02E',prefix+sep)});
+     const mixed=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),files:changed})});
+     assert.equal(mixed.state,'held',prefix+sep);
+   }
+ }
+ for(const folder of ['01x01','01\u00d701','[Season01]','S01P01','S01C01E01','S01Part01','S01Cour01','S.01E01','S_01E01','S01Episode01','S01v2E01','S01x01','S00P01E01']){
+   const altered=selected.map((f,i)=>({...f,name:(i===11?folder+'/':'')+f.name.replace('S01E','S02E')}));
+   assert.equal(contradictsCatalogueSeason(show,aliases,releases,second.title,altered),true,folder);
+ }
+ const correct=selected.map(f=>({...f,name:f.name.replace('S01E','S02E')}));
+ assert.equal(contradictsCatalogueSeason(show,aliases,releases,second.title,correct),false);
+ for(const sep of ['x','\u00d7']){
+   const coordinates=n=>correct.map(f=>({...f,name:f.name.replace('S02E',n+sep).replace('1080p','1920'+sep+'1080')}));
+   assert.equal(contradictsCatalogueSeason(show,aliases,releases,second.title,coordinates('1')),true);
+   assert.equal(contradictsCatalogueSeason(show,aliases,releases,second.title,coordinates('2')),false);
+ }
+ for(const rival of [[title+' 3rd Season',other+' Season 2'],[other+' Season 2',title+' 3rd Season']])
+   assert.ok(contradictsCatalogueSeason(show,aliases,{aliases:()=>rival},second.title,correct));
+ const x=await stoppedPack(t,{anidbId:8712,episodeIds:roster,count:12,selected:roster.map((_,i)=>i+1),fileNames:files.map(f=>f.name),priorityFailure:'none'});
+ assert.equal((await x.submit()).state,'stopped_observed');
+ x.reopen();
+ const started=await x.start({loadDetail:opts.loadDetail,releaseQueries:releases,readRelatedTitles:opts.readRelatedTitles,offlineLookup:abstain});
+ assert.equal(started.reason,'related_installment_mismatch',JSON.stringify(started));
+ assert.equal(x.state.starts,0);
+ const y=await stoppedPack(t,{anidbId:8712,episodeIds:roster,count:12,selected:[],reserve:false,fileNames:files.map(f=>f.name),priorityFailure:'none'});
+ const listing={...y.candidate,title:candidate.title};
+ const request={...opts.readRequest(),id:y.requestId,title:show.title};
+ const args={...opts,requestId:y.requestId,readRequest:()=>request,prepare:async()=>y.prepared,candidate:listing};
+ const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
+    searchReleases:async()=>({state:'candidates',items:[listing]})});
+ let dispatched=0;
+ const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
+    preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
+    previewCandidate:input=>previewRequestCandidate({...args,...input}),
+    submitCandidate:async()=>{dispatched++;return {state:'stopped_observed',attemptId:1};}});
+ const advance=async work=>{
+   let turn;
+   for(let pass=1;pass<=5;pass++){
+    turn=await work({requestId:y.requestId,pass,candidateOffset:turn?.nextCandidateOffset,candidateFingerprint:turn?.nextCandidateFingerprint});
+    if(!turn.nextCandidateFingerprint)break;
+   }
+   return turn;
+ };
+ await advance(worker);
+ assert.equal(dispatched,0);
+ const rejected=await submitMissingCandidate({...opts,candidate:listing,request,detail:show,
+   expectedHash:y.hash,searchQuery:aliases[0],episodeIds:roster,plannedFiles:selected.map(f=>({...f,size:100})),
+   ledger:y.ledger,publicLibraryIds:[102],readEvidence:y.evidence,authorizeRequest:y.authorizeRequest,now:()=>y.state.clock,
+   prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+   Response.json([{...listing,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+   new Response(y.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+   qbittorrent:{saveRoot:y.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:y.fetchImpl,verifyStagingRoot:y.verifyStagingRoot}});
+ assert.equal(rejected.reason,'release_title_mismatch',JSON.stringify(rejected));
+ assert.equal(y.state.adds,0);
+ const z=await stoppedPack(t,{anidbId:8712,episodeIds:roster,count:12,selected:[],reserve:false,fileNames:seasonTwo.map(f=>f.name),priorityFailure:'none'});
+ const correctListing={...z.candidate,title:second.title};
+ const positive={...args,requestId:z.requestId,candidate:correctListing,prepare:async()=>z.prepared,
+   loadDetail:async()=>({...show,episodeCount:12,airDate:'2026-09-26',endDate:'2026-12-12'}),
+   readRelatedTitles:async()=>({state:'related_titles',anidbId:8712,items:[{anidbId:8711,title,relation:'Prequel'}]})};
+ const realDiscovery=createRequestCandidateDiscovery({...positive,pause:async()=>{},today:()=> '2026-12-28',
+    searchReleases:async()=>({state:'candidates',items:[correctListing]})});
+ let chosen;
+ const auto=createAcquisitionRequestProcessor({...positive,discoverCandidates:realDiscovery,requireReleasePolicy:true,
+    preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
+    previewCandidate:input=>previewRequestCandidate({...positive,...input}),
+    submitCandidate:async input=>{chosen=input;return {state:'stopped_observed',attemptId:1};}});
+ const result=await advance(auto);
+ assert.ok(chosen,JSON.stringify(result));
+ const added=await submitMissingCandidate({...positive,request,detail:show,
+   expectedHash:z.hash,searchQuery:chosen.searchQuery??good.searchQuery,episodeIds:roster,plannedFiles:correct.map(f=>({...f,size:100})),
+   ledger:z.ledger,publicLibraryIds:[102],readEvidence:z.evidence,authorizeRequest:z.authorizeRequest,now:()=>z.state.clock,
+   prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+   Response.json([{...correctListing,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+   new Response(z.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+   qbittorrent:{saveRoot:z.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:z.fetchImpl,verifyStagingRoot:z.verifyStagingRoot}});
+ assert.equal(added.state,'stopped_observed',JSON.stringify(added));
+ z.useAttempt(added.attemptId);z.reopen();
+ const resumed=await z.start({loadDetail:positive.loadDetail,releaseQueries:releases,readRelatedTitles:positive.readRelatedTitles,offlineLookup:abstain});
+ assert.equal(z.state.starts,1,JSON.stringify(resumed));
+});

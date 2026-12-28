@@ -1,9 +1,10 @@
+import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessRelease } from './release-preference.mjs';
-import { searchSeason } from './trusted-release-queries.mjs';
+import { catalogueSeasonHints, searchSeason } from './trusted-release-queries.mjs';
 import { releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 const key = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const coordinate = /(?:^|[ .[(\-])(?:s(\d{1,2})[ .-]*e\d{1,4}|(\d{1,2})x\d{1,3}|(?:chapter|episode|ep|e)[ .-]*\d{1,4}|-\s*\d{1,3})(?:v\d+)?(?=$|[ .)\]\-])/i;
+const coordinate = /(?:^|[ .[(\-])(?:s(\d{1,2})[ .-]*e\d{1,4}|(\d{1,2})[x\u00d7]\d{1,3}|(?:chapter|episode|ep|e)[ .-]*\d{1,4}|-\s*\d{1,3})(?:v\d+)?(?=$|[ .)\]\-])/i;
 const seasonSuffix = /[ .-]+(?:season[ .]*(\d+|i{1,3}|iv|v)|s(\d+)|(\d+)(?:st|nd|rd|th)[ .]+season)$/i;
 function suffixNumber(text) {
   const m = seasonSuffix.exec(text);
@@ -43,14 +44,41 @@ export function hasSeriesBasenames({identityTitle,files}){
   });
 }
 
+// Same-ID season aliases may be longer than the official title and absent
+// from the short search list. Use them only as negative evidence for local
+// regular coordinates. Independently verified partitions have their own map.
+export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName) {
+  if (!['TV','TV Series'].includes(detail?.format) ||
+      !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
+  const trusted=[detail.title,...aliases].filter(t=>typeof t==='string');
+  const seasons=hints??catalogueSeasonHints(detail,aliases,source);
+  if(!seasons.size)return false;
+  const labels=[label,rootName,...files.flatMap(file=>file.name.split(/[\\/]/))];
+  return labels.some(value=>{
+    if(typeof value!=='string')return false;
+    const text=value.normalize('NFKC');
+    // The planner may infer a number from the end of a filename. Keep
+    // the season prefix binding regardless of suffix grammar or separators.
+    const conflict=n=>seasons.size!==1||!seasons.has(n);
+    for(const match of text.matchAll(/(?<![\p{L}\p{N}])s(?:eason(?=\d))?[ ._-]*(\d{1,3})(?=$|[^\p{L}\p{N}]|[a-z]+\d)/giu))
+      if(conflict(Number(match[1])))return true;
+    for(const match of text.matchAll(/(?<![\p{L}\p{N}])(\d{1,2})[x\u00d7]\d{1,3}(?:v\d+)?(?![\p{L}\p{N}]|\.\d)/giu))
+      if(conflict(Number(match[1])))return true;
+    return releaseSeasons(text,trusted).some(conflict);
+  });
+}
+
 // Episode captions after the coordinate are not alternate show titles.
-export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related }) {
+export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related, rootName }) {
+  const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
+  const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
+  if (!partition && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
   const tv = ['TV','TV Series'].includes(detail.format);
-  const season = tv && (searchSeason(detail,aliases,releaseQueries) || suffixNumber(detail.title) ||
+  const season = tv && (searchSeason(detail,aliases,releaseQueries) || (hints.size===1&&[...hints][0]) || suffixNumber(detail.title) ||
     searchSeason({...detail,title:detail.title.replace(/ stage$/i,' Season')},
       aliases.map(t=>t.replace(/ stage$/i,' Season')),{}));
-  const titles = [detail.title, ...aliases, ...(releaseQueries?.aliases?.(detail.anidbId) ?? [])]
+  const titles = [detail.title, ...aliases, ...catalogueNames]
     .filter(t=>typeof t==='string' && t.trim());
   const relatives = new Set(related?.items?.map(item=>key(item.title)));
   const relativeStems = new Set((related?.items ?? [])
