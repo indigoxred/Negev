@@ -4,7 +4,7 @@ import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './releas
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
 import { matchesSubscription } from './preferred-release.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
-import { advertisedSeasonRange, pageComparator, hasTargetEpisodeHint, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { retainResidualSingles, advertisedSeasonRange, pageComparator, hasTargetEpisodeHint, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 
 // Prowlarr GET /api/v1/search only. A release is a search candidate, not
 // evidence that its video is registered in AniDB or safe to import.
@@ -130,10 +130,12 @@ export async function searchReleaseCandidates({
       for (const [id, bucket] of byIndexer) {
         retainPrimaryPack(selected,bucket,id);
         retainContinuation(selected,bucket,packWindow,id);
+        retainResidualSingles(selected,bucket,packWindow,item=>matchesTrustedReleaseTitle(item.title,...packWindow.titles),id);
       }
     }
     return {
       state: 'candidates',
+      ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: selected.map((item) => ({
         guid: item.guid, indexerId: item.indexerId, title: item.title,
         size: item.size, protocol: item.protocol,
