@@ -404,3 +404,23 @@ test('alternate volume notation still needs matching titles, files and an exact 
   else assert.deepEqual(r.episodeIds,ids.slice(3),r.reason);
  }
 });
+
+import {createMetadataLimiter} from '../src/web/metadata-limiter.mjs';
+for(const params of [['14-23'],['S01E14-E23'],['01-23','',1,23],['S02E01-E10','S02E',1,10],['14','',14,14]]) {
+ test('numbering resumes with the same prediction cache after local denial '+params[0],async()=>{
+   const opts=fixture(...params),limiter=createMetadataLimiter(),offlineCache=new Map();
+   let release,calls=0;
+   const gate=limiter.run(()=>new Promise(resolve=>{release=resolve}));
+   const run=()=>previewRequestCandidate({...opts,offlineCache,offlineLookup:input=>limiter.run(()=>{
+     calls++;return opts.offlineLookup(input);
+   })});
+   const denied=await run();release();await gate;
+   assert.equal(denied.reason,'metadata_reader_busy',JSON.stringify(denied));
+   assert.equal(denied.readerBusy,true);
+   assert.equal(calls,0);
+   assert.equal(offlineCache.size,0);
+   const ok=await run();
+   assert.equal(ok.state,'preflight',JSON.stringify(ok));
+   assert.ok(calls>0);
+ });
+}

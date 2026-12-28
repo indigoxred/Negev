@@ -103,3 +103,11 @@ test('a failed alias provider still holds acquisition evidence', async () => {
       readArchive: async () => { throw new Error('unneeded'); }, aliasesForId }), { state: 'unavailable' });
   }
 });
+
+test('local contention is retryable only when the archive cannot supply a valid relationship',async()=>{
+ const read=readArchive=>readRelatedEvidence({anidbId:42,readLocal:async()=>({state:'busy'}),readArchive});
+ const archive={state:'related_titles',anidbId:42,items:[{anidbId:41,title:'Example',relation:'Prequel'}]};
+ assert.deepEqual(await read(async()=>archive),archive);
+ for(const fallback of [async()=>({...archive,anidbId:99}),async()=>({state:'unavailable'}),async()=>{throw Error()}])
+   assert.equal((await read(fallback)).state,'busy');
+});
