@@ -408,7 +408,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     for (const bucket of buckets) for (const item of bucket) {
       const key = `${item.indexerId}:${item.guid}`;
       const prior = bestByCandidate.get(key);
-      const best=!prior || evidenceRank(item)>evidenceRank(prior)?item:prior;
+      const preferred=!prior || evidenceRank(item)>evidenceRank(prior)?item:prior;
+      const best=prior && prior.infoHash!==item.infoHash ? {...preferred,infoHash:undefined} : preferred;
       // Alias order is relevance evidence only. Conflicting swarm estimates
       // must never let a higher count mask a below-floor observation.
       if(prior && prior.seeders!==item.seeders){

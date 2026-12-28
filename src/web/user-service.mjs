@@ -794,8 +794,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       let conflict,numbering;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{
-          numbering=stamp;
-          const id=candidateChecks.singleTarget({request,candidate,prepared,numbering});
+          if(prepared)numbering=stamp;
+          const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:stamp});
           return id!==undefined && isOwnedSingle(id);
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},

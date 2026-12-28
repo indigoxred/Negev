@@ -28,7 +28,7 @@ function fixture({ entries, data, releaseSearch = true, save, read } = {}) {
     }
     const body = JSON.parse(init.body);
     posts.push({ url, body });
-    if (url === '/api/requests/seasons') return { items: [] };
+    if (url === '/api/requests/seasons') return { items: [{anidbId:42,status:202,result:{state:'held',requestId:7,created:true,targetIds:[1]}}] };
     if (save) return save(body);
     return { state: 'saved', group: { id: 7, anidbId:body.anidbId, parentNeedsReleaseChoice:body.includeSeason && body.releaseMode==='manual', parentRequestId: body.includeSeason ? 90 : null,
       packState: 'pending', extras: body.extras.map(entry => ({

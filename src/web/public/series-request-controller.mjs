@@ -625,6 +625,7 @@ export function createSeriesRequestController(detailView) {
 
 
     const failed = [];
+    let unconfirmed=0;
     let alreadyMonitored = 0;
     let closedByPilot = 0;
     const requesterId = state.user.id;
@@ -639,17 +640,36 @@ export function createSeriesRequestController(detailView) {
       }));
       const submittedKeys = new Map(submittedSeasons.map(season =>
         [season.anidbId, season.requestKey]));
-      const result = await api('/api/requests/seasons', { method: 'POST',
-        body: JSON.stringify({ seasons: submittedSeasons }) });
+      const send = body => api('/api/requests/seasons', {method:'POST',body:JSON.stringify(body)});
+      const returnedSeasons=new Map();
+      const collect=(result,seasons)=>{
+        for(const {anidbId} of seasons){
+          const matches=Array.isArray(result?.items)?result.items.filter(item=>item?.anidbId===anidbId):[];
+          if(matches.length!==1)continue;
+          const [item]=matches;
+          if(!Number.isInteger(item.status) || item.status<200 || (item.status>=500 && !['provider_unavailable','detail_unavailable'].includes(item.result?.reason)) ||
+              item.result?.reason==='request_receipt_unconfirmed' ||
+              (item.status<300 && !isSavedRequestReceipt(item.result??{})))continue;
+          returnedSeasons.set(anidbId,item);
+        }
+      };
+      try{collect(await send({seasons:submittedSeasons}),submittedSeasons);}
+      catch(error){if(error?.status && error.status<500)throw error;}
       if (!responseIsCurrent()) return;
-      const returnedSeasons = new Map((Array.isArray(result?.items) ? result.items : [])
-        .filter(itemResult => itemResult && Number.isSafeInteger(itemResult.anidbId))
-        .map(itemResult => [itemResult.anidbId, itemResult]));
+      const missing=submittedSeasons.filter(entry=>!returnedSeasons.has(entry.anidbId));
+      if(missing.length){
+        // An unknown acknowledgement must never replay an intake or review.
+        // The server reads only receipts under the original user, mode and keys.
+        try{collect(await send({seasons:missing,confirmOnly:true}),missing);}
+        catch{ /* Unconfirmed keys remain available for an explicit retry. */ }
+        if(!responseIsCurrent())return;
+      }
       for (const row of selected) {
         const itemResult = returnedSeasons.get(row.anidbId);
         const payload = itemResult?.result ?? {};
         const successfulStatus = itemResult?.status >= 200 && itemResult.status < 300;
         if (!itemResult || successfulStatus && !isSavedRequestReceipt(payload)) {
+          unconfirmed++;
           row.statusText.textContent = requestFailureMessage({ reason: 'request_receipt_unconfirmed' });
           failed.push(row.title);
           continue;
@@ -714,7 +734,9 @@ export function createSeriesRequestController(detailView) {
     action.dataset.saving='false';
     reviewing = false;
     review.hidden = true;
-    feedback.textContent = saved.length
+    feedback.textContent = unconfirmed
+      ? (saved.length?saved.join(', ')+' · ':'')+requestFailureMessage({reason:'request_receipt_unconfirmed'})
+      : saved.length
       ? `${saved.length} season${saved.length === 1 ? '' : 's'} requested · ${saved.join(', ')}${failed.length ? ` · ${failed.length} could not be saved; retry those seasons` : ''}`
       : alreadyMonitored && !failed.length
         ? 'Future episodes are already monitored. View the existing request under My Requests.'

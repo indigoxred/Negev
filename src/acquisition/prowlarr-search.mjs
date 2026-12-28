@@ -137,6 +137,8 @@ export async function searchReleaseCandidates({
       state: 'candidates',
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: selected.map((item) => ({
+        ...(includeProxyUrl && typeof item.infoHash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(item.infoHash)
+          ? {infoHash:item.infoHash.toLowerCase()} : {}),
         guid: item.guid, indexerId: item.indexerId, title: item.title,
         size: item.size, protocol: item.protocol,
         seeders: item.seeders ?? null, evidence: 'unverified',

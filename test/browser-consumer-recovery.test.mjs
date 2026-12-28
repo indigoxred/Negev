@@ -1,3 +1,4 @@
+import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { debugPort, findTestBrowser, browserSkipReason } from './helpers/browser-executable.mjs';
 import { preferenceEditorReady, preferenceSaveReady } from './helpers/preference-readiness.mjs';
 import assert from 'node:assert/strict';
@@ -18,6 +19,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 test('title and library controls recover from pending and failed reads without duplicate writes',
   { skip: browser ? false : browserSkipReason }, async () => {
     let monitoredTitle = false;let seasonResult=null;
+    const lostBatches=[];
     let recoveryMode = null, recoveryPageFails = true;
     const recoveryPreviewIds = [], recoverySeasonIds = [];
     let previewPending=false;let previewExisting=false;let previewOpens=0;const preferenceCommands=[];const submittedModes=[];const savedReviewCommands=[]; let filmResult=null; let control={mode:"manual",phase:"selecting",revision:1};
@@ -143,6 +145,20 @@ test('title and library controls recover from pending and failed reads without d
       } else if(path === '/api/requests/seasons' || path === '/api/requests' && request.method === 'POST') {
         let body='';for await(const chunk of request)body+=chunk;
         const value=JSON.parse(body);submittedModes.push(value.seasons?.[0]?.releaseMode??value.releaseMode);
+        if(recoveryMode==='lost' && value.seasons){
+          lostBatches.push(value);
+          const ledger=openRequestLedger(join(profile,'receipt.sqlite'));
+          try{
+            const items=value.seasons.map(({requestKey,anidbId,releaseMode})=>{
+              const identity={requestKey,requesterId:7,commandKey:JSON.stringify([anidbId,'installment',null,'series',releaseMode])};
+              const result=value.confirmOnly ? ledger.findSubmission(identity) : ledger.submit({...identity,nowMs:100,
+                intent:{state:'ready',kind:'series',anidbId,episodeIds:[anidbId*10+1],monitorFuture:false}});
+              return {anidbId,status:202,result:{...result,autoReviewPending:false}};
+            });
+            if(!value.confirmOnly){response.writeHead(200,{'Content-Type':'application/json'});response.end('{');return;}
+            json(response,{items});return;
+          }finally{ledger.close()}
+        }
         if(recoveryMode==='partial'&&value.seasons){
           recoverySeasonIds.push(value.seasons.map(x=>x.anidbId));
           json(response,{items:value.seasons.map(x=>({anidbId:x.anidbId,status:x.anidbId===51&&value.seasons.length>1?503:201,
@@ -782,6 +798,16 @@ test('title and library controls recover from pending and failed reads without d
       assert.deepEqual(recoveryPreviewIds,[50,51],'Manual continues after the first installment becomes available');
       assert.equal(submittedModes.length,beforeRecoveryWrites,'Manual browsing creates no durable request');
       await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Close').click()");
+      recoveryMode='lost';
+      await openRecoveryChooser();
+      await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Select all shown').click()");
+      await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Auto-Pick').click()");
+      await until("document.querySelectorAll('dialog[open] .request-feedback a').length===2");
+      assert.equal(lostBatches.length,2);
+      assert.equal(lostBatches[1].confirmOnly,true);
+      assert.deepEqual(lostBatches[0].seasons,lostBatches[1].seasons);
+      assert.deepEqual(lostBatches[0].seasons.map(s=>s.releaseMode),['auto_review','auto_review']);
+      await evaluate("document.querySelector('dialog[open] .season-request-close').click()");
       recoveryMode='partial';
       await openRecoveryChooser();
       await evaluate("[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='Select all shown').click()");
