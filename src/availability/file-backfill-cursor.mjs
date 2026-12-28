@@ -168,7 +168,7 @@ export function openFileBackfillCursor(dbPath) {
         return { state: queued ? 'queued' : 'unchanged' };
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
-    claim({ inventory, nowMs, limit = 10 } = {}) {
+    claim({ inventory, nowMs, limit = 10, seen } = {}) {
       if (typeof inventory?.listFileHintIds !== 'function' ||
           !validTime(nowMs) || !Number.isSafeInteger(limit) ||
           limit < 1 || limit > 10) throw new TypeError('Invalid file backfill claim');
@@ -202,7 +202,10 @@ export function openFileBackfillCursor(dbPath) {
             if(!validPage(ids,afterFileId,limit)){db.exec('ROLLBACK');return held('invalid_file_hint_page');}
           }
           if(!validPriorityPage(ids,limit)){db.exec('ROLLBACK');return held('invalid_file_priority_page');}
-          if(!ids.length)continue;
+          // A fresh priority and ordinary page may start at the same
+          // file. Leave that lane intact and try the next one before
+          // saving a claim. Never bypass a persisted or partial claim.
+          if(!ids.length || seen?.has(ids[0]))continue;
           const receipt=saved.receipt+1;
           if(!Number.isSafeInteger(receipt))throw Error('Backfill receipt exhausted');
           const priority=lane!==2;

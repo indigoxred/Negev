@@ -1,6 +1,6 @@
 const reasons=['eligibility','resolution','file evidence','previous identification',
   'source quality','supply tier','release evidence','more matching episodes',
-  'trusted listing','subtitle hint','dual audio hint','reported seeders','smaller size','equivalent options','also inspected'];
+  'trusted listing','subtitle hint','dual audio hint','reported seeders','smaller size','equivalent options','also inspected','filename context'];
 
 export function reasonCode(reason){ return reasons.indexOf(reason)+1; }
 export function decodePackComparison(fields){

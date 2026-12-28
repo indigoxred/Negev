@@ -2109,3 +2109,42 @@ test('an Auto single keeps its actual attempt and comparable inspected alternati
    assert.equal(fields[15],same==='different'?12:undefined);
  }
 });
+
+for(const pack of [false,true])test('otherwise equal unknowns prefer exact basename context across chooser and worker, pack='+pack,async()=>{
+ const {chooseReleaseProposal,packGrade}=await import('../src/acquisition/release-selection.mjs');
+ for(const [name,prediction,seeds,expected] of [
+   ['Example S01E01.mkv','uncertain',10,2],['S01E01.mkv','exact',10,2],
+   ['[Example] S01E01.mkv','uncertain',10,1],['S01E01 Example.mkv','uncertain',10,1],
+   ['Example Extra S01E01.mkv','uncertain',10,1],['Example S01E01.mkv','exact',9,1],
+   ['Example S01E01.mkv','exact',2,1],
+ ]){
+   const options=[1,2].map(n=>({candidate:{...candidate(n),title:'[Team'+n+'] Example '+(pack?'Complete':'- 01')+' [1080p]',seeders:n===1?10:seeds},
+     preview:{...preflight,completeSeason:pack,identityTitle:'Example',torrentHash:String(n).repeat(40),
+       shokoPreview:n===1?'uncertain':prediction,files:[{...preflight.files[0],name:n===1?'S01E01.mkv':name}]}}));
+   assert.equal(packGrade(options[1].preview),2);
+   const chosen='candidate-'+expected;
+   assert.equal(chooseReleaseProposal(options).selection.candidate.guid,chosen,name);
+   let picked;
+   const process=createAcquisitionRequestProcessor({
+     readRequest:()=>({...request,episodeIds:[1001]}),requireReleasePolicy:true,preferRegisteredCorrespondence:true,preferShokoPreview:true,
+     discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,items:options.map(x=>x.candidate)}),
+     previewCandidate:async({candidate:c})=>options.find(x=>x.candidate.guid===c.guid).preview,loadDetail:async()=>detail,
+     submitCandidate:async({candidate:c})=>{picked=c.guid;return {state:'stopped_observed',attemptId:11}}});
+   const result=await process({requestId:4});
+   assert.equal(picked,chosen,JSON.stringify({name,result}));
+ }
+});
+
+test('a bare trailing number still permits checking a previously proven owned single',async()=>{
+ const calls=[];
+ const entry={...candidate(1),title:'[Team] Example 01',seeders:10};
+ const process=createAcquisitionRequestProcessor({readRequest:()=>({...request,monitorFuture:false}),requireReleasePolicy:true,
+   discoveryScope:(_,ids)=>({owned:ids.filter(id=>id===1001)}),
+   discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',items:[entry]}),
+   previewCandidate:async({isOwnedSingle})=>{
+     calls.push([isOwnedSingle?.(1001),isOwnedSingle?.(1002)]);
+     return {state:'held',reason:'ambiguous_or_unrequested_video'};
+   },loadDetail:async()=>detail,submitCandidate:async()=>assert.fail()});
+ await process({requestId:4});
+ assert.deepEqual(calls,[[true,false]]);
+});

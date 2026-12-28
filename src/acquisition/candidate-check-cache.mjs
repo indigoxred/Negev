@@ -82,8 +82,19 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   const insertDecision = db.prepare('INSERT INTO acquisition_candidate_decisions VALUES (NULL,?,?,?,?,?,?)');
   const pruneRequestDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
     (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage=? ORDER BY id DESC LIMIT -1 OFFSET ?)`);
+  // Noisy searches must not immediately erase the only comparison
+  // receipt for an actual Add. Reserve space inside the existing caps.
+  const pruneSubmits=db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
+    (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage='submit'
+     AND id NOT IN (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage='submit'
+       AND outcome='stopped_observed' ORDER BY id DESC LIMIT 26)
+     ORDER BY id LIMIT (SELECT max(0,count(*)-36) FROM acquisition_candidate_decisions
+       WHERE request_id=? AND stage='submit'))`);
   const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
-    (SELECT id FROM acquisition_candidate_decisions ORDER BY id DESC LIMIT -1 OFFSET 1536)`);
+    (SELECT id FROM acquisition_candidate_decisions WHERE id NOT IN
+      (SELECT id FROM acquisition_candidate_decisions WHERE stage='submit' AND outcome='stopped_observed'
+       ORDER BY id DESC LIMIT 256)
+     ORDER BY id LIMIT (SELECT max(0,count(*)-1536) FROM acquisition_candidate_decisions))`);
   // Only in-flight work outlives a deletion. No preview survives process
   // shutdown. When bounded bookkeeping rolls over, fence every older read.
   const generations=new Map();
@@ -159,7 +170,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
           (details.length===26 && outcome==='preflight')))
         counts.push(...details.slice(9).map(n=>Number.isSafeInteger(n)&&n>=0?n:null));
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
-      pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
+      if(stage==='submit')pruneSubmits.run(requestId,requestId,requestId);
+      else pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
       pruneDecisions.run();
     },
     get(input) {

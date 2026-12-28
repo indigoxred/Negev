@@ -10,7 +10,7 @@ import { assessRelease, compareReleases, compareReleaseSuitability, compareRelea
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
+import { compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -665,8 +665,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
-          ...(fallbackPhase && scope && !pinned && !recovery && !candidateGroup && !expiredFallback &&
-             !request.monitorFuture && !request.linkedExtraWork && hasSingleEpisodeHint(candidate) ? {
+          // A caption can lack a single-episode hint. The exact descriptor,
+          // not the search phase, determines whether a single memo applies.
+          ...(scope && (missingIds.length<request.episodeIds.length || fallbackPhase && hasSingleEpisodeHint(candidate)) &&
+             !pinned && !recovery && !candidateGroup && !expiredFallback &&
+             !request.monitorFuture && !request.linkedExtraWork ? {
             isOwnedSingle:id=>!missingIds.includes(id) && discoveryScope(requestId,[id],now()).owned.includes(id)
           } : {}),
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
@@ -891,7 +894,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           preview.episodeIds.length===uncertainSelection.preview.episodeIds.length &&
           preview.episodeIds.every(id=>uncertainSelection.preview.episodeIds.includes(id));
         if (comparable && missed && !uncertainSelection.missed)continue;
-        if (!uncertainSelection || (comparable && uncertainSelection.missed && !missed) || compareReleases(candidate,
+        if (!uncertainSelection || (comparable && uncertainSelection.missed && !missed) ||
+            (comparable && preferRegisteredCorrespondence && compareFilenameContext({candidate,preview,missed},uncertainSelection)<0) || compareReleases(candidate,
           uncertainSelection.candidate, { preferSeasonPack }) < 0) {
           uncertainSelection = { candidate, preview, index, packGroup: candidateGroup, missed };
         }
@@ -947,6 +951,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           }
           if (!fullRegistration(preview) && (compareReleaseRecognitionTier(ranked.candidate,candidate)<0 ||
               (rank===1 && !strongerPartialMatch({candidate,preview},ranked)))) continue;
+          if(rank===0 && ranked.rank===0 && compareFilenameContext({candidate,preview,missed},ranked)<0){
+            ranked={candidate,preview,index,rank,missed};
+            continue;
+          }
           if (rank < ranked.rank || (rank === ranked.rank &&
               (rank !== 1 || !strongerPartialMatch({candidate, preview}, ranked)))) continue;
         }
