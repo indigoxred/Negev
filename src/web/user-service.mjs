@@ -1160,7 +1160,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if(coverage){const {availableEpisodeIds,...publicCoverage}=coverage;coverage=publicCoverage;}
           const preparedMs = item.ownershipUncertain ? null : pendingTitles.getRequestCreatedMs({ requestId: item.id,
             requesterId: item.requesterId, anidbId: item.anidbId });
-          const nextAir = watchingSchedules.read(item);
+          const monitoring = item.monitorFuture && !item.watchClosed && item.status==='held'
+            ? requests.monitoring(item.id) : undefined;
+          const nextAir = monitoring?.paused ? null : watchingSchedules.read(item);
           const archived = input.scope==='all' && item.watchClosed && !item.canCancel &&
             !item.ownershipUncertain && !ownerNames.has(item.requesterId);
           return { ...item,
@@ -1168,8 +1170,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
             createdMs: preparedMs === null ? item.createdMs : Math.min(item.createdMs, preparedMs),
             title: titleSource?.getTitle(item.anidbId) ??
               titleRegistry.getTitle({ anidbId: item.anidbId }) ?? item.title,
-            nextAir, scheduleState: watchingSchedules.status(item, nextAir),
-            ...(item.monitorFuture&&!item.watchClosed&&item.status==='held'?{monitoring:requests.monitoring(item.id)}:{}),
+            nextAir, scheduleState: monitoring?.paused ? undefined : watchingSchedules.status(item, nextAir),
+            monitoring,
             playableIds:availableEpisodeIds, directIds, displayEpisodeIds, linkRevision,
             episodeNames:Object.fromEntries(roster.filter(ep=>requested.has(ep.id) &&
               typeof ep.title==='string' && ep.title.trim() && ep.title.length<=300 &&
