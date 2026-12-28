@@ -92,7 +92,7 @@ for(const route of ['list','preview'])test('respect explicit '+route+' cooldown 
  const calls=[];
  let time=1700000000000;
  const run=(name,host=route)=>previewOfflineRelease({...base,filename:name,baseUrl:'http://'+host+'.invalid',
-   providerScope:{},now:()=>time,fetchImpl:async url=>{
+   providerScope:{},now:()=>time,elapsed:()=>time,fetchImpl:async url=>{
      const current=url.pathname.endsWith('/Provider')?'list':'preview';
      calls.push(current);
      if(host===route && current===route && time===1700000000000)
@@ -108,4 +108,24 @@ for(const route of ['list','preview'])test('respect explicit '+route+' cooldown 
  assert.equal((await run('three.mkv','other')).status,204);
  time++;
  assert.equal((await run('four.mkv')).status,204);
+});
+
+test('a wall-clock correction cannot shorten a server cooldown',async()=>{
+ let wall=1720000000000,tick=1,calls=0;
+ const run=()=>previewOfflineRelease({...base,baseUrl:'http://clock.invalid',filename,
+   now:()=>wall,elapsed:()=>tick,fetchImpl:async()=>{
+     calls++;
+     return new Response(null,{status:503,headers:{'Retry-After':new Date(wall+120000).toUTCString()}});
+   }});
+ await run();
+ wall-=1000;
+ tick++;
+ await run();
+ wall+=999999;
+ tick=120000;
+ await run();
+ assert.equal(calls,1);
+ tick++;
+ await run();
+ assert.equal(calls,2);
 });
