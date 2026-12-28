@@ -1,3 +1,4 @@
+import {verifyAbsoluteNumberingScope} from './absolute-numbering-scope.mjs';
 import {inferReleaseState} from '../catalogue/infer-release-state.mjs';
 import {MAX_VIDEO_BYTES} from './plan-torrent-targets.mjs';
 import {isCompleteAniDbDetail} from '../catalogue/hydration-ledger.mjs';
@@ -263,11 +264,11 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
 // distinct named folder at the end of a gapless manifest. Its name must also
 // survive in each basename, since that is all the importer may receive.
 export async function planAbsoluteFolder({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
-  offlineCache,maxElapsedMs,releaseQueries,today=new Date().toISOString().slice(0,10)}) {
+  offlineCache,maxElapsedMs,releaseQueries,readRelatedTitles,loadDetail,today=new Date().toISOString().slice(0,10)}) {
   const key=s=>words(s)??'';
   const technical=s=>metadata(s.replace(/(^|[ _])bd(?=\d{3,4}p)/ig,'$1BD '));
   const label=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+\((\d{1,4})-(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/u.exec(releaseTitle);
-  if(request.kind!=='series'||detail.kind!=='series'||!label || competingTag(label[1]) || !offlineLookup || request.monitorFuture ||
+  if(request.kind!=='series'||detail.kind!=='series'||!label || competingTag(label[1]) || request.monitorFuture ||
      !isCompleteAniDbDetail(detail,request.anidbId)||
      related?.state!=='related_titles'||related.anidbId!==request.anidbId||
      !Array.isArray(related.items)||related.items.filter(r=>r.relation?.toLowerCase()==='prequel').length!==1||
@@ -333,13 +334,29 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
     positions.set(n,{...row.file,episodeIds:target?[target.id]:[]});
   }
   if(!request.episodeIds.length||request.episodeIds.some(id=>!current.some(e=>e.id===id)))return null;
-  if(files.length>50&&inferReleaseState({...detail,today}).state!=='completed')
+  const completed=inferReleaseState({...detail,today}).state==='completed';
+  if(files.length>50&&!completed)
     return held('large_pack_requires_completed_series');
-  return verifyRange({rows:positions,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
+  let scope;
+  const independent=async()=>{
+    if(!completed)return false;
+    scope??=await verifyAbsoluteNumberingScope({anidbId:request.anidbId,offset,related,
+      readRelatedTitles,loadDetail,successor:detail,
+      family:(prior,edge)=>{
+        const stripYear=title=>key(title.replace(/\s+\((?:19|20)\d{2}\)$/,''));
+        if(stripYear(prior.title)!==base||stripYear(edge.title)!==base)return false;
+        try{
+          const names=allNames(prior.anidbId,prior.title,[edge.title,...edge.aliases??[]]);
+          return names && !names.has(key(folder));
+        }catch{return false;}
+      }});
+    return scope.state==='scope_confirmed';
+  };
+  return verifyRange({independent,rows:positions,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
     explicit:false,completeSeason:true,catalogueCaption:true});
 }
 
-async function verifyRange({rows,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,explicit,
+async function verifyRange({independent,rows,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,explicit,
   catalogueCaption,verifiedStems,completeSeason}){
   const plannedFiles=[],excludedVideoNames=[],budget=createReadDeadline(maxElapsedMs);
   for(const file of rows.values()){
@@ -347,6 +364,7 @@ async function verifyRange({rows,subtitles,request,offlineLookup,offlineCache,ma
     if(!request.episodeIds.includes(id)){excludedVideoNames.push(file.name);continue;}
     const filename=basename(file.name);
     let preview=offlineCache?.get(filename);
+    if(!preview&&!offlineLookup&&independent)preview={status:0};
     if(!preview){
       try{preview=await budget.read(signal=>offlineLookup({filename},signal));}
       catch{return held('provider_unavailable');}
@@ -357,7 +375,11 @@ async function verifyRange({rows,subtitles,request,offlineLookup,offlineCache,ma
     const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds:[id],filename});
     const abstained=verdict.reason==='offline_lookup_inconclusive' &&
       (preview.status===200 || (preview.status===204 && preview.release==null));
-    if(!(explicit && abstained) && verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
+    if(verdict.state!=='accepted' && !(explicit && abstained)){
+      if(verdict.state==='rejected')return held('shoko_preview_wrong_identity');
+      if(!independent || (!abstained && verdict.reason!=='provider_unavailable') ||
+         !(await independent()))return held(verdict.reason);
+    }
     plannedFiles.push(file);
   }
   if(!plannedFiles.length)return held('ambiguous_or_unrequested_video');

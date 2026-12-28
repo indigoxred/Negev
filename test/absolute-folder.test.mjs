@@ -7,7 +7,7 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
 const abstain=async()=>({status:204});
 
-test('a complete uniquely named folder needs literal Shoko evidence for each requested absolute episode',async t=>{
+for(const anchored of [true,false])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
  const arc='Northern Skies. The Return - Final Act';
  const names=[41,42,43,44,45,46].map(n=>{
    const stem=n<43?'Northern Skies':arc;
@@ -15,6 +15,7 @@ test('a complete uniquely named folder needs literal Shoko evidence for each req
  });
  const expected=[1045,1046];
  const x=await stoppedPack(t,{anidbId:42,episodeIds:expected,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
+ x.state.clock=Date.UTC(2026,11,28);
  const candidate={...x.candidate,title:'[Team] Northern Skies (41-46) [10bit BD1080p][HEVC-x265]',size:600,seeders:4};
  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,nextPage:null,total:4,
    title:'Northern Skies (2018)',endDate:'2018-10-08',airDate:'2018-05-01',episodeCount:4,
@@ -78,6 +79,46 @@ test('a complete uniquely named folder needs literal Shoko evidence for each req
  const preview=await previewRequestCandidate({...args,releaseQueries:cold});
  assert.equal(preview.state,'preflight',preview.reason);
  assert.deepEqual(preview.episodeIds,expected);
+ // Anchor independently through the existing dated catalogue. The
+ // filename provider is still consulted and can contradict either target.
+ const dated={...opts,readRelatedTitles:async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===42?[prior]:[]}),
+   loadDetail:async({anidbId})=>anidbId===42?detail:{...detail,title:prior.title,anidbId:41,episodeCount:42,total:42,
+      airDate:'2016-01-01',endDate:'2017-12-10',episodes:Array.from({length:42},(_,i)=>({id:2001+i,number:i+1,title:'Earlier '+i,type:'Episode',airDate:'2017-01-01'}))}};
+ for(const lookup of [undefined,abstain,async()=>({status:503})]){
+   const independent=await previewRequestCandidate({...args,...dated,offlineLookup:lookup});
+   assert.equal(independent.state,'preflight',independent.reason);
+   assert.deepEqual(independent.episodeIds,expected);
+ }
+ for(const override of [{offlineLookup:async value=>{const r=await opts.offlineLookup(value);if(value.filename.includes('_46_'))r.release.CrossReferences[0].AnidbAnimeID=41;return r}},
+   {offlineLookup:async()=>({status:200,release:{}})},
+   ...[{episodeCount:43},{title:'Other'},{endDate:'2027-01-01'}].map(changes=>({loadDetail:async input=>input.anidbId===42?detail:{...await dated.loadDetail(input),...changes}}))]){
+   const denied=await previewRequestCandidate({...args,...dated,offlineLookup:abstain,...override});
+   assert.equal(denied.state,'held');
+ }
+ const oldRoster=async({anidbId})=>{
+   if(anidbId===42)return detail;
+   const year=anidbId===41?2017:2016;
+   const total=anidbId===41?22:20;
+   return {...detail,anidbId,title:'Northern Skies ('+year+')',total,episodeCount:total,
+     airDate:year+'-01-01',endDate:year+'-12-15',episodes:Array.from({length:total},(_,i)=>({
+       id:anidbId*100+i,title:'Older '+i,type:'Episode',number:i+1,airDate:year+'-06-01'}))};
+ };
+ const deep={...dated,offlineLookup:abstain,loadDetail:oldRoster,
+    readRelatedTitles:async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===40?[]:[
+      {relation:'Prequel',anidbId:anidbId-1,title:(await oldRoster({anidbId:anidbId-1})).title}]}),
+    releaseQueries:queries(id=>id===42?index(id):['Northern Skies ('+(1976+id)+')'])};
+ const changed=(id,change)=>async input=>{
+   const d=await oldRoster(input);
+   return input.anidbId!==id?d:{...d,episodes:d.episodes.map((e,i)=>i?e:{...e,...change})};
+ };
+ const conflict={...deep,releaseQueries:queries(id=>id===40?[...deep.releaseQueries.aliases(id),arc]:deep.releaseQueries.aliases(id))};
+ assert.equal((await previewRequestCandidate({...args,...deep})).state,'preflight');
+ for(const loadDetail of [changed(40,{id:1045}),changed(41,{airDate:'2015-01-01'}),changed(42,{airDate:'2016-01-01'}),
+    changed(40,{airDate:'2016-02-31'}),changed(40,{airDate:'2017-01-01'})]){
+   assert.equal((await previewRequestCandidate({...args,...deep,loadDetail})).state,'held');
+ }
+ assert.equal((await previewRequestCandidate({...args,...conflict})).state,'held');
+ if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
  const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
    searchReleases:async()=>({state:'candidates',items:[candidate]})});
  let submission;
@@ -90,7 +131,7 @@ test('a complete uniquely named folder needs literal Shoko evidence for each req
 
  assert.ok(submission,JSON.stringify(turn));
  assert.deepEqual(submission.episodeIds,expected);
- const result=await submitMissingCandidate({...opts,candidate,request,detail,
+ const submit=changes=>submitMissingCandidate({...opts,...changes,candidate,request,detail,
  expectedHash:x.hash,searchQuery:submission.searchQuery??preview.searchQuery,episodeIds:submission.episodeIds,plannedFiles:submission.plannedFiles??preview.files,
  requireSeasonPartition:true,requireCompleteSeason:false,ledger:x.ledger,publicLibraryIds:[102],
  readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
@@ -98,10 +139,21 @@ test('a complete uniquely named folder needs literal Shoko evidence for each req
  Response.json([{...candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
  new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
  qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+ if(anchored){
+   const held=await submit(conflict);
+   assert.equal(held.state,'held');
+   assert.equal(x.state.adds,0);
+ }
+ const result=await submit({});
  assert.equal(result.state,'stopped_observed',JSON.stringify(result));
  x.useAttempt(result.attemptId);x.reopen();
 
- const wrong=await x.start({loadDetail:opts.loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:abstain});
+ if(anchored){
+   const late=await x.start(conflict);
+   assert.equal(late.state,'held');
+   assert.equal(x.state.starts,0);
+ }
+ const wrong=await x.start({loadDetail:opts.loadDetail,releaseQueries:queries(id=>id===42?index(id):[...rival,arc]),readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});
  assert.equal(wrong.state,'held');
  assert.equal(x.state.starts,0);
  const started=await x.start({loadDetail:opts.loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});

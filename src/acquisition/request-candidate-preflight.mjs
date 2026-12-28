@@ -209,7 +209,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   }
   const shortExtra = request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format);
   const sharedExtraName = shortExtra && hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
-  const captionPlan=!requireRegistered && !shortTarget ? await captionedInstallment({today:today?.(),releaseQueries,aliases,maxElapsedMs:maxFilenamePreviewMs,request:request,detail,
+  const captionPlan=!requireRegistered && !shortTarget ? await captionedInstallment({readRelatedTitles,loadDetail,today:today?.(),releaseQueries,aliases,maxElapsedMs:maxFilenamePreviewMs,request:request,detail,
     releaseTitle:candidate.title,files:prepared.files,related,offlineLookup,offlineCache:offlineCache??=new Map()}) : null;
   if(captionPlan?.state==='held')return captionPlan;
   const mixedCoordinates = hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
