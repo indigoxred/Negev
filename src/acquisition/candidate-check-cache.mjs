@@ -1,3 +1,4 @@
+import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
@@ -146,7 +147,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._packSubsetRevision !== packSubsetRevision) return null;
         if (result.state === 'held' && result.reason === 'unsafe_or_unselected_file' &&
             result._manifestPolicyRevision !== manifestPolicyRevision) return null;
-        if(numberedLabel(input.candidate,result)&&result._numberedPolicy!==2)return null;
+        if(numberedLabel(input.candidate,result)&&result._numberedPolicy!==(enumeratedEpisodes(input.candidate.title)?3:2))return null;
         delete result._numberedPolicy;
         if(courLabel(input.candidate,result)&&result._courPolicy!==5)return null;
         delete result._courPolicy;
@@ -176,7 +177,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
       if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
       if (result.reason === 'unsafe_or_unselected_file') safe._manifestPolicyRevision = manifestPolicyRevision;
-      if(numberedLabel(candidate,result))safe._numberedPolicy=2;
+      if(numberedLabel(candidate,result))safe._numberedPolicy=enumeratedEpisodes(candidate.title)?3:2;
       if(courLabel(candidate,result))safe._courPolicy=5;
       if(compoundLabel(candidate,result))safe._captionFolders=1;
       const json = JSON.stringify(safe);

@@ -33,6 +33,8 @@ export function createPlexIndexScheduler({ sections, tickPage, tickRecent,
   let position = 0;
   const visits = sources.map(() => 0);
   const recentOffsets = sources.map(() => 0);
+  const updateOffsets = sources.map(() => 0);
+  const updateTurns = sources.map(() => 0);
   const burstVisits = sources.map(() => 0);
   const runOnce = async () => {
     if (closed) return held('scheduler_closed');
@@ -47,15 +49,21 @@ export function createPlexIndexScheduler({ sections, tickPage, tickRecent,
     if (!burst) visits[current]++;
     // A rematch can keep its old addedAt. Reuse one ordinary page turn
     // midway between new-card visits, never the reserved burst retry.
-    const updated = !arrival && recentEvery >= 4 && visits[current] % recentEvery === Math.floor(recentEvery / 2);
-    const action = burst || updated || (!arrival && visits[current] % recentEvery === 0) ? tickRecent : tickPage;
-    const input = burst ? { ...source, offset: recentOffsets[current] } : updated ? { ...source, updated: true } : source;
+    const added = !arrival && visits[current] % recentEvery === 0;
+    const eligible = burst || (!arrival && !added);
+    if (eligible) updateTurns[current]++;
+    const updated = recentEvery >= 4 && eligible &&
+      updateTurns[current] % (recentEvery - 1) === Math.floor(recentEvery / 2);
+    const action = burst || updated || added ? tickRecent : tickPage;
+    const offsets = updated ? updateOffsets : recentOffsets;
+    const input = updated ? { ...source, updated: true, offset: offsets[current] } :
+      burst ? { ...source, offset: offsets[current] } : source;
     inFlight = Promise.resolve().then(() => action(input));
     try {
       const result = await inFlight;
-      if (burst && result?.state === 'page_indexed') {
-        recentOffsets[current] = result.nextOffset === 0 ? 0 :
-          recentOffsets[current] >= 10 ? 0 : recentOffsets[current] + 5;
+      if ((burst || updated) && result?.state === 'page_indexed') {
+        offsets[current] = result.nextOffset === 0 ? 0 :
+          offsets[current] >= 10 ? 0 : offsets[current] + 5;
       }
       return result;
     }

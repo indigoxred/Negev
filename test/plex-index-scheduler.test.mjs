@@ -99,3 +99,21 @@ test('recent remaps get a bounded changed page without replacing new arrivals or
  await scheduler.close();
  assert.deepEqual(calls,['full','full','full','full','updated','full','full','full','full','added']);
 });
+
+test('sustained arrivals preserve every fourth retry and rotate changed pages beyond the first',async()=>{
+ const updated=[],added=[];
+ let full=0;
+ const scheduler=createPlexIndexScheduler({sections:{episode:[102],movie:[]},hasRecentArrival:()=>true,
+   tickPage:async()=>{full++;return {state:'page_indexed'};},
+   tickRecent:async x=>{
+     (x.updated?updated:added).push(x.offset??0);
+     return {state:'page_indexed',nextOffset:(x.offset??0)+5};
+   }});
+ for(let n=0;n<240;n++)await scheduler.runOnce();
+ await scheduler.close();
+ assert.equal(full,60);
+ assert.equal(added.length+updated.length,180);
+ assert.deepEqual(updated.slice(0,6),[0,5,10,0,5,10]);
+ assert.ok(added.length>=156);
+ assert.deepEqual(added.slice(0,9),[0,5,10,0,5,10,0,5,10]);
+});

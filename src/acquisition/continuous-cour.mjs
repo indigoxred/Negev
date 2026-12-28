@@ -1,3 +1,4 @@
+import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import {assessRelease} from './release-preference.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
 import {subtitleAssociatedWithVideo,exclusiveSubtitleNames} from './exclusive-subtitle-names.mjs';
@@ -13,7 +14,7 @@ const words=s=>s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(
 const cour=/^(.+?)\s+\(((?:19|20)\d\d) ([1-4])(?: Cour|クール)\)$/iu;
 // Metadata must account for every token. Never erase an entire bracket
 // just because it follows a plausible episode number.
-const technical=/^(?:\d{3,4}p(?:\d{2})?|\d{3,4}x\d{3,4}|[hx]\.?26[45]|av1|hevc|avc|hi10p|(?:8|10|12)[ -]?bit|hdr10?\+?|sdr|dv|web[ ._-]?(?:dl|rip)?|blu[ -]?ray|bdrip|bd|remux|webrip|v\d{1,2}|aac(?:2\.0)?|flac|opus|truehd|atmos|ddp?|e-?ac-?3|dts(?:-hd)?|(?:2|5|7)\.[01](?:ch)?|dual|multisubs?|multi|audio|subs?|jpn|eng|en|jp|subbed|dubbed|cr|nf|amzn|adn|dsnp|mkv)(?=$|[\s._+,-])/i;
+const technical=/^(?:\d{3,4}p(?:\d{2})?|\d{3,4}x\d{3,4}|[hx]\.?26[45]|av1|hevc|avc|hi10p|(?:8|10|12)[ -]?bit|hdr10?\+?|sdr|dv|web[ ._-]?(?:dl|rip)?|blu[ -]?ray|bdrip|bd|remux|webrip|v\d{1,2}|aac(?:2\.0)?|flac|opus|truehd|atmos|ddp?(?:[257]\.[01])?|e-?ac-?3|dts(?:-hd)?|(?:2|5|7)\.[01](?:ch)?|dual|multisubs?|multi|audio|subs?|jpn|eng|en|jp|subbed|dubbed|cr|nf|amzn|adn|dsnp|mkv)(?=$|[\s._+,-])/i;
 function metadata(value){
   let rest=value.trim();
   if(/^(?:[a-f0-9]{8}|[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$/i.test(rest))return true;
@@ -112,6 +113,13 @@ export function continuousHint(request,detail,aliases,label,trace){
 // A title alone is never a mapping. These coordinates only admit a descriptor
 // to the same ancestry and filename checks at preview, reservation and Start.
 function numberedLabel(text) {
+  const volume=enumeratedEpisodes(text);
+  if(volume){
+    const header=/^(.+?)\s+s0?1\s+([^()]+?)\s+\(Vol(?:ume)?\.? [1-9]\d?(?: & Vol(?:ume)?\.? [1-9]\d?)*\)(?: \(Multi-Subs\))?(?: \(([^()]+)\))?$/i.exec(volume.prefix);
+    if(volume.season!==1||!header||!metadata(header[2]))return;
+    return {stem:words(header[1]),alternate:header[3]&&words(header[3]),enumerated:true,
+      season:1,episode:volume.episode,end:volume.end};
+  }
   const dotted=/^(.+\.s\d{1,2}e\d{1,4}(?:v\d+)?(?:-e?\d{1,4})?)\.(\d{3,4}p(?:\.[a-z0-9.-]+)?)-([a-z0-9]+)$/i.exec(text);
   if(dotted && metadata(dotted[2]))text=dotted[1];
   const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:s(0?[12])e|(?:(2nd[ ._-]+(?:part|cour|season)|(?:part|cour|season)[ ._-]*0?2)[ ._-]+)?(?:e(?:p(?:isode)?)?[ ._-]*)?)(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
@@ -124,7 +132,7 @@ export function continuationTitle(title,aliases,label) {
   if(!pos || pos.end-pos.episode>=50)return;
   const names=[title,...aliases].filter(t=>typeof t==='string').map(t=>second.exec(t)).filter(Boolean);
   const stems=names.map(m=>words(m[1]));
-  if(!stems.includes(pos.stem))return;
+  if(!stems.includes(pos.stem)||pos.alternate&&!stems.includes(pos.alternate))return;
   return {...pos,stems,datedOnly:names.every(m=>m[2]),year:names.find(m=>m[2])?.[2]};
 }
 export function continuationHint(request,detail,aliases,label) {
@@ -133,7 +141,7 @@ export function continuationHint(request,detail,aliases,label) {
   if(!pos)return;
   const local=pos.season===2;
   if(!local&&pos.episode===1&&pos.end<=regular(detail).length)return;
-  return {...pos,local,season:local?2:1,part:2,label,title:detail.title,numbered:true};
+  return {...pos,requirePrediction:!!pos.enumerated,local,season:local?2:1,part:2,label,title:detail.title,numbered:true};
 }
 
 // Preserve one candidate for each alternate coordinate system where a
@@ -167,8 +175,10 @@ export function retainContinuation(page,pool,window,indexerId) {
 
 function fileCoordinate(filename,hint){
   if(hint.numbered){
-    const pos=numberedLabel(filename.replace(/\.[^.]+$/,''));
-    if(pos && (!pos.suffix || pos.suffix===hint.suffix) && pos.episode===pos.end && hint.stems.includes(pos.stem) &&
+    const label=filename.replace(/\.[^.]+$/,'');
+    const pos=numberedLabel(hint.enumerated?label.replace(/(\.S01E\d{1,4})\.CUSTOM\./i,'$1.'):label);
+    if(hint.enumerated&&pos?.season!==1)return;
+    if(pos && (!pos.suffix || pos.suffix===hint.suffix || hint.enumerated) && pos.episode===pos.end && hint.stems.includes(pos.stem) &&
         (!pos.season||pos.season===hint.season))return {...pos,stem:hint.stem,season:hint.season};
     return;
   }

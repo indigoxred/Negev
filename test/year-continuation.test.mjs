@@ -255,18 +255,20 @@ function localRelease(source,episode=1){
  f.prepare=async()=>({...await prepare(),files:[{name,size:1000}]});
  return f;
 }
-for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC']){
+for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','volume 17']){
  test('Part qualifier survives descriptor punctuation through Auto and reopened Start '+source,async t=>{
- const opts=localRelease(source);
- const name=(await opts.prepare()).files[0].name;
- const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:1,selected:[],reserve:false,fileNames:[name],priorityFailure:'none'});
- const candidate={...opts.candidate,...x.candidate,title:opts.candidate.title,size:100,seeders:16};
+ const begin=source==='volume 14'?14:source==='volume 17'?17:0;
+ const opts=begin?volume(begin,begin===14?16:23):localRelease(source);
+ const names=(await opts.prepare()).files.map(f=>f.name);
+ const expected=ids.slice(begin?begin-14:0,(begin?begin-14:0)+names.length);
+ const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
+ const candidate={...opts.candidate,...x.candidate,title:opts.candidate.title,size:100*names.length,seeders:16};
  const request={...opts.readRequest(),id:x.requestId,title:detail(19419).title};
  const loadDetail=async input=>({...await opts.loadDetail(input),endDate:'2025-12-30',airDate:'2025-10-01',episodeCount:input.anidbId===19419?10:13});
  const args={...opts,loadDetail,candidate,requestId:x.requestId,readRequest:()=>request,prepare:async()=>x.prepared};
  const preview=await previewRequestCandidate(args);
  assert.equal(preview.state,'preflight',preview.reason);
- assert.deepEqual(preview.episodeIds,[ids[0]]);
+ assert.deepEqual(preview.episodeIds,expected);
  for(const lookup of [abstain,async()=>({status:503}),async x=>{const r=await opts.offlineLookup(x);r.release.CrossReferences[0].AnidbAnimeID=18829;return r;}]){
    assert.equal((await previewRequestCandidate({...args,offlineLookup:lookup})).state,'held');
  }
@@ -280,9 +282,9 @@ for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC']){
  let turn;
  for(let pass=1;pass<=10&&!submission;pass++)turn=await worker({requestId:x.requestId,pass,candidateFingerprint:turn?.nextCandidateFingerprint,candidateOffset:turn?.nextCandidateOffset});
  assert.ok(submission,JSON.stringify(turn));
- assert.deepEqual(submission.episodeIds,[ids[0]]);
+ assert.deepEqual(submission.episodeIds,expected);
  const result=await submitMissingCandidate({...opts,candidate,request,detail:detail(19419),
- expectedHash:x.hash,searchQuery:preview.searchQuery,episodeIds:preview.episodeIds,plannedFiles:preview.files,
+ expectedHash:x.hash,searchQuery:submission.searchQuery??preview.searchQuery,episodeIds:submission.episodeIds,plannedFiles:submission.plannedFiles??preview.files,
  requireSeasonPartition:true,requireCompleteSeason:false,ledger:x.ledger,publicLibraryIds:[102],
  readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
  prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
@@ -294,7 +296,7 @@ for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC']){
 
  const started=await x.start({loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});
  assert.equal(x.state.starts,1,JSON.stringify(started));
- assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),[name]);
+ assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),names);
  });
 }
 
@@ -306,5 +308,49 @@ test('a full partition requires unique sidecar membership, independently of prio
  for(const [name,expected] of [[stem+'.en.ass','preflight'],['Subs/'+stem+'.en.ass','preflight'],['En/'+stem+'.en.ass','held'],['En/Another S01P02E01.en.ass','held']]){
    const result=await previewRequestCandidate({...f,prepare:async()=>({...prepared,files:[...prepared.files,{name,size:1000}],totalBytes:prepared.totalBytes+1000})});
    assert.equal(result.state,expected,name+' '+result.reason);
+ }
+});
+
+import {releaseCoverageHint} from '../src/web/public/release-choice-fields.mjs';
+function volume(first,last) {
+ const opts=fixture('', '',first,last);
+ const numbers=Array.from({length:last-first+1},(_,i)=>'S01E'+(first+i));
+ opts.candidate.title=base+' S01 1080p BDRip DDP5.1 x264 (Vol 5) (Multi-Subs) (Umamusume: Cinderella Gray) ('+numbers.join(' ')+')';
+ const prepare=opts.prepare;
+ opts.prepare=async()=>({...await prepare(),files:numbers.map(n=>({size:1000,name:base.replaceAll(' ','.')+'.'+n+'.CUSTOM.1080p.BDRip.DDP5.1.x264-Team.mkv'}))});
+ const lookup=opts.offlineLookup;
+ opts.offlineLookup=async({filename})=>{
+   const reply=await lookup({filename:filename.replace('.CUSTOM',' [')});
+   reply.release.OriginalFilename=filename;
+   return reply;
+ };
+ return opts;
+}
+test('enumerated split volumes retain exact continuous coordinates with independently predicted files',async()=>{
+ for(const [begin,end] of [[14,16],[17,23]]){
+   const f=volume(begin,end);
+   assert.equal(releaseCoverageHint(f.candidate.title).kind,'advertised_pack');
+   const result=await previewRequestCandidate(f);
+   assert.equal(result.state,'preflight',result.reason);
+   assert.deepEqual(result.episodeIds,ids.slice(begin-14,end-13));
+ }
+});
+test('enumeration cannot supply evidence for a missing, conflicting or unpredicted file',async()=>{
+ for(const change of ['duplicate','gap','season','alias','filename','empty','wrong','bare']){
+   const f=volume(14,16);
+   const p=await f.prepare();
+   f.prepare=async()=>p;
+   if(change==='duplicate')f.candidate.title=f.candidate.title.replace('S01E15','S01E14');
+   if(change==='gap')f.candidate.title=f.candidate.title.replace('S01E15 ','');
+   if(change==='season')f.candidate.title=f.candidate.title.replace('S01E15','S02E15');
+   if(change==='alias')f.candidate.title=f.candidate.title.replace('Umamusume: Cinderella Gray','Other Show');
+   if(change==='filename')p.files[2].name=p.files[2].name.replace('E16','E15');
+   if(change==='bare')p.files[2].name=p.files[2].name.replace('S01E16','16');
+   if(change==='empty')f.offlineLookup=abstain;
+   if(change==='wrong'){
+     const lookup=f.offlineLookup;
+     f.offlineLookup=async x=>{const reply=await lookup(x);if(x.filename.includes('E16'))reply.release.CrossReferences[0].AnidbAnimeID=18829;return reply;};
+   }
+   assert.equal((await previewRequestCandidate(f)).state,'held',change);
  }
 });
