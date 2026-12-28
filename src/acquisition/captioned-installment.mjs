@@ -70,6 +70,7 @@ export async function captionedInstallment({request,detail,releaseTitle,files,re
     let prediction=offlineCache.get(filename);
     if(!prediction){
       try{prediction=await offlineLookup({filename});}catch{return held('provider_unavailable');}
+      if (prediction?.state === 'busy') return {state:'held',reason:'metadata_reader_busy',readerBusy:true};
       offlineCache.set(filename,prediction);
     }
     const check=evaluateOfflinePreview(prediction,{animeId:request.anidbId,episodeIds:file.episodeIds,filename});

@@ -54,6 +54,34 @@ function technicalGroup(value){
     /^(?:multi(?:ple)?|subtitles?|subbed|dubbed|vost(?:fr)?|jp|dolby|atmos|bit|\d+[-.]bit)$/i.test(token)||
     /^(?:multi(?:ple)?[-.]?(?:subs?|subtitles?|audio)|(?:eac3|ac3|ddp?|aac|flac|opus|dts)(?:\d(?:\.\d)?)?|[257]\.[01]|web(?:dl|rip)?|[hx]\.?26[45]|hevc|avc|av1|jpn|eng|\d{3,4}p|\d+bit|dual|audio|subs?)$/i.test(token));
 }
+// Parse only complete, labelled audio fields. Neither a region tag nor
+// subtitle language identifies an audio track. These remain listing hints.
+function audioDeclaration(title) {
+  const english = /^(?:eng|english|en)$/i, japanese = /^(?:jpn|japanese|ja|jp)$/i;
+  let en=false, jp=false, noJp=false, onlyEnglish=false, onlyOther=false;
+  for (const [,field] of title.matchAll(/[\[(]([^\[\]()\r\n]{1,96})[\])]/g)) {
+    const words=field.toLowerCase().split(/[\s:.,/+&_-]+/).filter(Boolean);
+    if (words[0]==='no' && words.length===3 && japanese.test(words[1]) && words[2]==='audio') {
+      noJp=true;
+      continue;
+    }
+    const only=words.at(-1)==='only';
+    if (only) words.pop();
+    if (words[0]==='audio') words.shift();
+    else if (words.at(-1)==='audio') words.pop();
+    else continue;
+    if (!words.length || !words.every(w=>english.test(w)||japanese.test(w)||
+      /^(?:lat|latin|latino|esp|spa|spanish|ita|italian|ger|german|deu|fra|fre|french|por|portuguese|rus|russian|kor|korean|chi|chinese|zho)$/.test(w))) continue;
+    const hasEn=words.some(w=>english.test(w)), hasJp=words.some(w=>japanese.test(w));
+    en ||= hasEn && (only || hasJp);
+    jp ||= hasJp;
+    if (only && !hasJp) {
+      onlyEnglish ||= hasEn;
+      onlyOther ||= !hasEn;
+    }
+  }
+  return {en,jp,noJp,onlyEnglish,onlyOther};
+}
 export function releaseFacts(title = '') {
   const qualityTitle = normalizeQualityTitle(title);
   const source = /\b(?:BD(?:rip|remux)?|Blu[ ._-]?ray)\b/i.test(qualityTitle) ? 'BD' :
@@ -72,7 +100,11 @@ export function releaseFacts(title = '') {
   const languageAnnotation = new RegExp('(?:\\(|\\[)\\s*'+otherLanguage+'\\s*(?:\\)|\\])','i').test(annotationTitle);
   const other = languageAnnotation && !dual || new RegExp('\\b'+otherLanguage+'[ ._-]*(?:dub(?:bed)?|audio)\\b|\\b(?:dub(?:bed)?|audio)[ ._-]*in[ ._-]+'+otherLanguage+'\\b','i').test(languageTitle);
   const explicitJapanese = /\b(?:japanese|jpn)[ ._-]*(?:audio|dub(?:bed)?)\b|\b(?:audio|dub(?:bed)?)[ ._-]*in[ ._-]+(?:japanese|jpn)\b/i.test(languageTitle);
-  const audio = other && !explicitJapanese ? 'other' :
+  const declared = audioDeclaration(languageTitle);
+  const audio = declared.onlyOther ? 'other' : declared.onlyEnglish ? 'english' :
+    declared.noJp ? (english || declared.en ? 'english' : 'other') :
+    declared.jp ? (english || declared.en || dual ? 'dual' : 'japanese') :
+    other && !explicitJapanese ? 'other' :
     (dual || english && explicitJapanese) ? 'dual' : english ? 'english' : explicitJapanese ? 'japanese' : 'unknown';
   const bracket = [...title.matchAll(/\[([^\]]{1,80})\]/g)].map(m => m[1].trim()).find(value =>
     !technicalGroup(value) &&
@@ -90,7 +122,7 @@ export function releaseFacts(title = '') {
 // foreign track alongside English, multi-subs or absent tags is not an exclusion.
 function subtitleLanguageDeclarations(title) {
   title=title.normalize('NFKD').replace(/\p{M}/gu,'');
-  const languages=new Set('english eng en japanese jpn jap ja german deutsch deu ger de french francais fra fre fr spanish espanol spa esp es russian rus ru italian ita it portuguese por pt hindi hin tamil tam telugu tel ukrainian ukr korean kor ko chinese chi zho zh polish pol pl arabic ara ar'.split(' '));
+  const languages=new Set('english eng en japanese jpn jap ja german deutsch deu ger de french francais fra fre fr spanish espanol spa esp es lat latino latin russian rus ru italian ita it portuguese por pt hindi hin tamil tam telugu tel ukrainian ukr korean kor ko chinese chi zho zh polish pol pl arabic ara ar'.split(' '));
   const modifiers=new Set('sdh cc closed captions hearing impaired full forced signs songs'.split(' '));
   // Capture the complete field, including unknown languages/modifiers. A
   // recognised suffix after an unknown list member cannot prove exclusion.
@@ -124,6 +156,14 @@ function subtitleLanguageDeclarations(title) {
     includesEnglish ||= english;
     excludesEnglish ||= field.only&&hasLanguage&&known&&!english;
   }
+  // A signs-only track does not establish full English dialogue. Allow a
+  // second explicit full track, and never infer an exclusion from "forced".
+  const tracks=[...title.matchAll(/[\[(]([^\[\]()\r\n]{1,100})[\])]/g)]
+    .map(m=>m[1].toLowerCase().replace(/[.:_&+/-]+/g,' ').trim().replace(/\s+/g,' '));
+  const absent=tracks.some(s=>/^no (?:english|eng|en) dialogue (?:subs?|subtitles?)$/.test(s));
+  const signs=tracks.some(s=>/^(?:english|eng|en) (?:(?:subs?|subtitles?) )?signs?(?:(?: and)? songs?)?(?: subs?| subtitles?)? only$/.test(s));
+  const full=tracks.some(s=>/^(?:full )?(?:english|eng|en) (?:(?:full|dialogue) )?(?:subs?|subtitles?)(?: full| dialogue)?$/.test(s));
+  excludesEnglish ||= absent || (signs && !full);
   return {excludesEnglish,includesEnglish};
 }
 export function releaseLanguageSuitability(title, { allowEnglishDub = false } = {}) {

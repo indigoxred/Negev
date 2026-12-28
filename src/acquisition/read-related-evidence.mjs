@@ -30,15 +30,16 @@ export async function readRelatedEvidence({ anidbId, readLocal, readArchive,
   if (local?.state === 'related_titles' && local.anidbId === anidbId) {
     return withAliases(local);
   }
+  const missing = local?.state === 'busy' ? {state:'busy'} : {state:'unavailable'};
   let archive;
-  try { archive = await readArchive(); } catch { return { state: 'unavailable' }; }
+  try { archive = await readArchive(); } catch { return missing; }
   if (archive?.state !== 'related_titles' || archive.anidbId !== anidbId ||
       !Array.isArray(archive.items) || archive.items.length > 50 ||
       archive.items.some((item) =>
         !Number.isSafeInteger(item?.anidbId) || item.anidbId < 1 ||
         typeof item.title !== 'string' || !item.title.trim() ||
         item.title === `AniDB ${item.anidbId}`)) {
-    return { state: 'unavailable' };
+    return missing;
   }
   return withAliases(archive);
 }

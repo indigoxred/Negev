@@ -43,6 +43,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
   let inspectedFiles;
   const held = reason => ({state:'held',reason,...(inspectedFiles?{inspectedFiles}:{})});
+  const busy = () => ({ ...held('metadata_reader_busy'), readerBusy:true });
   if (!Number.isSafeInteger(maxFilenamePreviewMs) || maxFilenamePreviewMs < 1 || maxFilenamePreviewMs > 30_000) return held('invalid_preflight');
   if (typeof includeFileListing !== 'boolean') return held('invalid_preflight');
   if (!validId(requestId) || typeof readRequest !== 'function' ||
@@ -86,7 +87,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       loadPage: input => input.page === 1 && first ? first : loadDetail({...input,editionEpisodeIds:request.episodeIds}) });
   }
   catch (error) { return heldAfter(error, 'detail_unavailable'); }
-  if (detail.state === 'busy') return { ...held('metadata_reader_busy'), readerBusy:true };
+  if (detail.state === 'busy') return busy();
   if (detail.state !== 'details' || detail.kind !== request.kind ||
       typeof detail.restricted !== 'boolean') {
     return held('detail_unavailable');
@@ -180,7 +181,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
   }
   if (prepared?.state !== 'prepared_stopped') {
-    if (prepared?.state === 'busy') return { ...held('metadata_reader_busy'), readerBusy:true };
+    if (prepared?.state === 'busy') return busy();
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
   if(continuous)progress(2);
@@ -197,12 +198,14 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   let extensions;
   if (readVideoExtensions) {
     try { extensions = await readVideoExtensions(); } catch (error) { return heldAfter(error, 'shoko_settings_unavailable'); }
+    if (extensions?.state === 'busy') return busy();
     if (extensions?.state !== 'extensions') return held('shoko_settings_unavailable');
   }
   let related;
   if (readRelatedTitles) {
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
+    if (related?.state === 'busy') return busy();
   }
   const shortExtra = request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format);
   const sharedExtraName = shortExtra && hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
@@ -376,8 +379,9 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       if (!result && !filenameProviderUnavailable) {
         try { result = await budget.read(signal => offlineLookup({ filename }, signal)); }
         catch { result = { status: 0 }; }
-        offlineCache?.set(filename, result);
+        if (result?.state !== 'busy') offlineCache?.set(filename, result);
       }
+      if (result?.state === 'busy') { offlineCache?.delete(filename); return busy(); }
       const verdict = evaluateOfflinePreview(result, {
         animeId: request.anidbId, episodeIds: file.episodeIds, filename });
       if(verdict.reason==='provider_unavailable')filenameProviderUnavailable=true;

@@ -305,6 +305,7 @@ export async function planWithStandaloneSpecialPrediction(input, offlineLookup, 
   if (!evidence) {
     try { evidence = await offlineLookup({ filename }); }
     catch { return held('provider_unavailable'); }
+    if (evidence?.state === 'busy') return {state:'held',reason:'metadata_reader_busy',readerBusy:true};
     offlineCache?.set(filename, evidence);
   }
   const check = evaluateOfflinePreview(evidence, { animeId: input.request.anidbId, episodeIds: [episodeId], filename });

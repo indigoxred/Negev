@@ -404,3 +404,55 @@ test('alternate volume notation still needs matching titles, files and an exact 
   else assert.deepEqual(r.episodeIds,ids.slice(3),r.reason);
  }
 });
+
+import {createMetadataLimiter} from '../src/web/metadata-limiter.mjs';
+for(const params of [['14-23'],['S01E14-E23'],['01-23','',1,23],['S02E01-E10','S02E',1,10],['14','',14,14]]) {
+ test('numbering resumes with the same prediction cache after local denial '+params[0],async()=>{
+   const opts=fixture(...params),limiter=createMetadataLimiter(),offlineCache=new Map();
+   let release,calls=0;
+   const gate=limiter.run(()=>new Promise(resolve=>{release=resolve}));
+   const run=()=>previewRequestCandidate({...opts,offlineCache,offlineLookup:input=>limiter.run(()=>{
+     calls++;return opts.offlineLookup(input);
+   })});
+   const denied=await run();release();await gate;
+   assert.equal(denied.reason,'metadata_reader_busy',JSON.stringify(denied));
+   assert.equal(denied.readerBusy,true);
+   assert.equal(calls,0);
+   assert.equal(offlineCache.size,0);
+   const ok=await run();
+   assert.equal(ok.state,'preflight',JSON.stringify(ok));
+   assert.ok(calls>0);
+ });
+}
+
+for(const qualifier of ['2','II','III','Next','Returns','2 Beyond'])for(const relation of (qualifier==='2'?['same setting','Prequel','alias','year']:['same setting','Prequel']))for(const last of ['S01E10','Season 1 - 10','2 - 10']){
+test('a literal sequel number cannot be dropped by '+last+' with '+relation+' '+qualifier, async t=>{
+ const root='Example: Night Runners',title=root+' '+qualifier,prefix='[Team] Example - Night Runners ';
+ const files=ids.map((_,i)=>prefix+(i===9&&last!=='2 - 10'?last:qualifier+' - '+String(i+1).padStart(2,'0'))+' [1080p NF WEB-DL HEVC EAC3][MultiSub].mkv');
+ const ok=last==='2 - 10';
+ const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:10,selected:[],reserve:false,fileNames:files,priorityFailure:'none'});
+ const candidate={...x.candidate,title:'[Team] '+title+' - 01 ~ 10 [1080p NF WEB-DL HEVC EAC3][MultiSub] [BATCH]',size:1000,seeders:16};
+ const request={id:x.requestId,anidbId:19419,title,status:'held',kind:'series',monitorFuture:false,episodeIds:ids};
+ const loadDetail=async({anidbId})=>({...detail(anidbId),title:anidbId===19419?title:root,episodeCount:10,
+   episodes:detail(anidbId).episodes.slice(0,10),total:10,endDate:'2025-12-30',airDate:'2025-10-01'});
+ const args={pause:async()=>{},candidate,requestId:x.requestId,readRequest:()=>request,prepare:async()=>x.prepared,loadDetail,
+   releaseQueries:async({anidbId})=>[(await loadDetail({anidbId})).title],offlineLookup:async()=>({status:204}),
+   readRelatedTitles:async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===19419?[{relation:relation==='Prequel'?relation:'same setting',title:relation==='year'?root+' (2022)':relation==='alias'?'Earlier alternative':root,aliases:relation==='alias'?[root]:[],anidbId:18829}]:[]})};
+ const preview=await previewRequestCandidate(args);
+ const discover=createRequestCandidateDiscovery({ ...args,today:()=> '2026-12-28',searchReleases:async()=>({state:'candidates',items:[candidate]})});
+ let chosen;
+ const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
+    preferShokoPreview:true,adaptive:true,previewCandidate:input=>previewRequestCandidate({...args,...input}),
+    submitCandidate:async input=>{chosen=input;return {state:'stopped_observed',attemptId:1}}});
+ let turn;
+ for(let pass=1;pass<=8&&!chosen;pass++)turn=await worker({requestId:x.requestId,pass,candidateFingerprint:turn?.nextCandidateFingerprint,candidateOffset:turn?.nextCandidateOffset});
+ const final=await submitMissingCandidate({...args,request,detail:await loadDetail(request),
+   expectedHash:x.hash,searchQuery:title,episodeIds:ids,plannedFiles:x.prepared.files.map((f,i)=>({...f,episodeIds:[ids[i]]})),
+   requireCompleteSeason:true,ledger:x.ledger,publicLibraryIds:[102],readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+   prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+ Response.json([{...candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+ new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+   qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+ assert.deepEqual([preview.state,!!chosen,final.state],[ok?'preflight':'held',ok,ok?'stopped_observed':'held'],JSON.stringify([preview.reason,turn,final.reason]));
+});
+}

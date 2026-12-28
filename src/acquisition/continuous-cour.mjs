@@ -261,6 +261,7 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
       try{preview=await budget.read(signal=>offlineLookup({filename},signal));}
       catch{return held('provider_unavailable');}
       if(budget.expired)return held('metadata_reader_busy');
+      if (preview?.state === 'busy') return {state:'held',reason:'metadata_reader_busy',readerBusy:true};
       offlineCache?.set(filename,preview);
     }
     const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds:[id],filename});
@@ -389,6 +390,7 @@ export async function planContinuous({hint,readCourHistory,request,detail,prepar
   if(!preview){
     try{preview=await budget.read(signal=>offlineLookup({filename},signal));}catch{return unavailable;}
     if(budget.expired)return held('metadata_reader_busy');
+    if (preview?.state === 'busy') return {state:'held',reason:'metadata_reader_busy',readerBusy:true};
     offlineCache?.set(filename,preview);
   }
   const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds,filename});

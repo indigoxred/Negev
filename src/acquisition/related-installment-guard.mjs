@@ -309,6 +309,7 @@ export async function checkRelatedPackInstallment(evidence, { detail, requestedE
       try { prediction = await budget.read(signal => offlineLookup({ filename }, signal)); }
       catch { return held('provider_unavailable'); }
       if (budget.expired) return held('metadata_reader_busy');
+      if (prediction?.state === 'busy') return {state:'held',reason:'metadata_reader_busy',readerBusy:true};
       offlineCache?.set(filename, prediction);
     }
     const verified = evaluateOfflinePreview(prediction, {
