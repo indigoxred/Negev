@@ -346,3 +346,33 @@ test('a missing episode keeps a matching installment alongside a stronger ambigu
   assert.ok(result.items.some(i=>i.guid==='competitor'));
  }
 });
+
+test('duplicate ranges cannot crowd out a distinct extended run before either cap',async()=>{
+ for(const buckets of [1,3])for(const earlier of ['S01 (01-12)','(329-341)','(001-367)','329-341','001-367','[329-341]','(329–341)','S01E01-E12','S01 01-12']){
+  const episodes=Array.from({length:14},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Episode '+(i+1)}));
+  const detail={state:'details',anidbId:42,page:1,total:14,episodeCount:14,title:'Northern Skies (2018)',kind:'series',
+    format:'TV Series',restricted:false,complete:true,nextPage:null,episodes,airDate:'2018-01-01',endDate:'2018-12-31'};
+  const request={id:12,requesterId:1,status:'held',kind:'series',anidbId:42,episodeIds:[1013,1014]};
+  const row={protocol:'torrent',size:15761540389,indexerId:7};
+  const data=Array.from({length:104},(_,i)=>({...row,guid:'old'+i,seeders:190-i,
+    title:'[Team'+i+'] Northern Skies '+earlier+' [1080p BD HEVC]'}));
+  for(const [guid,stem,suffix,seeders] of [
+    ['dead','Northern Skies','1080p',2],['low','Northern Skies','480p',88],
+    ['movie','Northern Skies','1080p Movie',87],['foreign','Another Show','1080p',86]
+  ])data.push({...row,guid,title:'[Team] '+stem+' (317-367) ['+suffix+']',seeders});
+  data.push({...row,guid:'clip',title:'[PV01] Northern Skies (317-367) [1080p BD HEVC]',seeders:28});
+  data.push({...row,guid:'huge',title:'[Other] Northern Skies (315-367) [10bit BD1080p][HEVC-x265]',seeders:11,size:122*1024**3});
+  data.push({...row,guid:'range',title:'[DB] Northern Skies (317-367) [10bit BD1080p][HEVC-x265]',seeders:3});
+  let calls=0;
+  const discover=createRequestCandidateDiscovery({readRequest:()=>request,loadDetail:async()=>detail,
+    now:()=>Date.parse('2026-12-27'),pause:async()=>{},searchReleases:input=>{
+      const slot=calls++%buckets;
+      return searchReleaseCandidates({...config,...input,fetchImpl:async()=>Response.json(data.filter((_,i)=>i%buckets===slot))});
+    }});
+  const result=await discover({requestId:12,searchTargetEpisodeId:1013});
+  assert.equal(result.state,'candidates',result.reason);assert.equal(result.items.length,50);
+  assert.ok(result.items.some(i=>i.guid==='range'),earlier+' '+buckets+' '+calls);
+  assert.ok(result.items.every(i=>i.guid.startsWith("old")||["range","huge","clip"].includes(i.guid)));
+  assert.equal(new Set(result.items.map(i=>i.guid)).size,50);
+ }
+});

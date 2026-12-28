@@ -51,7 +51,7 @@ function competingTag(value){
   if(/\b(?:s|season|part|cour|pt|p|e|ep|episode) *\d|\b(?:part|cour|season|episode)\b|\b\d+(?:x\d|(?:st|nd|rd|th) *(?:part|cour|season)|\b)/.test(label))return true;
   return label.split(' ').some(token=>{
     const stem=token.replace(/v\d+$/,'');
-    return clipKind.test(stem)||/^(?:movies?|ovas?|onas?|oads?|sp|specials?|recap|extras?|sample|preview|summary)\d*$/.test(stem);
+    return [token,stem].some(name=>clipKind.test(name)||/^(?:movies?|oavs?|ovas?|onas?|oads?|sp|specials?|recap|extras?|sample|preview|summary)\d*$/.test(name));
   });
 }
 function coordinate(label,trace,names=[]){
@@ -194,6 +194,40 @@ export function retainContinuation(page,pool,window,indexerId) {
     seen.add(type);
     if(seen.has('restart')&&seen.has('continuous'))break;
   }
+  // Reserve one inspection for a distinct broad range among repeated packs.
+  // No offset is inferred here. The descriptor and catalogue must prove it.
+  if(!Number.isSafeInteger(count)||count<1)return;
+  const stems=new Set(window.titles.filter(t=>typeof t==='string').map(t=>words(second.exec(t)?.[1]??t)));
+  const range=x=>{
+    const label=x.title.replace(/\((\d{1,4}\s*[-~\u2013]\s*\d{1,4})\)|\[(\d{1,4}\s*[-~\u2013]\s*\d{1,4})\]/,(_,a,b)=>a??b)
+      .replace(/\b(s0?[12]) +(?=\d{1,4}\s*[-~\u2013])/i,'$1E').replace(/\bBD(?=\d{3,4}p)/ig,'BD ');
+    const p=numberedLabel(label);
+    if(!p||p.enumerated||p.end<=p.episode||!stems.has(p.stem))return;
+    return {key:[p.season,p.episode,p.end].join(':'),span:p.end-p.episode+1,season:p.season};
+  };
+  const represented=new Set(), duplicates=[];
+  for(const i of slots){
+    const r=range(page[i]);
+    if(!r)continue;
+    if(represented.has(r.key)&&!kind(page[i]))duplicates.push(i);
+    represented.add(r.key);
+  }
+  if(!duplicates.length)return;
+  let spare;
+  for(const x of pool){
+    if(!scoped(x))continue;
+    const r=range(x);
+    if(!r||r.season||r.span<=count||r.span>MAX_TORRENT_FILES||represented.has(r.key))continue;
+    const facts=assessRelease(x);
+    if(!facts.eligible)continue;
+    const i=duplicates.findLast(i=>assessRelease(page[i]).resolution<=facts.resolution);
+    if(i===undefined)continue;
+    // Advertised bytes are approximate. Only break comparable retrieval ties.
+    if(!spare||spare.resolution===facts.resolution&&spare.item.size>MAX_VIDEO_BYTES&&x.size<=MAX_VIDEO_BYTES)
+      spare={i,item:x,resolution:facts.resolution};
+    if(!(spare.item.size>MAX_VIDEO_BYTES))break;
+  }
+  if(spare)page[spare.i]=spare.item;
 }
 
 function fileCoordinate(filename,hint){
