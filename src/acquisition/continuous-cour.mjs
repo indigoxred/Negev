@@ -1,3 +1,7 @@
+import {verifyAbsoluteNumberingScope} from './absolute-numbering-scope.mjs';
+import {inferReleaseState} from '../catalogue/infer-release-state.mjs';
+import {MAX_VIDEO_BYTES} from './plan-torrent-targets.mjs';
+import {isCompleteAniDbDetail} from '../catalogue/hydration-ledger.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import {assessRelease} from './release-preference.mjs';
 import { MAX_TORRENT_FILES } from './torrent-file-limits.mjs';
@@ -251,12 +255,116 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
   }
   if(rows.size!==count || subtitles.some(sub=>[...rows.values()].filter(v=>
     subtitleAssociatedWithVideo(sub.name,v.name)).length!==1))return invalid;
+  return verifyRange({rows,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,explicit,
+    catalogueCaption:explicit,verifiedStems:hint.numbered?hint.stems:null,
+    completeSeason:hint.end===offset+current.length&&hint.episode<=offset+1});
+}
+
+// A range across installments is not a season offset. Only consider a whole,
+// distinct named folder at the end of a gapless manifest. Its name must also
+// survive in each basename, since that is all the importer may receive.
+export async function planAbsoluteFolder({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
+  offlineCache,maxElapsedMs,releaseQueries,readRelatedTitles,loadDetail,today=new Date().toISOString().slice(0,10)}) {
+  const key=s=>words(s)??'';
+  const technical=s=>metadata(s.replace(/(^|[ _])bd(?=\d{3,4}p)/ig,'$1BD '));
+  const label=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+\((\d{1,4})-(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/u.exec(releaseTitle);
+  if(request.kind!=='series'||detail.kind!=='series'||!label || competingTag(label[1]) || request.monitorFuture ||
+     !isCompleteAniDbDetail(detail,request.anidbId)||
+     related?.state!=='related_titles'||related.anidbId!==request.anidbId||
+     !Array.isArray(related.items)||related.items.filter(r=>r.relation?.toLowerCase()==='prequel').length!==1||
+     !Array.isArray(files)||files.length>MAX_TORRENT_FILES)return null;
+  const base=key(detail.title.replace(/\s+\((?:19|20)\d{2}\)$/,''));
+  if(base.length<4||base!==key(label[2])||
+     [...label[5].matchAll(/\[([^\]]+)\]/g)].some(m=>!technical(m[1])))return null;
+  const current=regular(detail);
+  const low=+label[3],high=+label[4];
+  if(detail.episodeCount!==current.length||!low||high-low+1!==files.length||
+     current.length<2||current.length>=files.length||
+     !ordered(current))return null;
+  // The relation reader caps aliases for display/search. This decision needs
+  // every locally indexed spelling, including those outside that short list.
+  if(typeof releaseQueries?.aliases!=='function'||!Array.isArray(aliases))return null;
+  const allNames=(id,title,known)=>{
+    if(!Number.isSafeInteger(id)||id<1)return null;
+    const names=releaseQueries.aliases(id);
+    if(!Array.isArray(names)||!names.length||names.some(t=>typeof t!=='string'||!key(t)))return null;
+    const index=new Set(names.map(key));
+    if(!index.has(key(title))||known.some(t=>!index.has(key(t))))return null;
+    return index;
+  };
+  let titles;
+  try{
+    const index=allNames(request.anidbId,detail.title,aliases);
+    if(!index)return null;
+    titles=new Set([...index].filter(t=>t.startsWith(base+' ')&&t.length>=base.length+6));
+    for(const r of related.items){
+      const rivals=allNames(r.anidbId,r.title,r.aliases??[]);
+      if(!rivals)return null;
+      for(const name of rivals)titles.delete(name);
+    }
+  }catch{return null;}
+  if(!titles.size)return null;
+  const rows=new Map(),folders=new Set();
+  let total=0;
+  for(const file of files){
+    if(torrentFileKind(file.name)!=='video'||!validTorrentFileSize('video',file.size)||
+       (total+=file.size)>MAX_VIDEO_BYTES)return null;
+    const [folder,name,...rest]=file.name.split('/');
+    if(rest.length||!name||name.length>255||folder.length>255||/[\\:]/.test(file.name))return null;
+    const m=/^\[([^\]]+)\]\s*(.+?)[ _]+-[ _]+(\d{1,4})(?:v\d{1,2})?[ _]+\(([^()]+)\)\.{1,2}mkv$/iu.exec(name);
+    if(!m||m[1]!==label[1]||!technical(m[4])||+m[3]<low||+m[3]>high||rows.has(+m[3]))return null;
+    const stem=key(m[2]),parent=key(folder);
+    if(!(parent===base||parent.startsWith(base+' '))||!(stem===base||stem===parent))return null;
+    if(titles.has(parent)&&+m[3]>high-current.length){
+      if(stem!==parent||/\.\.mkv$/i.test(name))return null;
+      folders.add(folder);
+    }
+    rows.set(+m[3],{file,name,folder});
+  }
+  if(folders.size!==1)return null;
+  const [folder]=folders,offset=high-current.length;
+  const positions=new Map();
+  for(const [n,row] of rows){
+    if(n>offset ? row.folder!==folder : key(row.folder)===key(folder))return null;
+    // A shorter alias may name an earlier arc as well. It may only be
+    // excluded when the selected arc carries an additional distinct suffix.
+    if(n<=offset && titles.has(key(row.folder)) && !key(folder).startsWith(key(row.folder)+' '))return null;
+    const target=n>offset?current[n-offset-1]:null;
+    if(target&&(!target.airDate||/\b(?:recap|summary|unaired)\b/i.test(target.title)))return null;
+    positions.set(n,{...row.file,episodeIds:target?[target.id]:[]});
+  }
+  if(!request.episodeIds.length||request.episodeIds.some(id=>!current.some(e=>e.id===id)))return null;
+  const completed=inferReleaseState({...detail,today}).state==='completed';
+  if(files.length>50&&!completed)
+    return held('large_pack_requires_completed_series');
+  let scope;
+  const independent=async()=>{
+    if(!completed)return false;
+    scope??=await verifyAbsoluteNumberingScope({anidbId:request.anidbId,offset,related,
+      readRelatedTitles,loadDetail,successor:detail,
+      family:(prior,edge)=>{
+        const stripYear=title=>key(title.replace(/\s+\((?:19|20)\d{2}\)$/,''));
+        if(stripYear(prior.title)!==base||stripYear(edge.title)!==base)return false;
+        try{
+          const names=allNames(prior.anidbId,prior.title,[edge.title,...edge.aliases??[]]);
+          return names && !names.has(key(folder));
+        }catch{return false;}
+      }});
+    return scope.state==='scope_confirmed';
+  };
+  return verifyRange({independent,rows:positions,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
+    explicit:false,completeSeason:true,catalogueCaption:true});
+}
+
+async function verifyRange({independent,rows,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,explicit,
+  catalogueCaption,verifiedStems,completeSeason}){
   const plannedFiles=[],excludedVideoNames=[],budget=createReadDeadline(maxElapsedMs);
   for(const file of rows.values()){
     const [id]=file.episodeIds;
     if(!request.episodeIds.includes(id)){excludedVideoNames.push(file.name);continue;}
     const filename=basename(file.name);
     let preview=offlineCache?.get(filename);
+    if(!preview&&!offlineLookup&&independent)preview={status:0};
     if(!preview){
       try{preview=await budget.read(signal=>offlineLookup({filename},signal));}
       catch{return held('provider_unavailable');}
@@ -267,12 +375,16 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
     const verdict=evaluateOfflinePreview(preview,{animeId:request.anidbId,episodeIds:[id],filename});
     const abstained=verdict.reason==='offline_lookup_inconclusive' &&
       (preview.status===200 || (preview.status===204 && preview.release==null));
-    if(!(explicit && abstained) && verdict.state!=='accepted')return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':verdict.reason);
+    if(verdict.state!=='accepted' && !(explicit && abstained)){
+      if(verdict.state==='rejected')return held('shoko_preview_wrong_identity');
+      if(!independent || (!abstained && verdict.reason!=='provider_unavailable') ||
+         !(await independent()))return held(verdict.reason);
+    }
     plannedFiles.push(file);
   }
-  if(!plannedFiles.length)return invalid;
+  if(!plannedFiles.length)return held('ambiguous_or_unrequested_video');
   return {state:'planned_targets',episodeIds:plannedFiles.flatMap(f=>f.episodeIds),plannedFiles,
-    ...(explicit?{catalogueCaption:true}:{}),...(hint.numbered?{verifiedStems:hint.stems}:{}),completeSeason:hint.end===offset+current.length&&hint.episode<=offset+1,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
+    ...(catalogueCaption?{catalogueCaption:true}:{}),...(verifiedStems?{verifiedStems}:{}),completeSeason,numberingEvidence:'verified_season_partition',excludedVideoNames,excludedSubtitleNames:exclusiveSubtitleNames(subtitles,excludedVideoNames,plannedFiles.map(f=>f.name))};
 }
 
 export async function planContinuous({hint,readCourHistory,request,detail,prepared,related,readRelatedTitles,
