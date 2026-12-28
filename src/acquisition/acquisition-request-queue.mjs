@@ -729,7 +729,7 @@ export function openAcquisitionRequestQueue(dbPath,
       if (!validTime(nowMs)) throw new TypeError('Invalid save recovery time');
       return unvisited.all(0,nowMs,...(hasRequestDate ? [nowMs] : []),
         ...(allowedAnidbIds ?? []),nowMs)
-        .filter(row=>!ownershipGate || ownershipGate.status(row.anidbId)==='eligible')
+        .filter(row=>unstarted(row.id) && (!ownershipGate || ownershipGate.status(row.anidbId)==='eligible'))
         .map(row=>row.id);
     },
     listMetadataRetries({ limit = 32, nowMs = Date.now() } = {}) {
