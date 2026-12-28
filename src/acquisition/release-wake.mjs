@@ -9,14 +9,25 @@ function conflictingTail(tail){
 // Only a complete short show stem followed by one explicit episode can
 // supply a hint. The caller matching a watch also compares the exact stem.
 const stemKey=text=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
-export function shortFeedEpisode(release,expected){
+// Normalize explicit coordinates only. Keep a stated zero distinct from
+// an absent season, and leave dimensions and checksum metadata alone.
+export function feedCoordinates(release){
+  const label=release.replaceAll('_',' ').replace(/\[[a-f0-9]{8}\]/gi,' ')
+    .replace(/\b(\d{1,2})[x×](\d{1,3})(?=(?:v\d+)?\b)/gi,'S$1E$2');
+  const seasons=[...label.matchAll(/\b(?:s(?:eason)?[ .-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
+    .map(m=>Number(m[1]??m[2]));
+  return {label,season:new Set(seasons).size>1?0:seasons[0]};
+}
+export function shortFeedEpisode(release,expected,season){
   const clean=release.normalize('NFKC').trim().replace(/\[[a-f0-9]{8}\]|\[(?:19|20)\d{2}-\d{2}-\d{2}\]/gi,' ');
-  const fields=clean.replaceAll('_',' ');
-  const name=fields.replace(/[.-](?=s0*1e\d)/gi,' ').replace(/(s0*1e\d{1,4}(?:v\d+)?)\.(?=\d{3,4}p\b)/gi,'$1 ').replace(/^(?:\[[^\]]{1,80}\]\s*)+/u,'');
-  const split=/^(.{1,80}?)\s+(?:[-–—]\s+|s0*1e|e(?:p(?:isode)?)?[ ._-]*)?(0*[1-9]\d{0,3})(?:v\d+)?(?=$|\s|[.\[(])/iu.exec(name);
+  const fields=clean.replaceAll('_',' ').replace(/\(s(\d{1,2})\)\s*[-–]\s*(?=\d)/ig,'S$1E');
+  const name=fields.replace(/[.-](?=s\d{1,2}e\d)/gi,' ').replace(/(s\d{1,2}e\d{1,4}(?:v\d+)?)\.(?=\d{3,4}p\b)/gi,'$1 ').replace(/^(?:\[[^\]]{1,80}\]\s*)+/u,'');
+  const split=/^(.{1,80}?)\s+(?:[-–—]\s+|s\d{1,2}e|e(?:p(?:isode)?)?[ ._-]*)?(0*[1-9]\d{0,3})(?:v\d+)?(?=$|\s|[.\[(])/iu.exec(name);
   if(!split || conflictingTail(name.slice(split[0].length)) ||
      /^(?:480|576|720|1080|1440|2160|4320)$/.test(split[2]) &&
      !/(?:[-–—]\s+|e(?:p(?:isode)?)?[ ._-]*)\d+$/i.test(split[0]))return;
+  const declared=/\bs(\d{1,2})e\d/i.exec(split[0]);
+  if(declared && expected!==undefined && +declared[1]!== (season??1))return;
   const stem=stemKey(split[1]);
   if(!stem || stem.length>=6 || expected!==undefined && stem!==stemKey(expected) ||
      /^(?:19|20)\d{2}$/.test(split[2]))return;
@@ -36,11 +47,10 @@ export function observedReleaseEpisodes(titles = []) {
         /\b(?:batch|complete|pack|special|ova|oad|recap)\b/i.test(title)) continue;
     // A date in metadata is not an episode range. Keep the episode delimiter
     // after an installment marker while removing only the qualifier number.
-    const clean=title.replaceAll('_',' ').replace(/\[[a-f0-9]{8}\]/gi,' ').replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
-    const seasons=[...clean.matchAll(/\b(?:s(?:eason)?[ ._-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
-      .map(m=>Number(m[1]??m[2]));
-    if(seasons.includes(0)||new Set(seasons).size>1)continue;
-    const short=shortFeedEpisode(title);
+    const {label:raw,season}=feedCoordinates(title);
+    if(season===0)continue;
+    const clean=raw.replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
+    const short=shortFeedEpisode(clean);
     if(short!==undefined){numbers.add(short);continue}
     const label=clean.replace(/\b(?:s(?:eason)?|part|cour)[ ._-]*\d{1,2}(?=\s+[-–]\s+)/gi,' ');
     if(/\d(?:v\d+)?\s*[-–~+&,/]\s*(?:s\d+)?(?:ep?)?\d/i.test(label))continue;

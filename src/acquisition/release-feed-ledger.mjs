@@ -1,4 +1,4 @@
-import {shortFeedEpisode} from './release-wake.mjs';
+import {shortFeedEpisode,feedCoordinates} from './release-wake.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
 import {currentRequestCompletionSql} from '../requests/request-check-scope.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +10,7 @@ const normalized = (value) => value.normalize('NFKD').toLowerCase()
   .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const matchesTitle = (title, release, aliases, season) => {
   const target = normalized(title);
-  if(target.length<6)return shortFeedEpisode(release,title)!==undefined;
+  if(target.length<6)return shortFeedEpisode(release,title,season)!==undefined;
   const label=release.replace(/^(?:\s*\[[^\]]+\]\s*)+/u,'');
   const full=' '+normalized(label)+' ', at=full.indexOf(' '+target+' ');
   if (at<0 || /\b(?:ova|oad|ncop|nced|special|pv|trailer|recap)(?:\d+)?(?:v\d+)?\b/i.test(full.slice(at+target.length+1))) return false;
@@ -130,7 +130,9 @@ export function openReleaseFeedLedger(dbPath, { providerScope = "default", alias
       const terms=trustedReleaseQueries(request.title,Array.isArray(aliases)?aliases:[]);
       const names=Array.isArray(aliases)?aliases.slice(0,10):[];
       const season=retrievalSeason(request.title,names);
-      if (!terms.some(term=>matchesTitle(term,job.title,names,season))) continue;
+      const coordinate=feedCoordinates(job.title);
+      if (coordinate.season===0 || season && coordinate.season && coordinate.season!==season) continue;
+      if (!terms.some(term=>matchesTitle(term,coordinate.label,names,season))) continue;
       const saved=JSON.parse(request.control??'null');
       if (saved?.phase==='selecting' && saved.mode==='manual' ||
           !matchesSubscription(job,saved?.preference)) continue;

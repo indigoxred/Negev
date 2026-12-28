@@ -1,3 +1,4 @@
+import {observedReleaseEpisodes} from '../src/acquisition/release-wake.mjs';
 import {createReleaseFeedScheduler} from '../src/acquisition/release-feed-scheduler.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -174,7 +175,7 @@ test('short subscribed shows only wake on the complete leading name or a trusted
  try{
   const db=new DatabaseSync(file);
   db.exec("CREATE TABLE acquisition_request_suspensions(request_id INTEGER); CREATE TABLE acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,reason TEXT,next_due_ms INTEGER,scan_targets_json TEXT)");
-  const titles=['Nana','Pluto','86','らんま','Another Name','Nanana','K-On!','Another','Monster','Initial D','Northern Skies Season 2'];
+  const titles=['Nana','Pluto','86','らんま','Another Name','Nanana','K-On!','Another','Monster','Initial D','Northern Skies Season 2','Mika Season 2','91 Season 2'];
   for(const [i,title] of titles.entries()){
     const {requestId}=requests.submit({requesterId:1,requestKey:'short'+i,nowMs:1,
       intent:{state:'ready',kind:'series',anidbId:100+i,title,monitorFuture:true,episodeIds:[1001+i]}});
@@ -184,7 +185,7 @@ test('short subscribed shows only wake on the complete leading name or a trusted
   db.close();
   feed=openReleaseFeedLedger(file);feed.accept({indexerId:5,items:[],nowMs:10000});feed.close();
   const ids=[];
-  feed=openReleaseFeedLedger(file,{aliasesForId:id=>id===104?['星空']:id===110?['Northern Skies']:[],onWake:id=>ids.push(id)});
+  feed=openReleaseFeedLedger(file,{aliasesForId:id=>id===104?['星空']:id===110?['Northern Skies']:id===111?['Mika']:id===112?['91']:[],onWake:id=>ids.push(id)});
   let seq=0;
   function check(label,expected,team='Team',quality=1080){
     const item={indexerId:5,guid:'short'+(++seq),title:'['+team+'] '+label+' ['+quality+'p]',publishedMs:10500};
@@ -193,6 +194,13 @@ test('short subscribed shows only wake on the complete leading name or a trusted
     assert.deepEqual(ids.splice(0),expected,label);
   }
   for(const name of ['Another World','This Another Story','Monster Hunter','Monster NCOP','Monster OVA','Initial D Fourth Stage']) check(name+' - 03',[]);
+  for(const [stem,id] of [['Northern Skies',11],['Mika',12],['91',13]]){
+    for(const wrong of ['S01E03','S00E03','1x03','0x03','(S01) - 03','S01E03v2'])check(stem+' '+wrong,[]);
+    for(const good of ['S02E03','S02E03v2','2x03','2×03','(S02) - 03','- 03']){
+      check(stem+' '+good,[id]);
+      assert.deepEqual(observedReleaseEpisodes(['[Team] '+stem+' '+good+' [1080p]']),[3],good);
+    }
+  }
   check('Northern Skies S01E03',[]);check('Northern Skies 1st Season - 03',[]);
   check('Northern Skies S02E03',[11]);check('Northern Skies - 03',[11]);check('Monster S02E03',[9]);
   check('Monster - 03 [OVA]',[]);check('Monster - 03 NCOP',[]);
