@@ -121,7 +121,8 @@ export async function broadcastScope({read,detail,current,offset,uniqueArc,prior
     }
     if(season!==show.SeasonCount||last!==aid||groups.size>10||[...groups.keys()].at(-2)!==prior||
        groups.get(aid).length!==current.length||list.some(e=>!e.SeasonNumber&&
-       e.CrossReferences?.some(r=>seen.has(r.AnidbEpisodeID))))return false;
+       (!Array.isArray(e.CrossReferences)||e.CrossReferences.some(r=>!valid(r?.AnidbEpisodeID)||seen.has(r.AnidbEpisodeID)))))return false;
+    let localDate='';
     for(const [anime,linked] of groups){
       if(anime!==aid&&!uniqueArc(anime))return false;
       const roster=await pages('Series/AniDB/'+anime+'/Episode?includeMissing=true&includeUnaired=true&includeHidden=true&type=Episode',linked.length);
@@ -130,7 +131,8 @@ export async function broadcastScope({read,detail,current,offset,uniqueArc,prior
       for(const [i,r] of roster.entries()){
         const x=linked[i];
         if(r.AnimeID!==anime||r.Type!=='Episode'||r.ID!==x.eid||r.EpisodeNumber!==i+1||
-           !parsePartialDate(r.AirDate,true)||![0,86400000].includes(Date.parse(r.AirDate)-Date.parse(x.date)))return false;
+           !parsePartialDate(r.AirDate,true)||r.AirDate<localDate||![0,86400000].includes(Date.parse(r.AirDate)-Date.parse(x.date)))return false;
+        localDate=r.AirDate;
         if(anime===aid&&(current[i].id!==x.eid||current[i].airDate!==r.AirDate||requested.includes(x.eid)&&x.date!==r.AirDate))return false;
       }
     }

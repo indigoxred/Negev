@@ -219,6 +219,17 @@ test('absolute numbering requires both pages, preferred ordering and independent
  const args={read,detail:{anidbId:2},current:[601,602].map(id=>({id,airDate:date})),offset:500,prior:1,requested:[602],uniqueArc:()=>true};
  assert.equal(await broadcastScope(args),true);
  assert.equal(calls.filter(x=>x.endsWith('page=2')).length,1);
+ for(const [references,expected] of [[[],true],[undefined,false],[{},false],[[{}],false],[[{AnidbEpisodeID:602}],false]]){
+   assert.equal(await broadcastScope({...args,read:async path=>{
+     const data=structuredClone(await read(path));
+     if(path.includes('Show/8?'))data.EpisodeCount++;
+     if(path.startsWith('TMDB/')){
+       data.Total++;
+       if(path.endsWith('page=2'))data.List.push({ID:503,ShowID:8,SeasonNumber:0,IsHidden:false,CrossReferences:references});
+     }
+     return data;
+   }}),expected);
+ }
  for(const mutate of [x=>x.List.pop(),x=>x.Total++,x=>x.List[1].IsHidden=true,
     x=>x.List[0].CrossReferences[0].Rating='FirstAvailable',x=>x.List[0].Ordering[0].IsPreferred=false,
     x=>x.List[0].Ordering.push({...order,OrderingID:'9'}),x=>x.List[1].CrossReferences.push(x.List[0].CrossReferences[0])]){
