@@ -115,6 +115,11 @@ export function continuousHint(request,detail,aliases,label,trace){
 function numberedLabel(text) {
   const volume=enumeratedEpisodes(text);
   if(volume){
+    // A leading tag is not necessarily a team. Never strip a second
+    // installment, episode coordinate or non-regular classification.
+    const prefix=/^\[([\w.-]+)\]/.exec(volume.prefix)?.[1];
+    if(prefix && !/^(?:s|season)0?1$/i.test(prefix) &&
+      /(?:^|[._-])(?:(?:s(?:eason)?|part|cour|pt|e(?:p(?:isode)?)?)[._-]?\d+(?:e\d+)?(?:v\d+)?|\d+x\d+|\d+(?:st|nd|rd|th)[._-]?(?:part|cour|season)|(?:ncop|nced|op|ed|ova|oad|ona|sp|specials?|extras?|recap|sample|trailer|movie|pv)\d*)(?:$|[._-])/i.test(prefix))return;
     const header=/^(?:\[[\w.-]+\]\s*)?(.+?)\s+s0?1\s+([^()]+?)\s+\(Vol(?:umes?)?\.?\s*[1-9]\d?(?:\s*[-–&+,]\s*(?:Vol(?:umes?)?\.?\s*)?[1-9]\d?){0,15}\)(?: \(Multi-Subs\))?(?: \(([^()]+)\))?$/i.exec(volume.prefix);
     if(volume.season!==1||!header||!metadata(header[2]))return;
     return {stem:words(header[1]),alternate:header[3]&&words(header[3]),enumerated:true,

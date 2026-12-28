@@ -255,10 +255,12 @@ function localRelease(source,episode=1){
  f.prepare=async()=>({...await prepare(),files:[{name,size:1000}]});
  return f;
 }
-for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','volume 17']){
+for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','volume 17','volume team',...['S02E01','S02','Season2','Part.1','E01','NCOP','OVA','Special'].map(tag=>'bad '+tag)]){
  test('Part qualifier survives descriptor punctuation through Auto and reopened Start '+source,async t=>{
- const begin=source==='volume 14'?14:source==='volume 17'?17:0;
+ const begin=source==='volume 14'?14:source==='volume 17'||source==='volume team'||source.startsWith('bad ')?17:0;
  const opts=begin?volume(begin,begin===14?16:23):localRelease(source);
+ const bad=source.startsWith('bad ');
+ if(bad||source==='volume team')opts.candidate.title='['+(bad?source.slice(4):'Team')+'] '+opts.candidate.title.replace('Vol 5','Vol 6 & 7').replaceAll(/E(\d+) S01/g,'E$1, S01');
  const names=(await opts.prepare()).files.map(f=>f.name);
  const expected=ids.slice(begin?begin-14:0,(begin?begin-14:0)+names.length);
  const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
@@ -267,8 +269,9 @@ for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','v
  const loadDetail=async input=>({...await opts.loadDetail(input),endDate:'2025-12-30',airDate:'2025-10-01',episodeCount:input.anidbId===19419?10:13});
  const args={...opts,loadDetail,candidate,requestId:x.requestId,readRequest:()=>request,prepare:async()=>x.prepared};
  const preview=await previewRequestCandidate(args);
- assert.equal(preview.state,'preflight',preview.reason);
- assert.deepEqual(preview.episodeIds,expected);
+ if(bad)assert.equal(preview.state,'held');
+ else {assert.equal(preview.state,'preflight',preview.reason);
+ assert.deepEqual(preview.episodeIds,expected);}
  for(const lookup of [abstain,async()=>({status:503}),async x=>{const r=await opts.offlineLookup(x);r.release.CrossReferences[0].AnidbAnimeID=18829;return r;}]){
    assert.equal((await previewRequestCandidate({...args,offlineLookup:lookup})).state,'held');
  }
@@ -281,6 +284,7 @@ for(const source of ['AMZN WEB-DL AVC EAC3','ADN WEBRip HEVC AAC','volume 14','v
     submitCandidate:async input=>{submission=input;return {state:'stopped_observed',attemptId:1};}});
  let turn;
  for(let pass=1;pass<=10&&!submission;pass++)turn=await worker({requestId:x.requestId,pass,candidateFingerprint:turn?.nextCandidateFingerprint,candidateOffset:turn?.nextCandidateOffset});
+ if(bad){assert.equal(submission,undefined);return}
  assert.ok(submission,JSON.stringify(turn));
  assert.deepEqual(submission.episodeIds,expected);
  const result=await submitMissingCandidate({...opts,candidate,request,detail:detail(19419),
