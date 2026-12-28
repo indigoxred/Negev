@@ -574,10 +574,22 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // The completed-season scan has already inspected every candidate.
     // On its fallback pass, lead with non-pack releases instead of spending
     // another bounded page on the same failed pack hints.
-    const order = fallbackPhase ? [
-      ...savedSweep.filter((id) => !hasSeasonPackHint(currentById.get(id))),
-      ...savedSweep.filter((id) => hasSeasonPackHint(currentById.get(id))),
-    ] : savedSweep;
+    // A verified partial volume belongs in fallback alongside singles.
+    // Only prioritize its next inspection. Never reuse the mapping itself.
+    const partial = 8;
+    const grades=new Map();
+    if(sameTarget && saved[2]?.length===savedOrder.length)
+      savedOrder.forEach((id,i)=>grades.set(id,Number(saved[2][i])||0));
+    const order = savedSweep.slice();
+    if(fallbackPhase){
+      const tier=id=>grades.get(id)===partial ? 0 : hasSeasonPackHint(currentById.get(id)) ? 2 : 1;
+      const pending=order.slice(consumed.length).sort((a,b)=>{
+        const left=tier(a), right=tier(b);
+        if(Math.max(left,right)===2)return left-right;
+        return compareReleaseSuitability(currentById.get(a),currentById.get(b)) || left-right;
+      });
+      order.splice(consumed.length,pending.length,...pending);
+    }
     if(fallbackPhase && found.laterSingles?.length && !pinned && !recovery && !boundChoices.size){
       const later=new Set(found.laterSingles.map(candidateId));
       const pending=order.slice(consumed.length);
@@ -588,9 +600,6 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // prioritize a recheck, never authorize one or replace current evidence.
     const sampleSweep=requireReleasePolicy && preferRegisteredCorrespondence &&
       preferSeasonPack && !fallbackPhase && !pinned && !recovery && !boundChoices.size && !control?.preference;
-    const grades=new Map();
-    if(sampleSweep && sameTarget && saved[2]?.length===savedOrder.length)
-      savedOrder.forEach((id,i)=>grades.set(id,Number(saved[2][i])||0));
     if(sampleSweep && uncertainPackPhase && grades.size){
       const hint=id=>({candidate:currentById.get(id),grade:grades.get(id)||2});
       const pending=order.slice(consumed.length).sort((a,b)=>{
@@ -818,7 +827,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         }
       }
       if(found.seasonPolicy && !pinned && !preview.completeSeason){
-        if(preferSeasonPack && !fallbackPhase && !resumingReservation)continue;
+        if(preferSeasonPack && !fallbackPhase && !resumingReservation){
+          if(sampleSweep && uncertainPackPhase && preview.shokoPreview==='exact' &&
+              preview.episodeIds.length>1 && preview.episodeIds.every(id=>missingIds.includes(id)) &&
+              !found.searchIncomplete && (!found.seasonPolicy.older || candidate.seeders>=5) &&
+              !(await priorMiss?.(preview)))grades.set(candidateId(candidate),partial);
+          continue;
+        }
         if(found.searchIncomplete || (found.seasonPolicy.older && candidate.seeders<5)){
           trace('policy',candidate,found.searchIncomplete?'release_search_incomplete':'insufficient_seeders',[candidate.seeders]);
           continue;

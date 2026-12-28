@@ -354,3 +354,23 @@ test('enumeration cannot supply evidence for a missing, conflicting or unpredict
    assert.equal((await previewRequestCandidate(f)).state,'held',change);
  }
 });
+
+test('an exact multi-episode fallback competes on suitability before an eligible single',async()=>{
+ const single=localRelease('AMZN WEB-DL AVC EAC3',2), pack=volume(14,16);
+ const req={...single.readRequest(),title:detail(19419).title};
+ for(const [seeds,quality,expected] of [[16,1080,'pack'],[2,1080,'single'],[16,720,'single']]){
+   const items=[{...single.candidate,guid:'single',seeders:43},{...pack.candidate,guid:'pack',title:pack.candidate.title.replace('1080p',quality+'p'),seeders:seeds,evidence:'unverified'}];
+   for(let n=0;n<4;n++)items.push({...items[0],guid:'mirror'+n,seeders:25});
+   const loadDetail=async input=>({...await single.loadDetail(input),endDate:'2025-12-21',airDate:'2025-10-05',episodeCount:input.anidbId===19419?10:13});
+   const args={...single,loadDetail,readRequest:()=>req};
+   let submitted,turn;
+   const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
+     searchReleases:async()=>({state:'candidates',items})});
+   const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,adaptive:true,
+     preferShokoPreview:true,preferRegisteredCorrespondence:true,
+     previewCandidate:input=>previewRequestCandidate({...args,...(input.candidate.guid==='pack'?pack:single),loadDetail,...input}),
+     submitCandidate:async input=>{submitted=input;return {state:'stopped_observed',attemptId:1};}});
+   for(let pass=1;pass<=14&&!submitted;pass++)turn=await worker({requestId:4,pass,candidateFingerprint:turn?.nextCandidateFingerprint,candidateOffset:turn?.nextCandidateOffset});
+   assert.equal(submitted?.candidate.guid,expected);
+ }
+});
