@@ -1,3 +1,4 @@
+import {hasBlockedReleaseGroup} from './blocked-release-group.mjs';
 import {stallLedger} from './stall-ledger.mjs';
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
@@ -2276,7 +2277,7 @@ export function openAcquisitionLedger(dbPath) {
       if (!rows.length || rows.length>100)return null;
       let suggestion;
       for (const row of rows) {
-        if (!row.release_label) return null;
+        if (!row.release_label || hasBlockedReleaseGroup(row.release_label)) return null;
         const ids=activeAttemptEpisodes.all(row.id);
         if (!ids.length || !ids.every(x=>available(x.episode_id)))return null;
         // Preserve the acquisition policy. A listing is not proof of actual tracks.

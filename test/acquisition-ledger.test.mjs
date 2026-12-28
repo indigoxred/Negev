@@ -1085,7 +1085,7 @@ test('Auto learns only from completed, available releases, using saved policy fo
  }));
 import {matchesSubscription} from '../src/acquisition/preferred-release.mjs';
 import {releaseFacts} from '../src/web/public/release-choice-fields.mjs';
-for (const mode of ['atomic','resume','mixed','strict','wrong','unknown','redacted']){
+for (const mode of ['atomic','resume','mixed','blocked','strict','wrong','unknown','redacted']){
  test('production prepared Auto release learning '+mode,async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),'negev-auto-label-'));
   const dbPath=path.join(dir,'state.sqlite'),requests=openRequestLedger(dbPath);
@@ -1097,7 +1097,7 @@ for (const mode of ['atomic','resume','mixed','strict','wrong','unknown','redact
      {group:'TeamA',strict:true,audio:'japanese',resolution:1080,knownEpisodeIds:[1001,1002],createdMs:105},105).state,'updated');
    for(let n=1;n<=2;n++){
     const time=n*1000,hash=String(n).repeat(40),episodeIds=[1000+n];
-    const suffix=mode==='unknown'?'':(mode==='wrong'||(n===2&&mode==='mixed'))?'-TeamB':'-TeamA';
+    const suffix=mode==='blocked'?'-ShinCaps':mode==='unknown'?'':(mode==='wrong'||(n===2&&mode==='mixed'))?'-TeamB':'-TeamA';
     const title='Example Anime S01E0'+n+' 1080p WEB-DL [MultiSub][EN][JA]'+suffix+'.mkv'+(mode==='redacted'?' https://example.invalid/token':'');
     const input={requestId,candidate:{indexerId:5,guid:'episode-'+n,title},episodeIds,
       evidencePolicy:'first_time_permissive',nowMs:time};
@@ -1120,7 +1120,7 @@ for (const mode of ['atomic','resume','mixed','strict','wrong','unknown','redact
    ledger.close();ledger=openAcquisitionLedger(dbPath);
    assert.equal(ledger.suggestedSubscription(requestId,()=>false),null);
    const profile=ledger.suggestedSubscription(requestId,()=>true);
-   assert.deepEqual(profile,['mixed','unknown','redacted'].includes(mode)?null:{group:'TeamA',audio:'japanese',resolution:1080});
+   assert.deepEqual(profile,['mixed','blocked','unknown','redacted'].includes(mode)?null:{group:'TeamA',audio:'japanese',resolution:1080});
    if(mode==='redacted'){
     const db=new DatabaseSync(dbPath);try{assert.equal(db.prepare('SELECT count(*) n FROM acquisition_release_labels').get().n,0)}finally{db.close()}
    }
