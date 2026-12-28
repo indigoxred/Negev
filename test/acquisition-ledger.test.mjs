@@ -1098,7 +1098,7 @@ for (const mode of ['atomic','resume','mixed','strict','wrong','unknown','redact
    for(let n=1;n<=2;n++){
     const time=n*1000,hash=String(n).repeat(40),episodeIds=[1000+n];
     const suffix=mode==='unknown'?'':(mode==='wrong'||(n===2&&mode==='mixed'))?'-TeamB':'-TeamA';
-    const title='Example Anime S01E0'+n+' 1080p WEB-DL [MultiSub]'+suffix+'.mkv'+(mode==='redacted'?' https://example.invalid/token':'');
+    const title='Example Anime S01E0'+n+' 1080p WEB-DL [MultiSub][EN][JA]'+suffix+'.mkv'+(mode==='redacted'?' https://example.invalid/token':'');
     const input={requestId,candidate:{indexerId:5,guid:'episode-'+n,title},episodeIds,
       evidencePolicy:'first_time_permissive',nowMs:time};
     const plannedFiles=[{name:'episode'+n+'.mkv',episodeIds,size:123}];
@@ -1129,7 +1129,7 @@ for (const mode of ['atomic','resume','mixed','strict','wrong','unknown','redact
 }
 
 test('technical fields cannot supply a subscription group',()=>{
- for(const tag of ['MultiSub','EAC3','AMZN WEB-DL','E-AC-3','EAC3 2.0','Multi-Subs','CR','3F8843CF','ADN WEBRip','JPN AAC2.0']){
+ for(const tag of ['MultiSub','EAC3','AMZN WEB-DL','E-AC-3','EAC3 2.0','Multi-Subs','CR','3F8843CF','ADN WEBRip','JPN AAC2.0','MultiSub][EN][JA','10-bit','JP','Multiple Subtitles','Subbed','Dolby Atmos','VOSTFR','EN-US','JA']){
   const title='Example Anime S01E03 1080p WEB-DL ['+tag+']';
   assert.equal(releaseFacts(title).group,null,tag);
   assert.equal(releaseFacts(title+'-TeamA.mkv').group,'TeamA',tag);

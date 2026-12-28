@@ -34,7 +34,9 @@ export function releaseCoverageHint(title = '') {
 
 // Recognize only a contiguous language-code list explicitly marked as
 // subtitles and including English. Audio declarations elsewhere still apply.
-const bracketedSubtitleRoster = /\[multi(?:ple)?[ .-]*(?:subs?|subtitles?)\]((?:\s*\[(?:en|eng|ja|jpn|ru|rus|fr|fra|fre|de|deu|ger|es|spa|pt|por|it|ita|ar|ara|ko|kor|zh|chi|zho|tr|tur|pl|pol|th|tha|vi|vie|id|ind|ms|msa|hi|hin)(?:-[a-z]{2})?\]){2,})/gi;
+const languageCode = "(?:en|eng|ja|jpn|ru|rus|fr|fra|fre|de|deu|ger|es|spa|pt|por|it|ita|ar|ara|ko|kor|zh|chi|zho|tr|tur|pl|pol|th|tha|vi|vie|id|ind|ms|msa|hi|hin)(?:-[a-z]{2})?";
+const groupLanguage = new RegExp("^"+languageCode+"$","i");
+const bracketedSubtitleRoster = new RegExp("\\[multi(?:ple)?[ .-]*(?:subs?|subtitles?)\\]((?:\\s*\\["+languageCode+"\\]){2,})","gi");
 
 // Some releases join the source to its resolution (e.g. 10bit_BD1080p_x265).
 // Split only whole tags, leaving the actual title and release group untouched.
@@ -48,8 +50,9 @@ const platformTag=/^(?:CR|Crunchyroll|NF|Netflix|AMZN|Amazon Prime Video|ADN|HID
 function technicalGroup(value){
   if(platformTag.test(value))return true;
   const tokens=value.replace(/\bweb[ ._-]?dl\b/gi,'webdl').replace(/\be[ ._-]?ac[ ._-]?3/gi,'eac3').split(/[ +,_]+/);
-  return tokens.every(token=>platformTag.test(token)||
-    /^(?:multi[-.]?(?:subs?|subtitles?|audio)|(?:eac3|ac3|ddp?|aac|flac|opus|dts)(?:\d(?:\.\d)?)?|[257]\.[01]|web(?:dl|rip)?|[hx]\.?26[45]|hevc|avc|av1|jpn|eng|\d{3,4}p|\d+bit|dual|audio|subs?)$/i.test(token));
+  return tokens.every(token=>platformTag.test(token)||groupLanguage.test(token)||
+    /^(?:multi(?:ple)?|subtitles?|subbed|dubbed|vost(?:fr)?|jp|dolby|atmos|bit|\d+[-.]bit)$/i.test(token)||
+    /^(?:multi(?:ple)?[-.]?(?:subs?|subtitles?|audio)|(?:eac3|ac3|ddp?|aac|flac|opus|dts)(?:\d(?:\.\d)?)?|[257]\.[01]|web(?:dl|rip)?|[hx]\.?26[45]|hevc|avc|av1|jpn|eng|\d{3,4}p|\d+bit|dual|audio|subs?)$/i.test(token));
 }
 export function releaseFacts(title = '') {
   const qualityTitle = normalizeQualityTitle(title);
