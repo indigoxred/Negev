@@ -7,7 +7,7 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
 const abstain=async()=>({status:204});
 
-for(const anchored of [true,false])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
+for(const anchored of [true,false,"broadcast"])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
  const arc='Northern Skies. The Return - Final Act';
  const names=[41,42,43,44,45,46].map(n=>{
    const stem=n<43?'Northern Skies':arc;
@@ -118,7 +118,69 @@ for(const anchored of [true,false])test('a complete distinct absolute folder req
    assert.equal((await previewRequestCandidate({...args,...deep,loadDetail})).state,'held');
  }
  assert.equal((await previewRequestCandidate({...args,...conflict})).state,'held');
- if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
+ if(anchored==='broadcast'){
+   for(const slow of ['loadDetail','readRelatedTitles']){
+     let slowReads=0;
+     const override=async input=>{
+       if(input.anidbId!==42){slowReads++;await new Promise(r=>setTimeout(r,85));}
+       return deep[slow](input);
+     };
+     const late=await previewRequestCandidate({...args,...deep,[slow]:override,maxFilenamePreviewMs:45,offlineLookup:undefined});
+     assert.equal(late.state,'held');
+     assert.equal(late.readerBusy===true,false);
+     await new Promise(r=>setTimeout(r,90));
+     assert.equal(slowReads,1,slow);
+     const denied=await previewRequestCandidate({...args,...deep,[slow]:input=>input.anidbId===42?deep[slow](input):{state:'busy'}});
+     assert.equal(denied.readerBusy,true,slow);
+   }
+   const series=Array.from({length:46},(_,i)=>{
+     const n=i+1,aid=n<=20?40:n<=42?41:42,local=n<=20?n:n<=42?n-20:n-42;
+     return {ID:5000+n,ShowID:7,EpisodeNumber:local,SeasonNumber:aid-39,IsHidden:false,
+       AiredAt:(aid+1976)+'-06-01',AlternateOrderingID:'7',
+       Ordering:[{InUse:true,IsPreferred:true,IsDefault:true,OrderingID:'7',SeasonNumber:aid-39,EpisodeNumber:local}],
+       CrossReferences:[{AnidbAnimeID:aid,AnidbEpisodeID:1000+n,TmdbShowID:7,TmdbEpisodeID:5000+n,Index:0,Rating:'DateMatches'}]};
+   });
+   const roster=series.map(row=>({ID:row.CrossReferences[0].AnidbEpisodeID,AnimeID:row.CrossReferences[0].AnidbAnimeID,
+     Type:'Episode',EpisodeNumber:row.EpisodeNumber,AirDate:row.AiredAt}));
+   const read=async path=>{
+     const url=new URL(path,'http://fixture');
+     if(path.endsWith('/Series'))return {IDs:{AniDB:42,TMDB:{Show:[7]}}};
+     if(url.pathname.endsWith('/Show/7'))return {ID:7,EpisodeCount:46,SeasonCount:3,HiddenEpisodeCount:0,AlternateOrderingID:'7',
+       Ordering:[{InUse:true,IsPreferred:true,IsDefault:true,OrderingID:'7'}]};
+     const list=path.includes('TMDB/')?series:roster.filter(r=>path.includes('/'+r.AnimeID+'/'));
+     return {Total:list.length,List:list};
+   };
+   opts.readRelatedTitles=Object.assign(async({anidbId})=>({state:'related_titles',anidbId,items:[prior,{relation:'SideStory',anidbId:40,title:prior.title}]}),{broadcast:read});
+   opts.offlineLookup=abstain;
+   Object.assign(args,opts);
+   assert.deepEqual((await previewRequestCandidate(args)).episodeIds,expected);
+   for(const patch of [{IsHidden:true},{Ordering:[]},{AiredAt:'2015-01-01'},{CrossReferences:[]},
+     {ID:5001},{EpisodeNumber:2},{AlternateOrderingID:'8'},{CrossReferences:series[4].CrossReferences}]){
+     const old=series[2];series[2]={...old,...patch};
+     assert.equal((await previewRequestCandidate(args)).state,'held',JSON.stringify(patch));
+     series[2]=old;
+   }
+   const {createMetadataLimiter}=await import('../src/web/metadata-limiter.mjs');
+   const limiter=createMetadataLimiter();
+   let reads=0;
+   opts.readRelatedTitles.broadcast=path=>limiter.run(async()=>{
+     reads++;
+     if(reads===1)await new Promise(resolve=>setTimeout(resolve,60));
+     return read(path);
+   });
+   assert.equal((await previewRequestCandidate({...args,offlineLookup:undefined,maxFilenamePreviewMs:30})).state,'held');
+   await new Promise(resolve=>setTimeout(resolve,65));
+   assert.equal(reads,1);
+   assert.deepEqual((await previewRequestCandidate(args)).episodeIds,expected);
+   assert.equal(reads,7);
+   opts.readRelatedTitles.broadcast=async()=>({state:'busy'});
+   assert.equal((await previewRequestCandidate(args)).readerBusy,true);
+   opts.readRelatedTitles.broadcast=read;
+   const badDate=roster.at(-1).AirDate;
+   roster.at(-1).AirDate='2018-06-02';
+   assert.equal((await previewRequestCandidate(args)).state,'held');
+   roster.at(-1).AirDate=badDate;
+ }else if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
  const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
    searchReleases:async()=>({state:'candidates',items:[candidate]})});
  let submission;
@@ -159,4 +221,49 @@ for(const anchored of [true,false])test('a complete distinct absolute folder req
  const started=await x.start({loadDetail:opts.loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});
  assert.equal(x.state.starts,1,JSON.stringify(started));
  assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),names.slice(-2));
+});
+
+test('absolute numbering requires both pages, preferred ordering and independently complete dated rosters',async()=>{
+ const {broadcastScope}=await import('../src/acquisition/absolute-numbering-scope.mjs');
+ const date='2017-10-20';
+ const order={IsDefault:true,IsPreferred:true,InUse:true,OrderingID:'8'};
+ const rows=Array.from({length:502},(_,i)=>{
+   const season=i<500?1:2, number=i<500?i+1:i-499;
+   return {ID:i+1,IsHidden:false,ShowID:8,SeasonNumber:season,EpisodeNumber:number,AlternateOrderingID:'8',
+     Ordering:[{...order,SeasonNumber:season,EpisodeNumber:number}],AiredAt:date,
+     CrossReferences:[{TmdbShowID:8,TmdbEpisodeID:i+1,AnidbAnimeID:season,AnidbEpisodeID:i+101,Index:0,Rating:'DateMatches'}]};
+ });
+ const calls=[];
+ const read=async path=>{
+   calls.push(path);
+   if(path.endsWith('/Series'))return {IDs:{AniDB:2,TMDB:{Show:[8]}}};
+   if(path.includes('Show/8?'))return {ID:8,EpisodeCount:502,SeasonCount:2,HiddenEpisodeCount:0,AlternateOrderingID:'8',Ordering:[order]};
+   if(path.startsWith('TMDB/'))return {Total:502,List:path.endsWith('page=1')?rows.slice(0,500):rows.slice(500)};
+   const season=path.includes('/1/')?1:2;
+   const List=rows.filter(r=>r.SeasonNumber===season).map(r=>({ID:r.ID+100,AnimeID:season,AirDate:date,Type:'Episode',EpisodeNumber:r.EpisodeNumber}));
+   return {Total:List.length,List};
+ };
+ const args={read,detail:{anidbId:2},current:[601,602].map(id=>({id,airDate:date})),offset:500,prior:1,requested:[602],uniqueArc:()=>true};
+ assert.equal(await broadcastScope(args),true);
+ assert.equal(calls.filter(x=>x.endsWith('page=2')).length,1);
+ for(const [references,expected] of [[[],true],[undefined,false],[{},false],[[{}],false],[[{AnidbEpisodeID:602}],false]]){
+   assert.equal(await broadcastScope({...args,read:async path=>{
+     const data=structuredClone(await read(path));
+     if(path.includes('Show/8?'))data.EpisodeCount++;
+     if(path.startsWith('TMDB/')){
+       data.Total++;
+       if(path.endsWith('page=2'))data.List.push({ID:503,ShowID:8,SeasonNumber:0,IsHidden:false,CrossReferences:references});
+     }
+     return data;
+   }}),expected);
+ }
+ for(const mutate of [x=>x.List.pop(),x=>x.Total++,x=>x.List[1].IsHidden=true,
+    x=>x.List[0].CrossReferences[0].Rating='FirstAvailable',x=>x.List[0].Ordering[0].IsPreferred=false,
+    x=>x.List[0].Ordering.push({...order,OrderingID:'9'}),x=>x.List[1].CrossReferences.push(x.List[0].CrossReferences[0])]){
+   assert.equal(await broadcastScope({...args,read:async path=>{
+     const data=structuredClone(await read(path));
+     if(path.endsWith('page=2'))mutate(data);
+     return data;
+   }}),false);
+ }
 });

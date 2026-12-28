@@ -1,4 +1,4 @@
-import {verifyAbsoluteNumberingScope} from './absolute-numbering-scope.mjs';
+import {verifyAbsoluteNumberingScope,broadcastScope} from './absolute-numbering-scope.mjs';
 import {inferReleaseState} from '../catalogue/infer-release-state.mjs';
 import {MAX_VIDEO_BYTES} from './plan-torrent-targets.mjs';
 import {isCompleteAniDbDetail} from '../catalogue/hydration-ledger.mjs';
@@ -146,7 +146,8 @@ function numberedLabel(text) {
   if(dotted && metadata(dotted[2]))text=dotted[1];
   const m=/^(?:\[[\w.-]+\]\s*)?(.+?)[ ._-]+(?:s(0?[12])e|(?:(2nd[ ._-]+(?:part|cour|season)|(?:part|cour|season)[ ._-]*0?2)[ ._-]+)?(?:e(?:p(?:isode)?)?[ ._-]*)?)(\d{1,4})(?:v[1-9]\d?)?(?:\s*[-–~]\s*e?(\d{1,4}))?((?:\s*\[[^\]]+\])*)$/i.exec(text);
   if(!m||!+m[4]||m[5]&&+m[5]<=+m[4]||[...m[6].matchAll(/\[([^\]]+)\]/g)].some(x=>!metadata(x[1].replace(/^BD(?=\d{3,4}p)/i,"BD "))))return;
-  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),season:m[3]?2:Number(m[2]??0)};
+  return {suffix:dotted?.[3].toLowerCase(),stem:words(m[1]),episode:+m[4],end:+(m[5]??m[4]),
+    qualifier:m[3]?.match(/part|cour|season/i)?.[0].toLowerCase(),season:m[3]?2:Number(m[2]??0)};
 }
 const second=/^(.+?)(?:\s+\(((?:19|20)\d{2})\)|[ :.-]+(?:(?:Season|Part|Cour)[ .-]*(?:2|II)|2nd (?:Season|Cour)))$/i;
 export function continuationTitle(title,aliases,label) {
@@ -337,11 +338,16 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
   const completed=inferReleaseState({...detail,today}).state==='completed';
   if(files.length>50&&!completed)
     return held('large_pack_requires_completed_series');
-  let scope;
-  const independent=async()=>{
+  let scope,broadcast,busy=false;
+  const independent=async budget=>{
     if(!completed)return false;
+    const bounded=read=>typeof read!=='function'?undefined:async input=>{
+      const result=await budget.read(()=>read(input));
+      if(result?.state==='busy'||result?.readerBusy===true)busy=true;
+      return result;
+    };
     scope??=await verifyAbsoluteNumberingScope({anidbId:request.anidbId,offset,related,
-      readRelatedTitles,loadDetail,successor:detail,
+      readRelatedTitles:bounded(readRelatedTitles),loadDetail:bounded(loadDetail),successor:detail,
       family:(prior,edge)=>{
         const stripYear=title=>key(title.replace(/\s+\((?:19|20)\d{2}\)$/,''));
         if(stripYear(prior.title)!==base||stripYear(edge.title)!==base)return false;
@@ -350,7 +356,21 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
           return names && !names.has(key(folder));
         }catch{return false;}
       }});
-    return scope.state==='scope_confirmed';
+    if(budget.expired)return false;
+    if(busy)return 'busy';
+    if(scope.state==='scope_confirmed')return true;
+    if(typeof readRelatedTitles?.broadcast!=='function')return false;
+    broadcast??=await broadcastScope({read:async path=>{
+      const result=await budget.read(()=>readRelatedTitles.broadcast(path));
+      if(result?.state==='busy')busy=true;
+      return result;
+    },detail,current,offset,requested:request.episodeIds,
+      prior:related.items.find(r=>r.relation?.toLowerCase()==='prequel').anidbId,
+      uniqueArc:id=>{
+        const names=releaseQueries.aliases(id);
+        return Array.isArray(names)&&names.length>0&&names.every(t=>typeof t==='string'&&key(t)&&key(t)!==key(folder));
+      }});
+    return busy?'busy':broadcast;
   };
   return verifyRange({independent,rows:positions,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
     explicit:false,completeSeason:true,catalogueCaption:true});
@@ -377,8 +397,11 @@ async function verifyRange({independent,rows,subtitles,request,offlineLookup,off
       (preview.status===200 || (preview.status===204 && preview.release==null));
     if(verdict.state!=='accepted' && !(explicit && abstained)){
       if(verdict.state==='rejected')return held('shoko_preview_wrong_identity');
-      if(!independent || (!abstained && verdict.reason!=='provider_unavailable') ||
-         !(await independent()))return held(verdict.reason);
+      if(!independent || (!abstained && verdict.reason!=='provider_unavailable'))return held(verdict.reason);
+      const evidence=await independent(budget);
+      if(budget.expired)return held('metadata_reader_busy');
+      if(evidence==='busy')return {...held('metadata_reader_busy'),readerBusy:true};
+      if(evidence!==true)return held(verdict.reason);
     }
     plannedFiles.push(file);
   }

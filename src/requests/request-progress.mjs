@@ -476,6 +476,8 @@ export function openRequestProgress(dbPath, { now = Date.now,
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='acquisition_candidate_decisions'").get()) {
         const row=db.prepare(`SELECT details_json FROM acquisition_candidate_decisions
           WHERE request_id=? AND stage='submit' AND outcome='stopped_observed'
+            AND json_extract(details_json,'$[1]')=(SELECT max(a.id) FROM acquisition_attempts a
+              WHERE a.request_id=acquisition_candidate_decisions.request_id)
           ORDER BY id DESC LIMIT 1`).get(requestId);
         if(row) comparison=decodePackComparison(JSON.parse(row.details_json).slice(5));
       }
