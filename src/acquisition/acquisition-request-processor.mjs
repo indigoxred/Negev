@@ -1164,6 +1164,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
     }
+    if (!pinned && outcome?.state === 'held' && outcome.reason === 'torrent_changed' &&
+        validId(outcome.reconcileAttemptId)) return { ...held(outcome.reason), reconcileAttemptId: outcome.reconcileAttemptId };
     return held(validReason(outcome?.reason) ? outcome.reason :
       'submit_unavailable');
   };

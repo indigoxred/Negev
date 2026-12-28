@@ -428,7 +428,7 @@ export function openAcquisitionRequestQueue(dbPath,
         JOIN native_completions n ON n.attempt_id=a.id
         JOIN acquisition_starts st ON st.attempt_id=a.id AND st.torrent_hash=a.torrent_hash
         JOIN acquisition_target_claims ac ON ac.attempt_id=a.id AND ac.active=1
-        WHERE a.request_id=r.id AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
+        WHERE a.id=c.attempt_id AND a.request_id=r.id AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
           AND a.created_ms<=c.checked_ms AND a.updated_ms>c.checked_ms
           AND st.updated_ms>c.checked_ms AND n.observed_ms>=st.updated_ms))`
     : '0';
@@ -815,8 +815,10 @@ export function openAcquisitionRequestQueue(dbPath,
         return held('queue_scan_limit');
       });
     },
-    recordResult({ requestId, pass, state, reason = null, attemptId = null,
+    recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
       nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null }) {
+      if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
+        throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
           !['held', 'stopped_observed'].includes(state) ||
           (state === 'held' ? typeof reason !== 'string' ||
@@ -908,7 +910,7 @@ export function openAcquisitionRequestQueue(dbPath,
       const decisionMs = state === 'stopped_observed' || reason === 'request_fully_available' ||
         ['no_safe_release','no_release_candidates'].includes(reason) && nextCandidateOffset === 0
         ? checkedMs : null;
-      const persist = () => save.run(state, reason, attemptId, checkedMs, nextDueMs,
+      const persist = () => save.run(state, reason, attemptId ?? reconcileAttemptId, checkedMs, nextDueMs,
         emptySinceMs, metadataSinceMs, scanStartedMs,
         nextCandidateOffset, nextCandidateFingerprint, decisionMs, reason,
         requestId, pass).changes === 1
@@ -1016,6 +1018,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
           try {
             const saved = queue.recordResult({ requestId: next.requestId,
               pass: next.pass, state, reason,
+              ...(outcome.reconcileAttemptId ? { reconcileAttemptId: outcome.reconcileAttemptId } : {}),
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,

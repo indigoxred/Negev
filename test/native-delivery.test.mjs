@@ -39,7 +39,7 @@ import {openCandidateCheckCache} from '../src/acquisition/candidate-check-cache.
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 import {observeNativeTransfer} from '../src/acquisition/observe-native-transfer.mjs';
 
-for(const partial of [false,true])test('restart after Shoko move keeps the claim without a new download or playback proof, partial='+partial,async t=>{
+for(const partial of [false,true,'unrelated'])test('restart after Shoko move keeps the claim without a new download or playback proof, partial='+partial,async t=>{
   const root=mkdtempSync(join(tmpdir(),'native-progress-'));
   const db=join(root,'test.sqlite');
   const requests=openRequestLedger(db);
@@ -59,7 +59,7 @@ for(const partial of [false,true])test('restart after Shoko move keeps the claim
     const turns=openAcquisitionRequestQueue(db);
     try{
       const {pass}=turns.claimNext({nowMs:199,priorityRequestId:requestId});
-      turns.recordResult({requestId,pass,state:'held',reason:'torrent_changed',checkedMs:203,nextCandidateOffset:50});
+      turns.recordResult({requestId,pass,state:'held',reason:'torrent_changed',reconcileAttemptId:partial==='unrelated'?attemptId+1:attemptId,checkedMs:203,nextCandidateOffset:50});
       assert.ok(turns.getResult(requestId).nextDueMs>300);
       assert.equal(turns.claimNext({nowMs:203,priorityRequestId:requestId}).state,'pass_complete');
     } finally {turns.close()}
@@ -97,6 +97,7 @@ for(const partial of [false,true])test('restart after Shoko move keeps the claim
     const turns=openAcquisitionRequestQueue(db);
     try{
       const turn=turns.claimNext({nowMs:301,priorityRequestId:requestId});
+      if(partial==='unrelated'){assert.equal(turn.state,'pass_complete');return}
       assert.equal(turn.state,'claimed');
       assert.equal(turn.candidateOffset,undefined);
       turns.recordResult({requestId,pass:turn.pass,state:'held',reason:'torrent_changed',checkedMs:302});
