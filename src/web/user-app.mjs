@@ -1387,7 +1387,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     const result = await hydrateTitle({ anidbId: id,
       authorizeCommit: authorization.authorizeCommit });
     if (authorization.authorizeCommit()) return deniedPayload(reply, authorization.status());
-    if (result.state === 'busy' && !(body.expectedKind==='series' && queuePendingTitle)) return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
+    if (result.state === 'busy') return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
     if (result.state === 'pending') return reply.code(202).send(result);
     if (result.state === 'detail_ready') return result;
     return reply.code(409).send(result);
@@ -1600,7 +1600,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     const result = await submitRequest({ ...body, requesterId: requester.id,
       ...(authorizeCommit ? { authorizeCommit } : {}) });
     if (commitDeniedStatus || authorizeCommit?.()) return commitDenied();
-    if (result.state === 'busy') return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
+    if (result.state === 'busy' && !(body.expectedKind==='series' && queuePendingTitle)) return reply.code(503).send({ error: 'Catalogue busy; retry shortly' });
     if (result.state === 'held' && Number.isSafeInteger(result.requestId)) {
       if (body.releaseMode === 'auto_review' && typeof releaseSelection?.snapshot === 'function') {
         // The request may have committed before its acknowledgement was lost.

@@ -525,7 +525,16 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       if (!existing) return null;
       if (ownershipUncertain(existing.id)) return held('idempotency_key_conflict');
       if (existing.cancelled_ms !== null) return held('request_cancelled');
-      if (existing.command_key !== commandKey) return held('idempotency_key_conflict');
+      if (existing.command_key !== commandKey) {
+        // Before scoped receipts an ordinary season saved the three-field
+        // command. Only acknowledge a matching saved series in Auto mode.
+        // Never create a new choice or rewrite its historical command.
+        if (existing.kind!=='series' ||
+            existing.command_key!==JSON.stringify([existing.anidb_id,'installment',null]) ||
+            commandKey!==JSON.stringify([existing.anidb_id,'installment',null,'series','auto']) ||
+            db.prepare('SELECT release_control FROM requests WHERE id=?').get(existing.id)?.release_control!==null)
+          return held('idempotency_key_conflict');
+      }
       return { state: 'held', reason: REASON, requestId: existing.id,
         ...(existing.alias_episode ? choiceNotice(existing.id) : {}),
         ...(existing.eligible_after_ms === null ? {} : { eligibleAfterMs: existing.eligible_after_ms }),
