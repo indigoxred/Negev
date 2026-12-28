@@ -148,13 +148,19 @@ export async function verifyCachedPositiveCoverage({ request, cached,
   // A later concurrent read can withdraw an earlier worker's witness (or an
   // initial cache hit). Fence the complete result synchronously before it can
   // become durable request-completion evidence.
-  for (const id of confirmed) {
+  // Absence can admit discovery, so it needs the same final time and revision
+  // checks as availability. Never turn a stale sibling into pending work.
+  for (const id of protectedIds) {
+    if (uncertain.has(id)) continue;
+    const positive = confirmed.has(id);
     const target = targetFor(id);
     const saved = cache.get(keyFor(id));
     let current = false;
     try {
-      current = saved?.state === 'available' && saved.revision === readRevision(target) &&
-        (!isWitnessCurrent || isWitnessCurrent({target,proof:saved.proof,version:saved.witnessVersion}));
+      current = saved?.state === (positive ? 'available' : 'absent') &&
+        saved.revision === sweep.visited.get(id) && saved.revision === readRevision(target) &&
+        (!positive || !isWitnessCurrent || isWitnessCurrent({target,proof:saved.proof,version:saved.witnessVersion})) &&
+        saved.until > now();
     } catch { /* Source changes remain uncertainty, never absence. */ }
     if (!current) { confirmed.delete(id); uncertain.add(id); }
   }

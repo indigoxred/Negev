@@ -132,3 +132,31 @@ test('incomplete Shoko siblings permit exact public proof but never absence', as
  const result=await verifyCachedPositiveCoverage({request,cached,readShoko:async()=>({state:'ok',complete:false,files:[]}),readPublic:async()=>{throw Error('empty response cannot prove availability')}});
  assert.deepEqual(result.uncertainEpisodeIds,[1001,1002]);
 });
+
+for(const state of ['available','absent'])for(const change of ['expiry','revision','eviction']){
+ test('a sibling read cannot return stale '+state+' after '+change, async()=>{
+  let clock=1000,revision=1;
+  const cache=new Map();
+  const options={cache,now:()=>clock,readRevision:({episodeId})=>episodeId===1001?revision:1,
+   readShoko:async({episodeId})=>{
+    if(episodeId===1002){
+     await new Promise(resolve=>setImmediate(resolve));
+     if(change==='expiry')clock+=25;
+     if(change==='revision')revision++;
+     if(change==='eviction')cache.clear();
+     return {state:'not_imported'};
+    }
+    return state==='absent'?{state:'not_imported'}:{state:'ok',complete:true,files:[{fileId:9}]};
+   },readPublic:async()=>({state:'available'})};
+  if(change==='expiry'){
+    await verifyCachedPositiveCoverage({...options,request:{...request,episodeIds:[1001]},
+      cached:{targetCount:1,verifiedTargets:1,availableEpisodeIds:[1001]}});
+    clock=1000+(state==='available'?300000:10000)-10;
+  }
+  const result=await verifyCachedPositiveCoverage({...options,request,cached});
+  assert.deepEqual(result.availableEpisodeIds,[]);
+  assert.deepEqual(result.uncertainEpisodeIds,[1001]);
+  assert.equal(result.pendingEpisodeIds,undefined);
+ });
+}
+
