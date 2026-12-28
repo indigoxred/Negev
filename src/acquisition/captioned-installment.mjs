@@ -1,4 +1,4 @@
-import {absoluteFolder} from './absolute-folder.mjs';
+import {planAbsoluteFolder} from './continuous-cour.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { MAX_VIDEO_BYTES } from './plan-torrent-targets.mjs';
@@ -19,7 +19,7 @@ export function installmentHint(title,label) {
 }
 
 export async function captionedInstallment({request,detail,releaseTitle,files,related,offlineLookup,offlineCache=new Map(),aliases,maxElapsedMs,releaseQueries,today}) {
-  if(['TV','TV Series'].includes(detail.format))return absoluteFolder({request,detail,releaseTitle,files,related,offlineLookup,offlineCache,aliases,maxElapsedMs,releaseQueries,today});
+  if(['TV','TV Series'].includes(detail.format))return planAbsoluteFolder({request,detail,releaseTitle,files,related,offlineLookup,offlineCache,aliases,maxElapsedMs,releaseQueries,today});
   const hint=installmentHint(detail.title,releaseTitle);
   if(!hint||!['OVA','OAD','ONA'].includes(detail.format)||request.monitorFuture||
     !isCompleteAniDbDetail(detail,request.anidbId)||!offlineLookup)return null;

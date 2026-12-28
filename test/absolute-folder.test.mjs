@@ -28,6 +28,7 @@ test('a complete uniquely named folder needs literal Shoko evidence for each req
      return {status:200,release:{ProviderName:'Offline Importer',ID:'offline://42-'+id,OriginalFilename:filename,IsCorrupted:false,
        CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:id,PercentageStart:0,PercentageEnd:100}]}};
    }};
+ opts.releaseQueries.aliases=id=>id===42?[detail.title,'Northern Skies: The Return Final Act']:[prior.title];
  const args={...opts,candidate,requestId:x.requestId,readRequest:()=>request,prepare:async()=>x.prepared};
  for(const changes of [{offlineLookup:abstain},{offlineLookup:async()=>({status:503})},
    {offlineLookup:async value=>{const r=await opts.offlineLookup(value);if(value.filename.includes('_46_'))r.release.CrossReferences[0].AnidbAnimeID=41;return r}},
@@ -59,7 +60,21 @@ test('a complete uniquely named folder needs literal Shoko evidence for each req
      assert.equal(calls,blocked?0:2);
    }
  }
- const cold=Object.assign(async()=>[detail.title],{aliases:()=>['Northern Skies: The Return Final Act']});
+ const index=id=>id===42?[detail.title,'Northern Skies: The Return Final Act']:[prior.title];
+ const queries=aliases=>Object.assign(async()=>[detail.title],{aliases});
+ const cold=queries(index);
+ const rival=[prior.title,...Array.from({length:35},(_,i)=>'alias '+i)];
+ for(const lookup of [
+   id=>id===42?index(id):[...rival,arc.toLowerCase()],
+   id=>id===42?index(id):[],
+   id=>id===42?index(id):null,
+   id=>id===42?index(id):['missing main name'],
+   id=>{if(id===41)throw Error('unavailable');return index(id)},
+ ]) {
+   const r=await previewRequestCandidate({...args,releaseQueries:queries(lookup)});
+   assert.equal(r.state,'held');
+ }
+
  const preview=await previewRequestCandidate({...args,releaseQueries:cold});
  assert.equal(preview.state,'preflight',preview.reason);
  assert.deepEqual(preview.episodeIds,expected);
