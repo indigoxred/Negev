@@ -58,3 +58,26 @@ test('whole subtitle clauses preserve English and unknown list members or modifi
  }
  for(const tag of ['Only Japanese Subs','Only German SDH Subs','English Audio German Subtitles Only','German / French SDH Subtitles Only','Subs: German / French Only','German Subtitles Only [English Audio]'])assert.equal(assessRelease(candidate(tag)).eligible,false,tag);
 });
+
+import {releaseLanguageSuitability} from '../src/web/public/release-choice-fields.mjs';
+for (const tag of ['(AUDIO ENGLISH ONLY)','(AUDIO LATINO ONLY)','[ESP AUDIO ONLY]',
+  '[ENG SUBS] [NO JPN AUDIO]','[NO JAPANESE AUDIO] [Dual Audio]','[Audio: English only] [Japanese Subs]']){
+ test('explicit language contradiction '+tag,()=>{
+   const offer=candidate(tag);
+   assert.equal(assessRelease(offer).eligible,false);
+   assert.equal(matchesReleaseFilters(offer,{quality:'all',audio:'japanese_dual'}),false);
+ });
+}
+test('audio lists and negations stay separate from subtitle and title words',()=>{
+ const parse=(tag,allowEnglishDub=false)=>releaseLanguageSuitability('Example - 01 '+tag,{allowEnglishDub});
+ assert.equal(parse('(AUDIO ENG - LAT - JPN) (2000s DUB)').audio,'dual');
+ assert.equal(parse('(AUDIO ENG - LAT - JPN) [Spanish Subtitles Only]').eligible,false);
+ assert.equal(parse('(AUDIO LAT - JPN)').audio,'japanese');
+ assert.equal(parse('[Audio ENG only]',true).eligible,true);
+ assert.equal(parse('[ESP Audio Only]',true).eligible,false);
+ assert.equal(parse('[No JPN Audio] [ENG Audio]',true).eligible,true);
+ for(const s of ['(LATIN)','[JPN Subs]','[No Japanese Subtitles]','[Team Audio] English Only Story','[Audio English Club]','[Team] English Only Adventure']){
+   assert.equal(parse(s).eligible,true,s);
+   assert.equal(parse(s).audio,'unknown',s);
+ }
+});
