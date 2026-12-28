@@ -122,7 +122,7 @@ export function releaseFacts(title = '') {
 // foreign track alongside English, multi-subs or absent tags is not an exclusion.
 function subtitleLanguageDeclarations(title) {
   title=title.normalize('NFKD').replace(/\p{M}/gu,'');
-  const languages=new Set('english eng en japanese jpn jap ja german deutsch deu ger de french francais fra fre fr spanish espanol spa esp es russian rus ru italian ita it portuguese por pt hindi hin tamil tam telugu tel ukrainian ukr korean kor ko chinese chi zho zh polish pol pl arabic ara ar'.split(' '));
+  const languages=new Set('english eng en japanese jpn jap ja german deutsch deu ger de french francais fra fre fr spanish espanol spa esp es lat latino latin russian rus ru italian ita it portuguese por pt hindi hin tamil tam telugu tel ukrainian ukr korean kor ko chinese chi zho zh polish pol pl arabic ara ar'.split(' '));
   const modifiers=new Set('sdh cc closed captions hearing impaired full forced signs songs'.split(' '));
   // Capture the complete field, including unknown languages/modifiers. A
   // recognised suffix after an unknown list member cannot prove exclusion.
@@ -156,6 +156,14 @@ function subtitleLanguageDeclarations(title) {
     includesEnglish ||= english;
     excludesEnglish ||= field.only&&hasLanguage&&known&&!english;
   }
+  // A signs-only track does not establish full English dialogue. Allow a
+  // second explicit full track, and never infer an exclusion from "forced".
+  const tracks=[...title.matchAll(/[\[(]([^\[\]()\r\n]{1,100})[\])]/g)]
+    .map(m=>m[1].toLowerCase().replace(/[.:_&+/-]+/g,' ').trim().replace(/\s+/g,' '));
+  const absent=tracks.some(s=>/^no (?:english|eng|en) dialogue (?:subs?|subtitles?)$/.test(s));
+  const signs=tracks.some(s=>/^(?:english|eng|en) (?:(?:subs?|subtitles?) )?signs?(?:(?: and)? songs?)?(?: subs?| subtitles?)? only$/.test(s));
+  const full=tracks.some(s=>/^(?:full )?(?:english|eng|en) (?:(?:full|dialogue) )?(?:subs?|subtitles?)(?: full| dialogue)?$/.test(s));
+  excludesEnglish ||= absent || (signs && !full);
   return {excludesEnglish,includesEnglish};
 }
 export function releaseLanguageSuitability(title, { allowEnglishDub = false } = {}) {
