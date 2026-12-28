@@ -7,6 +7,11 @@ import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
 
 const held = (reason) => ({ state: 'held', reason });
+// Phase 4 in the existing bounded submit trace. Only report a field number,
+// never either value. Append fields to keep previously recorded codes stable.
+const changed = safetyCause => ({ ...held('torrent_changed'), safetyPhase: 4, safetyCause });
+const snapshotFields = ['hash','category','save_path','state','progress','downloaded',
+  'amount_left','auto_tmm','force_start','added_on'];
 const providerRejected = Symbol('qBittorrent session rejected');
 
 // Read-only, double-observed qBittorrent manifest. It never starts a torrent.
@@ -52,7 +57,7 @@ export async function readStoppedTorrentSnapshot({
     files = await read('files', 'hash', 2_000_000);
     const final = await read('info', 'hashes', 100_000);
     if (!Array.isArray(final) || final.length !== 1 ||
-        final[0]?.hash?.toLowerCase() !== expected.hash.toLowerCase()) return held('torrent_changed');
+        final[0]?.hash?.toLowerCase() !== expected.hash.toLowerCase()) return changed(1);
     after = final[0];
     afterPaths = await read('properties', 'hash', 100_000);
     filesAfter = await read('files', 'hash', 2_000_000);
@@ -72,12 +77,9 @@ export async function readStoppedTorrentSnapshot({
   }
   if (!Array.isArray(files) || !Array.isArray(filesAfter) ||
       files.length > MAX_TORRENT_FILES || filesAfter.length > MAX_TORRENT_FILES) return held('invalid_file_manifest');
-  if (before.hash !== after.hash || before.category !== after.category ||
-      before.save_path !== after.save_path || before.state !== after.state ||
-      before.progress !== after.progress || before.downloaded !== after.downloaded ||
-      before.amount_left !== after.amount_left || before.auto_tmm !== after.auto_tmm ||
-      before.force_start !== after.force_start || before.added_on !== after.added_on ||
-      beforePaths.piece_size !== afterPaths.piece_size) return held('torrent_changed');
+  const index = snapshotFields.findIndex(key => before[key] !== after[key]);
+  if (index >= 0) return changed(index + 2);
+  if (beforePaths.piece_size !== afterPaths.piece_size) return changed(12);
   const fingerprint = (items) => JSON.stringify(items.map((file) => [
     file.index, file.name, file.size, file.priority, file.progress, file.piece_range,
   ]));

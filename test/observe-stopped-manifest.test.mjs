@@ -50,7 +50,7 @@ test('changed manifest, missing torrent and provider errors hold', async () => {
   assert.deepEqual(await observeStoppedManifest({ ...config,
     fetchImpl: respond([[torrent], properties, files,
       [{ ...torrent, downloaded: 1 }], properties, files]) }),
-  { state: 'held', reason: 'torrent_changed' });
+  { state: 'held', reason: 'torrent_changed', safetyPhase: 4, safetyCause: 7 });
   assert.deepEqual(await observeStoppedManifest({ ...config,
     fetchImpl: respond([[torrent], properties, files, [torrent], properties,
       [{ ...files[0], name: 'run.exe' }]]) }),

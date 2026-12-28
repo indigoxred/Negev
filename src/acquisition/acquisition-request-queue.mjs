@@ -429,8 +429,8 @@ export function openAcquisitionRequestQueue(dbPath,
         JOIN acquisition_starts st ON st.attempt_id=a.id AND st.torrent_hash=a.torrent_hash
         JOIN acquisition_target_claims ac ON ac.attempt_id=a.id AND ac.active=1
         WHERE a.id=c.attempt_id AND a.request_id=r.id AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
-          AND a.created_ms<=c.checked_ms AND a.updated_ms>c.checked_ms
-          AND st.updated_ms>c.checked_ms AND n.observed_ms>=st.updated_ms))`
+          AND a.created_ms<=c.checked_ms AND st.created_ms>=a.created_ms
+          AND n.observed_ms>=st.updated_ms AND n.observed_ms>c.checked_ms))`
     : '0';
   const restartSelection = `(${newChoice}) OR ${reconciled}`;
   const hasRequestDate = db.prepare('PRAGMA table_info(requests)').all().some(col => col.name === 'eligible_after_ms');
@@ -528,7 +528,7 @@ export function openAcquisitionRequestQueue(dbPath,
     SET next_due_ms=? WHERE request_id=? AND state='held'
       AND reason='shoko_metadata_missing' AND next_due_ms>?`);
   const pendingMetadata = db.prepare(`SELECT r.id AS requestId,r.anidb_id AS anime,
-      CASE WHEN ${changedRequestScopeSql} OR c.scan_target_count IS NOT NULL AND c.scan_target_count<>
+      CASE WHEN ${reconciled} OR ${changedRequestScopeSql} OR c.scan_target_count IS NOT NULL AND c.scan_target_count<>
         (SELECT COUNT(*) FROM request_targets rt2 WHERE rt2.request_id=r.id)
         THEN 0 ELSE c.next_due_ms END AS nextDueMs
     FROM requests r JOIN acquisition_request_checks c ON c.request_id=r.id
