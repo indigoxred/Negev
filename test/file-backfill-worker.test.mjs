@@ -739,6 +739,8 @@ test('the worker saves one real SQLite proof only while both source generations 
   const plex = openPlexCardIndex(dbPath);
   const proofs = openFileProofLedger(dbPath, { positiveLifetimeMs: 1_000,
     now: () => 500 });
+  const {openDirectAvailabilityQueue}=await import('../src/availability/direct-availability-queue.mjs');
+  const directQueue=openDirectAvailabilityQueue(dbPath);
   try {
     inventory.recordFileObservation({ item: { fileId: 7,
       updated: candidate().updated, state: 'linked',
@@ -749,7 +751,9 @@ test('the worker saves one real SQLite proof only while both source generations 
       kind: 'episode', observedMs: 100, parts: [{ libraryId: 102,
         partId: 600, size: 5, plexPath: '/source-pure/pack.mkv',
         candidateKey: '1:2:5' }] });
-    const worker = createFileBackfillWorker({ cursor, inventory,
+    const target={anidbId:42,episodeId:1001};
+    directQueue.enqueue({...target,priority:'event',observedMs:200});
+    const worker = createFileBackfillWorker({ cursor, inventory, directQueue,
       readCandidate: async () => candidate(1),
       resolveKind: async () => 'series',
       observeCandidate: async () => ({ state: 'available', fileId: 7,
@@ -761,8 +765,10 @@ test('the worker saves one real SQLite proof only while both source generations 
     assert.equal((await worker.runOnce()).available, 1);
     assert.deepEqual(proofs.getCurrent({ anidbId: 42, episodeId: 1001 }),
       { state: 'available', verifiedAtMs: 300 });
+    assert.equal(directQueue.getStatus({...target,nowMs:301}).state,'available');
+    assert.equal(directQueue.claimNext({nowMs:301}).state,'idle');
   } finally {
-    proofs.close(); plex.close(); inventory.close(); cursor.close();
+    directQueue.close();proofs.close(); plex.close(); inventory.close(); cursor.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

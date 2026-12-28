@@ -754,6 +754,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         acquisitions.isSelectedPackAnchor?.(requestId);
       const scope = packExtras ?? (selectedAnchor ? [] : undefined);
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
+      const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
@@ -774,6 +775,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const denied = await verifyReleaseDates({ anidbId: request.anidbId, episodeIds: saved.episodeIds });
           if (denied) return denied;
         }
+        if(generation!==candidateChecks.generation(request.anidbId))return {state:"held",reason:"metadata_reader_busy",readerBusy:true};
         reportInspection(saved, true);
         return seasonEvidence(candidate,{ ...saved, cacheHit: true },offlineCache);
       }
@@ -813,8 +815,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         try { candidateChecks?.recordDecision({requestId,stage:'identity',candidate,
           outcome:'preview_coordinate_conflict',details:conflict}); } catch { /* Diagnostic only. */ }
       }
-      if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
-      if(isOwnedSingle && !scope && !request.preview) candidateChecks.rememberSingle({request,candidate,result,numbering});
+      if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result, generation });
+      if(isOwnedSingle && !scope && !request.preview && generation===candidateChecks.generation(request.anidbId)) candidateChecks.rememberSingle({request,candidate,result,numbering});
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);
     } : undefined;

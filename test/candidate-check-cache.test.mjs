@@ -323,3 +323,24 @@ test('single mapping hint requires unchanged scope, descriptor and unexpired evi
  ms=3600001;
  assert.equal(cache.singleTarget(input),undefined);
 });
+
+test('a late preview cannot restore a deleted mapping, including after reopen',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-late-preview-'));
+ const file=path.join(dir,'state.sqlite');
+ let ms=100;
+ let cache=openCandidateCheckCache(file,{now:()=>ms});
+ t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true})});
+ const input={request,candidate,result:{state:'preflight',episodeIds:[1001]}};
+ for(const invalidate of [()=>cache.invalidateTitle(42),()=>cache.invalidateTarget({anidbId:42,episodeId:1001})]){
+   const generation=cache.generation(42);
+   invalidate();
+   cache.put({...input,generation});cache.close();
+   cache=openCandidateCheckCache(file,{now:()=>ms});
+   assert.equal(cache.get(input),null);
+ }
+ const generation=cache.generation(42);
+ cache.invalidateTitle(43);
+ cache.put({...input,generation});
+ assert.equal(cache.get(input).state,'preflight');
+ ms=99;assert.equal(cache.get(input),null);
+});
