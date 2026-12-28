@@ -4,7 +4,7 @@ export function supplyExplanation(progress) {
   const labels = { low:'too few reported seeders for Auto-Pick', zero:'zero seeders reported', unknown:'seed counts unavailable',
     quality:'outside the quality profile', language:'audio or subtitle mismatch',
     installment:'different title or installment', ambiguous:'ambiguous episode selection',
-    policy:'excluded release group', verification:'pre-download checks did not pass' };
+    policy:'excluded release group', verification:'pre-download verification did not pass' };
   const reasons=progress?.supply?.map(key=>labels[key]).filter(Boolean);
   if (!reasons?.length) return '';
   // Rejections are recorded for a search, before matching the requested

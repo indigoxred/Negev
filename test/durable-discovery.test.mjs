@@ -78,5 +78,5 @@ test('current complete proof supersedes storage wait only for the covered target
      assert.equal(requestPresentation({...p,...change},kind).stage,'Waiting for storage');
    }
  }
- assert.match(supplyExplanation({supply:['verification']}),/pre-download checks/);
+ assert.match(supplyExplanation({supply:['verification']}),/pre-download verification/);
 });
