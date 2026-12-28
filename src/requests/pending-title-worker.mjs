@@ -1,6 +1,6 @@
 const terminalReasons = new Set(['already_available', 'already_monitored_elsewhere', 'invalid_request',
   'idempotency_key_conflict', 'request_cancelled',
-  'ambiguous_movie_scope', 'adult_access_disabled']);
+  'invalid_season_selection','ambiguous_movie_scope', 'adult_access_disabled']);
 // A disabled account can be enabled again, so its intents wait rather than
 // close. A deleted account's intents are removed with the account.
 const ACCOUNT_PAUSE_MS = 15 * 60_000;
@@ -46,7 +46,7 @@ export function createPendingTitleWorker({ ledger, submitRequest,
         }
         result = await submitRequest({ requesterId: claim.requesterId,
           anidbId: claim.anidbId, scope: 'installment',
-          requestKey: claim.requestKey, ...(claim.releaseMode?{releaseMode:claim.releaseMode}:{}) });
+          requestKey: claim.requestKey, ...(claim.expectedKind?{expectedKind:claim.expectedKind}:{}), ...(claim.releaseMode?{releaseMode:claim.releaseMode}:{}) });
       } catch { result = { state: 'held', reason: authorized === true
         ? 'submit_unavailable' : 'authorization_unavailable' }; }
       if (result?.state === 'held' && Number.isSafeInteger(result.requestId) &&
@@ -65,7 +65,7 @@ export function createPendingTitleWorker({ ledger, submitRequest,
           reason, nowMs: now() });
       }
       if (['detail_pending', 'detail_unavailable',
-        'detail_incomplete'].includes(reason)) {
+        'season_details_unavailable','detail_incomplete'].includes(reason)) {
         try { await prepareDetail({ anidbId: claim.anidbId }); }
         catch { /* The intent remains durable for a later retry. */ }
       }

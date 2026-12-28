@@ -43,11 +43,11 @@ export function openPendingTitleLedger(dbPath) {
       db.exec(`UPDATE pending_title_intents AS p SET state='resolved',lease_until_ms=NULL,
         version=version+1,reason=NULL,normal_request_id=(SELECT r.id FROM requests r
           WHERE r.requester_id=p.requester_id AND r.request_key=p.request_key
-            AND r.anidb_id=p.anidb_id AND r.command_key=json_array(p.anidb_id,'installment',NULL))
+            AND r.anidb_id=p.anidb_id AND r.command_key=CASE WHEN p.release_mode LIKE 'series:%' THEN json_array(p.anidb_id,'installment',NULL,'series',substr(p.release_mode,8)) ELSE json_array(p.anidb_id,'installment',NULL) END)
         WHERE (state IN ('pending','resolving') OR (state='complete' AND reason='already_monitored_elsewhere'))
           AND normal_request_id IS NULL AND EXISTS (SELECT 1 FROM requests r WHERE r.requester_id=p.requester_id
             AND r.request_key=p.request_key AND r.anidb_id=p.anidb_id
-            AND r.command_key=json_array(p.anidb_id,'installment',NULL))`);
+            AND r.command_key=CASE WHEN p.release_mode LIKE 'series:%' THEN json_array(p.anidb_id,'installment',NULL,'series',substr(p.release_mode,8)) ELSE json_array(p.anidb_id,'installment',NULL) END)`);
     }
     // Older workers retried this settled outcome forever. Preserve its history
     // without exposing the other account's request or creating another watch.
@@ -101,7 +101,8 @@ export function openPendingTitleLedger(dbPath) {
     state: row.state, nextDueMs: row.next_due_ms,
     leaseUntilMs: row.lease_until_ms, version: row.version,
     attempts: row.attempts, normalRequestId: row.normal_request_id,
-    reason: row.reason, ...(row.release_mode==='auto'?{}:{releaseMode:row.release_mode}) });
+    reason: row.reason, ...(row.release_mode.startsWith('series:') ? {expectedKind:'series',releaseMode:row.release_mode.slice(7)} :
+      row.release_mode==='auto'?{}:{releaseMode:row.release_mode}) });
   const outcome = (row, created) => ({ state: row.state, intentId: row.id,
     ...(row.normal_request_id === null ? {} :
       { normalRequestId: row.normal_request_id }), created });
@@ -129,7 +130,10 @@ export function openPendingTitleLedger(dbPath) {
       return requestOrigin.get(requestId, requesterId, anidbId)?.created_ms ?? null;
     },
     enqueue({ requesterId, anidbId, title, requestKey, nowMs,
-      initialReason = null, releaseMode = 'auto' }) {
+      initialReason = null, expectedKind, releaseMode = 'auto' }) {
+      if(expectedKind!==undefined && expectedKind!=='series')throw new TypeError('Invalid kind');
+      // A scoped mode also fails closed on rollback to a worker without the series check.
+      const mode=expectedKind ? 'series:'+releaseMode : releaseMode;
       if(!['auto','manual','auto_review'].includes(releaseMode))throw new TypeError('Invalid release mode');
       if (!validId(requesterId) || !validId(anidbId) ||
           typeof title !== 'string' || title.trim() !== title ||
@@ -144,13 +148,13 @@ export function openPendingTitleLedger(dbPath) {
       return transaction(() => {
         const existing = byKey.get(requesterId, requestKey);
         if (existing) return existing.anidb_id === anidbId &&
-          existing.title === title ? outcome(existing, false) :
+          existing.release_mode===mode && existing.title === title ? outcome(existing, false) :
           held('idempotency_key_conflict');
         const active = activeByTitle.get(requesterId, anidbId);
-        if (active) return outcome(active, false);
+        if (active) return active.release_mode===mode ? outcome(active,false) : held('idempotency_key_conflict');
         const id = Number(insert.run(requesterId, requestKey, anidbId,
           title, nowMs, nowMs, initialReason).lastInsertRowid);
-        db.prepare('UPDATE pending_title_intents SET release_mode=? WHERE id=?').run(releaseMode,id);
+        db.prepare('UPDATE pending_title_intents SET release_mode=? WHERE id=?').run(mode,id);
         return outcome(byId.get(id), true);
       });
     },
