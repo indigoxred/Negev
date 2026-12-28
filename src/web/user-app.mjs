@@ -1458,7 +1458,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     return !['already_monitored', 'watch_already_completed'].includes(result.reason) && control?.mode === 'auto' &&
       ['selecting', 'proposal'].includes(control.phase) && Number.isSafeInteger(control.expiresMs) && control.expiresMs > now();
   };
-  const processRequest = async (body, requester, reply, preview = false, httpRequest = reply.request) => {
+  const processRequest = async (body, requester, reply, preview = false, httpRequest = reply.request, confirmOnly = false) => {
     if (!allowedBody(body, ['anidbId', 'scope', 'episodeIds', 'requestKey','releaseMode','expectedKind']) ||
         (body.expectedKind !== undefined && (body.expectedKind !== 'series' || body.scope !== 'installment')) ||
         (body.releaseMode!==undefined && (!releaseSelection || !['auto','manual','auto_review'].includes(body.releaseMode)))) {
@@ -1492,7 +1492,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
           return reply.code(202).send(body.releaseMode==='auto_review' ?
             {...saved,autoReviewPending:hasPendingAutoReview(saved,body,requester)} : saved);
         }
-      } else {
+      } else if(!confirmOnly) {
         const kind = await readRequestKind?.({ anidbId: body.anidbId });
         if (kind !== 'series') return reply.code(kind === 'movie' ? 409 : 503)
           .send({ state: 'held', reason: kind === 'movie' ? 'invalid_season_selection' : 'detail_unavailable' });
@@ -1530,6 +1530,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
           reason: pending.reason ?? 'intent_already_finished' });
       }
     }
+    if(confirmOnly)return reply.code(404).send({state:'held',reason:'request_receipt_unconfirmed'});
     if (body.scope === 'installment' && body.episodeIds === undefined &&
         Number.isSafeInteger(body.anidbId) && body.anidbId > 0 &&
         typeof readActivePendingTitle === 'function') {
@@ -1652,7 +1653,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const body = request.body;
-    if (!allowedBody(body, ['seasons']) || !Array.isArray(body.seasons) ||
+    if (!allowedBody(body, ['seasons','confirmOnly']) || (body.confirmOnly!==undefined && typeof body.confirmOnly!=='boolean') || !Array.isArray(body.seasons) ||
         body.seasons.length < 1 || body.seasons.length > 20 ||
         body.seasons.some((entry) => !allowedBody(entry, ['anidbId', 'requestKey','releaseMode']) ||
           !Number.isSafeInteger(entry.anidbId) || entry.anidbId < 1 ||
@@ -1668,7 +1669,7 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
         send(payload) { return payload; } };
       try {
         const result = await processRequest({ ...entry, scope: 'installment', expectedKind: 'series' },
-          request.negevUser, rowReply, false, request);
+          request.negevUser, rowReply, false, request, body.confirmOnly===true);
         items.push({ anidbId: entry.anidbId, status, result });
       } catch (error) {
         request.log.warn({ err: error, anidbId: entry.anidbId },

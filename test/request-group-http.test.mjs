@@ -445,3 +445,18 @@ for(const mode of ['auto_review','manual'])test('legacy UI retry respects saved 
  assert.equal(retry.status,mode==='manual'?409:202);
  if(mode==='auto_review')assert.equal(retry.result.requestId,saved.requestId);
 });
+
+test('season confirmation only reads exact committed scopes, with no new intent for a missing key',async t=>{
+ const state={busy:false};
+ const {app,headers}=await fixture(t,{state});
+ const post=async (key,confirmOnly=true,releaseMode='auto_review')=>(await app.inject({method:'POST',url:'/api/requests/seasons',headers,
+   payload:{confirmOnly,seasons:[{anidbId:100,requestKey:key,releaseMode}]}})).json().items[0];
+ const first=await post('saved',false);
+ assert.equal(first.status,202);
+ state.busy=true;
+ const saved=await post('saved');
+ assert.equal(saved.result.requestId,first.result.requestId);assert.equal(saved.result.created,false);
+ assert.equal((await post('absent')).result.reason,'request_receipt_unconfirmed');
+ assert.equal(state.pending,undefined);
+ assert.equal((await post('saved',true,'manual')).status,409);
+});

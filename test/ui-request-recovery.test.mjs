@@ -145,3 +145,29 @@ test('a malformed direct save keeps the original command key for retry', async()
  assert.equal(keys.pending(scope),key);
  assert.deepEqual(await submit(),{state:'pending',intentId:28});
 });
+
+for(const mode of ['lost','partial','unknown','denied','changed'])test('season Auto confirms only uncertain receipts after '+mode,async()=>{
+ const {createRequestKeyStore}=await import('../src/web/public/request-key.mjs');
+ const keys=realRequestKeys(createRequestKeyStore);
+ const receipt=(anidbId)=>({anidbId,status:202,result:{state:'held',requestId:90+anidbId,created:false,targetIds:[10+anidbId]}});
+ let calls=0;
+ const x=await fixture({related:true,keys,batch:()=>{
+   if(++calls===1){
+     if(mode==='partial')return {items:[receipt(1)]};
+     if(mode==='denied')throw Object.assign(new Error(),{status:403});
+     if(mode==='changed')x.context.sessionResponses.isCurrent=()=>false;
+     throw new TypeError('reply lost');
+   }
+   return {items:mode==='unknown'?[]:mode==='partial'?[receipt(2)]:[receipt(1),receipt(2)]};
+ }});
+ x.trigger.click();for(const row of x.rows.values())row.input.checked=true;x.refresh();x.modeActions.auto.click();
+ await tick();await tick();
+ assert.equal(calls,['denied','changed'].includes(mode)?1:2);
+ if(calls===1)return;
+ assert.equal(x.posts[1].confirmOnly,true);
+ assert.deepEqual(x.posts[1].seasons,x.posts[0].seasons.slice(mode==='partial'?1:0));
+ if(mode==='unknown'){
+   assert.match(x.feedback.textContent,/could not confirm/i);
+   assert.equal(keys.pending({userId:7,anidbId:1}),x.posts[0].seasons[0].requestKey);
+ }else assert.ok([...x.rows.values()].every(r=>r.requested));
+});
