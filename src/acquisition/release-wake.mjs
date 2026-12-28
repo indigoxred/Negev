@@ -6,10 +6,20 @@ export function observedReleaseEpisodes(titles = []) {
   const numbers = new Set();
   for (const title of titles) {
     if (typeof title !== 'string' || title.length > 500 ||
-        /\b(?:batch|complete)\b|\d{1,4}\s*[-–]\s*\d{1,4}/i.test(title)) continue;
-    const matches = [...title.matchAll(/(?:S\d{1,2}E|\s[-–]\s)(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi)];
-    const unique = new Set(matches.map(match => Number(match[1])));
-    if (unique.size === 1) numbers.add([...unique][0]);
+        /\b(?:batch|complete|pack|special|ova|oad|recap)\b/i.test(title)) continue;
+    // A date in metadata is not an episode range. Keep the episode delimiter
+    // after an installment marker while removing only the qualifier number.
+    const clean=title.replace(/\[[a-f0-9]{8}\]/gi,' ').replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
+    const seasons=[...clean.matchAll(/\b(?:s(?:eason)?[ ._-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
+      .map(m=>Number(m[1]??m[2]));
+    if(seasons.includes(0)||new Set(seasons).size>1)continue;
+    const label=clean.replace(/\b(?:s(?:eason)?|part|cour)[ ._-]*\d{1,2}(?=\s+[-–]\s+)/gi,' ');
+    if(/\d(?:v\d+)?\s*[-–~+&,/]\s*(?:s\d+)?(?:ep?)?\d/i.test(label))continue;
+    const matches=[...label.matchAll(/(?:\bS\d{1,2}E|\s[-–]\s)(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi)];
+    if(matches.length!==1)continue;
+    const rest=label.replace(matches[0][0],' ');
+    if(/\b(?:s\d+)?(?:ep?|episode)[ ._-]*\d/i.test(rest))continue;
+    numbers.add(Number(matches[0][1]));
   }
   return [...numbers].slice(0,32);
 }
