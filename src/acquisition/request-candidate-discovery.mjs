@@ -10,7 +10,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { coveredSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -123,9 +123,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const season = searchSeason(detail,aliases,releaseQueries);
     const regular=seasonPolicy && automaticPacks ? detail.episodes.filter(e=>e.type==='Episode') : [];
     const count=detail.episodeCount??regular.length;
+    const residual=automaticPacks && !request.monitorFuture && !request.linkedExtraWork && !recoveryAttempt &&
+      Array.isArray(sweepTargets) && sweepTargets.length && sweepTargets.length<request.episodeIds.length &&
+      ['TV','TV Series'].includes(detail.format) ? {
+        missingNumbers:regular.filter(e=>sweepTargets.includes(e.id)).map(e=>e.number),
+        outsideNumbers:regular.filter(e=>request.episodeIds.includes(e.id)&&!sweepTargets.includes(e.id)).map(e=>e.number)
+      } : null;
     const packWindow=regular.length && count===regular.length && new Set(regular.map(e=>e.number)).size===count &&
       regular.every(e=>Number.isSafeInteger(e.number)&&e.number>0&&e.number<=count)
-      ? {count,season:season??1,titles:trustedIdentityTitles(detail.title,aliases)} : null;
+      ? {count,season:season??1,...residual,titles:trustedIdentityTitles(detail.title,aliases)} : null;
     const queryTargets = targets.filter(episode => episode.type === 'Episode');
     const preference=!interactive && request.monitorFuture && !request.linkedExtraWork
       ? readSubscription?.(requestId) : null;
@@ -472,6 +478,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           refinedKeys.has(`${item.indexerId}:${item.guid}`)).slice(0, 2);
         if (added.length) items = [...items.slice(0, combinedLimit - added.length), ...added];
       }
+      if (scope && ordered.length>combinedLimit)
+        retainResidualSingles(items,ordered,packWindow,item=>item.titleHintMatch);
     }
     let pages = 1;
     if (rotate) {
@@ -574,17 +582,4 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
   };
   return discover;
-}
-
-// An explicit earlier single is low priority only while its exact local row
-// has current proof. Never treat the label as negative identity evidence.
-function coveredSingle(item, covered, season) {
-  const label = item.title.replaceAll('_', ' ');
-  if (item.targetedEpisode || !hasSingleEpisodeHint(item) ||
-      /\b(?:batch|complete|pack|vol(?:ume)?|ova|ona|oad|special|sp|cour|part|extras?|bonus|movie|film|s00e\d+)\b|[([]\s*\d{1,4}\s*[\])]|[+&~]|(?:\d|E\d+)\s*[-–]\s*\d/i.test(label)) return false;
-  const coords = [...label.matchAll(/(?:^|[ ._-])(?:S(\d{1,2}))?E(\d{1,4})(?:v\d+)?(?=$|[ ._\[(])|\s[-–]\s(\d{1,4})(?:v\d+)?(?=$|[ .\[(])/gi)];
-  if (coords.length !== 1) return false;
-  const [,s,e,n] = coords[0];
-  if (s && (!Number(s) || season && Number(s)!==season)) return false;
-  return covered.has(Number(e ?? n));
 }

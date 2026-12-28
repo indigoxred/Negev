@@ -312,3 +312,24 @@ test('primary pack recall preserves indexer counts, strict subscriptions and epi
     assert.deepEqual(result.items.map(x=>x.guid),['7-0','9-0','7-1','9-1','7-2','9-2']);
   }
 });
+
+test('a completed residual sweep retains missing singles inside each indexer share without replacing packs',async()=>{
+ const page=[];
+ for(const id of [7,9]){
+  for(let i=0;i<35;i++)page.push({guid:id+'-'+i,indexerId:id,protocol:'torrent',size:1000,seeders:80-i,title:'[Team] Example S02E02 [1080p]'});
+  for(const [suffix,episode,seeders] of [['pack','01-13',4],['low','03',2],['wrong','S01E03',20],['wanted',id===7?'01':'03',8]])
+   page.push({guid:id+'-'+suffix,indexerId:id,protocol:'torrent',size:1000,seeders,title:'[Other] Example '+(episode.startsWith('S')?episode:'- '+episode)+' [1080p]'});
+ }
+ const packWindow={titles:['Example'],count:13,season:2,missingNumbers:[1,3],outsideNumbers:[2,4,5,6,7,8,9,10,11,12,13]};
+ for(const indexerIds of [[7,9],[9,7]])for(const strict of [true,false]){
+ const result=await searchReleaseCandidates({...config,indexerIds,query:'Example',limit:50,preferSeasonPack:true,packWindow,
+  ...(strict?{subscription:{group:'Team',strict:true,resolution:1080}}:{}),fetchImpl:async()=>Response.json(page)});
+ for(const id of indexerIds){
+  const rows=result.items.filter(i=>i.indexerId===id);
+  assert.equal(rows.length,25);
+  assert.equal(rows.some(r=>r.guid===id+'-wanted'),!strict);
+  assert.equal(rows.some(r=>r.guid===id+'-pack'),!strict);
+  assert.ok(rows.every(r=>!r.guid.endsWith('-low')));
+ }
+ }
+});

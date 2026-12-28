@@ -194,3 +194,38 @@ function compareRanked(left,right,preferSeasonPack,a,b) {
   }
   return (left.size ?? 0) - (right.size ?? 0);
 }
+
+export function coveredSingle(item, covered, season) {
+  return !item.targetedEpisode && covered.has(singleHintNumber(item,season));
+}
+
+function singleHintNumber(item,season) {
+  const label = item.title.replaceAll('_', ' ');
+  if (!hasSingleEpisodeHint(item) ||
+      /\b(?:batch|complete|pack|vol(?:ume)?|ova|ona|oad|special|sp|cour|part|extras?|bonus|movie|film|s00e\d+)\b|[([]\s*\d{1,4}\s*[\])]|[+&~]|(?:\d|E\d+)\s*[-–]\s*\d/i.test(label)) return false;
+  const coords = [...label.matchAll(/(?:^|[ ._-])(?:S(\d{1,2}))?E(\d{1,4})(?:v\d+)?(?=$|[ ._\[(])|\s[-–]\s(\d{1,4})(?:v\d+)?(?=$|[ .\[(])/gi)];
+  if (coords.length !== 1) return false;
+  const [,s,e,n] = coords[0];
+  if (s && (!Number(s) || season && Number(s)!==season)) return false;
+  return Number(e ?? n);
+}
+
+// Keep packs and unclear labels intact. Only trade a clearly out-of-scope
+// single for a candidate the regular episode planner has yet to inspect.
+export function retainResidualSingles(items, ordered, window, titleMatches, indexerId) {
+  if (!window?.missingNumbers?.length || !window.outsideNumbers?.length) return;
+  const needed=new Set(window.missingNumbers), outside=new Set(window.outsideNumbers);
+  const selected=new Set(items);
+  let slot=items.length-1;
+  for (const item of ordered) {
+    if (!needed.size) break;
+    const n=singleHintNumber(item,window.season);
+    if (!needed.has(n) || !titleMatches(item) || !assessRelease(item).eligible) continue;
+    needed.delete(n);
+    if (selected.has(item)) continue;
+    while (slot>=0 && ((indexerId!==undefined && items[slot].indexerId!==indexerId) ||
+        !coveredSingle(items[slot],outside,window.season))) slot--;
+    if (slot<0) break;
+    items[slot--]=item;
+  }
+}

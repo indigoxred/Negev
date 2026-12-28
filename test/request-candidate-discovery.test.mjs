@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
+import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
 import { createRequestCandidateDiscovery } from '../src/acquisition/request-candidate-discovery.mjs';
 
 const request = { id: 12, requesterId: 1, anidbId: 1234, kind: 'series',
@@ -827,3 +829,42 @@ for (const [caseName,count,id] of [['different request',1,13],['full worker wind
    assert.ok(initial>0 && calls.slice(initial).includes(25));
  });
 }
+
+test('completed residual episodes retain distinct singles before the window cap',async()=>{
+ for(const count of [49,70,72])for(const reverse of [false,true]){
+ const missing=count!==70?[1,3]:[1,3,5,7];
+ const title='Northern Skies 2nd Season', episodes=Array.from({length:13},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const make=(n,i,seeds)=>({indexerId:7,guid:'g'+i,title:'[Team'+i+'] '+title+' - '+String(n).padStart(2,'0')+' [1080p]',seeders:seeds,evidence:'unverified'});
+ const owned=Array.from({length:count},(_,i)=>make(2*(i%6+1),i,100+i));
+ const wanted=missing.map(n=>make(n,1000+n,15-n));
+ const ids=missing.map(n=>1000+n);
+ let calls=0;
+ const sources={readRequest:()=>({...request,episodeIds:episodes.map(e=>e.id),monitorFuture:false}),
+ loadDetail:async()=>({...detail,title,episodes,total:13,episodeCount:13,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+ releaseQueries:()=>reverse?['Northern Skies S2',title]:[title,'Northern Skies S2'],pause:async()=>{},today:()=> '2026-12-28',
+ searchReleases:async()=>({state:'candidates',items:[...(++calls%2?owned.slice(0,50-wanted.length):owned.slice(wanted.length-50)),...wanted]})};
+ if(count===72){
+   const rows=[...owned,...wanted].map((item,i)=>({...item,indexerId:i%2?9:7,protocol:'torrent',size:1000}));
+   sources.searchReleases=options=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',
+     indexerIds:reverse?[9,7]:[7,9],limit:50,...options,fetchImpl:async()=>{calls++;return Response.json(rows)}});
+ }
+ const discover=createRequestCandidateDiscovery(sources);
+ const args={requestId:12,sweepTargets:ids,searchTargetEpisodeIds:ids,searchTargetEpisodeId:ids[0]};
+ const result=await discover(args);
+ assert.equal(result.items.length,50);
+ for(const w of wanted)assert.ok(result.items.some(i=>i.guid===w.guid),w.guid);
+ const original=calls;
+ assert.ok(original>0 && original<=16);
+ assert.deepEqual((await discover(args)).items.map(i=>i.guid),result.items.map(i=>i.guid));assert.equal(calls,original);
+ const visited=new Set();
+ const run=createAcquisitionRequestProcessor({...sources,discoverCandidates:discover,adaptive:true,requireReleasePolicy:true,maxPreflights:5,
+ readPublicCoverage:async()=>({targetCount:13,verifiedTargets:0,availableEpisodeIds:[]}),
+ discoveryScope:()=>({owned:episodes.map(e=>e.id).filter(id=>!ids.includes(id))}),
+ previewCandidate:async({candidate})=>{visited.add(candidate.guid);return {state:'held',reason:'shoko_preview_wrong_identity'}},
+ submitCandidate:async()=>assert.fail('a listing hint cannot authorize submission')});
+ let turn;
+ for(let pass=1;pass<=12;pass++)turn=await run({requestId:12,pass,candidateFingerprint:turn?.nextCandidateFingerprint,candidateOffset:turn?.nextCandidateOffset});
+ for(const w of wanted)assert.ok(visited.has(w.guid),JSON.stringify([turn,visited.size,w.guid]));
+ assert.equal(calls,original);
+ }
+});
