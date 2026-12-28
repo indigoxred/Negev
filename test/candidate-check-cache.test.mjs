@@ -361,3 +361,28 @@ test('bounded inspection retains comparison and timing without the release, URL 
    } finally {db.close();}
  } finally {cache.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('recent successful decisions survive noisy retries within the original per-request and total bounds',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-receipts-'));
+ const pathDb=path.join(dir,'state.sqlite');
+ const cache=openCandidateCheckCache(pathDb);
+ try{
+   const save=(requestId,outcome)=>cache.recordDecision({requestId,stage:'submit',candidate,outcome,
+     details:[1,requestId,null,null,1002,0,1,1080,5,37,2,0]});
+   save(1,'stopped_observed');
+   for(let i=0;i<50;i++)save(1,'candidate_changed');
+   const seed=new DatabaseSync(pathDb);
+   try{
+     seed.exec(`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<1500)
+       INSERT INTO acquisition_candidate_decisions SELECT NULL,2+n%50,'query',NULL,'candidates','[]',n FROM rows`);
+   }finally{seed.close()}
+   save(51,'submit_unavailable');
+ }finally{cache.close()}
+ const db=new DatabaseSync(pathDb,{readOnly:true});
+ try{
+   const count=where=>db.prepare('SELECT count(*) n FROM acquisition_candidate_decisions '+where).get().n;
+   assert.equal(count(''),1536);
+   assert.equal(count("WHERE outcome='stopped_observed'"),1);
+   assert.ok(count('WHERE request_id=1')<=36);
+ }finally{db.close();await rm(dir,{recursive:true,force:true})}
+});
