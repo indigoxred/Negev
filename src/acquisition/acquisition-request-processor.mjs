@@ -665,6 +665,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
+          ...(fallbackPhase && scope && !pinned && !recovery && !candidateGroup && !expiredFallback &&
+             !request.monitorFuture && !request.linkedExtraWork && hasSingleEpisodeHint(candidate) ? {
+            isOwnedSingle:id=>!missingIds.includes(id) && discoveryScope(requestId,[id],now()).owned.includes(id)
+          } : {}),
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
             ? { registeredEpisodeIds: pinned.preview.episodeIds } : {}),
           ...(!pinned && exactAvailable.size && (request.linkedExtraWork ||

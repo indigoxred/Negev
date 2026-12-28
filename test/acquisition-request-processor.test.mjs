@@ -1993,15 +1993,20 @@ test('completed single fallback inspects missing episodes before stronger owned 
   const reads=[];
   const process=createAcquisitionRequestProcessor({readRequest,loadDetail,discoverCandidates,
     adaptive:true,requireReleasePolicy:true,maxPreflights:5,
+    discoveryScope:(_id,targets)=>({owned:targets.filter(id=>id===1001)}),
     readPublicCoverage:async()=>({targetCount:4,verifiedTargets:2,availableEpisodeIds:[1001,1004]}),
-    previewCandidate:async({candidate})=>{reads.push(candidate.guid);return {...preflight}},
+    previewCandidate:async({candidate,isOwnedSingle})=>{
+      reads.push([candidate.guid,isOwnedSingle?.(1001),isOwnedSingle?.(1002),isOwnedSingle?.(1004)]);
+      return {...preflight};
+    },
     submitCandidate:async()=>assert.fail('owned')});
   const result=await process({requestId:4});
-  assert.deepEqual(reads.slice(0,2).sort(),['candidate-4','candidate-5'],JSON.stringify({result,reads}));
-  assert.equal(new Set(reads).size,5);
+  assert.deepEqual(reads.slice(0,2).map(row=>row[0]).sort(),['candidate-4','candidate-5'],JSON.stringify({result,reads}));
+  for(const [, ...flags] of reads)assert.deepEqual(flags,[true,false,false]);
+  assert.equal(new Set(reads.map(row=>row[0])).size,5);
   assert.equal(result.nextCandidateOffset,5);
   await process({requestId:4,pass:2,candidateOffset:5,candidateFingerprint:result.nextCandidateFingerprint});
-  assert.equal(new Set(reads).size,6);
+  assert.equal(new Set(reads.map(row=>row[0])).size,6);
   assert.equal(reads.length,6);
 });
 test('completion holds claims without saying an owned download is running',async()=>{

@@ -747,7 +747,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, isOwnedSingle,
       offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -780,6 +780,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const providerScope = offlineCache ?? {};
       let conflict;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
+        skipDescriptor: isOwnedSingle && !scope && !request.preview ? prepared=>{
+          const id=candidateChecks.singleTarget({request,candidate,prepared});
+          return id!==undefined && isOwnedSingle(id);
+        } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
@@ -809,6 +813,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           outcome:'preview_coordinate_conflict',details:conflict}); } catch { /* Diagnostic only. */ }
       }
       if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
+      if(isOwnedSingle && !scope && !request.preview) candidateChecks.rememberSingle({request,candidate,result});
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);
     } : undefined;

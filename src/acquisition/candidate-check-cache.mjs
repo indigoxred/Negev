@@ -84,7 +84,32 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage=? ORDER BY id DESC LIMIT -1 OFFSET ?)`);
   const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
     (SELECT id FROM acquisition_candidate_decisions ORDER BY id DESC LIMIT -1 OFFSET 1536)`);
+  // Separate from reusable previews. This one-hour memo cannot authorize
+  // selection. Re-read the descriptor and current claim on every use.
+  const singleKey=(request,candidate,hash,file)=>createHash('sha256').update(JSON.stringify([
+    'single-target-v1',titleEvidenceRevision,mappingContextRevision,
+    keyFor({request,candidate:{...candidate,sourceQuery:null,targetEpisodeId:null,broadSourceQuery:null}}),
+    hash.toLowerCase(),file.name,file.size
+  ])).digest('hex');
   return {
+    rememberSingle({request,candidate,result}){
+      if(result?.state!=='preflight'||result.files?.length!==1||result.episodeIds?.length!==1||
+        result.filesToExclude?.length||result.bonusFiles?.length||result.seasonPartition||
+        !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(result.torrentHash))return;
+      const [id]=result.episodeIds,[file]=result.files;
+      if(!request.episodeIds.includes(id)||file.episodeIds?.length!==1||file.episodeIds[0]!==id)return;
+      const ms=now();
+      put.run(singleKey(request,candidate,result.torrentHash,file),request.anidbId,
+        JSON.stringify([id]),JSON.stringify({single:id}),ms,ms+3600000);
+      prune.run();
+    },
+    singleTarget({request,candidate,prepared}){
+      if(prepared.files?.length!==1||!prepared.expected?.hash)return;
+      const row=get.get(singleKey(request,candidate,prepared.expected.hash,prepared.files[0]),now());
+      if(!row)return;
+      const id=JSON.parse(row.result_json).single;
+      if(Number.isSafeInteger(id)&&request.episodeIds.includes(id))return id;
+    },
     recordDecision({ requestId, stage, candidate, outcome, details = [] }) {
       if (!Number.isSafeInteger(requestId) || requestId < 1 ||
           !['search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||

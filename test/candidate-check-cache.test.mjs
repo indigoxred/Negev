@@ -298,3 +298,26 @@ test('only compound labels with pre-folder rejections need fresh evidence', asyn
  cache.put({request,candidate:mixed,result});
  assert.deepEqual(cache.get({request,candidate:mixed}),result);
 });
+
+test('single mapping hint requires unchanged scope, descriptor and unexpired evidence after restart',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-owned-single-'));
+ const file=path.join(dir,'state.sqlite');
+ const scope={...request,episodeIds:[1001,1002]},torrentHash='a'.repeat(40);
+ const files=[{name:'Example - 01.mkv',size:1000,episodeIds:[1001]}];
+ const result={state:'preflight',files,episodeIds:[1001],torrentHash};
+ const prior=openCandidateCheckCache(file,{now:()=>1});
+ prior.rememberSingle({request:scope,candidate,result});
+ prior.close();
+ let ms=1801000;
+ const cache=openCandidateCheckCache(file,{now:()=>ms});
+ t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true})});
+ const prepared={expected:{hash:torrentHash},files};
+ const input={request:scope,candidate,prepared};
+ assert.equal(cache.singleTarget(input),1001);
+ for(const changed of [{candidate:{...candidate,title:'Other'}},{candidate:{...candidate,size:1200}},
+  {prepared:{...prepared,expected:{hash:'b'.repeat(40)}}},{prepared:{...prepared,files:[...files,...files]}},
+  {request:{...scope,episodeIds:[1001,1002,1003]}},{request:{...scope,id:44}}])
+   assert.equal(cache.singleTarget({...input,...changed}),undefined);
+ ms=3600001;
+ assert.equal(cache.singleTarget(input),undefined);
+});

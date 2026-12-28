@@ -1720,3 +1720,27 @@ test('extension admission keeps the same candidate on the fifteen-second durable
   assert.equal(reads,1);
   assert.deepEqual(chosen,[offer.guid],JSON.stringify(final));
 });
+
+test('exact single mapping skips predictions only under a current claim',async()=>{
+ const {openCandidateCheckCache}=await import('../src/acquisition/candidate-check-cache.mjs');
+ const cache=openCandidateCheckCache(':memory:');
+ try{
+  let owned=true,reads=0, descriptor=prepared;
+  const run=()=>previewRequestCandidate({requestId:4,candidate,readRequest:()=>request,
+    loadDetail:async()=>detail,prepare:async()=>descriptor,
+    skipDescriptor:prepared=>cache.singleTarget({request,candidate,prepared})===1001&&owned,
+    readVideoExtensions:async()=>{reads++;return {state:'extensions',values:['.mkv']}},
+    offlineLookup:async()=>({status:204})});
+  const result=await run();
+  assert.equal(result.state,'preflight',result.reason);
+  cache.rememberSingle({request,candidate,result});
+  assert.equal((await run()).reason,'single_already_owned');
+  assert.equal(reads,1);
+  owned=false;
+  assert.equal((await run()).state,'preflight');
+  owned=true;
+  descriptor={...prepared,expected:{hash:'b'.repeat(40)}};
+  assert.equal((await run()).state,'preflight');
+  assert.equal(reads,3);
+ }finally{cache.close()}
+});

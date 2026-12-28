@@ -36,7 +36,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  readVideoExtensions, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
   verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -184,6 +184,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     if (prepared?.state === 'busy') return busy();
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
+  if(skipDescriptor?.(prepared))return held('single_already_owned');
   if(continuous)progress(2);
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,
     files: [] })) {
