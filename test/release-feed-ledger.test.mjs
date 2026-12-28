@@ -174,7 +174,7 @@ test('short subscribed shows only wake on the complete leading name or a trusted
  try{
   const db=new DatabaseSync(file);
   db.exec("CREATE TABLE acquisition_request_suspensions(request_id INTEGER); CREATE TABLE acquisition_request_checks(request_id INTEGER PRIMARY KEY,state TEXT,reason TEXT,next_due_ms INTEGER,scan_targets_json TEXT)");
-  const titles=['Nana','Pluto','86','らんま','Another Name','Nanana','K-On!'];
+  const titles=['Nana','Pluto','86','らんま','Another Name','Nanana','K-On!','Another','Monster','Initial D'];
   for(const [i,title] of titles.entries()){
     const {requestId}=requests.submit({requesterId:1,requestKey:'short'+i,nowMs:1,
       intent:{state:'ready',kind:'series',anidbId:100+i,title,monitorFuture:true,episodeIds:[1001+i]}});
@@ -192,6 +192,10 @@ test('short subscribed shows only wake on the complete leading name or a trusted
     feed.accept({indexerId:5,items:[item],nowMs:11000+seq});
     assert.deepEqual(ids.splice(0),expected,label);
   }
+  for(const name of ['Another World','This Another Story','Monster Hunter','Monster NCOP','Monster OVA','Initial D Fourth Stage']) check(name+' - 03',[]);
+  check('Monster - 03 [OVA]',[]);check('Monster - 03 NCOP',[]);
+  check('Monster (Translated Name) - 03',[9]);check('Translated Name S01E03 (Monster, Multi-Subs)',[9]);
+  check('Another - 03',[8]);check('Monster - 03',[9]);check('Initial D - 03',[10]);
   for(const name of ['Nana World','Other Nana','Nana Part 2','Nana S02','Nana 2nd Cour','Nana II','Nana 2','1986','Other - 86','Other (1986)','らんまん'])check(name+' - 03',[]);
   for(const name of ['03.5','1080 WEB-DL','- 03 (2×04)','- 03 (2nd Season)','- 03 (2nd Cour)','- 03 - Preview'])check('Nana '+name,[]);
   for(const suffix of ['NCOP','S02E07','- E04','OVA','+ 04','PV01','[E04]'])check('Nana - 03 '+suffix,[]);

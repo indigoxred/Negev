@@ -8,11 +8,26 @@ import { trustedReleaseQueries } from './trusted-release-queries.mjs';
 const hashGuid = (guid) => createHash('sha256').update(guid).digest('hex');
 const normalized = (value) => value.normalize('NFKD').toLowerCase()
   .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const matchesTitle = (title, release) => {
+const matchesTitle = (title, release, aliases) => {
   const target = normalized(title);
-  const found = normalized(release);
   if(target.length<6)return shortFeedEpisode(release,title)!==undefined;
-  return (` ${found} `).includes(` ${target} `);
+  const label=release.replace(/^(?:\s*\[[^\]]+\]\s*)+/u,'');
+  const full=' '+normalized(label)+' ', at=full.indexOf(' '+target+' ');
+  if (at<0 || /\b(?:ova|oad|ncop|nced|special|pv|trailer|recap)(?:\d+)?(?:v\d+)?\b/i.test(full.slice(at+target.length+1))) return false;
+  // A release may also carry a translated title in parentheses or after
+  // a separator. Don't match an isolated word inside a different stem.
+  const stems=[label,...label.split(/[|({\[！]/u),...label.split(/[|({\[,:：！]/u)];
+  for(const stem of stems){
+    const value=normalized(stem);
+    if(value!==target && !value.startsWith(target+' '))continue;
+    const rest=value.slice(target.length).trim();
+    if(!rest || /^(?:\d|s\d|e(?:p(?:isode)?)? ?\d|season \d|part \d|cour \d|batch\b|complete\b|end\b|finale\b|web\b|bd\b|blu ?ray\b)/i.test(rest))return true;
+    // Trusted queries may be shortened. A longer stem with joined words
+    // must itself agree with the same catalogue alias.
+    const compact=value.split(/\s+(?=s\d+e\d+|\d+\b)/i)[0].replaceAll(' ','');
+    if(aliases.some(a=>typeof a==='string'&&normalized(a).replaceAll(' ','').startsWith(compact)))return true;
+  }
+  return false;
 };
 
 // Matching descriptors enter ordinary selection. Feed evidence alone cannot start
@@ -106,7 +121,7 @@ export function openReleaseFeedLedger(dbPath, { providerScope = "default", alias
       let aliases=[];
       try { aliases=aliasesForId(request.anidbId); } catch { /* Exact-ID aliases optional. */ }
       const terms=trustedReleaseQueries(request.title,Array.isArray(aliases)?aliases:[]);
-      if (!terms.some(term=>matchesTitle(term,job.title))) continue;
+      if (!terms.some(term=>matchesTitle(term,job.title,Array.isArray(aliases)?aliases.slice(0,10):[]))) continue;
       const saved=JSON.parse(request.control??'null');
       if (saved?.phase==='selecting' && saved.mode==='manual' ||
           !matchesSubscription(job,saved?.preference)) continue;
