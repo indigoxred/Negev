@@ -227,6 +227,7 @@ async function submitOwnedCandidate({
     observed = await observeStoppedManifest({ baseUrl, sessionId, expected,
       fetchImpl, timeoutMs, plannedFileNames, excludedFileNames, expectedFiles: metainfo.files, saveRoot });
   }
+  if (addAttempted && observed.reason === 'torrent_changed') return { ...observed, reconcileAttemptId: attemptId };
   if (observed.state !== 'manifest_safe') return observed;
   const recorded = ledger.recordTorrent({ attemptId, hash: expected.hash, nowMs: observedAt() });
   if (recorded.state !== 'torrent_observed') return recorded;

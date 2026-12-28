@@ -417,10 +417,26 @@ export function openAcquisitionRequestQueue(dbPath,
       json_type(r.release_control,'$.choiceRevision')='integer' AND
       json_extract(r.release_control,'$.choiceRevision')<=json_extract(r.release_control,'$.revision') AND
       json_extract(r.release_control,'$.choiceRevision')>c.checked_release_revision)`;
+  // Independent reconciliation can finish an Add whose stopped snapshots
+  // disagreed. Only a later owned completion can retire that specific wait.
+  // Restart selection for the remaining targets, never replay the Add.
+  const reconciled = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_completions'").get()
+    ? `(c.state='held' AND c.reason='torrent_changed' AND c.next_due_ms IS NOT NULL
+      AND r.monitor_future=0 AND c.scan_target_count>1
+      AND COALESCE(json_extract(r.release_control,'$.mode'),'auto')='auto'
+      AND EXISTS (SELECT 1 FROM acquisition_attempts a
+        JOIN native_completions n ON n.attempt_id=a.id
+        JOIN acquisition_starts st ON st.attempt_id=a.id AND st.torrent_hash=a.torrent_hash
+        JOIN acquisition_target_claims ac ON ac.attempt_id=a.id AND ac.active=1
+        WHERE a.id=c.attempt_id AND a.request_id=r.id AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
+          AND a.created_ms<=c.checked_ms AND a.updated_ms>c.checked_ms
+          AND st.updated_ms>c.checked_ms AND n.observed_ms>=st.updated_ms))`
+    : '0';
+  const restartSelection = `(${newChoice}) OR ${reconciled}`;
   const hasRequestDate = db.prepare('PRAGMA table_info(requests)').all().some(col => col.name === 'eligible_after_ms');
   const nextSql = `SELECT r.id,r.anidb_id AS anidbId,
-      CASE WHEN ${newChoice} THEN 0 ELSE COALESCE(c.candidate_offset,0) END AS candidateOffset,
-      CASE WHEN ${newChoice} THEN NULL ELSE c.candidate_fingerprint END AS candidateFingerprint FROM requests r
+      CASE WHEN ${restartSelection} THEN 0 ELSE COALESCE(c.candidate_offset,0) END AS candidateOffset,
+      CASE WHEN ${restartSelection} THEN NULL ELSE c.candidate_fingerprint END AS candidateFingerprint FROM requests r
     LEFT JOIN acquisition_request_checks c ON c.request_id=r.id
     LEFT JOIN acquisition_request_suspensions s ON s.request_id=r.id
     WHERE r.id>? AND r.status='held' AND r.cancelled_ms IS NULL AND
@@ -431,7 +447,7 @@ export function openAcquisitionRequestQueue(dbPath,
       EXISTS (SELECT 1 FROM request_targets rt WHERE rt.request_id=r.id) AND
       (c.request_id IS NULL OR NOT ((r.monitor_future=0 OR r.watch_closed=1) AND
         ${currentRequestCompletionSql})) AND
-      (c.request_id IS NULL OR (c.state IS NOT NULL AND (c.next_due_ms<=? OR (${newChoice}) OR
+      (c.request_id IS NULL OR (c.state IS NOT NULL AND (c.next_due_ms<=? OR (${restartSelection}) OR
         ${changedRequestScopeSql} OR
         c.scan_target_count IS NOT NULL AND c.scan_target_count<>(
           SELECT COUNT(*) FROM request_targets rt2 WHERE rt2.request_id=r.id))))
@@ -799,8 +815,10 @@ export function openAcquisitionRequestQueue(dbPath,
         return held('queue_scan_limit');
       });
     },
-    recordResult({ requestId, pass, state, reason = null, attemptId = null,
+    recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
       nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null }) {
+      if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
+        throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
           !['held', 'stopped_observed'].includes(state) ||
           (state === 'held' ? typeof reason !== 'string' ||
@@ -892,7 +910,7 @@ export function openAcquisitionRequestQueue(dbPath,
       const decisionMs = state === 'stopped_observed' || reason === 'request_fully_available' ||
         ['no_safe_release','no_release_candidates'].includes(reason) && nextCandidateOffset === 0
         ? checkedMs : null;
-      const persist = () => save.run(state, reason, attemptId, checkedMs, nextDueMs,
+      const persist = () => save.run(state, reason, attemptId ?? reconcileAttemptId, checkedMs, nextDueMs,
         emptySinceMs, metadataSinceMs, scanStartedMs,
         nextCandidateOffset, nextCandidateFingerprint, decisionMs, reason,
         requestId, pass).changes === 1
@@ -1000,6 +1018,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
           try {
             const saved = queue.recordResult({ requestId: next.requestId,
               pass: next.pass, state, reason,
+              ...(outcome.reconcileAttemptId ? { reconcileAttemptId: outcome.reconcileAttemptId } : {}),
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,
