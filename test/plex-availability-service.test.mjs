@@ -113,12 +113,34 @@ async function fixture({ detailedPage = false, densePage = false,
   return { config, calls };
 }
 
-for(const renewalFirst of [true,false,'unavailable','secondMove'])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+renewalFirst,async()=>{
+for(const alternate of [[false,true],[true,false],[true,true]]){
+  test('scalar presentation must agree on both exact reads '+alternate,async()=>{
+    const {config}=await fixture();
+    let reads=0;
+    const service=createPlexAvailabilityService({...config,guidProbe:true,fetchImpl:async url=>{
+      const response=await config.fetchImpl(url);
+      if(url.pathname!=='/library/metadata/500'||!alternate[reads++])return response;
+      return Response.json(JSON.parse((await response.text()).replace('/episode/e555','/episode/e556')));
+    }});
+    try{
+      const result=await service.observeTarget({anidbId:42,episodeId:1001,kind:'series'},undefined,{includeProof:true});
+      assert.equal(reads,2);
+      if(alternate.every(Boolean))assert.equal(result.proof?.presentation,'alternate_card');
+      else assert.notEqual(result.state,'available');
+    }finally{service.close()}
+  });
+}
+
+for(const renewalFirst of [true,false,'unavailable','secondMove','changedGuid'])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+renewalFirst,async()=>{
   const {config}=await fixture();
   let time=100,reads=0;
   const fetch=config.fetchImpl;
   config.fetchImpl=async url=>{
     if(time>60000 && url.pathname==='/library/metadata/500' && ++reads===2){
+      if(renewalFirst==='changedGuid'){
+        const response=await fetch(url);
+        return Response.json(JSON.parse((await response.text()).replace('/episode/e555','/episode/e556')));
+      }
       if(renewalFirst==='unavailable')return new Response(null,{status:503});
       if(renewalFirst==='secondMove'){
         const file=path.join(config.shokoMount.localRoot,'Anime','one.mkv');

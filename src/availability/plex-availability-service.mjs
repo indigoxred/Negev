@@ -338,7 +338,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
   };
   const indexProvenGuidCard = async (result, target, shoko, generation, sourceSnapshots,
     mutationSnapshots, { sourceFence, authorizeCommit, fetchForOperation, verifyGap, scalarSourceChanged,
-      exactVersion }) => {
+      exactVersion, pendingMove }) => {
     const proof = result?.proof;
     if (result?.state !== 'available' || !validId(proof?.libraryId) ||
         !validId(proof.ratingKey) || !validId(proof.partId) ||
@@ -379,12 +379,15 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         card.parts[0].partId===proof.partId && card.parts[0].candidateKey===proof.storageKey &&
         card.parts[0].itemGuid==='tv.plex.agents.custom.shoko://episode/e'+shoko?.shokoEpisodeId &&
         card.parts[0].showGuid==='tv.plex.agents.custom.shoko://show/'+shoko?.shokoSeriesId;
+      const matchingMove=!pendingMove?.key || (read.expectedRevision?.identitySignature===pendingMove.signature &&
+        card?.parts?.length===1 && onlyStorageKeyChanged(pendingMove.signature,card.parts[0]));
       if (scalar) deferredChange=()=>admitCardChanges(bound,read,card);
       else {
         const changes = admitCardChanges(bound, read, card);
         if (changes.state === 'stale_card') return changedCard();
         if (changes.state === 'recorded_card') read.expectedRevision = bound.getCardRevision(proof);
       }
+      if (!matchingMove) return changedCard();
       if (card?.state !== 'ok' || card.complete !== true ||
           !card.parts.some((part) => part.partId === proof.partId &&
             part.candidateKey === proof.storageKey)) return changedCard();
@@ -398,6 +401,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         onMetadataContradiction: verifyGap });
       if (rechecked.reason === 'source_generation_changed') return sourceGenerationChanged();
       if (rechecked.state !== 'available' ||
+          rechecked.proof?.presentation !== proof.presentation ||
           rechecked.proof?.fileId !== proof.fileId ||
           rechecked.proof?.partId !== proof.partId ||
           rechecked.proof?.storageKey !== proof.storageKey ||
@@ -709,6 +713,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
               onlyStorageKeyChanged(read.expectedRevision.identitySignature,checked.parts[0])) {
             pending.flush=()=>admitCardChanges(bound,read,checked);
             pending.key=checked.parts[0].candidateKey;
+            pending.signature=read.expectedRevision.identitySignature;
             return card;
           }
           const saved = admitCardChanges(bound, read, checked);
@@ -812,7 +817,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
                 if(pending?.key && pending.key!==result.proof.storageKey)return changedCard();
                 const verified=includeProof || result.multipart === true
                   ? await indexProvenGuidCard(result, target, shoko, generation,
-                    sourceSnapshots, mutationSnapshots, observation) : result;
+                    sourceSnapshots, mutationSnapshots, {...observation,pendingMove:pending}) : result;
                 if(pending && verified.state==='available')pending.flush=null;
                 return publicResult(verified,includeProof);
               }
