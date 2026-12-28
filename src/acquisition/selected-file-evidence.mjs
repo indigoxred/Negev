@@ -31,6 +31,18 @@ function filmConflict(titles,text) {
 }
 
 // Only selected video names from the descriptor, never a read of local media.
+// Ranking only after preflight. Neither the parent directory, the group
+// tag nor text after an episode number can supply the series title.
+export function hasSeriesBasenames({identityTitle,files}){
+  const title=key(identityTitle);
+  return title.length>=2 && Array.isArray(files) && files.length>0 && files.every(file=>{
+    if(typeof file?.name!=='string')return false;
+    const name=file.name.split(/[\\/]/).pop().replaceAll('_',' ').replace(/^(?:\s*\[[^\]]+\]\s*)+/,'');
+    const match=coordinate.exec(name);
+    return match && key(name.slice(0,match.index))===title;
+  });
+}
+
 // Episode captions after the coordinate are not alternate show titles.
 export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related }) {
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;

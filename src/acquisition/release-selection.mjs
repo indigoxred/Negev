@@ -1,3 +1,4 @@
+import { hasSeriesBasenames } from './selected-file-evidence.mjs';
 import { reasonCode } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -96,6 +97,17 @@ export function packGrade(preview, missed) {
   return preview.seasonGroup ? 3 : 2;
 }
 
+// Never infer registration from a successful filename prediction.
+export function compareFilenameContext(a,b) {
+  if(!a?.preview || !b?.preview || a.missed || b.missed ||
+     packGrade(a.preview)!==2 || packGrade(b.preview)!==2 ||
+     coverageKey(a)!==coverageKey(b) || !assessRelease(a.candidate).eligible ||
+     compareReleases(a.candidate,b.candidate)!==0 ||
+     compareReleases(a.candidate,b.candidate,{preferSeasonPack:true})!==0)return 0;
+  const score=p=>p.shokoPreviewConflict?0:p.shokoPreview==='exact'?2:Number(hasSeriesBasenames(p));
+  return score(b.preview)-score(a.preview);
+}
+
 export function packDecision(a,b) {
   const x=assessRelease(a.candidate), y=assessRelease(b.candidate);
   const left=a.grade??packGrade(a.preview,a.missed), right=b.grade??packGrade(b.preview,b.missed);
@@ -113,7 +125,8 @@ export function packDecision(a,b) {
     [Number(y.subtitleHint)-Number(x.subtitleHint),'subtitle hint'],
     [Number(y.dualAudio)-Number(x.dualAudio),'dual audio hint'],
     [y.seeders-x.seeders,'reported seeders'],
-    [(a.candidate.size??0)-(b.candidate.size??0),'smaller size']
+    [(a.candidate.size??0)-(b.candidate.size??0),'smaller size'],
+    [left===2&&right===2?compareFilenameContext(a,b):0,'filename context']
   ];
   return criteria.find(([n])=>n)??[0,'equivalent options'];
 }
@@ -163,7 +176,8 @@ export function chooseReleaseProposal(selections) {
     const partial = peers.filter(s=>recognitionRank(s.preview)===1 &&
       assessRelease(s.candidate).quality===assessRelease(strongest.candidate).quality)
       .reduce((best, s) => !best || strongerPartialMatch(s, best) ? s : best, null);
-    return {state:'selected',selection:partial ?? strongest};
+    const preferred=partial??peers.reduce((best,s)=>compareFilenameContext(s,best)<0?s:best,strongest);
+    return {state:'selected',selection:preferred};
   }
   const a=assessRelease(strongest.candidate),b=assessRelease(registered.candidate);
   const benefit=a.quality>b.quality?'Blu-ray source instead of the advertised web source':
