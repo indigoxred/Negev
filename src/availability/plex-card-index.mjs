@@ -22,6 +22,12 @@ const partSignature = part => [
 const cardSignature = (kind, parts) => JSON.stringify([kind,
   [...parts].sort((a, b) => a.partId - b.partId).map(partSignature)]);
 
+export function onlyStorageKeyChanged(signature,part){
+  const oldKey=JSON.parse(signature)[1][0]?.[6];
+  return validCandidateKey(oldKey,part.size) && validCandidateKey(part.candidateKey,part.size) &&
+    oldKey!==part.candidateKey && signature===cardSignature('episode',[{...part,candidateKey:oldKey}]);
+}
+
 const samePartMetadata = (before, after) =>
   JSON.stringify(before.slice(0,10).filter((_, i) => i !== 2 && i !== 6)) ===
     JSON.stringify(after.slice(0,10).filter((_, i) => i !== 2 && i !== 6)) &&
@@ -443,9 +449,7 @@ export function openPlexCardIndex(dbPath) {
               revalidated.partId===parts[0].partId && validCandidateKey(revalidated.storageKey,parts[0].size) &&
               revalidated.storageKey===parts[0].candidateKey &&
               [revalidated.fileId,revalidated.anidbId,revalidated.episodeId].every(validId)) {
-            const oldKey=JSON.parse(old.identity_signature)[1][0]?.[6];
-            if (validCandidateKey(oldKey,parts[0].size) && oldKey!==revalidated.storageKey &&
-                old.identity_signature===cardSignature(kind,[{...parts[0],candidateKey:oldKey}]) &&
+            if (onlyStorageKeyChanged(old.identity_signature,parts[0]) &&
                 !witnessRevisions.changed(revalidated,exactVersion,revalidated)) retained=revalidated;
           }
           invalidateFileProof.reconcileCardParts(libraryId, ratingKey, exact.changed,

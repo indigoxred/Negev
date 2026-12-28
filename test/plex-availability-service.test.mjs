@@ -113,9 +113,21 @@ async function fixture({ detailedPage = false, densePage = false,
   return { config, calls };
 }
 
-for(const renewalFirst of [true,false])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+renewalFirst,async()=>{
+for(const renewalFirst of [true,false,'unavailable','secondMove'])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+renewalFirst,async()=>{
   const {config}=await fixture();
-  let time=100;
+  let time=100,reads=0;
+  const fetch=config.fetchImpl;
+  config.fetchImpl=async url=>{
+    if(time>60000 && url.pathname==='/library/metadata/500' && ++reads===2){
+      if(renewalFirst==='unavailable')return new Response(null,{status:503});
+      if(renewalFirst==='secondMove'){
+        const file=path.join(config.shokoMount.localRoot,'Anime','one.mkv');
+        await (await import('node:fs/promises')).rename(file,file+'.moved');
+        await writeFile(file,'third');
+      }
+    }
+    return fetch(url);
+  };
   const service=createPlexAvailabilityService({...config,guidProbe:true,now:()=>time++});
   const files=openFileProofLedger(config.dbPath,{positiveLifetimeMs:3600000,now:()=>time});
   const queue=openDirectAvailabilityQueue(config.dbPath);
@@ -149,12 +161,18 @@ for(const renewalFirst of [true,false])test('acquisition recheck preserves only 
         const renewal=queue.claimNext({nowMs:time++});
         assert.equal(renewal.state,'claimed');
         assert.equal(renewal.target.episodeId,target.episodeId);
-        const refreshed=await observe();
+        const refreshed=await service.observeTarget(target,undefined,{includeProof:true});
+        if(typeof renewalFirst==='string'){
+          assert.equal(reads,2);
+          assert.notEqual(refreshed.state,'available');
+          assert.notEqual(files.getCurrent(target)?.state,'available');
+          return;
+        }
         const first=queue.recordResult({claim:renewal,state:'available',proof:refreshed.proof,checkedMs:time++});
         assert.equal(first.reason,'source_generation_changed',JSON.stringify(first));
         assert.equal(files.getCurrent(target).state,'available');
         const retry=queue.claimNext({nowMs:time+=20000});
-        const confirmed=await observe();
+        const confirmed=await service.observeTarget(target,undefined,{includeProof:true});
         assert.equal(queue.recordResult({claim:retry,state:'available',proof:confirmed.proof,checkedMs:time++}).state,'recorded');
       }
       const moved=await observe();
