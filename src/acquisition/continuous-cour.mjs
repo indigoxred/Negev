@@ -338,7 +338,7 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
   if(files.length>50&&!completed)
     return held('large_pack_requires_completed_series');
   let scope,broadcast,busy=false;
-  const independent=async()=>{
+  const independent=async budget=>{
     if(!completed)return false;
     scope??=await verifyAbsoluteNumberingScope({anidbId:request.anidbId,offset,related,
       readRelatedTitles,loadDetail,successor:detail,
@@ -353,7 +353,7 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
     if(scope.state==='scope_confirmed')return true;
     if(typeof readRelatedTitles?.broadcast!=='function')return false;
     broadcast??=await broadcastScope({read:async path=>{
-      const result=await readRelatedTitles.broadcast(path);
+      const result=await budget.read(()=>readRelatedTitles.broadcast(path));
       if(result?.state==='busy')busy=true;
       return result;
     },detail,current,offset,requested:request.episodeIds,
@@ -390,7 +390,8 @@ async function verifyRange({independent,rows,subtitles,request,offlineLookup,off
     if(verdict.state!=='accepted' && !(explicit && abstained)){
       if(verdict.state==='rejected')return held('shoko_preview_wrong_identity');
       if(!independent || (!abstained && verdict.reason!=='provider_unavailable'))return held(verdict.reason);
-      const evidence=await independent();
+      const evidence=await independent(budget);
+      if(budget.expired)return held('metadata_reader_busy');
       if(evidence==='busy')return {...held('metadata_reader_busy'),readerBusy:true};
       if(evidence!==true)return held(verdict.reason);
     }

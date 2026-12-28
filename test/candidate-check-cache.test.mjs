@@ -344,3 +344,20 @@ test('a late preview cannot restore a deleted mapping, including after reopen',a
  assert.equal(cache.get(input).state,'preflight');
  ms=99;assert.equal(cache.get(input),null);
 });
+
+test('bounded inspection retains comparison and timing without the release, URL or GUID',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-inspect-'));
+ const file=path.join(dir,'state.sqlite');
+ const cache=openCandidateCheckCache(file);
+ try {
+   const values=[26,1440,6,9,2,0,2,1924];
+   cache.recordDecision({requestId:1,candidate,stage:'inspection',outcome:'preflight',
+     details:[...Array(18).fill(0),...values]});
+   const db=new DatabaseSync(file,{readOnly:true});
+   try {
+     const row=db.prepare('SELECT * FROM acquisition_candidate_decisions').get();
+     assert.deepEqual(JSON.parse(row.details_json).slice(27),values);
+     assert.doesNotMatch(JSON.stringify(row),/private-candidate-guid|Example/);
+   } finally {db.close();}
+ } finally {cache.close();await rm(dir,{recursive:true,force:true});}
+});

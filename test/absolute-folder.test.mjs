@@ -146,6 +146,19 @@ for(const anchored of [true,false,"broadcast"])test('a complete distinct absolut
      assert.equal((await previewRequestCandidate(args)).state,'held',JSON.stringify(patch));
      series[2]=old;
    }
+   const {createMetadataLimiter}=await import('../src/web/metadata-limiter.mjs');
+   const limiter=createMetadataLimiter();
+   let reads=0;
+   opts.readRelatedTitles.broadcast=path=>limiter.run(async()=>{
+     reads++;
+     if(reads===1)await new Promise(resolve=>setTimeout(resolve,60));
+     return read(path);
+   });
+   assert.equal((await previewRequestCandidate({...args,offlineLookup:undefined,maxFilenamePreviewMs:30})).state,'held');
+   await new Promise(resolve=>setTimeout(resolve,65));
+   assert.equal(reads,1);
+   assert.deepEqual((await previewRequestCandidate(args)).episodeIds,expected);
+   assert.equal(reads,7);
    opts.readRelatedTitles.broadcast=async()=>({state:'busy'});
    assert.equal((await previewRequestCandidate(args)).readerBusy,true);
    opts.readRelatedTitles.broadcast=read;

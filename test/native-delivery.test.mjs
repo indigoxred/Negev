@@ -138,6 +138,9 @@ for(const partial of [false,true,'unrelated',204,205,206])test('restart after Sh
     const {comparison}=progress.read(requestId,{availableEpisodeIds:[]});
     assert.match(comparison,/92 reported seeders.*registration unknown.*14 reported seeders.*based on reported seeders/);
     assert.ok(!comparison.includes(candidate.guid));
+    decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
+      details:[1,attemptId+1,null,null,1002,0,1,1080,5,900,2,0]});
+    assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).comparison,comparison);
   } finally { decisions.close(); }
   assert.equal(acquisitions.beginDispatch({attemptId,delivery,nowMs:400}).sendNow,false);
   // Advance past both stall thresholds while the same completed transfer

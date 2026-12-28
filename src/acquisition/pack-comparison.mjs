@@ -1,6 +1,6 @@
 const reasons=['eligibility','resolution','file evidence','previous identification',
   'source quality','supply tier','release evidence','more matching episodes',
-  'trusted listing','subtitle hint','dual audio hint','reported seeders','smaller size','equivalent options'];
+  'trusted listing','subtitle hint','dual audio hint','reported seeders','smaller size','equivalent options','also inspected'];
 
 export function reasonCode(reason){ return reasons.indexOf(reason)+1; }
 export function decodePackComparison(fields){
@@ -17,12 +17,13 @@ export function decodePackComparison(fields){
     if (count<1 || quality>7 || seeders<3 || grade<1 || grade>7) return null;
   }
   const describe=([n,res,quality,seeds,grade,matches])=>{
-    const evidence=['','prior miss','registration unknown','group coverage only','partial match',
+    const evidence=['','prior unlinked delivery','registration unknown','group coverage only','partial match',
       matches+' sampled matches','likely file matches','previously verified files'][grade];
     return [n+(n===1?' episode':' episodes'),res?res+'p':'resolution unknown',[3,5,7].includes(quality)?'BD':null,
       seeds+' reported seeders',evidence].filter(Boolean).join(', ');
   };
   const reason=reasons[fields[0]-1];
+  if(reason==='also inspected')return 'Auto chose '+describe(fields.slice(1))+'. Another inspected option for the same episodes had '+describe(fields.slice(7))+'.';
   return 'Auto chose '+describe(fields.slice(1))+'.'+(reason&&fields.length===13?
     ' Next option had '+describe(fields.slice(7))+'. Decision based on '+reason+'.':'');
 }

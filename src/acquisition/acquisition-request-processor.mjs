@@ -629,7 +629,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const offlineCache = new Map();
     let selected;
     let ranked;
-    const finalists=[];
+    const finalists=[], inspected=[];
     let uncertainSelection;
     let groupWait;
     const deferredEpisodes=new Set();
@@ -880,6 +880,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           continue;
         }
       }
+      if (!pinned && !control?.preference && !candidateGroup && !recovery && !resumingReservation) inspected.push({candidate,preview});
       if (!pinned && preferShokoPreview && !uncertainPackPhase &&
           !(control?.preference&&found.releaseState==='airing'&&matchesPreferredGroup(candidate,control.preference.group))&&
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)==='unknown' : preview.shokoPreview !== 'exact')) {
@@ -1105,7 +1106,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     trace('submit', selected.candidate, outcome?.reason ?? outcome?.state ?? 'submit_unavailable',
       [selected.preview.episodeIds.length, outcome?.attemptId ?? null,
        outcome?.safetyPhase ?? null, outcome?.safetyCause ?? null, selected.preview.episodeIds[0],
-       ...(finalists.includes(selected)?comparisonFields(selected,finalists):[])]);
+       ...(finalists.includes(selected)?comparisonFields(selected,finalists):
+          inspected.some(i=>i.candidate===selected.candidate)?comparisonFields(selected,inspected,false):[])]);
     // Keep the same alternative eligible after a temporary import fence.
     // An unsuccessful safety observation is not candidate rejection.
     if(recovery && outcome?.reason==='import_activity_unverified')return held('stall_import_unverified');

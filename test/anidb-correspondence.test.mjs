@@ -229,6 +229,12 @@ test('distinct file identities across cold and warm pages '+n+' collision='+coll
    assert.equal(packGrade(preview),collision?2:calls===n?6:5);
    assert.equal(packDecision(a,b)[0]>0,collision);
    assert.equal(chooseReleaseProposal([a,b]).selection.candidate.guid,collision?'two':'one');
+   if(n===26&&!collision&&calls===n){
+     const higher={...b,candidate:{...b.candidate,title:'[Two] Example Complete [1440p]',seeders:9}};
+     assert.equal(packDecision(a,higher)[1],'resolution');
+     assert.equal(chooseReleaseProposal([a,higher]).selection.candidate.guid,'two');
+     assert.equal(chooseReleaseProposal([higher,a]).selection.candidate.guid,'two');
+   }
  }
  assert.equal(calls,n);
 });

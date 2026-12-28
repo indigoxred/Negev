@@ -2091,3 +2091,21 @@ test('metadata readiness resumes the exact late finalist through fresh checks ac
   assert.equal(submitted.length,2);
   assert.ok(!inspected.includes('candidate-6'));
 });
+
+test('an Auto single keeps its actual attempt and comparable inspected alternative only',async()=>{
+ for(const same of ['different','same hash','other coverage']){
+   const receipts=[];
+   const run=createAcquisitionRequestProcessor({readRequest:()=>request,preferShokoPreview:true,
+     discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,
+       items:[1,2].map(n=>({...candidate(n),title:'[Team'+n+'] Example - 01 [1080p]',seeders:13-n}))}),
+     previewCandidate:async({candidate:c})=>({...preflight,episodeIds:[same==='other coverage'&&c.guid.endsWith('1')?1002:1001],
+       torrentHash:(same==='same hash'?'a':c.guid.at(-1)).repeat(40),shokoPreview:c.guid.endsWith('1')?'uncertain':'exact'}),
+     recordDecision:d=>receipts.push(d),loadDetail:async()=>detail,
+     submitCandidate:async()=>({state:'stopped_observed',attemptId:61})});
+   assertAttempt(await run({requestId:4}),61);
+   const fields=receipts.find(d=>d.stage==='submit').details;
+   assert.equal(fields[1],61);
+   assert.equal(fields[9],11);
+   assert.equal(fields[15],same==='different'?12:undefined);
+ }
+});

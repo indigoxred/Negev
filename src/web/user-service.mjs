@@ -16,7 +16,7 @@ import { createBonusOwnershipReader } from '../acquisition/bonus-ownership.mjs';
 import { cachedRegularCoverage } from './card-coverage.mjs';
 import { createReleasePreviews } from '../requests/release-previews.mjs';
 import { createReleaseWake, observedReleaseEpisodes } from '../acquisition/release-wake.mjs';
-import { createReleaseSelection } from '../acquisition/release-selection.mjs';
+import { createReleaseSelection, comparisonFields } from '../acquisition/release-selection.mjs';
 import { hasFutureOnlyConsent, needsFutureOnlyReconfirmation } from '../acquisition/release-control.mjs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -766,6 +766,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         ? candidateChecks.get({ request, candidate }) : null;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const calls=[0,0];
+      const startedAt=performance.now();
       const previewStats=measurePredictions(offlineCache);
       const counted=i=>(...args)=>{calls[i]++;return fetchImpl(...args);};
       const reportInspection = (result, cacheHit) => {
@@ -774,7 +775,10 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
               result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop,
-              result.episodeIds?.length===1?result.episodeIds[0]:0,...calls,...previewStats.counts] });
+              result.episodeIds?.length===1?result.episodeIds[0]:0,...calls,...previewStats.counts,
+              ...(result.state==='preflight'?[...comparisonFields({candidate,preview:result},[]).slice(1),
+                result.shokoPreview==='exact'?1:result.shokoPreview==='uncertain'?2:0,
+                Math.round(performance.now()-startedAt)]:[])] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
       if (saved && (!includeFileListing || saved.state === 'preflight')) {
