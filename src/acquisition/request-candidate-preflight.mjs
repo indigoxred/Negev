@@ -162,6 +162,9 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   if (hasBroadMatch) sourceQuery = candidate.broadSourceQuery;
   const progress=(step,id)=>{try{onCourProgress?.(step,id);}catch{/* Diagnostic only. */}};
   if(continuous)progress(1);
+  const numbering=skipDescriptor && JSON.stringify([detail.title,detail.format,detail.episodeCount,aliases,
+    detail.episodes.map(e=>[e.id,e.type,e.number,e.title,e.airDate])]);
+  if(skipDescriptor && candidate.infoHash && skipDescriptor(null,numbering))return held('single_already_owned');
   let prepared;
   let searchQuery = sourceQuery;
   try { prepared = await prepare({ query: sourceQuery, candidate }); }
@@ -185,9 +188,6 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
   if(skipDescriptor && prepared.files?.length===1){
-    // Capture this read, not a later version obtained after a slow prediction.
-    const numbering=JSON.stringify([detail.title,detail.format,detail.episodeCount,aliases,
-      detail.episodes.map(e=>[e.id,e.type,e.number,e.title,e.airDate])]);
     if(skipDescriptor(prepared,numbering))return held('single_already_owned');
   }
   if(continuous)progress(2);

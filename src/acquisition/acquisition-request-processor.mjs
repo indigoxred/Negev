@@ -505,7 +505,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return createHash('sha256').update(JSON.stringify([
         'metadata-v2',requestId,request.anidbId,phase,id,missingIds.slice().sort((a,b)=>a-b),
         [...currentById].map(([key,c])=>[key,c.title,c.size,assessRelease(c).supplyTier,
-          peers.indexOf(c.seeders),c.targetedEpisode,c.targetEpisodeId])
+          peers.indexOf(c.seeders),c.targetedEpisode,c.targetEpisodeId,...(c.infoHash?[c.infoHash]:[])])
       ])).digest('hex');
     };
     let recheck;

@@ -39,6 +39,7 @@ const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stri
   [...request.episodeIds].sort((a, b) => a - b), candidate.indexerId,
   request.title, candidate.guid, candidate.title, candidate.size,
   candidate.sourceQuery, candidate.targetEpisodeId,
+  ...(candidate.infoHash ? [candidate.infoHash] : []),
   ...(request.linkedExtraWork ? [request.packOwnedEpisodeIds ?? []] : []),
   ...(candidate.broadSourceQuery === undefined ? [] : [candidate.broadSourceQuery]),
 ])).digest('hex');
@@ -105,11 +106,12 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     generations.set(id,++serial);
   }
   // Separate from reusable previews. This one-hour memo cannot authorize
-  // selection. Re-read the descriptor and current claim on every use.
+  // selection. Only an identical advertised and previously verified hash
+  // can avoid a new descriptor. The caller always checks live ownership.
   const singleKey=(request,candidate,hash,file,numbering)=>createHash('sha256').update(JSON.stringify([
     'single-target-v2',numbering,titleEvidenceRevision,mappingContextRevision,
     keyFor({request,candidate:{...candidate,sourceQuery:null,targetEpisodeId:null,broadSourceQuery:null}}),
-    hash.toLowerCase(),file.name,file.size
+    hash.toLowerCase(),...(candidate.infoHash===hash.toLowerCase()?[]:[file.name,file.size])
   ])).digest('hex');
   return {
     generation,
@@ -127,9 +129,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     },
     singleTarget({request,candidate,prepared,numbering}){
       if(!numbering)return;
-      if(prepared.files?.length!==1||!prepared.expected?.hash)return;
+      if(prepared && (prepared.files?.length!==1||!prepared.expected?.hash))return;
+      const hash=prepared?.expected.hash??candidate.infoHash;
+      if(typeof hash!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash))return;
       const ms=now();
-      const row=get.get(singleKey(request,candidate,prepared.expected.hash,prepared.files[0],numbering),ms);
+      const row=get.get(singleKey(request,candidate,hash,prepared?.files[0],numbering),ms);
       if(!row||row.checked_ms>ms)return;
       const id=JSON.parse(row.result_json).single;
       if(Number.isSafeInteger(id)&&request.episodeIds.includes(id))return id;

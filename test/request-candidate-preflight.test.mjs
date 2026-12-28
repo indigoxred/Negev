@@ -1747,3 +1747,40 @@ test('exact single mapping skips predictions only under a current claim',async()
   assert.deepEqual((await run()).episodeIds,[1002]);
  }finally{cache.close()}
 });
+
+test('claimed immutable singles survive restart without repeated metainfo, changed scope still inspects',async t=>{
+ const {openCandidateCheckCache}=await import('../src/acquisition/candidate-check-cache.mjs');
+ const {searchReleaseCandidates}=await import('../src/acquisition/prowlarr-search.mjs');
+ const {mkdtemp,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const dir=await mkdtemp(join(tmpdir(),'owned-preview-')),path=join(dir,'checks.sqlite');
+ let now=100,cache=openCandidateCheckCache(path,{now:()=>now});
+ t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true})});
+ const items=Array.from({length:14},(_,i)=>({...candidate,guid:'team-'+i,protocol:'torrent',
+   seeders:9,infoHash:(i+10).toString(16).padStart(40,'A')}));
+ const listings=async()=> (await searchReleaseCandidates({query:'Example',indexerIds:[7],baseUrl:'http://prowlarr.internal:9696',
+   apiKey:'synthetic',includeProxyUrl:true,fetchImpl:async()=>Response.json(items)})).items;
+ let owned=true,reads=0,extensions=0,current=detail;
+ async function run(offer){
+   let numbering;
+   const result=await previewRequestCandidate({requestId:4,candidate:offer,readRequest:()=>request,
+    loadDetail:async()=>current,prepare:async()=>{reads++;return {...prepared,expected:{hash:items.find(r=>r.guid===offer.guid)?.infoHash.toLowerCase()??prepared.expected.hash}}},
+    skipDescriptor:(prepared,stamp)=>{numbering=stamp;return cache.singleTarget({request,candidate:offer,prepared,numbering})===1001&&owned},
+    readVideoExtensions:async()=>{extensions++;return {state:'extensions',values:['.mkv']}},
+    offlineLookup:async()=>({status:204})});
+   if(result.state==='preflight')cache.rememberSingle({request,candidate:offer,result,numbering});
+   return result;
+ }
+ for(const offer of await listings())assert.equal((await run(offer)).state,'preflight');
+ assert.equal(reads,14);
+ cache.close();cache=openCandidateCheckCache(path,{now:()=>now});
+ now+=1800000;
+ for(const offer of (await listings()).reverse())assert.equal((await run(offer)).reason,'single_already_owned');
+ assert.equal(extensions,14);assert.equal(reads,14);
+ const [offer]=await listings();
+ owned=false;assert.equal((await run(offer)).state,'preflight');owned=true;
+ current={...detail,episodes:detail.episodes.map(e=>({...e,number:3-e.number}))};
+ assert.deepEqual((await run(offer)).episodeIds,[1002]);current=detail;
+ for(const infoHash of [undefined,'b'.repeat(40),'malformed'])await run({...offer,infoHash});
+ assert.equal(reads,19);
+ cache.invalidateTitle(42);await run(offer);assert.equal(reads,20);
+});
