@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {openRequestLedger} from '../src/requests/request-ledger.mjs';
+import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
+import {openReleaseFeedLedger} from '../src/acquisition/release-feed-ledger.mjs';
+import {createReleaseWake,observedReleaseEpisodes} from '../src/acquisition/release-wake.mjs';
+import {pollAiringWatches} from '../src/requests/airing-watch-poll.mjs';
+import {openHydrationLedger} from '../src/catalogue/hydration-ledger.mjs';
+import {createCatalogueHydrator} from '../src/catalogue/catalogue-hydrator.mjs';
+
+for(const label of ['Part 2 - 02','Season 2 - 02v2','S02 - 02','- 02 [2026-01-02]','S02E02','2nd Season - 02','- 02 + 03']){
+ test('feed to catalogue ownership '+label,async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'negev-wake-'));
+  const db=path.join(root,'test.sqlite'),ledger=openRequestLedger(db);
+  const pending=openAcquisitionRequestQueue(db),claims=openHydrationLedger(db);
+  let reads=0,refreshes=0,hydrations=0,work;
+  const now=()=>Date.parse('2026-02-20T10:00:00Z');
+  const loadDetail=async()=>({state:'details',page:1,nextPage:null,anidbId:42,title:'Example Anime',kind:'series',airDate:'2026-01-01',endDate:null,
+   episodeCount:12,restricted:false,complete:true,total:1+refreshes,episodes:[{id:1001,number:1,type:'Episode',title:'Regular',airDate:'2026-01-01'},
+    ...(refreshes?[{id:1002,number:2,type:'Episode',title:'Regular',airDate:'2026-02-01'}]:[])]});
+  const hydrator=createCatalogueHydrator({now,ledger:claims,isKnownTitle:async()=>true,loadDetail,
+    requestHydration:async()=>{refreshes++;return {state:'queued'}}});
+  const wake=createReleaseWake({wakeRequest:()=>{},pause:async()=>{},
+   pollWatch:(requestId,{releaseTitles})=>pollAiringWatches({ledger,requestId,today:'2026-02-20',intervalMs:0,nowMs:now(),
+     expectedEpisodeNumbers:observedReleaseEpisodes(releaseTitles),hydrateMetadata:args=>{hydrations++;return hydrator.load(args)},
+     loadDetail:args=>{reads++;return loadDetail(args)}})});
+  const feed=openReleaseFeedLedger(db,{onWake:(id,notice)=>{work=wake(id,notice)}});
+  t.after(async()=>{await wake.close();feed.close();claims.close();pending.close();ledger.close();await rm(root,{recursive:true,force:true})});
+  const {requestId}=ledger.submit({requesterId:1,requestKey:'feed-test',nowMs:1,intent:{state:'ready',title:'Example Anime',anidbId:42,kind:'series',monitorFuture:true,episodeIds:[1001]}});
+  feed.accept({indexerId:5,items:[],nowMs:now()-1000});
+  const item={guid:'https://example.org/2',title:'[Team] Example Anime '+label+' [1080p]',publishedMs:now()-500,indexerId:5};
+  const accepted=feed.accept({indexerId:5,items:[item],nowMs:now()});
+  assert.equal(accepted.wokenRequests,1,JSON.stringify(accepted));
+  await work;
+  const pair=label.includes('+');
+  assert.deepEqual([reads,hydrations,refreshes],pair?[1,0,0]:[2,2,1]);
+  assert.deepEqual(ledger.getRequest(requestId).episodeIds,pair?[1001]:[1001,1002]);
+  assert.equal(feed.accept({indexerId:5,items:[item],nowMs:now()+1}).wokenRequests,0);
+ });
+}
+test('no coordinate from mixed episodes, seasons, batches or standalone dates',()=>{
+ for(const label of ['- 02 + 03','- 02 & 03','- 02-03','- 02,03','- 02 ~ 03','Season 1 S02E02','S02E02-E03','- 02 [Batch]','- 2026-01-02','- 02 [E03]']){
+  assert.deepEqual(observedReleaseEpisodes(['Example '+label]),[],label);
+ }
+});
+
