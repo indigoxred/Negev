@@ -113,9 +113,43 @@ async function fixture({ detailedPage = false, densePage = false,
   return { config, calls };
 }
 
-test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness',async()=>{
+for(const alternate of [[false,true],[true,false],[true,true]]){
+  test('scalar presentation must agree on both exact reads '+alternate,async()=>{
+    const {config}=await fixture();
+    let reads=0;
+    const service=createPlexAvailabilityService({...config,guidProbe:true,fetchImpl:async url=>{
+      const response=await config.fetchImpl(url);
+      if(url.pathname!=='/library/metadata/500'||!alternate[reads++])return response;
+      return Response.json(JSON.parse((await response.text()).replace('/episode/e555','/episode/e556')));
+    }});
+    try{
+      const result=await service.observeTarget({anidbId:42,episodeId:1001,kind:'series'},undefined,{includeProof:true});
+      assert.equal(reads,2);
+      if(alternate.every(Boolean))assert.equal(result.proof?.presentation,'alternate_card');
+      else assert.notEqual(result.state,'available');
+    }finally{service.close()}
+  });
+}
+
+for(const renewalFirst of [true,false,'unavailable','secondMove','changedGuid'])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+renewalFirst,async()=>{
   const {config}=await fixture();
-  let time=100;
+  let time=100,reads=0;
+  const fetch=config.fetchImpl;
+  config.fetchImpl=async url=>{
+    if(time>60000 && url.pathname==='/library/metadata/500' && ++reads===2){
+      if(renewalFirst==='changedGuid'){
+        const response=await fetch(url);
+        return Response.json(JSON.parse((await response.text()).replace('/episode/e555','/episode/e556')));
+      }
+      if(renewalFirst==='unavailable')return new Response(null,{status:503});
+      if(renewalFirst==='secondMove'){
+        const file=path.join(config.shokoMount.localRoot,'Anime','one.mkv');
+        await (await import('node:fs/promises')).rename(file,file+'.moved');
+        await writeFile(file,'third');
+      }
+    }
+    return fetch(url);
+  };
   const service=createPlexAvailabilityService({...config,guidProbe:true,now:()=>time++});
   const files=openFileProofLedger(config.dbPath,{positiveLifetimeMs:3600000,now:()=>time});
   const queue=openDirectAvailabilityQueue(config.dbPath);
@@ -134,13 +168,44 @@ test('acquisition recheck preserves only an independently revalidated move of th
     assert.equal(files.getCurrent(target).state,'available');
     const file=path.join(config.shokoMount.localRoot,'Anime','one.mkv');
     const {rename}=await import('node:fs/promises');
-    await rename(file,file+'.old');
-    await writeFile(file,'video');
-    const moved=await observe();
-    assert.equal(files.getCurrent(target).state,'available');
-    assert.equal(queue.getStatus({...target,nowMs:time}).state,'available');
-    assert.equal(moved.state,'available');
-    assert.notEqual(moved.proof.storageKey,proof.storageKey);
+    const {DatabaseSync}=await import('node:sqlite');
+    const {physicalRenewal}=await import('../src/availability/physical-renewal.mjs');
+    const db=new DatabaseSync(config.dbPath);
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS shoko_inventory_pairs(file_id,anidb_id,episode_id); CREATE TABLE IF NOT EXISTS file_backfill_priority(file_id INTEGER PRIMARY KEY)');
+      const tick=physicalRenewal({db,plex:config,now:()=>time,invalidate:()=>assert.fail('unexpected withdrawal')});
+      await tick(); // Establish a healthy singleton mount before movement.
+      await rename(file,file+'.old');
+      await writeFile(file,'video');
+      time+=60000;
+      if(renewalFirst){
+        await tick();
+        const renewal=queue.claimNext({nowMs:time++});
+        assert.equal(renewal.state,'claimed');
+        assert.equal(renewal.target.episodeId,target.episodeId);
+        const refreshed=await service.observeTarget(target,undefined,{includeProof:true});
+        if(typeof renewalFirst==='string'){
+          assert.equal(reads,2);
+          assert.notEqual(refreshed.state,'available');
+          assert.notEqual(files.getCurrent(target)?.state,'available');
+          return;
+        }
+        const first=queue.recordResult({claim:renewal,state:'available',proof:refreshed.proof,checkedMs:time++});
+        assert.equal(first.reason,'source_generation_changed',JSON.stringify(first));
+        assert.equal(files.getCurrent(target).state,'available');
+        const retry=queue.claimNext({nowMs:time+=20000});
+        const confirmed=await service.observeTarget(target,undefined,{includeProof:true});
+        assert.equal(queue.recordResult({claim:retry,state:'available',proof:confirmed.proof,checkedMs:time++}).state,'recorded');
+      }
+      const moved=await observe();
+      time+=60000;
+      await tick();
+      assert.equal(db.prepare('SELECT count(*) n FROM physical_pending').get().n,0);
+      assert.equal(files.getCurrent(target).state,'available');
+      assert.equal(queue.getStatus({...target,nowMs:time}).state,'available');
+      assert.equal(moved.state,'available');
+      assert.notEqual(moved.proof.storageKey,proof.storageKey);
+    }finally{db.close()}
   }finally{files.close();queue.close();service.close()}
 });
 

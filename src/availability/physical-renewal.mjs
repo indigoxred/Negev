@@ -13,7 +13,18 @@ export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
     CREATE TABLE IF NOT EXISTS physical_pending(file_id INTEGER PRIMARY KEY,proof_row INTEGER,stamp TEXT,
       first_ms INTEGER,reason TEXT,withdrawn INTEGER,next_ms INTEGER)`);
   const coverage=coverageRecorder(db);
-  let busy=false;
+  let busy=false,renew;
+  // Only the direct observer can re-index an exact scalar relocation and
+  // preserve both witnesses in one pass. Advance its ordinary due slot,
+  // without claiming work or changing evidence, leases or failure deadlines.
+  function nominate(row,file){
+    if(!renew && db.prepare('PRAGMA table_info(direct_availability_targets)').all().some(c=>c.name==='proof_components_json')){
+      renew=db.prepare(`UPDATE direct_availability_targets SET due_ms=0,priority=1
+        WHERE anidb_id=? AND episode_id=? AND state='available' AND proof_components_json IS NULL AND proof_presentation IS NULL AND proof_file_id=?
+          AND proof_library_id=? AND proof_rating_key=? AND proof_part_id=?`);
+    }
+    return renew?.run(row.anidb_id,row.episode_id,file,row.library_id,row.rating_key,row.part_id).changes===1;
+  }
   const run=async()=>{
     if(busy)return;
     busy=true;
@@ -120,10 +131,14 @@ export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
           const scope=JSON.stringify([library,mount.appRoot,mount.localRoot,c.plex_path,c.candidate_key]);
           const isolated=()=>!peers(library,mount,c).length;
           const unchanged=()=>JSON.stringify(lookup())===JSON.stringify(c)&&JSON.stringify(find.get(row.rid))===JSON.stringify(row);
-          let reason;
+          let reason,refresh=false;
           try{
             const s=await check(path,{bigint:true});
-            if(!s.isFile()||[s.dev,s.ino,s.size].join(':')!==c.candidate_key)reason='changed';
+            if(!s.isFile()||[s.dev,s.ino,s.size].join(':')!==c.candidate_key){
+              reason='changed';
+              refresh=s.isFile() && !row.components_json && row.presentation!=='alternate_card' && row.file_id===file &&
+                s.size>0 && String(s.size)===c.candidate_key.split(':')[2];
+            }
           }catch(error){
             if(error.code!=='ENOENT')return ['EACCES','EPERM'].includes(error.code)?'permissionDenied':'inaccessible';
             reason='missing';
@@ -198,7 +213,13 @@ export function physicalRenewal({db,plex,now,invalidate,inspect=stat}){
                 invalidate(file,at);
                 withdrawals++;
               }
-              db.prepare('INSERT OR REPLACE INTO physical_pending VALUES(?,?,?,?,?,?,?)')
+              if(refresh && (repeat || !nominate(row,file))){
+                // Nominate before withdrawal and requeue if verification
+                // missed its turn. Only a fresh observer can grant proof.
+                wake.run(file);
+              }
+              if(refresh && repeat)forget.run(file);
+              else db.prepare('INSERT OR REPLACE INTO physical_pending VALUES(?,?,?,?,?,?,?)')
                 .run(file,row.rid,stamp,at,reason,repeat?1:0,at+10000);
             }
             db.exec('COMMIT');
