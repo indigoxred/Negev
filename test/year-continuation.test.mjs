@@ -425,10 +425,10 @@ for(const params of [['14-23'],['S01E14-E23'],['01-23','',1,23],['S02E01-E10','S
  });
 }
 
-for(const relation of ['same setting','Prequel'])for(const last of ['S01E10','Season 1 - 10','2 - 10']){
-test('a literal sequel number cannot be dropped by '+last+' with '+relation, async t=>{
- const root='Example: Night Runners',title=root+' 2',prefix='[Team] Example - Night Runners ';
- const files=ids.map((_,i)=>prefix+(i===9?last:'2 - 0'+(i+1))+' [1080p NF WEB-DL HEVC EAC3][MultiSub].mkv');
+for(const qualifier of ['2','II','III','Next','Returns','2 Beyond'])for(const relation of ['same setting','Prequel'])for(const last of ['S01E10','Season 1 - 10','2 - 10']){
+test('a literal sequel number cannot be dropped by '+last+' with '+relation+' '+qualifier, async t=>{
+ const root='Example: Night Runners',title=root+' '+qualifier,prefix='[Team] Example - Night Runners ';
+ const files=ids.map((_,i)=>prefix+(i===9&&last!=='2 - 10'?last:qualifier+' - '+String(i+1).padStart(2,'0'))+' [1080p NF WEB-DL HEVC EAC3][MultiSub].mkv');
  const ok=last==='2 - 10';
  const x=await stoppedPack(t,{anidbId:19419,episodeIds:ids,count:10,selected:[],reserve:false,fileNames:files,priorityFailure:'none'});
  const candidate={...x.candidate,title:'[Team] '+title+' - 01 ~ 10 [1080p NF WEB-DL HEVC EAC3][MultiSub] [BATCH]',size:1000,seeders:16};
