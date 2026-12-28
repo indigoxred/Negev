@@ -1,4 +1,4 @@
-import {requestHasPendingAcquisition, requestNeedsReleaseChoice} from './request-progress-text.mjs';
+import {needsProgressReview, requestHasPendingAcquisition, requestNeedsReleaseChoice} from './request-progress-text.mjs';
 export function matchesRequest(item,filter){
   if(!filter)return true;
   const {query,mode,stage}=filter;
@@ -15,7 +15,7 @@ export function matchesRequest(item,filter){
     case 'ready':return !cancelled&&ready;
     case 'selection':return !cancelled&&requestNeedsReleaseChoice(item);
     case 'registration':return !cancelled&&p.state==='import_identity_waiting';
-    case 'attention':return !cancelled&&(p.reviewRequired||p.state==='review_needed');
+    case 'attention':return !cancelled&&!ready&&(p.reviewRequired||needsProgressReview(p));
     case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
     case 'processing':return !cancelled&&!ready&&(/private|import|identif|identity/.test(p.state)||p.completionChecking);
     case 'pending':return requestHasPendingAcquisition(item);
