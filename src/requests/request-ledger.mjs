@@ -234,9 +234,11 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     LEFT JOIN rss_watch_timing wt ON wt.request_id=r.id
     WHERE r.id>? AND r.monitor_future=1 AND r.watch_closed=0 AND
       r.cancelled_ms IS NULL AND COALESCE(wt.next_metadata_ms,0)<=?
+      AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=r.id AND m.paused=1)
     ORDER BY r.id LIMIT ?`);
   const exactActiveAiring = db.prepare(`SELECT id,anidb_id,requester_id FROM requests
-    WHERE id=? AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL`);
+    WHERE id=? AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL
+      AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=requests.id AND m.paused=1)`);
   const recordWatchTiming = db.prepare(`INSERT INTO rss_watch_timing
     (request_id,next_metadata_ms,feed_interval_ms) VALUES (?,?,?)
     ON CONFLICT(request_id) DO UPDATE SET

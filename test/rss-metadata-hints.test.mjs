@@ -51,3 +51,38 @@ test('no coordinate from mixed episodes, seasons, batches or standalone dates',(
 test('only full checksum tags are neutral metadata',()=>{
  assert.deepEqual(observedReleaseEpisodes(['[SubsPlease] Meitantei Precure! - 46 (1080p) [E8FE09EB].mkv','[Erai-raws] Hotaru no Yomeiri - 11 [720p CR WEB-DL AVC AAC][MultiSub][E3A3F0F3]']),[46,11]);
 });
+
+for(const moment of ['retry delay','metadata read','wrong owner']){
+ test('pausing during '+moment+' preserves existing requests across reopen',async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'negev-paused-'));
+  const db=path.join(dir,'state.sqlite');
+  let ledger=openRequestLedger(db);
+  t.after(async()=>{ledger.close();await rm(dir,{recursive:true,force:true})});
+  const {requestId}=ledger.submit({requesterId:7,requestKey:'pause-check',nowMs:1,
+    intent:{state:'ready',title:'Example Anime',anidbId:42,kind:'series',monitorFuture:true,episodeIds:[1001]}});
+  const control={requestId,requesterId:7,revision:0,action:'pause',today:'2026-02-20'};
+  let reads=0,calls=0,delays=0,wakes=0;
+  const wake=createReleaseWake({wakeRequest:()=>wakes++,pause:async()=>{
+   if(delays++===0 && moment!=='metadata read')assert.equal(ledger.setMonitoring({...control,requesterId:moment==='wrong owner'?8:7}).state,moment==='wrong owner'?'held':'paused');
+  },pollWatch:id=>pollAiringWatches({ledger,requestId:id,today:control.today,expectedEpisodeNumbers:[2],intervalMs:0,
+    loadDetail:async()=>{
+      if(++reads===1&&moment==='metadata read')assert.equal(ledger.setMonitoring(control).state,'paused');
+      return {state:'details',anidbId:42,kind:'series',complete:true,total:1,restricted:false,episodes:[{id:1001,number:1,type:'Episode'}]};
+    },hydrateMetadata:async()=>calls++})});
+  await wake(requestId,{releaseTitles:['Example Anime - 02']});await wake.close();
+  ledger.close();ledger=openRequestLedger(db);
+  const wrong=moment==='wrong owner';
+  assert.deepEqual(ledger.getRequest(requestId).episodeIds,[1001]);
+  assert.equal(ledger.listActiveAirings({requestId}).length,Number(wrong));
+  assert.equal(ledger.listActiveAirings().length,Number(wrong));
+  assert.deepEqual([reads,calls],wrong?[3,3]:[1,moment==='metadata read'?0:1]);
+  assert.equal(wakes,wrong?4:moment==='metadata read'?1:2);
+  if(!wrong){
+    assert.equal(ledger.setMonitoring({...control,revision:1,action:'resume'}).state,'watching');
+    assert.equal(ledger.listActiveAirings({requestId}).length,1);
+    assert.equal(ledger.monitoring(requestId).cutoff,control.today);
+    assert.equal(ledger.setMonitoring({...control,revision:2,action:'catch-up'}).state,'watching');
+    assert.equal(ledger.monitoring(requestId).cutoff,null);
+  }
+ });
+}

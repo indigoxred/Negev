@@ -668,3 +668,49 @@ test('mixed 17-save burst limits repeat search gaps without starving fresh saves
  assert.ok(result.worst<=600 && result.total<=1264);
  assert.ok(result.expired<=5 && Math.max(...result.metadata)<=500);
 });
+
+for(const priority of [false,true])test('detached rejection cools its own scope while media and fresh saves progress '+priority,async()=>{
+ const timer=clock(),times=[],media=[],other=[];
+ let time=0;
+ const pipeline={initialize:async()=>({state:'reconciled'}),close:async()=>{},
+  listMetadataRetries:()=>priority?[{requestId:7,nextDueMs:1}]:[],
+  tickRequests:async({priorityRequestId:id}={})=>{
+   if(id===8){other.push(time);return {state:'processed'}}
+   if(priority?id===7:id===undefined){times.push(time);throw Error('unavailable')}
+   return {state:'held',reason:'ordinary_hold'};
+  },
+  tickStarts:async()=>{media.push('start')},tickCompletions:async()=>{media.push('completion')}};
+ const scheduler=createPipelineScheduler({pipeline,requestSlots:2,now:()=>time,setTimer:timer.setTimer,clearTimer:timer.clearTimer});
+ const step=async()=>{time+=timer.delays()[0];await timer.advance();await new Promise(r=>setImmediate(r))};
+ try{
+  await scheduler.start();
+  while(!times.length&&time<90000)await step();
+  scheduler.wakeRequest(8);
+  while(time<400000)await step();
+  assert.equal(times.length,2,JSON.stringify(times));
+  assert.ok(times[1]-times[0]>=300000);
+  assert.ok(other.length===1&&other[0]<times[1]);
+  assert.ok(media.includes('completion')&&media.includes('start'));
+ }finally{await scheduler.stop()}
+});
+test('late exception cannot overwrite the newer detached slot and a failed wake is retained',async()=>{
+ const timer=clock(),attempts=[];
+ let time=0,reject;
+ const pipeline={initialize:async()=>({state:'reconciled'}),close:async()=>{},
+  tickStarts:async()=>{},tickCompletions:async()=>{},
+  tickRequests:async({priorityRequestId:id}={})=>{
+    if(id)attempts.push(id);
+    if(id===7&&attempts.length===1)return new Promise((_,fail)=>reject=fail);
+    return {state:'processed'};
+  }};
+ const scheduler=createPipelineScheduler({pipeline,requestSlots:2,now:()=>time,setTimer:timer.setTimer,clearTimer:timer.clearTimer});
+ const step=async()=>{time+=timer.delays()[0];await timer.advance();await new Promise(r=>setImmediate(r))};
+ try{
+  await scheduler.start();scheduler.wakeRequest(7);await step();scheduler.wakeRequest(8);
+  while(attempts.length<2&&time<90000)await step();
+  reject(Error('delayed'));await new Promise(r=>setImmediate(r));
+  assert.equal(scheduler.getStatus().requestLane.lastResult,'processed');
+  while(time<450000)await step();
+  assert.deepEqual(attempts,[7,8,7]);
+ }finally{await scheduler.stop()}
+});

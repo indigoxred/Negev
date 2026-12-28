@@ -1083,3 +1083,57 @@ test('Auto learns only from completed, available releases, using saved policy fo
    }
   }finally{db.close();ledger.close();}
  }));
+import {matchesSubscription} from '../src/acquisition/preferred-release.mjs';
+import {releaseFacts} from '../src/web/public/release-choice-fields.mjs';
+for (const mode of ['atomic','resume','mixed','strict','wrong','unknown','redacted']){
+ test('production prepared Auto release learning '+mode,async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'negev-auto-label-'));
+  const dbPath=path.join(dir,'state.sqlite'),requests=openRequestLedger(dbPath);
+  let ledger=openAcquisitionLedger(dbPath);
+  try {
+   const {requestId}=requests.submit({requesterId:1,requestKey:'auto-prepare',nowMs:100,
+    intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:true,episodeIds:[1001,1002]}});
+   if(['strict','wrong'].includes(mode))assert.equal(requests.updateReleasePreference(requestId,0,
+     {group:'TeamA',strict:true,audio:'japanese',resolution:1080,knownEpisodeIds:[1001,1002],createdMs:105},105).state,'updated');
+   for(let n=1;n<=2;n++){
+    const time=n*1000,hash=String(n).repeat(40),episodeIds=[1000+n];
+    const suffix=mode==='unknown'?'':(mode==='wrong'||(n===2&&mode==='mixed'))?'-TeamB':'-TeamA';
+    const title='Example Anime S01E0'+n+' 1080p WEB-DL [MultiSub][EN][JA]'+suffix+'.mkv'+(mode==='redacted'?' https://example.invalid/token':'');
+    const input={requestId,candidate:{indexerId:5,guid:'episode-'+n,title},episodeIds,
+      evidencePolicy:'first_time_permissive',nowMs:time};
+    const plannedFiles=[{name:'episode'+n+'.mkv',episodeIds,size:123}];
+    if(mode==='resume')assert.equal(ledger.reserve(input).state,'reserved');
+    const claim=ledger.reserve({...input,claimPreparedTorrent:true,preparedHash:hash,plannedFiles,nowMs:time+1});
+    if(mode==='wrong'&&claim.state==='held'){assert.equal(claim.reason,'release_choice_changed');return}
+    assert.ok(claim.attemptId,JSON.stringify(claim));
+    const {attemptId}=claim;
+    ledger.bindPreparedTorrent({attemptId,candidate:input.candidate,hash,nowMs:time+2});
+    ledger.recordFilePlan({attemptId,hash,plannedFiles,nowMs:time+3});
+    const delivery={hash,savePath:'/Shoko',downloadPath:''};
+    const sent=ledger.beginDispatch({attemptId,delivery,nowMs:time+4});
+    if(mode==='wrong'){assert.equal(sent.reason,'release_choice_changed');return}
+    assert.equal(sent.sendNow,true,JSON.stringify(sent));
+    ledger.recordTorrent({attemptId,hash,nowMs:time+5});
+    ledger.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:time+6});
+    assert.equal(ledger.recordNativeCompletion(attemptId,delivery,time+7).state,'download_complete');
+   }
+   ledger.close();ledger=openAcquisitionLedger(dbPath);
+   assert.equal(ledger.suggestedSubscription(requestId,()=>false),null);
+   const profile=ledger.suggestedSubscription(requestId,()=>true);
+   assert.deepEqual(profile,['mixed','unknown','redacted'].includes(mode)?null:{group:'TeamA',audio:'japanese',resolution:1080});
+   if(mode==='redacted'){
+    const db=new DatabaseSync(dbPath);try{assert.equal(db.prepare('SELECT count(*) n FROM acquisition_release_labels').get().n,0)}finally{db.close()}
+   }
+  }finally{ledger.close();requests.close();await rm(dir,{recursive:true,force:true})}
+ });
+}
+
+test('technical fields cannot supply a subscription group',()=>{
+ for(const tag of ['MultiSub','EAC3','AMZN WEB-DL','E-AC-3','EAC3 2.0','Multi-Subs','CR','3F8843CF','ADN WEBRip','JPN AAC2.0','MultiSub][EN][JA','10-bit','JP','Multiple Subtitles','Subbed','Dolby Atmos','VOSTFR','EN-US','JA']){
+  const title='Example Anime S01E03 1080p WEB-DL ['+tag+']';
+  assert.equal(releaseFacts(title).group,null,tag);
+  assert.equal(releaseFacts(title+'-TeamA.mkv').group,'TeamA',tag);
+  assert.equal(releaseFacts('[SubsPlease] '+title).group,'SubsPlease');
+  assert.equal(matchesSubscription({title:title+'-TeamC.mkv'},{strict:true,group:tag,resolution:1080}),false);
+ }
+});
