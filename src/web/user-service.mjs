@@ -778,10 +778,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return seasonEvidence(candidate,{ ...saved, cacheHit: true },offlineCache);
       }
       const providerScope = offlineCache ?? {};
-      let conflict;
+      let conflict,numbering;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
-        skipDescriptor: isOwnedSingle && !scope && !request.preview ? prepared=>{
-          const id=candidateChecks.singleTarget({request,candidate,prepared});
+        skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{
+          numbering=stamp;
+          const id=candidateChecks.singleTarget({request,candidate,prepared,numbering});
           return id!==undefined && isOwnedSingle(id);
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
@@ -813,7 +814,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           outcome:'preview_coordinate_conflict',details:conflict}); } catch { /* Diagnostic only. */ }
       }
       if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
-      if(isOwnedSingle && !scope && !request.preview) candidateChecks.rememberSingle({request,candidate,result});
+      if(isOwnedSingle && !scope && !request.preview) candidateChecks.rememberSingle({request,candidate,result,numbering});
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);
     } : undefined;

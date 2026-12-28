@@ -306,15 +306,17 @@ test('single mapping hint requires unchanged scope, descriptor and unexpired evi
  const files=[{name:'Example - 01.mkv',size:1000,episodeIds:[1001]}];
  const result={state:'preflight',files,episodeIds:[1001],torrentHash};
  const prior=openCandidateCheckCache(file,{now:()=>1});
- prior.rememberSingle({request:scope,candidate,result});
+ const numbering='[[1001,1],[1002,2]]';
+ prior.rememberSingle({request:scope,candidate,result,numbering});
  prior.close();
  let ms=1801000;
  const cache=openCandidateCheckCache(file,{now:()=>ms});
  t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true})});
  const prepared={expected:{hash:torrentHash},files};
- const input={request:scope,candidate,prepared};
+ const input={request:scope,candidate,prepared,numbering};
  assert.equal(cache.singleTarget(input),1001);
- for(const changed of [{candidate:{...candidate,title:'Other'}},{candidate:{...candidate,size:1200}},
+ ms=0;assert.equal(cache.singleTarget(input),undefined);ms=1801000;
+ for(const changed of [{numbering:'[[1001,2],[1002,1]]'},{candidate:{...candidate,title:'Other'}},{candidate:{...candidate,size:1200}},
   {prepared:{...prepared,expected:{hash:'b'.repeat(40)}}},{prepared:{...prepared,files:[...files,...files]}},
   {request:{...scope,episodeIds:[1001,1002,1003]}},{request:{...scope,id:44}}])
    assert.equal(cache.singleTarget({...input,...changed}),undefined);
