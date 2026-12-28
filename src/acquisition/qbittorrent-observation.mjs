@@ -10,7 +10,7 @@ const held = (reason) => ({ state: 'held', reason });
 // Read file priorities only for a possible zero-byte pre-completion stall.
 export async function observeTorrentCompletion({
   baseUrl, sessionId, expected, fetchImpl = fetch, timeoutMs = 10_000,
-  stallSelection, onEmpty, onTransfer, requireStopped = false,
+  stallSelection, onEmpty, onTransfer, requireStopped = false, startedMs, observedMs,
 }) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid qBittorrent URL'); }
@@ -87,6 +87,17 @@ export async function observeTorrentCompletion({
     before.save_path === expected.savePath && after.save_path === expected.savePath &&
     before.auto_tmm === false && after.auto_tmm === false &&
     before.force_start === false && after.force_start === false;
+  if (sameOwner && expected.downloadPath !== undefined) {
+    // The two existing snapshots must describe one registration. qBit
+    // timestamps are in seconds, while the durable Start is in milliseconds.
+    if (before.added_on !== after.added_on) return held('torrent_changed');
+    const added=after.added_on, end=after.completion_on;
+    const start=Math.floor(startedMs/1000), now=Math.floor(observedMs/1000);
+    if (added!=null && (!Number.isSafeInteger(added) || added>start+2)) return held('torrent_changed');
+    if (before.progress===1 && after.progress===1 && before.completion_on!==end) return held('torrent_changed');
+    if (end>0 && (!Number.isSafeInteger(end) || end<added || end<start || end>now+2))
+      return held('torrent_changed');
+  }
   // After Shoko relocates completed data, qBittorrent can restart with
   // missingFiles and zero progress. Completion time survives the move.
   if (expected.downloadPath !== undefined && sameOwner && before.state === 'missingFiles' &&

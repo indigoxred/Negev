@@ -1,16 +1,18 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 function conflictingTail(tail){
+  tail=tail.replaceAll('_',' ');
   return /^\.\d/.test(tail) ||
     /\b\d{1,2}[x×]\d{1,3}\b|\b\d+(?:st|nd|rd|th)[ ._-]+(?:season|cour|part)\b/i.test(tail) ||
-    /\b(?:ncop|nced|op|ed|pv|ova|oad|special|preview|trailer|recap|batch|complete|pack)(?:\d+)?(?:v\d+)?\b/i.test(tail);
+    /\b(?:ncop|nced|op|ed|pv|sp|ova|oad|special|preview|trailer|recap|batch|complete|pack)(?:\d+)?(?:v\d+)?\b/i.test(tail);
 }
 // Only a complete short show stem followed by one explicit episode can
 // supply a hint. The caller matching a watch also compares the exact stem.
 const stemKey=text=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
 export function shortFeedEpisode(release,expected){
   const clean=release.normalize('NFKC').trim().replace(/\[[a-f0-9]{8}\]|\[(?:19|20)\d{2}-\d{2}-\d{2}\]/gi,' ');
-  const name=clean.replace(/^(?:\[[^\]]{1,80}\]\s*)+/u,'');
+  const fields=clean.replaceAll('_',' ');
+  const name=fields.replace(/[.-](?=s0*1e\d)/gi,' ').replace(/(s0*1e\d{1,4}(?:v\d+)?)\.(?=\d{3,4}p\b)/gi,'$1 ').replace(/^(?:\[[^\]]{1,80}\]\s*)+/u,'');
   const split=/^(.{1,80}?)\s+(?:[-–—]\s+|s0*1e|e(?:p(?:isode)?)?[ ._-]*)?(0*[1-9]\d{0,3})(?:v\d+)?(?=$|\s|[.\[(])/iu.exec(name);
   if(!split || conflictingTail(name.slice(split[0].length)) ||
      /^(?:480|576|720|1080|1440|2160|4320)$/.test(split[2]) &&
@@ -18,7 +20,7 @@ export function shortFeedEpisode(release,expected){
   const stem=stemKey(split[1]);
   if(!stem || stem.length>=6 || expected!==undefined && stem!==stemKey(expected) ||
      /^(?:19|20)\d{2}$/.test(split[2]))return;
-  const rest=clean.slice(0,clean.length-name.length)+' '+name.slice(split[0].length);
+  const rest=fields.slice(0,fields.length-name.length)+' '+name.slice(split[0].length);
   if(/^\s*[-–—~+&,/]\s*\d/.test(name.slice(split[0].length)) ||
      /\b(?:s(?:eason)?|part|cour|e(?:p(?:isode)?)?)[ ._-]*\d|\b\d{1,2}x\d/i.test(rest) ||
      conflictingTail(rest))return;
@@ -34,7 +36,7 @@ export function observedReleaseEpisodes(titles = []) {
         /\b(?:batch|complete|pack|special|ova|oad|recap)\b/i.test(title)) continue;
     // A date in metadata is not an episode range. Keep the episode delimiter
     // after an installment marker while removing only the qualifier number.
-    const clean=title.replace(/\[[a-f0-9]{8}\]/gi,' ').replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
+    const clean=title.replaceAll('_',' ').replace(/\[[a-f0-9]{8}\]/gi,' ').replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
     const seasons=[...clean.matchAll(/\b(?:s(?:eason)?[ ._-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
       .map(m=>Number(m[1]??m[2]));
     if(seasons.includes(0)||new Set(seasons).size>1)continue;

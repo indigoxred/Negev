@@ -575,7 +575,7 @@ export function openAcquisitionLedger(dbPath) {
     return signature(plannedFiles)===signature(intended) ? receipt : null;
   }
 
-  const findStart = db.prepare('SELECT torrent_hash,manifest_digest,status,updated_ms FROM acquisition_starts WHERE attempt_id=?');
+  const findStart = db.prepare('SELECT torrent_hash,manifest_digest,status,updated_ms,created_ms FROM acquisition_starts WHERE attempt_id=?');
   const insertStart = db.prepare(`INSERT INTO acquisition_starts
     (attempt_id,torrent_hash,manifest_digest,status,created_ms,updated_ms)
     VALUES (?,?,?,'start_unknown',?,?)`);
@@ -2261,11 +2261,11 @@ export function openAcquisitionLedger(dbPath) {
           dev: physical.dev, ino: physical.ino, mtimeNs: physical.mtimeNs } };
       } catch { return null; }
     },
-    getStart(attemptId) {
+    getStart(attemptId, includeTime=false) {
       if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');
       const row = findStart.get(attemptId);
       return row ? { status: row.status, torrentHash: row.torrent_hash,
-        manifestDigest: row.manifest_digest } : null;
+        manifestDigest: row.manifest_digest, ...(includeTime?{createdMs:row.created_ms}:{}) } : null;
     },
     suggestedSubscription(requestId,available) {
       const rows=db.prepare(`SELECT a.id,l.release_label,p.audio FROM acquisition_attempts a

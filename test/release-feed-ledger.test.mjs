@@ -195,6 +195,8 @@ test('short subscribed shows only wake on the complete leading name or a trusted
   for(const name of ['Nana World','Other Nana','Nana Part 2','Nana S02','Nana 2nd Cour','Nana II','Nana 2','1986','Other - 86','Other (1986)','らんまん'])check(name+' - 03',[]);
   for(const name of ['03.5','1080 WEB-DL','- 03 (2×04)','- 03 (2nd Season)','- 03 (2nd Cour)','- 03 - Preview'])check('Nana '+name,[]);
   for(const suffix of ['NCOP','S02E07','- E04','OVA','+ 04','PV01','[E04]'])check('Nana - 03 '+suffix,[]);
+  for(const tag of ['Nana_S02E05','BD_OVA02','1080p_NCOP01','BD_2x04','SP01'])check('Nana - 03 ['+tag+']',[]);
+  check('Nana.S01E03.1080p',[1]);check('Nana-S01E03',[1]);
   check('Nana - 03',[],'Wrong');check('Pluto - 03',[],'Team',720);
   for(const [i,name] of ['Nana','Pluto','86','らんま','星空','Nanana','K-ON!'].entries())check(name+' - 03',[i+1]);
  }finally{feed?.close();requests.close();await rm(dir,{recursive:true,force:true})}
