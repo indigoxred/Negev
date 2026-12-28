@@ -194,6 +194,33 @@ export function retainContinuation(page,pool,window,indexerId) {
     seen.add(type);
     if(seen.has('restart')&&seen.has('continuous'))break;
   }
+  // Reserve one inspection for a distinct broad range among repeated packs.
+  // No offset is inferred here. The descriptor and catalogue must prove it.
+  if(!Number.isSafeInteger(count)||count<1)return;
+  const stems=new Set(window.titles.filter(t=>typeof t==='string').map(t=>words(second.exec(t)?.[1]??t)));
+  const range=x=>{
+    const m=/^(?:\[([\w.-]+)\]\s*)?(.+?)(?:[ ._-]+s(\d{1,2}))?\s+\((\d{1,4})\s*[-~]\s*(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/i.exec(x.title);
+    if(!m||!+m[4]||+m[5]<=+m[4]||!stems.has(words(m[2]))||m[1]&&competingTag(m[1])||
+      [...m[6].matchAll(/\[([^\]]+)\]/g)].some(t=>!metadata(t[1].replace(/\bBD(?=\d{3,4}p)/ig,'BD '))))return;
+    return {key:[Number(m[3]??0),+m[4],+m[5]].join(':'),span:+m[5]-m[4]+1,season:m[3]};
+  };
+  const represented=new Set(), duplicates=[];
+  for(const i of slots){
+    const r=range(page[i]);
+    if(!r)continue;
+    if(represented.has(r.key)&&!kind(page[i]))duplicates.push(i);
+    represented.add(r.key);
+  }
+  if(!duplicates.length)return;
+  for(const x of pool){
+    if(!scoped(x))continue;
+    const r=range(x);
+    if(!r||r.season||r.span<=count||r.span>MAX_TORRENT_FILES||represented.has(r.key))continue;
+    const facts=assessRelease(x);
+    if(!facts.eligible)continue;
+    const i=duplicates.findLast(i=>assessRelease(page[i]).resolution<=facts.resolution);
+    if(i!==undefined){page[i]=x;break;}
+  }
 }
 
 function fileCoordinate(filename,hint){
