@@ -62,3 +62,78 @@ export async function verifyAbsoluteNumberingScope({ anidbId, offset,
   }
   return unknown();
 }
+
+// A split external season is usable only when the entire default order
+// joins one-to-one to complete, dated local regular rosters. A related
+// title or a side story by itself never contributes an offset.
+export async function broadcastScope({read,detail,current,offset,uniqueArc,prior,requested}){
+  const valid=n=>Number.isSafeInteger(n)&&n>0;
+  const pageSize=500;
+  const pages=async(path,total)=>{
+    const rows=[];
+    for(let page=1;page<=2;page++){
+      const data=await read(path+'&pageSize='+pageSize+'&page='+page);
+      if(!valid(data?.Total)||data.Total>1000||!Array.isArray(data.List)||
+         data.Total!==(total??data.Total)||data.List.length!==Math.min(pageSize,data.Total-rows.length))return;
+      rows.push(...data.List);
+      total=data.Total;
+      if(rows.length===total)return rows;
+    }
+  };
+  const active=(row,id)=>{
+    const options=row?.Ordering;
+    if(row?.AlternateOrderingID!==String(id)||!Array.isArray(options))return;
+    const selected=options.filter(o=>o.InUse||o.IsPreferred||o.IsDefault);
+    const [o]=selected;
+    if(selected.length===1&&o.InUse===true&&o.IsPreferred===true&&o.IsDefault===true&&o.OrderingID===String(id))return o;
+  };
+  try{
+    const aid=detail.anidbId;
+    if(!valid(aid)||!valid(prior)||!valid(offset)||!current.length||!requested?.length||requested.some(id=>!current.some(e=>e.id===id)))return false;
+    const series=await read('Series/AniDB/'+aid+'/Series');
+    const ids=series?.IDs?.TMDB?.Show;
+    if(series?.IDs?.AniDB!==aid||!Array.isArray(ids)||ids.length!==1||!valid(ids[0]))return false;
+    const id=ids[0],path='TMDB/Show/'+id;
+    const show=await read(path+'?include=Ordering');
+    if(show?.ID!==id||!active(show,id)||show.HiddenEpisodeCount!==0||!valid(show.SeasonCount)||
+       !valid(show.EpisodeCount)||show.EpisodeCount>1000)return false;
+    const list=await pages(path+'/Episode?include=Ordering,CrossReferences&includeHidden=true',show.EpisodeCount);
+    if(!list||new Set(list.map(e=>e.ID)).size!==list.length||
+       list.some(e=>e.ShowID!==id||!valid(e.ID)||e.IsHidden!==false||
+         !Number.isSafeInteger(e.SeasonNumber)||e.SeasonNumber<0))return false;
+    const ordered=list.filter(e=>e.SeasonNumber>0).sort((a,b)=>a.SeasonNumber-b.SeasonNumber||a.EpisodeNumber-b.EpisodeNumber);
+    if(ordered.length!==offset+current.length)return false;
+    const groups=new Map(),seen=new Set();
+    let season=0,number=0,last=0,date='';
+    for(const row of ordered){
+      const order=active(row,id);
+      if(!order||order.SeasonNumber!==row.SeasonNumber||order.EpisodeNumber!==row.EpisodeNumber)return false;
+      if(row.SeasonNumber!==season){if(row.SeasonNumber!==++season)return false;number=0;}
+      if(row.EpisodeNumber!==++number||!parsePartialDate(row.AiredAt,true)||row.AiredAt<date||
+         !Array.isArray(row.CrossReferences)||row.CrossReferences.length!==1)return false;
+      date=row.AiredAt;
+      const [ref]=row.CrossReferences,anime=ref.AnidbAnimeID,eid=ref.AnidbEpisodeID;
+      if(!valid(anime)||!valid(eid)||seen.has(eid)||ref.Index!==0||ref.TmdbShowID!==id||ref.TmdbEpisodeID!==row.ID||
+         !['DateMatches','DateAndTitleMatches','DateAndTitleKindaMatches'].includes(ref.Rating))return false;
+      if(!groups.has(anime))groups.set(anime,[]);
+      else if(last!==anime)return false;
+      groups.get(anime).push({eid,date});last=anime;seen.add(eid);
+    }
+    if(season!==show.SeasonCount||last!==aid||groups.size>10||[...groups.keys()].at(-2)!==prior||
+       groups.get(aid).length!==current.length||list.some(e=>!e.SeasonNumber&&
+       e.CrossReferences?.some(r=>seen.has(r.AnidbEpisodeID))))return false;
+    for(const [anime,linked] of groups){
+      if(anime!==aid&&!uniqueArc(anime))return false;
+      const roster=await pages('Series/AniDB/'+anime+'/Episode?includeMissing=true&includeUnaired=true&includeHidden=true&type=Episode',linked.length);
+      if(!roster)return false;
+      roster.sort((a,b)=>a.EpisodeNumber-b.EpisodeNumber);
+      for(const [i,r] of roster.entries()){
+        const x=linked[i];
+        if(r.AnimeID!==anime||r.Type!=='Episode'||r.ID!==x.eid||r.EpisodeNumber!==i+1||
+           !parsePartialDate(r.AirDate,true)||![0,86400000].includes(Date.parse(r.AirDate)-Date.parse(x.date)))return false;
+        if(anime===aid&&(current[i].id!==x.eid||current[i].airDate!==r.AirDate||requested.includes(x.eid)&&x.date!==r.AirDate))return false;
+      }
+    }
+    return true;
+  }catch{return false}
+}

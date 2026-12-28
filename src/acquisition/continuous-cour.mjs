@@ -1,4 +1,4 @@
-import {verifyAbsoluteNumberingScope} from './absolute-numbering-scope.mjs';
+import {verifyAbsoluteNumberingScope,broadcastScope} from './absolute-numbering-scope.mjs';
 import {inferReleaseState} from '../catalogue/infer-release-state.mjs';
 import {MAX_VIDEO_BYTES} from './plan-torrent-targets.mjs';
 import {isCompleteAniDbDetail} from '../catalogue/hydration-ledger.mjs';
@@ -337,7 +337,7 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
   const completed=inferReleaseState({...detail,today}).state==='completed';
   if(files.length>50&&!completed)
     return held('large_pack_requires_completed_series');
-  let scope;
+  let scope,broadcast,busy=false;
   const independent=async()=>{
     if(!completed)return false;
     scope??=await verifyAbsoluteNumberingScope({anidbId:request.anidbId,offset,related,
@@ -350,7 +350,19 @@ export async function planAbsoluteFolder({request,detail,releaseTitle,files,rela
           return names && !names.has(key(folder));
         }catch{return false;}
       }});
-    return scope.state==='scope_confirmed';
+    if(scope.state==='scope_confirmed')return true;
+    if(typeof readRelatedTitles?.broadcast!=='function')return false;
+    broadcast??=await broadcastScope({read:async path=>{
+      const result=await readRelatedTitles.broadcast(path);
+      if(result?.state==='busy')busy=true;
+      return result;
+    },detail,current,offset,requested:request.episodeIds,
+      prior:related.items.find(r=>r.relation?.toLowerCase()==='prequel').anidbId,
+      uniqueArc:id=>{
+        const names=releaseQueries.aliases(id);
+        return Array.isArray(names)&&names.length>0&&names.every(t=>typeof t==='string'&&key(t)&&key(t)!==key(folder));
+      }});
+    return busy?'busy':broadcast;
   };
   return verifyRange({independent,rows:positions,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
     explicit:false,completeSeason:true,catalogueCaption:true});
@@ -377,8 +389,10 @@ async function verifyRange({independent,rows,subtitles,request,offlineLookup,off
       (preview.status===200 || (preview.status===204 && preview.release==null));
     if(verdict.state!=='accepted' && !(explicit && abstained)){
       if(verdict.state==='rejected')return held('shoko_preview_wrong_identity');
-      if(!independent || (!abstained && verdict.reason!=='provider_unavailable') ||
-         !(await independent()))return held(verdict.reason);
+      if(!independent || (!abstained && verdict.reason!=='provider_unavailable'))return held(verdict.reason);
+      const evidence=await independent();
+      if(evidence==='busy')return {...held('metadata_reader_busy'),readerBusy:true};
+      if(evidence!==true)return held(verdict.reason);
     }
     plannedFiles.push(file);
   }

@@ -7,7 +7,7 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
 const abstain=async()=>({status:204});
 
-for(const anchored of [true,false])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
+for(const anchored of [true,false,"broadcast"])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
  const arc='Northern Skies. The Return - Final Act';
  const names=[41,42,43,44,45,46].map(n=>{
    const stem=n<43?'Northern Skies':arc;
@@ -118,7 +118,42 @@ for(const anchored of [true,false])test('a complete distinct absolute folder req
    assert.equal((await previewRequestCandidate({...args,...deep,loadDetail})).state,'held');
  }
  assert.equal((await previewRequestCandidate({...args,...conflict})).state,'held');
- if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
+ if(anchored==='broadcast'){
+   const series=Array.from({length:46},(_,i)=>{
+     const n=i+1,aid=n<=20?40:n<=42?41:42,local=n<=20?n:n<=42?n-20:n-42;
+     return {ID:5000+n,ShowID:7,EpisodeNumber:local,SeasonNumber:aid-39,IsHidden:false,
+       AiredAt:(aid+1976)+'-06-01',AlternateOrderingID:'7',
+       Ordering:[{InUse:true,IsPreferred:true,IsDefault:true,OrderingID:'7',SeasonNumber:aid-39,EpisodeNumber:local}],
+       CrossReferences:[{AnidbAnimeID:aid,AnidbEpisodeID:1000+n,TmdbShowID:7,TmdbEpisodeID:5000+n,Index:0,Rating:'DateMatches'}]};
+   });
+   const roster=series.map(row=>({ID:row.CrossReferences[0].AnidbEpisodeID,AnimeID:row.CrossReferences[0].AnidbAnimeID,
+     Type:'Episode',EpisodeNumber:row.EpisodeNumber,AirDate:row.AiredAt}));
+   const read=async path=>{
+     const url=new URL(path,'http://fixture');
+     if(path.endsWith('/Series'))return {IDs:{AniDB:42,TMDB:{Show:[7]}}};
+     if(url.pathname.endsWith('/Show/7'))return {ID:7,EpisodeCount:46,SeasonCount:3,HiddenEpisodeCount:0,AlternateOrderingID:'7',
+       Ordering:[{InUse:true,IsPreferred:true,IsDefault:true,OrderingID:'7'}]};
+     const list=path.includes('TMDB/')?series:roster.filter(r=>path.includes('/'+r.AnimeID+'/'));
+     return {Total:list.length,List:list};
+   };
+   opts.readRelatedTitles=Object.assign(async({anidbId})=>({state:'related_titles',anidbId,items:[prior,{relation:'SideStory',anidbId:40,title:prior.title}]}),{broadcast:read});
+   opts.offlineLookup=abstain;
+   Object.assign(args,opts);
+   assert.deepEqual((await previewRequestCandidate(args)).episodeIds,expected);
+   for(const patch of [{IsHidden:true},{Ordering:[]},{AiredAt:'2015-01-01'},{CrossReferences:[]},
+     {ID:5001},{EpisodeNumber:2},{AlternateOrderingID:'8'},{CrossReferences:series[4].CrossReferences}]){
+     const old=series[2];series[2]={...old,...patch};
+     assert.equal((await previewRequestCandidate(args)).state,'held',JSON.stringify(patch));
+     series[2]=old;
+   }
+   opts.readRelatedTitles.broadcast=async()=>({state:'busy'});
+   assert.equal((await previewRequestCandidate(args)).readerBusy,true);
+   opts.readRelatedTitles.broadcast=read;
+   const badDate=roster.at(-1).AirDate;
+   roster.at(-1).AirDate='2018-06-02';
+   assert.equal((await previewRequestCandidate(args)).state,'held');
+   roster.at(-1).AirDate=badDate;
+ }else if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
  const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
    searchReleases:async()=>({state:'candidates',items:[candidate]})});
  let submission;

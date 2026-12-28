@@ -2,7 +2,7 @@ import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mj
 
 const SERIES_TYPES = new Set(['TV', 'TVSeries', 'TVShort', 'OVA', 'TVSpecial', 'Web', 'Other']);
 
-async function readJson(url, apiKey, fetchImpl, timeoutMs, maxBytes = 2_000_000) {
+export async function readJson(url, apiKey, fetchImpl, timeoutMs, maxBytes = 2_000_000) {
   try {
     const response = await fetchImpl(url, {
       method: 'GET',

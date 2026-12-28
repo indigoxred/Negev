@@ -64,7 +64,7 @@ import { readAniDbRelatedTitles } from '../catalogue/shoko-related-titles.mjs';
 import { readAniDbRelatedTitles as readArchiveRelatedTitles,
   createCachedDisplayRelations, readDisplayRelations } from
   '../catalogue/anidb-related-titles.mjs';
-import { loadAniDbDetail, readAniDbEpisode } from '../catalogue/shoko-detail.mjs';
+import { loadAniDbDetail, readAniDbEpisode, readJson as readCatalogueJson } from '../catalogue/shoko-detail.mjs';
 import { createStoryRelationReader } from '../catalogue/story-relations.mjs';
 import { requestAniDbHydration } from '../catalogue/shoko-hydration.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
@@ -689,6 +689,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readArchive: () => readArchiveRelations({ anidbId }),
       });
       return includeIndirect ? readIndirectInstallments(direct) : direct;
+    };
+    // Only the guarded absolute-folder planner supplies these numeric paths.
+    readRelatedTitles.broadcast=async path=>{
+      const url=new URL('/api/v3/'+path,shokoBaseUrl);
+      if(!/^\/api\/v3\/(?:Series\/AniDB\/\d+\/(?:Series|Episode)|TMDB\/Show\/\d+(?:\/Episode)?)$/.test(url.pathname))return;
+      const result=await metadata.run(()=>readCatalogueJson(url,shokoApiKey,fetchImpl,4000));
+      return result?.state==='busy'?result:result?.status===200?result.value:undefined;
     };
     const readStoryRelations = createStoryRelationReader({
       readLocal: ({ anidbId }) => metadata.run(() => readAniDbRelatedTitles({
