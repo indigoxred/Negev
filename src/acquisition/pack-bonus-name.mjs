@@ -63,7 +63,7 @@ export function isPackBonusVideo(name) {
 
 // Match metadata fields or a whole trailing label after an episode coordinate.
 // Leading release groups and words inside story captions are not clip labels.
-const clipLabel = /^(?:ncop|nced|op|ed|pv|cm|sample|trailer|teaser|preview|menu|promo(?:tional)?(?:[ ._-]+video)?|(?:clean|creditless|textless)[ ._-]+(?:opening|ending|op|ed))(?:[ ._-]*\d{1,3})?(?:v\d{1,2})?$/i;
+export const clipLabel = /^(?:ncop|nced|op|ed|pv|cm|sample|trailer|teaser|preview|menu|promo(?:tional)?(?:[ ._-]+video)?|(?:clean|creditless|textless)[ ._-]+(?:opening|ending|op|ed))(?:[ ._-]*\d{1,3})?(?:v\d{1,2})?$/i;
 export function labelledClip(name) {
   if (!safeVideoName(name)) return false;
   const stem = path.posix.basename(name, path.posix.extname(name)).trim();

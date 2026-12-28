@@ -155,3 +155,18 @@ test('unavailable episode page without Retry-After delays only automatic title r
   assert.equal(time,1000);
   assert.equal(calls,2);
 });
+
+test('readable but unwritable storage preserves reservations and cooldown across recovery',async()=>{
+ let now=1000,blocked=false;
+ const map=new Map(),storage={getItem:key=>map.get(key),setItem(key,v){if(blocked)throw Error('quota');map.set(key,v)}};
+ const budget=createReadBudget({clock:()=>now,storage,sleep:async ms=>{now+=ms}});
+ const reserve=(id,auto=false)=>budget.reserve(id,'search',auto,()=>true);
+ await reserve(1);blocked=true;
+ for(let i=0;i<6;i++)await reserve(1,true);
+ await assert.rejects(reserve(1,true),/deferred/);
+ await budget.defer(1,'search','12',60000);
+ blocked=false;
+ await reserve(2);assert.equal(now,1000);
+ await reserve(1);assert.equal(now,13000);
+ assert.equal(JSON.parse(map.get('negev.read.v1.1.search')).starts.length,8);
+});

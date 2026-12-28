@@ -1,3 +1,5 @@
+export const needsProgressReview = progress => ['review_needed', 'transfer_interrupted', 'request_interrupted',
+    'owner_review_pending', 'identification_review', 'import_held'].includes(progress.state);
 export function supplyExplanation(progress) {
   const labels = { low:'too few reported seeders for Auto-Pick', zero:'zero seeders reported', unknown:'seed counts unavailable',
     quality:'outside the quality profile', language:'audio or subtitle mismatch',
@@ -31,8 +33,7 @@ export function requestPresentation(progress, kind,
   }
   if(progress.storageWait)return {stage:'Waiting for storage',detail:'Negev will check disk space again automatically.',note:'',group:'active'};
   const watching = monitorFuture && !watchClosed;
-  const attention = ['review_needed', 'transfer_interrupted', 'request_interrupted',
-    'owner_review_pending', 'identification_review', 'import_held'].includes(progress.state);
+  const attention = needsProgressReview(progress);
   const attentionNote = progress.state === 'identification_review'
     ? 'Download preserved. An administrator needs to check identification.' :
     progress.state === 'review_needed'

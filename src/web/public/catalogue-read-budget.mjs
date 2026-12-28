@@ -9,19 +9,36 @@ export function catalogueBucket(url) {
 }
 export function createReadBudget({clock=()=>Date.now(),storage,locks=globalThis.navigator?.locks,
   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}) {
-  const memory=new Map();
+  const memory=new Map(), unwritten=new Map();
   try { storage??=globalThis.window?.localStorage; } catch { /* Private browsing. */ }
   function change(user,bucket,fn) {
     const key='negev.read.v1.'+user+'.'+bucket;
     function transact() {
       const now=clock();
       let state=memory.get(key);
-      try { state=JSON.parse(storage?.getItem(key)??'null')??state; } catch {}
+      // Add only reservations which this tab failed to persist. The stored
+      // prefix may already include other tabs' reservations at the same time.
+      const local=unwritten.get(key)??[];
+      try {
+        const shared=JSON.parse(storage?.getItem(key)??'null');
+        if(Array.isArray(shared?.starts)){
+          shared.starts.push(...local);
+          if(local.length)shared.starts.sort((a,b)=>a[0]-b[0]);
+          for(const field of ['until','quiet'])shared[field]=Math.max(shared[field]||0,state?.[field]||0);
+          state=shared;
+        }
+      } catch {}
       if(!Array.isArray(state?.starts)) state={starts:[]};
       state.starts=state.starts.filter(x=>Array.isArray(x)&&x[0]>now-61000&&x[0]<=now);
+      const before=state.starts.length;
       const result=fn(state,now);
       memory.set(key,state);
-      try {storage?.setItem(key,JSON.stringify(state));} catch {}
+      try {
+        storage?.setItem(key,JSON.stringify(state));
+        unwritten.delete(key);
+      } catch {
+        unwritten.set(key,local.filter(x=>x[0]>now-61000).concat(state.starts.slice(before)));
+      }
       return result;
     }
     return locks && storage ? locks.request(key,async()=>transact()) : transact();

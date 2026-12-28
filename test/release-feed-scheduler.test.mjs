@@ -120,3 +120,18 @@ test('durable watch pages drain promptly between feed polls', async () => {
  pending=false;await timers.shift().fn();assert.equal(drains,2);assert.equal(reads,1);
  await scheduler.stop();
 });
+
+for(const failure of ['read','write'])test('a busy '+failure+' for one indexer does not suppress others',async()=>{
+ const timers=[],calls=[];let clock=60000;
+ const scheduler=createReleaseFeedScheduler({indexerIds:[5,6],now:()=>clock,
+  feedLedger:{accept:()=>({wokenRequests:0}),getPollIntervalMs:()=>3600000,
+    retryUntil(id){if(id===5&&failure==='read')throw Error('busy');return 0},
+    rememberRetry(){if(failure==='write')throw Error('busy')}},
+  readFeed:async id=>{calls.push(id);return id===5?{state:'unavailable',retryAfterMs:7200000}:{state:'feed',items:[]}},
+  setTimer:fn=>timers.push(fn),clearTimer:()=>{}});
+ scheduler.start();
+ try{
+  await timers.shift()();clock+=3600000;await timers.shift()();
+  assert.deepEqual(calls,failure==='read'?[6,6]:[5,6,6]);
+ }finally{scheduler.stop()}
+});

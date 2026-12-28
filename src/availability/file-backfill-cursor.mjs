@@ -159,7 +159,8 @@ export function openFileBackfillCursor(dbPath) {
         const recent = readRecent.get(fileId);
         let queued = false;
         if (recent && nowMs <= recent.expiresMs) {
-          if (hasPriority.get(fileId)) markConfirmed.run(fileId);
+          const pending=read.get().pendingJson;
+          if (hasPriority.get(fileId) || (pending && JSON.parse(pending).includes(fileId))) markConfirmed.run(fileId);
           else { addPriority.run(fileId); forgetRecent.run(fileId); }
           queued = true;
         } else if (recent) forgetRecent.run(fileId);
@@ -294,8 +295,14 @@ export function openFileBackfillCursor(dbPath) {
             confirmSuperseded(outcome.fileId);
           const settled = arrivals.settle(claim.receipt,
             superseded ? { ...outcome, terminal: true } : outcome, nowMs);
-          if(settled && claim.priority!==true)
-            removePriority.run(outcome.fileId);
+          if(settled && claim.priority!==true){
+            const id=outcome.fileId, recent=readRecent.get(id);
+            removePriority.run(id);
+            if(recent?.confirmed){
+              if(outcome.state!=='available' && nowMs<=recent.expiresMs)addPriority.run(id);
+              forgetRecent.run(id);
+            }
+          }
         }
         if ((claim.priority !== true && last <= saved.afterFileId) ||
             (claim.priority === true

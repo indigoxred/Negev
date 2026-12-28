@@ -39,6 +39,15 @@ export function createReleaseFeedScheduler({ indexerIds, feedLedger,
     for (const indexerId of indexerIds) {
       if (loop.stopped) return undefined;
       const state=feeds.get(indexerId);
+      if(state.lastAttemptMs===null && state.blockedUntilMs<=now()){
+        try{state.blockedUntilMs=feedLedger.retryUntil?.(indexerId,now())??0}
+        catch{
+          state.blockedUntilMs=now()+300_000;
+          state.failures=1;
+          lastResult={state:'unavailable'};
+          continue;
+        }
+      }
       if (now() < due(state,cadence,now())) continue;
       attempted=true;
       state.lastAttemptMs=now();
@@ -62,6 +71,10 @@ export function createReleaseFeedScheduler({ indexerIds, feedLedger,
         ? Math.min(result.retryAfterMs,86_400_000) : 0;
       state.blockedUntilMs=failed ? now()+Math.min(86_400_000,
         Math.max(retryAfterMs,300_000*2**(state.failures-1))) : 0;
+      if(failed && retryAfterMs){
+        try{feedLedger.rememberRetry?.(indexerId,now(),retryAfterMs)}
+        catch{ /* Retain the in-memory deadline and continue other feeds. */ }
+      }
       state.nextPollMs=failed ? state.blockedUntilMs : now()+cadence;
     }
     if (attempted) lastResult={state:[...feeds.values()].some(f=>f.failures>0)

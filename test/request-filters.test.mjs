@@ -66,3 +66,11 @@ test('identification is outstanding until verified and is not a replacement oppo
     assert.equal(matchesRequest(item,{stage:'attention'}),state==='identification_review');
   }
 });
+
+test('active interruptions stay visible under Needs attention',()=>{
+ const row={status:'held',kind:'series',progress:{state:'transfer_interrupted',reviewRequired:false,targetCount:2,publicAvailability:'unverified'}};
+ const match=item=>matchesRequest(item,{stage:'attention'});
+ assert.equal(match(row),true);
+ for(const other of [{archived:true},{status:'cancelled'},{progress:{...row.progress,publicAvailability:'verified_recently',publicVerifiedTargets:2}}])
+  assert.equal(match({...row,...other}),false);
+});
