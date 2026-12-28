@@ -1,16 +1,16 @@
-import {shortFeedEpisode} from './release-wake.mjs';
+import {shortFeedEpisode,feedCoordinates} from './release-wake.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
 import {currentRequestCompletionSql} from '../requests/request-check-scope.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { trustedReleaseQueries } from './trusted-release-queries.mjs';
+import { retrievalSeason, trustedReleaseQueries } from './trusted-release-queries.mjs';
 
 const hashGuid = (guid) => createHash('sha256').update(guid).digest('hex');
 const normalized = (value) => value.normalize('NFKD').toLowerCase()
   .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const matchesTitle = (title, release, aliases) => {
+const matchesTitle = (title, release, aliases, season) => {
   const target = normalized(title);
-  if(target.length<6)return shortFeedEpisode(release,title)!==undefined;
+  if(target.length<6)return shortFeedEpisode(release,title,season)!==undefined;
   const label=release.replace(/^(?:\s*\[[^\]]+\]\s*)+/u,'');
   const full=' '+normalized(label)+' ', at=full.indexOf(' '+target+' ');
   if (at<0 || /\b(?:ova|oad|ncop|nced|special|pv|trailer|recap)(?:\d+)?(?:v\d+)?\b/i.test(full.slice(at+target.length+1))) return false;
@@ -21,6 +21,13 @@ const matchesTitle = (title, release, aliases) => {
     const value=normalized(stem);
     if(value!==target && !value.startsWith(target+' '))continue;
     const rest=value.slice(target.length).trim();
+    // A trusted bare alias may name a sequel. Only compare explicit season
+    // declarations, never a year, part, cour or a standalone episode number.
+    if(season){
+      const stated=/^(s\d{1,2}(?=e\d|\b)|season ?\d{1,2}\b|\d{1,2}(?:st|nd|rd|th) season\b)/i.exec(rest);
+      const n=stated && retrievalSeason(title+' '+stated[1],[]);
+      if(n && n!==season)continue;
+    }
     if(!rest || /^(?:\d|s\d|e(?:p(?:isode)?)? ?\d|season \d|part \d|cour \d|batch\b|complete\b|end\b|finale\b|web\b|bd\b|blu ?ray\b)/i.test(rest))return true;
     // Trusted queries may be shortened. A longer stem with joined words
     // must itself agree with the same catalogue alias.
@@ -121,7 +128,11 @@ export function openReleaseFeedLedger(dbPath, { providerScope = "default", alias
       let aliases=[];
       try { aliases=aliasesForId(request.anidbId); } catch { /* Exact-ID aliases optional. */ }
       const terms=trustedReleaseQueries(request.title,Array.isArray(aliases)?aliases:[]);
-      if (!terms.some(term=>matchesTitle(term,job.title,Array.isArray(aliases)?aliases.slice(0,10):[]))) continue;
+      const names=Array.isArray(aliases)?aliases.slice(0,10):[];
+      const season=retrievalSeason(request.title,names);
+      const coordinate=feedCoordinates(job.title);
+      if (coordinate.season===0 || season && coordinate.season && coordinate.season!==season) continue;
+      if (!terms.some(term=>matchesTitle(term,coordinate.label,names,season))) continue;
       const saved=JSON.parse(request.control??'null');
       if (saved?.phase==='selecting' && saved.mode==='manual' ||
           !matchesSubscription(job,saved?.preference)) continue;
