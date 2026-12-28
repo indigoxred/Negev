@@ -37,8 +37,10 @@ export function nativeSearchHistory({folderId,providerId,now,owns,observe,ledger
     }
     if(target!=='file:hashed')return;
     const name=normalizeManagedRelativePath(event.RelativePath);
+    // Shoko 6 reports whether reuse was permitted. The ordinary watcher
+    // enables it even on a brand new file with no existing digests.
     if(arrivals.has(id)||!valid(folderId)||folderId!==event.ManagedFolderID||
-      event.IsNewFile!==true||event.IsNewVideo!==true||event.UsedExistingHashes!==false||
+      event.IsNewFile!==true||event.IsNewVideo!==true||typeof event.UsedExistingHashes!=='boolean'||
       event.CrossReferences?.length!==0||!valid(event.FileLocationID)||!name){
       forget(id);return;
     }

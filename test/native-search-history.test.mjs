@@ -52,3 +52,27 @@ test('passive completion needs clean final event, matching delivery, and current
  history.clear();
  assert.equal(await history.missed(preview),false);
 });
+
+test('ordinary watcher hash policy permits new deliveries but cannot establish a search result by itself',()=>{
+ const writes=[];
+ const history=nativeSearchHistory({folderId:1,providerId:done.AttemptedProviders[0],now:()=>at+1500,
+   ledger:{rememberSearchMiss:r=>writes.push(r),forgetSearchMiss(){}}});
+ const observed={item:{fileId:10,state:'provisional'},unlinkedSource:{locationId:30,size:101},
+   observedPaths:[{ManagedFolderID:1,RelativePath:'Example.mkv'}]};
+ const ordinary={...event,UsedExistingHashes:true};
+ for(const patch of [{UsedExistingHashes:null},{UsedExistingHashes:1},{UsedExistingHashes:undefined},
+   {IsNewFile:false},{IsNewVideo:false},{CrossReferences:[{}]},{ManagedFolderID:2}]){
+   history.fileEvent('file:hashed',{...ordinary,...patch});history.observed(observed);history.completed(done);
+ }
+ history.fileEvent('file:hashed',ordinary);history.observed(observed);history.clear();history.completed(done);
+ assert.equal(writes.length,0);
+ for(const first of [true,false]){
+   history.clear();history.fileEvent('file:hashed',ordinary);
+   if(first)history.observed(observed);
+   else history.completed(done);
+   assert.equal(writes.length,first?0:1);
+   if(first)history.completed(done);
+   else history.observed(observed);
+   assert.equal(writes.length,first?1:2);
+ }
+});
