@@ -426,6 +426,16 @@ export function openAcquisitionLedger(dbPath) {
   const insertRelease = db.prepare('INSERT INTO acquisition_releases(attempt_id,released_ms) VALUES (?,?)');
   const deactivateClaims = db.prepare('UPDATE acquisition_target_claims SET active=0 WHERE attempt_id=? AND active=1');
   const prepare = db.prepare("UPDATE acquisition_attempts SET expected_hash=?,updated_ms=? WHERE id=? AND status='reserved' AND expected_hash IS NULL");
+  // All initial hash bindings, including atomic reservation, share the
+  // release label. Never reconstruct one on a later bind or from the files.
+  const rememberLabel=db.prepare('INSERT INTO acquisition_release_labels(release_label,attempt_id) VALUES(?,?)');
+  function prepareAttempt(id,hash,nowMs,candidate){
+    if(prepare.run(hash,nowMs,id).changes!==1)throw new Error('Preparation changed');
+    const title=candidate?.title;
+    if(typeof title==='string' && title.trim() && title.length<=500 &&
+        !/[\x00-\x1f\x7f]|:\/\/|magnet:|(?:token|api[_-]?key|passkey|password|auth)\s*=/i.test(title))
+      rememberLabel.run(title,id);
+  }
   const begin = db.prepare("UPDATE acquisition_attempts SET status='dispatch_unknown',updated_ms=? WHERE id=? AND status='reserved' AND expected_hash IS NOT NULL");
   const observe = db.prepare("UPDATE acquisition_attempts SET status='torrent_observed',torrent_hash=?,updated_ms=? WHERE id=? AND status='dispatch_unknown'");
   // Deleting an unsent replacement leaves the earlier withdrawal receipt.
@@ -1443,7 +1453,7 @@ export function openAcquisitionLedger(dbPath) {
             if (nowMs < existing.updated_ms) return held('time_before_last_transition');
             const hash = preparedHash.toLowerCase();
             if (busyHash.get(hash, existing.id, request.anidb_id, '[]')) return held('candidate_hash_in_use');
-            prepare.run(hash, nowMs, existing.id);
+            prepareAttempt(existing.id,hash,nowMs,candidate);
           }
           // An explicit re-selection needs the current exact reservation
           // gate before it can renew a receipt for the same unsent attempt.
@@ -1541,7 +1551,7 @@ export function openAcquisitionLedger(dbPath) {
           replacePublishedClaim.run(attemptId, request.anidb_id, episodeId);
           recordPublishedReplacement.run(attemptId, episodeId, id, missingEvidenceObservedMs);
         }
-        if (normalizedHash) prepare.run(normalizedHash, nowMs, id);
+        if (normalizedHash) prepareAttempt(id,normalizedHash,nowMs,candidate);
         for (const episodeId of episodeIds) claimTarget.run(id, request.anidb_id, episodeId);
         rememberReleaseChoice(id,requestId,nowMs);
         return { state: 'reserved', attemptId: id };
@@ -1985,9 +1995,7 @@ export function openAcquisitionLedger(dbPath) {
         if (row.expected_hash && row.expected_hash !== normalizedHash) return held('torrent_conflict');
         if (busyHash.get(normalizedHash, attemptId, row.anidb_id, reusedPredecessors.get(attemptId)?.preceding_attempts_json ?? '[]')) return held('torrent_claimed');
         if (row.status === 'reserved' && !row.expected_hash) {
-          if (typeof candidate.title==='string' && candidate.title.length<=500 && !/[\x00-\x1f]/.test(candidate.title))
-            db.prepare('INSERT INTO acquisition_release_labels(release_label,attempt_id) VALUES(?,?)').run(candidate.title,attemptId);
-          prepare.run(normalizedHash, nowMs, attemptId);
+          prepareAttempt(attemptId,normalizedHash,nowMs,candidate);
           return { state: 'prepared', expectedHash: normalizedHash };
         }
         if (row.status === 'reserved') return { state: 'prepared', expectedHash: normalizedHash };
