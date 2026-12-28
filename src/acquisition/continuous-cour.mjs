@@ -51,7 +51,7 @@ function competingTag(value){
   if(/\b(?:s|season|part|cour|pt|p|e|ep|episode) *\d|\b(?:part|cour|season|episode)\b|\b\d+(?:x\d|(?:st|nd|rd|th) *(?:part|cour|season)|\b)/.test(label))return true;
   return label.split(' ').some(token=>{
     const stem=token.replace(/v\d+$/,'');
-    return clipKind.test(stem)||/^(?:movies?|ovas?|onas?|oads?|sp|specials?|recap|extras?|sample|preview|summary)\d*$/.test(stem);
+    return [token,stem].some(name=>clipKind.test(name)||/^(?:movies?|oavs?|ovas?|onas?|oads?|sp|specials?|recap|extras?|sample|preview|summary)\d*$/.test(name));
   });
 }
 function coordinate(label,trace,names=[]){

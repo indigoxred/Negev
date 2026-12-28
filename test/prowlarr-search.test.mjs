@@ -360,6 +360,7 @@ test('duplicate ranges cannot crowd out a distinct extended run before either ca
     ['dead','Northern Skies','1080p',2],['low','Northern Skies','480p',88],
     ['movie','Northern Skies','1080p Movie',87],['foreign','Another Show','1080p',86]
   ])data.push({...row,guid,title:'[Team] '+stem+' (317-367) ['+suffix+']',seeders});
+  data.push({...row,guid:'clip',title:'[PV01] Northern Skies (317-367) [1080p BD HEVC]',seeders:28});
   data.push({...row,guid:'huge',title:'[Other] Northern Skies (315-367) [10bit BD1080p][HEVC-x265]',seeders:11,size:122*1024**3});
   data.push({...row,guid:'range',title:'[DB] Northern Skies (317-367) [10bit BD1080p][HEVC-x265]',seeders:3});
   let calls=0;
@@ -371,7 +372,7 @@ test('duplicate ranges cannot crowd out a distinct extended run before either ca
   const result=await discover({requestId:12,searchTargetEpisodeId:1013});
   assert.equal(result.state,'candidates',result.reason);assert.equal(result.items.length,50);
   assert.ok(result.items.some(i=>i.guid==='range'),earlier+' '+buckets+' '+calls);
-  assert.ok(result.items.every(i=>i.guid.startsWith("old")||["range","huge"].includes(i.guid)));
+  assert.ok(result.items.every(i=>i.guid.startsWith("old")||["range","huge","clip"].includes(i.guid)));
   assert.equal(new Set(result.items.map(i=>i.guid)).size,50);
  }
 });
