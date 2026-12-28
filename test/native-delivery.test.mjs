@@ -74,7 +74,7 @@ for(const partial of [false,true,'unrelated',204,205,206])test('restart after Sh
     calls.push([op,opts.method]);
     const paths={save_path:delivery.savePath,download_path:delivery.downloadPath};
     return Response.json(({info:[{hash,...paths,category:'negev',auto_tmm:false,force_start:false,
-      state:'missingFiles',progress:0,completion_on:123456}],
+      state:'missingFiles',progress:0,completion_on:1}],
       properties:paths,files:[{index:0,name:'02.mkv',size:567,priority:1,progress:0}]})[op]);
   };
   const worker=createCompletionWorker({queue,now:()=>300,processAttempt:input=>observeNativeTransfer({

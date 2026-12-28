@@ -6,7 +6,7 @@ import { heldReporter } from '../runtime/held-diagnostics.mjs';
 const held = (reason) => ({ state: 'held', reason });
 const heldAfter = heldReporter('acquisition/read-native-completion');
 
-export async function readNativeCompletion({ baseUrl, sessionId, expected,
+export async function readNativeCompletion({ baseUrl, sessionId, expected, startedMs, observedMs,
   fetchImpl = fetch, observe = observeTorrentCompletion,
   renewQbittorrent, stallSelection, onEmpty, onTransfer } = {}) {
   let base;
@@ -26,7 +26,7 @@ export async function readNativeCompletion({ baseUrl, sessionId, expected,
   let activeFetch = fetchImpl;
   let renewedOnce = false;
   const input = () => ({ baseUrl, sessionId: activeSessionId,
-    expected, requireStopped:true, fetchImpl: activeFetch, ...(stallSelection?{stallSelection,onEmpty}:{}), ...(onTransfer?{onTransfer}:{}) });
+    expected, startedMs, observedMs, requireStopped:true, fetchImpl: activeFetch, ...(stallSelection?{stallSelection,onEmpty}:{}), ...(onTransfer?{onTransfer}:{}) });
   const renewSession = async () => {
     if (!renewQbittorrent || renewedOnce) return held('provider_http_403');
     renewedOnce = true;

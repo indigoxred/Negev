@@ -73,3 +73,28 @@ test('ownership, changed manifest and unresolved claim are not expedited by prov
  let claim=q.claimNext({nowMs:f.clock});if(claim.state==='pass_complete')claim=q.claimNext({nowMs:f.clock});
  q.close();q=openCompletionQueue(f.dbPath,{native:true});assert.equal(q.getResult(f.attemptId).state,null);
 });
+
+for(const [label,add,end,next,valid] of [
+ ['before add',-2,-360,-2,false],['before Start',-7200,-3600,-7200,false],
+ ['future',-2,86400,-2,false],['registration changed',-2,90,50,false],
+ ['same second',-2,0,-2,true],['steady after move',-2,90,-2,true]
+])test('native missing registration timing '+label,async t=>{
+ const f=await fixture(t),T=1800000000,hash='a'.repeat(40);
+ f.acquisitions.beginStart({attemptId:f.attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:T*1000+800});
+ const ledger=openAcquisitionLedger(f.dbPath);
+ let reads=0;
+ try{
+  const result=await observeNativeTransfer({requests:f.requests,acquisitions:ledger,attemptId:f.attemptId,
+    nowMs:(T+120)*1000,qbitStagingRoot:{importPath:'/Shoko'},qbittorrent:f.options.qbittorrent,
+    fetchImpl:async url=>{
+      const paths={save_path:'/Shoko',download_path:''};
+      return Response.json(new URL(url).pathname.endsWith('/info')?[{...paths,hash,category:'negev',
+        auto_tmm:false,force_start:false,state:'missingFiles',progress:0,
+        added_on:T+(reads++?next:add),completion_on:T+end}]:paths);
+    }});
+  assert.equal(reads,2);
+  assert.equal(result.state,valid?'download_complete':'held',JSON.stringify(result));
+  const db=new DatabaseSync(f.dbPath,{readOnly:true});
+  try{assert.equal(db.prepare('SELECT count(*) n FROM native_completions').get().n,Number(valid))}finally{db.close()}
+ }finally{ledger.close()}
+});
