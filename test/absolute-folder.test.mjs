@@ -195,3 +195,37 @@ for(const anchored of [true,false,"broadcast"])test('a complete distinct absolut
  assert.equal(x.state.starts,1,JSON.stringify(started));
  assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),names.slice(-2));
 });
+
+test('absolute numbering requires both pages, preferred ordering and independently complete dated rosters',async()=>{
+ const {broadcastScope}=await import('../src/acquisition/absolute-numbering-scope.mjs');
+ const date='2017-10-20';
+ const order={IsDefault:true,IsPreferred:true,InUse:true,OrderingID:'8'};
+ const rows=Array.from({length:502},(_,i)=>{
+   const season=i<500?1:2, number=i<500?i+1:i-499;
+   return {ID:i+1,IsHidden:false,ShowID:8,SeasonNumber:season,EpisodeNumber:number,AlternateOrderingID:'8',
+     Ordering:[{...order,SeasonNumber:season,EpisodeNumber:number}],AiredAt:date,
+     CrossReferences:[{TmdbShowID:8,TmdbEpisodeID:i+1,AnidbAnimeID:season,AnidbEpisodeID:i+101,Index:0,Rating:'DateMatches'}]};
+ });
+ const calls=[];
+ const read=async path=>{
+   calls.push(path);
+   if(path.endsWith('/Series'))return {IDs:{AniDB:2,TMDB:{Show:[8]}}};
+   if(path.includes('Show/8?'))return {ID:8,EpisodeCount:502,SeasonCount:2,HiddenEpisodeCount:0,AlternateOrderingID:'8',Ordering:[order]};
+   if(path.startsWith('TMDB/'))return {Total:502,List:path.endsWith('page=1')?rows.slice(0,500):rows.slice(500)};
+   const season=path.includes('/1/')?1:2;
+   const List=rows.filter(r=>r.SeasonNumber===season).map(r=>({ID:r.ID+100,AnimeID:season,AirDate:date,Type:'Episode',EpisodeNumber:r.EpisodeNumber}));
+   return {Total:List.length,List};
+ };
+ const args={read,detail:{anidbId:2},current:[601,602].map(id=>({id,airDate:date})),offset:500,prior:1,requested:[602],uniqueArc:()=>true};
+ assert.equal(await broadcastScope(args),true);
+ assert.equal(calls.filter(x=>x.endsWith('page=2')).length,1);
+ for(const mutate of [x=>x.List.pop(),x=>x.Total++,x=>x.List[1].IsHidden=true,
+    x=>x.List[0].CrossReferences[0].Rating='FirstAvailable',x=>x.List[0].Ordering[0].IsPreferred=false,
+    x=>x.List[0].Ordering.push({...order,OrderingID:'9'}),x=>x.List[1].CrossReferences.push(x.List[0].CrossReferences[0])]){
+   assert.equal(await broadcastScope({...args,read:async path=>{
+     const data=structuredClone(await read(path));
+     if(path.endsWith('page=2'))mutate(data);
+     return data;
+   }}),false);
+ }
+});
