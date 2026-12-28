@@ -87,6 +87,11 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     // Allow a contiguous descriptive abbreviation of the requested title,
     // never a longer title that merely starts with the requested name.
     const short = key(base(plain));
+    // The default first-season coordinate cannot turn an exact related
+    // title into an abbreviation of a different, literally numbered work.
+    if (!partition && installment===1 && relatives.has(short) && !stems.has(short) &&
+        titles.some(t=>key(t.replace(year,'')).match(/^(.+?)(?:[2-9]|[1-9]\d)$/)?.[1]===short))
+      return 'related_installment_mismatch';
     if (short.length>=6 && (!suffix || linked) &&
         (linked || /[ .-]/.test(plain)) && [...stems].some(t=>t.includes(short))) continue;
 
