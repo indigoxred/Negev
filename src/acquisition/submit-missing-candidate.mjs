@@ -223,7 +223,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   if(readVideoExtensions){try{extensions=await readVideoExtensions()}catch{/* Main extension checks remain at start. */}}
   if (packGroup?.shared && !packGroup.season && !requiresRegistered || requiresRegistered && packGroup?.extras?.length &&
       !packGroup.shared && !regularPack) return held('file_plan_mismatch');
-  const captionPlan=!requiresRegistered && !shortTarget ? await captionedInstallment({request:episodeIds ? {...request,episodeIds} : request,detail,
+  const captionPlan=!requiresRegistered && !shortTarget ? await captionedInstallment({today:new Date(now()).toISOString().slice(0,10),releaseQueries,aliases,request:episodeIds ? {...request,episodeIds} : request,detail,
     releaseTitle:candidate.title,files:prepared.files,related,offlineLookup}) : null;
   if(captionPlan?.state==='held')return captionPlan;
   const mixedCoordinates = !requiresRegistered && hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });

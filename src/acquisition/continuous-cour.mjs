@@ -15,7 +15,7 @@ const cour=/^(.+?)\s+\(((?:19|20)\d\d) ([1-4])(?: Cour|クール)\)$/iu;
 // Metadata must account for every token. Never erase an entire bracket
 // just because it follows a plausible episode number.
 const technical=/^(?:\d{3,4}p(?:\d{2})?|\d{3,4}x\d{3,4}|[hx]\.?26[45]|av1|hevc|avc|hi10p|(?:8|10|12)[ -]?bit|hdr10?\+?|sdr|dv|web[ ._-]?(?:dl|rip)?|blu[ -]?ray|bdrip|bd|remux|webrip|v\d{1,2}|aac(?:2\.0)?|flac|opus|truehd|atmos|ddp?(?:[257]\.[01])?|e-?ac-?3|dts(?:-hd)?|(?:2|5|7)\.[01](?:ch)?|dual|multisubs?|multi|audio|subs?|jpn|eng|en|jp|subbed|dubbed|cr|nf|amzn|adn|dsnp|mkv)(?=$|[\s._+,-])/i;
-function metadata(value){
+export function metadata(value){
   let rest=value.trim();
   if(/^(?:[a-f0-9]{8}|[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$/i.test(rest))return true;
   if(!rest)return false;
@@ -41,7 +41,7 @@ function splitLabel(text){
 const clipKind=/^(?:opening|ending|credits?|ncop|nced|op|ed|pv|promo|promotional|teaser|trailer|commercial|cm)(?:[0-9]+)?$/;
 // A bracket can carry an installment, coordinate or clip instead of a team.
 // Match the coordinate prefix before any compact part/episode/version suffix.
-function competingTag(value){
+export function competingTag(value){
   const label=words(value);
   if(!label||metadata(value))return false;
   if(/\b(?:s|season|part|cour|pt|p|e|ep|episode) *\d|\b(?:part|cour|season|episode)\b|\b\d+(?:x\d|(?:st|nd|rd|th) *(?:part|cour|season)|\b)/.test(label))return true;

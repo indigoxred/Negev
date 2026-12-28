@@ -143,7 +143,7 @@ export async function startStoppedCandidate(options) {
       const hint=continuationHint(request,detail,requestedAliases,captionLabel) ?? continuousHint(request,detail,requestedAliases,captionLabel);
       const plan=hint ? await planContinuous({hint,request:{...request,episodeIds:attempt.episodeIds},detail,
         prepared:selection,related,readRelatedTitles,loadDetail,releaseQueries,offlineLookup,
-        readCourHistory:(id,ids)=>ledger.courHistory?.(request.id,id,ids,publicLibraryIds,now())}) : await captionedInstallment({request:{...request,episodeIds:attempt.episodeIds},detail,
+        readCourHistory:(id,ids)=>ledger.courHistory?.(request.id,id,ids,publicLibraryIds,now())}) : await captionedInstallment({today:new Date(now()).toISOString().slice(0,10),releaseQueries,aliases:requestedAliases,request:{...request,episodeIds:attempt.episodeIds},detail,
         releaseTitle:captionLabel,files:selection.files,related,offlineLookup});
       if(plan?.state==='held')return plan;
       if(!plan || plan.plannedFiles.length!==plannedFiles.length ||
