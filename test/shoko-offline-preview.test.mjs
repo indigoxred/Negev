@@ -87,3 +87,25 @@ test('204 keeps provider discovery for this pass, errors and another scope redis
   }
   assert.equal(listings,3);
 });
+
+for(const route of ['list','preview'])test('respect explicit '+route+' cooldown across filenames, not other Shoko origins',async()=>{
+ const calls=[];
+ let time=1700000000000;
+ const run=(name,host=route)=>previewOfflineRelease({...base,filename:name,baseUrl:'http://'+host+'.invalid',
+   providerScope:{},now:()=>time,fetchImpl:async url=>{
+     const current=url.pathname.endsWith('/Provider')?'list':'preview';
+     calls.push(current);
+     if(host===route && current===route && time===1700000000000)
+       return new Response(null,{status:429,headers:{'Retry-After':route==='list'?'120':new Date(time+120000).toUTCString()}});
+     return current==='list'?Response.json([provider]):new Response(null,{status:204});
+   }});
+ await run('one.mkv');
+ const total=calls.length;
+ time+=119999;
+ const blocked=await run('two.mkv');
+ assert.equal(calls.length,total);
+ assert.equal(blocked.status,429);
+ assert.equal((await run('three.mkv','other')).status,204);
+ time++;
+ assert.equal((await run('four.mkv')).status,204);
+});

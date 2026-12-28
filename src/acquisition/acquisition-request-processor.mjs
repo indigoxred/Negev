@@ -665,8 +665,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
-          ...(fallbackPhase && scope && !pinned && !recovery && !candidateGroup && !expiredFallback &&
-             !request.monitorFuture && !request.linkedExtraWork && hasSingleEpisodeHint(candidate) ? {
+          // A caption can lack a single-episode hint. The exact descriptor,
+          // not the search phase, determines whether a single memo applies.
+          ...(scope && (missingIds.length<request.episodeIds.length || fallbackPhase && hasSingleEpisodeHint(candidate)) &&
+             !pinned && !recovery && !candidateGroup && !expiredFallback &&
+             !request.monitorFuture && !request.linkedExtraWork ? {
             isOwnedSingle:id=>!missingIds.includes(id) && discoveryScope(requestId,[id],now()).owned.includes(id)
           } : {}),
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))

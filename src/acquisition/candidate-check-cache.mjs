@@ -87,7 +87,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   const pruneSubmits=db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
     (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage='submit'
      AND id NOT IN (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage='submit'
-       AND outcome='stopped_observed' ORDER BY id DESC LIMIT 8)
+       AND outcome='stopped_observed' ORDER BY id DESC LIMIT 26)
      ORDER BY id LIMIT (SELECT max(0,count(*)-36) FROM acquisition_candidate_decisions
        WHERE request_id=? AND stage='submit'))`);
   const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN

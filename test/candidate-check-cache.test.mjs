@@ -369,7 +369,7 @@ test('recent successful decisions survive noisy retries within the original per-
  try{
    const save=(requestId,outcome)=>cache.recordDecision({requestId,stage:'submit',candidate,outcome,
      details:[1,requestId,null,null,1002,0,1,1080,5,37,2,0]});
-   save(1,'stopped_observed');
+   for(let i=0;i<26;i++)save(1,'stopped_observed');
    for(let i=0;i<50;i++)save(1,'candidate_changed');
    const seed=new DatabaseSync(pathDb);
    try{
@@ -382,7 +382,7 @@ test('recent successful decisions survive noisy retries within the original per-
  try{
    const count=where=>db.prepare('SELECT count(*) n FROM acquisition_candidate_decisions '+where).get().n;
    assert.equal(count(''),1536);
-   assert.equal(count("WHERE outcome='stopped_observed'"),1);
+   assert.equal(count("WHERE outcome='stopped_observed'"),26);
    assert.ok(count('WHERE request_id=1')<=36);
  }finally{db.close();await rm(dir,{recursive:true,force:true})}
 });

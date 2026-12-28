@@ -2134,3 +2134,17 @@ for(const pack of [false,true])test('otherwise equal unknowns prefer exact basen
    assert.equal(picked,chosen,JSON.stringify({name,result}));
  }
 });
+
+test('a bare trailing number still permits checking a previously proven owned single',async()=>{
+ const calls=[];
+ const entry={...candidate(1),title:'[Team] Example 01',seeders:10};
+ const process=createAcquisitionRequestProcessor({readRequest:()=>({...request,monitorFuture:false}),requireReleasePolicy:true,
+   discoveryScope:(_,ids)=>({owned:ids.filter(id=>id===1001)}),
+   discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',items:[entry]}),
+   previewCandidate:async({isOwnedSingle})=>{
+     calls.push([isOwnedSingle?.(1001),isOwnedSingle?.(1002)]);
+     return {state:'held',reason:'ambiguous_or_unrequested_video'};
+   },loadDetail:async()=>detail,submitCandidate:async()=>assert.fail()});
+ await process({requestId:4});
+ assert.deepEqual(calls,[[true,false]]);
+});
