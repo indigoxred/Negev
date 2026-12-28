@@ -59,7 +59,7 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
     const roster=detail.episodes.filter(e=>e.type==='Episode');
     const selected=new Set(files.flatMap(f=>f.episodeIds));
     const root=rootName.normalize('NFKC').trim();
-    const names=new Set(trusted.map(t=>key(t.replace(year,''))));
+    const names=new Set(trusted.flatMap(t=>[key(t),key(t.replace(year,''))]));
     if(roster.length===detail.episodeCount && roster.length===selected.size &&
        roster.every(e=>selected.has(e.id)) && !names.has(key(root))){
       let token=root;
