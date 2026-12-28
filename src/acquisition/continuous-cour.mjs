@@ -199,10 +199,11 @@ export function retainContinuation(page,pool,window,indexerId) {
   if(!Number.isSafeInteger(count)||count<1)return;
   const stems=new Set(window.titles.filter(t=>typeof t==='string').map(t=>words(second.exec(t)?.[1]??t)));
   const range=x=>{
-    const m=/^(?:\[([\w.-]+)\]\s*)?(.+?)(?:[ ._-]+s(\d{1,2}))?\s+\((\d{1,4})\s*[-~]\s*(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/i.exec(x.title);
-    if(!m||!+m[4]||+m[5]<=+m[4]||!stems.has(words(m[2]))||m[1]&&competingTag(m[1])||
-      [...m[6].matchAll(/\[([^\]]+)\]/g)].some(t=>!metadata(t[1].replace(/\bBD(?=\d{3,4}p)/ig,'BD '))))return;
-    return {key:[Number(m[3]??0),+m[4],+m[5]].join(':'),span:+m[5]-m[4]+1,season:m[3]};
+    const label=x.title.replace(/\((\d{1,4}\s*[-~\u2013]\s*\d{1,4})\)|\[(\d{1,4}\s*[-~\u2013]\s*\d{1,4})\]/,(_,a,b)=>a??b)
+      .replace(/\b(s0?[12]) +(?=\d{1,4}\s*[-~\u2013])/i,'$1E').replace(/\bBD(?=\d{3,4}p)/ig,'BD ');
+    const p=numberedLabel(label);
+    if(!p||p.enumerated||p.end<=p.episode||!stems.has(p.stem))return;
+    return {key:[p.season,p.episode,p.end].join(':'),span:p.end-p.episode+1,season:p.season};
   };
   const represented=new Set(), duplicates=[];
   for(const i of slots){
@@ -212,6 +213,7 @@ export function retainContinuation(page,pool,window,indexerId) {
     represented.add(r.key);
   }
   if(!duplicates.length)return;
+  let spare;
   for(const x of pool){
     if(!scoped(x))continue;
     const r=range(x);
@@ -219,8 +221,13 @@ export function retainContinuation(page,pool,window,indexerId) {
     const facts=assessRelease(x);
     if(!facts.eligible)continue;
     const i=duplicates.findLast(i=>assessRelease(page[i]).resolution<=facts.resolution);
-    if(i!==undefined){page[i]=x;break;}
+    if(i===undefined)continue;
+    // Advertised bytes are approximate. Only break comparable retrieval ties.
+    if(!spare||spare.resolution===facts.resolution&&spare.item.size>MAX_VIDEO_BYTES&&x.size<=MAX_VIDEO_BYTES)
+      spare={i,item:x,resolution:facts.resolution};
+    if(!(spare.item.size>MAX_VIDEO_BYTES))break;
   }
+  if(spare)page[spare.i]=spare.item;
 }
 
 function fileCoordinate(filename,hint){

@@ -348,7 +348,7 @@ test('a missing episode keeps a matching installment alongside a stronger ambigu
 });
 
 test('duplicate ranges cannot crowd out a distinct extended run before either cap',async()=>{
- for(const buckets of [1,3])for(const earlier of ['S01 (01-12)','(329-341)','(001-367)']){
+ for(const buckets of [1,3])for(const earlier of ['S01 (01-12)','(329-341)','(001-367)','329-341','001-367','[329-341]','(329–341)','S01E01-E12','S01 01-12']){
   const episodes=Array.from({length:14},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Episode '+(i+1)}));
   const detail={state:'details',anidbId:42,page:1,total:14,episodeCount:14,title:'Northern Skies (2018)',kind:'series',
     format:'TV Series',restricted:false,complete:true,nextPage:null,episodes,airDate:'2018-01-01',endDate:'2018-12-31'};
@@ -360,6 +360,7 @@ test('duplicate ranges cannot crowd out a distinct extended run before either ca
     ['dead','Northern Skies','1080p',2],['low','Northern Skies','480p',88],
     ['movie','Northern Skies','1080p Movie',87],['foreign','Another Show','1080p',86]
   ])data.push({...row,guid,title:'[Team] '+stem+' (317-367) ['+suffix+']',seeders});
+  data.push({...row,guid:'huge',title:'[Other] Northern Skies (315-367) [10bit BD1080p][HEVC-x265]',seeders:11,size:122*1024**3});
   data.push({...row,guid:'range',title:'[DB] Northern Skies (317-367) [10bit BD1080p][HEVC-x265]',seeders:3});
   let calls=0;
   const discover=createRequestCandidateDiscovery({readRequest:()=>request,loadDetail:async()=>detail,
@@ -370,7 +371,7 @@ test('duplicate ranges cannot crowd out a distinct extended run before either ca
   const result=await discover({requestId:12,searchTargetEpisodeId:1013});
   assert.equal(result.state,'candidates',result.reason);assert.equal(result.items.length,50);
   assert.ok(result.items.some(i=>i.guid==='range'),earlier+' '+buckets+' '+calls);
-  assert.ok(result.items.every(i=>i.guid.startsWith("old")||i.guid==="range"));
+  assert.ok(result.items.every(i=>i.guid.startsWith("old")||["range","huge"].includes(i.guid)));
   assert.equal(new Set(result.items.map(i=>i.guid)).size,50);
  }
 });
