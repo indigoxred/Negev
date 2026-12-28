@@ -2285,8 +2285,9 @@ export function openAcquisitionLedger(dbPath) {
         const audio=row.audio;
         if (!validPreferredGroup(group) || !resolution || !['japanese','dual'].includes(audio))return null;
         const next={group,audio,resolution};
-        if (suggestion && JSON.stringify(suggestion)!==JSON.stringify(next))return null;
-        suggestion=next;
+        if (suggestion && (audio!==suggestion.audio ||
+            !matchesSubscription({title:row.release_label},{...suggestion,strict:true})))return null;
+        suggestion=next; // Rows are newest first. Keep the first release’s spelling.
       }
       return suggestion;
     },
