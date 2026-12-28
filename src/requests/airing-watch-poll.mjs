@@ -49,17 +49,20 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
   }) : loadDetail;
   let reads = 0;
   for (const watch of watches) {
+    const paused = () => ledger.monitoring?.(watch.requestId)?.paused === 1;
     let detail;
     if (detailCache.has(watch.anidbId)) detail = detailCache.get(watch.anidbId);
     else {
       if (reads > 0 && intervalMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
       }
+      if (paused()) { results.push({...watch,...held('watch_paused')}); continue; }
       reads++;
       try { detail = await read({ anidbId: watch.anidbId }); }
       catch { detail = { state: 'unavailable' }; }
       detailCache.set(watch.anidbId, detail);
     }
+    if (paused()) { results.push({...watch,...held('watch_paused')}); continue; }
     if (!isCompleteAniDbDetail(detail, watch.anidbId, { allowEmptySeries: true }) ||
         detail.kind !== 'series' ||
         detail.episodes.length > watchCatalogueLimit) {

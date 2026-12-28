@@ -66,7 +66,12 @@ export function createReleaseWake({ wakeRequest, pollWatch,
         let result;
         try { result = await pollWatch(requestId, {releaseTitles:[...notice.titles.values()]}); }
         catch { /* Acquisition still checks its independently recorded targets. */ }
-        finally { if (!closed) wakeRequest(requestId); }
+        finally {
+          // A paused or cancelled watch can vanish during a retry delay.
+          // Its previously acquired targets retain the normal queue schedule.
+          if (!closed && result?.results?.length !== 0 &&
+              !result?.results?.some(row=>row.reason==='watch_paused')) wakeRequest(requestId);
+        }
         if (notice.revision !== revision) continue;
         if (metadataRetries >= 2 || !result?.results?.some(row => row.reason === 'episode_metadata_pending')) break;
         metadataRetries++;
