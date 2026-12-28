@@ -14,7 +14,7 @@ export async function prepareStoppedCandidate(options) {
   }
   const retrieved = await fetchProwlarrTorrentBytes(options);
   if (retrieved.state !== 'torrent_bytes') return retrieved;
-  const metadata = inspectTorrentMetainfo({ bytes: retrieved.bytes });
+  const metadata = inspectTorrentMetainfo({ bytes: retrieved.bytes, includeRootName:true });
   if (metadata.state !== 'metainfo_checked') return metadata;
   if (metadata.files.some(file => torrentFileKind(file.name) === 'video' &&
       hasBlockedReleaseGroup(file.name))) {
@@ -26,5 +26,6 @@ export async function prepareStoppedCandidate(options) {
     category: expected.category, savePath: expected.savePath,
     saveRoot: options.saveRoot });
   return { state: 'prepared_stopped', expected, version: metadata.version,
+    ...(metadata.rootName ? {rootName:metadata.rootName} : {}),
     totalBytes: metadata.totalBytes, files: metadata.files, form };
 }

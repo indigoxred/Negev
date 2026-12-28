@@ -38,7 +38,7 @@ const maskTrustedSeasonWords = (name, titles) => {
 };
 // Explicit coordinates are negative evidence only. Ordinary episode numbers,
 // catalogue years and a prequel relationship do not establish a season number.
-const releaseSeasons = (name, trustedTitles = []) => {
+export const releaseSeasons = (name, trustedTitles = []) => {
   name = seasonTitleText(name);
   const ordinal = /(?<![\p{L}\p{N}])0*([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season(?=$|[^\p{L}\p{N}])/giu;
   const ordinals = [...name.matchAll(ordinal)].map(match => Number(match[1]));

@@ -277,7 +277,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       !exactFilePlan(mainPrepared, plannedFiles, episodeIds, allowOptionalClips,
         mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
-  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
+  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
   if (legacyCopy) {

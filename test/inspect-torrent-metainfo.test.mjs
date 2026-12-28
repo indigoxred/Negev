@@ -179,3 +179,10 @@ test('valid season torrents over two MB traverse retrieval, structural parsing a
  const over=await fetchProwlarrTorrentBytes({baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',query:'Example',indexerIds:[3],candidate:{indexerId:3,guid:'one',title:'Example',size:length,proxyUrl:proxy},fetchImpl:async()=>new Response('de',{headers:{'content-type':'application/x-bittorrent','content-length':String(8*1024*1024+1)}})});
  assert.equal(over.reason,'torrent_too_large');assert.equal(inspect(new Uint8Array(8*1024*1024+1)).state,'held');
 });
+
+test('retain an explicit descriptor root for preflight without changing mapped paths',()=>{
+ const info={name:'Example (Season 01)','piece length':16384,pieces:Buffer.alloc(20),files:[{length:12,path:['episode.mkv']}]};
+ const checked=inspectTorrentMetainfo({bytes:torrent(info),includeRootName:true});
+ assert.equal(checked.rootName,info.name);
+ assert.deepEqual(checked.files,[{name:'episode.mkv',size:12}]);
+});

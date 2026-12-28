@@ -330,7 +330,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     plan = { ...plan, episodeIds: remainder.episodeIds, plannedFiles: remainder.files,
       excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
   }
-  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, files: plan.plannedFiles, partition: plannedPartition });
+  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
   if (conflict && plan.plannedFiles.length>1) return held(conflict);
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],

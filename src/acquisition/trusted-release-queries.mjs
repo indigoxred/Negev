@@ -224,11 +224,28 @@ export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
 
 // An incidental word match can retrieve a pack, but cannot identify a
 // different catalogue title. Only apply this to regular TV plans with a pack or episode label.
+// Full catalogue aliases are evidence about explicit season markers only.
+// Never emit these aliases as extra searches or derive a season from a year.
+export function catalogueSeasonHints(detail,aliases,source) {
+  const names=[detail.title,...aliases].filter(t=>typeof t==='string');
+  const stem=name=>name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const bases=new Set(names.map(t=>stem(withoutCatalogueYear(t))));
+  const hints=new Set();
+  for(const raw of [...names,...(source?.aliases?.(detail.anidbId)??[])]){
+    if(typeof raw!=='string')continue;
+    const name=withoutCatalogueYear(raw.normalize('NFKC').trim());
+    const m=/^(.+?)[ ._-]+(?:(?:season[ ._-]*|s)0?([1-9]\d?)|([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season)$/i.exec(name);
+    if(m&&(names.includes(raw)||bases.has(stem(m[1]))))hints.add(Number(m[2]??m[3]));
+  }
+  return hints;
+}
+
 export function packTitleConflict(detail,aliases,source,label,files) {
   if (!['TV','TV Series'].includes(detail.format) || !files?.length ||
       !files.every(f=>f.episodeIds.every(id=>detail.episodes.some(e=>e.id===id&&e.type==='Episode'))))return false;
   const allowed=trustedIdentityTitles(detail.title,aliases);
-  const season=searchSeason(detail,aliases,source)??1;
+  const hints=catalogueSeasonHints(detail,aliases,source);
+  const season=searchSeason(detail,aliases,source)??(hints.size===1?[...hints][0]:1);
   const words=s=>s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
   const title=label.replace(/^\s*\[[^\]]+\]\s*/,'');
   // A subtitle after the episode number is not part of the show name.
