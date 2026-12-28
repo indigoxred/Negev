@@ -965,7 +965,7 @@ test('final submission vetoes contrary registry evidence before any torrent muta
   });
 });
 
-for(const prefix of ['', '[Team] ', '3x01 ', 'S03P2 ', 'NCOP ', 'PV01 ', 'suffix']){
+for(const prefix of ['', '[Team] ', '3x01 ', 'S03P2 ', 'NCOP ', 'PV01 ', '[Group] 3×01 ', '  NCOP ', 'suffix']){
 test('a mixed-season preflight is re-derived after reopening the ledger '+prefix, async () => {
   const { encode } = await import('./helpers/stopped-pack.mjs');
   const names = ['Season 1/'+(prefix==='suffix'?'Example S01E01 3x02':prefix+'Example S01E01')+'.mkv', 'Season 1/Example S01E02.mkv',

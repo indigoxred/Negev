@@ -54,8 +54,8 @@ function fileCoordinate(name) {
   // A folder and a predicted identity cannot erase a second explicit coordinate.
   // Ignore technical dimensions such as 1920x1080 and keep episode captions.
   const competing = /(?:^|[^a-z0-9])(?:\d{1,2}x\d{1,3}|s\d{1,3}(?:p|pt|part)\d+(?:e\d+)?)(?:v\d+)?(?![a-z0-9])/i;
-  const first = stem.replace(/^(?:\[[^\]]+\]\s*)+/,'').split(/[ ._\-]/)[0];
-  if (explicit.length && (competing.test(stem) || clipLabel.test(first))) return { conflict: true, seasons };
+  const first = stem.trimStart().replace(/^(?:\[[^\]]+\]\s*)+/,'').split(/[ ._\-]/)[0];
+  if (explicit.length && (competing.test(stem.replace(/(?<=\d)×(?=\d)/g,'x')) || clipLabel.test(first))) return { conflict: true, seasons };
   if (seasons.size > 1 || explicit.length > 1) return { conflict: true, seasons };
   const [season] = seasons;
   const episode = episodeNumbers(name);
