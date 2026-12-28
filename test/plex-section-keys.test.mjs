@@ -188,3 +188,12 @@ test('missing or unsafe advertised type pivots hold without fetching a page', as
     assert.equal(calls, 1);
   }
 });
+
+test('remaps retaining their old addedAt are discoverable by update time',async()=>{
+ let sort;
+ const result=await readPlexSectionKeys({...base,updated:true,fetchImpl:withSection(url=>{
+   sort=url.searchParams.get('sort');return Response.json(page);
+ })});
+ assert.equal(result.state,'page');
+ assert.equal(sort,'updatedAt:desc');
+});

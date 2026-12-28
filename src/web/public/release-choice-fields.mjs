@@ -7,8 +7,20 @@ export function validReleaseFilters(value) {
     (value.packsOnly === undefined || typeof value.packsOnly === 'boolean');
 }
 // Advertised title coverage is separate from metainfo-checked episode coverage.
+// A contiguous printed list is a retrieval hint only. Every file still
+// needs its own independently validated coordinate.
+export function enumeratedEpisodes(title){
+  const match=/\((S\d{1,2}E\d{1,4}(?:\s+S\d{1,2}E\d{1,4}){1,49})\)$/i.exec(title);
+  if(!match)return;
+  const rows=[...match[1].matchAll(/S(\d+)E(\d+)/gi)];
+  const season=Number(rows[0][1]),episode=Number(rows[0][2]);
+  if(!season||!episode||!rows.every((r,i)=>Number(r[1])===season&&Number(r[2])===episode+i))return;
+  return {season,episode,end:episode+rows.length-1,prefix:title.slice(0,match.index).trim()};
+}
+
 export function releaseCoverageHint(title = '') {
   title = typeof title === 'string' ? title.replaceAll('_',' ') : '';
+  if(enumeratedEpisodes(title))return {kind:"advertised_pack"};
   const ranges=[...title.matchAll(/(?:^|[ ._(-])(?:S\d{1,2})?E?(\d{1,4})(?:v\d+)?\s*[-–]\s*(?:S\d{1,2})?E?(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/gi)];
   if(ranges.some(m=>!/\bSeason\s*$/i.test(title.slice(0,m.index))&&Number(m[1])>0&&Number(m[2])>Number(m[1])&&Number(m[2])<=9999&&
     !(Number(m[1])>=1900&&Number(m[2])<=2100)))return {kind:'advertised_pack'};

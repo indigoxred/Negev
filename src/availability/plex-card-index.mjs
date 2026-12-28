@@ -209,6 +209,14 @@ export function openPlexCardIndex(dbPath) {
     (library_id,rating_key,kind,attempts,due_ms) VALUES (?,?,?,?,?)
     ON CONFLICT(library_id,rating_key) DO UPDATE SET
     kind=excluded.kind,attempts=excluded.attempts,due_ms=excluded.due_ms`);
+  // A different card for the same physical Part may be a legitimate
+  // second presentation. Only a fresh read may retire its predecessor.
+  const nominatePrevious = db.prepare(`INSERT OR IGNORE INTO plex_card_retries
+    (library_id,rating_key,kind,attempts,due_ms)
+    SELECT p.library_id,p.rating_key,c.kind,1,?
+    FROM plex_part_candidates p JOIN plex_card_observations c USING(library_id,rating_key)
+    WHERE p.candidate_key=? AND p.library_id=? AND p.rating_key<>?
+      AND c.kind=? AND c.observed_ms<? LIMIT 2`);
   const clearRetry = db.prepare(`DELETE FROM plex_card_retries
     WHERE library_id=? AND rating_key=?`);
   const dueRetry = db.prepare(`SELECT rating_key AS ratingKey FROM plex_card_retries
@@ -448,6 +456,9 @@ export function openPlexCardIndex(dbPath) {
         }
         if (removed) clearRemoval.run(libraryId, ratingKey);
         clearParts.run(libraryId, ratingKey);
+        if (changed && accepted.length===1 && accepted[0].candidateKey) {
+          nominatePrevious.run(observedMs,accepted[0].candidateKey,libraryId,ratingKey,kind,observedMs);
+        }
         for (const part of accepted) addPart.run(libraryId, ratingKey,
           part.partId, part.size, part.plexPath, part.candidateKey ?? null);
         clearRetry.run(libraryId, ratingKey);
