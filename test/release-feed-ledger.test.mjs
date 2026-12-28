@@ -195,7 +195,7 @@ test('short subscribed shows only wake on the complete leading name or a trusted
   }
   for(const name of ['Another World','This Another Story','Monster Hunter','Monster NCOP','Monster OVA','Initial D Fourth Stage']) check(name+' - 03',[]);
   for(const [stem,id] of [['Northern Skies',11],['Mika',12],['91',13]]){
-    for(const suffix of ['[S03P2]','[Movie]','[S03P2E04]','[BD_Movie]','[S03Part2]','[Season3Part2]','[S03Cour2]','[S03EP04]','[MOVIE01]','[Film]']){
+    for(const suffix of ['[S03P2]','[Movie]','[S03P2E04]','[BD_Movie]','[S03Part2]','[Season3Part2]','[S03Cour2]','[S03EP04]','[MOVIE01]','[Film]','[Movie v2]','[Movie.1080p]']){
       const label=stem+' S02E03 '+suffix;
       check(label,[]);
       assert.deepEqual(observedReleaseEpisodes(['[Team] '+label+' [1080p]']),[]);

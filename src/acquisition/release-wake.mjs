@@ -20,7 +20,7 @@ export function feedCoordinates(release){
     .map(m=>Number(m[1]??m[2]));
   // A classified movie tag is outside weekly TV coverage. Keep literal
   // words such as "Movie" in an ordinary series name or episode title.
-  const movie=/[\[(]\s*(?:(?:bd|web|dvd)[ .-]+)?(?:movie|film)(?:[ .-]*\d{1,2})?\s*[\])]/i.test(label.replace(/^\s*\[[^\]]+\]\s*/, ''));
+  const movie=/[\[(]\s*(?:(?:bd|web|dvd)[ .-]+)?(?:movie|film)(?:[ .-]*\d{1,2})?(?:[ .-]+(?:v\d{1,2}|\d{3,4}p|bd|web|dvd))*\s*[\])]/i.test(label.replace(/^\s*\[[^\]]+\]\s*/, ''));
   return {label,season:movie || new Set(seasons).size>1?0:seasons[0]};
 }
 export function shortFeedEpisode(release,expected,season){
