@@ -62,7 +62,10 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
     const names=new Set(trusted.map(t=>key(t.replace(year,''))));
     if(roster.length===detail.episodeCount && roster.length===selected.size &&
        roster.every(e=>selected.has(e.id)) && !names.has(key(root))){
-      const marker=/^(?:(.+?)\s+-\s+)??(?:S(\d{1,2})[ ._-]*)?(?:E(\d{1,4})|(?:PV|NCOP|NCED|OVA|OAV|OAD|SP|Special|Trailer)\d*)(?:v\d+)?$/i.exec(root);
+      const unwrapped=/^(?:\[([^\[\]]+)\]|\(([^()]+)\))$/.exec(root);
+      const single=(unwrapped?.[1]??unwrapped?.[2]??root)
+        .replace(/(^|\s+-\s+)(\d{1,2})[x\u00d7](\d{1,3})(v\d+)?$/iu,'$1S$2E$3$4');
+      const marker=/^(?:(.+?)\s+-\s+)??(?:S(\d{1,2})[ ._-]*)?(?:E(\d{1,4})|(?:PV|NCOP|NCED|OVA|OAV|OAD|SP|Special|Trailer)\d*)(?:v\d+)?$/i.exec(single);
       if(marker && (!marker[1]||names.has(key(marker[1]))) &&
           (!marker[3] || !roster.some(e=>e.number===Number(marker[3]))))return true;
     }

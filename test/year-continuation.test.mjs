@@ -492,11 +492,11 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
  const good=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),files:seasonTwo})});
  assert.equal(good.state,'preflight',JSON.stringify(good));
  assert.equal((await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName:candidate.title,files:seasonTwo})})).state,'held');
- for(const rootName of [title.slice(0,-1)+' - PV01','S02 OVA','S02E99','S02E00','S02E99v2','S02 - E99','S02 - PV01',title.slice(0,-1)+' - S02 - PV01']){
+ for(const rootName of [title.slice(0,-1)+' - PV01','S02 OVA','S02E99','S02E00','S02E99v2','S02 - E99','[S02E99]','(S02E99)','02x13','02\u00d713','S02 - PV01',title.slice(0,-1)+' - S02 - PV01']){
    const guarded=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})});
    assert.equal(guarded.state,'held',rootName);
  }
- for(const rootName of ['S02E01-E12','S02 + OVA','[PVSubs] North Stars','S02E12','S02 1920x1080','A Special Story']){
+ for(const rootName of ['S02E01-E12','S02 + OVA','[PVSubs] North Stars','S02E12','S02 1920x1080','[1920x1080]','02x12','[S02E12]','A Special Story']){
    const guarded=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})});
    assert.equal(guarded.state,'preflight',rootName);
  }
