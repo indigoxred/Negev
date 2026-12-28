@@ -115,7 +115,7 @@ export function continuousHint(request,detail,aliases,label,trace){
 function numberedLabel(text) {
   const volume=enumeratedEpisodes(text);
   if(volume){
-    const header=/^(.+?)\s+s0?1\s+([^()]+?)\s+\(Vol(?:ume)?\.? [1-9]\d?(?: & Vol(?:ume)?\.? [1-9]\d?)*\)(?: \(Multi-Subs\))?(?: \(([^()]+)\))?$/i.exec(volume.prefix);
+    const header=/^(?:\[[\w.-]+\]\s*)?(.+?)\s+s0?1\s+([^()]+?)\s+\(Vol(?:umes?)?\.?\s*[1-9]\d?(?:\s*[-–&+,]\s*(?:Vol(?:umes?)?\.?\s*)?[1-9]\d?){0,15}\)(?: \(Multi-Subs\))?(?: \(([^()]+)\))?$/i.exec(volume.prefix);
     if(volume.season!==1||!header||!metadata(header[2]))return;
     return {stem:words(header[1]),alternate:header[3]&&words(header[3]),enumerated:true,
       season:1,episode:volume.episode,end:volume.end};

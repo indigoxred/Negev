@@ -374,3 +374,29 @@ test('an exact multi-episode fallback competes on suitability before an eligible
    assert.equal(submitted?.candidate.guid,expected);
  }
 });
+
+test('volume formatting never replaces an explicit contiguous episode list',async()=>{
+ for(const label of ['Vol 6 & 7','Vol 6-7','Vol 6 + Vol 7','Volumes 6 & 7','VOL.6 & VOL.7','Vol. 6 & Vol. 7','Vol 6 & Other','Vol 6 + S02']){
+  const f=volume(17,23);
+  f.candidate.title='[Team] '+f.candidate.title.replace('Vol 5',label).replaceAll(/E(\d+) S01/g,'E$1, S01');
+  const result=await previewRequestCandidate(f);
+  if(/Other|S02/.test(label))assert.equal(result.state,'held',label);
+  else assert.deepEqual(result.episodeIds,ids.slice(3),label+' '+result.reason);
+ }
+});
+
+test('alternate volume notation still needs matching titles, files and an exact independent mapping',async()=>{
+ for(const conflict of [false,true]){
+  const f=volume(17,23),original=f.prepare;
+  const name='Northern Skies';
+  f.candidate.title=f.candidate.title.replace(base,name).replace('Vol 5','Volumes 6 + 7').replace('Umamusume: Cinderella Gray',conflict?'Other Story':name);
+  f.prepare=async()=>{const plan=await original();for(const file of plan.files)file.name=file.name.replace('Uma.Musume.Cinderella.Gray','Northern.Skies');return plan};
+  const rename=t=>t.replace('Uma Musume: Cinderella Gray',name);
+  f.loadDetail=async({anidbId})=>({...detail(anidbId),title:rename(detail(anidbId).title)});
+  f.releaseQueries=async({anidbId})=>[rename(detail(anidbId).title)];
+  f.readRelatedTitles=async({anidbId})=>({state:'related_titles',anidbId,items:anidbId===19419?[{relation:'Prequel',title:name,anidbId:18829}]:[]});
+  const r=await previewRequestCandidate(f);
+  if(conflict)assert.equal(r.state,'held');
+  else assert.deepEqual(r.episodeIds,ids.slice(3),r.reason);
+ }
+});

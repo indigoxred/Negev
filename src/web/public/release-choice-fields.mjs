@@ -10,7 +10,7 @@ export function validReleaseFilters(value) {
 // A contiguous printed list is a retrieval hint only. Every file still
 // needs its own independently validated coordinate.
 export function enumeratedEpisodes(title){
-  const match=/\((S\d{1,2}E\d{1,4}(?:\s+S\d{1,2}E\d{1,4}){1,49})\)$/i.exec(title);
+  const match=/\((S\d{1,2}E\d{1,4}(?:(?:\s+|\s*,\s*)S\d{1,2}E\d{1,4}){1,49})\)$/i.exec(title);
   if(!match)return;
   const rows=[...match[1].matchAll(/S(\d+)E(\d+)/gi)];
   const season=Number(rows[0][1]),episode=Number(rows[0][2]);
