@@ -1,6 +1,6 @@
 # Stage hold retry policy
 
-`src/acquisition/stage-hold-policy.mjs` decides which start and publish holds are failed observations rather than evidence.
+`src/acquisition/stage-hold-policy.mjs` decides which start holds are failed observations rather than evidence.
 
 ## Start stage
 
@@ -9,6 +9,8 @@ A hold in `TRANSIENT_START_HOLDS` (for example a provider, Plex, Sonarr, mount o
 Previously a general hold retried only when the claim `version` was 1. Every claim raised the version, so one earlier session retry or restart made the next temporary failure terminal. The attempt then kept its active episode claims, so no other release of those episodes could be reserved (`target_busy`).
 
 Decisive reasons, such as `file_plan_mismatch` or `related_installment_mismatch`, keep their single 30-minute retry followed by review. Reasons that already had a shorter schedule (session, metadata and import-quiet holds) keep it.
+
+> Historical procedures below are retired for native delivery. Do not apply SQL, remove registrations or re-add transfers. Follow [native recovery](acquisition-recovery.md).
 
 ## Publish stage
 

@@ -484,12 +484,18 @@ export function openAcquisitionRequestQueue(dbPath,
     candidate_offset=?,candidate_fingerprint=?`);
   const targetScope = db.prepare(`SELECT t.anidb_id,t.episode_id FROM targets t
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id,t.anidb_id`);
-  const claimRequest = ({ id, candidateOffset, candidateFingerprint }, pass, nowMs) => {
+  // A ready callback can run inside the awaited submission check, before
+  // its first metadata hold exists. Remember timing only for that claim.
+  const inFlight=new Map();
+  const claimRequest = ({ id, anidbId, candidateOffset, candidateFingerprint }, pass, nowMs) => {
     const targets = targetScope.all(id);
-    return claim.run(id, pass, nowMs,
+    const result=claim.run(id, pass, nowMs,
       createHash('sha256').update(JSON.stringify(targets)).digest('hex'), targets.length,
       JSON.stringify(targets.map(t => [t.anidb_id,t.episode_id])), id,
       candidateOffset, candidateFingerprint);
+    inFlight.set(id,{anidbId,pass,nowMs});
+    if(inFlight.size>32)inFlight.delete(inFlight.keys().next().value);
+    return result;
   };
   const save = db.prepare(`UPDATE acquisition_request_checks SET
     state=?,reason=?,attempt_id=?,checked_ms=?,next_due_ms=?,empty_since_ms=?,
@@ -721,6 +727,9 @@ export function openAcquisitionRequestQueue(dbPath,
         return [];
       }
       return transact(() => {
+        for(const active of inFlight.values()){
+          if(active.anidbId===anidbId && active.nowMs<=nowMs)active.readyMs=nowMs;
+        }
         const ids = waitingForMetadata.all(anidbId)
           .map((row) => row.id);
         for(const id of ids)wakeMetadata.run(nowMs,id,nowMs);
@@ -889,7 +898,10 @@ export function openAcquisitionRequestQueue(dbPath,
         previous.metadataSinceMs !== null &&
         previous.metadataSinceMs <= checkedMs
         ? previous.metadataSinceMs : metadataMissing ? checkedMs : null;
-      const metadataDelayMs = metadataMissing &&
+      const active=inFlight.get(requestId);
+      const alreadyReady=metadataMissing && previous?.metadataSinceMs===null &&
+        active?.pass===pass && active.readyMs<=checkedMs;
+      const metadataDelayMs = alreadyReady ? 0 : metadataMissing &&
         checkedMs - metadataSinceMs < METADATA_SHORT_WINDOW_MS
         ? METADATA_SHORT_RETRY_MS : RETRY_DELAY_MS;
       const watched = watch.get(requestId);
@@ -928,6 +940,7 @@ export function openAcquisitionRequestQueue(dbPath,
         nextCandidateOffset, nextCandidateFingerprint, decisionMs, reason,
         requestId, pass).changes === 1
         ? { state: 'recorded' } : held('stale_claim');
+      if(active?.pass===pass)inFlight.delete(requestId);
       if (!pacedFence || nextCandidateOffset !== 0 || !watched?.monitor_future) return persist();
       // Advance the discovery window only for a won final-page write.
       return transact(() => {

@@ -364,3 +364,36 @@ for(const state of ['cancelled','resolved']) test('cancelled preparation replay 
   assert.equal(result.statusCode,409,result.body);assert.equal(result.json().reason,'request_cancelled');
  }assert.equal(submitted,0);}finally{await app.close()}
 });
+
+test('busy season receipt survives server restart, scope conflicts and cancellation without another intake',async t=>{
+ const root=await mkdtemp(path.join(tmpdir(),'negev-receipt-')),db=path.join(root,'state.sqlite');
+ const sessionKey=randomBytes(32);
+ let requests,pending,app,writes=0;
+ const start=async()=>{
+  requests=openRequestLedger(db);pending=openPendingTitleLedger(db);
+  app=await buildUserApp({accounts:accounts(),sessionKey,publicOrigin:origin,secureCookies:false,now:()=>1000,
+   readRequest:id=>requests.getRequest(id),findSubmission:requests.findSubmission,readPendingTitleByKey:input=>pending.getByKey(input),
+   releaseSelection:{snapshot:()=>null},submitRequest:async()=>{writes++;return {state:'busy'}},
+   queuePendingTitle:input=>pending.enqueue({...input,title:'Series',nowMs:1000})});
+ };
+ const close=async()=>{await app.close();pending.close();requests.close()};
+ await start();t.after(async()=>{await close();await rm(root,{recursive:true,force:true})});
+ const headers=await signedIn(app);
+ const send=async(confirmOnly=true,overrides={})=>{
+  const reply=await app.inject({url:'/api/requests/seasons',method:'POST',headers,
+    payload:{confirmOnly,seasons:[{anidbId:42,requestKey:'original',releaseMode:'auto_review',...overrides}]}});
+  assert.equal(reply.statusCode,200,reply.body);return reply.json().items[0];
+ };
+ const first=await send(false);
+ assert.equal(first.result.state,'pending',JSON.stringify(first));
+ await close();await start();
+ const replay=await send();
+ assert.equal(replay.result.intentId,first.result.intentId);
+ assert.equal(replay.result.created,false);
+ assert.equal((await send(true,{releaseMode:'manual'})).status,409);
+ assert.equal((await send(true,{anidbId:43})).status,409);
+ assert.equal((await send(true,{requestKey:'other'})).status,404);
+ pending.cancel({requesterId:7,intentId:first.result.intentId,nowMs:1001});
+ assert.equal((await send()).result.reason,'request_cancelled');
+ assert.equal(writes,1);assert.equal(requests.countRequests(),0);
+});

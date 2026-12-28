@@ -957,7 +957,7 @@ test('supplemental-only arrivals retire with a matching roster while mixed regis
 });
 
 import {openDirectAvailabilityQueue} from '../src/availability/direct-availability-queue.mjs';
-for(const late of [false,true])test('overlapping arrival and inventory lanes finish a pack across restart, late='+late,async()=>{
+for(const late of [0,5,15])test('overlapping arrival and inventory lanes finish a pack across restart, late='+late,async()=>{
 const dir=await mkdtemp(path.join(os.tmpdir(),'negev-replay-')), db=path.join(dir,'test.sqlite');
 let ms=300,cursor,inventory,plex,proofs,directQueue,worker,reads=0,cards=0;
 const target=i=>({anidbId:42,episodeId:1000+i});
@@ -970,7 +970,7 @@ const open=()=>{
  directQueue=openDirectAvailabilityQueue(db);
  worker=createFileBackfillWorker({cursor,inventory,proofs,directQueue,maxFilesPerTick:10,now:()=>ms,resolveKind:async()=>'series',readCandidate:async({fileId})=>{reads++;return file(fileId)},observeCandidate:async({candidate:{fileId:i},budget})=>{
  cards++;budget.cardReads++;
- if(late&&i===26&&ms<300000)return {state:'unknown'};
+ if(late&&i===26&&ms<late*60000)return {state:'unknown'};
  return {state:'available',fileId:i,proof:{fileId:i,libraryId:102,ratingKey:500+i,partId:600+i,storageKey:'1:'+i+':5'},cardRevision:plex.getCardRevision({libraryId:102,ratingKey:500+i})}
  }});
 };
@@ -984,9 +984,9 @@ try{
   cursor.prioritizeFile({fileId:i,observedMs:200});
  }
  const series=[];
- for(let tick=0;tick<12;tick++){
+ for(let tick=0;tick<late+12;tick++){
    if(tick===1){close();open()}
-   if(tick===5)link(26);
+   if(late&&tick===late){link(26);close();open()}
    const before=cards;
    await worker.runOnce();
    assert.ok(cards-before<=10);
@@ -998,8 +998,8 @@ try{
  }
  assert.equal(series[0],'10/10');
  assert.equal(series.at(-1),'26/26');
- assert.ok(series.length<=6);
- if(late)assert.equal(series[4],'25/25');
+ assert.ok(series.length<=Math.max(6,late+2),series.join(','));
+ if(late)assert.equal(series[late-1],'25/25');
  assert.equal(reads,cards*2);
 }finally{close();await rm(dir,{recursive:true,force:true})}
 });

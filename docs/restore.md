@@ -21,12 +21,12 @@ For reconstructed acceptance use Node 24, pnpm 11 and a complete git checkout wi
 
 ## What the dashboard measures
 
-Provider times reflect real HTTP responses from the running process. A response cannot prove a particular title is available. Idle providers can show unknown or stale. The service samples the staging, holding and import filesystems every five minutes and again at send boundaries. The floor is one percent of the volume bounded between 1 and 20 GiB. Partial transfers are charged at full selected size until handoff. Space already occupied is reflected in filesystem free bytes. Each pure move requires one shared device. Unraid share free space does not guarantee placement on a specific member disk. Existing mount, identity and publication checks still apply. Storage pressure waits for a normal queue retry.
+Provider times reflect real HTTP responses from the running process. A response cannot prove a particular title is available. Idle providers can show unknown or stale. Check free space at the configured Import before enabling transfers. Storage pressure can defer new work. Keep existing registrations and claims through rollback.
 
 Admin retains the latest 1,000 operator events and displays up to 100 per page.
 
-## Review a private download
+## Acquisition checks before and after release
 
-Retry verifies the same file. If it moved, a single-episode v1 torrent can be reconciled only with its stopped original transfer, every original piece, matching registration, exclusive ownership and fresh absence checks. Negev journals both manifests before publication. A missing descriptor, competing claim or ambiguous pack stays private.
+Check that no Add or Start is in flight and all ownership and compatibility guards pass. A durably started independent transfer with corroborated progress may continue. Keep qBittorrent and its network path unchanged. Preserve a compatible rollback image and the current ledger, including requests saved during the window.
 
-Review replacement checks up to six eligible listings per search. Compare the episode, size, indexer, reported seeders and torrent hash. Auto confirmation expires after two minutes and permits only the displayed hash. The worker checks access, library state, downloads and claims again. Manual recovery returns the decision to the member. No action deletes the old private file.
+Compare protected state and integrity after restart. Account for any independently corroborated new completions. Verify the intended image, health, assets and access controls. Check [native delivery](acquisition-recovery.md) using existing records only. Never restore an old snapshot over new work or restart a download to test the release.

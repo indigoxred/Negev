@@ -1,5 +1,7 @@
 # Private import recovery
 
+> Historical evidence. The old publication and repair procedures are retired. Do not run them on current requests. Follow [native delivery and recovery](acquisition-recovery.md).
+
 Find replacement asks the normal Auto worker to search sooner. It never retires or publishes a file. Only a prepared private single file with one selected target, one claim, eight consecutive missing registration matches and no conflicting history qualifies. The worker must verify ownership, absence, a different release and downloader state. Manual choices, shared work and uncertain sends remain protected. A replacement may recover on later registration, but a second automatic replacement is blocked.
 
 ## Review replacement

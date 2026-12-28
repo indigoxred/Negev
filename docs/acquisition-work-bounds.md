@@ -41,8 +41,8 @@ decision's elapsed time. The responding-provider target is fifteen minutes.
 
 Every saved retry deadline reaches the running scheduler. Its bounded local
 deadline page is refreshed during operation, including deadlines advanced by
-other workers. New submissions lead old backlog while completion/start/publish
-stages retain turns. New aired targets become immediately eligible even if
+other workers. New submissions lead old backlog while completion and Start
+retain turns. New aired targets become immediately eligible even if
 the preceding empty watch had a later deadline. Legacy NULL-due busy-reader
 checks resume on both request and start queues; existing dispatch intents,
 cancellation, suspensions and ownership guards remain intact.

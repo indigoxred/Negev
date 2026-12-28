@@ -1,5 +1,5 @@
 import { hasSeriesBasenames } from './selected-file-evidence.mjs';
-import { reasonCode } from './pack-comparison.mjs';
+import { reasonCode, singleReason } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { assessRelease, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
@@ -133,16 +133,19 @@ export function packDecision(a,b) {
 
 // Compact numeric fields in the existing bounded decision history. No
 // descriptor URLs, titles, file names or indexer credentials.
-export function comparisonFields(selected,others,comparedPacks=true){
-  const second=others.filter(s=>s.candidate!==selected.candidate &&
-    s.preview.torrentHash && selected.preview.torrentHash && s.preview.torrentHash!==selected.preview.torrentHash && coverageKey(s)===coverageKey(selected))
+export function comparisonFields(selected,others,comparedPacks=true,rechecked=false){
+  const alternatives=others.filter(s=>s.candidate!==selected.candidate && s.preview.torrentHash && selected.preview.torrentHash);
+  const comparable=alternatives.filter(s=>coverageKey(s)===coverageKey(selected));
+  const singleCode=rechecked ? singleReason.recheck : comparable.length ? singleReason.sameTorrent :
+    alternatives.length ? singleReason.otherCoverage : singleReason.sole;
+  const second=comparable.filter(s=>s.preview.torrentHash.toLowerCase()!==selected.preview.torrentHash.toLowerCase())
     .sort(comparePacks)[0];
   const describe=s=>{
     const a=assessRelease(s.candidate);
     return [s.preview.episodeIds.length,a.resolution,a.quality,a.seeders,packGrade(s.preview,s.missed),
       s.preview.correspondence?.examinedMatches??0];
   };
-  return [second?reasonCode(comparedPacks?packDecision(selected,second)[1]:'also inspected'):0,
+  return [second?reasonCode(comparedPacks?packDecision(selected,second)[1]:'also inspected'):singleCode,
     ...describe(selected),...(second?describe(second):[])];
 }
 export function comparePacks(a,b) { return packDecision(a,b)[0]; }

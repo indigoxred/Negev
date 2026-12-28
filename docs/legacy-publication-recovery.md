@@ -1,5 +1,7 @@
 # A legacy publication is awaiting confirmation
 
+> Historical evidence. The old publication and repair procedures are retired. Do not run them on current requests. Follow [native delivery and recovery](acquisition-recovery.md).
+
 This applies to the older copy-and-rename publisher. The current installation
 uses pure move. A read-only check on 29 November 2026 found 20 legacy handoffs,
 all `published_observed`, and no `publish_unknown` rows requiring intervention.
