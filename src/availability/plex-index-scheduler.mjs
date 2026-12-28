@@ -45,8 +45,11 @@ export function createPlexIndexScheduler({ sections, tickPage, tickRecent,
     const burst = arrival && ++burstVisits[current] % 4 !== 0;
     if (!arrival) burstVisits[current] = 0;
     if (!burst) visits[current]++;
-    const action = burst || (!arrival && visits[current] % recentEvery === 0) ? tickRecent : tickPage;
-    const input = burst ? { ...source, offset: recentOffsets[current] } : source;
+    // A rematch can keep its old addedAt. Reuse one ordinary page turn
+    // midway between new-card visits, never the reserved burst retry.
+    const updated = !arrival && recentEvery >= 4 && visits[current] % recentEvery === Math.floor(recentEvery / 2);
+    const action = burst || updated || (!arrival && visits[current] % recentEvery === 0) ? tickRecent : tickPage;
+    const input = burst ? { ...source, offset: recentOffsets[current] } : updated ? { ...source, updated: true } : source;
     inFlight = Promise.resolve().then(() => action(input));
     try {
       const result = await inFlight;

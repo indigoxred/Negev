@@ -11,7 +11,7 @@ const integer = (value, minimum = 0) => {
 // Offset paging can shift while Plex changes; a page never proves the rest of
 // the library absent. Durable discovery/reconciliation belongs to the caller.
 export async function readPlexSectionKeys({ baseUrl, token, libraryId, kind,
-  offset = 0, pageSize = 24, includeCards = false,
+  offset = 0, pageSize = 24, includeCards = false, updated = false,
   fetchImpl = fetch, timeoutMs = 10_000 } = {}) {
   let base;
   try { base = new URL(baseUrl); } catch { throw new TypeError('Invalid Plex URL'); }
@@ -59,7 +59,7 @@ export async function readPlexSectionKeys({ baseUrl, token, libraryId, kind,
         url.pathname !== `/library/sections/${libraryId}/all` ||
         [...url.searchParams.keys()].length !== 1 ||
         url.searchParams.get('type') !== type) return unavailable();
-    url.searchParams.set('sort', 'addedAt:desc');
+    url.searchParams.set('sort', updated === true ? 'updatedAt:desc' : 'addedAt:desc');
     if (includeCards) {
       url.searchParams.set('includeMedia', '1');
       url.searchParams.set('includeGuids', '1');

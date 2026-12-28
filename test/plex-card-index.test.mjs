@@ -520,3 +520,25 @@ test('failed card reads retain one bounded durable retry until a successful card
   assert.equal(reopened.nextRetry({ libraryId: 102, kind: 'episode', nowMs: 99_999 }), null);
   reopened.close();
 });
+
+test('a remapped physical key nominates the old card for exact retry only',async()=>{
+ const {ledger,path:dbPath}=await index();
+ const insert=(key,id,time)=>{
+   const row=card(key);
+   row.parts[0].candidateKey='1:'+id+':5';
+   ledger.recordCard({...row,observedMs:time});
+ };
+ insert(500,1,10);insert(501,2,11);insert(502,3,12);
+ insert(503,1,20);insert(504,2,21);
+ ledger.close();
+ const saved=openPlexCardIndex(dbPath);
+ try{
+   const args={libraryId:102,kind:'episode',index:saved,now:()=>40};
+   assert.deepEqual(saved.nextRetry({...args,nowMs:39}),{ratingKey:500});
+   assert.equal(saved.lookupCards({sizes:[5],libraryIds:[102],kind:'episode'}).cards.length,5);
+   const result=await retryOnePlexCard({...args,readCard:async()=>({state:'not_found'})});
+   assert.deepEqual(result,{state:'retry_missing',ratingKey:500});
+   assert.deepEqual(saved.nextRetry({...args,nowMs:42}),{ratingKey:501});
+   assert.equal(saved.lookupCards({sizes:[5],libraryIds:[102],kind:'episode'}).cards.length,4);
+ }finally{saved.close();}
+});

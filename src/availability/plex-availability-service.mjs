@@ -636,7 +636,7 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       return includeLoad ? { ...result, load: loadSnapshot(load, started) } :
         result;
     },
-    async scanRecent({ libraryId, kind, offset = 0, includeLoad = false }) {
+    async scanRecent({ libraryId, kind, offset = 0, updated = false, includeLoad = false }) {
       const verified=await ensureScope();
       if (verified.state !== 'ready') return verified;
       const generation=scopeGeneration;
@@ -648,7 +648,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
         candidateProbes: 0 };
       let result;
       try {result=await indexPlexCardPage({ libraryId, kind, offset,
-        index:scopedIndex(generation), now, ...indexReaders(load) });}
+        index:scopedIndex(generation), now, ...indexReaders(load),
+        readPage: input => readPage({ ...input, updated }, load) });}
       catch{return changedCard();}
       if(!sameScope(generation))return changedCard();
       return includeLoad ? { ...result, load: loadSnapshot(load, started) } :

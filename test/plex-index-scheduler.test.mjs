@@ -90,3 +90,12 @@ test('invalid section list and too-fast interval are rejected', () => {
   assert.throws(() => createPlexIndexScheduler({ ...base,
     intervalMs: 14_999 }), TypeError);
 });
+
+test('recent remaps get a bounded changed page without replacing new arrivals or persistent progress',async()=>{
+ const calls=[];
+ const scheduler=createPlexIndexScheduler({sections:{episode:[102],movie:[]},
+   tickPage:async()=>calls.push('full'),tickRecent:async x=>calls.push(x.updated?'updated':'added')});
+ for(let i=0;i<10;i++)await scheduler.runOnce();
+ await scheduler.close();
+ assert.deepEqual(calls,['full','full','full','full','updated','full','full','full','full','added']);
+});

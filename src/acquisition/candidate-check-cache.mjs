@@ -148,7 +148,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
             result._manifestPolicyRevision !== manifestPolicyRevision) return null;
         if(numberedLabel(input.candidate,result)&&result._numberedPolicy!==2)return null;
         delete result._numberedPolicy;
-        if(courLabel(input.candidate,result)&&result._courPolicy!==4)return null;
+        if(courLabel(input.candidate,result)&&result._courPolicy!==5)return null;
         delete result._courPolicy;
         if(compoundLabel(input.candidate,result) && result._captionFolders!==1)return null;
         delete result._captionFolders;
@@ -177,7 +177,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
       if (result.reason === 'unsafe_or_unselected_file') safe._manifestPolicyRevision = manifestPolicyRevision;
       if(numberedLabel(candidate,result))safe._numberedPolicy=2;
-      if(courLabel(candidate,result))safe._courPolicy=4;
+      if(courLabel(candidate,result))safe._courPolicy=5;
       if(compoundLabel(candidate,result))safe._captionFolders=1;
       const json = JSON.stringify(safe);
       if (Buffer.byteLength(json) > 64_000) return;
