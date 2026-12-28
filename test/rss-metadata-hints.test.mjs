@@ -11,7 +11,7 @@ import {pollAiringWatches} from '../src/requests/airing-watch-poll.mjs';
 import {openHydrationLedger} from '../src/catalogue/hydration-ledger.mjs';
 import {createCatalogueHydrator} from '../src/catalogue/catalogue-hydrator.mjs';
 
-for(const label of ['Part 2 - 02','Season 2 - 02v2','S02 - 02','- 02 [2026-01-02]','S02E02','2nd Season - 02','- 02 + 03']){
+for(const label of ['Part 2 - 02','Season 2 - 02v2','S02 - 02','- 02 [2026-01-02]','S02E02','2nd Season - 02','- 02 [E8FE09EB].mkv','- 02 [MultiSub][E3A3F0F3]','- 02 + 03']){
  test('feed to catalogue ownership '+label,async t=>{
   const root=await mkdtemp(path.join(tmpdir(),'negev-wake-'));
   const db=path.join(root,'test.sqlite'),ledger=openRequestLedger(db);
@@ -42,8 +42,12 @@ for(const label of ['Part 2 - 02','Season 2 - 02v2','S02 - 02','- 02 [2026-01-02
  });
 }
 test('no coordinate from mixed episodes, seasons, batches or standalone dates',()=>{
- for(const label of ['- 02 + 03','- 02 & 03','- 02-03','- 02,03','- 02 ~ 03','Season 1 S02E02','S02E02-E03','- 02 [Batch]','- 2026-01-02','- 02 [E03]']){
+ for(const label of ['- 02 + 03','- 02 & 03','- 02-03','- 02,03','- 02 ~ 03','Season 1 S02E02','S02E02-E03','- 02 [Batch]','- 2026-01-02','- 02 [E03]','- 02 [E03v2]']){
   assert.deepEqual(observedReleaseEpisodes(['Example '+label]),[],label);
  }
 });
 
+
+test('only full checksum tags are neutral metadata',()=>{
+ assert.deepEqual(observedReleaseEpisodes(['[SubsPlease] Meitantei Precure! - 46 (1080p) [E8FE09EB].mkv','[Erai-raws] Hotaru no Yomeiri - 11 [720p CR WEB-DL AVC AAC][MultiSub][E3A3F0F3]']),[46,11]);
+});

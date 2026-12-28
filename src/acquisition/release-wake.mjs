@@ -9,7 +9,7 @@ export function observedReleaseEpisodes(titles = []) {
         /\b(?:batch|complete|pack|special|ova|oad|recap)\b/i.test(title)) continue;
     // A date in metadata is not an episode range. Keep the episode delimiter
     // after an installment marker while removing only the qualifier number.
-    const clean=title.replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
+    const clean=title.replace(/\[[a-f0-9]{8}\]/gi,' ').replace(/\[(?:19|20)\d{2}-\d{2}-\d{2}\]/g,' ');
     const seasons=[...clean.matchAll(/\b(?:s(?:eason)?[ ._-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
       .map(m=>Number(m[1]??m[2]));
     if(seasons.includes(0)||new Set(seasons).size>1)continue;
