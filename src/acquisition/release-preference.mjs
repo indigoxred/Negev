@@ -214,7 +214,7 @@ function singleHintNumber(item,season,info) {
 
 // Keep packs and unclear labels intact. Only trade a clearly out-of-scope
 // single for a candidate the regular episode planner has yet to inspect.
-export function retainResidualSingles(items, ordered, window, titleMatches, indexerId) {
+export function retainResidualSingles(items, ordered, window, titleMatches, indexerId, continuationTitle) {
   if (!window?.missingNumbers?.length || !window.outsideNumbers?.length) return;
   const needed=new Set(window.missingNumbers), outside=new Set(window.outsideNumbers);
   const selected=new Set(items);
@@ -231,11 +231,24 @@ export function retainResidualSingles(items, ordered, window, titleMatches, inde
     if (info.season) needed.delete(n);
     if (!needed.size) break;
   }
+  // Preserve a small sample of alternative numbering systems. A bare
+  // number can overlap an owned local slot. Only the full planner can
+  // establish an offset from the verified predecessor and file roster.
+  const alternatives=[new Map(),new Map(),new Map()], local=new Set(window.missingNumbers);
+  if(continuationTitle)for(const item of ordered){
+    const pos=continuationTitle('',window.titles,item.title);
+    if(!pos || pos.end!==pos.episode || !assessRelease(item).eligible)continue;
+    const reset=pos.season===2;
+    if(reset?!local.has(pos.episode):pos.episode<=1)continue;
+    const leads=alternatives[pos.season];
+    if(!leads.has(pos.episode) && (reset||leads.size<4))leads.set(pos.episode,item);
+  }
+  const keep=new Set([...best.values(),...alternatives.flatMap(leads=>[...leads.values()])]);
   let slot=items.length-1;
-  for (const item of best.values()) {
+  for (const item of keep) {
     if (selected.has(item)) continue;
     while (slot>=0 && ((indexerId!==undefined && items[slot].indexerId!==indexerId) ||
-        !coveredSingle(items[slot],outside,window.season))) slot--;
+        keep.has(items[slot]) || !coveredSingle(items[slot],outside,window.season))) slot--;
     if (slot<0) break;
     items[slot--]=item;
   }

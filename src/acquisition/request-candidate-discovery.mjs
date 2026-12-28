@@ -1,4 +1,4 @@
-import {retainContinuation} from './continuous-cour.mjs';
+import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
 import {releaseFacts} from '../web/public/release-choice-fields.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
@@ -486,7 +486,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if (added.length) items = [...items.slice(0, combinedLimit - added.length), ...added];
       }
       if (scope && ordered.length>combinedLimit)
-        retainResidualSingles(items,ordered,packWindow,item=>item.titleHintMatch);
+        retainResidualSingles(items,ordered,packWindow,item=>item.titleHintMatch,undefined,continuationTitle);
     }
     let pages = 1;
     if (rotate) {

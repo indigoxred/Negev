@@ -1,4 +1,4 @@
-import {retainContinuation} from './continuous-cour.mjs';
+import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
 import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './release-candidate-limits.mjs';
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
@@ -130,7 +130,7 @@ export async function searchReleaseCandidates({
       for (const [id, bucket] of byIndexer) {
         retainPrimaryPack(selected,bucket,id);
         retainContinuation(selected,bucket,packWindow,id);
-        retainResidualSingles(selected,bucket,packWindow,item=>matchesTrustedReleaseTitle(item.title,...packWindow.titles),id);
+        retainResidualSingles(selected,bucket,packWindow,item=>matchesTrustedReleaseTitle(item.title,...packWindow.titles),id,continuationTitle);
       }
     }
     return {
