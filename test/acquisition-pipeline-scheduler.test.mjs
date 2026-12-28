@@ -714,3 +714,27 @@ test('late exception cannot overwrite the newer detached slot and a failed wake 
   assert.deepEqual(attempts,[7,8,7]);
  }finally{await scheduler.stop()}
 });
+
+for(const n of [6,20])test('readiness burst shares turns with fresh and overdue work '+n,async()=>{
+ let clock=5000,timer;
+ const seen=[],due=new Set([21,...Array.from({length:n},(_,i)=>i+1)]);
+ const pipeline={initialize:async()=>({state:'reconciled'}),close:async()=>{},
+  tickStarts:async()=>({}),tickCompletions:async()=>({}),
+  listMetadataRetries:()=>[...due].map(requestId=>({requestId,nextDueMs:requestId===21?1000:5000})),
+  tickRequests:async({priorityRequestId}={})=>{
+   const id=priorityRequestId??[...due].find(x=>x!==21);
+   if(!id)return {results:[]};
+   seen.push([id,clock-5000]);due.delete(id);
+   return {results:[{requestId:id}]};
+  }};
+ const scheduler=createPipelineScheduler({pipeline,requestSlots:2,now:()=>clock,
+  setTimer:(fn,d)=>timer={fn,d},clearTimer:()=>{timer=null}});
+ await scheduler.start();
+ scheduler.wakeRequest(22);
+ for(let i=1;i<=n;i++)scheduler.wakeRequest(i,true);
+ for(let i=0;i<120;i++){clock+=timer.d;await timer.fn();await new Promise(r=>setImmediate(r))}
+ await scheduler.stop();
+ for(const id of [21,22])assert.ok(seen.find(([x])=>x===id)?.[1]<=45000,JSON.stringify(seen));
+ assert.equal(seen.length,n+2,JSON.stringify(seen));
+ assert.equal(new Set(seen.map(([id])=>id)).size,n+2);
+});
