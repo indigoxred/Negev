@@ -53,6 +53,20 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   const trusted=[detail.title,...aliases].filter(t=>typeof t==='string');
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
   if(!seasons.size)return false;
+  // A descriptor root may name a collection including extras. Only a
+  // standalone contradictory label for the same work vetoes a whole season.
+  if(rootName && files.length>1 && detail.complete && detail.nextPage==null){
+    const roster=detail.episodes.filter(e=>e.type==='Episode');
+    const selected=new Set(files.flatMap(f=>f.episodeIds));
+    const root=rootName.normalize('NFKC').trim();
+    const names=new Set(trusted.map(t=>key(t.replace(year,''))));
+    if(roster.length===detail.episodeCount && roster.length===selected.size &&
+       roster.every(e=>selected.has(e.id)) && !names.has(key(root))){
+      const marker=/^(?:(.+?)\s+-\s+)?(?:S(\d{1,2})[ ._-]*)?(?:E(\d{1,4})|(?:PV|NCOP|NCED|OVA|OAV|OAD|SP|Special|Trailer)\d*)(?:v\d+)?$/i.exec(root);
+      if(marker && (!marker[1]||names.has(key(marker[1]))) &&
+          (!marker[3] || !roster.some(e=>e.number===Number(marker[3]))))return true;
+    }
+  }
   const labels=[label,rootName,...files.flatMap(file=>file.name.split(/[\\/]/))];
   return labels.some(value=>{
     if(typeof value!=='string')return false;

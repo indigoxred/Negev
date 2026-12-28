@@ -473,7 +473,7 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
  const files=sizes.map((size,i)=>({size,name:'[Team] '+title.slice(0,-1)+' - S01E'+String(i+1).padStart(2,'0')+tags+'['+crc[i]+'].mkv'}));
  const candidate={title:'[Team] '+title+' - (Season 01)'+tags+'[Batch]',guid:'example',indexerId:5,size:sizes.reduce((a,b)=>a+b),seeders:8};
  const opts={requestId:4,candidate,readRequest:()=>({id:4,status:'held',kind:'series',anidbId:8712,monitorFuture:false,episodeIds:roster}),
- loadDetail:async()=>({...detail(19419),anidbId:8712,title:aliases[0],total:12,episodes}),
+ loadDetail:async()=>({...detail(19419),anidbId:8712,title:aliases[0],total:12,episodeCount:12,episodes}),
  releaseQueries:releases,readRelatedTitles:async()=>({state:'related_titles',anidbId:8712,items:[]}),
  prepare:async()=>({state:'prepared_stopped',expected:{hash:'a'.repeat(40)},version:'v1',totalBytes:candidate.size,files}),
  offlineLookup:abstain};
@@ -492,6 +492,14 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
  const good=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),files:seasonTwo})});
  assert.equal(good.state,'preflight',JSON.stringify(good));
  assert.equal((await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName:candidate.title,files:seasonTwo})})).state,'held');
+ for(const rootName of [title.slice(0,-1)+' - PV01','S02 OVA','S02E99','S02E00','S02E99v2']){
+   const guarded=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})});
+   assert.equal(guarded.state,'held',rootName);
+ }
+ for(const rootName of ['S02E01-E12','S02 + OVA','[PVSubs] North Stars','S02E12','S02 1920x1080','A Special Story']){
+   const guarded=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})});
+   assert.equal(guarded.state,'preflight',rootName);
+ }
  const selected=files.map((file,i)=>({...file,episodeIds:[roster[i]]}));
  for(const [label,members] of [[candidate.title,selected],[candidate.title,selected.map(f=>({...f,name:f.name.replace('S01E','S02E')}))],
      [second.title,selected],[second.title,selected.map(f=>({...f,name:'Season 01/'+f.name.replace('S01E','S02E')}))]]){
