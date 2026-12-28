@@ -187,6 +187,7 @@ export function openAcquisitionPipeline({ dbPath, acquisitions,
       requestQueue.wakePreferredGroupWait(input),
     wakeHydratedTitle: (input) => closed ? [] :
       requestQueue.wakeHydratedTitle(input),
+    listUnvisited: () => closed ? [] : requestQueue.listUnvisited({ nowMs: now() }),
     listMetadataRetries: () => closed ? [] :
       requestQueue.listMetadataRetries({ nowMs: now() }),
     // Only a journalled intent can yield to a second independent claim.

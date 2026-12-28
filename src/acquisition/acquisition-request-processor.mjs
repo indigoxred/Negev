@@ -498,10 +498,16 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // agree. A cursor never supplies an episode map or download authority.
     const retainFinalist=adaptive && requireReleasePolicy && !pinned && !request.monitorFuture &&
       !control?.preference && !recovery && !boundChoices.size && !found.searchIncomplete;
-    const resumeKey=(phase,id)=>createHash('sha256').update(JSON.stringify([
-      'metadata-v1',requestId,request.anidbId,phase,id,missingIds.slice().sort((a,b)=>a-b),
-      [...currentById].map(([key,c])=>[key,c.title,c.size,c.seeders]).sort(([a],[b])=>a.localeCompare(b))
-    ])).digest('hex');
+    const resumeKey=(phase,id)=>{
+      // Preserve relative peer order (including ties), eligibility tier and
+      // retrieval rank. A one-peer fluctuation alone cannot change a decision.
+      const peers=[...new Set(candidates.map(c=>c.seeders))].sort((a,b)=>b-a);
+      return createHash('sha256').update(JSON.stringify([
+        'metadata-v2',requestId,request.anidbId,phase,id,missingIds.slice().sort((a,b)=>a-b),
+        [...currentById].map(([key,c])=>[key,c.title,c.size,assessRelease(c).supplyTier,
+          peers.indexOf(c.seeders),c.targetedEpisode,c.targetEpisodeId])
+      ])).digest('hex');
+    };
     let recheck;
     if(retainFinalist&&saved.length===2&&currentById.has(saved[1])){
       const phase=[packFingerprint,uncertainPackFingerprint,fallbackFingerprint]

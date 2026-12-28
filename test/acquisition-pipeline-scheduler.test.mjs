@@ -738,3 +738,43 @@ for(const n of [6,20])test('readiness burst shares turns with fresh and overdue 
  assert.equal(seen.length,n+2,JSON.stringify(seen));
  assert.equal(new Set(seen.map(([id])=>id)).size,n+2);
 });
+
+for(const restart of [0,11,13])test('ready five-page sweeps keep both media lanes moving with real durable deadlines '+restart,async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-burst-')),file=path.join(dir,'state.sqlite');
+ const ledger=openRequestLedger(file),timer=clock();let queue=openAcquisitionRequestQueue(file);
+ const ids=Array.from({length:14},(_,i)=>ledger.submit({requesterId:1,requestKey:'save'+i,intent:{state:'ready',kind:'series',anidbId:42+i,episodeIds:[1001+i],monitorFuture:false},nowMs:1}).requestId);
+ const fingerprint='a'.repeat(64)+':'+Array.from({length:5},(_,i)=>(i+1+'').repeat(64)).join(',');
+ const grants=[],starts=[],completions=[];
+ let time=100;
+ const now=()=>time;
+ const open=()=>{
+ const worker=createAcquisitionPageWorker({queue,limit:1,now,processRequest:async({requestId,candidateOffset:n})=>{
+   grants.push([requestId,n,time]);
+   return n<4?{state:'held',reason:'season_pack_search_pending',nextCandidateOffset:n+1,nextCandidateFingerprint:fingerprint}:{state:'held',reason:'no_safe_release'};
+ }});
+ return createPipelineScheduler({requestSlots:2,now,setTimer:timer.setTimer,clearTimer:timer.clearTimer,pipeline:{
+   initialize:async()=>({state:'reconciled'}),close:async()=>{},tickCompletions:async()=>completions.push(time),tickStarts:async()=>starts.push(time),
+   tickRequests:opts=>worker.runOnce(opts),listUnvisited:()=>queue.listUnvisited({nowMs:time}),listMetadataRetries:()=>queue.listMetadataRetries({nowMs:time})}});
+ };
+ let scheduler=open();
+ let reopened=false;
+ try{
+   await scheduler.start();for(const id of ids)scheduler.wakeRequest(id);
+   while(time<1450100&&grants.length<70){time+=timer.delays()[0];await timer.advance();await new Promise(r=>setImmediate(r));
+     if(restart&&!reopened&&grants.length===restart){
+       await scheduler.stop();queue.close();queue=openAcquisitionRequestQueue(file);
+       scheduler=open();await scheduler.start();reopened=true;
+     }
+   }
+
+   // Production cadence, instantaneous services. Before the spare turn:
+   // 185s to the last first page and 617s for all seventy pages.
+   assert.equal(reopened,!!restart);
+   assert.ok(grants.filter(x=>x[1]===0).at(-1)[2]<120100);
+   assert.equal(starts[0],4100);
+   assert.equal(completions[1],20100);
+   for(const id of ids)assert.deepEqual(grants.filter(x=>x[0]===id).map(x=>x[1]),[0,1,2,3,4]);
+   for(const lane of [starts,completions])assert.ok(lane.length&&lane.every((x,i)=>x-(lane[i-1]??0)<60000));
+   assert.ok(time<600100);
+ }finally{await scheduler.stop();queue.close();ledger.close();await rm(dir,{recursive:true,force:true})}
+});

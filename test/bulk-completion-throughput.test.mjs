@@ -56,6 +56,7 @@ async function fixture(t) {
       scheduler = createPipelineScheduler({ pipeline, now: () => clock,
         setTimer: (fn, ms) => { const id = ++sequence; timers.set(id, { fn, ms }); return id; },
         clearTimer: id => timers.delete(id) });
+      assert.deepEqual(pipeline.listUnvisited(), []);
       await scheduler.start();
     },
     stop() { return scheduler.stop(); },
