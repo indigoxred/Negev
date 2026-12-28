@@ -455,7 +455,9 @@ export function openAcquisitionRequestQueue(dbPath,
   const next = db.prepare(nextSql);
   // Rebuild only the bounded, never-claimed part of the volatile save queue.
   // claimNext still applies eligibility and ownership again at dispatch time.
-  const unvisited = db.prepare(nextSql.replace('r.id>?','r.id>? AND c.request_id IS NULL')
+  const priorAttempt = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_attempts'").get()
+    ? ' AND NOT EXISTS (SELECT 1 FROM acquisition_attempts a WHERE a.request_id=r.id)' : '';
+  const unvisited = db.prepare(nextSql.replace('r.id>?','r.id>? AND c.request_id IS NULL'+priorAttempt)
     .replace('ORDER BY r.id LIMIT 1','ORDER BY r.id LIMIT 32'));
   // A freshly saved request can take its first turn ahead of older due rows.
   // The same eligibility guards apply, and the ordinary cursor stays put.

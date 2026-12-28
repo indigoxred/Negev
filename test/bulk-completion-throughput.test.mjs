@@ -131,3 +131,19 @@ test('a failing stop endpoint yields rather than bursting across the completed b
   await pipeline.initialize(); await pipeline.tickCompletions();
   assert.equal(calls, 1);
 });
+
+test('a page of reserved requests cannot hide never-claimed saves after restart',async t=>{
+  const f=await fixture(t);
+  const expected=[];
+  for(let i=1;i<=37;i++){
+    const episodeIds=[5000+i];
+    const {requestId}=f.requests.submit({requesterId:1,requestKey:'late-'+i,nowMs:500+i,
+      intent:{state:'ready',title:'Series '+i,anidbId:100+i,kind:'series',monitorFuture:false,episodeIds}});
+    if(i<=32){
+      const reserved=f.acquisitions.reserve({requestId,candidate:{indexerId:1,guid:'late-'+i},episodeIds,nowMs:600+i});
+      assert.ok(reserved.attemptId);
+    }else expected.push(requestId);
+  }
+  const pipeline=f.build(async()=>({state:'idle'}));
+  assert.deepEqual(pipeline.listUnvisited(),expected);
+});

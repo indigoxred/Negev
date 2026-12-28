@@ -16,6 +16,19 @@ function advertisedCrc(name) {
   return new Set(values).size === 1 ? values[0] : null;
 }
 
+// An ID can cover multiple episodes within one descriptor member. It
+// cannot independently corroborate two different members of a pack.
+export function reusedRegistration(files) {
+  if (!Array.isArray(files)) return false;
+  const seen = new Set();
+  for (const file of files) {
+    if (!validId(file?.anidbFileId)) continue;
+    if (seen.has(file.anidbFileId)) return true;
+    seen.add(file.anidbFileId);
+  }
+  return false;
+}
+
 function correspondence(rows, { anidbId, file, kind, hash }) {
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > 200 ||
       rows.some((row) => !validId(row?.anidb_file_id) ||
@@ -161,6 +174,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           basis: 'shoko_filename_prediction', registration: 'unknown', reason } :
           unknown(reason))) });
     }
+    if (reusedRegistration(evidence)) return {state:'unknown',files:[]};
     const all = (state) => evidence.every((file) => file.state === state);
     const known = (file) => ['previously_verified', 'likely'].includes(file.state);
     // Advisory ranking only. Distinguish a clean count-limited sample

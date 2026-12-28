@@ -196,7 +196,7 @@ for(const length of [8,12,24])test('pack evidence accrues in bounded passes '+le
   const inspect=createAniDbCorrespondence({fetchImpl:async url=>{
     calls++;
     const crc32=url.searchParams.get('crc32');
-    return Response.json([{...row,crc32,anidb_episode_id:Number(crc32)}]);
+    return Response.json([{...row,crc32,anidb_file_id:Number(crc32)+1,anidb_episode_id:Number(crc32)}]);
   }});
   const files=Array.from({length},(_,i)=>({...file,name:'Story ['+String(1001+i).padStart(8,'0')+'].mkv',episodeIds:[1001+i]}));
   for(let i=8;i<length+8;i+=8){
@@ -206,4 +206,34 @@ for(const length of [8,12,24])test('pack evidence accrues in bounded passes '+le
     assert.equal(result.state,calls===length?'likely':'partial');
     if(calls<length)assert.equal(result.files[calls].reason,'lookup_budget_exhausted');
   }
+});
+
+import {fullRegistration,packGrade,packDecision,chooseReleaseProposal} from '../src/acquisition/release-selection.mjs';
+
+for(const n of [2,8,9,26])for(const collision of [true,false])
+test('distinct file identities across cold and warm pages '+n+' collision='+collision,async()=>{
+ const files=Array.from({length:n},(_,i)=>({name:'Example - '+(i+1)+' ['+(10000000+i)+'].mkv',size:82000000+i,episodeIds:[1001+i]}));
+ let calls=0;
+ const inspect=createAniDbCorrespondence({fetchImpl:async url=>{
+   calls++;
+   const i=Number(url.searchParams.get('size'))-82000000;
+   return Response.json([{...row,anidb_file_id:collision?1000:1000+i,anidb_episode_id:1001+i,size:files[i].size,crc32:String(10000000+i)}]);
+ }});
+ for(let turn=0;turn<=Math.ceil(n/8);turn++){
+   const correspondence=await inspect({...input,files});
+   const preview={state:'preflight',episodeIds:files.flatMap(f=>f.episodeIds),completeSeason:true,files,torrentHash:input.torrentHash,correspondence};
+   const a={candidate:{guid:'one',title:'[One] Example Complete [1080p]',seeders:5,size:1000,indexerId:1},preview};
+   const b={candidate:{...a.candidate,guid:'two',title:'[Two] Example Complete [1080p]',seeders:70},
+     preview:{...preview,torrentHash:'b'.repeat(40),correspondence:undefined}};
+   assert.equal(fullRegistration(preview),!collision&&calls===n);
+   assert.equal(packGrade(preview),collision?2:calls===n?6:5);
+   assert.equal(packDecision(a,b)[0]>0,collision);
+   assert.equal(chooseReleaseProposal([a,b]).selection.candidate.guid,collision?'two':'one');
+ }
+ assert.equal(calls,n);
+});
+test('one file can still cover two different episodes under one registration',async()=>{
+ const inspect=createAniDbCorrespondence({fetchImpl:async()=>Response.json([row,{...row,anidb_episode_id:1002}])});
+ const files=[{...file,episodeIds:[1001,1002]}];
+ assert.equal(fullRegistration({files,correspondence:await inspect({...input,files})}),true);
 });

@@ -8,7 +8,7 @@ const pack=()=>release('pack','[G] Example Batch 1080p',[1,2],20);
 import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
-import {requestPresentation} from '../src/web/public/request-progress-text.mjs';
+import {requestPresentation,supplyExplanation} from '../src/web/public/request-progress-text.mjs';
 
 for(const [reason,nextCandidateOffset,label] of [
  ['release_search_unavailable',0,'Release search interrupted'],
@@ -68,4 +68,15 @@ test('watch avoids known earlier episodes before descriptor and prediction',asyn
  const worker=await f.run({});
  t.diagnostic(JSON.stringify({reason:worker.reason,inspected:f.inspected.length,previews:f.previews.length}));
  assert.equal(worker.reason,'no_safe_release');assert.equal(f.inspected.length,0);assert.equal(f.added.length,0);
+});
+
+test('current complete proof supersedes storage wait only for the covered targets',()=>{
+ const p={targetCount:10,publicVerifiedTargets:10,publicAvailability:'verified_recently',state:'identifying',storageWait:true};
+ for(const kind of ['series','movie']){
+   assert.equal(requestPresentation(p,kind).stage,'Ready to watch');
+   for(const change of [{publicAvailability:'unverified'},{publicVerifiedTargets:9},{publicVerifiedTargets:11}]){
+     assert.equal(requestPresentation({...p,...change},kind).stage,'Waiting for storage');
+   }
+ }
+ assert.match(supplyExplanation({supply:['verification']}),/pre-download verification/);
 });

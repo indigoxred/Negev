@@ -4,7 +4,7 @@ export function supplyExplanation(progress) {
   const labels = { low:'too few reported seeders for Auto-Pick', zero:'zero seeders reported', unknown:'seed counts unavailable',
     quality:'outside the quality profile', language:'audio or subtitle mismatch',
     installment:'different title or installment', ambiguous:'ambiguous episode selection',
-    policy:'excluded release group', verification:'file verification failed' };
+    policy:'excluded release group', verification:'pre-download verification did not pass' };
   const reasons=progress?.supply?.map(key=>labels[key]).filter(Boolean);
   if (!reasons?.length) return '';
   // Rejections are recorded for a search, before matching the requested
@@ -31,7 +31,6 @@ export function requestPresentation(progress, kind,
       !Number.isSafeInteger(progress.targetCount) || progress.targetCount < 0) {
     return unavailable;
   }
-  if(progress.storageWait)return {stage:'Waiting for storage',detail:'Negev will check disk space again automatically.',note:'',group:'active'};
   const watching = monitorFuture && !watchClosed;
   const attention = needsProgressReview(progress);
   const attentionNote = progress.state === 'identification_review'
@@ -49,6 +48,7 @@ export function requestPresentation(progress, kind,
     progress.publicVerifiedTargets <= progress.targetCount
     ? progress.publicVerifiedTargets : 0;
   const complete = progress.targetCount > 0 && publicCount === progress.targetCount;
+  if (progress.storageWait && !complete) return {stage:'Waiting for storage',detail:'Negev will check disk space again automatically.',note:'',group:'active'};
   const targetName = kind === 'movie' ? 'film parts' : 'episodes';
   const rawTransfer = progress.transfer;
   const transfer = rawTransfer &&
