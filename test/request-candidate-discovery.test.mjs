@@ -894,10 +894,11 @@ test('only complete provider pages can span residual target changes during the o
  }
 });
 
-test('both caps keep local, Part 2 and continuous single leads without inferring an offset',async()=>{
+for(const prefix of ['2nd Season','Part 2','2nd Cour',''])
+test('both caps keep alternate leads without inferring an offset behind '+prefix,async()=>{
  const title='Northern Skies 2nd Season', episodes=Array.from({length:13},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
  const row=(i,caption)=>({indexerId:7,guid:'g'+i,title:'[Team'+i+'] '+caption+' [1080p]',seeders:200-i,protocol:'torrent',size:1000});
- const owned=Array.from({length:70},(_,i)=>row(i,title+' - '+String(2+i%12).padStart(2,'0')));
+ const owned=Array.from({length:70},(_,i)=>row(i,('Northern Skies '+prefix).trim()+' - '+String(2+i%11).padStart(2,'0')));
  const leads=['Northern Skies - 01','Northern Skies Part 2 - 01','Northern Skies - 13','Northern Skies S01E13'].map((t,i)=>row(170+i,t));
  let calls=0;
  const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:episodes.map(e=>e.id),monitorFuture:false}),

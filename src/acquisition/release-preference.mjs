@@ -231,24 +231,28 @@ export function retainResidualSingles(items, ordered, window, titleMatches, inde
     if (info.season) needed.delete(n);
     if (!needed.size) break;
   }
-  // Preserve a small sample of alternative numbering systems. A bare
+  // Preserve distinct representatives of alternative numbering systems. A bare
   // number can overlap an owned local slot. Only the full planner can
   // establish an offset from the verified predecessor and file roster.
-  const alternatives=[new Map(),new Map(),new Map()], local=new Set(window.missingNumbers);
+  const alternatives=new Map(), local=new Set(window.missingNumbers), redundant=new Set();
+  const desired=new Set(best.values());
   if(continuationTitle)for(const item of ordered){
     const pos=continuationTitle('',window.titles,item.title);
     if(!pos || pos.end!==pos.episode || !assessRelease(item).eligible)continue;
-    const reset=pos.season===2;
-    if(reset?!local.has(pos.episode):pos.episode<=1)continue;
-    const leads=alternatives[pos.season];
-    if(!leads.has(pos.episode) && (reset||leads.size<4))leads.set(pos.episode,item);
+    const key=pos.season+':'+pos.episode;
+    if(alternatives.has(key)){
+      if(outside.has(pos.episode) && !item.targetedEpisode)redundant.add(item);
+      continue;
+    }
+    alternatives.set(key,item);
+    if(pos.season!==2||local.has(pos.episode))desired.add(item);
   }
-  const keep=new Set([...best.values(),...alternatives.flatMap(leads=>[...leads.values()])]);
+  const keep=new Set([...best.values(),...alternatives.values()]);
   let slot=items.length-1;
-  for (const item of keep) {
+  for (const item of desired) {
     if (selected.has(item)) continue;
     while (slot>=0 && ((indexerId!==undefined && items[slot].indexerId!==indexerId) ||
-        keep.has(items[slot]) || !coveredSingle(items[slot],outside,window.season))) slot--;
+        keep.has(items[slot]) || (!redundant.has(items[slot]) && !coveredSingle(items[slot],outside,window.season)))) slot--;
     if (slot<0) break;
     items[slot--]=item;
   }
