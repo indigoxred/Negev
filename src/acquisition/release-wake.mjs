@@ -13,6 +13,8 @@ const stemKey=text=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p
 // an absent season, and leave dimensions and checksum metadata alone.
 export function feedCoordinates(release){
   const label=release.replaceAll('_',' ').replace(/\[[a-f0-9]{8}\]/gi,' ')
+    .replace(/\[s(\d{1,2})\]\s*[-–]\s*(?=\d)/ig,'S$1E')
+    .replace(/\b(s\d{1,2})\.(?=e\d)/ig,'$1')
     .replace(/\b(\d{1,2})[x×](\d{1,3})(?=(?:v\d+)?\b)/gi,'S$1E$2');
   const seasons=[...label.matchAll(/\b(?:s(?:eason)?[ .-]*(\d{1,2})(?=e\d|\b)|(\d+)(?:st|nd|rd|th)\s+season\b)/gi)]
     .map(m=>Number(m[1]??m[2]));
