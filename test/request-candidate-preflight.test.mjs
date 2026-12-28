@@ -1656,3 +1656,67 @@ test('season search hint can be replayed only at the requested coordinate and ne
   assert.equal((await run('Example S02E01','Different Show - 01.mkv')).reason,'shoko_preview_wrong_identity');
   assert.notEqual((await run('Example S02E01','Different Show - 01.mkv','Different Show - 01')).state,'preflight');
 });
+
+import {createMetadataLimiter} from '../src/web/metadata-limiter.mjs';
+
+for (const stage of ['extensions','related','prediction']) test('local reader contention is not a provider verdict at '+stage,async()=>{
+  const limiter=createMetadataLimiter(),cache=new Map();
+  let release,reads=0;
+  const occupied=limiter.run(()=>new Promise(resolve=>{release=resolve}));
+  const read=(name,value)=>stage===name ? limiter.run(()=>{reads++;return value}) : value;
+  const run=()=>previewRequestCandidate({requestId:4,candidate,
+    readRequest:()=>request,loadDetail:async()=>detail,prepare:async()=>prepared,
+    readVideoExtensions:()=>read('extensions',{state:'extensions',values:['.mkv']}),
+    readRelatedTitles:()=>read('related',{state:'related_titles',anidbId:42,items:[]}),
+    offlineCache:cache,offlineLookup:()=>read('prediction',{status:204})});
+  const denied=await run();
+  release();await occupied;
+  assert.equal(denied.reason,'metadata_reader_busy',JSON.stringify(denied));
+  assert.equal(denied.readerBusy,true);
+  assert.equal(reads,0);
+  assert.equal((await run()).state,'preflight');
+  assert.equal(reads,1);
+});
+test('a real settings error still counts as an unavailable provider',async()=>{
+  const result=await previewRequestCandidate({requestId:4,candidate,readRequest:()=>request,
+    loadDetail:async()=>detail,prepare:async()=>prepared,readVideoExtensions:async()=>({state:'unavailable'})});
+  assert.equal(result.reason,'shoko_settings_unavailable');
+  assert.ok(!result.readerBusy);
+});
+
+test('extension admission keeps the same candidate on the fifteen-second durable retry', async t=>{
+  const fs=await import('node:fs/promises');
+  const root=await fs.mkdtemp((await import('node:path')).join((await import('node:os')).tmpdir(),'negev-extension-'));
+  const file=root+'/test.sqlite';
+  const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
+  const {openAcquisitionRequestQueue,createAcquisitionPageWorker}=await import('../src/acquisition/acquisition-request-queue.mjs');
+  const ledger=openRequestLedger(file);
+  const {requestId}=ledger.submit({requesterId:1,requestKey:'admit',nowMs:1,intent:{state:'ready',
+    anidbId:42,kind:'series',episodeIds:[1001],monitorFuture:false}});
+  let queue=openAcquisitionRequestQueue(file),time=1000,release,reads=0;
+  t.after(async()=>{queue.close();ledger.close();await fs.rm(root,{recursive:true,force:true})});
+  const limiter=createMetadataLimiter(),block=limiter.run(()=>new Promise(resolve=>{release=resolve}));
+  const seen=[],chosen=[];
+  const readRequest=()=>({...request,id:requestId,episodeIds:[1001]});
+  const offer={...candidate,title:'[Team] Example - 01 [1080p]',seeders:10,evidence:'unverified'};
+  const run=()=>createAcquisitionPageWorker({queue,limit:1,now:()=>time,
+    processRequest:createAcquisitionRequestProcessor({adaptive:true,requireReleasePolicy:true,
+      readRequest,loadDetail:async()=>detail,discoverCandidates:async()=>({state:'candidates',requestId,anidbId:42,
+        releaseState:'airing',items:[offer]}),
+      previewCandidate:async({candidate:c})=>{
+        seen.push(c.guid);
+        return previewRequestCandidate({requestId,candidate:c,readRequest,loadDetail:async()=>detail,
+          prepare:async()=>prepared,readVideoExtensions:()=>limiter.run(()=>{
+            reads++;return {state:'extensions',values:['.mkv']}}),offlineLookup:async()=>({status:204})});
+      },submitCandidate:async({candidate:c})=>{chosen.push(c.guid);return {state:'held',reason:'shoko_metadata_missing'}}})
+    }).runOnce({priorityRequestId:requestId});
+  const first=await run();release();await block;
+  assert.equal(first.results[0].reason,'metadata_reader_busy',JSON.stringify(first));
+  queue.close();queue=openAcquisitionRequestQueue(file);
+  assert.equal(queue.getResult(requestId).nextDueMs,16000);
+  time=15999;await run();assert.equal(seen.length,1);assert.equal(reads,0);
+  time=16000;const final=await run();
+  assert.deepEqual(seen,[offer.guid,offer.guid]);
+  assert.equal(reads,1);
+  assert.deepEqual(chosen,[offer.guid],JSON.stringify(final));
+});
