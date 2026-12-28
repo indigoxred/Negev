@@ -545,7 +545,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return index?.supplementalIds?.includes(episodeId)&&!index.regularIds.includes(episodeId)&&
           !index.specialEpisodes?.some(row=>row.id===episodeId)&&!index.alternateIds?.includes(episodeId);
       },
-      cursor: fileCursor, inventory, proofs: fileProofs, now,
+      cursor: fileCursor, inventory, proofs: fileProofs, directQueue: directAvailability, now,
       maxFilesPerTick: fileBackfillFilesPerTick,
       readCandidate: ({ fileId }) => metadata.run(() =>
         readShokoFileCandidate({ baseUrl: shokoBaseUrl,
@@ -747,13 +747,14 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, isOwnedSingle,
       offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
         acquisitions.isSelectedPackAnchor?.(requestId);
       const scope = packExtras ?? (selectedAnchor ? [] : undefined);
       const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
+      const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
@@ -774,12 +775,18 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const denied = await verifyReleaseDates({ anidbId: request.anidbId, episodeIds: saved.episodeIds });
           if (denied) return denied;
         }
+        if(generation!==candidateChecks.generation(request.anidbId))return {state:"held",reason:"metadata_reader_busy",readerBusy:true};
         reportInspection(saved, true);
         return seasonEvidence(candidate,{ ...saved, cacheHit: true },offlineCache);
       }
       const providerScope = offlineCache ?? {};
-      let conflict;
+      let conflict,numbering;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
+        skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{
+          numbering=stamp;
+          const id=candidateChecks.singleTarget({request,candidate,prepared,numbering});
+          return id!==undefined && isOwnedSingle(id);
+        } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
@@ -808,7 +815,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         try { candidateChecks?.recordDecision({requestId,stage:'identity',candidate,
           outcome:'preview_coordinate_conflict',details:conflict}); } catch { /* Diagnostic only. */ }
       }
-      if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result });
+      if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result, generation });
+      if(isOwnedSingle && !scope && !request.preview && generation===candidateChecks.generation(request.anidbId)) candidateChecks.rememberSingle({request,candidate,result,numbering});
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);
     } : undefined;

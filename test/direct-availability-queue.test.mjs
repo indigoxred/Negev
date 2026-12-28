@@ -990,3 +990,34 @@ for(const initial of ['pending','unknown'])test('overdue '+initial+' event survi
  assert.equal(seen.length,1);
  assert.ok(seen[0]>=(initial==='unknown'?30102:100));
 }));
+
+test('exact new file observations settle only matching due arrival versions over a pack burst',async()=>fixture(async ctx=>{
+ const target=i=>({anidbId:42,episodeId:1000+i});
+ const proof=i=>({fileId:2000+i,libraryId:102,ratingKey:3000+i,partId:4000+i});
+ for(let i=1;i<=26;i++)ctx.queue.enqueue({...target(i),observedMs:100,priority:'event'});
+ for(let i=1;i<=26;i++){
+   const record=ctx.queue.beginFileObservation(target(i),101);
+   if(i===26)ctx.queue.enqueue({...target(i),observedMs:102,priority:'event'});
+   record(proof(i),103);
+ }
+ ctx.reopen();
+ for(let i=1;i<=25;i++){
+   assert.equal(ctx.queue.getStatus({...target(i),nowMs:104}).state,'available');
+   assert.equal(ctx.queue.getStatus({...target(i),nowMs:1800103}).state,'unknown');
+ }
+ assert.equal(ctx.queue.getStatus({...target(26),nowMs:104}).state,'unknown');
+ assert.deepEqual(ctx.queue.claimNext({nowMs:104}).target,target(26));
+ assert.equal(ctx.queue.beginFileObservation(target(26),105),undefined);
+}));
+
+test('failed optional file publication never leases the direct arrival across restart',async()=>fixture(async ctx=>{
+ const target={anidbId:42,episodeId:1001};
+ ctx.queue.enqueue({...target,observedMs:100,priority:'event'});
+ const record=ctx.queue.beginFileObservation(target,101);
+ const db=new DatabaseSync(ctx.dbPath);
+ try{db.exec("CREATE TRIGGER fail_optional BEFORE UPDATE OF state ON direct_availability_targets WHEN new.state='available' BEGIN SELECT RAISE(ABORT,'test'); END");}
+ finally{db.close()}
+ assert.throws(()=>record({fileId:51,libraryId:102,ratingKey:501,partId:601},102));
+ ctx.reopen();
+ assert.deepEqual(ctx.queue.claimNext({nowMs:103}).target,target);
+}));

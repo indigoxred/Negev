@@ -161,6 +161,7 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
   const advanceFairness = db.prepare('UPDATE direct_availability_fairness SET prefer_new=1-prefer_new WHERE id=1');
   const advancePendingTurn = db.prepare('UPDATE direct_availability_pending_turn SET prefer_pending=1-prefer_pending WHERE id=1');
   const advanceRetryTurn = db.prepare('UPDATE direct_availability_retry_turn SET prefer_retry=1-prefer_retry WHERE id=1');
+  const fromFile=Symbol('due file observation');
   const dueTarget = db.prepare(`SELECT observed_ms AS observedMs,event_observed_ms AS eventObservedMs,version,priority
     FROM direct_availability_targets WHERE anidb_id=? AND episode_id=?
     AND due_ms<=?`);
@@ -338,6 +339,20 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
     // A file-centric worker may reserve a few other episodes from the same
     // Shoko file before reading it. Each episode keeps its own version and
     // change-event fence; unrelated queue work is not claimed here.
+    // Snapshot before the existing public read. A failed or partial file
+    // observation must never take a lease or delay the normal direct check.
+    beginFileObservation({anidbId,episodeId}, startedMs) {
+      const row=dueTarget.get(anidbId,episodeId,startedMs);
+      if(row?.priority!==1)return;
+      const changeId=latestChange.get().id, shokoChangeId=latestShokoChange.get().id;
+      const witnessVersion=witnessRevisions.version();
+      return (proof,checkedMs)=>{
+        if(!validProof(proof)||proof.parts||checkedMs<startedMs||checkedMs-startedMs>=leaseMs)return;
+        return this.recordResult({claim:{...row,state:'claimed',target:{anidbId,episodeId},
+          version:row.version+1,startedMs,changeId,shokoChangeId,witnessVersion,[fromFile]:true},
+          state:'available',checkedMs,proof});
+      };
+    },
     claimAssociated({ targets, nowMs, limit = 3 }) {
       if (!validTime(nowMs) || !Array.isArray(targets) ||
           targets.length > 100 || !Number.isSafeInteger(limit) ||
@@ -404,6 +419,16 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
       let begun = false;
       try {
         db.exec('BEGIN IMMEDIATE'); begun = true;
+        if(receipt[fromFile]){
+          const {anidbId,episodeId}=receipt.target;
+          const row=dueTarget.get(anidbId,episodeId,checkedMs);
+          if(row?.priority!==1 || row.version+1!==receipt.version ||
+             row.observedMs!==receipt.observedMs ||
+             claim.run(checkedMs+leaseMs,anidbId,episodeId,row.version).changes!==1){
+            db.exec('ROLLBACK');begun=false;
+            return {state:'held',reason:'stale_claim'};
+          }
+        }
         const change = proof && cardChanged.get(proof.libraryId,
           proof.ratingKey);
         const fileChange = proof && (proof.parts ?? [proof]).map(part=>shokoChanged.get(part.fileId)).find(change=>change?.id>receipt.shokoChangeId);
@@ -434,6 +459,10 @@ export function openDirectAvailabilityQueue(dbPath, { evidenceTrusted = () => tr
           proof?.parts ? JSON.stringify(proof.parts) : null,
           receipt.target.anidbId, receipt.target.episodeId,
           receipt.observedMs, receipt.version);
+        if(receipt[fromFile] && updated.changes!==1){
+          db.exec('ROLLBACK');begun=false;
+          return {state:'held',reason:'stale_claim'};
+        }
         if (updated.changes === 1 && proof) witnessRevisions.publishProof(receipt.target, proof.parts ?? [proof]);
         db.exec('COMMIT'); begun = false;
         return updated.changes === 1 ? { state: 'recorded' } :

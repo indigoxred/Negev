@@ -38,7 +38,7 @@ const fingerprint = (candidate) => createHash('sha256').update(JSON.stringify([
 // Source-only, bounded Shoko files per tick. A fresh exact observation is a
 // proposal; only the proof ledger's atomic source-generation guard may save it.
 export function createFileBackfillWorker({ cursor, inventory, readCandidate,
-  resolveKind, observeCandidate, proofs, isSupplemental = () => false, now = Date.now,
+  resolveKind, observeCandidate, proofs, directQueue, isSupplemental = () => false, now = Date.now,
   maxPairChecks = 10, maxFilesPerTick = 1 } = {}) {
   if (typeof cursor?.claim !== 'function' ||
       typeof cursor.record !== 'function' ||
@@ -176,6 +176,11 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       }
       const kind = kinds.get(pair.anidbId);
       if (!['series', 'movie'].includes(kind)) continue;
+      let acceptDirect;
+      if(candidate.pairs.length===1){
+        try { acceptDirect=directQueue?.beginFileObservation(pair,now()); }
+        catch { /* The independent direct check stays due. */ }
+      }
       let outcome;
       try { outcome = await observeCandidate({ candidate,
         target: { ...pair, kind }, budget,
@@ -214,7 +219,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
           outcome.proof?.fileId === outcome.fileId && outcome.cardRevision &&
           (outcome.multipart === true ? includesProvenFile(outcome, fileId)
             : outcome.fileId === fileId)) {
-        proposals.push({ ...pair, proof: outcome.proof,
+        proposals.push({ ...pair, acceptDirect, proof: outcome.proof,
           cardRevision: outcome.cardRevision,
           ...(outcome.multipart === true ? { sources: outcome.sourceRevisions } : {}) });
       }
@@ -249,7 +254,11 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       if (!['recorded', 'stale'].includes(saved?.state)) {
         return sourceReadFailed();
       }
-      if (saved.state === 'recorded') available++;
+      if (saved.state === 'recorded') {
+        available++;
+        try { proposal.acceptDirect?.(proposal.proof,now()); }
+        catch { /* A failed optional transaction preserves the direct check. */ }
+      }
     }
     if (end < candidate.pairs.length) {
       return finish({ state: 'partial', nextPairOffset: end,

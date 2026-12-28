@@ -36,7 +36,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  readVideoExtensions, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
   verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -183,6 +183,12 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   if (prepared?.state !== 'prepared_stopped') {
     if (prepared?.state === 'busy') return busy();
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
+  }
+  if(skipDescriptor && prepared.files?.length===1){
+    // Capture this read, not a later version obtained after a slow prediction.
+    const numbering=JSON.stringify([detail.title,detail.format,detail.episodeCount,aliases,
+      detail.episodes.map(e=>[e.id,e.type,e.number,e.title,e.airDate])]);
+    if(skipDescriptor(prepared,numbering))return held('single_already_owned');
   }
   if(continuous)progress(2);
   if (hasReleaseEditionConflict({ detail, releaseTitle: candidate.title, trustedTitles: aliases,

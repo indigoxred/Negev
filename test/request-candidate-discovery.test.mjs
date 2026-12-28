@@ -893,3 +893,22 @@ test('only complete provider pages can span residual target changes during the o
   assert.ok(calls>initial);
  }
 });
+
+for(const prefix of ['2nd Season','Part 2','2nd Cour',''])
+test('both caps keep alternate leads without inferring an offset behind '+prefix,async()=>{
+ const title='Northern Skies 2nd Season', episodes=Array.from({length:13},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const row=(i,caption)=>({indexerId:7,guid:'g'+i,title:'[Team'+i+'] '+caption+' [1080p]',seeders:200-i,protocol:'torrent',size:1000});
+ const owned=Array.from({length:70},(_,i)=>row(i,('Northern Skies '+prefix).trim()+' - '+String(2+i%11).padStart(2,'0')));
+ const leads=['Northern Skies - 01','Northern Skies Part 2 - 01','Northern Skies - 13','Northern Skies S01E13'].map((t,i)=>row(170+i,t));
+ let calls=0;
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:episodes.map(e=>e.id),monitorFuture:false}),
+ loadDetail:async()=>({...detail,title,episodes,total:13,episodeCount:13,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+ releaseQueries:()=>['Northern Skies',title],pause:async()=>{},today:()=> '2026-12-28',
+ searchReleases:options=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',
+   indexerIds:[7],limit:50,...options,fetchImpl:async()=>{calls++;return Response.json([...owned,...leads])}})});
+ const args={requestId:12,sweepTargets:[1001],searchTargetEpisodeIds:[1001],searchTargetEpisodeId:1001};
+ const result=await discover(args);
+ assert.equal(result.items.length,50);
+ for(const l of leads)assert.ok(result.items.some(i=>i.guid===l.guid),l.title);
+ const n=calls;await discover(args);assert.equal(calls,n);
+});

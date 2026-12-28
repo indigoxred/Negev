@@ -214,7 +214,7 @@ function singleHintNumber(item,season,info) {
 
 // Keep packs and unclear labels intact. Only trade a clearly out-of-scope
 // single for a candidate the regular episode planner has yet to inspect.
-export function retainResidualSingles(items, ordered, window, titleMatches, indexerId) {
+export function retainResidualSingles(items, ordered, window, titleMatches, indexerId, continuationTitle) {
   if (!window?.missingNumbers?.length || !window.outsideNumbers?.length) return;
   const needed=new Set(window.missingNumbers), outside=new Set(window.outsideNumbers);
   const selected=new Set(items);
@@ -231,11 +231,28 @@ export function retainResidualSingles(items, ordered, window, titleMatches, inde
     if (info.season) needed.delete(n);
     if (!needed.size) break;
   }
+  // Preserve distinct representatives of alternative numbering systems. A bare
+  // number can overlap an owned local slot. Only the full planner can
+  // establish an offset from the verified predecessor and file roster.
+  const alternatives=new Map(), local=new Set(window.missingNumbers), redundant=new Set();
+  const desired=new Set(best.values());
+  if(continuationTitle)for(const item of ordered){
+    const pos=continuationTitle('',window.titles,item.title);
+    if(!pos || pos.end!==pos.episode || !assessRelease(item).eligible)continue;
+    const key=pos.season+':'+pos.episode;
+    if(alternatives.has(key)){
+      if(outside.has(pos.episode) && !item.targetedEpisode)redundant.add(item);
+      continue;
+    }
+    alternatives.set(key,item);
+    if(pos.season!==2||local.has(pos.episode))desired.add(item);
+  }
+  const keep=new Set([...best.values(),...alternatives.values()]);
   let slot=items.length-1;
-  for (const item of best.values()) {
+  for (const item of desired) {
     if (selected.has(item)) continue;
     while (slot>=0 && ((indexerId!==undefined && items[slot].indexerId!==indexerId) ||
-        !coveredSingle(items[slot],outside,window.season))) slot--;
+        keep.has(items[slot]) || (!redundant.has(items[slot]) && !coveredSingle(items[slot],outside,window.season)))) slot--;
     if (slot<0) break;
     items[slot--]=item;
   }

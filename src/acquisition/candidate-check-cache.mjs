@@ -64,7 +64,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     targets_json TEXT NOT NULL, result_json TEXT NOT NULL,
     checked_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL
   ) STRICT`);
-  const get = db.prepare('SELECT result_json FROM acquisition_candidate_checks WHERE cache_key=? AND expires_ms>?');
+  const get = db.prepare('SELECT result_json,checked_ms FROM acquisition_candidate_checks WHERE cache_key=? AND expires_ms>?');
   const put = db.prepare(`INSERT INTO acquisition_candidate_checks VALUES (?,?,?,?,?,?)
     ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json,
     checked_ms=excluded.checked_ms,expires_ms=excluded.expires_ms`);
@@ -84,7 +84,45 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     (SELECT id FROM acquisition_candidate_decisions WHERE request_id=? AND stage=? ORDER BY id DESC LIMIT -1 OFFSET ?)`);
   const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
     (SELECT id FROM acquisition_candidate_decisions ORDER BY id DESC LIMIT -1 OFFSET 1536)`);
+  // Only in-flight work outlives a deletion. No preview survives process
+  // shutdown. When bounded bookkeeping rolls over, fence every older read.
+  const generations=new Map();
+  let base=0, serial=0;
+  const generation=id=>generations.get(id)??base;
+  function changed(id){
+    if(generations.size>=512){generations.clear();base=++serial;}
+    generations.set(id,++serial);
+  }
+  // Separate from reusable previews. This one-hour memo cannot authorize
+  // selection. Re-read the descriptor and current claim on every use.
+  const singleKey=(request,candidate,hash,file,numbering)=>createHash('sha256').update(JSON.stringify([
+    'single-target-v2',numbering,titleEvidenceRevision,mappingContextRevision,
+    keyFor({request,candidate:{...candidate,sourceQuery:null,targetEpisodeId:null,broadSourceQuery:null}}),
+    hash.toLowerCase(),file.name,file.size
+  ])).digest('hex');
   return {
+    generation,
+    rememberSingle({request,candidate,result,numbering}){
+      if(!numbering)return;
+      if(result?.state!=='preflight'||result.files?.length!==1||result.episodeIds?.length!==1||
+        result.filesToExclude?.length||result.bonusFiles?.length||result.seasonPartition||
+        !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(result.torrentHash))return;
+      const [id]=result.episodeIds,[file]=result.files;
+      if(!request.episodeIds.includes(id)||file.episodeIds?.length!==1||file.episodeIds[0]!==id)return;
+      const ms=now();
+      put.run(singleKey(request,candidate,result.torrentHash,file,numbering),request.anidbId,
+        JSON.stringify([id]),JSON.stringify({single:id}),ms,ms+3600000);
+      prune.run();
+    },
+    singleTarget({request,candidate,prepared,numbering}){
+      if(!numbering)return;
+      if(prepared.files?.length!==1||!prepared.expected?.hash)return;
+      const ms=now();
+      const row=get.get(singleKey(request,candidate,prepared.expected.hash,prepared.files[0],numbering),ms);
+      if(!row||row.checked_ms>ms)return;
+      const id=JSON.parse(row.result_json).single;
+      if(Number.isSafeInteger(id)&&request.episodeIds.includes(id))return id;
+    },
     recordDecision({ requestId, stage, candidate, outcome, details = [] }) {
       if (!Number.isSafeInteger(requestId) || requestId < 1 ||
           !['search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
@@ -124,9 +162,10 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       pruneDecisions.run();
     },
     get(input) {
-      const row = get.get(keyFor(input), now());
+      const ms=now();
+      const row = get.get(keyFor(input), ms);
       try {
-        if (!row) return null;
+        if (!row || row.checked_ms>ms) return null;
         const result = JSON.parse(row.result_json);
         if (result.state === 'preflight' && result._titleEvidenceRevision !== titleEvidenceRevision) return null;
         delete result._titleEvidenceRevision;
@@ -166,7 +205,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         return result;
       } catch { return null; }
     },
-    put({ request, candidate, result }) {
+    put({ request, candidate, result, generation: started }) {
+      if(started!==undefined && started!==generation(request.anidbId))return;
       const positive = result?.state === 'preflight';
       if (!positive && !(result?.state === 'held' && deterministic.has(result.reason))) return;
       const safe = Object.fromEntries(fields.filter(key => result[key] !== undefined)
@@ -195,8 +235,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         checkedMs + ttl);
       prune.run();
     },
-    invalidateTarget({ anidbId, episodeId }) { invalidate.run(anidbId, episodeId); },
+    invalidateTarget({ anidbId, episodeId }) { changed(anidbId);invalidate.run(anidbId, episodeId); },
     invalidateTitle(anidbId) {
+      changed(anidbId);
       db.prepare('DELETE FROM acquisition_candidate_checks WHERE anidb_id=?').run(anidbId);
     },
     close() { db.close(); },
