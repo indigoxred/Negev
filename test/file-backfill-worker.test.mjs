@@ -955,3 +955,51 @@ test('supplemental-only arrivals retire with a matching roster while mixed regis
   const result=await worker.runOnce();
   assert.equal(result.checkedFiles,2);assert.deepEqual(seen,[2,2]);
 });
+
+import {openDirectAvailabilityQueue} from '../src/availability/direct-availability-queue.mjs';
+for(const late of [false,true])test('overlapping arrival and inventory lanes finish a pack across restart, late='+late,async()=>{
+const dir=await mkdtemp(path.join(os.tmpdir(),'negev-replay-')), db=path.join(dir,'test.sqlite');
+let ms=300,cursor,inventory,plex,proofs,directQueue,worker,reads=0,cards=0;
+const target=i=>({anidbId:42,episodeId:1000+i});
+const file=i=>({...candidate(1),fileId:i,anidbFileId:i+5000,pairs:[target(i)],identities:[{...candidate(1).identities[0],episodeId:1000+i,shokoEpisodeId:2000+i}],sourcePaths:['/pure/Anime/'+i+'.mkv']});
+const link=i=>plex.recordCard({libraryId:102,ratingKey:500+i,kind:'episode',observedMs:ms-10,parts:[{libraryId:102,partId:600+i,size:5,plexPath:'/source-pure/'+i+'.mkv',candidateKey:'1:'+i+':5'}]});
+const close=()=>{for(const item of [cursor,inventory,plex,proofs,directQueue])item.close()};
+const open=()=>{
+ cursor=openFileBackfillCursor(db); inventory=openShokoInventoryLedger(db);plex=openPlexCardIndex(db);
+ proofs=openFileProofLedger(db,{positiveLifetimeMs:604800000,now:()=>ms});
+ directQueue=openDirectAvailabilityQueue(db);
+ worker=createFileBackfillWorker({cursor,inventory,proofs,directQueue,maxFilesPerTick:10,now:()=>ms,resolveKind:async()=>'series',readCandidate:async({fileId})=>{reads++;return file(fileId)},observeCandidate:async({candidate:{fileId:i},budget})=>{
+ cards++;budget.cardReads++;
+ if(late&&i===26&&ms<300000)return {state:'unknown'};
+ return {state:'available',fileId:i,proof:{fileId:i,libraryId:102,ratingKey:500+i,partId:600+i,storageKey:'1:'+i+':5'},cardRevision:plex.getCardRevision({libraryId:102,ratingKey:500+i})}
+ }});
+};
+try{
+ open();
+ const ids=Array.from({length:26},(_,i)=>i+1);
+ for(const i of ids){
+  inventory.recordFileObservation({item:{fileId:i,updated:file(i).updated,state:'linked',pairs:[target(i)],hint:{size:5,sourcePaths:file(i).sourcePaths}},observedMs:100});
+  if(!late||i!==26)link(i);
+  directQueue.enqueue({...target(i),priority:'event',observedMs:200});
+  cursor.prioritizeFile({fileId:i,observedMs:200});
+ }
+ const series=[];
+ for(let tick=0;tick<12;tick++){
+   if(tick===1){close();open()}
+   if(tick===5)link(26);
+   const before=cards;
+   await worker.runOnce();
+   assert.ok(cards-before<=10);
+   const n=ids.filter(i=>proofs.getCurrent(target(i)).state==='available').length;
+   const d=ids.filter(i=>directQueue.getStatus({...target(i),nowMs:ms}).state==='available').length;
+   series.push(n+'/'+d);
+   if(n===26)break;
+   ms+=60000;
+ }
+ assert.equal(series[0],'10/10');
+ assert.equal(series.at(-1),'26/26');
+ assert.ok(series.length<=6);
+ if(late)assert.equal(series[4],'25/25');
+ assert.equal(reads,cards*2);
+}finally{close();await rm(dir,{recursive:true,force:true})}
+});

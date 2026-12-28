@@ -57,7 +57,7 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
   let failedReceipt = null;
   let readFailures = 0;
   const processOne = async (budget, seen) => {
-    const claim = cursor.claim({ inventory, nowMs: now(), limit: 1 });
+    const claim = cursor.claim({ inventory, nowMs: now(), limit: 1, seen });
     if (claim.state !== 'claimed') return claim;
     const fileId = claim.fileIds[0];
     if (seen.has(fileId)) return { state: 'pass_repeated' };
