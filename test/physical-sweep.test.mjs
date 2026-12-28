@@ -126,3 +126,32 @@ test('an inherited cursor counts only the observed tail',async t=>{
  assert.equal(f.result().sweep.verified,60);
  assert.equal(f.result().previous.partial,true);
 });
+
+test('same-size scalar drift nominates immediately and a missed refresh still withdraws and retries',async t=>{
+ const f=fixture(t,27,1,new Set());
+ f.db.exec("UPDATE file_availability_proofs SET components_json=NULL; UPDATE plex_part_candidates SET candidate_key='1:'||(100+part_id)||':1' WHERE part_id>1");
+ const queued=()=>f.db.prepare('SELECT file_id FROM file_backfill_priority').all().map(x=>x.file_id);
+ await f.run(1);
+ const first=queued();
+ assert.ok(first.length>0 && first.length<=10);
+ assert.deepEqual(f.lost,[]);
+ // Leave one failed refresh. A new, independent proof supersedes each other pending observation.
+ const failed=first[0];
+ for(const id of first.slice(1)){
+   f.db.prepare("UPDATE plex_part_candidates SET candidate_key='1:'||part_id||':1' WHERE part_id=?").run(id);
+   f.db.prepare('UPDATE file_availability_proofs SET verified_ms=20 WHERE file_id=?').run(id);
+ }
+ f.db.exec('DELETE FROM file_backfill_priority');
+ await f.run(1);
+ assert.deepEqual(f.lost,[failed]);
+ assert.ok(first.slice(1).every(id=>!queued().includes(id)));
+ assert.ok(queued().includes(failed));
+ await f.run(1);
+ assert.ok(queued().includes(failed));
+});
+test('absent, resized and composite paths cannot nominate early',async t=>{
+ const f=fixture(t,5,1,new Set([1]));
+ f.db.exec("UPDATE file_availability_proofs SET components_json=NULL WHERE file_id IN (1,2); UPDATE plex_part_candidates SET candidate_key='1:8:2' WHERE part_id=2; UPDATE plex_part_candidates SET candidate_key='1:7:1' WHERE part_id=3");
+ await f.run(1);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM file_backfill_priority').get().n,0);
+});
