@@ -176,7 +176,11 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       }
       const kind = kinds.get(pair.anidbId);
       if (!['series', 'movie'].includes(kind)) continue;
-      const acceptDirect=directQueue?.beginFileObservation(pair,now());
+      let acceptDirect;
+      if(candidate.pairs.length===1){
+        try { acceptDirect=directQueue?.beginFileObservation(pair,now()); }
+        catch { /* The independent direct check stays due. */ }
+      }
       let outcome;
       try { outcome = await observeCandidate({ candidate,
         target: { ...pair, kind }, budget,
@@ -252,7 +256,8 @@ export function createFileBackfillWorker({ cursor, inventory, readCandidate,
       }
       if (saved.state === 'recorded') {
         available++;
-        proposal.acceptDirect?.(proposal.proof,now());
+        try { proposal.acceptDirect?.(proposal.proof,now()); }
+        catch { /* A failed optional transaction preserves the direct check. */ }
       }
     }
     if (end < candidate.pairs.length) {

@@ -1009,3 +1009,15 @@ test('exact new file observations settle only matching due arrival versions over
  assert.deepEqual(ctx.queue.claimNext({nowMs:104}).target,target(26));
  assert.equal(ctx.queue.beginFileObservation(target(26),105),undefined);
 }));
+
+test('failed optional file publication never leases the direct arrival across restart',async()=>fixture(async ctx=>{
+ const target={anidbId:42,episodeId:1001};
+ ctx.queue.enqueue({...target,observedMs:100,priority:'event'});
+ const record=ctx.queue.beginFileObservation(target,101);
+ const db=new DatabaseSync(ctx.dbPath);
+ try{db.exec("CREATE TRIGGER fail_optional BEFORE UPDATE OF state ON direct_availability_targets WHEN new.state='available' BEGIN SELECT RAISE(ABORT,'test'); END");}
+ finally{db.close()}
+ assert.throws(()=>record({fileId:51,libraryId:102,ratingKey:501,partId:601},102));
+ ctx.reopen();
+ assert.deepEqual(ctx.queue.claimNext({nowMs:103}).target,target);
+}));
