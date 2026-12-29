@@ -1,3 +1,4 @@
+import {requestPresentation} from '../src/web/public/request-progress-text.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-request-processor.mjs';
 import test from 'node:test';
@@ -123,7 +124,11 @@ for(const partial of [false,true,'unrelated',204,205,206])test('restart after Sh
     assert.equal(acquisitions.discoveryScope(requestId,[1002],now()).allCompleted,true);
     return;
   }
-  assert.equal(progress.read(requestId,{availableEpisodeIds:[]}).state,'identifying');
+  const awaiting=progress.read(requestId,{availableEpisodeIds:[]});
+  assert.equal(awaiting.state,'identifying');
+  const receipt=requestPresentation(awaiting,'series');
+  assert.equal(receipt.stage,'Awaiting library confirmation');
+  assert.match(receipt.detail,/availability in Plex is unconfirmed/);
   const decisions=openCandidateCheckCache(db);
   try {
     decisions.recordDecision({requestId,stage:'submit',candidate,outcome:'stopped_observed',
