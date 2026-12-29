@@ -64,7 +64,9 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
     const raw=value.normalize('NFKC').toLowerCase().trim();
     const title=raw.replace(/^\[[^\]]+\]\s+/,'').replace(/(?:\s*\[(?!(?:season[ ._-]+[a-z]+|[a-z]+[ ._-]+season)\])[^\]]+\])+$/,'').trim();
     if(names.has(key(title))||names.has(key(raw)))return false;
-    const phrase=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?(?:\s+complete)?$/.exec(title);
+    const stem=title.replace(year,'').replace(/\s+complete$/,'').trim();
+    if(names.has(key(stem)))return false;
+    const phrase=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?$/.exec(stem);
     if(!phrase || (phrase[1]&&!names.has(key(phrase[1]))))return false;
     const n=1+(phrase[2]?markerWords.indexOf(phrase[2]):ordinals.indexOf(phrase[3]));
     return n>0 && conflict(n);

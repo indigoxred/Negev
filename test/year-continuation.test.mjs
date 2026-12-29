@@ -500,8 +500,8 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
    const guarded=await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})});
    assert.equal(guarded.state,'preflight',rootName);
  }
- for(const word of ['Season One','First Season','[Season One]','[First Season]',title+' Season One',title+' Season One Complete',title+' First Season']){
-   const label=word.startsWith(title)?second.title.replace(title+' - (Season 02)',word):second.title.replace('(Season 02)',word.startsWith('[')?word:'('+word+')');
+ for(const word of ['Season One','First Season','[Season One]','[First Season]',title+' Season One',title+' Season One Complete',title+' First Season','First Season Complete',title+' Season One (2025)']){
+   const label=word.startsWith(title)?second.title.replace(title+' - (Season 02)',word):second.title.replace('(Season 02)',word.startsWith('[')||word.endsWith('Complete')?word:'('+word+')');
    for(const side of ['caption','root','parent']){
      const changed=seasonTwo.map((f,i)=>i===11&&side==='parent'?{...f,name:word+'/'+f.name}:f);
      const check=await previewRequestCandidate({...opts,candidate:{...second,title:side==='caption'?label:second.title},
@@ -517,7 +517,7 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
      assert.equal(stopped.state,'held');assert.equal(old.state.starts,0);
    }
  }
- for(const rootName of ['[Season Two]','Season Two','Second Season',title+' Second Season',title+' Season Two Complete','My First Season','Series 1','First Season Memories']){
+ for(const rootName of ['[Season Two]','Season Two','Second Season','Second Season Complete',title+' Season Two (2026)',title+' Second Season',title+' Season Two Complete','My First Season','Series 1','First Season Memories']){
    assert.equal((await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})})).state,'preflight',rootName);
  }
  const selected=files.map((file,i)=>({...file,episodeIds:[roster[i]]}));
