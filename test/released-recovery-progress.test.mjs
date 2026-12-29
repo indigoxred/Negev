@@ -202,3 +202,14 @@ test('manual recovery cannot widen a card to a later appended episode or switch 
   assert.equal((await choose([1002])).reason,'stale_release_selection');
   assert.equal(requests.getReleaseControl(id).mode,'auto');
 });
+
+test('a recorded transfer alone does not promise active identification or a completed season',()=>{
+  const saved={state:'identifying',targetCount:12,publicAvailability:'verified_recently'};
+  const view=count=>requestPresentation({...saved,publicVerifiedTargets:count},'series');
+  assert.equal(view(0).stage,'Awaiting library confirmation');
+  assert.match(view(0).detail,/request is saved/i);
+  assert.doesNotMatch(view(0).detail,/identifying|automatically|retry|all 12/i);
+  assert.equal(view(1).stage,'Partly available');
+  assert.equal(view(1).note,'Awaiting library confirmation');
+  assert.equal(view(12).stage,'Ready to watch');
+});
