@@ -350,13 +350,14 @@ test('bounded inspection retains comparison and timing without the release, URL 
  const file=path.join(dir,'state.sqlite');
  const cache=openCandidateCheckCache(file);
  try {
+   const descriptor=[28,26,2,90000,0,0];
    const values=[26,1440,6,9,2,0,2,1924];
    cache.recordDecision({requestId:1,candidate,stage:'inspection',outcome:'preflight',
-     details:[...Array(18).fill(0),...values]});
+     descriptor,details:[...Array(18).fill(0),...values]});
    const db=new DatabaseSync(file,{readOnly:true});
    try {
      const row=db.prepare('SELECT * FROM acquisition_candidate_decisions').get();
-     assert.deepEqual(JSON.parse(row.details_json).slice(27),values);
+     assert.deepEqual(JSON.parse(row.details_json).slice(27),[...values,...descriptor]);
      assert.doesNotMatch(JSON.stringify(row),/private-candidate-guid|Example/);
    } finally {db.close();}
  } finally {cache.close();await rm(dir,{recursive:true,force:true});}

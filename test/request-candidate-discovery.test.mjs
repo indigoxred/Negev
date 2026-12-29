@@ -31,6 +31,11 @@ test('identical simultaneous lookups share only the provider read and retain sep
   assert.equal((await run(14)).items[0].guid,'original');
   assert.equal(new Set(reads).size,2);
   assert.equal(reads.length,2);
+  for(const [id,source] of [[12,[0,0]],[13,[0,1]],[14,[1,0]]]){
+    const rows=decisions.filter(d=>d.requestId===id && d.stage==='query');
+    assert.equal(rows.length,reads.length);
+    for(const row of rows)assert.deepEqual(row.details.slice(2),source);
+  }
   assert.deepEqual(decisions.filter(x=>x.stage==='search').map(x=>x.requestId).sort(),[12,13,14]);
 });
 
@@ -1085,4 +1090,25 @@ test('season evidence reports recovered first cuts, clipping and empty turns wit
  sets=[[]];
  await single();
  assert.deepEqual(receipts.at(-1),[0,0,0,0,0]);
+});
+
+test('incomplete residual or uninstrumented capped pages never imply complete discovery',async()=>{
+ const episodes=Array.from({length:12},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Lesson'}));
+ for(const mode of ['clean','failed refinement','preview']){
+   const receipts=[];
+   const discover=createRequestCandidateDiscovery({
+     readRequest:id=>({...request,id,episodeIds:episodes.map(e=>e.id),monitorFuture:false,preview:id===42}),
+     loadDetail:async()=>({...detail,title:'Canonical Anime',episodes,total:12,episodeCount:12,format:'TV Series',airDate:'2021-01-01',endDate:'2021-05-05'}),
+     pause:async()=>{},recordDecision:x=>{if(x.stage==='window')receipts.push(x.details)},
+     searchReleases:async({query,windowKey,limit=25})=>{
+       if(mode==='failed refinement' && query.endsWith('DVD'))return {state:'unavailable',status:503};
+       const items=Array.from({length:limit},(_,i)=>({indexerId:3,guid:'row-'+i,
+         title:'Canonical Anime S01E02 [1080p]',seeders:7,evidence:'unverified'}));
+       return {state:'candidates',items,...(windowKey?{cut:{keys:[],truncated:false}}:{})};
+     }});
+   const invoke=requestId=>discover({requestId,searchTargetEpisodeId:1002,refineResidual:true,sweepTargets:[1002]});
+   if(mode==='preview')await invoke(42);
+   assert.equal((await invoke(43)).items.length,50);
+   assert.equal(receipts.at(-1)[0],Number(mode!=='clean'),mode);
+ }
 });
