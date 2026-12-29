@@ -34,6 +34,20 @@ for (const reason of ['ambiguous_catalogue_number','ambiguous_movie_scope',
 const fields = ['state', 'reason', 'requestId', 'anidbId', 'searchQuery', 'identityTitle','catalogueCaption',
   'torrentHash', 'shokoPreview', 'shokoPreviewConflict', 'correspondence', 'version', 'totalBytes',
   'episodeIds', 'completeSeason', 'files', 'mappingFiles', 'seasonPartition', 'packOwnedEpisodeIds', 'bonusFiles', 'skippedBonuses', 'subtitles', 'filesToExclude', 'registeredInAniDb', 'downloadStarted'];
+
+// Hash only local evidence already consulted for this title. A title dump
+// refresh or reciprocal-link change need not emit a hydration notification.
+export function candidateTitleContext(id,aliases,related,releaseQueries){
+  if(related?.state!=='related_titles'||related.anidbId!==id||!Array.isArray(aliases))return;
+  try{
+    const names=aid=>[...(releaseQueries.aliases?.(aid)??[])].sort();
+    const direct=related.items.map(r=>[r.anidbId,r.relation,r.title,r.aliases??[],names(r.anidbId)]);
+    const indirect=(related.indirectInstallments??[]).map(r=>[r.anidbId,r.title,names(r.anidbId)]);
+    const byId=(a,b)=>a[0]-b[0];
+    return createHash('sha256').update(JSON.stringify([id,aliases,names(id),
+      direct.sort(byId),indirect.sort(byId)])).digest('hex');
+  }catch{return;}
+}
 const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stringify([
   'candidate-check-v4-bonuses', request.id, request.anidbId, request.kind,
   [...request.episodeIds].sort((a, b) => a - b), candidate.indexerId,
@@ -190,6 +204,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       try {
         if (!row || row.checked_ms>ms) return null;
         const result = JSON.parse(row.result_json);
+        if(result._titleContext && result._titleContext!==input.titleContext)return null;
+        delete result._titleContext;
         if (result.state === 'preflight' && result._titleEvidenceRevision !== titleEvidenceRevision) return null;
         delete result._titleEvidenceRevision;
         if (result.state === 'preflight' && (result.seasonPartition || result.bonusFiles?.length ||
@@ -228,12 +244,19 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         return result;
       } catch { return null; }
     },
-    put({ request, candidate, result, generation: started }) {
+    put(input) {
+      const {request,candidate,result,titleContext,generation:started}=input;
       if(started!==undefined && started!==generation(request.anidbId))return;
       const positive = result?.state === 'preflight';
       if (!positive && !(result?.state === 'held' && deterministic.has(result.reason))) return;
       const safe = Object.fromEntries(fields.filter(key => result[key] !== undefined)
         .map(key => [key, result[key]]));
+      if(Object.hasOwn(input,'titleContext') && (positive || ['release_title_mismatch',
+          'related_installment_mismatch','ambiguous_or_unrequested_video','ambiguous_pack_numbering',
+          'no_requested_video'].includes(result.reason))){
+        if(typeof titleContext!=='string'||!/^[a-f0-9]{64}$/.test(titleContext))return;
+        safe._titleContext=titleContext;
+      }
       if (positive) {
         safe._mappingContextRevision = mappingContextRevision;
         safe._titleEvidenceRevision = titleEvidenceRevision;

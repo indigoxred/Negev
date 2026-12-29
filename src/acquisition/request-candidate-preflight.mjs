@@ -36,7 +36,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, onDescriptor, onTitleHold, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  readVideoExtensions, onDescriptor, onTitleHold, onTitleInputs, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
   coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -101,6 +101,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   catch { /* The canonical title can still be used. */ }
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
+  onTitleInputs?.(aliases);
   const queries = trustedReleaseQueries(detail.title, aliases);
   const packQueries = [releaseQueries?.absoluteQuery?.(request,detail,aliases),...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
@@ -239,6 +240,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
     catch (error) { return heldAfter(error, 'related_title_unavailable'); }
     if (related?.state === 'busy') return busy();
+    onTitleInputs?.(aliases,related);
   }
   const shortExtra = request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format);
   const sharedExtraName = shortExtra && hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
