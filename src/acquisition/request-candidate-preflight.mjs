@@ -1,4 +1,4 @@
-import { hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
+import { conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -212,10 +212,20 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     const videos=prepared.files.filter(file=>torrentFileKind(file.name)==='video');
     const single=videos.length===1;
     const parsed=single?episodeNumbers(basename(videos[0].name)):null;
+    // Optional seventh field for a sole video lacking a regular scalar.
+    // Parser categories only. A checksum-shaped suffix cannot prove identity.
+    let shape;
+    if(single){
+      if(!parsed) shape=3; // conflicting or unsupported syntax
+      else if(parsed.type==='Special') shape=2;
+      else if(parsed.type==='Unnumbered') shape=/^\d{1,4}\s+\[[a-f0-9]{8}\]\.\w+$/i.test(basename(videos[0].name))?4:1;
+      else if(parsed.numbers.length>1) shape=5;
+    }
     onDescriptor(prepared.files.length,videos.length,
       prepared.files.filter(file=>torrentFileKind(file.name)==='subtitle').length,prepared.totalBytes,
       parsed?.type==='Episode'&&parsed.numbers.length===1?parsed.numbers[0]:0,
-      Number(single&&queries.some(identityTitle=>hasSeriesBasenames({identityTitle,files:videos}))));
+      Number(single&&queries.some(identityTitle=>hasSeriesBasenames({identityTitle,files:videos}))),
+      ...(shape?[shape]:[]));
   }catch{ /* Optional counts cannot affect eligibility. */ }
   if(skipDescriptor && prepared.files?.length===1){
     if(skipDescriptor(prepared,numbering))return held('single_already_owned');
@@ -507,6 +517,9 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
   }
   if (conflict) return titleHold(memberConflict,held(conflict),shokoPreview);
+  if (!registered && !plannedPartition && conflictingSingleEpisode(detail, candidate.title, plan.plannedFiles, prepared.files)) {
+    return held('ambiguous_episode_numbering');
+  }
   if (!registered && !verifiedIdentity && shokoPreview !== 'exact' && !plannedPartition?.catalogueCaption) {
     return titleHold(7,held(filenameBudgetExpired ? 'metadata_reader_busy' :
       filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch'),shokoPreview);

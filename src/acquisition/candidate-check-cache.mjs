@@ -187,9 +187,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if(stage==='inspection' && counts.length===18 && ([11,18].includes(details.length)||
           (details.length===26 && outcome==='preflight')))
         counts.push(...details.slice(9).map(n=>Number.isSafeInteger(n)&&n>=0?n:null));
-      if(stage==='inspection' && details[0]===0 && Array.isArray(descriptor) && descriptor.length===6 &&
-        descriptor.every(n=>Number.isSafeInteger(n)&&n>=0)){
-        counts.push(...descriptor);
+      if(stage==='inspection' && details[0]===0 && Array.isArray(descriptor) && [6,7].includes(descriptor.length) &&
+        descriptor.slice(0,6).every(n=>Number.isSafeInteger(n)&&n>=0)){
+        counts.push(...descriptor.slice(0,6));
+        if(outcome==='ambiguous_or_unrequested_video' && descriptor[1]===1 && descriptor[4]===0 &&
+           [1,2,3,4,5].includes(descriptor[6]))counts.push(descriptor[6]);
         if(outcome==='release_title_mismatch' && Array.isArray(titleHold) && titleHold.length===7 &&
            titleHold.every(n=>Number.isSafeInteger(n)&&n>=0))counts.push(...titleHold);
       }

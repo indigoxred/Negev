@@ -471,3 +471,23 @@ test('a prior stamp without a canonical title cannot match a return to the saved
    }
  }finally{cache.close()}
 });
+
+test('only fresh ambiguous singles retain a validated shape across reopen',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-inspect-')),file=path.join(dir,'state.sqlite');
+ try{
+   const cache=openCandidateCheckCache(file);
+   const base=[1,1,0,4000,0,0];
+   try{
+     for(const [hit,shape,outcome='ambiguous_or_unrequested_video'] of
+       [[0,4],[1,2],[0,'unsafe'],[0,6],[0,2,'unavailable'],[0,0]]){
+       cache.recordDecision({requestId:1,stage:'inspection',outcome,candidate,
+         details:[hit,...Array(17).fill(0)],descriptor:[...base,shape]});
+     }
+   }finally{cache.close()}
+   const db=new DatabaseSync(file,{readOnly:true});
+   try{
+     const rows=db.prepare('SELECT details_json FROM acquisition_candidate_decisions ORDER BY id').all();
+     assert.deepEqual(rows.map(r=>JSON.parse(r.details_json).slice(27)),[[...base,4],[],base,base,base,base]);
+   }finally{db.close()}
+ }finally{await rm(dir,{recursive:true,force:true})}
+});

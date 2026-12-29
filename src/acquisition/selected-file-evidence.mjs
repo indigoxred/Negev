@@ -1,7 +1,36 @@
+import { episodeNumbers } from './plan-torrent-targets.mjs';
+import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessRelease } from './release-preference.mjs';
 import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
 import { releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
+
+// A filename prediction repeats the member label. It cannot settle a
+// disagreement with the listing about two distinct local regular episodes.
+function singleCoordinate(text) {
+  const stem = text.normalize('NFKC').replace(/\.(?:mkv|mp4|m4v|avi|webm|ts)$/i, '');
+  const parsed = episodeNumbers(stem + '.mkv');
+  if (parsed?.type !== 'Episode' || parsed.numbers.length !== 1) return null;
+  const coordinates = [...stem.matchAll(/(?<![\p{L}\d])s(\d{1,2})e(\d{1,4})(?:v\d{1,2})?(?![\p{L}\d])/giu)];
+  if (coordinates.length !== 1 || !Number(coordinates[0][1]) ||
+      Number(coordinates[0][2]) !== parsed.numbers[0]) return null;
+  const tail = stem.slice(coordinates[0].index + coordinates[0][0].length);
+  if (/^\s*(?:[-–—~+&,]|\bto\b)\s*(?:ep?)?\d{1,4}\b/i.test(tail) ||
+      /\b(?:batch|complete|collection|part\s*\d+|cour\s*\d+)\b/i.test(stem)) return null;
+  return { season:Number(coordinates[0][1]), episode:parsed.numbers[0] };
+}
+
+export function conflictingSingleEpisode(detail, title, plan, files) {
+  if (detail?.kind !== 'series' || !title || plan?.length !== 1 ||
+      plan[0].episodeIds?.length !== 1 || files?.filter(f=>torrentFileKind(f.name)==='video').length !== 1) return false;
+  const listing = singleCoordinate(title);
+  const member = singleCoordinate(plan[0].name.split('/').at(-1));
+  if (!listing || listing.season !== member?.season || listing.episode === member.episode) return false;
+  const local = number => detail.episodes.filter(e=>e.type==='Episode' && e.number===number);
+  const advertised = local(listing.episode), selected = local(member.episode);
+  return advertised.length === 1 && selected.length === 1 && advertised[0].id !== selected[0].id &&
+    selected[0].id === plan[0].episodeIds[0];
+}
 
 const key = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const coordinate = /(?:^|[ .[(\-])(?:s(\d{1,2})[ .-]*e\d{1,4}|(\d{1,2})[x\u00d7]\d{1,3}|(?:chapter|episode|ep|e)[ .-]*\d{1,4}|-\s*\d{1,3})(?:v\d+)?(?=$|[ .)\]\-])/i;
