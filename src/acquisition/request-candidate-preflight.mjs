@@ -12,7 +12,7 @@ import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
 import { episodeNumbers, coversRegularSeason, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
-import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
+import { datedSeasonPlanTitle, packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode } from './single-letter-release.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
@@ -107,7 +107,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));
-  const firstQuery = verifiedIdentity ?? queries.find((query) =>
+  const matchedQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
       matchesSeasonLabelledTitle(candidate.title, query)) ?? shortTarget?.title;
   const explicitEdition=detail.episodes.some(episode=>request.episodeIds.includes(episode.id) && episode.editionAlias===true);
@@ -115,10 +115,12 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const requireRegistered = exactEpisodeIds?.length > 0;
   const courTrace={stop:1}; // not eligible for continuous numbering
   const continuous = !requireRegistered && offlineLookup && candidate?.title &&
-    (continuationHint(request,detail,aliases,candidate.title) ?? (!firstQuery &&
+    (continuationHint(request,detail,aliases,candidate.title) ?? (!matchedQuery &&
     continuousHint(request,detail,aliases,candidate.title,courTrace)));
-  const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!firstQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
+  const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!matchedQuery && !requireRegistered && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate.title, [detail.title, ...aliases]) : null);
+  const firstQuery = matchedQuery ?? (!partitionTitleHint
+    ? datedSeasonPlanTitle(request,detail,aliases,releaseQueries,candidate.title) : undefined);
   const matchRegistered = !packExtras?.length && typeof readRegisteredIdentity === 'function' &&
     canSearchRegisteredPack(request, detail);
   const canProbeRegularPack = request.kind === 'series' && !request.monitorFuture && request.episodeIds.length > 1 &&
@@ -131,7 +133,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     })+1,courTrace.stop); } catch {}
   if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !includeFileListing && !matchRegistered &&
       !canProbeRegularPack) return held('release_title_mismatch');
-  let sourceQuery = shortTarget?.query ?? firstQuery ?? queries[0];
+  let sourceQuery = shortTarget?.query ?? matchedQuery ?? queries[0];
   if (!sourceQuery) return held('query_too_long');
   if (candidate.sourceQuery !== undefined) {
     if (typeof candidate.sourceQuery !== 'string' ||

@@ -507,6 +507,14 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
    assert.deepEqual(await gate(other+' '+marker,candidate,files),['held',0],marker);
    assert.deepEqual(await gate(other+' '+marker,second,seasonTwo),['preflight',1],marker);
  }
+ for(const tag of ['[First Season]','[Season One]','[Season Two]','[A Winter Night]',
+     '(First Season)','(Season One)','(Second Season)','(A Winter Night)']){
+   const expected=['First Season','Season One'].includes(tag.slice(1,-1))?['held',0]:['preflight',1];
+   const caption={...second,title:second.title+' '+tag};
+   const last=seasonTwo.map((file,i)=>i!==11?file:{...file,name:file.name.replace('.mkv',' '+tag+'.mkv')});
+   assert.deepEqual(await gate(other+' Season 2',caption,seasonTwo),expected,'caption '+tag);
+   assert.deepEqual(await gate(other+' Season 2',second,last),expected,'member '+tag);
+ }
  for(const marker of ['Season One (Complete)','Season One - Complete','Season One Complete (2025)','Season One [Complete]']){
    const wrong={...second,title:second.title.replace('Season 02',marker)};
    assert.deepEqual(await gate(other+' Season 2',wrong,seasonTwo),['held',0],marker);

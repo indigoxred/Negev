@@ -1247,3 +1247,82 @@ test('title diagnostics preserve actual reservation and reopened Start for '+kin
   assert.equal(x.state.adds,Number(valid));
   assert.equal(x.state.starts,Number(valid));
 });
+
+test('a dated same-ID main title can plan an explicitly matching season only with fresh exact evidence', async t => {
+  const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
+  const {parseAniDbTitleDump}=await import('../src/catalogue/anidb-title-index.mjs');
+  const {createAniMapRawDetailReader}=await import('../src/catalogue/animap-raw-detail.mjs');
+  const {createFastDetailReader}=await import('../src/catalogue/fast-detail-reader.mjs');
+  const names=['Kita no Hoshi ga Mieru! (2026)','A Star in the North! (2026)'];
+  const entry=parseAniDbTitleDump(['42|1|x-jat|'+names[0],'42|4|en|'+names[1],
+    '42|2|en|Kita no Hoshi ga Mieru 2nd Season','42|2|en|A Star in the North! Season 2'].join('\n')).get(42);
+  const releaseQueries=Object.assign(async()=>entry.releaseQueries,{aliases:()=>[...entry.aliases]});
+  const raw=createAniMapRawDetailReader({fetchImpl:async()=>Response.json({anime:{
+    '@id':'42','@restricted':'false',type:'TV Series',episodecount:'2',startdate:'2026-01-01',enddate:'2026-01-08',
+    titles:{title:names.map((x,i)=>({'#text':x,'@lang':i?'en':'x-jat','@type':i?'official':'main'}))},
+    episodes:{episode:baseDetail.episodes.map(e=>({'@id':String(e.id),epno:{'@type':'1','#text':String(e.number)},
+      airdate:'2026-01-08',title:{'#text':'Chapter '+e.number}}))}}})});
+  const loadDetail=createFastDetailReader({prefer:'shoko',fallbackOnExplicitMissing:true,
+    shoko:async()=>({state:'detail_pending',anidbId:42,titleMissing:true}),archive:input=>raw.read(input)});
+  const detail=await loadDetail({anidbId:42,page:1});
+  assert.equal(detail.title,names[1]);
+  const stem='Kita no Hoshi ga Mieru';
+  const x=await stoppedPack(t,{selected:[1,2],reserve:false,priorityFailure:'none',
+    releaseTitle:'[Team] '+stem+'! (Season 02) [1080p][Batch]',
+    fileNames:[1,2].map(n=>stem+' - S02E0'+n+'.mkv')});
+  x.state.clock=Date.UTC(2026,10,1);
+  const chosen=x.candidate;
+  const request=x.requests.getRequest(x.requestId);
+  const exact=async({filename})=>{
+    const id=filename.includes('E01')?1001:1002;
+    return {status:200,release:{ProviderName:'Offline Importer',ID:'offline://42-'+id,OriginalFilename:filename,
+      IsCorrupted:false,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:id,PercentageStart:0,PercentageEnd:100}]}};
+  };
+  const evidence={releaseQueries,loadDetail,offlineLookup:exact,
+    readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]})};
+  const check=overrides=>previewRequestCandidate({...evidence,requestId:request.id,readRequest:()=>request,
+    candidate:chosen,prepare:async({query})=>{
+      assert.ok(entry.releaseQueries.includes(query));
+      return x.prepared;
+    },...overrides});
+  const preview=await check({});
+  assert.equal(preview.state,'preflight',JSON.stringify(preview));
+  assert.equal(preview.shokoPreview,'exact');
+  for(const overrides of [
+    {offlineLookup:async()=>({status:204})},
+    {offlineLookup:async()=>({status:503})},
+    {offlineLookup:async x=>x.filename.includes('E02')?{status:204}:exact(x)},
+    {candidate:{...chosen,title:chosen.title.replace('02','01')}},
+    {candidate:{...chosen,title:chosen.title.replace('(Season 02)','')}},
+    {candidate:{...chosen,title:chosen.title.replace(stem,stem+' Another Story')}},
+    {releaseQueries:Object.assign(async()=>entry.releaseQueries,{aliases:()=>[...entry.aliases,stem+' Season 3']})},
+    {readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[{anidbId:41,relation:'Prequel',title:stem}]})}
+  ])assert.equal((await check(overrides)).state,'held');
+  const run=(offlineLookup,listing=chosen)=>submitMissingCandidate({...evidence,offlineLookup,candidate:listing,request,detail,
+    searchQuery:preview.searchQuery,plannedFiles:preview.files,episodeIds:preview.episodeIds,expectedHash:x.hash,
+    ledger:x.ledger,publicLibraryIds:[102],readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+    prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],
+      fetchImpl:async url=>new URL(url).pathname.endsWith('/search')
+        ?Response.json([{...listing,protocol:'torrent',downloadUrl:proxy.replace('/3/','/7/')}])
+        :new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+    qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',
+      sessionId:'syntheticSID',fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+  assert.equal((await run(async()=>({status:204}))).state,'held');
+  for(const tag of ['[Season One]','[First Season]','(Season One)','(First Season)']){
+    const listing={...chosen,title:chosen.title+' '+tag};
+    assert.equal((await check({candidate:listing})).state,'held');
+    assert.equal((await run(exact,listing)).state,'held');
+  }
+  assert.equal(x.state.adds,0);
+  const result=await run(exact);
+  assert.equal(result.state,'stopped_observed',JSON.stringify(result));
+  assert.equal(x.state.adds,1);
+  x.useAttempt(result.attemptId);
+  x.reopen();
+  const contrary=Object.assign(async()=>entry.releaseQueries,{aliases:()=>[...entry.aliases,stem+' Season 3']});
+  await x.start({...evidence,releaseQueries:contrary});
+  assert.equal(x.state.starts,0);
+  x.reopen();
+  await x.start(evidence);
+  assert.equal(x.state.starts,1);
+});
