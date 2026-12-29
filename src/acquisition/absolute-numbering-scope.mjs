@@ -149,7 +149,12 @@ async function checkedOrder({read,detail,current,offset,uniqueArc,prior,requeste
 // Query evidence is separate from file evidence. Only the planner above can
 // verify a folder. Derive a search coordinate from a full ordering without
 // asserting that any release uses it.
-export async function broadcastSearchEnd({read,detail,current,prior,requested}){
+export async function broadcastSearchEnd({read,detail,current,prior,requested,exactDates}){
   const order=await checkedOrder({read,detail,current,prior,requested});
+  if(order && exactDates){
+    for(const [i,row] of order.slice(-current.length).entries()){
+      if(current[i].airDate===row.AiredAt)exactDates.add(current[i].id);
+    }
+  }
   return order?.length;
 }

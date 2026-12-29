@@ -381,11 +381,11 @@ test('only an exhausted dated gap sweep can borrow an authenticated final coordi
  };
  const queries=[];
  let at=Date.UTC(2026,1,1),reads=0,broken=false;
- const discover=createRequestCandidateDiscovery({now:()=>at,pause:async()=>{},readRequest:()=>request,
+ const discover=createRequestCandidateDiscovery({now:()=>at,pause:async()=>{},readRequest:id=>({...request,id}),
    loadDetail:async()=>detail,releaseQueries:async()=>aliases,
    readRelatedTitles:Object.assign(async()=>({state:'related_titles',anidbId:2,
      items:[{relation:'Prequel',anidbId:1,title:'Northern Skies. (2016)'}]}),
-     {broadcast:async path=>{reads++;return broken?null:read(path)}}),
+     {broadcast:async path=>{reads++;return broken?{state:'busy'}:read(path)}}),
    searchReleases:async({query})=>{queries.push(query);return {state:'candidates',items:[]}}});
  const run=async afterGapSearch=>{queries.length=0;const result=await discover({requestId:1,sweepTargets:ids,
    searchTargetEpisodeId:601,afterGapSearch});assert.equal(result.reason,undefined);return [...queries]};
@@ -404,6 +404,13 @@ test('only an exhausted dated gap sweep can borrow an authenticated final coordi
  assert.equal(discover.absoluteQuery(request,detail,aliases),undefined);
  at++;
  assert.equal(discover.absoluteQuery(request,{...detail,episodes:episodes.slice(1)},aliases),undefined);
+ at+=30*60_000;
+ queries.length=0;
+ await discover({requestId:2,sweepTargets:[602],searchTargetEpisodeId:602,afterGapSearch:true});
+ assert.ok(queries.includes(absolute));
+ assert.equal(discover.absoluteQuery({...request,id:2},detail,aliases),absolute);
+ assert.equal(reads,6);
+ at-=30*60_000;
  at+=3600_000;
  await run(true);
  assert.equal(reads,6);
@@ -413,9 +420,12 @@ test('only an exhausted dated gap sweep can borrow an authenticated final coordi
  assert.deepEqual(await run(true),normal);
  assert.equal(reads,7);
  broken=false;
- at+=3600_000;
+ at+=60_000;
  assert.deepEqual(await run(true),normal);
  assert.equal(reads,7);
+ at+=30*60_000;
+ assert.deepEqual(await run(true),replacement);
+ assert.equal(reads,13);
  discover.invalidateTitle(1);
  at+=3600_000;
  assert.deepEqual(await run(true),replacement);
