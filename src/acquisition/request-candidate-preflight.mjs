@@ -1,4 +1,4 @@
-import { hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
+import { conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -507,6 +507,9 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
   }
   if (conflict) return titleHold(memberConflict,held(conflict),shokoPreview);
+  if (!registered && !plannedPartition && conflictingSingleEpisode(detail, candidate.title, plan.plannedFiles, prepared.files)) {
+    return held('ambiguous_episode_numbering');
+  }
   if (!registered && !verifiedIdentity && shokoPreview !== 'exact' && !plannedPartition?.catalogueCaption) {
     return titleHold(7,held(filenameBudgetExpired ? 'metadata_reader_busy' :
       filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch'),shokoPreview);

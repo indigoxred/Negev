@@ -1,4 +1,4 @@
-import {contradictsCatalogueSeason} from './selected-file-evidence.mjs';
+import { conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -116,6 +116,7 @@ export async function startStoppedCandidate(options) {
       return held('shoko_video_format_unsupported');
     }
   }
+  let checkRecoveredCoordinates;
   const captionLabel=ledger.captionedRelease?.(attemptId);
   if(captionLabel && (!readRelatedTitles||!loadDetail||!selection||(!offlineLookup&&!releaseQueries?.aliases)))return held('provider_unavailable');
   if (readRelatedTitles) {
@@ -154,6 +155,11 @@ export async function startStoppedCandidate(options) {
     if (!registered && firstStart && detail?.episodes?.some(episode=>
       attempt.episodeIds.includes(episode.id) && episode.editionAlias===true)) return held('file_identity_unverified');
     if (detail && firstStart) {
+      if (!captionLabel && !registered) {
+        const conflicts = files => conflictingSingleEpisode(detail, releaseTitle, plannedFiles, files);
+        if (conflicts(selection?.files)) return held('ambiguous_episode_numbering');
+        if (!selection) checkRecoveredCoordinates = conflicts;
+      }
       if (!captionLabel && contradictsCatalogueSeason(detail,requestedAliases,releaseQueries,releaseTitle,plannedFiles))
         return held('related_installment_mismatch');
       if (hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles: requestedAliases, files: plannedFiles })) {
@@ -332,6 +338,7 @@ export async function startStoppedCandidate(options) {
     if (manifest.reason==='unexpected_selected_file' || manifest.state==='manifest_needs_exclusions') return held('passive_exclusion_unconfirmed');
   }
   if (manifest.state !== 'manifest_safe') return manifest;
+  if (checkRecoveredCoordinates?.(selection?.files ?? manifest.videos)) return held('ambiguous_episode_numbering');
   if (legacyCopy && exceedsLegacySubtitleLimit(manifest.subtitles)) return held('legacy_batch_limit_exceeded');
   let manifestAtMs;
   try { manifestAtMs = now(); }

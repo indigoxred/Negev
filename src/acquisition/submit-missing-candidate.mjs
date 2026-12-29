@@ -1,4 +1,4 @@
-import { selectedFileConflict } from './selected-file-evidence.mjs';
+import { conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
@@ -283,6 +283,9 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
+  if (!requiresRegistered && !seasonPartition && conflictingSingleEpisode(detail, candidate.title, selectedFiles, prepared.files)) {
+    return held('ambiguous_episode_numbering');
+  }
   if (legacyCopy) {
     const retained = selectedFiles.map(file => file.name);
     const excluded = [

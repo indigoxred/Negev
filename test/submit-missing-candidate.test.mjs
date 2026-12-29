@@ -1326,3 +1326,74 @@ test('a dated same-ID main title can plan an explicitly matching season only wit
   await x.start(evidence);
   assert.equal(x.state.starts,1);
 });
+
+for (const scenario of ['empty', 'prediction', 'registered', 'range', 'matching', 'upgrade', 'legacy'])
+test('single regular coordinates across submission and first Start: '+scenario, async t => {
+  const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
+  const previous = ['upgrade','legacy'].includes(scenario);
+  const title='Example S01E02'+(scenario==='range'?' - E09':'')+' [1080p WEB-DL]';
+  const ids=[1001,1002];
+  const name=scenario==='matching'?'S01E02.mkv':'S01E01.mkv';
+  const id=scenario==='matching'?1002:1001;
+  const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:previous,
+    exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
+  x.state.clock=Date.UTC(2026,11,28);
+  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,
+    page:1,nextPage:null,total:2,title:'Example',endDate:'2023-04-01',airDate:'2023-01-01',episodeCount:2,
+    episodes:ids.map((id,i)=>({id,number:i+1,type:'Episode',title:'Lesson',airDate:'2023-02-10'}))};
+  const request={id:x.requestId,title:detail.title,anidbId:42,episodeIds:ids,status:'held',kind:'series',monitorFuture:false};
+  const opts={readRequest:()=>request,loadDetail:async()=>detail,releaseQueries:async()=>['Example'],
+    readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]}),
+    offlineLookup:async({filename})=>scenario==='prediction'?{status:200,release:{ProviderName:'Offline Importer',
+      ID:'offline://42-1001',OriginalFilename:filename,IsCorrupted:false,
+      CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}}:{status:204}};
+  const candidate=x.candidate;
+  const registered=scenario==='registered';
+  const pinned='A'.repeat(32);
+  if(registered) opts.readRegisteredIdentity=async ({file})=>file.name===name && file.episodeIds[0]===id?pinned:null;
+  const valid=registered || ['matching','range'].includes(scenario);
+  if(previous){
+    assert.equal((await x.submit()).state,'stopped_observed');
+    if(scenario==='legacy')x.dropSelection();
+  }else{
+    const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,registeredEpisodeIds:registered?[id]:undefined,prepare:async()=>x.prepared});
+    const result=await submitMissingCandidate({...opts,candidate,request,detail,expectedHash:x.hash,searchQuery:'Example',
+      episodeIds:[id],plannedFiles:[{name,size:100,episodeIds:[id],...(registered?{registeredEd2k:pinned}:{})}],ledger:x.ledger,publicLibraryIds:[102],
+      readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+      prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>
+        new URL(url).pathname.endsWith('/search')?Response.json([{...candidate,protocol:'torrent',
+          downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+          new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+      qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',
+        fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+    if(!valid){
+      assert.deepEqual([preview.reason,result.reason,x.state.adds],['ambiguous_episode_numbering','ambiguous_episode_numbering',0]);
+      return;
+    }
+    assert.equal(preview.reason??preview.state,'preflight');
+    assert.equal(result.reason??result.state,'stopped_observed');
+    if(registered)assert.equal(preview.files[0].registeredEd2k,pinned);
+    x.useAttempt(result.attemptId);
+  }
+  x.reopen();
+  const start=await x.start(opts);
+  assert.equal(start.reason??start.state,valid?'start_unknown':'ambiguous_episode_numbering');
+  assert.equal(x.state.starts,Number(valid));
+});
+
+test('single coordinate veto requires two distinct local regular numbers and one video', async () => {
+  const {conflictingSingleEpisode}=await import('../src/acquisition/selected-file-evidence.mjs');
+  const detail={kind:'series',episodes:[1,2].map(number=>({type:'Episode',number,id:1000+number}))};
+  const check=(title,name='Ex S01E01v2.mkv',extra=[],ids=[1001])=>
+    conflictingSingleEpisode(detail,title,[{name,episodeIds:ids}],[{name},...extra.map(name=>({name}))]);
+  assert.equal(check('Example S01E02 [1080p]'),true);
+  assert.equal(check('Example S01E02','S01E01.mkv',['S01E01.srt']),true);
+  for(const label of ['S01E02-E12','S01E02 - 12','S01E02 ~ 12','S01E02–12','S01E02 S01E01',
+    'S01E02 (Batch)','S01E01','S02E02','S00E02','S01E14','01-02','E02','02']){
+    assert.equal(check('Example '+label),false,label);
+  }
+  assert.equal(check('Example S01E02','S01E13.mkv'),false);
+  assert.equal(check('Example S01E02','S01E01.mkv',['NCOP.mkv']),false);
+  assert.equal(check('Example S01E02','S01E01.mkv',[],[1002]),false);
+  assert.equal(check('Example S01E02','S01E01.mkv',[],[1001,1002]),false);
+});
