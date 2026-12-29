@@ -11,6 +11,126 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   complete: true, nextPage: null,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
+test('identical simultaneous lookups share only the provider read and retain separate decisions', async () => {
+  const decisions = [], reads = [];
+  const discover = createRequestCandidateDiscovery({
+    readRequest: id => ({ ...request, id, requesterId: id }),
+    loadDetail: async () => detail, pause: async () => {},
+    recordDecision: entry => decisions.push(entry),
+    searchReleases: async input => {
+      reads.push(JSON.stringify(input));
+      return {state:'candidates',items:[{indexerId:2,guid:'original',title:'Canonical Anime S01E01',seeders:5,evidence:'unverified'}]};
+    }
+  });
+  const run = id => discover({requestId:id,searchTargetEpisodeId:1001});
+  const [a,b] = await Promise.all([run(12),run(13)]);
+  assert.deepEqual([a.requestId,b.requestId],[12,13]);
+  assert.equal(a.items[0].guid,'original');
+  a.items[0].guid = 'mutated';
+  assert.equal(b.items[0].guid,'original');
+  assert.equal((await run(14)).items[0].guid,'original');
+  assert.equal(new Set(reads).size,2);
+  assert.equal(reads.length,2);
+  assert.deepEqual(decisions.filter(x=>x.stage==='search').map(x=>x.requestId).sort(),[12,13,14]);
+});
+
+test('a wake during a delayed provider reply prevents reuse of the stale reply', async () => {
+  const delayed = Promise.withResolvers(), began = Promise.withResolvers();
+  let calls = 0;
+  const discover = createRequestCandidateDiscovery({
+    readRequest: () => request, loadDetail:async () => detail, pause:async()=>{},
+    searchReleases:async () => {
+      const first = ++calls === 1;
+      if(first){began.resolve();await delayed.promise;}
+      return {state:'candidates',items:[{indexerId:2,guid:first?'old':'new',title:'Canonical Anime S01E01',seeders:5,evidence:'unverified'}]};
+    }
+  });
+  const run=()=>discover({requestId:12,searchTargetEpisodeId:1001});
+  const old=run();
+  await began.promise;
+  discover.invalidateTitle(1234);
+  const fresh=run();
+  await new Promise(resolve=>setImmediate(resolve));
+  delayed.resolve();
+  const [prior,current]=await Promise.all([old,fresh]);
+  assert.equal(current.items[0].guid,'new');
+  assert.deepEqual((await run()).items.map(x=>x.guid),['new']);
+  assert.equal(prior.reason,'release_search_incomplete');
+  assert.equal(calls,3);
+});
+
+test('an overlapping failed read is forgotten and a different AniDB identity never shares a result', async () => {
+  let calls=0, fail=true;
+  const discover=createRequestCandidateDiscovery({
+    readRequest:id=>({...request,id,anidbId:id===14?1235:1234}),loadDetail:async({anidbId})=>({...detail,anidbId}),
+    pause:async()=>{},searchReleases:async()=>{
+      calls++;
+      if(fail)throw new Error('interrupted');
+      return {state:'candidates',items:[{indexerId:2,guid:'new',title:'Canonical Anime S01E01',seeders:5,evidence:'unverified'}]};
+    }
+  });
+  const run=id=>discover({requestId:id,searchTargetEpisodeId:1001});
+  const failures=await Promise.all([run(12),run(13)]);
+  assert.ok(failures.every(r=>r.reason==='release_search_unavailable'));
+  assert.equal(calls,2);
+  fail=false;
+  assert.equal((await run(12)).items.length,1);
+  assert.equal(calls,4);
+  assert.equal((await run(14)).items.length,1);
+  assert.equal(calls,6);
+});
+
+test('a rejected obsolete search cannot replace a newer season or send its remaining queries', async () => {
+  const began=Promise.withResolvers(), delayed=Promise.withResolvers();
+  let calls=0;
+  const discover=createRequestCandidateDiscovery({
+    readRequest:()=>request,loadDetail:async()=>detail,pause:async()=>{},
+    searchReleases:async()=>{
+      if (++calls===1) { began.resolve(); return delayed.promise; }
+      return {state:'candidates',items:[]};
+    }
+  });
+  const run=()=>discover({requestId:12,searchTargetEpisodeId:1001});
+  const old=run(); await began.promise;
+  discover.invalidateTitle(1234);
+  delayed.reject(new Error('late error'));
+  assert.equal((await old).reason,'release_search_incomplete');
+  assert.equal(calls,1);
+  await run();
+  assert.equal(calls,3);
+});
+
+test('a waiter during title invalidation cannot repopulate a season window or affect other titles', async () => {
+  let calls=0, generation=1;
+  const began=Promise.withResolvers(), delayed=Promise.withResolvers();
+  const roster=Array.from({length:12},(_,i)=>({id:1001+i,number:1+i,type:'Episode',title:'Regular'}));
+  const discover=createRequestCandidateDiscovery({
+    readRequest:id=>({...request,id,anidbId:id===51?1235:1234,episodeIds:roster.map(e=>e.id)}),
+    loadDetail:async({anidbId})=>({...detail,anidbId,format:'TV Series',total:12,episodeCount:12,
+      airDate:'2020-01-01',endDate:'2020-12-01',episodes:roster}),
+    now:()=>1000,pause:async()=>{},
+    searchReleases:async()=>{
+      const g=generation;
+      if(++calls===1){ began.resolve(); await delayed.promise; }
+      return {state:'candidates',items:[{indexerId:1,guid:'v'+g,title:'Canonical Anime S01E01-E12 1080p',seeders:10,evidence:'unverified'}]};
+    }
+  });
+  const run=requestId=>discover({requestId,searchTargetEpisodeId:1001});
+  const old=run(12),waiting=run(13);
+  await began.promise;
+  const other=await run(51);
+  generation=2; discover.invalidateTitle(1234);
+  const next=await run(12);
+  delayed.resolve();
+  for (const res of await Promise.all([old,waiting])) assert.equal(res.reason,'release_search_incomplete');
+  assert.equal(next.items[0].guid,'v2');
+  const before=calls;
+  assert.equal((await run(12)).items[0].guid,'v2');
+  assert.equal(other.items[0].guid,'v1');
+  assert.equal((await run(51)).items[0].guid,'v1');
+  assert.equal(calls,before);
+});
+
 test('airing queries include bounded cour-neutral retrieval hints without approving another season',async()=>{
  const seen=[];
  const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,monitorFuture:true}),
