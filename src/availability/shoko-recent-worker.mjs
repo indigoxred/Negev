@@ -42,7 +42,7 @@ export function createShokoRecentWorker({ ledger, readPage, readFileIdPage,
             capacity.pending >= capacity.maxPending) {
           return held('recent_backlog_full');
         }
-        const batch = await scanShokoRecentSince({ readPage, since,
+        const batch = await scanShokoRecentSince({ readPage, since, includeTimes:true,
           pageSize, maxPages, continuation: ledger.getContinuation?.('timestamp') });
         if (batch.restart) ledger.clearContinuation?.('timestamp');
         const saved = batch.state === 'continuing' || batch.resumed
@@ -72,7 +72,7 @@ export function createShokoRecentWorker({ ledger, readPage, readFileIdPage,
       if (busy) return held('recent_worker_busy');
       busy = true;
       try {
-        const pending = ledger.nextDue(now());
+        const pending = ledger.nextDue(now(), true);
         if (!pending) return { state: 'idle' };
         let result;
         try { result = await refreshFile(pending.fileId); }
@@ -90,8 +90,8 @@ export function createShokoRecentWorker({ ledger, readPage, readFileIdPage,
               isRetirementCurrent(confirmed)===true)retirement='removed';
         }
         if(result?.state==='recorded_file' && result.recognition==='unverified' && result.fileId===pending.fileId && isRetirementCurrent(result)===true) retirement='unsupported_links';
-        if(retirement && typeof ledger.retirePending==='function')return {...ledger.retirePending({fileId:pending.fileId,reason:retirement,nowMs:now()}),fileId:pending.fileId};
-        const saved = ledger.recordResult({ fileId: pending.fileId,
+        if(retirement && typeof ledger.retirePending==='function')return {...ledger.retirePending({seq:pending.seq,fileId:pending.fileId,reason:retirement,nowMs:now()}),fileId:pending.fileId};
+        const saved = ledger.recordResult({ seq:pending.seq, fileId: pending.fileId,
           success: result?.state === 'recorded_file' &&
             result.recognition === 'linked', nowMs: now() });
         return { ...saved, fileId: pending.fileId };

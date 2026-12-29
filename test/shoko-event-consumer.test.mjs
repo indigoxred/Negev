@@ -495,3 +495,17 @@ test('unknown path debt cannot use first-attempt uncertainty to bypass global ca
     assert.equal(consumer.getState().unknownPendingPaths, 0);
   } finally { await consumer.close(); }
 });
+
+test('synchronous invalidations start a single full catch-up without rereading deleted files',async()=>{
+  const wakes=[], reads=[];
+  const consumer=createShokoEventConsumer({
+    refreshFile:async id=>reads.push(id),
+    onDeleted:()=>({state:'invalidated'}),
+    onReconciliationNeeded:(id,full)=>wakes.push([id,full])
+  });
+  for(const FileID of [10,11])forwardShokoEvent({consumer,target:'file:deleted',args:[{FileID}],
+    requestReconciliation:()=>wakes.push('duplicate')});
+  await consumer.close();
+  assert.deepEqual(reads,[]);
+  assert.deepEqual(wakes,[[10,true],[11,false]]);
+});

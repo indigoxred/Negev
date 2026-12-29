@@ -1703,3 +1703,56 @@ test('history fallback uses validated Shoko page one without optional season ros
   assert.equal(result.response.json().items[0].title,'Saved roster title');assert.deepEqual(pages,[1]);
  }finally{clearTimeout(timer);release.resolve();if(pending)await pending;await service?.close();await rm(dir,{recursive:true,force:true});}
 });
+
+for (const mode of ['accepted','provider failed','stopping','event failed','delete','reimport','active deletion']) {
+  test('serialized file events keep their turn behind metadata: '+mode,async () => {
+    const dir=await mkdtemp(path.join(tmpdir(),'negev-event-turn-'));
+    const dbPath=path.join(dir,'negev.sqlite');
+    const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+    let service,active=0;
+    const calls=[];
+    try {
+      service=await createUserService({dbPath, shokoBaseUrl:'http://shoko.internal:8111',
+        shokoApiKey:'synthetic-key',sessionKey:randomBytes(32),publicOrigin:origin,secureCookies:false,
+        fetchImpl:async url=>{
+          const id=Number(url.pathname.split('/').at(-1));
+          calls.push(id);
+          assert.equal(++active,1);
+          try {
+            if(id===11){
+              entered.resolve();
+              await gate.promise;
+              if(mode==='provider failed')throw Error('unavailable');
+            }
+            if(id===20 && mode==='event failed')return new Response(null,{status:503});
+            return json({ID:id,Updated:'2026-10-31T00:00:00Z',
+              SeriesIDs:[{SeriesID:{AniDB:42},EpisodeIDs:[{AniDB:1000+id}]}]});
+          } finally {active--;}
+        }});
+      const deletingActive=mode==='active deletion';
+      const occupied=deletingActive?service.acceptShokoEvent('file:relocated',[{FileID:11}]):service.refreshShokoFile(11);
+      await entered.promise;
+      const expected=Array.from({length:12},(_,i)=>20+i);
+      for(const FileID of expected) service.acceptShokoEvent('file:relocated',[{FileID}]);
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(calls,[11]);
+      if(deletingActive)service.acceptShokoEvent('file:deleted',[{FileID:11}]);
+      const deleted=mode==='delete'||mode==='reimport';
+      if(deleted){
+        for(const FileID of [20,21])service.acceptShokoEvent('file:deleted',[{FileID}]);
+        if(mode==='reimport')service.acceptShokoEvent('file:relocated',[{FileID:21}]);
+      }
+      const close=mode==='stopping'?service.close():null;
+      gate.resolve();
+      await occupied;
+      if(close){await close;assert.deepEqual(calls,[11]);return;}
+      for(let i=0;i<50 && service.getShokoEventState().inFlight;i++)await new Promise(resolve=>setImmediate(resolve));
+      if(deletingActive)assert.deepEqual(service.getObservedShokoFileIds({anidbId:42,episodeId:1011}),[]);
+      const removed=deleted?(mode==='delete'?[20,21]:[20]):[];
+      assert.deepEqual(calls,[11,...expected.filter(id=>!deleted||id>21),...(mode==='reimport'?[21]:[])]);
+      for(const id of expected)assert.deepEqual(service.getObservedShokoFileIds({anidbId:42,episodeId:1000+id}),
+        removed.includes(id)||mode==='event failed'&&id===20?[]:[id]);
+      assert.equal(service.getShokoEventState().fullReconciliationNeeded,deletingActive||deleted||mode==='event failed');
+    }finally{gate.resolve();await service?.close();await rm(dir,{recursive:true,force:true});}
+  });
+}

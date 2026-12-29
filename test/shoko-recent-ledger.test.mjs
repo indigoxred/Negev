@@ -150,3 +150,91 @@ test('file-ID cursor can advance past already inventoried IDs while journaling m
     assert.deepEqual(ledger.nextDue(0), { fileId: 11 });
   });
 });
+
+test('new import timestamps promote provisional retries after restart in stable order',async()=>{
+  await withLedger(async ({ledger,reopen})=>{
+    ledger.bootstrap(cursor(1));
+    ledger.recordFileIdBatch({state:'complete',sinceId:null,newestId:12,fileIds:Array.from({length:11},(_,i)=>i+2)});
+    for(let i=2;i<=12;i++)ledger.recordResult({fileId:i,success:false,nowMs:i*10});
+    ledger=reopen();
+    const {createShokoRecentWorker}=await import('../src/availability/shoko-recent-worker.mjs');
+    let calls=0;
+    const reads=[];
+    const worker=createShokoRecentWorker({ledger,now:()=>500,
+      readPage:async()=>{calls++;return {state:'page',page:1,total:12,items:Array.from({length:12},(_,i)=>cursor(12-i))}},
+      refreshFile:async fileId=>{reads.push(fileId);return {state:'recorded_file',recognition:fileId===2?'provisional':'linked',fileId}}});
+    assert.equal((await worker.scan()).state,'caught_up');
+    for(let n=0;n<11;n++)await worker.drainOne();
+    assert.deepEqual(reads,Array.from({length:11},(_,i)=>i+2));
+    assert.equal((await worker.scan()).state,'caught_up');
+    assert.equal(calls,4);
+    assert.equal((await worker.drainOne()).state,'idle');
+    assert.deepEqual(reopen().nextDue(300500),{fileId:2});
+  });
+});
+
+test('new import survives earlier success, retry or retirement and does not change unrelated backoff',async()=>{
+  for(const result of ['success','failure','retired'])await withLedger(({ledger,reopen})=>{
+    ledger.bootstrap(cursor(1));
+    ledger.recordBatch({state:'complete',fileIds:[2,3],newest:cursor(3)});
+    const earlier=ledger.nextDue(1,true);
+    ledger.recordResult({fileId:3,success:false,nowMs:2});
+    const newer={...cursor(4),fileId:2};
+    ledger.recordBatch({state:'complete',fileIds:[2],newest:newer});
+    ledger=reopen();
+    const old=result==='retired'?ledger.retirePending({...earlier,reason:'removed',nowMs:3}):
+      ledger.recordResult({...earlier,success:result==='success',nowMs:3});
+    assert.equal(old.state,'held');
+    assert.equal(ledger.nextDue(3).fileId,2);
+    ledger.recordResult({fileId:2,success:true,nowMs:4});
+    assert.equal(ledger.nextDue(5),null);
+    assert.equal(ledger.nextDue(300002).fileId,3);
+  });
+});
+
+test('interrupted slices promote only newer imports, never repeated timestamps or stale IDs',async()=>{
+  await withLedger(async ({ledger,reopen})=>{
+    const {createShokoRecentWorker}=await import('../src/availability/shoko-recent-worker.mjs');
+    const since=cursor(1);
+    ledger.bootstrap(since);
+    ledger.recordFileIdBatch({state:'complete',sinceId:null,newestId:4,fileIds:[2,3,4]});
+    for(const fileId of [2,3,4])ledger.recordResult({fileId,success:false,nowMs:100});
+    const items=[4,3,2,1].map(cursor);
+    const scan=()=>createShokoRecentWorker({ledger,now:()=>200,pageSize:2,maxPages:1,
+      readPage:async({page})=>({state:'page',page,total:items.length,items:items.slice(2*page-2,2*page)}),
+      refreshFile:async()=>{throw Error('unexpected refresh')}}).scan();
+    await scan();
+    assert.deepEqual(ledger.getCursor(),since);
+    for(const fileId of [3,4]){
+      assert.equal(ledger.nextDue(200).fileId,fileId);
+      ledger.recordResult({fileId,success:false,nowMs:200});
+    }
+    ledger.clearContinuation('timestamp');
+    ledger=reopen();
+    await scan();
+    assert.equal(ledger.nextDue(201),null);
+    ledger=reopen();
+    await scan();
+    assert.equal(ledger.nextDue(201).fileId,2);
+    assert.deepEqual(ledger.getCursor(),cursor(4));
+    ledger.recordResult({fileId:2,success:false,nowMs:201});
+    assert.equal(ledger.recordBatch({state:'complete',fileIds:[2],newest:cursor(2)}).state,'held');
+    ledger.recordFileIdBatch({state:'complete',sinceId:4,newestId:5,fileIds:[5],pendingFileIds:[]});
+    assert.equal(ledger.nextDue(202),null);
+    assert.equal(ledger.getCapacity().pending,3);
+  });
+});
+
+test('capacity rollback preserves both the old import and the delayed retry',async()=>{
+  await withLedger(({ledger})=>{
+    ledger.bootstrap(cursor(1));
+    ledger.recordBatch({state:'complete',fileIds:[2],newest:cursor(2)});
+    ledger.recordResult({fileId:2,success:false,nowMs:1});
+    const batch={state:'complete',fileIds:[2,4],newest:cursor(4),importedNs:{2:cursor(3).importedNs,4:cursor(4).importedNs}};
+    assert.equal(ledger.recordBatch(batch).reason,'recent_backlog_full');
+    assert.deepEqual(ledger.getCursor(),cursor(2));
+    assert.equal(ledger.nextDue(2),null);
+    assert.equal(ledger.recordBatch({...batch,importedNs:{2:'bad'}}).state,'held');
+    assert.equal(ledger.nextDue(2),null);
+  },{maxPending:1});
+});
