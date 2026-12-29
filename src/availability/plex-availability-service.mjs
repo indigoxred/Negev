@@ -374,7 +374,9 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
       // A storage relocation changes the physical key. The first observation
       // has already bound this exact Shoko file and Plex part to the new key.
       // Finish the normal independent reread before committing a key change.
-      const scalar = kind==='episode' && target.kind==='series' && !result.multipart &&
+      // A movie can be published as a single Shoko episode. Only that
+      // exact episode card can retain a witness, never a TMDB movie card.
+      const scalar = kind==='episode' && (target.kind==='series' || Boolean(pendingMove)) && !result.multipart &&
         !proof.presentation && card?.complete && card.parts?.length===1 &&
         card.parts[0].partId===proof.partId && card.parts[0].candidateKey===proof.storageKey &&
         card.parts[0].itemGuid==='tv.plex.agents.custom.shoko://episode/e'+shoko?.shokoEpisodeId &&
@@ -803,7 +805,8 @@ export function createPlexAvailabilityService({ dbPath, shokoBaseUrl,
               reason: 'card_discovery_incomplete' };
           }
           if (cards.length > 0) {
-            const pending=includeProof && target.kind==='series' && cards.length===1 ? {} : null;
+            const pending=includeProof && cards.length===1 && cards[0].kind==='episode' &&
+              (target.kind==='series' || !discoveryIncomplete) ? {} : null;
             try {
               const result = await observePublicTarget({ target, publicLibraryIds,
                 knownCards: cards, shokoMount, plexMount, plexMounts,

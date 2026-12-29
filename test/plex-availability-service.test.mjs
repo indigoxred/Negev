@@ -113,8 +113,8 @@ async function fixture({ detailedPage = false, densePage = false,
   return { config, calls };
 }
 
-for(const alternate of [[false,true],[true,false],[true,true]]){
-  test('scalar presentation must agree on both exact reads '+alternate,async()=>{
+for(const kind of ['series','movie']) for(const alternate of [[false,true],[true,false],[true,true]]){
+  test('scalar presentation must agree on both exact reads '+kind+' '+alternate,async()=>{
     const {config}=await fixture();
     let reads=0;
     const service=createPlexAvailabilityService({...config,guidProbe:true,fetchImpl:async url=>{
@@ -123,7 +123,7 @@ for(const alternate of [[false,true],[true,false],[true,true]]){
       return Response.json(JSON.parse((await response.text()).replace('/episode/e555','/episode/e556')));
     }});
     try{
-      const result=await service.observeTarget({anidbId:42,episodeId:1001,kind:'series'},undefined,{includeProof:true});
+      const result=await service.observeTarget({anidbId:42,episodeId:1001,kind},undefined,{includeProof:true});
       assert.equal(reads,2);
       if(alternate.every(Boolean))assert.equal(result.proof?.presentation,'alternate_card');
       else assert.notEqual(result.state,'available');
@@ -131,12 +131,19 @@ for(const alternate of [[false,true],[true,false],[true,true]]){
   });
 }
 
-for(const renewalFirst of [true,false,'unavailable','secondMove','changedGuid'])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+renewalFirst,async()=>{
+for(const kind of ['series','movie']) for(const renewalFirst of [true,false,'unavailable','secondMove','changedGuid','changedParent','changedPart'])test('acquisition recheck preserves only an independently revalidated move of the exact scalar witness '+kind+' '+renewalFirst,async()=>{
   const {config}=await fixture();
   let time=100,reads=0;
   const fetch=config.fetchImpl;
   config.fetchImpl=async url=>{
     if(time>60000 && url.pathname==='/library/metadata/500' && ++reads===2){
+      if(renewalFirst==='changedParent'||renewalFirst==='changedPart'){
+        const payload=await (await fetch(url)).json();
+        const card=payload.MediaContainer.Metadata[0];
+        if(renewalFirst==='changedParent')card.grandparentGuid='tv.plex.agents.custom.shoko://show/100';
+        else card.Media[0].Part[0].id=901;
+        return Response.json(payload);
+      }
       if(renewalFirst==='changedGuid'){
         const response=await fetch(url);
         return Response.json(JSON.parse((await response.text()).replace('/episode/e555','/episode/e556')));
@@ -153,7 +160,7 @@ for(const renewalFirst of [true,false,'unavailable','secondMove','changedGuid'])
   const service=createPlexAvailabilityService({...config,guidProbe:true,now:()=>time++});
   const files=openFileProofLedger(config.dbPath,{positiveLifetimeMs:3600000,now:()=>time});
   const queue=openDirectAvailabilityQueue(config.dbPath);
-  const target={anidbId:42,episodeId:1001,kind:'series'};
+  const target={anidbId:42,episodeId:1001,kind};
   const observe=async()=>service.observeTarget(target,await readShokoEpisodeFiles({
     baseUrl:config.shokoBaseUrl,apiKey:config.shokoApiKey,...target,purpose:'availability',
     fetchImpl:config.fetchImpl}),{includeProof:true});
