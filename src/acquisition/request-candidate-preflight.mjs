@@ -367,7 +367,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   }
   let memberConflict=6;
   const conflict = selectedFileConflict({ onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
-  if (conflict && plan.plannedFiles.length>1) return held(conflict);
+  if (conflict && plan.plannedFiles.length>1) return titleHold(memberConflict,held(conflict));
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));

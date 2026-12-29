@@ -1827,3 +1827,25 @@ test('fresh title holds separate member conflicts from pack labels without repor
  assert.equal(ok.state,'preflight');
  assert.deepEqual(events,[]);
 });
+
+for (const first of [1,7]) test('multi-file title veto reports its exact stage before prediction, first='+first,async()=>{
+ const episodes=Array.from({length:12},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson'}));
+ const pad=n=>String(n).padStart(2,'0');
+ for(const [prefix,source,phase] of [['Different Name','',6],['Example (2021)','',5],['Example',' BluRay',4]]){
+  const files=Array.from({length:6},(_,i)=>({name:prefix+' S01E'+pad(first+i)+source+'.mkv',size:1000}));
+  let calls=0;
+  const check=onTitleHold=>previewRequestCandidate({requestId:4,onTitleHold,
+    candidate:{...candidate,size:6000,title:'Example S01 ('+pad(first)+'-'+pad(first+5)+') [1080p WEB-DL]'},
+    readRequest:()=>({...request,episodeIds:episodes.map(e=>e.id)}),
+    loadDetail:async()=>({...detail,episodes,total:12,format:'TV Series',episodeCount:12,airDate:'2023-01-01'}),
+    prepare:async()=>({...prepared,totalBytes:6000,files}),
+    readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]}),
+    offlineLookup:async()=>{calls++;return {status:204}}});
+  const rows=[];
+  const value=await check((...counts)=>rows.push(counts));
+  assert.equal(value.reason,'release_title_mismatch',prefix);
+  assert.deepEqual(rows,[[phase,6,6,first,first+5,phase===4?6:0,0]],prefix);
+  assert.deepEqual(await check(()=>{throw Error('ignore')}),value);
+  assert.equal(calls,0);
+ }
+});
