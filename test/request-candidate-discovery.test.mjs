@@ -938,3 +938,31 @@ test('Auto preserves bounded redacted evidence of the last discovery stage for e
    assert.doesNotMatch(JSON.stringify(receipts),/token|Northern|http/);
  }
 });
+
+test('season evidence reports recovered first cuts, clipping and empty turns without authorizing a listing',async()=>{
+ const episodes=Array.from({length:12},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const pool=Array.from({length:400},(_,i)=>({indexerId:7,guid:'only-'+i,
+   title:'[Team'+i+'] Northern Skies (21-32) [1080p]',seeders:500-i,protocol:'torrent',size:1000}));
+ const receipts=[];
+ let calls=0,sets=[[...pool.slice(0,51)],pool.slice(50,51)];
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:episodes.map(e=>e.id),monitorFuture:false}),
+   loadDetail:async()=>({...detail,title:'Northern Skies',episodes,total:12,episodeCount:12,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+   releaseQueries:()=>['Northern Skies','Other Skies'],pause:async()=>{},today:()=> '2026-12-28',
+   recordDecision:d=>{if(d.stage==='window')receipts.push(d.details)},
+   searchReleases:input=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',indexerIds:[7],...input,
+     fetchImpl:async()=>Response.json(sets[calls++%sets.length])})});
+ const single=async()=>{
+   discover.invalidateTitle(request.anidbId);
+   return discover({requestId:12,sweepTargets:[1001,1002]});
+ };
+ const first=await single();
+ assert.deepEqual(receipts.at(-1).slice(0,5),[0,0,0,1,50]);
+ assert.ok(first.items.every(x=>x.evidence==='unverified'));
+ sets=[pool];
+ await single();
+ assert.deepEqual(receipts.at(-1).slice(0,5),[1,256,0,0,50]);
+ assert.equal(receipts.at(-1).length,261);
+ sets=[[]];
+ await single();
+ assert.deepEqual(receipts.at(-1),[0,0,0,0,0]);
+});
