@@ -1478,6 +1478,7 @@ for (const scenario of ['full','reopened','lost','changed','wrong-episode','riva
     if(!['full','reopened','lost','changed','late-rival','late-number','submit-rival','missing-detail','incomplete','withdrawn'].includes(scenario)){
       assert.equal(preview.state,'held');
       assert.ok(reads.length<=1);
+      if (scenario==='owned') assert.deepEqual(reads,[]);
       assert.equal(x.state.adds,0);
       return;
     }

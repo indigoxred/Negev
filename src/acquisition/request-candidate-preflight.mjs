@@ -317,12 +317,13 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     !packExtras?.length && !partitionHold && !partitionTitleHint && !shortTarget &&
     !plannedPartition && !bonus.bonusFiles?.length && !bonus.skippedBonuses?.length &&
     plan.reason==='ambiguous_or_unrequested_video' && verifiedIdentity &&
-    relatedResult?.state==='related_title_clear' && registeredScope.episodeIds.length>1 &&
+    relatedResult?.state==='related_title_clear' &&
     unnumberedRegistryTarget(request, detail, related, candidate.title, prepared.files);
   const probeId=unnumbered && registeredScope.episodeIds.includes(unnumbered) &&
     (candidate.targetEpisodeId===undefined || candidate.targetEpisodeId===unnumbered) ? unnumbered : undefined;
   if(probeId) regularPack=true;
   const regularResidual = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
+    (!unnumbered || probeId!==undefined) &&
     verifiedIdentity && related?.state === 'related_titles' && registeredScope.episodeIds.length === 1 &&
     detail.episodes.some(episode => episode.id === registeredScope.episodeIds[0] && episode.type === 'Episode') &&
     (requireRegistered || plan.state !== 'planned_targets' ||
