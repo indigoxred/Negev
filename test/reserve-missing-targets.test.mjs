@@ -535,3 +535,15 @@ for (const throughMirror of [false, true])
       } finally { reopened.close(); }
     } finally { db.close(); }
   }, 'series', true));
+
+test('a later public positive vetoes ordinary reservation before any claim',async () =>
+  withLedgers(async ({request, acquisitions})=>{
+    for(const ids of [[1001],[1002],[1001,1002]]){
+      const result=await reserveMissingTargets({ request,candidate,episodeIds:[1001,1002],
+        readEvidence:async()=>evidence(),publicLibraryIds:[102],
+        readPublicCoverage:async()=>({targetCount:2,verifiedTargets:ids.length,availableEpisodeIds:ids}),
+        ledger:acquisitions,now:()=>101 });
+      assert.deepEqual(result,{state:'held',reason:'target_already_available',episodeId:ids[0]});
+      assert.ok(!acquisitions.getAttempt(1));
+    }
+  }));
