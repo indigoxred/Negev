@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp,rm } from 'node:fs/promises';
+import { openCandidateCheckCache } from '../src/acquisition/candidate-check-cache.mjs';
+import { decodePackComparison } from '../src/acquisition/pack-comparison.mjs';
 import { createHash } from 'node:crypto';
 import { createAcquisitionRequestProcessor } from
   '../src/acquisition/acquisition-request-processor.mjs';
@@ -2054,10 +2058,10 @@ test('final title check defers a busy reader without submitting or widening the 
 test('metadata readiness resumes the exact late finalist through fresh checks across restart',async()=>{
   const rows=Array.from({length:6},(_,n)=>({...candidate(n+1),title:'[Team'+n+'] Example Complete 01-02 [1080p]',seeders:30-n}));
   const ids=request.episodeIds;
-  const inspected=[], submitted=[];
+  const inspected=[], submitted=[], receipts=[];
   let ready=false;
   const build=()=>createAcquisitionRequestProcessor({
-    adaptive:true,requireReleasePolicy:true,maxPreflights:3,
+    adaptive:true,requireReleasePolicy:true,maxPreflights:3,recordDecision:d=>receipts.push(d),
     readRequest:()=>request,loadDetail:async()=>detail,
     discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',items:rows}),
     previewCandidate:async({candidate:c})=>{
@@ -2086,6 +2090,7 @@ test('metadata readiness resumes the exact late finalist through fresh checks ac
     assert.ok(!inspected.includes('candidate-6'));
     rows[0]=original;
   }
+  assert.match(decodePackComparison(receipts.find(d=>d.outcome==='stopped_observed').details.slice(5)),/rechecked after metadata/);
   rows[5].seeders=2;inspected.length=0;
   await call(build(),held,3);
   assert.equal(submitted.length,2);
@@ -2093,17 +2098,42 @@ test('metadata readiness resumes the exact late finalist through fresh checks ac
 });
 
 test('an Auto single keeps its actual attempt and comparable inspected alternative only',async()=>{
- for(const same of ['different','same hash','other coverage']){
+ for(const same of ['different','same hash','other coverage','single','changed']){
    const receipts=[];
    const run=createAcquisitionRequestProcessor({readRequest:()=>request,preferShokoPreview:true,
      discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,
-       items:[1,2].map(n=>({...candidate(n),title:'[Team'+n+'] Example - 01 [1080p]',seeders:13-n}))}),
+       items:(same==='single'?[2]:[1,2]).map(n=>({...candidate(n),title:'[Team'+n+'] Example - 01 [1080p]',seeders:13-n}))}),
      previewCandidate:async({candidate:c})=>({...preflight,episodeIds:[same==='other coverage'&&c.guid.endsWith('1')?1002:1001],
        torrentHash:(same==='same hash'?'a':c.guid.at(-1)).repeat(40),shokoPreview:c.guid.endsWith('1')?'uncertain':'exact'}),
      recordDecision:d=>receipts.push(d),loadDetail:async()=>detail,
-     submitCandidate:async()=>({state:'stopped_observed',attemptId:61})});
-   assertAttempt(await run({requestId:4}),61);
+     submitCandidate:async()=>(same==='changed'?{state:'held',reason:'candidate_changed'}:{state:'stopped_observed',attemptId:61})});
+   const outcome=await run({requestId:4});
+   if(same==='changed')assert.equal(outcome.state,'held');else assertAttempt(outcome,61);
    const fields=receipts.find(d=>d.stage==='submit').details;
+   const root=await mkdtemp(join(tmpdir(),'negev-compare-')), file=join(root,'decisions.sqlite');
+   try{
+     const cache=openCandidateCheckCache(file);
+     try{for(const d of receipts)cache.recordDecision(d)}finally{cache.close()}
+     const db=new DatabaseSync(file,{readOnly:true});
+     try{
+       const row=db.prepare("SELECT details_json FROM acquisition_candidate_decisions WHERE request_id=4 AND stage='submit' AND outcome='stopped_observed'").get();
+       if(same==='changed'){
+         assert.equal(row,undefined);
+         const changed=db.prepare("SELECT details_json FROM acquisition_candidate_decisions WHERE stage='submit' AND outcome='candidate_changed'").get();
+         assert.equal(JSON.parse(changed.details_json)[1],null);
+         continue;
+       }
+       const retained=JSON.parse(row.details_json);
+       assert.equal(retained[1],61);
+       const message=decodePackComparison(retained.slice(5));
+       assert.match(message,/11 reported seeders/);
+       assert.equal(message.includes('12 reported seeders'),same==='different');
+       if(same==='same hash')assert.match(message,/same torrent/);
+       if(same==='other coverage')assert.match(message,/different episodes/);
+       if(same==='single')assert.match(message,/only option compared/);
+       assert.doesNotMatch(message,/Team|candidate-/);
+     }finally{db.close()}
+   }finally{await rm(root,{recursive:true,force:true})}
    assert.equal(fields[1],61);
    assert.equal(fields[9],11);
    assert.equal(fields[15],same==='different'?12:undefined);

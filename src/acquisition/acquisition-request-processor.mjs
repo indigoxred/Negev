@@ -1114,8 +1114,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     trace('submit', selected.candidate, outcome?.reason ?? outcome?.state ?? 'submit_unavailable',
       [selected.preview.episodeIds.length, outcome?.attemptId ?? null,
        outcome?.safetyPhase ?? null, outcome?.safetyCause ?? null, selected.preview.episodeIds[0],
-       ...(finalists.includes(selected)?comparisonFields(selected,finalists):
-          inspected.some(i=>i.candidate===selected.candidate)?comparisonFields(selected,inspected,false):[])]);
+       ...(finalists.includes(selected)?comparisonFields(selected,finalists,true,recheck===candidateId(selected.candidate)):
+          inspected.some(i=>i.candidate===selected.candidate)?comparisonFields(selected,inspected,false,recheck===candidateId(selected.candidate)):[])]);
     // Keep the same alternative eligible after a temporary import fence.
     // An unsuccessful safety observation is not candidate rejection.
     if(recovery && outcome?.reason==='import_activity_unverified')return held('stall_import_unverified');

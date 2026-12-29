@@ -1,5 +1,7 @@
 # Reconstructed acquisition acceptance
 
+> Historical evidence. The old publication and repair procedures are retired. Do not run them on current requests. Follow [native delivery and recovery](acquisition-recovery.md).
+
 The original acceptance archive is missing. This replaces its evidence with a
 repeatable, named reconstruction; it does not claim to recover the original run.
 

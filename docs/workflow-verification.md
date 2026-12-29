@@ -1,5 +1,7 @@
 # Workflow verification record
 
+> Historical evidence. The old publication and repair procedures are retired. Do not run them on current requests. Follow [native delivery and recovery](acquisition-recovery.md).
+
 Audit performed on 28 November 2026 against Negev v0.0.334, with corrections released in v0.0.335. Shoko was stable 6.0.0, commit `634dd21`, with Relay 0.24.0. Relay is a prerelease; its effective configuration and existing Plex/VFS identities were checked separately during the server upgrade.
 
 Passing isolated tests, a healthy process and a successful provider response establish different facts. This record keeps those distinctions explicit.

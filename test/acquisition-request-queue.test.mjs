@@ -1336,3 +1336,29 @@ test('metadata priority excludes owned and unmapped requests until eligible',()=
    }
  }finally{queue.close()}
 }));
+
+for(const scenario of ['ready','other title','clock reversal','unrelated hold']){
+ test('metadata becomes ready inside the first active claim: '+scenario,async()=>fixture(async dbPath=>{
+   let queue=openAcquisitionRequestQueue(dbPath);
+   const cursor='a'.repeat(64)+':'+'b'.repeat(64);
+   try{
+     const run=(time,signal,reason)=>{
+       const claim=queue.claimNext({nowMs:time,priorityRequestId:1});
+       assert.equal(claim.requestId,1);
+       assert.deepEqual(queue.wakeHydratedTitle({anidbId:scenario==='other title'?42:41,nowMs:signal}),[]);
+       // Never supersede a running claim. Only a committed first metadata hold can use a ready signal.
+       assert.equal(queue.getResult(1).state,null);
+       queue.recordResult({requestId:1,pass:claim.pass,state:'held',reason,checkedMs:time+2,
+         nextCandidateOffset:0,nextCandidateFingerprint:cursor});
+     };
+     run(100,scenario==='clock reversal'?99:101,scenario==='unrelated hold'?'metadata_reader_busy':'shoko_metadata_missing');
+     queue.close();queue=openAcquisitionRequestQueue(dbPath);
+     if(scenario==='ready'){
+       assert.deepEqual(queue.listMetadataRetries({nowMs:103}),[{requestId:1,nextDueMs:102}]);
+       assert.equal(queue.getResult(1).candidateFingerprint,cursor);
+       run(103,104,'shoko_metadata_missing');
+       assert.equal(queue.getResult(1).nextDueMs,60105);
+     }else assert.ok(queue.getResult(1).nextDueMs>102);
+   }finally{queue.close()}
+ }));
+}

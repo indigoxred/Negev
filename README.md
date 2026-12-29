@@ -22,6 +22,8 @@ Start with the [Docker setup](docs/setup.md#quick-start). The example runs searc
 - [Recovery and troubleshooting](docs/acquisition-recovery.md)
 - [Release notes](docs/releases)
 
+For delayed requests, use [native delivery and recovery](docs/acquisition-recovery.md). Keep registrations and files in place while checking transfer, Shoko and Plex evidence.
+
 ## Development
 
 Use Node.js 24 and pnpm 11.
