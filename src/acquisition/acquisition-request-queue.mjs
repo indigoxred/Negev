@@ -435,6 +435,7 @@ export function openAcquisitionRequestQueue(dbPath,
   const restartSelection = `(${newChoice}) OR ${reconciled}`;
   const hasRequestDate = db.prepare('PRAGMA table_info(requests)').all().some(col => col.name === 'eligible_after_ms');
   const nextSql = `SELECT r.id,r.anidb_id AS anidbId,
+      (c.state='held' AND c.reason IN ('no_safe_release','no_release_candidates') AND COALESCE(c.candidate_offset,0)=0) AS afterGapSearch,
       CASE WHEN ${restartSelection} THEN 0 ELSE COALESCE(c.candidate_offset,0) END AS candidateOffset,
       CASE WHEN ${restartSelection} THEN NULL ELSE c.candidate_fingerprint END AS candidateFingerprint FROM requests r
     LEFT JOIN acquisition_request_checks c ON c.request_id=r.id
@@ -487,13 +488,13 @@ export function openAcquisitionRequestQueue(dbPath,
   // A ready callback can run inside the awaited submission check, before
   // its first metadata hold exists. Remember timing only for that claim.
   const inFlight=new Map();
-  const claimRequest = ({ id, anidbId, candidateOffset, candidateFingerprint }, pass, nowMs) => {
+  const claimRequest = ({ id, anidbId, afterGapSearch, candidateOffset, candidateFingerprint }, pass, nowMs) => {
     const targets = targetScope.all(id);
     const result=claim.run(id, pass, nowMs,
       createHash('sha256').update(JSON.stringify(targets)).digest('hex'), targets.length,
       JSON.stringify(targets.map(t => [t.anidb_id,t.episode_id])), id,
       candidateOffset, candidateFingerprint);
-    inFlight.set(id,{anidbId,pass,nowMs});
+    inFlight.set(id,{anidbId,pass,nowMs,afterGapSearch});
     if(inFlight.size>32)inFlight.delete(inFlight.keys().next().value);
     return result;
   };
@@ -961,6 +962,7 @@ export function openAcquisitionRequestQueue(dbPath,
         ...(candidateOffset > 0 ? { candidateOffset } : {}),
         ...(candidateFingerprint ? { candidateFingerprint } : {}) };
     },
+    afterGapSearch(requestId) { return inFlight.get(requestId)?.afterGapSearch===1; },
     getCandidateRound(requestId) {
       return db.prepare('SELECT candidate_round FROM acquisition_search_rounds WHERE request_id=?')
         .get(requestId)?.candidate_round ?? 0;
@@ -1024,6 +1026,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
             scanStartedMs: typeof queue.getScanStartedMs === 'function'
               ? queue.getScanStartedMs(next.requestId) : undefined,
             candidateOffset: next.candidateOffset ?? 0,
+            ...(queue.afterGapSearch?.(next.requestId)?{afterGapSearch:true}:{}),
             ...(queue.getCandidateRound ? {candidateRound:queue.getCandidateRound(next.requestId)} : {}),
             candidateFingerprint: next.candidateFingerprint ?? null }); }
           catch (error) { outcome = heldAfter(error, 'worker_unavailable'); }

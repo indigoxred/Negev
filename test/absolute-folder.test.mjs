@@ -353,3 +353,72 @@ test('absolute numbering requires both pages, preferred ordering and independent
    }}),false);
  }
 });
+
+test('only an exhausted dated gap sweep can borrow an authenticated final coordinate',async()=>{
+ const {createRequestCandidateDiscovery}=await import('../src/acquisition/request-candidate-discovery.mjs');
+ const date='2017-10-20', title='Northern Skies. (2017)', ids=[601,602];
+ const episodes=ids.map((id,i)=>({id,title:'Chapter '+(i+1),number:i+1,type:'Episode',airDate:date}));
+ const detail={state:'details',complete:true,page:1,nextPage:null,total:2,episodeCount:2,
+   anidbId:2,airDate:date,endDate:date,restricted:false,format:'TV Series',kind:'series',title,episodes};
+ const request={id:1,anidbId:2,episodeIds:ids,status:'held',kind:'series',monitorFuture:false,title};
+ const aliases=[title,'Northern Skies: Winter','Northern Skies Season 4 (2017)'];
+ const order={IsDefault:true,IsPreferred:true,InUse:true,OrderingID:'8'};
+ const rows=Array.from({length:502},(_,i)=>{
+   const season=i<500?1:2, number=i<500?i+1:i-499;
+   return {ID:i+1,IsHidden:false,ShowID:8,SeasonNumber:season,EpisodeNumber:number,AlternateOrderingID:'8',
+     Ordering:[{...order,SeasonNumber:season,EpisodeNumber:number}],AiredAt:date,
+     CrossReferences:[{TmdbShowID:8,TmdbEpisodeID:i+1,AnidbAnimeID:season,AnidbEpisodeID:i+101,Index:0,Rating:'DateMatches'}]};
+ });
+ const calls=[];
+ const read=async path=>{
+   calls.push(path);
+   if(path.endsWith('/Series'))return {IDs:{AniDB:2,TMDB:{Show:[8]}}};
+   if(path.includes('Show/8?'))return {ID:8,EpisodeCount:502,SeasonCount:2,HiddenEpisodeCount:0,AlternateOrderingID:'8',Ordering:[order]};
+   if(path.startsWith('TMDB/'))return {Total:502,List:path.endsWith('page=1')?rows.slice(0,500):rows.slice(500)};
+   const season=path.includes('/1/')?1:2;
+   const List=rows.filter(r=>r.SeasonNumber===season).map(r=>({ID:r.ID+100,AnimeID:season,AirDate:date,Type:'Episode',EpisodeNumber:r.EpisodeNumber}));
+   return {Total:List.length,List};
+ };
+ const queries=[];
+ let at=Date.UTC(2026,1,1),reads=0,broken=false;
+ const discover=createRequestCandidateDiscovery({now:()=>at,pause:async()=>{},readRequest:()=>request,
+   loadDetail:async()=>detail,releaseQueries:async()=>aliases,
+   readRelatedTitles:Object.assign(async()=>({state:'related_titles',anidbId:2,
+     items:[{relation:'Prequel',anidbId:1,title:'Northern Skies. (2016)'}]}),
+     {broadcast:async path=>{reads++;return broken?null:read(path)}}),
+   searchReleases:async({query})=>{queries.push(query);return {state:'candidates',items:[]}}});
+ const run=async afterGapSearch=>{queries.length=0;const result=await discover({requestId:1,sweepTargets:ids,
+   searchTargetEpisodeId:601,afterGapSearch});assert.equal(result.reason,undefined);return [...queries]};
+ const normal=await run(false);
+ assert.ok(normal.includes(title+' batch'),JSON.stringify(normal));
+ assert.equal(reads,0);
+ at+=3600_000;
+ const absolute='Northern Skies 502';
+ const [replacement]=await Promise.all([run(true),discover({requestId:1,sweepTargets:ids,
+   searchTargetEpisodeId:601,afterGapSearch:true})]);
+ assert.deepEqual(replacement,normal.map(q=>q===title+' batch'?absolute:q));
+ assert.equal(reads,6);
+ assert.equal(discover.absoluteQuery(request,detail,aliases),absolute);
+ assert.equal(discover.absoluteQuery({...request,id:2},detail,aliases),undefined);
+ at--;
+ assert.equal(discover.absoluteQuery(request,detail,aliases),undefined);
+ at++;
+ assert.equal(discover.absoluteQuery(request,{...detail,episodes:episodes.slice(1)},aliases),undefined);
+ at+=3600_000;
+ await run(true);
+ assert.equal(reads,6);
+ at+=5*3600_000;
+ assert.equal(discover.absoluteQuery(request,detail,aliases),undefined);
+ broken=true;
+ assert.deepEqual(await run(true),normal);
+ assert.equal(reads,7);
+ broken=false;
+ at+=3600_000;
+ assert.deepEqual(await run(true),normal);
+ assert.equal(reads,7);
+ discover.invalidateTitle(1);
+ at+=3600_000;
+ assert.deepEqual(await run(true),replacement);
+ discover.invalidateTitle(2);
+ assert.equal(discover.absoluteQuery(request,detail,aliases),undefined);
+});
