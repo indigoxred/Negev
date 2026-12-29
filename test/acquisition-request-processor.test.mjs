@@ -2206,7 +2206,7 @@ for(const pack of [false,true])test('verified mirrors leave an equal distinct of
  }
 });
 
-for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence reaches inspection after reopen',async t=>{
+for(const change of ['alias','reciprocal','canonical'])test('fresh '+change+' title evidence reaches inspection after reopen',async t=>{
   const {createAniDbTitleSource}=await import('../src/catalogue/anidb-title-source.mjs');
   const {createIndirectInstallmentReader}=await import('../src/acquisition/read-related-evidence.mjs');
   const {previewRequestCandidate}=await import('../src/acquisition/request-candidate-preflight.mjs');
@@ -2219,11 +2219,11 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
   let cache=openCandidateCheckCache(path,{now:()=>now});
   t.after(async()=>{cache.close();await rm(dir,{force:true,recursive:true})});
   const show={...request,title:'Example',monitorFuture:false};
-  const title=change==='alias'?'Northern Skies':'Example';
+  const title=change==='reciprocal'?'Example':'Northern Skies';
   const item={...candidate(1),title:title+' - 01',seeders:10};
   async function turn(){
     const source=createAniDbTitleSource({now:()=>now,fetchImpl:async()=>new Response(gzipSync(
-      '42|1|x-jat|Example\n41|1|x-jat|Different Work\n40|1|x-jat|Northern Skies\n'+
+      (change==='canonical'?'42|1|x-jat|Northern Skies (2026)\n42|4|en|Example (2026)\n':'42|1|x-jat|Example\n')+'41|1|x-jat|Different Work\n40|1|x-jat|Northern Skies\n'+
       (unrelated?'30|1|x-jat|Elsewhere\n':'')+(change==='alias'&&changed?'42|4|en|Northern Skies\n':'')))});
     const releaseQueries=Object.assign(async({anidbId})=>{await source.refresh();return source.releaseQueries(anidbId)},
       {aliases:id=>source.aliases(id)});
@@ -2234,11 +2234,15 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
     const readRelatedTitles=()=>archive({state:'related_titles',anidbId:42,
       items:[{relation:'Prequel',anidbId:41,title:'Different Work'}]});
     const args={readRequest:()=>show,loadDetail:async()=>({...detail,page:1,nextPage:null,
+      ...(change==='canonical'?{title:(changed?'Northern Skies':'Example')+' (2026)'}:{}),
       episodes:detail.episodes.map(e=>({...e,title:'Chapter '+e.number}))}),releaseQueries,readRelatedTitles};
     let seen;
+    const {createRequestCandidateDiscovery}=await import('../src/acquisition/request-candidate-discovery.mjs');
     const process=createAcquisitionRequestProcessor({...args,
       readPublicCoverage:async()=>({targetCount:2,verifiedTargets:0,availableEpisodeIds:[]}),
-      discoverCandidates:async()=>({state:'candidates',anidbId:42,requestId:4,items:[item]}),
+      discoverCandidates:change==='canonical'?createRequestCandidateDiscovery({...args,pause:async()=>{},
+        searchReleases:async({query})=>({state:'candidates',items:query==='Example (2026)'?[item]:[]})}):
+        async()=>({state:'candidates',anidbId:42,requestId:4,items:[item]}),
       previewCandidate:async input=>{
         const row={request:show,candidate:input.candidate,titleContext:input.titleContext};
         seen=cache.get(row);
@@ -2250,8 +2254,8 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
             releaseQueries.aliases=()=>['different snapshot'];
             drift=false;
           }
-          seen=await previewRequestCandidate({...args,...input,onTitleInputs:(names,links)=>{
-            consistent &&=input.matchesTitleContext(names,links);
+          seen=await previewRequestCandidate({...args,...input,onTitleInputs:(names,links,canonical)=>{
+            consistent &&=input.matchesTitleContext(names,links,canonical);
           },offlineLookup:async()=>({status:204}),
             prepare:async()=>({state:'prepared_stopped',expected:{hash:'a'.repeat(40)},version:'v1',totalBytes:1000,
               files:[{name:'Northern Skies - 01.mkv',size:1000}],form:new FormData()})});
@@ -2264,7 +2268,7 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
     cache.close();now+=1000;cache=openCandidateCheckCache(path,{now:()=>now});
     return seen.reason??seen.state;
   }
-  const before=change==='alias'?'release_title_mismatch':'preflight';
+  const before=change!=='reciprocal'?'release_title_mismatch':'preflight';
   assert.equal(await turn(),before);
   assert.equal(await turn(),before);
   assert.equal(checks,2);
@@ -2272,7 +2276,7 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
   assert.equal(await turn(),before);
   assert.equal(checks,2);
   changed=true;
-  const after=change==='alias'?'preflight':'related_installment_mismatch';
+  const after=change!=='reciprocal'?'preflight':'related_installment_mismatch';
   assert.equal(await turn(),after);
   assert.equal(await turn(),after);
   assert.equal(checks,3);

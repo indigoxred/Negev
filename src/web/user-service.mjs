@@ -803,8 +803,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         onDescriptor:(...counts)=>{descriptor=counts;},
         // Never label a result with evidence from a different worker turn.
-        onTitleInputs:(aliases,links)=>{
-          if(matchesTitleContext && !matchesTitleContext(aliases,links))stableTitles=false;
+        onTitleInputs:(aliases,links,title)=>{
+          if(matchesTitleContext && !matchesTitleContext(aliases,links,title))stableTitles=false;
         },
         onTitleHold:(...counts)=>{titleHold=counts;},
         skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{

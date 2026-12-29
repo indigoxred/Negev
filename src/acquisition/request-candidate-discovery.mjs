@@ -106,7 +106,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     return absoluteQuery(request,detail,aliases);
   }
   const active = new Map();
-  const discover = async input => {
+  const discover = async (input,onCatalogueTitle) => {
     const { requestId, interactive=false, query=null, resultOffset=0, filters=null } = input;
     if (filters !== null && (!interactive || !validReleaseFilters(filters))) return held('invalid_release_filters');
     if(!Number.isSafeInteger(resultOffset)||resultOffset<0||resultOffset>150||(!interactive&&resultOffset!==0))return held('invalid_request');
@@ -128,14 +128,14 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const group = active.get(id) ?? { readers:0, pending:new Map() };
     active.set(id,group);
     group.readers++;
-    try { return await run(input,request,group); }
+    try { return await run(input,request,group,onCatalogueTitle); }
     finally {
       if (--group.readers===0 && active.get(id)===group) active.delete(id);
     }
   };
   const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, recoveryAttempt = null }, request, group) => {
+    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
@@ -150,6 +150,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (detail.state !== 'details') return held('detail_unavailable');
     if (detail.kind !== request.kind) return held('identity_changed');
     if (typeof detail.restricted !== 'boolean') return held('restricted_or_unverified');
+    // A restart can change the resolved title without a hydration signal.
+    onCatalogueTitle?.(detail.title);
     const episodeIds = new Set(detail.episodes.map((episode) => episode.id));
     if (request.episodeIds.some((id) => !episodeIds.has(id))) return held('target_missing');
     if (searchTargetEpisodeIds !== null &&

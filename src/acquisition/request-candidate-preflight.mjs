@@ -101,7 +101,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   catch { /* The canonical title can still be used. */ }
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
-  onTitleInputs?.(aliases);
+  onTitleInputs?.(aliases,undefined,detail.title);
   const queries = trustedReleaseQueries(detail.title, aliases);
   const packQueries = [releaseQueries?.absoluteQuery?.(request,detail,aliases),...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
