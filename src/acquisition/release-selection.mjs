@@ -145,12 +145,51 @@ export function comparisonFields(selected,others,comparedPacks=true,rechecked=fa
     return [s.preview.episodeIds.length,a.resolution,a.quality,a.seeders,packGrade(s.preview,s.missed),
       s.preview.correspondence?.examinedMatches??0];
   };
-  return [second?reasonCode(comparedPacks?packDecision(selected,second)[1]:'also inspected'):singleCode,
+  return [second?reasonCode(selected.comparisonReason??(comparedPacks?packDecision(selected,second)[1]:'also inspected')):singleCode,
     ...describe(selected),...(second?describe(second):[])];
 }
 export function comparePacks(a,b) { return packDecision(a,b)[0]; }
 
-export function chooseReleaseProposal(selections) {
+// Use the original eligible winner as a fixed reference. Pairwise proximity
+// comparisons can cycle when three adjacent sizes are nearly equal.
+export function recognitionOpportunity(first,second,registered) {
+  const base=assessRelease(first),facts=assessRelease(second);
+  if(!base.eligible || !facts.eligible || facts.quality<base.quality ||
+     facts.supplyTier<base.supplyTier || base.trusted&&!facts.trusted ||
+     base.dualAudio&&!facts.dualAudio || base.subtitleHint&&!facts.subtitleHint)return false;
+  if(registered)return base.resolution===1440 && facts.resolution===1080;
+  // A prediction is weaker than registration. Only allow one peer and
+  // one percent additional size inside the same existing quality tiers.
+  return base.resolution>0 && facts.resolution===base.resolution &&
+    facts.quality===base.quality && facts.supplyTier===base.supplyTier &&
+    facts.seeders>=base.seeders-1 && Number.isSafeInteger(first.size) && first.size>0 &&
+    Number.isSafeInteger(second.size) && second.size>0 && second.size<=first.size*1.01;
+}
+
+export function preferRecognition(reference,options) {
+  if(!reference || reference.missed || packGrade(reference.preview)!==2)return reference;
+  const peers=options.filter(other=>{
+    if(other===reference || other.candidate===reference.candidate || other.missed ||
+       other.preview.shokoPreviewConflict || !other.preview.torrentHash ||
+       other.preview.torrentHash===reference.preview.torrentHash ||
+       Boolean(other.preview.completeSeason)!==Boolean(reference.preview.completeSeason) ||
+       coverageKey(other)!==coverageKey(reference))return false;
+    const registered=fullRegistration(other.preview);
+    if(!registered && (packGrade(other.preview)!==2 || reference.preview.shokoPreview==='exact' ||
+        other.preview.shokoPreview!=='exact'))return false;
+    return recognitionOpportunity(reference.candidate,other.candidate,registered);
+  });
+  return peers.sort((a,b)=>packGrade(b.preview)-packGrade(a.preview) ||
+    comparePacks(a,b) || a.preview.torrentHash.localeCompare(b.preview.torrentHash))[0]??reference;
+}
+
+export function chooseReleaseProposal(selections,{allowPreference=true}={}) {
+  const result=ordinaryProposal(selections);
+  if(allowPreference && result.state==='selected')result.selection=preferRecognition(result.selection,selections);
+  return result;
+}
+
+function ordinaryProposal(selections) {
   const packs=selections.filter(s=>s.preview.completeSeason && assessRelease(s.candidate).eligible);
   if(packs.length && packs.every(s=>coverageKey(s)===coverageKey(packs[0])))
     return {state:'selected',selection:packs.sort(comparePacks)[0]};
@@ -431,7 +470,7 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
         if(preferPack&&request.episodeIds.some(x=>!available.has(x)&&!preview.episodeIds.includes(x))) continue;
         inspected.push({candidate:c.entry.candidate,preview,missed:await priorMiss?.(preview)});
       }
-      const proposal=chooseReleaseProposal(inspected);
+      const proposal=chooseReleaseProposal(inspected,{allowPreference:!found.searchIncomplete});
       const proposed=proposal.selection??proposal.registered;
       if(proposal.state==='empty'||transient.some(c=>assessRelease(c,{manual:true}).quality>assessRelease(proposed.candidate).quality&&
           (!c.targetedEpisode||!Number.isSafeInteger(c.targetEpisodeId)||proposed.preview.episodeIds.includes(c.targetEpisodeId)))||found.searchIncomplete===true&&

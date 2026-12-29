@@ -11,7 +11,7 @@ import { assessRelease, compareReleases, compareReleaseSuitability, compareRelea
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
+import { recognitionOpportunity, preferRecognition, compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -612,7 +612,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // another bounded page on the same failed pack hints.
     // A verified partial volume belongs in fallback alongside singles.
     // Only prioritize its next inspection. Never reuse the mapping itself.
-    const partial = 8;
+    const partial = 8, predicted = 9;
     const grades=new Map();
     if(sameTarget && saved[2]?.length===savedOrder.length)
       savedOrder.forEach((id,i)=>grades.set(id,Number(saved[2][i])||0));
@@ -636,13 +636,24 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // prioritize a recheck, never authorize one or replace current evidence.
     const sampleSweep=requireReleasePolicy && preferRegisteredCorrespondence &&
       preferSeasonPack && !fallbackPhase && !pinned && !recovery && !boundChoices.size && !control?.preference;
+    let challenger;
     if(sampleSweep && uncertainPackPhase && grades.size){
-      const hint=id=>({candidate:currentById.get(id),grade:grades.get(id)||2});
+      const hint=id=>({candidate:currentById.get(id),grade:grades.get(id)===predicted?2:grades.get(id)||2});
       const pending=order.slice(consumed.length).sort((a,b)=>{
         const left=hint(a), right=hint(b);
         const delta=assessRelease(right.candidate).resolution-assessRelease(left.candidate).resolution;
         return delta || Number(!grades.get(a))-Number(!grades.get(b)) || comparePacks(left,right);
       });
+      // Revalidate both the original leader and a comparable challenger.
+      // These grades confer no authority if either inspection has changed.
+      const first=pending[0];
+      if(!recheck && [2,predicted].includes(grades.get(first))){
+        const possible=registered=>pending.slice(1).find(id=>
+          (registered?[6,7].includes(grades.get(id)):grades.get(id)===predicted) &&
+          recognitionOpportunity(currentById.get(first),currentById.get(id),registered));
+        challenger=possible(true)??(grades.get(first)===2?possible(false):undefined);
+        if(challenger)pending.splice(1,0,...pending.splice(pending.indexOf(challenger),1));
+      }
       order.splice(consumed.length,pending.length,...pending);
     }
     if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
@@ -704,7 +715,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // both leading options revalidate, avoid fresh weaker-source previews.
       if (finalists.length>=2 && !ranked?.missed && grades.get(order[index])===2 &&
           assessRelease(candidate).quality<assessRelease(ranked.candidate).quality) break;
-      if (ranked && assessRelease(ranked.candidate).resolution !== assessRelease(candidate).resolution) break;
+      if (ranked && order[index]!==challenger && assessRelease(ranked.candidate).resolution !== assessRelease(candidate).resolution) break;
       nextIndex = index + 1;
       if (preferSeasonPack && !fallbackPhase &&
           hasSingleEpisodeHint(candidate)) continue;
@@ -947,7 +958,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         }
       }
       if (!pinned && !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
-        inspected.push({candidate,preview});
+        inspected.push({candidate,preview,index});
         if(requireReleasePolicy && preferRegisteredCorrespondence && !boundChoices.size && comparableHash(candidate) &&
             candidate.infoHash===preview.torrentHash?.toLowerCase())inspectedHashes.add(candidate.infoHash);
       }
@@ -955,8 +966,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           !(control?.preference&&found.releaseState==='airing'&&matchesPreferredGroup(candidate,control.preference.group))&&
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)==='unknown' : preview.shokoPreview !== 'exact')) {
         const missed=await priorMiss?.(preview);
+        if(inspected.at(-1)?.candidate===candidate)inspected.at(-1).missed=missed;
         if(sampleSweep && !resumingReservation && !candidateGroup && preview.completeSeason)
-          grades.set(candidateId(candidate),packGrade(preview,missed));
+          grades.set(candidateId(candidate),preview.shokoPreview==='exact' && !preview.shokoPreviewConflict &&
+            packGrade(preview,missed)===2?predicted:packGrade(preview,missed));
         const comparable=uncertainSelection && assessRelease(candidate).resolution===assessRelease(uncertainSelection.candidate).resolution &&
           preview.episodeIds.length===uncertainSelection.preview.episodeIds.length &&
           preview.episodeIds.every(id=>uncertainSelection.preview.episodeIds.includes(id));
@@ -968,6 +981,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         }
         continue;
       }
+      if(sampleSweep && !uncertainPackPhase && preview.completeSeason && fullRegistration(preview))
+        grades.set(candidateId(candidate),packGrade(preview));
+      // Recheck the leading pack as well when the lower-resolution offer
+      // was found on a later page. The saved grade cannot establish quality.
+      if(sampleSweep && !uncertainPackPhase && fullRegistration(preview) &&
+         consumed.some(id=>[2,predicted].includes(grades.get(id)) &&
+           assessRelease(currentById.get(id)).resolution>assessRelease(candidate).resolution))continue;
       if (uncertainSelection && requireReleasePolicy &&
           !uncertainPackPhase) {
         if (strongerRequiredTier(uncertainSelection.candidate, candidate) &&
@@ -997,6 +1017,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
         const rank = recognitionRank(preview);
         const missed=uncertainPackPhase && rank<2 && await priorMiss?.(preview);
+        if(inspected.at(-1)?.candidate===candidate)inspected.at(-1).missed=missed;
         if (sampleSweep && uncertainPackPhase && preview.completeSeason && (!ranked ||
             ranked.preview.completeSeason && ranked.preview.episodeIds.length===preview.episodeIds.length &&
             preview.episodeIds.every(id=>ranked.preview.episodeIds.includes(id)))) {
@@ -1083,6 +1104,15 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return { ...(nextIndex>=ordered.length&&!transientFailure?exhausted:held)(exceedsLegacyLimit ? 'legacy_batch_limit_exceeded' : 'no_safe_release'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
+    }
+    if(requireReleasePolicy && preferRegisteredCorrespondence && preferShokoPreview &&
+       !pinned && !control?.preference && !boundChoices.size && !recovery &&
+       inspected.some(i=>i.candidate===selected.candidate) && !expiredFallback && !selected.packGroup && !found.searchIncomplete){
+      const preferred=preferRecognition(selected,inspected);
+      if(preferred!==selected){
+        selected={...preferred,comparisonReason:fullRegistration(preferred.preview)?'file evidence':'filename context'};
+        nextIndex=preferred.index+1;
+      }
     }
     if(recovery?.probing)return held('transfer_in_progress');
     if(recovery && !pinned && found.searchIncomplete)return held('release_search_incomplete');
