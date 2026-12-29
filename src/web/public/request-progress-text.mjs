@@ -84,7 +84,10 @@ export function requestPresentation(progress, kind,
   };
   const acquisition = (() => {
     switch (progress.state) {
-      case 'saved': return progress.alreadyAcquiring ? {
+      case 'saved': return progress.awaitingLibrary ? {
+        stage:'Waiting for library confirmation',
+        detail:'Negev will check for playback automatically. You do not need to request this again.', note:'',
+      } : progress.alreadyAcquiring ? {
         stage:'Acquisition in progress',detail:'This selection is already being acquired. Negev will check for playback automatically.',note:'',
       } : progress.searchStage==='interrupted' ? {
         stage:'Release search interrupted', detail:'An indexer search did not finish. Negev will retry automatically.', note:'',
@@ -190,7 +193,7 @@ export function requestPresentation(progress, kind,
     detail: `${publicCount} of ${progress.targetCount} requested ${targetName} playable in Plex.`,
     note: attentionNote || (progress.oneTimeAcquisitionComplete === true
       ? `Completed earlier; the other ${targetName} are not confirmed playable recently.`
-      : progress.state === 'saved' ? progress.searchStage || progress.alreadyAcquiring || progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
+      : progress.state === 'saved' ? progress.searchStage || progress.awaitingLibrary || progress.alreadyAcquiring || progress.waitingForRelease || progress.waitingForCompatibleTransfer ? acquisition.stage : '' :
         acquisition.stage === 'Downloading' ? acquisition.detail : acquisition.stage),
     group: attention ? 'attention' : watching ? 'watching' :
       progress.oneTimeAcquisitionComplete === true ? 'completed' : 'active',

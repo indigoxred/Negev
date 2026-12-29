@@ -9,6 +9,8 @@ import { createHeldRequestSubmitter } from '../src/requests/submit-held-request.
 import {openAcquisitionLedger} from '../src/acquisition/acquisition-ledger.mjs';
 import {openPureMoveLedger} from './helpers/historical-pure-move-ledger.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
+import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
+import {requestPresentation} from '../src/web/public/request-progress-text.mjs';
 
 const date = '2026-12-10';
 const nowMs = Date.parse(date);
@@ -80,6 +82,56 @@ for(const paused of [false,true])test('eleven aired, three held and a new episod
     assert.equal(p.episodeStates(x.ledger.ownTargets(2,42)).size,0);
     assert.equal(p.read(requestId,{availableEpisodeIds:targets.map(t=>t.episodeId)}).reviewRequired,false);
   }finally{p.close();}
+});
+
+test('a completed shared selection waits for the library without exposing another member', async t => {
+  let a, queue;
+  t.after(() => { queue?.close(); a?.close(); });
+  const { file, ledger } = await fixture(t);
+  a = openAcquisitionLedger(file);
+  queue = openAcquisitionRequestQueue(file);
+  const save = (member, ids) => ledger.submit({
+    requesterId: member, requestKey: 'same-' + member, nowMs: 100,
+    intent: { ...watch(ids), monitorFuture: false },
+  }).requestId;
+  const original = save(1, [1001, 1002]);
+  const shared = save(2, [1001, 1002]);
+  const wider = save(3, [1001, 1002, 1003]);
+  const hash = '4'.repeat(40);
+  const candidate = { indexerId: 1, guid: 'one-season' };
+  const { attemptId } = a.reserve({ requestId: original, candidate, episodeIds: [1001, 1002], nowMs: 110 });
+  const delivery = { hash, savePath: '/Shoko', downloadPath: '' };
+  a.bindPreparedTorrent({ attemptId, candidate, hash, nowMs: 111 });
+  a.recordFilePlan({ attemptId, hash, nowMs: 112, plannedFiles: [1, 2].map(i =>
+    ({ name: 'Test S01E0' + i + '.mkv', size: 1000, episodeIds: [1000 + i] })) });
+  a.beginDispatch({ attemptId, delivery, nowMs: 113 });
+  a.recordTorrent({ attemptId, hash, nowMs: 114 });
+  a.beginStart({ attemptId, hash, manifestDigest: 'd'.repeat(64), nowMs: 115 });
+  for (const requestId of [shared, wider]) {
+    const claim = queue.claimNext({ nowMs: 120, priorityRequestId: requestId });
+    assert.equal(claim.requestId, requestId);
+    queue.recordResult({ requestId, pass: claim.pass, state: 'held',
+      reason: 'awaiting_availability_evidence', checkedMs: 121 });
+  }
+  const read = (id, availableEpisodeIds = []) => {
+    const p = openRequestProgress(file, { native: true, now: () => 200 });
+    try { return p.read(id, { availableEpisodeIds }); } finally { p.close(); }
+  };
+  assert.equal(read(shared).awaitingLibrary, undefined, 'an old reason cannot prove delivery');
+  assert.equal(a.recordNativeCompletion(attemptId, delivery, 150).state, 'download_complete');
+  const result = read(shared);
+  assert.equal(requestPresentation(result, 'series').stage, 'Waiting for library confirmation');
+  assert.deepEqual(result, { state: 'saved', activeAttempts: 0, privateVerifiedTargets: 0,
+    reviewRequired: false, targetCount: 2, publicAvailability: 'unverified', awaitingLibrary: true });
+  assert.equal(read(wider).awaitingLibrary, undefined, 'a new episode has no claim');
+  assert.equal(read(shared, [1001, 1002]).awaitingLibrary, undefined);
+  assert.equal(read(original).state, 'identifying');
+  const partial = requestPresentation({ ...read(wider, [1003]), publicAvailability: 'verified_recently',
+    publicVerifiedTargets: 1 }, 'series');
+  assert.equal(partial.stage, 'Partly available');
+  assert.equal(partial.note, 'Waiting for library confirmation');
+  a.recordTerminalRejection({ attemptId, hash, reason: 'file_wrong_identity', nowMs: 160 });
+  assert.equal(read(shared).awaitingLibrary, undefined, 'no promise for a rejected transfer');
 });
 
 test('an Airing poll advances a later-page regular episode beyond 2,000 catalogue rows', async t => {

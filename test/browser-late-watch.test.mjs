@@ -46,6 +46,36 @@ async function lateWatch({el,row,set,refresh,wait,advance,detail,posts}){
     trace:JSON.parse(el('.availability-evidence').dataset.availabilityHistory)};
 }
 const browser=findTestBrowser();
+async function existingSeason({el,row,set,detail,wait,advance,refresh,posts}){
+  set([row(42,1)],2);
+  let saved=true;
+  detail(()=>({state:'details',anidbId:42,title:'Fixture 42',kind:'series',restricted:false,
+    page:1,nextPage:null,total:2,episodeCount:2,requestsOpen:true,releaseState:'finished',
+    monitorFuture:false,regularSeason:{total:2,verified:1},regularEpisodeGaps:{all:[2]},
+    episodes:[{id:101,number:1,type:'Episode',title:'One',airDate:'2020-01-01',availability:'available'},
+      {id:102,number:2,type:'Episode',title:'Two',airDate:'2020-01-02',availability:'unknown',
+        ...(saved?{existingRequest:{requestId:8201,state:'identifying'}}:{})}]}));
+  location.hash='#/title/42';
+  const receipt=()=>el('.detail-action-row a[href*="requestId=8201"]:not([hidden])');
+  await wait('saved request on the title',receipt);
+  const link=receipt().getAttribute('href');
+  const before=posts();
+  saved=false;
+  for(let i=0;i<5;i++)advance();
+  refresh();
+  await wait('new gap after cancellation',()=>!receipt()&&el('.season-request-trigger:not([hidden]):not([disabled])'));
+  return {link,writes:posts()-before};
+}
+test('reopened season links the saved request and releases a cancelled gap without a write',
+  {skip:browser?false:browserSkipReason},async()=>{
+    const server=await navigationPageServer({checkScript:'('+liveScenario.toString()+')('+existingSeason.toString()+')'});
+    const profile=await mkdtemp(path.join(tmpdir(),'negev-saved-season-'));
+    try {
+      const result=await runNavigationBrowser(browser,profile,new URL(server.url),{
+        viewport:'800,800',resultId:'availability-test'});
+      assert.deepEqual(result,{link:'#/requests?requestId=8201',writes:0});
+    }finally{await server.close();await rm(profile,{recursive:true,force:true,maxRetries:5});}
+});
 test('monitored catch-up review shows individual claims without submitting a season',
   {skip:browser?false:browserSkipReason},async()=>{
     const server=await navigationPageServer({checkScript:'('+liveScenario.toString()+')('+lateWatch.toString()+')'});

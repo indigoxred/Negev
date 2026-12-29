@@ -219,7 +219,7 @@ test('v298 season and video-budget negatives recheck while fresh decisions remai
  test('v317 rechecks legacy provider-derived title rejection once across reopen',async()=>{
  const dir=await mkdtemp(path.join(tmpdir(),'negev-provider-cache-')),dbPath=path.join(dir,'state.sqlite');let cache=openCandidateCheckCache(dbPath,{now:()=>100});cache.close();
  const key=createHash('sha256').update(JSON.stringify(['candidate-check-v4-bonuses',request.id,request.anidbId,request.kind,[...request.episodeIds],candidate.indexerId,request.title,candidate.guid,candidate.title,candidate.size,candidate.sourceQuery,candidate.targetEpisodeId])).digest('hex');
- const db=new DatabaseSync(dbPath);db.prepare('INSERT INTO acquisition_candidate_checks VALUES(?,?,?,?,?,?)').run(key,42,'[1001]',JSON.stringify({state:'held',reason:'release_title_mismatch',_titleIdentityRevision:'literal-season-title-v1'}),100,21600100);db.close();
+ const db=new DatabaseSync(dbPath);db.prepare('INSERT INTO acquisition_candidate_checks VALUES(?,?,?,?,?,?)').run(key,42,'[1001]',JSON.stringify({state:'held',reason:'release_title_mismatch',_titleIdentityRevision:'literal-season-title-v9-corroborated-alias'}),100,21600100);db.close();
  cache=openCandidateCheckCache(dbPath,{now:()=>101});try{assert.equal(cache.get({request,candidate}),null);cache.put({request,candidate,result:{state:'held',reason:'provider_unavailable'}});assert.equal(cache.get({request,candidate}),null);cache.put({request,candidate,result:{state:'held',reason:'release_title_mismatch'}});cache.close();cache=openCandidateCheckCache(dbPath,{now:()=>102});assert.deepEqual(cache.get({request,candidate}),{state:'held',reason:'release_title_mismatch'});}finally{cache.close();await rm(dir,{recursive:true,force:true});}
  });
 
@@ -248,7 +248,7 @@ test('legacy positive title evidence refreshes after restart without clearing un
  cache.close();
  const raw=new DatabaseSync(file);
  const row=raw.prepare("SELECT cache_key,result_json FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='preflight'").get();
- const legacy={...JSON.parse(row.result_json),_titleEvidenceRevision:4};
+ const legacy={...JSON.parse(row.result_json),_titleEvidenceRevision:13};
  raw.prepare('UPDATE acquisition_candidate_checks SET result_json=? WHERE cache_key=?').run(JSON.stringify(legacy),row.cache_key);
  const negative=raw.prepare("SELECT * FROM acquisition_candidate_checks WHERE json_extract(result_json,'$.state')='held'").get();
  raw.close();cache=openCandidateCheckCache(file,{now:()=>101});

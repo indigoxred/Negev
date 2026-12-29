@@ -226,16 +226,33 @@ export function trustedResidualEpisodeQuery(title, aliases, episodeNumber) {
 // different catalogue title. Only apply this to regular TV plans with a pack or episode label.
 // Full catalogue aliases are evidence about explicit season markers only.
 // Never emit these aliases as extra searches or derive a season from a year.
+const seasonWords=['one','two','three','four','five','six','seven','eight','nine','ten'];
+const seasonOrdinals=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
+const seasonRomans=['i','ii','iii','iv','v','vi','vii','viii','ix','x'];
+
+// A word or Roman ordinal is only a season marker on a corroborated stem.
+// Keep raw title matching separate, including literal titles such as First Season.
+export function namedSeason(value) {
+  const m=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?$/.exec(value);
+  if (!m) return null;
+  const season=1+(m[2]?Math.max(seasonWords.indexOf(m[2]),seasonRomans.indexOf(m[2])):seasonOrdinals.indexOf(m[3]));
+  return season ? {stem:m[1]??'',season} : null;
+}
+
 export function catalogueSeasonHints(detail,aliases,source) {
   const names=[detail.title,...aliases].filter(t=>typeof t==='string');
   const stem=name=>name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
-  const bases=new Set(names.map(t=>stem(withoutCatalogueYear(t))));
+  const clean=name=>name.normalize('NFKC').trim().toLowerCase().replace(/\s+(?:\((?:19|20)\d{2}\)|\[(?:19|20)\d{2}\])$/,'');
+  const bases=new Set(names.map(t=>stem(clean(t))).filter(Boolean));
   const hints=new Set();
   for(const raw of [...names,...(source?.aliases?.(detail.anidbId)??[])]){
     if(typeof raw!=='string')continue;
-    const name=withoutCatalogueYear(raw.normalize('NFKC').trim());
-    const m=/^(.+?)[ ._-]+(?:(?:season[ ._-]*|s)0?([1-9]\d?)|([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season)$/i.exec(name);
-    if(m&&(names.includes(raw)||bases.has(stem(m[1]))))hints.add(Number(m[2]??m[3]));
+    const original=clean(raw);
+    const name=original.replace(/\s+(?:\(([^()[\]]+)\)|\[([^()[\]]+)\])$/,(_,round,square)=>' '+(round??square).trim());
+    const m=/^(.+?)[ ._-]+(?:(?:season[ ._-]*|s)0?([1-9]\d?)|([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season)$/.exec(name);
+    if(m&&((name===original&&names.includes(raw))||bases.has(stem(m[1]))))hints.add(Number(m[2]??m[3]));
+    const marker=/[()[\]]$/.test(name)?null:namedSeason(name);
+    if(marker && bases.has(stem(marker.stem)))hints.add(marker.season);
   }
   return hints;
 }

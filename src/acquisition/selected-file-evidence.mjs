@@ -1,6 +1,6 @@
 import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessRelease } from './release-preference.mjs';
-import { catalogueSeasonHints, searchSeason } from './trusted-release-queries.mjs';
+import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
 import { releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 const key = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -57,8 +57,6 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   const conflict=n=>seasons.size!==1||!seasons.has(n);
   // Only whole external markers are evidence. Never rewrite words inside
   // an episode title, infer the requested season or supply an offset.
-  const markerWords=['one','two','three','four','five','six','seven','eight','nine','ten'];
-  const ordinals=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
   const wordConflict=value=>{
     if(typeof value!=='string')return false;
     const raw=value.normalize('NFKC').toLowerCase().trim();
@@ -68,13 +66,14 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
     // A terminal year can be inside the marker, as in [First Season (2025)].
     for(;;){
       if(names.has(key(title)))return false;
-      const stem=title.replace(/\s+(?:complete|\((?:19|20)\d{2}\))(?=[)\]]?$)/,'');
-      if(names.has(key(stem)))return false;
-      const phrase=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?$/.exec(stem);
-      if(phrase && (!phrase[1]||names.has(key(phrase[1])))){
-        const n=1+(phrase[2]?markerWords.indexOf(phrase[2]):ordinals.indexOf(phrase[3]));
-        if(n>0)return conflict(n);
+      // Complete and a year may qualify the season inside the same wrapper.
+      let stem=title;
+      for(let i=0;i<2;i++){
+        stem=stem.replace(/\s+(?:-\s+)?(?:complete|\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])(?=[)\]]?$)/,'');
+        if(names.has(key(stem)))return false;
       }
+      const phrase=namedSeason(stem);
+      if(phrase && (!phrase.stem||names.has(key(phrase.stem))))return conflict(phrase.season);
       const previous=title.replace(/\s*\[[^\]]+\]$/,'').trim();
       if(!previous || previous===title)return false;
       title=previous;
