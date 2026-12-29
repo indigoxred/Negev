@@ -1358,7 +1358,7 @@ test('single regular coordinates across submission and first Start: '+scenario, 
   }else{
     const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,registeredEpisodeIds:registered?[id]:undefined,prepare:async()=>x.prepared});
     const result=await submitMissingCandidate({...opts,candidate,request,detail,expectedHash:x.hash,searchQuery:'Example',
-      episodeIds:[id],plannedFiles:[{name,size:100,episodeIds:[id],...(registered?{registeredEd2k:pinned}:{})}],ledger:x.ledger,publicLibraryIds:[102],
+      episodeIds:[id],plannedFiles:preview.files??[{name,size:100,episodeIds:[id],...(registered?{registeredEd2k:pinned}:{})}],ledger:x.ledger,publicLibraryIds:[102],
       readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
       prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>
         new URL(url).pathname.endsWith('/search')?Response.json([{...candidate,protocol:'torrent',
@@ -1398,14 +1398,14 @@ test('single coordinate veto requires two distinct local regular numbers and one
   assert.equal(check('Example S01E02','S01E01.mkv',[],[1001,1002]),false);
 });
 
-for(const scenario of ['symbol','word','ordinary','late-rival','one','unverified','rival','suffix','season','year','changed']){
+for(const scenario of ['reverse','colon','symbol','word','ordinary','late-rival','one','unverified','rival','suffix','season','year','changed']){
  test('registered regular full title conjunction through reopened Start: '+scenario,async t=>{
   const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
-  const series=scenario==='word'?'Sky Legend Blue and Red':'Sky Legend Blue & Red';
-  const stem=scenario==='word'?'Sky Legend Blue & Red':'Sky Legend Blue and Red';
+  const series=scenario==='colon'?'Sky Legend: Blue & Red':scenario==='word'?'Sky Legend Blue and Red':'Sky Legend Blue & Red';
+  const stem=['word','reverse'].includes(scenario)?'Sky Legend Blue & Red':'Sky Legend Blue and Red';
   const name=stem+(scenario==='suffix'?' Returns':scenario==='year'?' (2020)':'')+
     (scenario==='season'?' S02E01.mkv':' S01E01.mkv');
-  const ids=scenario==='one'?[1001]:[1001,1002],title=series+' S01E01 [1080p WEB-DL]';
+  const ids=scenario==='one'?[1001]:[1001,1002],title=(scenario==='reverse'?'Sky Legend Blue and Red':series.replace(':',''))+' S01E01 [1080p WEB-DL]';
   const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:false,
     exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
   x.state.clock=Date.UTC(2026,11,28);
@@ -1433,7 +1433,7 @@ for(const scenario of ['symbol','word','ordinary','late-rival','one','unverified
       qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',
         fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
 
-  if(['symbol','word','late-rival','one','ordinary'].includes(scenario)){
+  if(['reverse','colon','symbol','word','late-rival','one','ordinary'].includes(scenario)){
     assert.deepEqual([preview.reason??preview.state,result.reason??result.state],['preflight','stopped_observed']);
     x.useAttempt(result.attemptId);
     x.reopen();

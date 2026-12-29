@@ -142,7 +142,7 @@ export async function startStoppedCandidate(options) {
     const firstStart = !ledger.getStart?.(attemptId);
     const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
     if (registered && firstStart && request.kind==='series' &&
-        registeredConjunction(detail, related, releaseTitle, plannedFiles)===false) return held('release_title_mismatch');
+        registeredConjunction(detail, related, releaseTitle, plannedFiles, requestedAliases)===false) return held('release_title_mismatch');
     if(captionLabel && firstStart){
       const hint=continuationHint(request,detail,requestedAliases,captionLabel) ?? continuousHint(request,detail,requestedAliases,captionLabel);
       const plan=hint ? await planContinuous({hint,request:{...request,episodeIds:attempt.episodeIds},detail,

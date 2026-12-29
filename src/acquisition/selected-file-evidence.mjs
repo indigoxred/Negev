@@ -160,17 +160,20 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
 
 // Match a single standalone conjunction between the complete listing and
 // member stems. Never fold alternate words or use a filename guess as proof.
-export function registeredConjunction(detail, related, title, files) {
+export function registeredConjunction(detail, related, title, files, aliases=[]) {
   if (files.length!==1 || !title || !files[0].registeredEd2k) return;
   const file=files[0], name=file.name.split(/[\\/]/).at(-1);
-  const stem=text=>text.normalize('NFKC').toLowerCase().replace(/^\s*\[[^\]]+\]\s*/,'')
-    .split(/[ ._-]+s\d{1,2}e\d/)[0].replace(/[ ._-]+/g,' ').trim();
+  const normalize=text=>text.normalize('NFKC').toLowerCase().replace(/:(?=\s)/g,'').replace(/[ ._-]+/g,' ').trim();
+  const stem=text=>normalize(text.replace(/^\s*\[[^\]]+\]\s*/,'')
+    .split(/[ ._-]+s\d{1,2}e\d/i)[0]);
   const label=stem(title), member=stem(name);
   const opposite=text=>text.includes(' & ')?text.replace(' & ',' and '):text.replace(' and ',' & ');
   if (label===member || opposite(label)!==member) return;
+  // A member already matching a trusted name uses the existing identity checks.
+  if ([detail?.title,...aliases].some(t=>key(t)===key(member))) return;
   const local=singleCoordinate(name), listing=singleCoordinate(title);
   const episode=detail?.episodes?.find(e=>e.id===file.episodeIds?.[0]);
-  return Boolean(detail && label===detail.title.normalize('NFKC').toLowerCase().replace(/[ ._-]+/g,' ').trim() && local && listing &&
+  return Boolean(detail && label===normalize(detail.title) && local && listing &&
     local.season===listing.season && local.episode===listing.episode &&
     file.episodeIds?.length===1 && episode?.type==='Episode' && !episode.editionAlias &&
     episode.number===local.episode && related?.state==='related_titles' &&
