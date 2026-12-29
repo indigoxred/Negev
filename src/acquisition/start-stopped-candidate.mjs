@@ -1,4 +1,4 @@
-import { conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
+import { registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -141,6 +141,8 @@ export async function startStoppedCandidate(options) {
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
     const firstStart = !ledger.getStart?.(attemptId);
     const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
+    if (registered && firstStart && request.kind==='series' &&
+        registeredConjunction(detail, related, releaseTitle, plannedFiles, requestedAliases)===false) return held('release_title_mismatch');
     if(captionLabel && firstStart){
       const hint=continuationHint(request,detail,requestedAliases,captionLabel) ?? continuousHint(request,detail,requestedAliases,captionLabel);
       const plan=hint ? await planContinuous({hint,request:{...request,episodeIds:attempt.episodeIds},detail,

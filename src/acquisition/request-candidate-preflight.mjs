@@ -380,7 +380,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
   }
   let memberConflict=6;
-  const conflict = selectedFileConflict({ onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
+  const checkMember = () => selectedFileConflict({ registeredSingle:Boolean(registered && singleRegular), onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
+  let conflict = checkMember();
   if (conflict && plan.plannedFiles.length>1) return titleHold(memberConflict,held(conflict));
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
@@ -459,6 +460,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
           if(exact?.state==='planned_targets'){
             registered=exact;
             plan.plannedFiles=exact.plannedFiles;
+            if (conflict) conflict=checkMember();
             verdicts.push('conflicting_prediction');
             break;
           }

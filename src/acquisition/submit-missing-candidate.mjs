@@ -198,9 +198,10 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       plannedFiles.some(file => !validRegisteredEd2k(file.registeredEd2k) || file.episodeIds?.length !== 1))) {
     return held('file_plan_mismatch');
   }
-  const singleRegular = regularPack && request.kind==='series' && identityQuery && episodeIds.length===1 &&
+  const localRegular = request.kind==='series' && identityQuery && episodeIds?.length===1 &&
     detail.episodes.some(e=>e.id===episodeIds[0] && e.type==='Episode' && !e.editionAlias) &&
     prepared.files.filter(file=>torrentFileKind(file.name)==='video').length===1;
+  const singleRegular = regularPack && localRegular;
   if (requiresRegistered && !singleRegular && !canSearchRegisteredSingle(request) &&
       prepared.files.filter(file => torrentFileKind(file.name) === 'video').length < 2) {
     return held('file_plan_mismatch');
@@ -280,7 +281,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       !exactFilePlan(mainPrepared, plannedFiles, episodeIds, allowOptionalClips,
         mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
-  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
+  const conflict = selectedFileConflict({ registeredSingle:requiresRegistered && localRegular, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
   if (!requiresRegistered && !seasonPartition && conflictingSingleEpisode(detail, candidate.title, selectedFiles, prepared.files)) {

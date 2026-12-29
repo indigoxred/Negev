@@ -158,8 +158,31 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
   });
 }
 
+// Match a single standalone conjunction between the complete listing and
+// member stems. Never fold alternate words or use a filename guess as proof.
+export function registeredConjunction(detail, related, title, files, aliases=[]) {
+  if (files.length!==1 || !title || !files[0].registeredEd2k) return;
+  const file=files[0], name=file.name.split(/[\\/]/).at(-1);
+  const normalize=text=>text.normalize('NFKC').toLowerCase().replace(/:(?=\s)/g,'').replace(/[ ._-]+/g,' ').trim();
+  const stem=text=>normalize(text.replace(/^\s*\[[^\]]+\]\s*/,'')
+    .split(/[ ._-]+s\d{1,2}e\d/i)[0]);
+  const label=stem(title), member=stem(name);
+  const opposite=text=>text.includes(' & ')?text.replace(' & ',' and '):text.replace(' and ',' & ');
+  if (label===member || opposite(label)!==member) return;
+  // A member already matching a trusted name uses the existing identity checks.
+  if ([detail?.title,...aliases].some(t=>key(t)===key(member))) return;
+  const local=singleCoordinate(name), listing=singleCoordinate(title);
+  const episode=detail?.episodes?.find(e=>e.id===file.episodeIds?.[0]);
+  return Boolean(detail && label===normalize(detail.title) && local && listing &&
+    local.season===listing.season && local.episode===listing.episode &&
+    file.episodeIds?.length===1 && episode?.type==='Episode' && !episode.editionAlias &&
+    episode.number===local.episode && related?.state==='related_titles' &&
+    related.anidbId===detail.anidbId && Array.isArray(related.items) && !related.items.length &&
+    !(related.indirectInstallments??[]).length);
+}
+
 // Episode captions after the coordinate are not alternate show titles.
-export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
+export function selectedFileConflict({ registeredSingle=false, detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
   function mismatch(code){
     try{onTitleConflict?.(code)}catch{}
     return 'release_title_mismatch';
@@ -232,6 +255,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     if (short.length>=6 && (!suffix || linked) &&
         (linked || /[ .-]/.test(plain)) && [...stems].some(t=>t.includes(short))) continue;
 
+    if (registeredSingle && !partition && explicit && registeredConjunction(detail, related, candidate.title, files)) continue;
     if (/\p{L}{2}/u.test(plain) && !names.has(key(plain)) &&
         !/^(?:BD|WEB|DVD|\d+p|x26[45])$/i.test(plain)) return mismatch(6);
   }
