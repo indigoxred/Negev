@@ -218,7 +218,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       request = { ...request, episodeIds: request.episodeIds.filter(id => !excluded.has(id)) };
       if (!request.episodeIds.length) return held('release_selection_pending');
     }
-    let found, expiredFallback, alternateTitle;
+    let found, expiredFallback, catalogueTitle=request.title;
     const packOwned = new Set(request.packOwnedEpisodeIds ?? []);
     let missingIds = request.episodeIds.filter((id) =>
       !exactAvailable.has(id) && !uncertainOwned.has(id) && !packOwned.has(id));
@@ -260,7 +260,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         request.episodeIds.length <= 30 && !request.monitorFuture ? { refineResidual: true } : {}),
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
         { searchTargetEpisodeIds: missingIds } : {}) }, title=>{
-        if(title!==request.title)alternateTitle=title;
+        catalogueTitle=title;
       }); }
     catch (error) { found = heldAfter(error, 'release_search_unavailable'); }
     if(!pinned&&control?.preference&&!control.preference.strict&&getPreferredFallback) {
@@ -350,11 +350,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let requestedAliases = [];
       try {
         requestedAliases = await releaseQueries({ anidbId: request.anidbId });
-        titleContext=candidateTitleContext(request.anidbId,requestedAliases,related,releaseQueries,alternateTitle);
+        titleContext=candidateTitleContext(request.anidbId,requestedAliases,related,releaseQueries,catalogueTitle);
       } catch { /* Canonical checks remain conservative if aliases are unavailable. */ }
-      matchesTitleContext=(aliases=requestedAliases,links=related,title=alternateTitle??request.title)=>
-        title===(alternateTitle??request.title) && titleContext===
-        candidateTitleContext(request.anidbId,aliases,links,releaseQueries,alternateTitle);
+      matchesTitleContext=(aliases=requestedAliases,links=related,title=catalogueTitle)=>
+        title===catalogueTitle && titleContext===
+        candidateTitleContext(request.anidbId,aliases,links,releaseQueries,catalogueTitle);
       safeTitles = [];
       let specialTargets;
       let specialDetailUnavailable = false;
