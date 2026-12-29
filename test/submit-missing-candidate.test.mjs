@@ -1449,3 +1449,67 @@ for(const scenario of ['reverse','colon','symbol','word','ordinary','late-rival'
   }
  });
 }
+
+for (const scenario of ['full','reopened','lost','changed','wrong-episode','rival','no-crc','suffix','special','unverified','owned','late-rival','submit-rival','late-number','other-plan','busy','two-crcs','contradiction','missing-detail','incomplete','withdrawn','opposite','unpinned']) {
+  test('exact single registration within a season: '+scenario,async t=>{
+    const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
+    const series='Sky Legend', ids=[1001,1002], id=1001;
+    const name=series+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
+      (scenario==='no-crc'?'':scenario==='two-crcs'?' [AAAAABCD] [1234ABCD]':' [1234ABCD]')+'.mkv';
+    const title=series+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+' [1080p WEB-DL]';
+    const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:false,
+      exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
+    x.state.clock=Date.UTC(2026,11,28);
+    const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,
+      page:1,nextPage:null,total:2,title:series,endDate:'2023-04-01',airDate:'2023-01-01',episodeCount:2,
+      episodes:ids.map((id,i)=>({id,number:i+1,type:'Episode',title:'Lesson',airDate:'2023-02-10'}))};
+    const request={id:x.requestId,title:series,anidbId:42,episodeIds:ids,status:'held',kind:'series',monitorFuture:false};
+    const candidate=scenario==='other-plan'?{...x.candidate,targetEpisodeId:1002}:x.candidate, reads=[];
+    let rival=scenario==='rival', proof=scenario==='busy'?{state:'held',reason:'provider_unavailable'}:scenario==='unverified'?null:'A'.repeat(32);
+    const opts={readRequest:()=>request,loadDetail:async()=>detail,releaseQueries:async()=>[series],
+      readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:rival?
+        [{anidbId:41,title:series,relation:'Prequel'}]:[]}),offlineLookup:async()=>({status:204}),
+      readRegisteredIdentity:async({file})=>{
+        reads.push(file.episodeIds[0]);
+        return file.name===name && file.episodeIds[0]===(scenario==='contradiction'?1002:id) ? proof : null;
+      }};
+    const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,
+      verifiedAvailableEpisodeIds:scenario==='owned'?[id]:[],prepare:async()=>x.prepared});
+    if(!['full','reopened','lost','changed','late-rival','late-number','submit-rival','missing-detail','incomplete','withdrawn'].includes(scenario)){
+      assert.equal(preview.state,'held');
+      assert.ok(reads.length<=1);
+      assert.equal(x.state.adds,0);
+      return;
+    }
+    assert.equal(preview.state,'preflight',preview.reason);
+    assert.deepEqual(reads,[id]);
+    assert.deepEqual(preview.files,[{name,size:100,episodeIds:[id],registeredEd2k:proof}]);
+    rival=scenario==='submit-rival';
+    if(scenario==='lost')proof=null;
+    if(scenario==='changed')proof='B'.repeat(32);
+    const result=await submitMissingCandidate({...opts,candidate,request,detail,expectedHash:x.hash,searchQuery:series,
+      episodeIds:[id],plannedFiles:preview.files,ledger:x.ledger,publicLibraryIds:[102],
+      readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+      prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>
+        new URL(url).pathname.endsWith('/search')?Response.json([{...candidate,protocol:'torrent',
+          downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+          new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+      qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',
+        fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+    if(['lost','changed','submit-rival'].includes(scenario)){
+      assert.equal(result.state,'held');assert.equal(x.state.adds,0);return;
+    }
+    assert.equal(result.state,'stopped_observed',result.reason);
+    x.useAttempt(result.attemptId);
+    if(scenario!=='full')x.reopen();
+    rival=scenario==='late-rival';
+    if(scenario==='late-number')detail.episodes.reverse().forEach((e,i)=>{e.number=i+1;});
+    if(scenario==='missing-detail')opts.loadDetail=undefined;
+    if(scenario==='incomplete')detail.complete=false;
+    if(scenario==='withdrawn')opts.inspectCorrespondence=async()=>({state:'contradicted'});
+    const hold=rival||['late-number','missing-detail','incomplete','withdrawn'].includes(scenario);
+    const start=await x.start(opts);
+    assert.equal(start.state,hold?'held':'start_unknown');
+    assert.equal(x.state.starts,hold?0:1);
+  });
+}

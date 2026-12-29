@@ -1,4 +1,4 @@
-import { conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
+import { unnumberedRegistryTarget, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
@@ -212,6 +212,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     catch { return held('related_title_unavailable'); }
   }
   if (regularPack) {
+    const target=unnumberedRegistryTarget(request, detail, related, candidate.title, prepared.files);
+    if (target!==undefined && target!==episodeIds[0]) return held('file_plan_mismatch');
     const evidence = { anidbId: request.anidbId, requestedTitle: detail.title,
       requestedAliases: aliases, related, releaseTitle: candidate.title,
       fileNames: (episodeIds.length === 1 ? plannedFiles : prepared.files.filter(file =>

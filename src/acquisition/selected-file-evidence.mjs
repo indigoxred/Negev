@@ -1,3 +1,4 @@
+import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { episodeNumbers } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
@@ -156,6 +157,27 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
       if(conflict(Number(match[1])))return true;
     return releaseSeasons(text,trusted).some(conflict);
   });
+}
+
+// A fully named unnumbered single may nominate one registry check.
+// Undefined means another mapping, null means the shape lost its evidence.
+export function unnumberedRegistryTarget(request, detail, related, title, files) {
+  if (request.kind!=='series' || request.monitorFuture || request.episodeIds.length<2 ||
+      files?.length!==1 || !title || episodeNumbers(files[0].name)?.type!=='Unnumbered') return;
+  const member=/^([^/\\[\]]+) \[[a-f0-9]{8}\]\.mkv$/i.exec(files[0].name);
+  const listing=/^([^[\]]+) s01e(\d{1,3})(?: \[[^\]]+\])*$/i.exec(title);
+  if (!member || !listing) return;
+  if (!isCompleteAniDbDetail(detail,request.anidbId)) return null;
+  // Do not let a second coordinate or an installment tag hide in the quality field.
+  if (!/^[^[\]]+ s01e\d{1,3}(?: \[(?:720p|1080p|2160p)(?: WEB-DL)?\])?$/i.test(title)) return null;
+  if (!['TV','TV Series'].includes(detail.format) || detail.episodes.some(e=>
+      e.type==='Special' && request.episodeIds.includes(e.id))) return;
+  if (!singleCoordinate(title) || related?.state!=='related_titles' || related.anidbId!==detail.anidbId ||
+      !Array.isArray(related.items) || related.items.length || (related.indirectInstallments??[]).length) return null;
+  const normalize=t=>t.normalize('NFKC').toLowerCase().replace(/:(?=\s)/g,'');
+  if (normalize(detail.title)!==normalize(member[1]) || normalize(detail.title)!==normalize(listing[1])) return null;
+  const targets=detail.episodes.filter(e=>e.type==='Episode' && e.number===Number(listing[2]));
+  return targets.length===1 && !targets[0].editionAlias ? targets[0].id : null;
 }
 
 // Match a single standalone conjunction between the complete listing and
