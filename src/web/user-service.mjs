@@ -761,7 +761,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate, isOwnedSingle,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, titleContext, matchesTitleContext, isOwnedSingle,
       offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -770,7 +770,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reusable = !scope && !coveredFolderEpisodeIds?.length && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
-        ? candidateChecks.get({ request, candidate }) : null;
+        ? candidateChecks.get({ request, candidate, titleContext }) : null;
       let descriptor,titleHold;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const calls=[0,0];
@@ -799,9 +799,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         return seasonEvidence(candidate,{ ...saved, cacheHit: true },offlineCache);
       }
       const providerScope = offlineCache ?? {};
-      let conflict,numbering;
+      let conflict,numbering,stableTitles=true;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         onDescriptor:(...counts)=>{descriptor=counts;},
+        // Never label a result with evidence from a different worker turn.
+        onTitleInputs:(aliases,links)=>{
+          if(matchesTitleContext && !matchesTitleContext(aliases,links))stableTitles=false;
+        },
         onTitleHold:(...counts)=>{titleHold=counts;},
         skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{
           if(prepared)numbering=stamp;
@@ -836,7 +840,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         try { candidateChecks?.recordDecision({requestId,stage:'identity',candidate,
           outcome:'preview_coordinate_conflict',details:conflict}); } catch { /* Diagnostic only. */ }
       }
-      if (reusable && !includeFileListing) candidateChecks.put({ request, candidate, result, generation });
+      if (stableTitles && reusable && !includeFileListing && (!matchesTitleContext || matchesTitleContext())) {
+        candidateChecks.put({ request, candidate, titleContext, result, generation });
+      }
       if(isOwnedSingle && !scope && !request.preview && generation===candidateChecks.generation(request.anidbId)) candidateChecks.rememberSingle({request,candidate,result,numbering});
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);

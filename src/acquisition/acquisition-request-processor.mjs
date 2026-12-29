@@ -1,3 +1,4 @@
+import {candidateTitleContext} from './candidate-check-cache.mjs';
 import {absoluteFolderLabel,verifiedRangeLabel,continuationTitle} from './continuous-cour.mjs';
 import {installmentHint} from './captioned-installment.mjs';
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
@@ -338,6 +339,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ? found.items.filter(item=>!found.deferredSingles.has(item)) : found.items;
     if (!inspectable.length) return { ...held(found.searchIncomplete ? 'release_search_incomplete' : 'no_safe_release'), nextCandidateOffset:0 };
     const rangeChecks=new Set();
+    let titleContext, matchesTitleContext;
     let safeTitles = inspectable;
     if (readRelatedTitles) {
       let related;
@@ -346,6 +348,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let requestedAliases = [];
       try { requestedAliases = await releaseQueries({ anidbId: request.anidbId }); }
       catch { /* Canonical checks remain conservative if aliases are unavailable. */ }
+      titleContext=candidateTitleContext(request.anidbId,requestedAliases,related,releaseQueries);
+      matchesTitleContext=(aliases=requestedAliases,links=related)=>titleContext===
+        candidateTitleContext(request.anidbId,aliases,links,releaseQueries);
       safeTitles = [];
       let specialTargets;
       let specialDetailUnavailable = false;
@@ -711,7 +716,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let preview;
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
-        preview = await previewCandidate({ requestId, candidate, offlineCache,
+        preview = await previewCandidate({ requestId, candidate, offlineCache, ...(titleContext?{titleContext,matchesTitleContext}:{}),
           // A caption can lack a single-episode hint. The exact descriptor,
           // not the search phase, determines whether a single memo applies.
           ...(scope && (missingIds.length<request.episodeIds.length || fallbackPhase && hasSingleEpisodeHint(candidate)) &&

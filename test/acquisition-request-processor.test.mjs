@@ -2205,3 +2205,77 @@ for(const pack of [false,true])test('verified mirrors leave an equal distinct of
    }else assert.deepEqual(seen,['candidate-1','candidate-2','candidate-3'],mode);
  }
 });
+
+for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence reaches inspection after reopen',async t=>{
+  const {createAniDbTitleSource}=await import('../src/catalogue/anidb-title-source.mjs');
+  const {createIndirectInstallmentReader}=await import('../src/acquisition/read-related-evidence.mjs');
+  const {previewRequestCandidate}=await import('../src/acquisition/request-candidate-preflight.mjs');
+  const {gzipSync}=await import('node:zlib');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=await mkdtemp(join(tmpdir(),'negev-titles-'));
+  const path=join(dir,'state.sqlite');
+  let now=1,changed=false,unrelated=false,checks=0;
+  let cache=openCandidateCheckCache(path,{now:()=>now});
+  t.after(async()=>{cache.close();await rm(dir,{force:true,recursive:true})});
+  const show={...request,title:'Example',monitorFuture:false};
+  const title=change==='alias'?'Northern Skies':'Example';
+  const item={...candidate(1),title:title+' - 01',seeders:10};
+  async function turn(){
+    const source=createAniDbTitleSource({now:()=>now,fetchImpl:async()=>new Response(gzipSync(
+      '42|1|x-jat|Example\n41|1|x-jat|Different Work\n40|1|x-jat|Northern Skies\n'+
+      (unrelated?'30|1|x-jat|Elsewhere\n':'')+(change==='alias'&&changed?'42|4|en|Northern Skies\n':'')))});
+    const releaseQueries=Object.assign(async({anidbId})=>{await source.refresh();return source.releaseQueries(anidbId)},
+      {aliases:id=>source.aliases(id)});
+    const archive=createIndirectInstallmentReader({readArchive:async({anidbId})=>({state:'related_titles',anidbId,
+      items:anidbId===41?[{relation:'Sequel',anidbId:42,title:'Example'},
+        {relation:'Prequel',anidbId:40,title:'Northern Skies'}]:
+        changed&&change==='reciprocal'?[{relation:'Sequel',anidbId:41,title:'Different Work'}]:[]})});
+    const readRelatedTitles=()=>archive({state:'related_titles',anidbId:42,
+      items:[{relation:'Prequel',anidbId:41,title:'Different Work'}]});
+    const args={readRequest:()=>show,loadDetail:async()=>({...detail,page:1,nextPage:null,
+      episodes:detail.episodes.map(e=>({...e,title:'Chapter '+e.number}))}),releaseQueries,readRelatedTitles};
+    let seen;
+    const process=createAcquisitionRequestProcessor({...args,
+      readPublicCoverage:async()=>({targetCount:2,verifiedTargets:0,availableEpisodeIds:[]}),
+      discoverCandidates:async()=>({state:'candidates',anidbId:42,requestId:4,items:[item]}),
+      previewCandidate:async input=>{
+        const row={request:show,candidate:input.candidate,titleContext:input.titleContext};
+        seen=cache.get(row);
+        if(!seen){
+          checks++;
+          let consistent=true;
+          seen=await previewRequestCandidate({...args,...input,onTitleInputs:(names,links)=>{
+            consistent &&=input.matchesTitleContext(names,links);
+          },offlineLookup:async()=>({status:204}),
+            prepare:async()=>({state:'prepared_stopped',expected:{hash:'a'.repeat(40)},version:'v1',totalBytes:1000,
+              files:[{name:'Northern Skies - 01.mkv',size:1000}],form:new FormData()})});
+          if(consistent && input.matchesTitleContext())cache.put({...row,result:seen});
+        }
+        return seen;
+      },submitCandidate:async()=>({state:'stopped_observed',attemptId:1})});
+    const result=await process({requestId:4});
+    assert.ok(seen,JSON.stringify(result));
+    cache.close();now+=1000;cache=openCandidateCheckCache(path,{now:()=>now});
+    return seen.reason??seen.state;
+  }
+  const before=change==='alias'?'release_title_mismatch':'preflight';
+  assert.equal(await turn(),before);
+  unrelated=true;
+  assert.equal(await turn(),before);
+  assert.equal(checks,1);
+  changed=true;
+  const after=change==='alias'?'preflight':'related_installment_mismatch';
+  assert.equal(await turn(),after);
+  assert.equal(await turn(),after);
+  assert.equal(checks,2);
+  cache.invalidateTitle(42);
+  assert.equal(await turn(),after);
+  assert.equal(checks,3);
+  const db=new DatabaseSync(path,{readOnly:true});
+  try{
+    const stored=db.prepare('SELECT result_json FROM acquisition_candidate_checks').all();
+    assert.equal(stored.length,1);
+    assert.doesNotMatch(stored[0].result_json,/Different Work|Elsewhere/);
+  }finally{db.close()}
+});
