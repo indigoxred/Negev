@@ -66,10 +66,11 @@ export async function verifyAbsoluteNumberingScope({ anidbId, offset,
 // A split external season is usable only when the entire default order
 // joins one-to-one to complete, dated local regular rosters. A related
 // title or a side story by itself never contributes an offset.
-export async function broadcastScope({read,detail,current,offset,uniqueArc,prior,requested}){
+export async function broadcastScope({read,detail,current,offset,uniqueArc,prior,requested,requiredPrior=[]}){
   if(!Number.isSafeInteger(offset)||offset<1||typeof uniqueArc!=='function')return false;
   const order=await checkedOrder({read,detail,current,offset,uniqueArc,prior,requested});
-  return Boolean(order);
+  return Boolean(order) && requiredPrior.every(id=>id!==detail.anidbId &&
+    order.some(row=>row.CrossReferences[0].AnidbAnimeID===id));
 }
 async function checkedOrder({read,detail,current,offset,uniqueArc,prior,requested}){
   const valid=n=>Number.isSafeInteger(n)&&n>0;
@@ -149,8 +150,9 @@ async function checkedOrder({read,detail,current,offset,uniqueArc,prior,requeste
 // Query evidence is separate from file evidence. Only the planner above can
 // verify a folder. Derive a search coordinate from a full ordering without
 // asserting that any release uses it.
-export async function broadcastSearchEnd({read,detail,current,prior,requested,exactDates}){
+export async function broadcastSearchEnd({read,detail,current,prior,requested,exactDates,priorIds}){
   const order=await checkedOrder({read,detail,current,prior,requested});
+  if(order && priorIds)for(const row of order.slice(0,-current.length))priorIds.add(row.CrossReferences[0].AnidbAnimeID);
   if(order && exactDates){
     for(const [i,row] of order.slice(-current.length).entries()){
       if(current[i].airDate===row.AiredAt)exactDates.add(current[i].id);

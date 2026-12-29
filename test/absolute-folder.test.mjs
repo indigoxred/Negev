@@ -270,7 +270,34 @@ for(const anchored of [true,false,"broadcast","covered","sidecars"])test('a comp
    assert.equal(x.state.adds,0);
  }
  let submission;
- const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
+ let discovery=discover;
+ if(anchored==='broadcast'){
+   const {createIndirectInstallmentReader}=await import('../src/acquisition/read-related-evidence.mjs');
+   const archive=createIndirectInstallmentReader({readArchive:async({anidbId})=>({
+     state:'related_titles',anidbId,items:anidbId===41?[
+       {relation:'Sequel',anidbId:42,title:detail.title},
+       {relation:'Prequel',anidbId:40,title:'Northern Skies\x60'}
+     ]:[{relation:'Sequel',anidbId:41,title:prior.title}]})});
+   const related=await archive({state:'related_titles',anidbId:42,items:[prior]});
+   assert.deepEqual(related.indirectInstallments,[{anidbId:40,title:'Northern Skies\x60'}]);
+   args.readRelatedTitles=opts.readRelatedTitles=Object.assign(async()=>related,{broadcast:opts.readRelatedTitles.broadcast});
+   const broadcastRange={term:'Northern Skies 46',count:4,priorIds:[40,41]};
+   discovery=async input=>({...await discover(input),broadcastRange});
+   for(const [title,proof] of [[candidate.title,null],[candidate.title,{...broadcastRange,priorIds:[41]}],
+       [candidate.title,{...broadcastRange,term:'Northern Skies 47'}],
+       ...['Northern Skies Season 1','Northern Skies (2016)','Northern Skies - OVA'].map(
+         name=>[candidate.title.replace('Northern Skies',name),broadcastRange])]){
+     let reads=0,observed;
+     const run=createAcquisitionRequestProcessor({...args,requireReleasePolicy:true,adaptive:true,
+       discoverCandidates:async input=>({...await discover(input),broadcastRange:proof,items:[{...candidate,title}]}),
+       previewCandidate:async input=>{reads++;observed=await previewRequestCandidate({...args,...input});return observed;},
+       submitCandidate:async()=>assert.fail('unexpected submission')});
+     await run({requestId:x.requestId});
+     if(title===candidate.title)assert.equal(reads,0,title);
+     if(reads)assert.equal(observed?.state,'held',title);
+   }
+ }
+ const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discovery,requireReleasePolicy:true,
     preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
     previewCandidate:input=>previewRequestCandidate({...args,...input}),
     submitCandidate:async input=>{submission=input;return {state:'stopped_observed',attemptId:1};}});
