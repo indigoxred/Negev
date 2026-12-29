@@ -116,7 +116,11 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
 }
 
 // Episode captions after the coordinate are not alternate show titles.
-export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related, rootName }) {
+export function selectedFileConflict({ detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
+  function mismatch(code){
+    try{onTitleConflict?.(code)}catch{}
+    return 'release_title_mismatch';
+  }
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
   if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
@@ -145,7 +149,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
     if (quality.resolution && listing.resolution && quality.resolution!==listing.resolution ||
         quality.reason==='outside_quality_profile') return 'outside_quality_profile';
     const fileSource = releaseFacts(name).source;
-    if (source && fileSource && source!==fileSource) return 'release_title_mismatch';
+    if (source && fileSource && source!==fileSource) return mismatch(4);
     if(detail.kind==='movie' && (filmConflict(titles,name)||filmConflict(titles,candidate.title)))
       return 'related_installment_mismatch';
     if (!tv) continue;
@@ -159,7 +163,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
       .replace(/[\s.-]+$/,'');
     if (!prefix || names.has(key(prefix))) continue;
     const date = year.exec(prefix);
-    if (date && aired && Number(date[1])!==aired && !season) return 'release_title_mismatch';
+    if (date && aired && Number(date[1])!==aired && !season) return mismatch(5);
     const stem = prefix.replace(year,'').trim();
     if (!stem || names.has(key(stem)) || explicit===season && stems.has(key(stem))) continue;
     // Unknown numeric labels, codec tags and bracketed metadata are neutral.
@@ -186,7 +190,7 @@ export function selectedFileConflict({ detail, aliases, releaseQueries, candidat
         (linked || /[ .-]/.test(plain)) && [...stems].some(t=>t.includes(short))) continue;
 
     if (/\p{L}{2}/u.test(plain) && !names.has(key(plain)) &&
-        !/^(?:BD|WEB|DVD|\d+p|x26[45])$/i.test(plain)) return 'release_title_mismatch';
+        !/^(?:BD|WEB|DVD|\d+p|x26[45])$/i.test(plain)) return mismatch(6);
   }
   return null;
 }

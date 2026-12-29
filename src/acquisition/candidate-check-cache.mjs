@@ -138,7 +138,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const id=JSON.parse(row.result_json).single;
       if(Number.isSafeInteger(id)&&request.episodeIds.includes(id))return id;
     },
-    recordDecision({ requestId, stage, candidate, outcome, descriptor, details = [] }) {
+    recordDecision({ requestId, stage, candidate, outcome, descriptor, titleHold, details = [] }) {
       if (!Number.isSafeInteger(requestId) || requestId < 1 ||
           !['window', 'search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
           !/^[a-z][a-z0-9_]{0,79}$/.test(outcome ?? '')) return;
@@ -174,7 +174,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
           (details.length===26 && outcome==='preflight')))
         counts.push(...details.slice(9).map(n=>Number.isSafeInteger(n)&&n>=0?n:null));
       if(stage==='inspection' && details[0]===0 && Array.isArray(descriptor) && descriptor.length===6 &&
-        descriptor.every(n=>Number.isSafeInteger(n)&&n>=0))counts.push(...descriptor);
+        descriptor.every(n=>Number.isSafeInteger(n)&&n>=0)){
+        counts.push(...descriptor);
+        if(outcome==='release_title_mismatch' && Array.isArray(titleHold) && titleHold.length===7 &&
+           titleHold.every(n=>Number.isSafeInteger(n)&&n>=0))counts.push(...titleHold);
+      }
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       if(stage==='submit')pruneSubmits.run(requestId,requestId,requestId);
       else pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:stage==='window'?4:36);

@@ -415,3 +415,20 @@ test('reopened season windows retain only bounded numeric keys without titles or
    }finally{db.close()}
  }finally{cache.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('a numeric title hold is retained only with the fresh descriptor that produced it',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-inspect-')),file=path.join(dir,'state.sqlite');
+ const cache=openCandidateCheckCache(file);
+ try{
+   const descriptor=[6,6,0,4000,0,0],titleHold=[3,6,6,7,12,6,0];
+   for(const [hit,shape] of [[0,titleHold],[1,titleHold],[0,[...titleHold.slice(1),'raw title']]]){
+     cache.recordDecision({requestId:1,stage:'inspection',outcome:'release_title_mismatch',candidate,
+       details:[hit,...Array(17).fill(0)],descriptor,titleHold:shape});
+   }
+   const db=new DatabaseSync(file,{readOnly:true});
+   try{
+     const rows=db.prepare('SELECT details_json FROM acquisition_candidate_decisions ORDER BY id').all();
+     assert.deepEqual(rows.map(r=>JSON.parse(r.details_json).slice(27)),[[...descriptor,...titleHold],[],descriptor]);
+   }finally{db.close()}
+ }finally{cache.close();await rm(dir,{recursive:true,force:true})}
+});

@@ -1801,3 +1801,29 @@ test('inspection diagnostics keep descriptor coverage separate from listing hint
  await inspect([{name:'01.mkv',size:500},{name:'02.mkv',size:500}]);
  assert.deepEqual(rows[2],[2,2,0,1000,0,0]);
 });
+
+test('fresh title holds separate member conflicts from pack labels without reporting names',async()=>{
+ const inspect=async(title,names,callback)=>{
+  const observations=[];
+  const value=await previewRequestCandidate({requestId:4,candidate:{...candidate,title},
+    readRequest:()=>request,loadDetail:async()=>({...detail,format:'TV Series',episodeCount:2,airDate:'2023-01-01'}),
+    prepare:async()=>({...prepared,files:names.map(name=>({name,size:1000/names.length}))}),
+    readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]}),
+    offlineLookup:async()=>({status:204}),
+    onTitleHold:callback??((...counts)=>observations.push(counts))});
+  return [value,observations];
+ };
+ for(const [title,names,shape] of [
+   ['Example S01E01',['Different Name S01E01.mkv'],[6,1,1,1,1,0,2]],
+   ['Example S01E01 WEB-DL',['Example S01E01 BluRay.mkv'],[4,1,1,1,1,1,2]],
+   ['Example Rival S01 (01-02) [1080p]',['Example S01E02.mkv','Example S01E01.mkv'],[3,2,2,1,2,2,0]]
+ ]){
+   const [value,observations]=await inspect(title,names);
+   assert.equal(value.reason,'release_title_mismatch',JSON.stringify(value));
+   assert.deepEqual(observations,[shape],title);
+   assert.deepEqual((await inspect(title,names,()=>{throw Error('ignore')}))[0],value);
+ }
+ const [ok,events]=await inspect('Example S01E01',['Example S01E01.mkv']);
+ assert.equal(ok.state,'preflight');
+ assert.deepEqual(events,[]);
+});
