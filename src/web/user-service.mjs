@@ -755,12 +755,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
     const previewCandidate = prowlarr ? async ({ requestId, candidate, isOwnedSingle,
-      offlineCache, includeFileListing = false, packExtras, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
+      offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
         acquisitions.isSelectedPackAnchor?.(requestId);
       const scope = packExtras ?? (selectedAnchor ? [] : undefined);
-      const reusable = !scope && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
+      const reusable = !scope && !coveredFolderEpisodeIds?.length && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
@@ -802,7 +802,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
-        offlineCache, inspectCorrespondence, readRegisteredIdentity, verifiedAvailableEpisodeIds, registeredEpisodeIds,
+        offlineCache, inspectCorrespondence, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && false,
         ...(scope ? { packExtras: scope } : {}),

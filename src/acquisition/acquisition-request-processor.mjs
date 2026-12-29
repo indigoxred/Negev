@@ -1,4 +1,4 @@
-import {continuationTitle} from './continuous-cour.mjs';
+import {absoluteFolderLabel,continuationTitle} from './continuous-cour.mjs';
 import {installmentHint} from './captioned-installment.mjs';
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -476,6 +476,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const sweepTargets = [...request.episodeIds].sort((a, b) => a - b);
     if(found.seasonPolicy)sweepTargets.push(found.seasonPolicy.older?'old-pack-v1':'pack-v1');
     if (request.linkedExtraWork) sweepTargets.push([...packOwned].sort((a, b) => a - b));
+    // Only current, exact public proof may narrow the absolute-folder preview.
+    // Distinct covered sets must not inherit each other's inspection cursor.
+    const coveredFolderEpisodeIds = !pinned && !recovery && request.kind==='series' &&
+      !request.monitorFuture && !request.linkedExtraWork && exactAvailable.size &&
+      !uncertainOwned.size && missingIds.length+exactAvailable.size===request.episodeIds.length &&
+      found.items.some(item=>absoluteFolderLabel.test(item.title))
+      ? [...exactAvailable].sort((a,b)=>a-b) : null;
+    if(coveredFolderEpisodeIds)sweepTargets.push(['folder',...coveredFolderEpisodeIds]);
     const packFingerprint = createHash('sha256').update(JSON.stringify(
       [preferSeasonPack ? 'quality-policy-season-pack-v7' :
         requireReleasePolicy ? 'quality-policy-v9' :
@@ -704,6 +712,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
             !request.monitorFuture && request.episodeIds.length <= 30 &&
               request.episodeIds.length - exactAvailable.size === 1)
             ? { verifiedAvailableEpisodeIds: [...exactAvailable] } : {}),
+          ...(coveredFolderEpisodeIds && !candidateGroup && absoluteFolderLabel.test(candidate.title)
+            ? {coveredFolderEpisodeIds} : {}),
           ...(candidateGroup && !candidateGroup.shared ? { packExtras: candidateGroup.extras } : {}) });
       }
       catch { freshReads++; transientFailure = true;
