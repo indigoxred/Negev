@@ -432,3 +432,20 @@ test('a numeric title hold is retained only with the fresh descriptor that produ
    }finally{db.close()}
  }finally{cache.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('an unavailable title stamp cannot seed a reusable hold or positive',async()=>{
+ const cache=openCandidateCheckCache(':memory:');
+ const scope={request:{...request,episodeIds:[1001,1002]},candidate};
+ try{
+   for(const result of [{state:'held',reason:'release_title_mismatch'},
+       {state:'preflight',episodeIds:[1001],torrentHash:'a'.repeat(40)}]){
+     for(const titleContext of [null,undefined,'malformed']){
+       cache.put({...scope,titleContext,result});
+       assert.equal(cache.get({...scope,titleContext:'b'.repeat(64)}),null);
+     }
+   }
+   // Older versions had no context field. Keep their original lifetime.
+   cache.put({...scope,result:{state:'held',reason:'release_title_mismatch'}});
+   assert.equal(cache.get({...scope,titleContext:'b'.repeat(64)}).reason,'release_title_mismatch');
+ }finally{cache.close()}
+});

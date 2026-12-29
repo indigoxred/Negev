@@ -244,15 +244,19 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         return result;
       } catch { return null; }
     },
-    put({ request, candidate, result, titleContext, generation: started }) {
+    put(input) {
+      const {request,candidate,result,titleContext,generation:started}=input;
       if(started!==undefined && started!==generation(request.anidbId))return;
       const positive = result?.state === 'preflight';
       if (!positive && !(result?.state === 'held' && deterministic.has(result.reason))) return;
       const safe = Object.fromEntries(fields.filter(key => result[key] !== undefined)
         .map(key => [key, result[key]]));
-      if(/^[a-f0-9]{64}$/.test(titleContext) && (positive || ['release_title_mismatch',
+      if(Object.hasOwn(input,'titleContext') && (positive || ['release_title_mismatch',
           'related_installment_mismatch','ambiguous_or_unrequested_video','ambiguous_pack_numbering',
-          'no_requested_video'].includes(result.reason)))safe._titleContext=titleContext;
+          'no_requested_video'].includes(result.reason))){
+        if(typeof titleContext!=='string'||!/^[a-f0-9]{64}$/.test(titleContext))return;
+        safe._titleContext=titleContext;
+      }
       if (positive) {
         safe._mappingContextRevision = mappingContextRevision;
         safe._titleEvidenceRevision = titleEvidenceRevision;

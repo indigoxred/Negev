@@ -2215,7 +2215,7 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
   const {join}=await import('node:path');
   const dir=await mkdtemp(join(tmpdir(),'negev-titles-'));
   const path=join(dir,'state.sqlite');
-  let now=1,changed=false,unrelated=false,checks=0;
+  let now=1,changed=false,unrelated=false,checks=0,drift=true;
   let cache=openCandidateCheckCache(path,{now:()=>now});
   t.after(async()=>{cache.close();await rm(dir,{force:true,recursive:true})});
   const show={...request,title:'Example',monitorFuture:false};
@@ -2245,6 +2245,11 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
         if(!seen){
           checks++;
           let consistent=true;
+          if(drift){
+            await Promise.resolve();
+            releaseQueries.aliases=()=>['different snapshot'];
+            drift=false;
+          }
           seen=await previewRequestCandidate({...args,...input,onTitleInputs:(names,links)=>{
             consistent &&=input.matchesTitleContext(names,links);
           },offlineLookup:async()=>({status:204}),
@@ -2261,17 +2266,19 @@ for(const change of ['alias','reciprocal'])test('fresh '+change+' title evidence
   }
   const before=change==='alias'?'release_title_mismatch':'preflight';
   assert.equal(await turn(),before);
+  assert.equal(await turn(),before);
+  assert.equal(checks,2);
   unrelated=true;
   assert.equal(await turn(),before);
-  assert.equal(checks,1);
+  assert.equal(checks,2);
   changed=true;
   const after=change==='alias'?'preflight':'related_installment_mismatch';
   assert.equal(await turn(),after);
   assert.equal(await turn(),after);
-  assert.equal(checks,2);
+  assert.equal(checks,3);
   cache.invalidateTitle(42);
   assert.equal(await turn(),after);
-  assert.equal(checks,3);
+  assert.equal(checks,4);
   const db=new DatabaseSync(path,{readOnly:true});
   try{
     const stored=db.prepare('SELECT result_json FROM acquisition_candidate_checks').all();

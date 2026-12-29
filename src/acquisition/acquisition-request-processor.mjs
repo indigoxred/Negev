@@ -346,9 +346,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       let requestedAliases = [];
-      try { requestedAliases = await releaseQueries({ anidbId: request.anidbId }); }
-      catch { /* Canonical checks remain conservative if aliases are unavailable. */ }
-      titleContext=candidateTitleContext(request.anidbId,requestedAliases,related,releaseQueries);
+      try {
+        requestedAliases = await releaseQueries({ anidbId: request.anidbId });
+        titleContext=candidateTitleContext(request.anidbId,requestedAliases,related,releaseQueries);
+      } catch { /* Canonical checks remain conservative if aliases are unavailable. */ }
       matchesTitleContext=(aliases=requestedAliases,links=related)=>titleContext===
         candidateTitleContext(request.anidbId,aliases,links,releaseQueries);
       safeTitles = [];
