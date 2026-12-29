@@ -148,3 +148,34 @@ test('unrelated season changes check two related selections per turn and hold un
   assert.deepEqual(x.controller.selectedTitles(),[42,43,45]);
   assert.match(x.find('.roster-change').textContent,/changed/);
 });
+
+for(const target of [42,43]) for(const change of ['order','count','gap','identity']){
+  test('Auto reconciles season '+target+' with '+change+' refresh',async()=>{
+    const posts=[];
+    const season=id=>details(id,{regularSeason:{verified:1,total:3},regularEpisodeGaps:{all:[2,3],aired:[2,3]},
+      episodes:[1,2,3].map(number=>({id:id*10+number,type:'Episode',number,availability:number===1?'verified_recently':'unconfirmed'}))});
+    const latest=id=>{
+      const data=season(id);
+      if(id===target){
+        data.regularSeason={total:3,verified:change==='count'?0:1};
+        data.regularEpisodeGaps={aired:[2,3],all:change==='gap'?[3]:[2,3]};
+        if(change==='identity')data.episodes[2].id+=50;
+        data.episodes.reverse();
+      }
+      return data;
+    };
+    const x=seriesFixture({entries:[42,43],releaseSearch:true,data:season(42),get:season,
+      api:async(url,args)=>{if(args?.method==='POST')posts.push(JSON.parse(args.body));return {items:[]}}});
+    await x.selectAll();
+    await x.controller.reconcileOpen(latest(42),()=>latest(43),()=>true,new Map([[43,'v2']]));
+    if(change!=='order'){
+      assert.match(x.find('.roster-change').textContent,/changed/);
+      assert.equal(posts.length,0);
+      return;
+    }
+    assert.ok(x.find('.roster-change').hidden);
+    await x.button('Auto-Pick').click();
+    await settle();
+    assert.deepEqual(posts.filter(p=>!p.confirmOnly).map(p=>p.seasons.map(i=>i.anidbId)),[[42,43]]);
+  });
+}
