@@ -1,3 +1,4 @@
+import { allowsRegistrySingleCaption } from './selected-file-evidence.mjs';
 import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import { createHash } from 'node:crypto';
@@ -10,6 +11,11 @@ const titleIdentityRevision = 'literal-season-title-v10-named-marker';
 const titleEvidenceRevision = 14;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
+// An older parser could not check registration for this single-video caption.
+const subsetRevision = ({request, candidate}, result) =>
+  result.reason === 'ambiguous_or_unrequested_video' && request.kind === 'series' &&
+  !request.monitorFuture && request.episodeIds.length > 1 && allowsRegistrySingleCaption(candidate.title)
+    ? 'named-single-registration-v1' : packSubsetRevision;
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
 const mappingContextRevision = 5;
 // Only revisit prior title rejections that can describe two labelled works.
@@ -240,7 +246,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         if (result.state === 'held' && result.reason === 'video_budget_exceeded' &&
             result._packBudgetRevision !== packBudgetRevision) return null;
         if (result.state === 'held' && ['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason) &&
-            result._packSubsetRevision !== packSubsetRevision) return null;
+            result._packSubsetRevision !== subsetRevision(input,result)) return null;
         if (result.state === 'held' && result.reason === 'unsafe_or_unselected_file' &&
             result._manifestPolicyRevision !== manifestPolicyRevision) return null;
         if(numberedLabel(input.candidate,result)&&result._numberedPolicy!==(enumeratedEpisodes(input.candidate.title)?3:2))return null;
@@ -282,7 +288,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;
       if (result.reason === 'shoko_preview_wrong_identity') safe._previewIdentityRevision = previewIdentityRevision;
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
-      if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = packSubsetRevision;
+      if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = subsetRevision(input,result);
       if (result.reason === 'unsafe_or_unselected_file') safe._manifestPolicyRevision = manifestPolicyRevision;
       if(numberedLabel(candidate,result))safe._numberedPolicy=enumeratedEpisodes(candidate.title)?3:2;
       if(courLabel(candidate,result))safe._courPolicy=5;
