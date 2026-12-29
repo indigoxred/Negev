@@ -1849,3 +1849,15 @@ for (const first of [1,7]) test('multi-file title veto reports its exact stage b
   assert.equal(calls,0);
  }
 });
+
+test('single video ambiguity records a bounded shape without changing the decision',async()=>{
+ for(const [name,shape] of [['Anonymous.mkv',1],['S00E02.mkv',2],['S01E02 S01E09.mkv',3],
+   ['02 [2A42F123].mkv',4],['01-02.mkv',5],['02 [NOTACRC].mkv',1]]){
+   let row;
+   const inspect=onDescriptor=>previewRequestCandidate({requestId:4,candidate,readRequest:()=>request,
+     loadDetail:async()=>detail,prepare:async()=>({...prepared,files:[{name,size:1000}]}),onDescriptor});
+   const result=await inspect((...args)=>{row=args;});
+   assert.deepEqual(row,[1,1,0,1000,0,0,shape],name);
+   assert.deepEqual(await inspect(()=>{throw Error('diagnostic unavailable')}),result);
+ }
+});
