@@ -1,6 +1,124 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {seriesFixture,details,settle} from './helpers/series-controller-fixture.mjs';
 
+test('a saved season arriving during review keeps an independently selected extra',async()=>{
+  const extra={kind:'special',anidbId:42,episodeId:777,title:'Special',availability:'unconfirmed',restricted:false};
+  const read=async()=>({state:'extras',options:[extra]});
+  const x=seriesFixture({data:savedSeason(42,[null]),api:read,releaseSearch:true});
+  await x.find('.season-request-trigger').click();
+  await x.button('Select all shown').click();
+  const panel=x.all().find(n=>n.tag==='details' && n!==x.find('.season-request-chooser'));
+  panel.open=true;await panel.emit('toggle');await settle();
+  const choice=()=>x.all().find(n=>n.tag==='input'&&n.parentNode?.classList.contains('season-extra-option'));
+  choice().checked=true;await choice().emit('change');
+  await x.controller.reconcileOpen(savedSeason(42,[405]),read,()=>true);
+  assert.equal(choice()?.checked,true);
+  assert.equal(x.find('.season-request-row').querySelector('input').disabled,true);
+  assert.equal(x.find('.roster-change').hidden,false);
+});
+
+test('an inconsistent gap roster cannot suppress a new request',()=>{
+  const data=savedSeason(42,['playable',405],{regularEpisodeGaps:{all:[1]}});
+  const x=seriesFixture({data,releaseSearch:true});
+  assert.equal(x.find('.season-request-trigger').hidden,false);
+  assert.equal(x.find('.season-request-trigger').disabled,false);
+});
+
+test('a first page or duplicate episode cannot stand for every saved episode',()=>{
+  const data=savedSeason(42,[405,405]);
+  for (const change of [{episodeCount:3},{monitorFuture:null},{regularSeason:{total:3,verified:0}},
+     {episodes:[data.episodes[0],data.episodes[0]]},{episodes:[data.episodes[0],{...data.episodes[1],number:1}]}]) {
+    const x=seriesFixture({data:{...data,...change},releaseSearch:true});
+    assert.equal(x.find('.season-request-trigger').hidden,false,JSON.stringify(change));
+  }
+  const paged=seriesFixture({data,releaseSearch:true});
+  paged.view.pager.nextPage=2;paged.view.refreshRequestAction();
+  assert.equal(paged.find('.season-request-trigger').disabled,false);
+});
+
+
+function savedSeason(id, requests, extra={}) {
+  const episodes=requests.map((value,i)=>({
+    id:id*100+i+1, number:i+1, type:'Episode',
+    availability:value==='playable'?'available':'unknown',
+    ...(typeof value==='number'?{existingRequest:{requestId:value,state:'searching'}}:{})
+  }));
+  return details(id,{episodeCount:episodes.length,episodes,releaseState:'completed',monitorFuture:false,
+    regularSeason:{total:episodes.length,verified:requests.filter(n=>n==='playable').length},...extra});
+}
+
+for (const saved of [[398,398],['playable',398]]) {
+  test('a reopened season with every gap saved leads directly to its request '+saved,async()=>{
+    const x=seriesFixture({data:savedSeason(42,saved),releaseSearch:true});
+    const link=x.find('.request-receipt-link');
+    assert.equal(link.hidden,false);
+    assert.equal(link.href,'#/requests?requestId=398');
+    assert.equal(x.find('.season-request-trigger').hidden,true);
+    assert.equal(x.find('.season-extras-trigger').disabled,false);
+    assert.equal(x.find('.missing-review').hidden,false);
+    assert.equal(x.button('Auto-Pick').disabled,true);
+    await x.find('.missing-review').click();
+    assert.ok(x.find('.missing-review-list').querySelector('a'));
+  });
+}
+
+test('a saved main season leaves only its unsaved sequel in the next Auto batch',async()=>{
+  let sent;
+  const x=seriesFixture({entries:[42,43],data:savedSeason(42,[411,411]),releaseSearch:true,
+    cache:new Map([[43,savedSeason(43,[null,null])]]),
+    api:async(url,init)=>{if(init?.method==='POST')sent=JSON.parse(init.body);return {items:[]};}});
+  const trigger=x.find('.season-request-trigger');
+  assert.equal(trigger.hidden,false);
+  await trigger.click();
+  await x.button('Select all shown').click();
+  await x.button('Auto-Pick').click();await settle();
+  assert.deepEqual(sent.seasons.map(r=>r.anidbId),[43]);
+});
+
+test('a saved related season has its own receipt and does not enter a manual preview',async()=>{
+  const x=seriesFixture({entries:[42,43],data:savedSeason(42,[null,null]),releaseSearch:true,
+    cache:new Map([[43,savedSeason(43,['playable',405])]])});
+  await x.find('.season-request-trigger').click();
+  const row=x.find('.season-request-row[data-anidb-id="43"]');
+  assert.equal(row.querySelector('input').disabled,true);
+  assert.equal(row.querySelector('a')?.href,'#/requests?requestId=405');
+  await x.button('Select all shown').click();
+  await x.button('Manual Pick').click();await settle();
+  assert.deepEqual(x.opened[0].jobs.map(j=>j.body.anidbId),[42]);
+});
+
+test('an existing episode receipt leaves a real gap and a future watch selectable',async()=>{
+  for(const data of [savedSeason(42,[405,null]),savedSeason(42,[405,405],{monitorFuture:true,releaseState:'airing'})]){
+    const x=seriesFixture({data,releaseSearch:true});
+    assert.equal(x.find('.request-receipt-link').href,'#/requests?requestId=405');
+    assert.equal(x.find('.season-request-trigger').hidden,false);
+    assert.equal(x.find('.season-request-trigger').disabled,false);
+    await x.find('.season-request-trigger').click();
+    await x.button('Select all shown').click();
+    assert.equal(x.button('Auto-Pick').disabled,false);
+  }
+});
+
+test('saved gaps are re-evaluated as a second request appears or is cancelled',async()=>{
+  const x=seriesFixture({data:savedSeason(42,[404,null]),releaseSearch:true});
+  const link=x.find('.request-receipt-link');
+  const trigger=x.find('.season-request-trigger');
+  x.view.pager.episodes=savedSeason(42,[404,405]).episodes;
+  x.view.refreshRequestAction();
+  assert.equal(trigger.hidden,true);
+  assert.equal(link.href,'#/requests');
+  await x.find('.missing-review').click();
+  assert.deepEqual(x.find('.missing-review-list').querySelectorAll('a').map(a=>a.href),
+    ['#/requests?requestId=404','#/requests?requestId=405']);
+  x.view.pager.episodes=savedSeason(42,[null,null]).episodes;
+  x.view.refreshRequestAction();
+  assert.equal(trigger.hidden,false);
+  assert.equal(trigger.disabled,false);
+  assert.equal(link.hidden,true);
+  assert.equal(x.find('.missing-review-list').hidden,true);
+});
+
+
 test('watched root keeps a retry reachable after a sibling detail failure',async()=>{
  const x=seriesFixture({entries:[42,43],data:details(42,{futureEpisodesMonitored:true}),get:async()=>({state:'detail_unavailable'})});await settle();
  assert.equal(x.find('.season-request-trigger').hidden,false);assert.equal(x.find('.season-request-trigger').disabled,false);

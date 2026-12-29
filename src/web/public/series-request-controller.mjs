@@ -4,6 +4,33 @@ import { episodeRequestLabel } from './detail-episode-rows.mjs';
 import { requestRoute } from './consumer-route.mjs';
 import { createSeasonExtrasControls } from './season-extras-controller.mjs';
 
+// These are the signed-in member's active requests. Only a complete regular
+// roster can establish that another season submission has nothing to add.
+function savedSeason(detail) {
+  const regular = detail?.episodes?.filter(ep => ep.type === 'Episode') ?? [];
+  const gaps = regular.filter(ep => ep.availability !== 'available');
+  const saved = gaps.map(ep => ep.existingRequest?.requestId)
+    .filter(id => Number.isSafeInteger(id) && id > 0);
+  if (!saved.length) return null;
+  const ids = new Set(saved);
+  const [id] = ids;
+  const season = detail.regularSeason;
+  const listed = detail.regularEpisodeGaps?.all;
+  const numbers = new Set(gaps.map(ep => ep.number));
+  const covered = detail.nextPage === null && detail.monitorFuture === false &&
+    !['airing','upcoming'].includes(detail.releaseState) &&
+    regular.length === season?.total && regular.length - gaps.length === season.verified &&
+    !(detail.episodeCount > regular.length) && saved.length === gaps.length &&
+    regular.every(ep => Number.isSafeInteger(ep.id) && ep.id > 0 &&
+      Number.isSafeInteger(ep.number) && ep.number > 0) &&
+    (listed == null || Array.isArray(listed) && listed.length === numbers.size &&
+      new Set(listed).size === numbers.size && listed.every(n => numbers.has(n))) &&
+    new Set(regular.map(ep => ep.number)).size === regular.length &&
+    new Set(regular.map(ep => ep.id)).size === regular.length;
+  return { covered, href: ids.size === 1 ? requestRoute(id) : '#/requests',
+    label: ids.size === 1 ? 'View request #' + id : 'View saved requests' };
+}
+
 // The detail view supplies live adapters for paging and related-title progress.
 export function createSeriesRequestController(detailView) {
   const { data, pager, item, notReleased, panel, detailActionRow, relatedHeading, loadRelated, family, relatedDetails, isCurrentDetail, element, document, state, makeReleaseActions, titleLabel, preferredDisplayTitle, requestKeys, sessionResponses, api, refreshTrackingAfterRequest, loadRequests, openPreviewReleaseRequests, openSavedReleaseRequests } = detailView;
@@ -267,13 +294,16 @@ export function createSeriesRequestController(detailView) {
     monitoredButton.hidden = !currentMonitored;
     extrasTrigger.hidden = data.requestsOpen === false;
     extrasTrigger.disabled = saving;
-    const watchRequestId = rows.get(item.anidbId)?.activeWatchRequestId;
-    monitoredLink.hidden = !watchRequestId;
-    if (watchRequestId) monitoredLink.href = requestRoute(watchRequestId);
+    const watchRequestId = current?.activeWatchRequestId;
+    const saved = current?.saved;
+    monitoredLink.hidden = !watchRequestId && !saved;
+    monitoredLink.href = watchRequestId ? requestRoute(watchRequestId) : saved?.href ?? '#/requests';
+    monitoredLink.textContent = !watchRequestId && saved ? saved.label : 'View in My Requests →';
     availableButton.hidden = currentMonitored || !presentation.showAvailable;
-    trigger.hidden = currentMonitored ? !canOpenSeasonRequest([...rows.values()].filter(row=>row.anidbId!==item.anidbId),family.next()!==null)
+    const siblingsOnly = currentMonitored || saved?.covered;
+    trigger.hidden = siblingsOnly ? !canOpenSeasonRequest([...rows.values()].filter(row=>row.anidbId!==item.anidbId),family.next()!==null)
       : !presentation.showTrigger;
-    trigger.textContent = currentMonitored
+    trigger.textContent = siblingsOnly
       ? otherRequestable ? 'Request another installment' : 'Find other installments'
       : missingTrigger.hidden ? presentation.triggerText : 'Choose seasons';
     trigger.classList.toggle('primary', missingTrigger.hidden && !currentMonitored && !presentation.showAvailable);
@@ -325,14 +355,20 @@ export function createSeriesRequestController(detailView) {
       : seasonRequestStatus(detail);
     if (status === null) { row.element.remove(); rows.delete(row.anidbId); refresh(); return; }
     row.activeWatchRequestId = detail?.activeWatchRequestId ?? null;
+    row.saved = savedSeason(detail);
     row.futureEpisodesMonitored = detail?.futureEpisodesPaused === true || detail?.futureEpisodesMonitored === true ||
       row.activeWatchRequestId > 0;
     const watchText = detail?.futureEpisodesPaused ? requestFailureMessage({reason:detail.manualPause?'watch_manually_paused':'watch_paused_elsewhere'}) : 'Future episodes already monitored';
     row.status = row.futureEpisodesMonitored
       ? { state: 'watching', text: watchText,
-        selectable: false } : status;
+        selectable: false } : row.saved?.covered ? {...status, selectable:false} : status;
     row.statusText.textContent = row.futureEpisodesMonitored
       ? status.text+' · '+watchText : row.requested ? 'Requested' : (row.alternative?'Separate work · ':'')+status.text;
+    if (row.saved && !row.requested) {
+      const link = element('a', row.saved.label, 'text-link');
+      link.href = row.saved.href;
+      row.statusText.append(element('br'), link);
+    }
     row.count.textContent = Number.isSafeInteger(detail?.regularSeason?.total) &&
       detail.regularSeason.total > 0
       ? `${detail.regularSeason.total} episode${detail.regularSeason.total === 1 ? '' : 's'}` : '';
@@ -833,7 +869,7 @@ export function createSeriesRequestController(detailView) {
       const selected=selectedRows().includes(row);
       const seasonChanged=selected && scope(row.detail)!==scope(detail);
       const keepExtras=selected && extras.selected().length && (!seasonRequestStatus(detail)?.selectable ||
-        detail.futureEpisodesPaused || detail.futureEpisodesMonitored || detail.activeWatchRequestId>0);
+        savedSeason(detail)?.covered || detail.futureEpisodesPaused || detail.futureEpisodesMonitored || detail.activeWatchRequestId>0);
       if (keepExtras) { extrasOnly=true; extras.keepExtrasOnly(); }
       updateRow(row,detail);
       uncertain=pending.length>2;
