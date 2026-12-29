@@ -76,7 +76,7 @@ import { createAiringPageWorker } from '../requests/airing-page-worker.mjs';
 import { buildUserApp } from './user-app.mjs';
 import { createMetadataLimiter } from './metadata-limiter.mjs';
 import { readShokoFilePage } from '../availability/shoko-file-page.mjs';
-import { nativeSearchHistory } from '../acquisition/native-search-history.mjs';
+import { nativeSearchHistory, offerDeliveryContext } from '../acquisition/native-search-history.mjs';
 import { readShokoOneFile } from '../availability/shoko-one-file.mjs';
 import { currentDisplayAvailability } from '../availability/current-display-availability.mjs';
 import { readShokoRecentPage } from '../availability/shoko-recent-catchup.mjs';
@@ -1681,7 +1681,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       void task.then(() => observations.delete(task), () => observations.delete(task));
       return task;
     };
-    const refreshShokoFile = (fileId, {includeMissing=false,includeObservation=false} = {}) => {
+    const contextSent=new Map();
+    const refreshShokoFile = (fileId, {includeMissing=false,includeObservation=false,provisionalTurn=false} = {}) => {
       if (stopping) return Promise.resolve({ state: 'held', reason: 'service_stopping' });
       if (!Number.isSafeInteger(fileId) || fileId < 1) {
         return Promise.resolve({ state: 'held', reason: 'invalid_file_id' });
@@ -1716,6 +1717,19 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (delivery.state === 'held') return delivery;
         for(const token of pathTokens)for(const path of result.observedPaths??[]) {
           eventConsumer.acknowledgeLinkedPathObservation({token,fileId,path,result:{...saved,recognition:inventory.getFile(fileId)?.state}});
+        }
+        if (provisionalTurn && acquisition?.shokoProviderId && observed?.state==='provisional') {
+          await offerDeliveryContext({observed:result,ledger:acquisitions,observedMs,now,
+            current:()=>!stopping && eventConsumer?.getState().generation===startingGeneration &&
+              inventory.getFile(fileId)?.observedMs===observedMs,
+            titleSource,folderId:shokoImportFolderId,baseUrl:shokoBaseUrl,apiKey:shokoApiKey,
+            authorize:({animeId,requestId})=>{
+              const request=requests.getRequest(requestId);
+              return request?.status==='held' && !request.ownershipUncertain &&
+                (!acquisitionAllowedAnidbIds || acquisitionAllowedAnidbIds.includes(animeId)) &&
+                accounts.getActiveUser({userId:request.requesterId})?.id===request.requesterId;
+            },
+            admit:operation=>metadata.run(operation),fetchImpl,contextSent});
         }
         return includeObservation ? receipt : saved;
       })());
@@ -1879,7 +1893,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         // One Shoko GET per paced tick. A failed read cannot pin later files.
         inventory.recordProvisionalRecheck({ fileId: candidate.fileId,
           attemptedMs: observedMs });
-        return refreshShokoFile(candidate.fileId);
+        return refreshShokoFile(candidate.fileId,{provisionalTurn:true});
       },
       tickShokoRecentScan: () => {
         if (stopping) return Promise.resolve({ state: 'held', reason: 'service_stopping' });
