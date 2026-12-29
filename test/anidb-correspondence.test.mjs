@@ -232,8 +232,14 @@ test('distinct file identities across cold and warm pages '+n+' collision='+coll
    if(n===26&&!collision&&calls===n){
      const higher={...b,candidate:{...b.candidate,title:'[Two] Example Complete [1440p]',seeders:9}};
      assert.equal(packDecision(a,higher)[1],'resolution');
-     assert.equal(chooseReleaseProposal([a,higher]).selection.candidate.guid,'two');
-     assert.equal(chooseReleaseProposal([higher,a]).selection.candidate.guid,'two');
+     // The ordinary comparator supplies the reference. Full registration
+     // is allowed to beat it only inside the approved HD comparison.
+     for(const ordering of [[a,higher],[higher,a]]){
+       assert.equal(chooseReleaseProposal(ordering).selection.candidate.guid,'one');
+       assert.equal(chooseReleaseProposal(ordering,{allowPreference:false}).selection.candidate.guid,'two');
+     }
+     const moreSupply={...higher,candidate:{...higher.candidate,seeders:10}};
+     assert.equal(chooseReleaseProposal([a,moreSupply]).selection.candidate.guid,'two');
    }
  }
  assert.equal(calls,n);
