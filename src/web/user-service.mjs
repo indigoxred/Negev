@@ -1759,11 +1759,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       ...([shokoImportFolderId, acquisitionImportFolderId].some(id => Number.isSafeInteger(id) && id > 0) ? {
         intakeFolderIds: [...new Set([shokoImportFolderId, acquisitionImportFolderId].filter(id => Number.isSafeInteger(id) && id > 0))],
       } : {}),
-      refreshFile: async fileId => {
+      refreshFile: async (fileId, superseded) => {
         // Retain the ID in the existing serial consumer while the current
         // metadata owner finishes. Re-enter ordinary admission once.
         const turn=metadata.currentTurn();
         if (turn) await turn;
+        if (superseded()) return {state:'held',reason:'file_event_during_read'};
         return refreshRecognizedShokoFile(fileId);
       },
       onReconciliationNeeded: onShokoReconciliationNeeded,
@@ -1782,6 +1783,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (result.state !== 'invalidated') throw Error('File deletion invalidation failed');
         if (before?.pairs.length) enqueueChangedFile({ before, after: null,
           observedMs, priority: 'event' });
+        return result;
       } });
     const reconcileMissingDetectedPaths = async () => {
       const tokens=eventConsumer.snapshotPendingPathResolutions();

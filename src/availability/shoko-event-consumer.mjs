@@ -64,6 +64,7 @@ export function createShokoEventConsumer({ refreshFile, onDeleted, onFileEvent,
   let detectionSequence = 0;
   let generation = 0;
   let inFlight = null;
+  let superseded = false;
   let pump = null;
   let reconciliationNeeded = false;
   let fullReconciliationNeeded = false;
@@ -105,9 +106,10 @@ export function createShokoEventConsumer({ refreshFile, onDeleted, onFileEvent,
         const fileId = pending.values().next().value;
         pending.delete(fileId);
         inFlight = fileId;
+        superseded = false;
         const resolution = resolutions.get(fileId);
         try {
-          const result = await refreshFile(fileId);
+          const result = await refreshFile(fileId, () => superseded || stopping);
           if (result?.state !== 'recorded_file') flagUnresolvedEvent(fileId);
           else if (resolution) acknowledgeLinkedObservation({
             fileId, token: resolution, result });
@@ -191,11 +193,20 @@ export function createShokoEventConsumer({ refreshFile, onDeleted, onFileEvent,
         pendingOnlyDebt = false;
         return { state: 'reconcile', reason: 'invalid_event' };
       }
+      if (inFlight === fileId) superseded = true;
       if (target === 'file:deleted') {
         reconciliationNeeded = true;
         fullReconciliationNeeded = true;
         pendingOnlyDebt = false;
-        try { onDeleted?.(fileId); }
+        try {
+          if (onDeleted?.(fileId)?.state === 'invalidated') {
+            // A lingering GET for a deleted ID is not evidence of a reimport.
+            pending.delete(fileId);
+            resolutions.delete(fileId);
+            flagUnresolvedEvent(fileId);
+            return { state: 'queued', fileId };
+          }
+        }
         catch { flagUnresolvedEvent(fileId); }
       } else {
         try { onFileEvent?.(fileId); }
