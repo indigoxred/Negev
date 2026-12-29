@@ -1205,3 +1205,45 @@ test('a decimal revision of a compound film number never proves or contradicts i
   assert.equal(!!held,conflict,version);
  }
 });
+
+for (const kind of ['clean','source','unknown','initials','first','second','bare','rival'])
+test('title diagnostics preserve actual reservation and reopened Start for '+kind,async t=>{
+  const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
+  const single=['clean','source','unknown','initials'].includes(kind), count=single?1:6;
+  const episodes=Array.from({length:12},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2023-02-10'}));
+  const ids=episodes.map(e=>e.id);
+  const numbers=Array.from({length:count},(_,i)=>single?2:kind==='second'?i+7:i+1);
+  const names=numbers.map(n=> (kind==='unknown'?'Distant Name':kind==='initials'?'XYZ':'Example')+(kind==='bare'?' Lesson'+String.fromCharCode(65+n):' S01E'+String(n).padStart(2,'0'))+(kind==='source'?' BluRay':' WEB-DL')+'.mkv');
+  const title='Example'+(kind==='rival'?' Rival':'')+(single?' S01E02':kind==='second'?' S01 (07-12)':' S01 (01-06)')+' [1080p WEB-DL]';
+  const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count,selected:[],reserve:false,exactSingle:single,fileNames:names,releaseTitle:title,priorityFailure:'none'});
+  x.state.clock=Date.UTC(2026,11,28);
+  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,nextPage:null,total:12,title:'Example',endDate:'2023-04-01',airDate:'2023-01-01',episodeCount:12,episodes};
+  const request={id:x.requestId,title:detail.title,anidbId:42,episodeIds:ids,status:'held',kind:'series',monitorFuture:false};
+  const opts={readRequest:()=>request,loadDetail:async()=>detail,releaseQueries:async()=>['Example'],readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]}),offlineLookup:async()=>({status:204}),readPublicCoverage:({episodeIds})=>({availableEpisodeIds:episodeIds.filter(id=>id===1001),verifiedTargets:Number(episodeIds.includes(1001)),targetCount:episodeIds.length})};
+  const candidate=x.candidate;
+  const holds=[];
+  const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,prepare:async()=>x.prepared,verifiedAvailableEpisodeIds:[1001],onTitleHold:(...v)=>holds.push(v)});
+  const picked=numbers.filter(n=>n!==1).map(n=>1000+n);
+  const plannedFiles=names.flatMap((name,i)=>numbers[i]===1?[]:[{name,size:100,episodeIds:[1000+numbers[i]]}]);
+  const result=await submitMissingCandidate({...opts,candidate,request,detail,expectedHash:x.hash,searchQuery:'Example',episodeIds:picked,plannedFiles,ledger:x.ledger,publicLibraryIds:[102],
+  readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+  prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
+  Response.json([{...candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+  qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+  let start;if(result.state==='stopped_observed'){x.useAttempt(result.attemptId);x.reopen();start=await x.start(opts)}
+
+  const valid=['clean','first','second'].includes(kind);
+  if(valid){
+    assert.equal(preview.state,'preflight');
+    assert.equal(result.state,'stopped_observed');
+    assert.equal(start?.state,'start_unknown');
+    assert.deepEqual(x.files.map(f=>f.priority),numbers.map(n=>Number(n!==1)));
+  }else{
+    const reason=kind==='bare'?'ambiguous_or_unrequested_video':'release_title_mismatch';
+    assert.equal(preview.reason,reason);
+    assert.equal(result.reason,reason);
+    if(kind!=='bare')assert.equal(holds[0][0],kind==='source'?4:kind==='rival'?3:6);
+  }
+  assert.equal(x.state.adds,Number(valid));
+  assert.equal(x.state.starts,Number(valid));
+});

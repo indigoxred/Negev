@@ -36,7 +36,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, onDescriptor, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  readVideoExtensions, onDescriptor, onTitleHold, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
   coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -187,6 +187,24 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     if (prepared?.state === 'busy') return busy();
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
+  // Diagnostics only. Parsed regular coordinates describe labels, never coverage.
+  // 1 title gate, 2 planner, 3 pack label, 4 source, 5 year, 6 member stem,
+  // 7 required exact prediction. Zero counts with >50 videos mean unsampled.
+  const titleHold=(phase,result=held('release_title_mismatch'),prediction)=>{
+    if(onTitleHold && result.reason==='release_title_mismatch')try{
+      const videos=prepared.files.filter(f=>torrentFileKind(f.name)==='video');
+      const numbers=[];
+      let named=0;
+      if(videos.length<=50)for(const file of videos){
+        const parsed=episodeNumbers(basename(file.name));
+        if(parsed?.type==='Episode'&&parsed.numbers.length===1)numbers.push(parsed.numbers[0]);
+        if(queries.some(identityTitle=>hasSeriesBasenames({identityTitle,files:[file]})))named++;
+      }
+      onTitleHold(phase,numbers.length,new Set(numbers).size,numbers.length?Math.min(...numbers):0,
+        numbers.length?Math.max(...numbers):0,named,prediction==='exact'?1:prediction==='uncertain'?2:0);
+    }catch{ /* Optional evidence cannot affect the decision. */ }
+    return result;
+  };
   if(onDescriptor)try{
     const videos=prepared.files.filter(file=>torrentFileKind(file.name)==='video');
     const single=videos.length===1;
@@ -208,7 +226,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     inspectedFiles = prepared.files.map(file => ({name:file.name,size:file.size,type:torrentFileKind(file.name)}));
   }
   if ((!firstQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup) && !matchRegistered && !canProbeRegularPack) {
-    return held('release_title_mismatch');
+    return titleHold(1);
   }
   let extensions;
   if (readVideoExtensions) {
@@ -234,7 +252,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     : request;
   const captionPlan=!requireRegistered && !shortTarget ? await captionedInstallment({readRelatedTitles,loadDetail,today:today?.(),releaseQueries,aliases,maxElapsedMs:maxFilenamePreviewMs,request:captionRequest,detail,
     releaseTitle:candidate.title,files:prepared.files,related,offlineLookup,offlineCache:offlineCache??=new Map()}) : null;
-  if(captionPlan?.state==='held')return captionPlan;
+  if(captionPlan?.state==='held')return titleHold(2,captionPlan);
   const mixedCoordinates = hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
   let bonus = captionPlan ? {mainFiles:prepared.files,bonusFiles:[],skippedBonuses:[]} : await planPackBonuses({ request, detail, files: prepared.files, related,
     offlineLookup, loadDetail, readStoryRelations, readRelatedTitles, releaseQueries, readOwnership: readBonusOwnership,
@@ -252,10 +270,10 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const partitionHold = seasonPartition?.state === 'held'
     ? { ...seasonPartition, ...(inspectedFiles ? { inspectedFiles } : {}) } : null;
   const plannedPartition = seasonPartition?.state === 'planned_targets' ? seasonPartition : null;
-  if (partitionTitleHint && !seasonPartition) return held('release_title_mismatch');
+  if (partitionTitleHint && !seasonPartition) return titleHold(2);
   if (partitionHold && ((!matchRegistered && !canProbeRegularPack) ||
       !['provider_unavailable', 'metadata_reader_busy', 'offline_lookup_inconclusive',
-        'related_installment_mismatch'].includes(partitionHold.reason))) return partitionHold;
+        'related_installment_mismatch'].includes(partitionHold.reason))) return titleHold(2,partitionHold);
   let plan = bonus.state === 'held' ? bonus : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     plannedPartition ?? await planWithStandaloneSpecialPrediction(planInput, offlineLookup, offlineCache);
   let relatedResult;
@@ -309,7 +327,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   // A registry outage can defer a registry-backed mapping. A viable ordinary
   // plan still gets its own independent title and episode checks below.
   let registered = registrationUnavailable ? null : registration;
-  if (partitionHold && !registered) return partitionHold;
+  if (partitionHold && !registered) return titleHold(2,partitionHold);
   if (requireRegistered && !registered) {
     return held(!canUseRegisteredPlan && relatedResult?.reason ? relatedResult.reason : 'provider_unavailable');
   }
@@ -334,11 +352,11 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     if (plan.reason === 'video_budget_exceeded' && !mainPrepared.files.some(file => torrentFileKind(file.name) === 'video')) {
       return held('no_requested_video');
     }
-    return {...plan,...(inspectedFiles?{inspectedFiles}:{})};
+    return titleHold(2,{...plan,...(inspectedFiles?{inspectedFiles}:{})});
   }
   if (plan.plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   if (!registered && !plannedPartition && !shortTarget &&
-      packTitleConflict(detail,aliases,releaseQueries,candidate.title,plan.plannedFiles)) return held('release_title_mismatch');
+      packTitleConflict(detail,aliases,releaseQueries,candidate.title,plan.plannedFiles)) return titleHold(3);
   const completeSeason = coversRegularSeason(planInput, plan, !plannedPartition && !registered && !shortTarget);
   const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
   if (partitioned) {
@@ -347,8 +365,9 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     plan = { ...plan, episodeIds: remainder.episodeIds, plannedFiles: remainder.files,
       excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
   }
-  const conflict = selectedFileConflict({ detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
-  if (conflict && plan.plannedFiles.length>1) return held(conflict);
+  let memberConflict=6;
+  const conflict = selectedFileConflict({ onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
+  if (conflict && plan.plannedFiles.length>1) return titleHold(memberConflict,held(conflict));
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
     [...(plan.excludedVideoNames??[]),...bonus.skippedBonuses.map(file=>file.name)],
     [...plan.plannedFiles,...bonus.bonusFiles].map(file=>file.name));
@@ -470,7 +489,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'related_installment_mismatch');
   }
   if (sharedExtraName && !registered && shokoPreview !== 'exact') {
-    return held(filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
+    return titleHold(7,held(filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch'),shokoPreview);
   }
   if (plan.numberingEvidence === 'complete_absolute_sequence' && shokoPreview !== 'exact') {
     const scope = await verifyAbsoluteNumberingScope({ anidbId:request.anidbId,
@@ -483,10 +502,10 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
         filenameProviderUnavailable || scope.reason === 'provider_unavailable' ? 'provider_unavailable' : 'absolute_numbering_unverified');
     }
   }
-  if (conflict) return held(conflict);
+  if (conflict) return titleHold(memberConflict,held(conflict),shokoPreview);
   if (!registered && !verifiedIdentity && shokoPreview !== 'exact' && !plannedPartition?.catalogueCaption) {
-    return held(filenameBudgetExpired ? 'metadata_reader_busy' :
-      filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch');
+    return titleHold(7,held(filenameBudgetExpired ? 'metadata_reader_busy' :
+      filenameProviderUnavailable || registrationUnavailable ? 'provider_unavailable' : 'release_title_mismatch'),shokoPreview);
   }
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(prepared.expected?.hash) ||
       !Number.isSafeInteger(prepared.totalBytes) || prepared.totalBytes < 1 ||

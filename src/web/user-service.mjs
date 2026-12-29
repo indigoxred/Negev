@@ -764,7 +764,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate }) : null;
-      let descriptor;
+      let descriptor,titleHold;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const calls=[0,0];
       const startedAt=performance.now();
@@ -773,7 +773,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reportInspection = (result, cacheHit) => {
         if (!request || request.preview) return;
         try {
-          candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate, descriptor,
+          candidateChecks.recordDecision({ requestId, stage: 'inspection', candidate, descriptor, titleHold,
             outcome: result.reason ?? result.state, details: [Number(cacheHit),
               result.episodeIds?.length ?? 0, result.bonusFiles?.length ?? 0,titleGate,courStem,courStep,courTarget,courStop,
               result.episodeIds?.length===1?result.episodeIds[0]:0,...calls,...previewStats.counts,
@@ -795,6 +795,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       let conflict,numbering;
       const result = await previewRequestCandidate({ requestId, candidate, includeFileListing,
         onDescriptor:(...counts)=>{descriptor=counts;},
+        onTitleHold:(...counts)=>{titleHold=counts;},
         skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{
           if(prepared)numbering=stamp;
           const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:stamp});
