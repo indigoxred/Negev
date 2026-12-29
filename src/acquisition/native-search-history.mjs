@@ -18,6 +18,10 @@ export async function offerDeliveryContext({observed,ledger,folderId,observedMs,
     const base=new URL(baseUrl);
     if(!['https:','http:'].includes(base.protocol)||base.username||base.password||base.search||base.hash)return;
     const url=new URL('/api/plugin/offline/v1/context',base);
+    // A provisional check can precede the first catalogue search after restart.
+    // Share only the existing disk read. Recheck time, claims and revision after it.
+    if(!current())return;
+    await titleSource?.loadLocal?.();
     // Admit through the existing single metadata slot. Release it before
     // waiting on an importer acknowledgement on this serial turn.
     const offer=await admit(()=>{

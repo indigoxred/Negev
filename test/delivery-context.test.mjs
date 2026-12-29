@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 
@@ -71,7 +71,7 @@ for(const change of [
 import { offerDeliveryContext } from '../src/acquisition/native-search-history.mjs';
 
 for(const mode of ['ok','linked','duplicate path','relocated','other size','other season','other member',
-  'ambiguous seasons','no titles','lost','expired','busy','conflict','unauthorized','invalid receipt','no longer current'])
+  'ambiguous seasons','no titles','lost','expired','busy','conflict','unauthorized','invalid receipt','no longer current','changed during load','expired during load'])
 test('provisional intent handoff: '+mode,async t=>{
   const x=await fixture(t);x.finish();x.reopen();
   const observed={state:'file',item:{state:mode==='linked'?'linked':'provisional',fileId:51,pairs:[]},
@@ -79,13 +79,14 @@ test('provisional intent handoff: '+mode,async t=>{
     observedPaths:[{ManagedFolderID:mode==='relocated'?2:1,RelativePath:x.input.name}]};
   if(mode==='duplicate path')observed.observedPaths.push(observed.observedPaths[0]);
   const calls=[];
+  let loaded=false;
   const outcome=await offerDeliveryContext({observed,ledger:{deliveryContext:input=>{
     const found=x.read(input);
     if(found&&mode==='other member')found.body.files[1].fileName='S02E02.mkv';
     return found;
-  }},folderId:1,observedMs:200,now:()=>mode==='expired'?60201:201,
-    current:()=>mode!=='no longer current',
-    titleSource:{getTitle:()=>mode==='no titles'?null:'Example (2025)',releaseQueries:()=>['Example'],
+  }},folderId:1,observedMs:200,now:()=>mode==='expired'||(loaded&&mode==='expired during load')?60201:201,
+    current:()=>mode!=='no longer current'&&!(loaded&&mode==='changed during load'),
+    titleSource:{loadLocal:async()=>{loaded=true;},getTitle:()=>mode==='no titles'?null:'Example (2025)',releaseQueries:()=>['Example'],
       aliases:()=>mode==='ambiguous seasons'?['Example Season 1','Example Season 2']:
         [mode==='other season'?'Example Season 2':'Example Season 1']},
     baseUrl:'http://local.invalid',apiKey:'placeholder',
@@ -117,7 +118,8 @@ import { createUserService } from '../src/web/user-service.mjs';
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
-test('ordinary provisional cycle uses one intent per delivery without historical miss events',async t=>{
+for(const cold of ['warm','saved','missing','corrupt'])
+test('ordinary provisional cycle uses only available title evidence after startup: '+cold,async t=>{
   const x=await fixture(t);x.finish();x.reopen();
   let clock=1000000;
   const now=()=>clock,origin='http://localhost:3000';
@@ -129,13 +131,18 @@ test('ordinary provisional cycle uses one intent per delivery without historical
   for(const fileId of [1,2])inventory.recordFileObservation({item:{fileId,updated:'2026-11-08T00:00:00Z',
     state:'provisional',pairs:[]},observedMs:100});
   inventory.close();
-  const posts=[];
-  const service=await createUserService({dbPath:x.path,shokoBaseUrl:'http://shoko.invalid:8111',
+  const posts=[], dataDir=dirname(x.path);
+  let remoteReads=0;
+  if(cold==='saved'||cold==='corrupt')await writeFile(join(dataDir,'anime-titles.dat.gz'),
+    cold==='saved'?gzipSync('51|1|x-jat|Example\n'):'bad');
+
+  const service=await createUserService({dataDir,dbPath:x.path,shokoBaseUrl:'http://shoko.invalid:8111',
     shokoApiKey:'placeholder',sessionKey:randomBytes(32),shokoImportRoot:tmpdir(),shokoImportFolderId:1,
     acquisition:{shokoProviderId:'11111111-2222-4333-8444-555555555555'},
     anidbTitleDump:true,publicOrigin:origin,secureCookies:false,now,
     fetchImpl:async(input,options)=>{
       const url=new URL(input);
+      if(url.hostname==='anidb.net')remoteReads++;
       if(url.hostname==='anidb.net')return new Response(gzipSync('51|1|x-jat|Example\n'));
       if(url.pathname==='/api/plugin/offline/v1/context'){
         posts.push(JSON.parse(options.body));
@@ -148,14 +155,18 @@ test('ordinary provisional cycle uses one intent per delivery without historical
           RelativePath:'S01E0'+fileId+'.mkv'}]});
     }});
   try{
-    const login=await service.app.inject({method:'POST',url:'/api/login',headers:{origin},
-      payload:{username:'Owner',password:'long-owner-passphrase'}});
-    const cookie=login.headers['set-cookie'].split(';')[0];
-    const page=await service.app.inject({method:'GET',url:'/api/catalogue/search?q=Example',headers:{cookie}});
-    assert.equal(page.json().items[0].anidbId,51);
+    if(cold==='warm'){
+      const login=await service.app.inject({method:'POST',url:'/api/login',headers:{origin},
+        payload:{username:'Owner',password:'long-owner-passphrase'}});
+      const cookie=login.headers['set-cookie'].split(';')[0];
+      const page=await service.app.inject({method:'GET',url:'/api/catalogue/search?q=Example',headers:{cookie}});
+      assert.equal(page.json().items[0].anidbId,51);
+    }
     for(const elapsed of [0,120000,1800000]){
       clock=1000000+elapsed;
       assert.equal((await service.tickShokoProvisional()).state,'recorded_file');
+      if(cold!=='warm')assert.equal(remoteReads,0);
+      if(cold==='missing'||cold==='corrupt'){assert.equal(posts.length,0);return;}
       assert.equal(posts.length,elapsed===1800000?2:1);
     }
     clock+=1800000;
