@@ -7,14 +7,16 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
 const abstain=async()=>({status:204});
 
-for(const anchored of [true,false,"broadcast"])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
+for(const anchored of [true,false,"broadcast","covered"])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
  const arc='Northern Skies. The Return - Final Act';
  const names=[41,42,43,44,45,46].map(n=>{
    const stem=n<43?'Northern Skies':arc;
    return stem+'/[Team]'+stem+'_-_'+n+'_(10bit_BD1080p_x265).mkv';
  });
  const expected=[1045,1046];
- const x=await stoppedPack(t,{anidbId:42,episodeIds:expected,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
+ const residual=anchored==='covered';
+ const scope=residual?[1043,1044,...expected]:expected;
+ const x=await stoppedPack(t,{anidbId:42,episodeIds:scope,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
  x.state.clock=Date.UTC(2026,11,28);
  const candidate={...x.candidate,title:'[Team] Northern Skies (41-46) [10bit BD1080p][HEVC-x265]',size:600,seeders:4};
  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,nextPage:null,total:4,
@@ -118,7 +120,7 @@ for(const anchored of [true,false,"broadcast"])test('a complete distinct absolut
    assert.equal((await previewRequestCandidate({...args,...deep,loadDetail})).state,'held');
  }
  assert.equal((await previewRequestCandidate({...args,...conflict})).state,'held');
- if(anchored==='broadcast'){
+ if(anchored==='broadcast'||residual){
    for(const slow of ['loadDetail','readRelatedTitles']){
      let slowReads=0;
      const override=async input=>{
@@ -180,9 +182,70 @@ for(const anchored of [true,false,"broadcast"])test('a complete distinct absolut
    roster.at(-1).AirDate='2018-06-02';
    assert.equal((await previewRequestCandidate(args)).state,'held');
    roster.at(-1).AirDate=badDate;
+   if(residual){
+     // The first sibling aired one day earlier on the broadcast calendar.
+     // Every selected target still needs an exact date in both catalogues.
+     series[42].AiredAt='2018-05-31';
+     request.episodeIds=scope;
+     const check=(coveredFolderEpisodeIds,changes={})=>previewRequestCandidate({
+       ...args,coveredFolderEpisodeIds,...changes});
+     for(const covered of [[],[1044],[1044,1045]]){
+       assert.equal((await check(covered)).state,'held','missing first target must enforce date');
+     }
+     assert.deepEqual((await check([1043,1044])).episodeIds,expected);
+     assert.deepEqual((await check([1043])).episodeIds,[1044,...expected]);
+     assert.deepEqual((await check([1043,1046])).episodeIds,[1044,1045]);
+     assert.equal((await check([])).state,'held');
+     const files=x.prepared.files.filter((_,i)=>i!==2);
+     assert.equal((await check([1043,1044],{prepare:async()=>({...x.prepared,files})})).state,'held');
+     series[42].AiredAt='2018-05-30';
+     assert.equal((await check([1043,1044])).state,'held');
+     series[42].AiredAt='2018-05-31';
+     series[45].AiredAt='2018-05-31';
+     assert.equal((await check([1043,1044])).state,'held');
+     series[45].AiredAt='2018-06-01';
+     args.readPublicCoverage=async()=>({targetCount:4,verifiedTargets:2,availableEpisodeIds:[1043,1044]});
+   }
  }else if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
  const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
    searchReleases:async()=>({state:'candidates',items:[candidate]})});
+ if(residual){
+   let available=[1043,1044],owned=[],uncertain=[],sent,turn;
+   const inspect=async()=>{
+     const run=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
+       preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
+       discoveryScope:()=>({owned}),readPublicCoverage:async()=>({targetCount:4,verifiedTargets:available.length,
+         availableEpisodeIds:available,uncertainEpisodeIds:uncertain}),
+       previewCandidate:input=>previewRequestCandidate({...args,...input}),
+       submitCandidate:async input=>{sent=input.episodeIds;return {state:'stopped_observed',attemptId:1};}});
+     turn=await run({requestId:x.requestId,pass:1,candidateFingerprint:turn?.nextCandidateFingerprint,
+       candidateOffset:turn?.nextCandidateOffset});
+   };
+   const finish=async ids=>{
+     sent=undefined;
+     for(let i=0;i<6&&!sent;i++)await inspect();
+     assert.deepEqual(sent,ids,JSON.stringify(turn));
+   };
+   await inspect();
+   assert.equal(sent,undefined);
+   assert.ok(turn.nextCandidateFingerprint);
+   // Resume the same pool after one previously verified episode expires and another arrives.
+   available=[1043,1046];
+   await finish([1044,1045]);
+   available=[1043];
+   await finish([1044,1045,1046]);
+   available=[1044];
+   await finish(undefined);
+   available=[1043,1044];
+   owned=[1045];
+   await finish(undefined);
+   owned=[];
+   uncertain=[1046];
+   await finish(undefined);
+   uncertain=[];
+   await finish(expected);
+   assert.equal(x.state.adds,0);
+ }
  let submission;
  const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
     preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
@@ -195,7 +258,7 @@ for(const anchored of [true,false,"broadcast"])test('a complete distinct absolut
  assert.deepEqual(submission.episodeIds,expected);
  const submit=changes=>submitMissingCandidate({...opts,...changes,candidate,request,detail,
  expectedHash:x.hash,searchQuery:submission.searchQuery??preview.searchQuery,episodeIds:submission.episodeIds,plannedFiles:submission.plannedFiles??preview.files,
- requireSeasonPartition:true,requireCompleteSeason:false,ledger:x.ledger,publicLibraryIds:[102],
+ requireSeasonPartition:true,requireCompleteSeason:residual,readPublicCoverage:args.readPublicCoverage,ledger:x.ledger,publicLibraryIds:[102],
  readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
  prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>new URL(url).pathname.endsWith('/search')?
  Response.json([{...candidate,protocol:'torrent',downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):

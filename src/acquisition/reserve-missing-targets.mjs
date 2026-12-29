@@ -55,6 +55,10 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
   }
   const coverage = await checkedPublicCoverage(readPublicCoverage, request, now);
   if (coverage.state === 'held') return coverage;
+  // A newer public witness supersedes the missing snapshot. Replan before
+  // registering the torrent, leaving replacement and existing claims alone.
+  const overlap = coverage.availableEpisodeIds.find(id => episodeIds.includes(id));
+  if (!park && overlap !== undefined) return held('availability_evidence_stale', overlap);
   // Journal the reservation time, even when the preceding provider reads
   // took time. Empty-search recovery compares its evidence against this write.
   let parked;

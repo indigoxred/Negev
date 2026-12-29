@@ -10,6 +10,7 @@ import { openPureMoveLedger } from './helpers/historical-pure-move-ledger.mjs';
 import { openShokoRescanLedger } from './helpers/historical-shoko-rescan-ledger.mjs';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
+import { openAcquisitionRequestQueue } from '../src/acquisition/acquisition-request-queue.mjs';
 import { reserveMissingTargets } from '../src/acquisition/reserve-missing-targets.mjs';
 import { collectUnimportedTargets } from '../src/acquisition/collect-unimported-targets.mjs';
 
@@ -535,3 +536,27 @@ for (const throughMirror of [false, true])
       } finally { reopened.close(); }
     } finally { db.close(); }
   }, 'series', true));
+
+test('a later public positive vetoes ordinary reservation before any claim',async () =>
+  withLedgers(async ({request, acquisitions, dbPath})=>{
+    let at=101;
+    for(const ids of [[1001],[1002],[1001,1002]]){
+      const result=await reserveMissingTargets({ request,candidate,episodeIds:[1001,1002],
+        readEvidence:async()=>evidence(),publicLibraryIds:[102],
+        readPublicCoverage:async()=>({targetCount:2,verifiedTargets:ids.length,availableEpisodeIds:ids}),
+        ledger:acquisitions,now:()=>101 });
+      let queue=openAcquisitionRequestQueue(dbPath);
+      try {
+        const claim=queue.claimNext({nowMs:at});
+        assert.equal(claim.requestId,request.id);
+        queue.recordResult({...result,requestId:request.id,pass:claim.pass,checkedMs:at});
+        queue.close();
+        queue=openAcquisitionRequestQueue(dbPath);
+        assert.equal(queue.getResult(request.id).nextDueMs,at+60000);
+        assert.notEqual(queue.claimNext({nowMs:at+59999}).requestId,request.id);
+      } finally { queue.close(); }
+      at+=60000;
+      assert.deepEqual(result,{state:'held',reason:'availability_evidence_stale',episodeId:ids[0]});
+      assert.ok(!acquisitions.getAttempt(1));
+    }
+  }));

@@ -299,6 +299,8 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
 // A range across installments is not a season offset. Only consider a whole,
 // distinct named folder at the end of a gapless manifest. Its name must also
 // survive in each basename, since that is all the importer may receive.
+export const absoluteFolderLabel=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+\((\d{1,4})-(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/u;
+
 export async function planCaptionedSeason({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
   offlineCache,maxElapsedMs,releaseQueries,readRelatedTitles,loadDetail,today=new Date().toISOString().slice(0,10)}) {
   const key=s=>words(s)??'';
@@ -335,7 +337,7 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
       catalogueCaption:true,completeSeason:true});
     return plan.state==='planned_targets'?{...plan,localSeason:season}:plan;
   }
-  const label=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+\((\d{1,4})-(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/u.exec(releaseTitle);
+  const label=absoluteFolderLabel.exec(releaseTitle);
   if(request.kind!=='series'||detail.kind!=='series'||!label || competingTag(label[1]) || request.monitorFuture ||
      !isCompleteAniDbDetail(detail,request.anidbId)||
      related?.state!=='related_titles'||related.anidbId!==request.anidbId||

@@ -1,7 +1,7 @@
 import { selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
-import {continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
+import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
 import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-subtitle-names.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import { MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -37,7 +37,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   today,
   readRelatedTitles, readStoryRelations,
   readVideoExtensions, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
-  verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
+  coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
@@ -215,7 +215,15 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   }
   const shortExtra = request.linkedExtraWork || ['OVA', 'OAD', 'ONA', 'Special', 'TV Special'].includes(detail.format);
   const sharedExtraName = shortExtra && hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
-  const captionPlan=!requireRegistered && !shortTarget ? await captionedInstallment({readRelatedTitles,loadDetail,today:today?.(),releaseQueries,aliases,maxElapsedMs:maxFilenamePreviewMs,request:request,detail,
+  // Scope the selected dates to uncovered regulars only on a broad arc
+  // pack. The planner still validates every sibling, path and roster row.
+  const range=coveredFolderEpisodeIds.length && absoluteFolderLabel.exec(candidate.title);
+  const captionRequest=range && !request.monitorFuture && ['TV','TV Series'].includes(detail.format) &&
+    Number.isSafeInteger(detail.episodeCount) && +range[4]-range[3]+1>detail.episodeCount &&
+    request.episodeIds.every(id=>detail.episodes.some(e=>e.type==='Episode' && e.id===id))
+    ? {...request,episodeIds:request.episodeIds.filter(id=>!coveredFolderEpisodeIds.includes(id))}
+    : request;
+  const captionPlan=!requireRegistered && !shortTarget ? await captionedInstallment({readRelatedTitles,loadDetail,today:today?.(),releaseQueries,aliases,maxElapsedMs:maxFilenamePreviewMs,request:captionRequest,detail,
     releaseTitle:candidate.title,files:prepared.files,related,offlineLookup,offlineCache:offlineCache??=new Map()}) : null;
   if(captionPlan?.state==='held')return captionPlan;
   const mixedCoordinates = hasSeasonPartitionCoordinates({ request, detail, files: prepared.files });
