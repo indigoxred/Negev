@@ -484,7 +484,7 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
  const show=await opts.loadDetail();
  const seasonTwo=files.map(f=>({...f,name:f.name.replace('S01E','S02E')}));
  const second={...candidate,title:candidate.title.replace('Season 01','Season 02')};
- for(const alias of ['A Different Show Season Two','First Season','Season Two','An Unrelated Second Season']){
+ for(const alias of ['A Different Show Season Two','First Season','Season Two','An Unrelated Second Season',other+' (Season 2: Final)',other+' [Season 2)',other+' (First Season Finale)']){
    assert.equal(catalogueSeasonHints(show,aliases,{aliases:()=>[alias]}).size,0);
  }
  for(const pair of [['Second Season','Season III'],['Third Season','Season II']]){
@@ -503,7 +503,7 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
    await pack.start({loadDetail:input.loadDetail,releaseQueries:source,readRelatedTitles:input.readRelatedTitles,offlineLookup:abstain});
    return [preview.state,pack.state.starts];
  };
- for(const marker of ['Second Season','Season Two','Season II','Season 2 [2026]','(Season 2)']){
+ for(const marker of ['Second Season','Season Two','Season II','Season 2 [2026]','(Season 2)','(2nd Season)','[2nd Season]','(S02)','[S2]']){
    assert.deepEqual(await gate(other+' '+marker,candidate,files),['held',0],marker);
    assert.deepEqual(await gate(other+' '+marker,second,seasonTwo),['preflight',1],marker);
  }

@@ -247,12 +247,11 @@ export function catalogueSeasonHints(detail,aliases,source) {
   const hints=new Set();
   for(const raw of [...names,...(source?.aliases?.(detail.anidbId)??[])]){
     if(typeof raw!=='string')continue;
-    const name=clean(raw);
+    const original=clean(raw);
+    const name=original.replace(/\s+(?:\(([^()[\]]+)\)|\[([^()[\]]+)\])$/,(_,round,square)=>' '+(round??square).trim());
     const m=/^(.+?)[ ._-]+(?:(?:season[ ._-]*|s)0?([1-9]\d?)|([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season)$/.exec(name);
-    if(m&&(names.includes(raw)||bases.has(stem(m[1]))))hints.add(Number(m[2]??m[3]));
-    const wrapped=/^(.+?)\s+(?:\(season\s*0?([1-9]\d?)\)|\[season\s*0?([1-9]\d?)\])$/.exec(name);
-    if(wrapped&&bases.has(stem(wrapped[1])))hints.add(Number(wrapped[2]??wrapped[3]));
-    const marker=namedSeason(name);
+    if(m&&((name===original&&names.includes(raw))||bases.has(stem(m[1]))))hints.add(Number(m[2]??m[3]));
+    const marker=/[()[\]]$/.test(name)?null:namedSeason(name);
     if(marker && bases.has(stem(marker.stem)))hints.add(marker.season);
   }
   return hints;
