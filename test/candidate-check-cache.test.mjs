@@ -520,3 +520,38 @@ test('cached turns preserve the last fresh diagnostic per hold without displacin
    }finally{db.close()}
  }finally{await rm(dir,{recursive:true,force:true})}
 });
+
+test('old ambiguity reopens only for eligible named first-season single captions',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-ambiguity-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'checks.sqlite');
+ const cases=[
+  ['Example S01E02',true],['Example S01E1 [720p]',true],
+  ['Example S01E002 [1080p WEB-DL]',true],['Example S01E02 [2160p]',true],
+  ['Example S01E00'],['Example S01E01 S01E02'],['Example Complete S01E02'],
+  ['Example S02E02'],['Example S01E02-E04'],['Example S01E02 [S02]'],
+  ['Example S01E02 [1080p] [Batch]'],['[Group] Example S01E02'],['Example - 02'],
+  ['Example S01E02',false,{monitorFuture:true}],['Example S01E02',false,{kind:'movie'}],
+  ['Example S01E02',false,{episodeIds:[1001]}],['Example S01E02',false,{},'no_requested_video'],
+  ['Example S01E02',false,{},'release_title_mismatch']
+ ].map(([title,miss=false,scope={},reason='ambiguous_or_unrequested_video'],i)=>({
+  input:{request:{...request,episodeIds:[1001,1002],title:'Example',monitorFuture:false,...scope},
+   candidate:{...candidate,guid:'upgrade-'+i,title}},result:{state:'held',reason},miss
+ }));
+ let cache=openCandidateCheckCache(file,{now:()=>100});
+ for(const {input,result} of cases)cache.put({...input,result});
+ cache.close();
+ const db=new DatabaseSync(file);
+ db.exec("UPDATE acquisition_candidate_checks SET result_json=json_set(result_json,'$._packSubsetRevision','trusted-special-directory-v7-tagged-title') WHERE json_extract(result_json,'$.reason')='ambiguous_or_unrequested_video'");
+ db.close();
+ cache=openCandidateCheckCache(file,{now:()=>101});
+ try{
+  for(const {input,result,miss} of cases){
+   assert.deepEqual(cache.get(input),miss?null:result,input.candidate.guid);
+   if(miss)cache.put({...input,result});
+  }
+ }finally{cache.close();}
+ cache=openCandidateCheckCache(file,{now:()=>102});
+ try{for(const {input,result} of cases)assert.deepEqual(cache.get(input),result);}
+ finally{cache.close();}
+});

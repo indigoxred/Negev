@@ -159,6 +159,11 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
   });
 }
 
+const registrySingleCaption = /^[^[\]]+ s01e\d{1,3}(?: \[(?:720p|1080p|2160p)(?: WEB-DL)?\])?$/i;
+
+export const allowsRegistrySingleCaption = title =>
+  typeof title === 'string' && registrySingleCaption.test(title) && singleCoordinate(title)?.episode > 0;
+
 // A fully named unnumbered single may nominate one registry check.
 // Undefined means another mapping, null means the shape lost its evidence.
 export function unnumberedRegistryTarget(request, detail, related, title, files) {
@@ -169,7 +174,7 @@ export function unnumberedRegistryTarget(request, detail, related, title, files)
   if (!member || !listing) return;
   if (!isCompleteAniDbDetail(detail,request.anidbId)) return null;
   // Do not let a second coordinate or an installment tag hide in the quality field.
-  if (!/^[^[\]]+ s01e\d{1,3}(?: \[(?:720p|1080p|2160p)(?: WEB-DL)?\])?$/i.test(title)) return null;
+  if (!registrySingleCaption.test(title)) return null;
   if (!['TV','TV Series'].includes(detail.format) || detail.episodes.some(e=>
       e.type==='Special' && request.episodeIds.includes(e.id))) return;
   if (!singleCoordinate(title) || related?.state!=='related_titles' || related.anidbId!==detail.anidbId ||
