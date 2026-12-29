@@ -2290,3 +2290,23 @@ for(const change of ['alias','reciprocal','canonical'])test('fresh '+change+' ti
     assert.doesNotMatch(stored[0].result_json,/Different Work|Elsewhere/);
   }finally{db.close()}
 });
+
+for(const closed of [false,true])test('a finished watch can skip a confirmed owned single only while its claim is current, closed='+closed,async()=>{
+ let active=true;
+ const reads=[];
+ const entry={...candidate(1),title:'[Team] Example - 01 [1080p]',seeders:10};
+ const process=createAcquisitionRequestProcessor({
+   readRequest:()=>({...request,monitorFuture:true,watchClosed:closed}),
+   requireReleasePolicy:true,adaptive:true,
+   readPublicCoverage:async()=>({availableEpisodeIds:[1001],verifiedTargets:1,targetCount:2}),
+   discoveryScope:(_,ids)=>({owned:ids.filter(id=>active&&id===1001)}),
+   discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'completed',items:[entry]}),
+   previewCandidate:async({isOwnedSingle})=>{
+     const owned=isOwnedSingle?.(1001);
+     active=false;
+     reads.push([owned,isOwnedSingle?.(1001),isOwnedSingle?.(1002)]);
+     return {state:'held',reason:'ambiguous_or_unrequested_video'};
+   },loadDetail:async()=>detail,submitCandidate:async()=>assert.fail()});
+ await process({requestId:4});
+ assert.deepEqual(reads,closed?[[true,false,false]]:[[undefined,undefined,undefined]]);
+});
