@@ -89,8 +89,7 @@ export function createShokoEventConsumer({ refreshFile, onDeleted, onFileEvent,
     return { state: 'resolved' };
   };
 
-  const flagUnresolvedEvent = (fileId) => {
-    const fullBefore = fullReconciliationNeeded;
+  const flagUnresolvedEvent = (fileId, fullBefore = fullReconciliationNeeded) => {
     bumpGeneration();
     reconciliationNeeded = true;
     fullReconciliationNeeded = true;
@@ -195,6 +194,7 @@ export function createShokoEventConsumer({ refreshFile, onDeleted, onFileEvent,
       }
       if (inFlight === fileId) superseded = true;
       if (target === 'file:deleted') {
+        const fullBefore = fullReconciliationNeeded;
         reconciliationNeeded = true;
         fullReconciliationNeeded = true;
         pendingOnlyDebt = false;
@@ -203,11 +203,11 @@ export function createShokoEventConsumer({ refreshFile, onDeleted, onFileEvent,
             // A lingering GET for a deleted ID is not evidence of a reimport.
             pending.delete(fileId);
             resolutions.delete(fileId);
-            flagUnresolvedEvent(fileId);
+            flagUnresolvedEvent(fileId, fullBefore);
             return { state: 'queued', fileId };
           }
         }
-        catch { flagUnresolvedEvent(fileId); }
+        catch { flagUnresolvedEvent(fileId, fullBefore); }
       } else {
         try { onFileEvent?.(fileId); }
         catch { flagUnresolvedEvent(fileId); }
