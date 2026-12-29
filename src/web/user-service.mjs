@@ -670,11 +670,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readRequest: readSelectionRequest,
       loadDetail: withSavedEpisodeEdition(loadCurrentDetail), readEpisode: readCurrentEpisode,
       releaseQueries,
-      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit = 25 }) => pacedListings({
+      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit = 25 }) => pacedListings({
         baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
         indexerIds: prowlarr.indexerIds,
         trustedIndexerIds: prowlarr.trustedIndexerIds ?? [],
-        includeProxyUrl: true, query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, limit, extended:limit>50, fetchImpl }),
+        includeProxyUrl: true, query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit, extended:limit>50, fetchImpl }),
     }) : undefined;
     // Preview, submission, and start must use identical relation evidence.
     // Shoko may not know an unowned season yet, while the AniDB archive does.

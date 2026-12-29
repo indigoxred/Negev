@@ -913,3 +913,28 @@ test('both caps keep alternate leads without inferring an offset behind '+prefix
  for(const l of leads)assert.ok(result.items.some(i=>i.guid===l.guid),l.title);
  const n=calls;await discover(args);assert.equal(calls,n);
 });
+
+test('Auto preserves bounded redacted evidence of the last discovery stage for each listing',async()=>{
+ const {createHash}=await import('node:crypto');
+ const key=item=>parseInt(createHash('sha256').update(JSON.stringify([item.indexerId,item.guid])).digest('hex').slice(0,12),16);
+ const episodes=Array.from({length:14},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const pool=Array.from({length:105},(_,i)=>({indexerId:7,guid:'private-token-'+i,
+   title:'[Team'+i+'] Northern Skies (329-341) [1080p]',seeders:120-i,protocol:'torrent',size:1000}));
+ for(const parts of [1,3]){
+   let calls=0;const receipts=[];
+   const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:[1013,1014],monitorFuture:false}),
+     loadDetail:async()=>({...detail,title:'Northern Skies',episodes,total:14,episodeCount:14,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+     releaseQueries:()=>['Northern Skies','Other Skies'],pause:async()=>{},today:()=> '2026-12-28',
+     recordDecision:d=>{if(d.stage==='window')receipts.push(d)},
+     searchReleases:input=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',indexerIds:[7],...input,
+       fetchImpl:async()=>{const slot=calls++%parts;return Response.json(pool.filter((_,i)=>i%parts===slot))}})});
+   const found=await discover({requestId:12,sweepTargets:[1013,1014]});
+   assert.equal(found.items.length,50);
+   assert.equal(receipts.length,1);
+   const {details}=receipts[0];
+   assert.deepEqual(details.slice(0,5),[0,parts===1?55:0,0,parts===3?55:0,50]);
+   assert.deepEqual(new Set(details.slice(5)),new Set(pool.map(key)));
+   assert.deepEqual(details.slice(-50),found.items.map(key));
+   assert.doesNotMatch(JSON.stringify(receipts),/token|Northern|http/);
+ }
+});

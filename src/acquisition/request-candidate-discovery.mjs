@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
 import {releaseFacts} from '../web/public/release-choice-fields.mjs';
@@ -254,6 +255,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const buckets = [];
     const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
+    // Same digest as candidate decisions. Never used to deduplicate or select.
+    const windowKey=automaticPacks && !request.preview && recordDecision ? item=>
+      createHash('sha256').update(JSON.stringify([item.indexerId,item.guid])).digest().readUIntBE(0,6) : null;
+    const firstCut=new Set(),passed=new Set();
+    let clipped=false;
     let successful = 0;
     let oldestQueryMs = Infinity;
     const failedQueries = [];
@@ -312,7 +318,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         else {
           if (index > 0) await pause(1_000);
           queriedMs = now();
-          result = await searchReleases({ query,
+          result = await searchReleases({ query, ...(windowKey?{windowKey}:{}),
             ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
             ...(preference?.strict?{subscription:preference}:{}),
             ...(interactive || extendedWindow ? { limit: searchLimit } : {}),
@@ -340,6 +346,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       reportQuery(query, 'candidates', [searchLimit, result.items.length, Number(Boolean(cached))]);
       successful++;
+      if(windowKey){
+        if(result.cut?.truncated)clipped=true;
+        for(const key of result.cut?.keys??[])firstCut.add(key);
+        for(const item of result.items)passed.add(windowKey(item));
+      }
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
@@ -539,6 +550,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
       reportSearch('release_search_incomplete', 0);
       return held('release_search_incomplete');
+    }
+    if(windowKey){
+      try{
+        const visible=items.slice(resultOffset,resultOffset+50).map(windowKey);
+        const matched=new Set([...bestByCandidate.values()].map(windowKey));
+        const groups=[[...firstCut].filter(k=>!passed.has(k)),[...passed].filter(k=>!matched.has(k)),
+          [...matched].filter(k=>!visible.includes(k)),visible];
+        // One receipt per assembled window. Preserve the selected page first,
+        // expose count truncation, and never infer absence from a partial read.
+        const lengths=groups.map(g=>g.length);
+        const keys=groups.flat().slice(-256);
+        recordDecision({requestId,stage:'window',outcome:'season_candidates',
+          details:[Number(clipped||failedQueries.length>0||lengths.reduce((a,b)=>a+b,0)>256),...lengths,...keys]});
+      }catch{ /* Diagnostics cannot change search results. */ }
     }
     reportSearch(failedQueries.length ? 'release_search_incomplete' :
       items.length ? 'candidates' : 'bounded_empty', items.length);
