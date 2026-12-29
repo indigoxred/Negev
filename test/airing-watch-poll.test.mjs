@@ -259,3 +259,51 @@ test('an exact RSS follow-up bypasses only its metadata deadline and retains can
  const db=new DatabaseSync(dbPath);db.prepare('UPDATE requests SET cancelled_ms=10002 WHERE id=?').run(saved.requestId);db.close();const before=reads;await pollAiringWatches({...options,nowMs:10003,expectedEpisodeNumbers:[2]});assert.equal(reads,before);
  }finally{ledger.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('a complete undated empty watch waits for schedule without polling every hour or closing',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'negev-empty-watch-'));
+ const db=path.join(root,'requests.sqlite');
+ let ledger=openRequestLedger(db);
+ t.after(async()=>{ledger.close();await rm(root,{recursive:true,force:true})});
+ const {requestId}=ledger.submit({requesterId:1,requestKey:'future',nowMs:1,
+    intent:{state:'ready',kind:'series',anidbId:42,monitorFuture:true,episodeIds:[]}});
+ const today='2026-12-28',nowMs=10000;
+ const empty=details(42,{airDate:null,episodeCount:0,total:0,episodes:[],page:1,nextPage:null,title:'Future'});
+ const poll=(page,opts={})=>pollAiringWatches({ledger,today,nowMs,loadPage:async()=>page,...opts});
+ for(const bad of [{state:'busy'},{...empty,episodeCount:12},{...empty,airDate:'invalid'},{...empty,restricted:null}]){
+   await poll(bad);
+   assert.equal(ledger.listActiveAirings({nowMs}).length,1);
+ }
+ const {loadAniDbDetail}=await import('../src/catalogue/shoko-detail.mjs');
+ const {createFastDetailReader}=await import('../src/catalogue/fast-detail-reader.mjs');
+ let reads=0,archive=0;
+ const loadPage=createFastDetailReader({prefer:'shoko',fallbackOnExplicitMissing:true,
+   archive:async()=>{archive++;return {...empty,airDate:'2027'}},
+   shoko:input=>loadAniDbDetail({...input,baseUrl:'http://fixture.invalid',apiKey:'test',
+     fetchImpl:async url=>{
+       reads++;
+       return Response.json(new URL(url).pathname.endsWith('/Episode')?{List:[],Total:0}:
+         {ID:42,Type:'TVSeries',Title:'Future',EpisodeCount:0,AirDate:null,EndDate:null,Restricted:false});
+     }})});
+ const result=await poll(empty,{loadPage});
+ assert.equal(reads,2);assert.equal(archive,0);
+ assert.equal(result.results[0].reason,'release_state_unknown');
+ ledger.close();ledger=openRequestLedger(db);
+ assert.deepEqual(ledger.getRequest(requestId).episodeIds,[]);
+ assert.equal(ledger.listActiveAirings({nowMs:nowMs+86400000-1}).length,0);
+ assert.equal(ledger.listActiveAirings({nowMs:nowMs+86400000}).length,1);
+ assert.equal(ledger.listActiveAirings({nowMs,requestId}).length,1);
+ const exact=await poll(empty,{requestId,expectedEpisodeNumbers:[1]});
+ assert.equal(exact.results[0].reason,'episode_metadata_pending');
+ assert.equal(ledger.getRequest(requestId).episodeIds.length,0);
+ const control={requesterId:1,requestId,today};
+ assert.equal(ledger.setMonitoring({...control,revision:0,action:'pause'}).state,'paused');
+ assert.equal(ledger.listActiveAirings({nowMs,requestId}).length,0);
+ assert.equal(ledger.setMonitoring({...control,revision:1,action:'catch-up'}).state,'watching');
+ assert.equal(ledger.listActiveAirings({nowMs}).length,1);
+ const episode={id:301,title:'First',type:'Episode',number:1,airDate:today};
+ await poll({...empty,airDate:today,total:1,episodeCount:12,episodes:[episode]},{requestId,expectedEpisodeNumbers:[1]});
+ assert.deepEqual(ledger.getRequest(requestId).episodeIds,[301]);
+ await poll(empty,{nowMs:nowMs+3600000});
+ assert.equal(ledger.listActiveAirings({nowMs:nowMs+3600000}).length,1);
+});

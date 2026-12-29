@@ -427,15 +427,19 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       return rows.map((row) => ({
         requestId: row.id, anidbId: row.anidb_id, requesterId: row.requester_id }));
     },
-    recordAiringTiming({ requestId, nextMetadataMs, feedIntervalMs,
+    recordAiringTiming({ requestId, nextMetadataMs, feedIntervalMs, emptyWatchRevision,
       nowMs = Date.now() } = {}) {
       if (![requestId, nextMetadataMs, feedIntervalMs, nowMs].every((value) =>
         Number.isSafeInteger(value) && value >= 0) || requestId < 1 ||
         feedIntervalMs < 3_600_000 || feedIntervalMs > 86_400_000 ||
         nextMetadataMs < nowMs) throw new TypeError('Invalid Airing timing');
-      return transact(() => recordWatchTiming.run(requestId,
-        nextMetadataMs, feedIntervalMs, nowMs, nowMs).changes === 1
-        ? { state: 'recorded' } : held('watch_timing_unavailable'));
+      return transact(() => {
+        if(emptyWatchRevision!==undefined && (!exactActiveAiring.get(requestId) ||
+            this.monitoring(requestId).revision!==emptyWatchRevision || findLinks.get(requestId)))
+          return held('watch_changed');
+        return recordWatchTiming.run(requestId,nextMetadataMs,feedIntervalMs,nowMs,nowMs).changes === 1
+          ? { state: 'recorded' } : held('watch_timing_unavailable');
+      });
     },
     // The original submission episode_key is immutable for idempotency.
     // Later aired episodes are appended as shared targets in one transaction.
@@ -466,6 +470,9 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         const paused=action==='pause';
         db.prepare('INSERT OR REPLACE INTO request_monitoring VALUES(?,?,?,?)')
           .run(requestId,Number(paused),revision+1,paused?prior.cutoff:action==='resume'?today:null);
+        // Revisit the owner's scope on the next ordinary page, even when
+        // the previous empty schedule had a distant metadata deadline.
+        if(!paused)db.prepare('UPDATE rss_watch_timing SET next_metadata_ms=0 WHERE request_id=?').run(requestId);
         return {state:paused?'paused':'watching'};
       });
     },

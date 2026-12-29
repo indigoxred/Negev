@@ -2178,3 +2178,30 @@ test('a bare trailing number still permits checking a previously proven owned si
  await process({requestId:4});
  assert.deepEqual(calls,[[true,false]]);
 });
+
+for(const pack of [false,true])test('verified mirrors leave an equal distinct offer inside the Auto preview budget, pack='+pack,async()=>{
+ const {chooseReleaseProposal}=await import('../src/acquisition/release-selection.mjs');
+ for(const mode of ['distinct','absent','misleading','first failed','lower supply','same']){
+   const a='a'.repeat(40), b='b'.repeat(40);
+   const options=Array.from({length:9},(_,i)=>({
+     candidate:{...candidate(i+1),title:'[Team'+i+'] Example '+(pack?'Complete':'- 01')+' [1080p]',
+       seeders:i===8&&mode==='lower supply'?9:10,...(mode==='absent'?{}:{infoHash:i===8&&mode!=='same'?b:a})},
+     preview:{...preflight,completeSeason:pack,identityTitle:'Example',torrentHash:i===8?b:mode==='misleading'?'c'.repeat(40):a,
+       shokoPreview:i===8?'exact':'uncertain',files:[{...preflight.files[0],name:i===8?'Example S01E01.mkv':'S01E01.mkv'}]}}));
+   const seen=[];let chosen;
+   const process=createAcquisitionRequestProcessor({
+     readRequest:()=>({...request,episodeIds:[1001]}),requireReleasePolicy:true,preferRegisteredCorrespondence:true,preferShokoPreview:true,
+     discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,items:options.map(x=>x.candidate)}),
+     previewCandidate:async({candidate:c})=>{
+       seen.push(c.guid);
+       if(mode==='first failed'&&seen.length===1)return {state:'held',reason:'release_title_mismatch'};
+       return options.find(x=>x.candidate.guid===c.guid).preview;
+     },loadDetail:async()=>detail,submitCandidate:async({candidate:c})=>{chosen=c.guid;return {state:'stopped_observed',attemptId:11}}});
+   assertAttempt(await process({requestId:4}),11);
+   assert.ok(seen.length<=3);
+   if(['distinct','first failed'].includes(mode)){
+      assert.equal(chosen,chooseReleaseProposal(options).selection.candidate.guid,mode);
+      if(mode==='first failed')assert.equal(seen[1],'candidate-2');
+   }else assert.deepEqual(seen,['candidate-1','candidate-2','candidate-3'],mode);
+ }
+});

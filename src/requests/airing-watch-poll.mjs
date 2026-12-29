@@ -49,6 +49,7 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
   }) : loadDetail;
   let reads = 0;
   for (const watch of watches) {
+    const revision=ledger.monitoring?.(watch.requestId)?.revision;
     const paused = () => ledger.monitoring?.(watch.requestId)?.paused === 1;
     let detail;
     if (detailCache.has(watch.anidbId)) detail = detailCache.get(watch.anidbId);
@@ -110,6 +111,17 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
       airDate: detail.airDate, endDate: detail.endDate,
       episodeCount: detail.episodeCount, episodes: detail.episodes });
     if (!['airing', 'upcoming', 'completed'].includes(release.state)) {
+      // A complete zero-count schedule can legitimately have no dates.
+      // Pace only the next routine read. No target or release state is inferred.
+      if(requestId===null && Number.isSafeInteger(revision) && detail.total===0 &&
+          detail.episodeCount===0 && detail.airDate===null && detail.endDate===null &&
+          typeof ledger.recordAiringTiming==='function'){
+        const cadence=airingCheckCadence({today,state:'upcoming',airDate:null});
+        try{
+          ledger.recordAiringTiming({requestId:watch.requestId,nowMs,emptyWatchRevision:revision,
+            nextMetadataMs:nowMs+cadence.metadataMs,feedIntervalMs:cadence.feedMs});
+        }catch{ /* Keep the unknown hold and current deadline on failure. */ }
+      }
       results.push({ ...watch, ...held('release_state_unknown') });
       continue;
     }
