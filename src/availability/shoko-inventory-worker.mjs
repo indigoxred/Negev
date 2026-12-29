@@ -226,12 +226,14 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     }
     return updated;
   };
+  // Other metadata reads must still respect the quiet period, but they
+  // cannot stand in for a dedicated turn once both ages are eligible.
   const oldestProvisional = db.prepare(`SELECT f.file_id AS fileId,
     f.observed_ms AS observedMs FROM shoko_inventory_files f
     LEFT JOIN shoko_provisional_rechecks r ON r.file_id=f.file_id
     WHERE f.state='provisional' AND f.observed_ms<=?
       AND (r.last_attempt_ms IS NULL OR r.last_attempt_ms<=?)
-    ORDER BY MAX(f.observed_ms,COALESCE(r.last_attempt_ms,0)),f.file_id LIMIT 1`);
+    ORDER BY COALESCE(r.last_attempt_ms,0),f.observed_ms,f.file_id LIMIT 1`);
   const saveProvisionalAttempt = db.prepare(`INSERT INTO shoko_provisional_rechecks
     (file_id,last_attempt_ms) VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET
     last_attempt_ms=MAX(last_attempt_ms,excluded.last_attempt_ms)`);

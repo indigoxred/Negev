@@ -51,8 +51,10 @@ test('oldest provisional file is offered for a paced recognition recheck', async
     ledger.recordProvisionalRecheck({ fileId: 10, attemptedMs: 260 });
     assert.equal(ledger.getOldestProvisionalFile({ beforeMs: 200 }), null);
     ledger.recordFileObservation({ item: { ...provisional, fileId: 11 }, observedMs: 300 });
-    assert.deepEqual(ledger.getOldestProvisionalFile({ beforeMs: 400 }),
+    assert.deepEqual(ledger.getOldestProvisionalFile({ beforeMs: 299 }),
       { fileId: 10, observedMs: 200 });
+    assert.deepEqual(ledger.getOldestProvisionalFile({ beforeMs: 400 }),
+      { fileId: 11, observedMs: 300 });
     ledger.recordFileObservation({ item: { ...linked, fileId: 10 }, observedMs: 500 });
     ledger.recordFileObservation({ item: { ...linked, fileId: 11 }, observedMs: 500 });
     assert.equal(ledger.getOldestProvisionalFile({ beforeMs: 1_000 }), null);
@@ -963,5 +965,53 @@ test('restart nominates recent delivered reassociations only, despite continuall
     assert.equal(ledger.getFile(50000).state,'linked');
     assert.equal(ledger.getCompletedPass(1),null);
     assert.ok(ledger.getFile(16026));
+  }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('secondary inventory observations do not monopolize dedicated provisional turns after restart',async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-provisional-fair-'));
+  const db=path.join(dir,'inventory.sqlite');
+  let ledger=openShokoInventoryLedger(db);
+  const observe=(id,at)=>ledger.recordFileObservation({item:{...provisional,fileId:id},observedMs:at});
+  try{
+    for(let i=1;i<=20;i++){
+      observe(i,100+i);
+      ledger.recordProvisionalRecheck({fileId:i,attemptedMs:1000+i});
+    }
+    const granted=new Set();
+    for(let tick=0;tick<40;tick++){
+      if(tick===11){ledger.close();ledger=openShokoInventoryLedger(db);}
+      const now=1000000+tick*120000;
+      // Every file has the same ten-minute secondary cadence at distinct phases.
+      for(let i=1;i<=20;i++)if((i+tick)%5===0)observe(i,now-1);
+      const candidate=ledger.getOldestProvisionalFile({beforeMs:now-300000});
+      assert.ok(candidate);
+      assert.ok(candidate.observedMs<=now-300000);
+      granted.add(candidate.fileId);
+      ledger.recordProvisionalRecheck({fileId:candidate.fileId,attemptedMs:now});
+      observe(candidate.fileId,now+1);
+    }
+    assert.equal(granted.size,20);
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:100}),null);
+  }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('dedicated provisional order retains both age checks and forgets an old linked generation',async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-provisional-age-'));
+  const ledger=openShokoInventoryLedger(path.join(dir,'inventory.sqlite'));
+  try{
+    const observe=(item,time)=>ledger.recordFileObservation({item:{...item,fileId:10},observedMs:time});
+    observe(provisional,100);
+    ledger.recordProvisionalRecheck({fileId:10,attemptedMs:300});
+    ledger.recordProvisionalRecheck({fileId:10,attemptedMs:200});
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:299}),null);
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:300}).fileId,10);
+    observe(provisional,500);
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:499}),null);
+    observe(linked,600);
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:800}),null);
+    observe({...provisional,updated:'2026-11-01T01:00:00Z'},900);
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:899}),null);
+    assert.equal(ledger.getOldestProvisionalFile({beforeMs:900}).fileId,10);
   }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
 });
