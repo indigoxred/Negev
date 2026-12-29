@@ -1397,3 +1397,55 @@ test('single coordinate veto requires two distinct local regular numbers and one
   assert.equal(check('Example S01E02','S01E01.mkv',[],[1002]),false);
   assert.equal(check('Example S01E02','S01E01.mkv',[],[1001,1002]),false);
 });
+
+for(const scenario of ['symbol','word','ordinary','late-rival','one','unverified','rival','suffix','season','year','changed']){
+ test('registered regular full title conjunction through reopened Start: '+scenario,async t=>{
+  const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
+  const series=scenario==='word'?'Sky Legend Blue and Red':'Sky Legend Blue & Red';
+  const stem=scenario==='word'?'Sky Legend Blue & Red':'Sky Legend Blue and Red';
+  const name=stem+(scenario==='suffix'?' Returns':scenario==='year'?' (2020)':'')+
+    (scenario==='season'?' S02E01.mkv':' S01E01.mkv');
+  const ids=scenario==='one'?[1001]:[1001,1002],title=series+' S01E01 [1080p WEB-DL]';
+  const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:false,
+    exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
+  x.state.clock=Date.UTC(2026,11,28);
+  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,
+    page:1,nextPage:null,total:ids.length,title:series,endDate:'2023-04-01',airDate:'2023-01-01',episodeCount:2,
+    episodes:ids.map((id,i)=>({id,number:i+1,type:'Episode',title:'Lesson',airDate:'2023-02-10'}))};
+  const request={id:x.requestId,title:series,anidbId:42,episodeIds:ids,status:'held',kind:'series',monitorFuture:false};
+  const id=1001,candidate=x.candidate,registered=scenario!=='unverified',pinned='A'.repeat(32);
+  const opts={readRequest:()=>request,loadDetail:async()=>detail,releaseQueries:async()=>[series],
+    readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:scenario==='rival'?
+      [{anidbId:41,title:stem,relation:'Prequel'}]:[]}),offlineLookup:async()=>({status:204})};
+  if(registered)opts.readRegisteredIdentity=async()=>pinned;
+  if(scenario==='ordinary')opts.offlineLookup=async()=>({status:200,release:{ProviderName:'Offline Importer',
+    IsCorrupted:false,OriginalFilename:name,ID:'offline://41-900',CrossReferences:[{AnidbAnimeID:41,
+      AnidbEpisodeID:900,PercentageStart:0,PercentageEnd:100}]}});
+  const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,registeredEpisodeIds:registered&&scenario!=='ordinary'?[id]:undefined,prepare:async()=>x.prepared});
+  if(scenario==='changed')opts.readRegisteredIdentity=async()=>'B'.repeat(32);
+    const result=await submitMissingCandidate({...opts,candidate,request,detail,expectedHash:x.hash,searchQuery:series,
+      episodeIds:[id],plannedFiles:[{name,size:100,episodeIds:[id],...(registered?{registeredEd2k:pinned}:{})}],ledger:x.ledger,publicLibraryIds:[102],
+      readEvidence:x.evidence,authorizeRequest:x.authorizeRequest,now:()=>x.state.clock,
+      prowlarr:{baseUrl:'http://prowlarr.internal:9696/',apiKey:'syntheticKey',indexerIds:[7],fetchImpl:async url=>
+        new URL(url).pathname.endsWith('/search')?Response.json([{...candidate,protocol:'torrent',
+          downloadUrl:'http://prowlarr.internal:9696/7/download?apikey=syntheticKey&link=abc123&file=abc'}]):
+          new Response(x.bytes,{headers:{'content-type':'application/x-bittorrent'}})},
+      qbittorrent:{saveRoot:x.saveRoot,hostPath:'/staging',baseUrl:'http://qbit.invalid/',sessionId:'syntheticSID',
+        fetchImpl:x.fetchImpl,verifyStagingRoot:x.verifyStagingRoot}});
+
+  if(['symbol','word','late-rival','one','ordinary'].includes(scenario)){
+    assert.deepEqual([preview.reason??preview.state,result.reason??result.state],['preflight','stopped_observed']);
+    x.useAttempt(result.attemptId);
+    x.reopen();
+    if(scenario==='late-rival')opts.readRelatedTitles=async()=>({state:'related_titles',anidbId:42,items:[{anidbId:41,title:stem,relation:'Prequel'}]});
+    const start=await x.start(opts);
+    if(scenario==='late-rival'){assert.equal(start.state,'held');assert.equal(x.state.starts,0);return;}
+    assert.equal(start.reason??start.state,'start_unknown');
+    assert.equal(x.state.starts,1);
+  }else{
+    if(scenario!=='changed')assert.equal(preview.state,'held');
+    assert.equal(result.state,'held');
+    assert.equal(x.state.adds,0);
+  }
+ });
+}
