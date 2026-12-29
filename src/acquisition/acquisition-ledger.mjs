@@ -2294,7 +2294,8 @@ export function openAcquisitionLedger(dbPath) {
     readAttemptReleaseTitle(attemptId) {
       if (!validId(attemptId)) throw new TypeError('Invalid attempt ID');
       const choice = db.prepare(`SELECT json_extract(selection_json,'$.candidate.title') AS title
-        FROM acquisition_release_choices WHERE attempt_id=?`).get(attemptId);
+        FROM acquisition_release_choices WHERE attempt_id=?
+        UNION ALL SELECT release_label FROM acquisition_release_labels WHERE attempt_id=? LIMIT 1`).get(attemptId,attemptId);
       return typeof choice?.title === 'string' && choice.title.length <= 500 ? choice.title : undefined;
     },
     getAttempt(attemptId) {
