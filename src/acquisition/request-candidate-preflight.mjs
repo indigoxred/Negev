@@ -1,4 +1,4 @@
-import { conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
+import { unnumberedRegistryTarget, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -311,7 +311,19 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const registeredScope = { ...request, episodeIds: request.episodeIds.filter(id =>
     !packOwned.includes(id) && !verifiedAvailableEpisodeIds.includes(id) &&
     (!exactEpisodeIds || exactEpisodeIds.includes(id))) };
+  // A complete season request must not lose an independently provable
+  // single merely because another regular episode remains outstanding.
+  const unnumbered = canProbeRegularPack && !regularPack && !matchRegistered &&
+    !packExtras?.length && !partitionHold && !partitionTitleHint && !shortTarget &&
+    !plannedPartition && !bonus.bonusFiles?.length && !bonus.skippedBonuses?.length &&
+    plan.reason==='ambiguous_or_unrequested_video' && verifiedIdentity &&
+    relatedResult?.state==='related_title_clear' &&
+    unnumberedRegistryTarget(request, detail, related, candidate.title, prepared.files);
+  const probeId=unnumbered && registeredScope.episodeIds.includes(unnumbered) &&
+    (candidate.targetEpisodeId===undefined || candidate.targetEpisodeId===unnumbered) ? unnumbered : undefined;
+  if(probeId) regularPack=true;
   const regularResidual = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
+    (!unnumbered || probeId!==undefined) &&
     verifiedIdentity && related?.state === 'related_titles' && registeredScope.episodeIds.length === 1 &&
     detail.episodes.some(episode => episode.id === registeredScope.episodeIds[0] && episode.type === 'Episode') &&
     (requireRegistered || plan.state !== 'planned_targets' ||
@@ -331,7 +343,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles ?? [], candidate.title).length > 0 ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
-      targetEpisodeId: hasBroadMatch ? undefined : candidate.targetEpisodeId, regularPack }) : null;
+      targetEpisodeId: probeId ?? (hasBroadMatch ? undefined : candidate.targetEpisodeId), regularPack }) : null;
   const registrationUnavailable = registration?.state === 'held' && registration.reason === 'provider_unavailable';
   if (registration?.state === 'held' && (!registrationUnavailable || requireRegistered ||
       regularResidual || plan.state !== 'planned_targets' ||
@@ -346,6 +358,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     return held(!canUseRegisteredPlan && relatedResult?.reason ? relatedResult.reason : 'provider_unavailable');
   }
   if (registered) {
+    const target=unnumberedRegistryTarget(request, detail, related, candidate.title, prepared.files);
+    if (target!==undefined && target!==registered.episodeIds[0]) return held('file_plan_mismatch');
     if (hasReleaseEditionConflict({ detail, trustedTitles: aliases, files: registered.plannedFiles })) {
       return { ...held('related_installment_mismatch'), ...(inspectedFiles ? { inspectedFiles } : {}) };
     }
