@@ -5,9 +5,12 @@ const SWEEP_LIMIT_MS = 15 * 60_000;
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
 const targetKey = ({ anidbId, kind, episodeId }) => `${anidbId}:${kind}:${episodeId}`;
 
+// Match the durable proof window, including after a backward clock adjustment.
+const currentAt = (saved, nowMs) => saved?.checkedMs <= nowMs && nowMs < saved.until;
+
 export function readAcquisitionAvailability({ target, cache, nowMs, readRevision, isWitnessCurrent }) {
   const saved = cache.get(targetKey(target));
-  if (saved?.state !== 'available' || !saved.proof || saved.until <= nowMs) return null;
+  if (saved?.state !== 'available' || !saved.proof || !currentAt(saved, nowMs)) return null;
   try {
     if (saved.revision !== readRevision(target) ||
         !isWitnessCurrent({ target, proof: saved.proof, version: saved.witnessVersion })) return null;
@@ -71,7 +74,7 @@ export async function verifyCachedPositiveCoverage({ request, cached,
       try { witnessStale = !isWitnessCurrent({target,proof:saved.proof,version:saved.witnessVersion}); }
       catch { witnessStale = true; }
     }
-    if (saved && saved.until > now() && saved.revision === revision && !witnessStale) {
+    if (currentAt(saved, now()) && saved.revision === revision && !witnessStale) {
       sweep.visited.set(id,revision);
       if (saved.state === 'available') confirmed.add(id);
       else if (saved.state !== 'absent') uncertain.add(id);
@@ -91,6 +94,7 @@ export async function verifyCachedPositiveCoverage({ request, cached,
   const worker = async () => {
     while (next < selected.length) {
       let { id, target, revision } = selected[next++];
+      const startedMs = now();
       const controller = new AbortController();
       let proof, witnessVersion;
       let timer;
@@ -135,6 +139,7 @@ export async function verifyCachedPositiveCoverage({ request, cached,
       finally { clearTimeout(timer); }
       sweep.visited.set(id,revision);
       const checkedMs = now();
+      if (checkedMs < startedMs) state = 'uncertain';
       cache.delete(keyFor(id));
       cache.set(keyFor(id), { state, revision, checkedMs, until: checkedMs +
         (state === 'available' ? 300_000 : state === 'absent' ? 10_000 : 5_000),
@@ -160,7 +165,7 @@ export async function verifyCachedPositiveCoverage({ request, cached,
       current = saved?.state === (positive ? 'available' : 'absent') &&
         saved.revision === sweep.visited.get(id) && saved.revision === readRevision(target) &&
         (!positive || !isWitnessCurrent || isWitnessCurrent({target,proof:saved.proof,version:saved.witnessVersion})) &&
-        saved.until > now();
+        currentAt(saved, now());
     } catch { /* Source changes remain uncertainty, never absence. */ }
     if (!current) { confirmed.delete(id); uncertain.add(id); }
   }

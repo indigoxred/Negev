@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { verifyCachedPositiveCoverage } from
+import { readAcquisitionAvailability, verifyCachedPositiveCoverage } from
   '../src/acquisition/verify-cached-positive-coverage.mjs';
 
 const request = { anidbId: 42, kind: 'series',
@@ -133,7 +133,7 @@ test('incomplete Shoko siblings permit exact public proof but never absence', as
  assert.deepEqual(result.uncertainEpisodeIds,[1001,1002]);
 });
 
-for(const state of ['available','absent'])for(const change of ['expiry','revision','eviction']){
+for(const state of ['available','absent'])for(const change of ['expiry','revision','eviction','clock reversal']){
  test('a sibling read cannot return stale '+state+' after '+change, async()=>{
   let clock=1000,revision=1;
   const cache=new Map();
@@ -142,6 +142,7 @@ for(const state of ['available','absent'])for(const change of ['expiry','revisio
     if(episodeId===1002){
      await new Promise(resolve=>setImmediate(resolve));
      if(change==='expiry')clock+=25;
+     if(change==='clock reversal')clock--;
      if(change==='revision')revision++;
      if(change==='eviction')cache.clear();
      return {state:'not_imported'};
@@ -155,8 +156,56 @@ for(const state of ['available','absent'])for(const change of ['expiry','revisio
   }
   const result=await verifyCachedPositiveCoverage({...options,request,cached});
   assert.deepEqual(result.availableEpisodeIds,[]);
-  assert.deepEqual(result.uncertainEpisodeIds,[1001]);
+  // The sibling itself also finished before its read started after reversal.
+  assert.deepEqual(result.uncertainEpisodeIds,change==='clock reversal'?[1001,1002]:[1001]);
   assert.equal(result.pendingEpisodeIds,undefined);
  });
 }
 
+
+for(const state of ['available','absent']){
+ test('a clock correction cannot extend '+state+' evidence into the past',async()=>{
+   const target={anidbId:42,kind:'series',episodeId:1001};
+   let clock=500000,reads=0;
+   const options={cache:new Map(),now:()=>clock,request:{...request,episodeIds:[1001]},
+     cached:{targetCount:1,verifiedTargets:1,availableEpisodeIds:[1001]},
+     readRevision:()=>1,readWitnessVersion:()=>1,isWitnessCurrent:()=>true,
+     readShoko:async()=>{
+       if(++reads>1)return {state:'unavailable'};
+       return state==='absent'?{state:'not_imported'}:{state:'ok',complete:true,files:[{fileId:9}]};
+     },
+     readPublic:async()=>({state:'available',proof:{fileId:9,presentation:'exact'}})};
+   const first=await verifyCachedPositiveCoverage(options);
+   assert.deepEqual(await verifyCachedPositiveCoverage(options),first);
+   const display=()=>readAcquisitionAvailability({...options,target,nowMs:clock});
+   assert.equal(display()?.state,state==='available'?'available':undefined);
+   assert.equal(reads,1);
+   clock--;
+   assert.equal(display(),null);
+   const after=await verifyCachedPositiveCoverage(options);
+   assert.deepEqual(after.availableEpisodeIds,[]);
+   assert.deepEqual(after.uncertainEpisodeIds,[1001]);
+   assert.equal(reads,2);
+   assert.deepEqual(await verifyCachedPositiveCoverage(options),after);
+   assert.equal(reads,2);
+ });
+}
+
+for(const state of ['available','not_imported','historical_gap']){
+ test('an observation finishing before it began is uncertain for '+state,async()=>{
+   let clock=500000;
+   const options={cache:new Map(),now:()=>clock,request:{...request,episodeIds:[1001]},
+     cached:{targetCount:1,verifiedTargets:1,availableEpisodeIds:[1001]},ownedEpisodeIds:[1001],
+     readRevision:()=>1,readWitnessVersion:()=>1,isWitnessCurrent:()=>true,
+     readShoko:async()=>{
+       clock--;
+       return state==='available'?{state:'ok',complete:true,files:[{fileId:9}]}:
+         {state,anidbId:42,episodeId:1001};
+     },
+     readPublic:async()=>({state:'available',proof:{fileId:9}})};
+   const result=await verifyCachedPositiveCoverage(options);
+   assert.deepEqual(result.availableEpisodeIds,[]);
+   assert.deepEqual(result.uncertainEpisodeIds,[1001]);
+   assert.equal(readAcquisitionAvailability({...options,target:{...request,episodeId:1001},nowMs:clock}),null);
+ });
+}
