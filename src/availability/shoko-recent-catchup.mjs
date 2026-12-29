@@ -74,7 +74,7 @@ export async function readShokoRecentPage({ baseUrl, apiKey, page = 1,
 // At most five data pages and two head checks per slice. Stable partial
 // slices journal positive IDs plus their frontier without moving the watermark.
 export async function scanShokoRecentSince({ readPage, since,
-  pageSize = 100, maxPages = 5, continuation = null } = {}) {
+  pageSize = 100, maxPages = 5, includeTimes = false, continuation = null } = {}) {
   if (typeof readPage !== 'function' || !validCursor(since) ||
       !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
       !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 5) {
@@ -87,6 +87,7 @@ export async function scanShokoRecentSince({ readPage, since,
   const startPage = continuation?.page ?? 1;
   const seen = new Set();
   const found = [];
+  const importedNs = {};
   let headUnavailable = false;
   const pageFrom = async (page) => {
     try { return await readPage({ page, pageSize }); }
@@ -106,7 +107,7 @@ export async function scanShokoRecentSince({ readPage, since,
       !Number.isSafeInteger(startPage) || startPage < 2 ||
       !validCursor(previous) || !validCursor(newest) || !Array.isArray(firstHead) ||
       !await verifyHead())) return { ...held('recent_head_changed'), restart: !headUnavailable };
-  const complete = (fileIds) => ({ state: 'complete', fileIds, newest,
+  const complete = (fileIds) => ({ state: 'complete', fileIds, newest, ...(includeTimes?{importedNs}:{}),
     ...(continuation ? { since, resumed: true } : {}) });
   for (let page = startPage; page < startPage + maxPages; page++) {
     const result = await pageFrom(page);
@@ -139,6 +140,7 @@ export async function scanShokoRecentSince({ readPage, since,
         return complete(found.reverse());
       }
       found.push(item.fileId);
+      if(includeTimes)importedNs[item.fileId]=item.importedNs;
     }
     if (page * pageSize >= total) {
       if (!await verifyHead()) return held('recent_head_changed');
@@ -146,7 +148,7 @@ export async function scanShokoRecentSince({ readPage, since,
     }
   }
   if (!await verifyHead()) return { ...held('recent_head_changed'), restart: !headUnavailable };
-  return { state: 'continuing', fileIds: found.reverse(), newest, since,
+  return { state: 'continuing', fileIds: found.reverse(), newest, since, ...(includeTimes?{importedNs}:{}),
     continuation: { total, head: firstHead, previous, newest, since,
       page: startPage + maxPages } };
 }

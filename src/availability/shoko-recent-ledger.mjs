@@ -18,6 +18,18 @@ const compare = (left, right) => {
 // Recent imports are positive IDs awaiting exact Shoko rechecks. The cursor
 // and pending queue share one SQLite transaction: no caught-up file is lost
 // if the process stops between the two writes.
+function validImportTimes(batch, since) {
+  if (batch.importedNs===undefined) return true;
+  if (!batch.importedNs || typeof batch.importedNs!=='object') return false;
+  let prior=since;
+  for(const fileId of batch.fileIds){
+    const item={fileId,importedNs:batch.importedNs[fileId]};
+    if(!validCursor(item) || compare(item,prior)<=0 || compare(item,batch.newest)>0)return false;
+    prior=item;
+  }
+  return !batch.fileIds.includes(batch.newest.fileId) || compare(prior,batch.newest)===0;
+}
+
 export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
   if (typeof dbPath !== 'string' || !dbPath || dbPath === ':memory:' ||
       !Number.isSafeInteger(maxPending) || maxPending < 1 || maxPending > 32_768) {
@@ -36,6 +48,8 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
       file_id INTEGER NOT NULL UNIQUE CHECK(file_id>0),
       retry_after_ms INTEGER NOT NULL DEFAULT 0 CHECK(retry_after_ms>=0)
     ) STRICT`);
+    if(!db.prepare("PRAGMA table_info(shoko_recent_pending)").all().some(col=>col.name==='imported_ns'))
+      db.exec('ALTER TABLE shoko_recent_pending ADD COLUMN imported_ns TEXT');
     db.exec(`CREATE TABLE IF NOT EXISTS shoko_recent_drain_state (
       id INTEGER PRIMARY KEY CHECK(id=1),
       prefer_retry INTEGER NOT NULL CHECK(prefer_retry IN (0,1))
@@ -69,17 +83,29 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
   const countPending = db.prepare('SELECT COUNT(*) AS total FROM shoko_recent_pending');
   const insertPending = db.prepare(`INSERT OR IGNORE INTO shoko_recent_pending(file_id)
     VALUES (?)`);
-  const nextFresh = db.prepare(`SELECT file_id AS fileId FROM shoko_recent_pending
+  const nextFresh = db.prepare(`SELECT file_id AS fileId,seq FROM shoko_recent_pending
     WHERE retry_after_ms=0 ORDER BY seq LIMIT 1`);
-  const nextRetry = db.prepare(`SELECT file_id AS fileId FROM shoko_recent_pending
+  const nextRetry = db.prepare(`SELECT file_id AS fileId,seq FROM shoko_recent_pending
     WHERE retry_after_ms>0 AND retry_after_ms<=? ORDER BY retry_after_ms,seq LIMIT 1`);
   const drainState = db.prepare('SELECT prefer_retry AS preferRetry FROM shoko_recent_drain_state WHERE id=1');
   const setDrainState = db.prepare('UPDATE shoko_recent_drain_state SET prefer_retry=? WHERE id=1');
-  const findPending = db.prepare(`SELECT file_id AS fileId,retry_after_ms AS retryAfterMs FROM shoko_recent_pending
+  const findPending = db.prepare(`SELECT file_id AS fileId,seq,imported_ns AS importedNs,retry_after_ms AS retryAfterMs FROM shoko_recent_pending
     WHERE file_id=?`);
   const removePending = db.prepare('DELETE FROM shoko_recent_pending WHERE file_id=?');
   const retryPending = db.prepare(`UPDATE shoko_recent_pending
     SET retry_after_ms=? WHERE file_id=?`);
+  const saveTimestamp = db.prepare('INSERT INTO shoko_recent_pending(file_id,imported_ns) VALUES (?,?)');
+  function recordImport(fileId, importedNs) {
+    if (!importedNs) return insertPending.run(fileId).changes;
+    const existing=findPending.get(fileId);
+    if (existing?.importedNs && BigInt(existing.importedNs)>=BigInt(importedNs)) return 0;
+    // A changed entry receives a new sequence, so an older observation
+    // cannot retire, delay or acknowledge the new import. The surrounding
+    // transaction also rolls this back on a stale cursor or capacity hold.
+    if (existing) removePending.run(fileId);
+    saveTimestamp.run(fileId,importedNs);
+    return existing ? 0 : 1;
+  }
   const readContinuation = db.prepare('SELECT payload FROM shoko_recent_continuation WHERE kind=?');
   const saveContinuation = db.prepare(`INSERT INTO shoko_recent_continuation(kind,payload)
     VALUES (?,?) ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload`);
@@ -115,6 +141,7 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
             current !== batch.sinceId || (current !== null && batch.newestId < current)) {
           rollback(); return held('stale_recent_batch');
         }
+        if(timestamp && !validImportTimes(batch,current)){rollback();return held('invalid_recent_batch');}
         const priorRow = readContinuation.get(kind);
         const prior = priorRow ? JSON.parse(priorRow.payload) : null;
         const sameHead = (value) => timestamp
@@ -129,7 +156,7 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
         let pending = countPending.get().total;
         let added = 0;
         for (const id of pendingIds) {
-          if (insertPending.run(id).changes) { pending++; added++; }
+          if (timestamp ? recordImport(id,batch.importedNs?.[id]) : insertPending.run(id).changes) { pending++; added++; }
           if (pending > maxPending) { rollback(); return held('recent_backlog_full'); }
         }
         if (batch.state === 'continuing') saveContinuation.run(kind, JSON.stringify(batch.continuation));
@@ -184,6 +211,7 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
       try {
         const current = readCursor.get();
         if (!current) { rollback(); return held('recent_baseline_required'); }
+        if(!validImportTimes(batch,current)){rollback();return held('invalid_recent_batch');}
         const relation = compare(batch.newest, current);
         if (relation < 0 || relation === 0 && batch.fileIds.length) {
           rollback(); return held('stale_recent_batch');
@@ -194,8 +222,8 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
         let pending = countPending.get().total;
         let added = 0;
         for (const fileId of batch.fileIds) {
-          const result = insertPending.run(fileId);
-          if (result.changes) { pending++; added++; }
+          const addedRow = recordImport(fileId,batch.importedNs?.[fileId] ?? (fileId===batch.newest.fileId?batch.newest.importedNs:undefined));
+          if (addedRow) { pending++; added++; }
           if (pending > maxPending) {
             rollback(); return held('recent_backlog_full');
           }
@@ -245,7 +273,7 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
         return { state: 'recorded', added };
       } catch (error) { rollback(); throw error; }
     },
-    nextDue(nowMs) {
+    nextDue(nowMs, includeSequence=false) {
       if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
         throw new TypeError('Invalid recent work time');
       }
@@ -254,21 +282,21 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
       const row = drainState.get().preferRetry
         ? nextRetry.get(nowMs) ?? nextFresh.get()
         : nextFresh.get() ?? nextRetry.get(nowMs);
-      return row ? { ...row } : null;
+      return row ? includeSequence ? { ...row } : {fileId:row.fileId} : null;
     },
-    retirePending({fileId,reason,nowMs}) {
+    retirePending({fileId,reason,nowMs,seq}) {
       if(!validId(fileId)||!['removed','unsupported_links'].includes(reason)||!Number.isSafeInteger(nowMs)||nowMs<0) return held('invalid_recent_retirement');
       db.exec('BEGIN IMMEDIATE');
       try {
         const pending=findPending.get(fileId);
-        if(!pending){rollback();return held('recent_file_not_pending');}
+        if(!pending || seq!==undefined && pending.seq!==seq){rollback();return held('recent_file_not_pending');}
         setDrainState.run(pending.retryAfterMs>0?0:1);
         db.prepare('INSERT INTO shoko_recent_retirements(file_id,reason,retired_ms) VALUES (?,?,?)').run(fileId,reason,nowMs);
         removePending.run(fileId);
         db.exec('COMMIT');return {state:'retired',reason};
       }catch(error){rollback();throw error;}
     },
-    recordResult({ fileId, success, nowMs } = {}) {
+    recordResult({ fileId, success, nowMs, seq } = {}) {
       if (!validId(fileId) || typeof success !== 'boolean' ||
           !Number.isSafeInteger(nowMs) || nowMs < 0 ||
           nowMs > Number.MAX_SAFE_INTEGER - 300_000) {
@@ -277,7 +305,7 @@ export function openShokoRecentLedger(dbPath, { maxPending = 32_768 } = {}) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const pending = findPending.get(fileId);
-        if (!pending) {
+        if (!pending || seq!==undefined && pending.seq!==seq) {
           rollback(); return held('recent_file_not_pending');
         }
         setDrainState.run(pending.retryAfterMs > 0 ? 0 : 1);
