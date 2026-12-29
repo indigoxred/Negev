@@ -8,11 +8,17 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
     throw new TypeError('Invalid Airing page worker');
   }
   let busy = false;
+  let retriedDenial = false;
+  let deniedThrough = null;
   return {
     async runOnce() {
       if (busy) return { state: 'held', reason: 'poll_in_progress' };
       busy = true;
       try {
+        // Consume the previous proof before polling. A failed page, replaced
+        // worker or discontinuous cursor cannot certify a whole denied cycle.
+        const previous = deniedThrough;
+        deniedThrough = null;
         const afterId = ledger.getAiringCursor();
         const page = await pollPage({ afterId, limit });
         if (page?.state !== 'page') return page;
@@ -22,9 +28,21 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
           return { state: 'held', reason: 'invalid_poll_page' };
         }
         const advance = ledger.advanceAiringCursor({ expectedAfterId: afterId, nextAfterId });
-        return advance.state === 'advanced'
-          ? { state: 'page', results: page.results, afterId: nextAfterId }
-          : advance;
+        if (advance.state !== 'advanced') return advance;
+        // A full last page is followed by an empty cursor-reset page.
+        // Only an uninterrupted run of first-read denials spent no budget.
+        const continuous = afterId === 0 || previous === afterId;
+        const denied = continuous && page.allReadsDenied === true;
+        if (nextAfterId !== 0) {
+          if (denied) deniedThrough = nextAfterId;
+          return { state: 'page', results: page.results, afterId: nextAfterId };
+        }
+        const emptyTail = afterId !== 0 && continuous && page.results?.length === 0;
+        const retry = !retriedDenial && (denied || (emptyTail &&
+          ledger.listActiveAirings({ limit: 1, nowMs: page.emptyAtMs }).length > 0));
+        retriedDenial = retry;
+        return { state: 'page', results: page.results, afterId: 0,
+          ...(retry ? { continueSoon: true } : {}) };
       } finally { busy = false; }
     },
   };
