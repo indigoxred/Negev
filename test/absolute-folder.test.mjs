@@ -25,7 +25,8 @@ for(const anchored of [true,false,"broadcast","covered","sidecars"])test('a comp
  const scope=residual?[1043,1044,...expected]:expected;
  const x=await stoppedPack(t,{anidbId:42,episodeIds:scope,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
  x.state.clock=Date.UTC(2026,11,28);
- const candidate={...x.candidate,title:'[Team] Northern Skies (41-46) [10bit BD1080p][HEVC-x265]',size:names.length*100,seeders:4};
+ const range = sides ? '[41-46]' : anchored === 'covered' ? '41-46' : '(41-46)';
+ const candidate={...x.candidate,title:'[Team] Northern Skies '+range+' [10bit BD1080p][HEVC-x265]',size:names.length*100,seeders:4};
  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,nextPage:null,total:4,
    title:'Northern Skies (2018)',endDate:'2018-10-08',airDate:'2018-05-01',episodeCount:4,
    episodes:[1,2,3,4].map(number=>({number,id:1042+number,type:'Episode',title:'Episode '+number,airDate:'2018-06-01'}))};
@@ -200,6 +201,15 @@ for(const anchored of [true,false,"broadcast","covered","sidecars"])test('a comp
        assert.equal((await check(covered)).state,'held','missing first target must enforce date');
      }
      assert.deepEqual((await check([1043,1044])).episodeIds,expected);
+     for (const marker of ['(41-46)','[41-46]','41-46','[41 - 46]','(41 – 46)']) {
+       const alternate = {...candidate, title:candidate.title.replace(range,marker)};
+       assert.deepEqual((await check([1043,1044],{candidate:alternate})).episodeIds,expected,marker);
+     }
+     for (const marker of ['(41-46]','[41-46)','41-46)','[41-46','41-46 Special','(41-46) [OVA]',
+         '[41-46] [01-06]','[42-46]','41-47','41-46.5','[PV01] 41-46']) {
+       const alternate = {...candidate, title:candidate.title.replace(range,marker)};
+       assert.equal((await check([1043,1044],{candidate:alternate})).state,'held',marker);
+     }
      assert.deepEqual((await check([1043])).episodeIds,[1044,...expected]);
      assert.deepEqual((await check([1043,1046])).episodeIds,[1044,1045]);
      assert.equal((await check([])).state,'held');

@@ -299,7 +299,9 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
 // A range across installments is not a season offset. Only consider a whole,
 // distinct named folder at the end of a gapless manifest. Its name must also
 // survive in each basename, since that is all the importer may receive.
-export const absoluteFolderLabel=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+\((\d{1,4})-(\d{1,4})\)((?:\s*\[[^\]]+\])*)$/u;
+// Match paired delimiters or a standalone range. These are only caption
+// coordinates. Every member, folder, target ID and date still has to agree.
+export const absoluteFolderLabel=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+(?=\([\d –-]+\)|\[[\d –-]+\]|\d[\d –-]*(?:\[|$))[(\[]?(\d{1,4}) *[-–] *(\d{1,4})[)\]]?((?:\s*\[[^\]]+\])*)$/u;
 
 export async function planCaptionedSeason({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
   offlineCache,maxElapsedMs,releaseQueries,readRelatedTitles,loadDetail,today=new Date().toISOString().slice(0,10)}) {
