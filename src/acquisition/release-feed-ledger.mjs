@@ -8,7 +8,35 @@ import { retrievalSeason, trustedReleaseQueries } from './trusted-release-querie
 const hashGuid = (guid) => createHash('sha256').update(guid).digest('hex');
 const normalized = (value) => value.normalize('NFKD').toLowerCase()
   .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const matchesTitle = (title, release, aliases, season) => {
+// The catalogue can put a part after the season, and the provider's four
+// query slots can omit that alias. Only the local feed needs this comparison.
+const splitSeason = /\b(?:s(?:eason)?\s*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+season)\s*p(?:art)?\s*(\d{1,2})(?=e\d|\b)/gi;
+function feedScope(title,names,coordinate,terms){
+  const aliases=[title,...names].filter(a=>typeof a==='string');
+  const fallback=()=>({season:retrievalSeason(title,names),terms});
+  if(!aliases.some(a=>/(?:\d|season)[ ._-]*p(?:art)?[ ._-]*\d/i.test(a)))return fallback();
+  const stated=new Set(),parts=new Set(),stems=[];
+  for(const name of aliases){
+    const key=normalized(name.replace(/\s+\((?:19|20)\d{2}\)$/,''));
+    const tail=[...key.matchAll(splitSeason)].find(m=>m.index>0 && m.index+m[0].length===key.length);
+    if(tail){
+      stated.add(Number(tail[1]??tail[2]));
+      parts.add(Number(tail[3]));
+      stems.push(key.slice(0,tail.index).trim());
+    }else{
+      const season=retrievalSeason(name,[]);
+      if(season)stated.add(season);
+    }
+  }
+  if(!parts.size || stated.size!==1 || stated.has(0) || parts.has(0))return fallback();
+  const [season]=stated;
+  const markers=[...normalized(coordinate.label).matchAll(splitSeason)];
+  if(markers.some(m=>Number(m[1]??m[2])!==season || parts.size===1 && !parts.has(Number(m[3]))))return null;
+  // Never turn a shortened romanized name into an unqualified search term.
+  if(parts.size===1 && markers.length)terms=[...terms,...stems.filter(s=>s.length>=6)];
+  return {season,terms,requireFullStem:coordinate.season===undefined};
+}
+const matchesTitle = (title, release, aliases, season, requireFullStem) => {
   const target = normalized(title);
   if(target.length<6)return shortFeedEpisode(release,title,season)!==undefined;
   const label=release.replace(/^(?:\s*\[[^\]]+\]\s*)+/u,'');
@@ -16,7 +44,10 @@ const matchesTitle = (title, release, aliases, season) => {
   if (at<0 || /\b(?:ova|oad|ncop|nced|special|pv|trailer|recap)(?:\d+)?(?:v\d+)?\b/i.test(full.slice(at+target.length+1))) return false;
   // A release may also carry a translated title in parentheses or after
   // a separator. Don't match an isolated word inside a different stem.
-  const stems=[label,...label.split(/[|({\[！]/u),...label.split(/[|({\[,:：！]/u)];
+  // Cutting a translated title at a colon can make an unnumbered side
+  // story look like the watched season. Keep explicit episode forms intact.
+  const stems=[label,...label.split(/[|({\[！]/u)];
+  if(!requireFullStem)stems.push(...label.split(/[|({\[,:：！]/u));
   for(const stem of stems){
     const value=normalized(stem);
     if(value!==target && !value.startsWith(target+' '))continue;
@@ -129,10 +160,10 @@ export function openReleaseFeedLedger(dbPath, { providerScope = "default", alias
       try { aliases=aliasesForId(request.anidbId); } catch { /* Exact-ID aliases optional. */ }
       const terms=trustedReleaseQueries(request.title,Array.isArray(aliases)?aliases:[]);
       const names=Array.isArray(aliases)?aliases.slice(0,10):[];
-      const season=retrievalSeason(request.title,names);
       const coordinate=feedCoordinates(job.title);
-      if (coordinate.season===0 || season && coordinate.season && coordinate.season!==season) continue;
-      if (!terms.some(term=>matchesTitle(term,coordinate.label,names,season))) continue;
+      const scope=feedScope(request.title,names,coordinate,terms);
+      if (!scope || coordinate.season===0 || scope.season && coordinate.season && coordinate.season!==scope.season) continue;
+      if (!scope.terms.some(term=>matchesTitle(term,coordinate.label,names,scope.season,scope.requireFullStem))) continue;
       const saved=JSON.parse(request.control??'null');
       if (saved?.phase==='selecting' && saved.mode==='manual' ||
           !matchesSubscription(job,saved?.preference)) continue;
