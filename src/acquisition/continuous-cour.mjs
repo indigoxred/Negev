@@ -348,8 +348,11 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
      [...label[5].matchAll(/\[([^\]]+)\]/g)].some(m=>!technical(m[1])))return null;
   const current=regular(detail);
   const low=+label[3],high=+label[4];
-  if(detail.episodeCount!==current.length||!low||high-low+1!==files.length||
-     current.length<2||current.length>=files.length||
+  if(files.some(f=>typeof f?.name!=='string'))return null;
+  const subtitles=files.filter(f=>torrentFileKind(f.name)==='subtitle');
+  const videoCount=files.length-subtitles.length;
+  if(detail.episodeCount!==current.length||!low||high-low+1!==videoCount||
+     current.length<2||current.length>=videoCount||
      !ordered(current))return null;
   // The relation reader caps aliases for display/search. This decision needs
   // every locally indexed spelling, including those outside that short list.
@@ -374,13 +377,16 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
     }
   }catch{return null;}
   if(!titles.size)return null;
-  const rows=new Map(),folders=new Set();
+  const rows=new Map(),folders=new Set(),paths=new Set();
   let total=0;
   for(const file of files){
-    if(torrentFileKind(file.name)!=='video'||!validTorrentFileSize('video',file.size)||
-       (total+=file.size)>MAX_VIDEO_BYTES)return null;
+    const kind=torrentFileKind(file.name);
+    if(!['video','subtitle'].includes(kind)||!validTorrentFileSize(kind,file.size)||
+       (total+=file.size)>MAX_VIDEO_BYTES||paths.has(file.name.normalize('NFKC').toLowerCase()))return null;
+    paths.add(file.name.normalize('NFKC').toLowerCase());
     const [folder,name,...rest]=file.name.split('/');
     if(rest.length||!name||name.length>255||folder.length>255||/[\\:]/.test(file.name))return null;
+    if(kind==='subtitle'){if(!folder||folder==='.'||folder==='..')return null;continue;}
     const m=/^\[([^\]]+)\]\s*(.+?)[ _]+-[ _]+(\d{1,4})(?:v\d{1,2})?[ _]+\(([^()]+)\)\.{1,2}mkv$/iu.exec(name);
     if(!m||m[1]!==label[1]||!technical(m[4])||+m[3]<low||+m[3]>high||rows.has(+m[3]))return null;
     const stem=key(m[2]),parent=key(folder);
@@ -391,7 +397,8 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
     }
     rows.set(+m[3],{file,name,folder});
   }
-  if(folders.size!==1)return null;
+  if(folders.size!==1||subtitles.some(sub=>[...rows.values()].filter(row=>
+    subtitleAssociatedWithVideo(sub.name,row.file.name)).length!==1))return null;
   const [folder]=folders,offset=high-current.length;
   const positions=new Map();
   for(const [n,row] of rows){
@@ -441,7 +448,7 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
       }});
     return busy?'busy':broadcast;
   };
-  return verifyRange({independent,rows:positions,subtitles:[],request,offlineLookup,offlineCache,maxElapsedMs,
+  return verifyRange({independent,rows:positions,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,
     explicit:false,completeSeason:true,catalogueCaption:true});
 }
 
