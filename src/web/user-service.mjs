@@ -1759,7 +1759,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       ...([shokoImportFolderId, acquisitionImportFolderId].some(id => Number.isSafeInteger(id) && id > 0) ? {
         intakeFolderIds: [...new Set([shokoImportFolderId, acquisitionImportFolderId].filter(id => Number.isSafeInteger(id) && id > 0))],
       } : {}),
-      refreshFile: refreshRecognizedShokoFile,
+      refreshFile: async fileId => {
+        // Retain the ID in the existing serial consumer while the current
+        // metadata owner finishes. Re-enter ordinary admission once.
+        const turn=metadata.currentTurn();
+        if (turn) await turn;
+        return refreshRecognizedShokoFile(fileId);
+      },
       onReconciliationNeeded: onShokoReconciliationNeeded,
       onFileEvent: (fileId) => {
         const before = inventory.getFile(fileId);
