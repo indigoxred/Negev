@@ -499,6 +499,7 @@ test('cached turns preserve the last fresh diagnostic per hold without displacin
      const cache=openCandidateCheckCache(file);
      try{
        for(let pass=0;pass<(hit?12:1);pass++)for(let i=0;i<24;i++){
+         if(hit&&pass<11&&i<6)continue;
          const listing={...candidate,guid:'private-key-'+i};
          cache.recordDecision({requestId:1,stage:'inspection',candidate:listing,
            outcome:i<8?'ambiguous_or_unrequested_video':'release_title_mismatch',

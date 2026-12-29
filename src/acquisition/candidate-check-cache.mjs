@@ -110,7 +110,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   const pruneInspections=db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN (
     WITH recent AS (SELECT id,candidate_key,outcome,details_json FROM acquisition_candidate_decisions
       WHERE request_id=? AND stage='inspection'),
-    latest AS (SELECT max(id) id FROM (SELECT id,candidate_key FROM recent ORDER BY id DESC LIMIT 50) GROUP BY candidate_key),
+    latest AS (SELECT max(id) id FROM recent GROUP BY candidate_key ORDER BY max(id) DESC LIMIT 50),
     evidence AS (SELECT max(r.id) id FROM recent r JOIN recent h
       ON h.candidate_key=r.candidate_key AND h.outcome=r.outcome
       WHERE h.id IN (SELECT id FROM latest) AND json_valid(r.details_json)
