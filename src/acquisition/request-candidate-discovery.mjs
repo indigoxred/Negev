@@ -376,8 +376,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       reportQuery(query, 'candidates', [searchLimit, result.items.length, Number(Boolean(cached)), Number(joined)]);
       successful++;
       if(windowKey){
-        if(result.cut?.truncated)clipped=true;
-        for(const key of result.cut?.keys??[])firstCut.add(key);
+        if(result.cut?.truncated || (!Array.isArray(result.cut?.keys) && result.items.length>=searchLimit))clipped=true;
+        for(const key of Array.isArray(result.cut?.keys)?result.cut.keys:[])firstCut.add(key);
         for(const item of result.items)passed.add(windowKey(item));
       }
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
@@ -591,7 +591,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const lengths=groups.map(g=>g.length);
         const keys=groups.flat().slice(-256);
         recordDecision({requestId,stage:'window',outcome:'season_candidates',
-          details:[Number(clipped||failedQueries.length>0||lengths.reduce((a,b)=>a+b,0)>256),...lengths,...keys]});
+          details:[Number(clipped||refinementFailed||failedQueries.length>0||lengths.reduce((a,b)=>a+b,0)>256),...lengths,...keys]});
       }catch{ /* Diagnostics cannot change search results. */ }
     }
     reportSearch(failedQueries.length ? 'release_search_incomplete' :
