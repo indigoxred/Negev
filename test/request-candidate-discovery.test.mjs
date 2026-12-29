@@ -11,6 +11,131 @@ const detail = { state: 'details', anidbId: 1234, page: 1, total: 1,
   complete: true, nextPage: null,
   episodes: [{ id: 1001, number: 1, type: 'Episode', title: 'First' }] };
 
+test('identical simultaneous lookups share only the provider read and retain separate decisions', async () => {
+  const decisions = [], reads = [];
+  const discover = createRequestCandidateDiscovery({
+    readRequest: id => ({ ...request, id, requesterId: id }),
+    loadDetail: async () => detail, pause: async () => {},
+    recordDecision: entry => decisions.push(entry),
+    searchReleases: async input => {
+      reads.push(JSON.stringify(input));
+      return {state:'candidates',items:[{indexerId:2,guid:'original',title:'Canonical Anime S01E01',seeders:5,evidence:'unverified'}]};
+    }
+  });
+  const run = id => discover({requestId:id,searchTargetEpisodeId:1001});
+  const [a,b] = await Promise.all([run(12),run(13)]);
+  assert.deepEqual([a.requestId,b.requestId],[12,13]);
+  assert.equal(a.items[0].guid,'original');
+  a.items[0].guid = 'mutated';
+  assert.equal(b.items[0].guid,'original');
+  assert.equal((await run(14)).items[0].guid,'original');
+  assert.equal(new Set(reads).size,2);
+  assert.equal(reads.length,2);
+  for(const [id,source] of [[12,[0,0]],[13,[0,1]],[14,[1,0]]]){
+    const rows=decisions.filter(d=>d.requestId===id && d.stage==='query');
+    assert.equal(rows.length,reads.length);
+    for(const row of rows)assert.deepEqual(row.details.slice(2),source);
+  }
+  assert.deepEqual(decisions.filter(x=>x.stage==='search').map(x=>x.requestId).sort(),[12,13,14]);
+});
+
+test('a wake during a delayed provider reply prevents reuse of the stale reply', async () => {
+  const delayed = Promise.withResolvers(), began = Promise.withResolvers();
+  let calls = 0;
+  const discover = createRequestCandidateDiscovery({
+    readRequest: () => request, loadDetail:async () => detail, pause:async()=>{},
+    searchReleases:async () => {
+      const first = ++calls === 1;
+      if(first){began.resolve();await delayed.promise;}
+      return {state:'candidates',items:[{indexerId:2,guid:first?'old':'new',title:'Canonical Anime S01E01',seeders:5,evidence:'unverified'}]};
+    }
+  });
+  const run=()=>discover({requestId:12,searchTargetEpisodeId:1001});
+  const old=run();
+  await began.promise;
+  discover.invalidateTitle(1234);
+  const fresh=run();
+  await new Promise(resolve=>setImmediate(resolve));
+  delayed.resolve();
+  const [prior,current]=await Promise.all([old,fresh]);
+  assert.equal(current.items[0].guid,'new');
+  assert.deepEqual((await run()).items.map(x=>x.guid),['new']);
+  assert.equal(prior.reason,'release_search_incomplete');
+  assert.equal(calls,3);
+});
+
+test('an overlapping failed read is forgotten and a different AniDB identity never shares a result', async () => {
+  let calls=0, fail=true;
+  const discover=createRequestCandidateDiscovery({
+    readRequest:id=>({...request,id,anidbId:id===14?1235:1234}),loadDetail:async({anidbId})=>({...detail,anidbId}),
+    pause:async()=>{},searchReleases:async()=>{
+      calls++;
+      if(fail)throw new Error('interrupted');
+      return {state:'candidates',items:[{indexerId:2,guid:'new',title:'Canonical Anime S01E01',seeders:5,evidence:'unverified'}]};
+    }
+  });
+  const run=id=>discover({requestId:id,searchTargetEpisodeId:1001});
+  const failures=await Promise.all([run(12),run(13)]);
+  assert.ok(failures.every(r=>r.reason==='release_search_unavailable'));
+  assert.equal(calls,2);
+  fail=false;
+  assert.equal((await run(12)).items.length,1);
+  assert.equal(calls,4);
+  assert.equal((await run(14)).items.length,1);
+  assert.equal(calls,6);
+});
+
+test('a rejected obsolete search cannot replace a newer season or send its remaining queries', async () => {
+  const began=Promise.withResolvers(), delayed=Promise.withResolvers();
+  let calls=0;
+  const discover=createRequestCandidateDiscovery({
+    readRequest:()=>request,loadDetail:async()=>detail,pause:async()=>{},
+    searchReleases:async()=>{
+      if (++calls===1) { began.resolve(); return delayed.promise; }
+      return {state:'candidates',items:[]};
+    }
+  });
+  const run=()=>discover({requestId:12,searchTargetEpisodeId:1001});
+  const old=run(); await began.promise;
+  discover.invalidateTitle(1234);
+  delayed.reject(new Error('late error'));
+  assert.equal((await old).reason,'release_search_incomplete');
+  assert.equal(calls,1);
+  await run();
+  assert.equal(calls,3);
+});
+
+test('a waiter during title invalidation cannot repopulate a season window or affect other titles', async () => {
+  let calls=0, generation=1;
+  const began=Promise.withResolvers(), delayed=Promise.withResolvers();
+  const roster=Array.from({length:12},(_,i)=>({id:1001+i,number:1+i,type:'Episode',title:'Regular'}));
+  const discover=createRequestCandidateDiscovery({
+    readRequest:id=>({...request,id,anidbId:id===51?1235:1234,episodeIds:roster.map(e=>e.id)}),
+    loadDetail:async({anidbId})=>({...detail,anidbId,format:'TV Series',total:12,episodeCount:12,
+      airDate:'2020-01-01',endDate:'2020-12-01',episodes:roster}),
+    now:()=>1000,pause:async()=>{},
+    searchReleases:async()=>{
+      const g=generation;
+      if(++calls===1){ began.resolve(); await delayed.promise; }
+      return {state:'candidates',items:[{indexerId:1,guid:'v'+g,title:'Canonical Anime S01E01-E12 1080p',seeders:10,evidence:'unverified'}]};
+    }
+  });
+  const run=requestId=>discover({requestId,searchTargetEpisodeId:1001});
+  const old=run(12),waiting=run(13);
+  await began.promise;
+  const other=await run(51);
+  generation=2; discover.invalidateTitle(1234);
+  const next=await run(12);
+  delayed.resolve();
+  for (const res of await Promise.all([old,waiting])) assert.equal(res.reason,'release_search_incomplete');
+  assert.equal(next.items[0].guid,'v2');
+  const before=calls;
+  assert.equal((await run(12)).items[0].guid,'v2');
+  assert.equal(other.items[0].guid,'v1');
+  assert.equal((await run(51)).items[0].guid,'v1');
+  assert.equal(calls,before);
+});
+
 test('airing queries include bounded cour-neutral retrieval hints without approving another season',async()=>{
  const seen=[];
  const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,monitorFuture:true}),
@@ -912,4 +1037,78 @@ test('both caps keep alternate leads without inferring an offset behind '+prefix
  assert.equal(result.items.length,50);
  for(const l of leads)assert.ok(result.items.some(i=>i.guid===l.guid),l.title);
  const n=calls;await discover(args);assert.equal(calls,n);
+});
+
+test('Auto preserves bounded redacted evidence of the last discovery stage for each listing',async()=>{
+ const {createHash}=await import('node:crypto');
+ const key=item=>parseInt(createHash('sha256').update(JSON.stringify([item.indexerId,item.guid])).digest('hex').slice(0,12),16);
+ const episodes=Array.from({length:14},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const pool=Array.from({length:105},(_,i)=>({indexerId:7,guid:'private-token-'+i,
+   title:'[Team'+i+'] Northern Skies (329-341) [1080p]',seeders:120-i,protocol:'torrent',size:1000}));
+ for(const parts of [1,3]){
+   let calls=0;const receipts=[];
+   const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:[1013,1014],monitorFuture:false}),
+     loadDetail:async()=>({...detail,title:'Northern Skies',episodes,total:14,episodeCount:14,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+     releaseQueries:()=>['Northern Skies','Other Skies'],pause:async()=>{},today:()=> '2026-12-28',
+     recordDecision:d=>{if(d.stage==='window')receipts.push(d)},
+     searchReleases:input=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',indexerIds:[7],...input,
+       fetchImpl:async()=>{const slot=calls++%parts;return Response.json(pool.filter((_,i)=>i%parts===slot))}})});
+   const found=await discover({requestId:12,sweepTargets:[1013,1014]});
+   assert.equal(found.items.length,50);
+   assert.equal(receipts.length,1);
+   const {details}=receipts[0];
+   assert.deepEqual(details.slice(0,5),[0,parts===1?55:0,0,parts===3?55:0,50]);
+   assert.deepEqual(new Set(details.slice(5)),new Set(pool.map(key)));
+   assert.deepEqual(details.slice(-50),found.items.map(key));
+   assert.doesNotMatch(JSON.stringify(receipts),/token|Northern|http/);
+ }
+});
+
+test('season evidence reports recovered first cuts, clipping and empty turns without authorizing a listing',async()=>{
+ const episodes=Array.from({length:12},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Lesson',airDate:'2025-03-12'}));
+ const pool=Array.from({length:400},(_,i)=>({indexerId:7,guid:'only-'+i,
+   title:'[Team'+i+'] Northern Skies (21-32) [1080p]',seeders:500-i,protocol:'torrent',size:1000}));
+ const receipts=[];
+ let calls=0,sets=[[...pool.slice(0,51)],pool.slice(50,51)];
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:episodes.map(e=>e.id),monitorFuture:false}),
+   loadDetail:async()=>({...detail,title:'Northern Skies',episodes,total:12,episodeCount:12,format:'TV Series',airDate:'2025-01-01',endDate:'2025-03-12'}),
+   releaseQueries:()=>['Northern Skies','Other Skies'],pause:async()=>{},today:()=> '2026-12-28',
+   recordDecision:d=>{if(d.stage==='window')receipts.push(d.details)},
+   searchReleases:input=>searchReleaseCandidates({baseUrl:'http://prowlarr.internal:9696',apiKey:'synthetic-key',indexerIds:[7],...input,
+     fetchImpl:async()=>Response.json(sets[calls++%sets.length])})});
+ const single=async()=>{
+   discover.invalidateTitle(request.anidbId);
+   return discover({requestId:12,sweepTargets:[1001,1002]});
+ };
+ const first=await single();
+ assert.deepEqual(receipts.at(-1).slice(0,5),[0,0,0,1,50]);
+ assert.ok(first.items.every(x=>x.evidence==='unverified'));
+ sets=[pool];
+ await single();
+ assert.deepEqual(receipts.at(-1).slice(0,5),[1,256,0,0,50]);
+ assert.equal(receipts.at(-1).length,261);
+ sets=[[]];
+ await single();
+ assert.deepEqual(receipts.at(-1),[0,0,0,0,0]);
+});
+
+test('incomplete residual or uninstrumented capped pages never imply complete discovery',async()=>{
+ const episodes=Array.from({length:12},(_,i)=>({id:1001+i,type:'Episode',number:i+1,title:'Lesson'}));
+ for(const mode of ['clean','failed refinement','preview']){
+   const receipts=[];
+   const discover=createRequestCandidateDiscovery({
+     readRequest:id=>({...request,id,episodeIds:episodes.map(e=>e.id),monitorFuture:false,preview:id===42}),
+     loadDetail:async()=>({...detail,title:'Canonical Anime',episodes,total:12,episodeCount:12,format:'TV Series',airDate:'2021-01-01',endDate:'2021-05-05'}),
+     pause:async()=>{},recordDecision:x=>{if(x.stage==='window')receipts.push(x.details)},
+     searchReleases:async({query,windowKey,limit=25})=>{
+       if(mode==='failed refinement' && query.endsWith('DVD'))return {state:'unavailable',status:503};
+       const items=Array.from({length:limit},(_,i)=>({indexerId:3,guid:'row-'+i,
+         title:'Canonical Anime S01E02 [1080p]',seeders:7,evidence:'unverified'}));
+       return {state:'candidates',items,...(windowKey?{cut:{keys:[],truncated:false}}:{})};
+     }});
+   const invoke=requestId=>discover({requestId,searchTargetEpisodeId:1002,refineResidual:true,sweepTargets:[1002]});
+   if(mode==='preview')await invoke(42);
+   assert.equal((await invoke(43)).items.length,50);
+   assert.equal(receipts.at(-1)[0],Number(mode!=='clean'),mode);
+ }
 });

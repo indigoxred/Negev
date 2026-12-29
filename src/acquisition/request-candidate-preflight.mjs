@@ -1,4 +1,4 @@
-import { selectedFileConflict } from './selected-file-evidence.mjs';
+import { hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -9,7 +9,7 @@ import { verifyAbsoluteNumberingScope } from './absolute-numbering-scope.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { checkDirectStoryRelease, readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { prepareStoppedCandidate } from './prepare-stopped-candidate.mjs';
-import { coversRegularSeason, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
+import { episodeNumbers, coversRegularSeason, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
@@ -36,7 +36,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  readVideoExtensions, onDescriptor, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
   coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -187,6 +187,15 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     if (prepared?.state === 'busy') return busy();
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
+  if(onDescriptor)try{
+    const videos=prepared.files.filter(file=>torrentFileKind(file.name)==='video');
+    const single=videos.length===1;
+    const parsed=single?episodeNumbers(basename(videos[0].name)):null;
+    onDescriptor(prepared.files.length,videos.length,
+      prepared.files.filter(file=>torrentFileKind(file.name)==='subtitle').length,prepared.totalBytes,
+      parsed?.type==='Episode'&&parsed.numbers.length===1?parsed.numbers[0]:0,
+      Number(single&&queries.some(identityTitle=>hasSeriesBasenames({identityTitle,files:videos}))));
+  }catch{ /* Optional counts cannot affect eligibility. */ }
   if(skipDescriptor && prepared.files?.length===1){
     if(skipDescriptor(prepared,numbering))return held('single_already_owned');
   }

@@ -7,18 +7,26 @@ import {createAcquisitionRequestProcessor} from '../src/acquisition/acquisition-
 import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
 const abstain=async()=>({status:204});
 
-for(const anchored of [true,false,"broadcast","covered"])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
+for(const anchored of [true,false,"broadcast","covered","sidecars"])test('a complete distinct absolute folder requires a dated catalogue chain or exact target predictions '+anchored,async t=>{
  const arc='Northern Skies. The Return - Final Act';
  const names=[41,42,43,44,45,46].map(n=>{
    const stem=n<43?'Northern Skies':arc;
    return stem+'/[Team]'+stem+'_-_'+n+'_(10bit_BD1080p_x265).mkv';
  });
  const expected=[1045,1046];
- const residual=anchored==='covered';
+ const sides=anchored==='sidecars';
+ const wanted=names.slice(-2);
+ if(sides){
+   const subs=names.slice(-3).map(name=>name.replace('.mkv','.en.ass'));
+   names.push(...subs);
+   wanted.push(...subs.slice(-2));
+ }
+ const residual=anchored==='covered'||sides;
  const scope=residual?[1043,1044,...expected]:expected;
  const x=await stoppedPack(t,{anidbId:42,episodeIds:scope,count:names.length,selected:[],reserve:false,fileNames:names,priorityFailure:'none'});
  x.state.clock=Date.UTC(2026,11,28);
- const candidate={...x.candidate,title:'[Team] Northern Skies (41-46) [10bit BD1080p][HEVC-x265]',size:600,seeders:4};
+ const range = sides ? '[41-46]' : anchored === 'covered' ? '41-46' : '(41-46)';
+ const candidate={...x.candidate,title:'[Team] Northern Skies '+range+' [10bit BD1080p][HEVC-x265]',size:names.length*100,seeders:4};
  const detail={anidbId:42,state:'details',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,nextPage:null,total:4,
    title:'Northern Skies (2018)',endDate:'2018-10-08',airDate:'2018-05-01',episodeCount:4,
    episodes:[1,2,3,4].map(number=>({number,id:1042+number,type:'Episode',title:'Episode '+number,airDate:'2018-06-01'}))};
@@ -50,7 +58,7 @@ for(const anchored of [true,false,"broadcast","covered"])test('a complete distin
    const result=await previewRequestCandidate({...args,prepare:async()=>({...x.prepared,files:change(x.prepared.files)})});
    assert.equal(result.state,'held');
  }
- for(const n of [50,51]){
+ for(const n of sides?[]:[50,51]){
    const extra=Array.from({length:n-6},(_,i)=>({size:100,name:'Northern Skies/[Team]Northern Skies_-_'+(i+1)+'_(BD1080p).mkv'}));
    const files=[...extra,...x.prepared.files.map(f=>({...f,name:f.name.replace(/_-_(\d+)_/,(_,e)=>'_-_'+(+e+n-46)+'_')}))];
    for(const endDate of ['2027-12-28',null,'2018-10-08']){
@@ -193,9 +201,24 @@ for(const anchored of [true,false,"broadcast","covered"])test('a complete distin
        assert.equal((await check(covered)).state,'held','missing first target must enforce date');
      }
      assert.deepEqual((await check([1043,1044])).episodeIds,expected);
+     for (const marker of ['(41-46)','[41-46]','41-46','[41 - 46]','(41 – 46)']) {
+       const alternate = {...candidate, title:candidate.title.replace(range,marker)};
+       assert.deepEqual((await check([1043,1044],{candidate:alternate})).episodeIds,expected,marker);
+     }
+     for (const marker of ['(41-46]','[41-46)','41-46)','[41-46','41-46 Special','(41-46) [OVA]',
+         '[41-46] [01-06]','[42-46]','41-47','41-46.5','[PV01] 41-46']) {
+       const alternate = {...candidate, title:candidate.title.replace(range,marker)};
+       assert.equal((await check([1043,1044],{candidate:alternate})).state,'held',marker);
+     }
      assert.deepEqual((await check([1043])).episodeIds,[1044,...expected]);
      assert.deepEqual((await check([1043,1046])).episodeIds,[1044,1045]);
      assert.equal((await check([])).state,'held');
+     if(sides){
+       for(const bad of ['Unrelated.ass',names[6],names[6].toUpperCase(),'Subs/'+names[7],names[8].replace('.ass','.exe')]){
+         const files=x.prepared.files.map((f,i)=>i===7?{...f,name:bad}:f);
+         assert.equal((await check([1043,1044],{prepare:async()=>({...x.prepared,files})})).state,'held',bad);
+       }
+     }
      const files=x.prepared.files.filter((_,i)=>i!==2);
      assert.equal((await check([1043,1044],{prepare:async()=>({...x.prepared,files})})).state,'held');
      series[42].AiredAt='2018-05-30';
@@ -283,7 +306,7 @@ for(const anchored of [true,false,"broadcast","covered"])test('a complete distin
  assert.equal(x.state.starts,0);
  const started=await x.start({loadDetail:opts.loadDetail,releaseQueries:opts.releaseQueries,readRelatedTitles:opts.readRelatedTitles,offlineLookup:opts.offlineLookup});
  assert.equal(x.state.starts,1,JSON.stringify(started));
- assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),names.slice(-2));
+ assert.deepEqual(x.files.filter(f=>f.priority).map(f=>f.name),wanted);
 });
 
 test('absolute numbering requires both pages, preferred ordering and independently complete dated rosters',async()=>{

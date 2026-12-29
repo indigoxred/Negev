@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false,
+  includeProxyUrl = false, windowKey,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -133,8 +133,24 @@ export async function searchReleaseCandidates({
         retainResidualSingles(selected,bucket,packWindow,item=>matchesTrustedReleaseTitle(item.title,...packWindow.titles),id,continuationTitle);
       }
     }
+    // Keep only diagnostic prefixes of already validated torrent identities.
+    // A later query may still retain the same listing.
+    let cut;
+    if(windowKey && selected.length===limit){
+      try{
+        const kept=new Set(selected),keys=new Set();
+        let truncated=false;
+        outer:for(const bucket of byIndexer.values())for(const item of bucket){
+          if(kept.has(item))continue;
+          if(keys.size===256){truncated=true;break outer}
+          keys.add(windowKey(item));
+        }
+        cut={keys:[...keys],truncated};
+      }catch{cut={keys:[],truncated:true}}
+    }
     return {
       state: 'candidates',
+      ...(cut?{cut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: selected.map((item) => ({
         ...(includeProxyUrl && typeof item.infoHash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(item.infoHash)

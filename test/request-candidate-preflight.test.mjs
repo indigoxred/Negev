@@ -1784,3 +1784,20 @@ test('claimed immutable singles survive restart without repeated metainfo, chang
  assert.equal(reads,19);
  cache.invalidateTitle(42);await run(offer);assert.equal(reads,20);
 });
+
+test('inspection diagnostics keep descriptor coverage separate from listing hints',async()=>{
+ const rows=[];
+ const inspect=async(files,report=(...data)=>rows.push(data))=>previewRequestCandidate({
+   requestId:4,candidate,readRequest:()=>request,loadDetail:async()=>detail,
+   prepare:async()=>({...prepared,files}),onDescriptor:report});
+ const one=await inspect(prepared.files);
+ assert.equal(one.state,'preflight');
+ assert.deepEqual(rows[0],[1,1,0,1000,1,1]);
+ const unrelated=[{name:'Other S01E08.mkv',size:950},{name:'Other S01E08.ass',size:50}];
+ const held=await inspect(unrelated);
+ assert.equal(held.state,'held');
+ assert.deepEqual(rows[1],[2,1,1,1000,8,0]);
+ assert.deepEqual(await inspect(unrelated,()=>{throw Error('not recorded')}),held);
+ await inspect([{name:'01.mkv',size:500},{name:'02.mkv',size:500}]);
+ assert.deepEqual(rows[2],[2,2,0,1000,0,0]);
+});

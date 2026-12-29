@@ -350,13 +350,14 @@ test('bounded inspection retains comparison and timing without the release, URL 
  const file=path.join(dir,'state.sqlite');
  const cache=openCandidateCheckCache(file);
  try {
+   const descriptor=[28,26,2,90000,0,0];
    const values=[26,1440,6,9,2,0,2,1924];
    cache.recordDecision({requestId:1,candidate,stage:'inspection',outcome:'preflight',
-     details:[...Array(18).fill(0),...values]});
+     descriptor,details:[...Array(18).fill(0),...values]});
    const db=new DatabaseSync(file,{readOnly:true});
    try {
      const row=db.prepare('SELECT * FROM acquisition_candidate_decisions').get();
-     assert.deepEqual(JSON.parse(row.details_json).slice(27),values);
+     assert.deepEqual(JSON.parse(row.details_json).slice(27),[...values,...descriptor]);
      assert.doesNotMatch(JSON.stringify(row),/private-candidate-guid|Example/);
    } finally {db.close();}
  } finally {cache.close();await rm(dir,{recursive:true,force:true});}
@@ -385,4 +386,32 @@ test('recent successful decisions survive noisy retries within the original per-
    assert.equal(count("WHERE outcome='stopped_observed'"),26);
    assert.ok(count('WHERE request_id=1')<=36);
  }finally{db.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('reopened season windows retain only bounded numeric keys without titles or GUIDs',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-window-')),file=path.join(dir,'db.sqlite');
+ let cache=openCandidateCheckCache(file,{now:()=>100});
+ const secret='secret-location';
+ const listing={indexerId:9,guid:'https://example.invalid/'+secret,title:'Private Name'};
+ const key=parseInt(createHash('sha256').update(JSON.stringify([listing.indexerId,listing.guid])).digest('hex').slice(0,12),16);
+ try{
+   for(let i=0;i<6;i++){
+     cache.recordDecision({requestId:1,stage:'window',outcome:'season_candidates',
+       details:[1,i,0,300,1,key,...Array(300).fill(secret)]});
+   }
+   cache.recordDecision({requestId:1,stage:'inspection',outcome:'release_title_mismatch',candidate:listing});
+   cache.close();cache=openCandidateCheckCache(file,{now:()=>101});
+   const db=new DatabaseSync(file,{readOnly:true});
+   try{
+     const rows=db.prepare("SELECT * FROM acquisition_candidate_decisions ORDER BY id").all();
+     assert.equal(rows.length,5);
+     assert.ok(!JSON.stringify(rows).includes(secret));
+     assert.ok(!JSON.stringify(rows).includes('Private Name'));
+     const first=JSON.parse(rows[0].details_json);
+     assert.equal(first.length,261);
+     assert.equal(first[1],2);
+     assert.equal(first[5],parseInt(rows.at(-1).candidate_key.slice(0,12),16));
+     assert.ok(first.slice(6).every(v=>v===null));
+   }finally{db.close()}
+ }finally{cache.close();await rm(dir,{recursive:true,force:true})}
 });

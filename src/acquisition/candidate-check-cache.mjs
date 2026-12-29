@@ -138,15 +138,15 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const id=JSON.parse(row.result_json).single;
       if(Number.isSafeInteger(id)&&request.episodeIds.includes(id))return id;
     },
-    recordDecision({ requestId, stage, candidate, outcome, details = [] }) {
+    recordDecision({ requestId, stage, candidate, outcome, descriptor, details = [] }) {
       if (!Number.isSafeInteger(requestId) || requestId < 1 ||
-          !['search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
+          !['window', 'search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
           !/^[a-z][a-z0-9_]{0,79}$/.test(outcome ?? '')) return;
       const key = candidate ? createHash('sha256').update(JSON.stringify([
         candidate.indexerId, candidate.guid
       ])).digest('hex') : null;
       const mismatch=stage==='inspection'&&(outcome==='release_title_mismatch'||details[3]===5);
-      const counts = details.slice(0, stage==='search'?46:stage==='submit'?18:mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
+      const counts = details.slice(0, stage==='window'?261:stage==='search'?46:stage==='submit'?18:mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
       if(mismatch)counts.push(...inspectionCoordinates(candidate?.title),Number.isInteger(details[4])&&details[4]>=0&&details[4]<=12?details[4]:null);
       if(mismatch&&counts[5]>0&&counts[5]===counts[7]){
         const label=candidate?.title?.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,'')??'';
@@ -173,9 +173,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       if(stage==='inspection' && counts.length===18 && ([11,18].includes(details.length)||
           (details.length===26 && outcome==='preflight')))
         counts.push(...details.slice(9).map(n=>Number.isSafeInteger(n)&&n>=0?n:null));
+      if(stage==='inspection' && details[0]===0 && Array.isArray(descriptor) && descriptor.length===6 &&
+        descriptor.every(n=>Number.isSafeInteger(n)&&n>=0))counts.push(...descriptor);
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       if(stage==='submit')pruneSubmits.run(requestId,requestId,requestId);
-      else pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:36);
+      else pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:stage==='window'?4:36);
       pruneDecisions.run();
     },
     get(input) {
