@@ -19,7 +19,7 @@ export function encode(value) {
 }
 
 export async function stoppedPack(t, { anidbId = 42, episodeIds, count = 2, selected = [2], priorityFailure = 'before',
-  exactSingle = false, fileNames, singleName, monitorFuture=false, reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
+  exactSingle = false, releaseTitle, fileNames, singleName, monitorFuture=false, reserve = true, evidencePolicy = 'strict', additionalFiles = [], bonusFiles = [] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'negev-stopped-pack-'));
   const dbPath = path.join(root, 'state.sqlite');
   const requests = openRequestLedger(dbPath);
@@ -36,7 +36,7 @@ export async function stoppedPack(t, { anidbId = 42, episodeIds, count = 2, sele
   const bytes = encode({ info }), hash = createHash('sha1').update(encode(info)).digest('hex');
   const saveRoot = '/Downloads/negev', savePath = `${saveRoot}/${hash}`;
   const candidate = { indexerId: 7, guid: 'season-pack',
-    title: `Example 01-${String(count).padStart(2, '0')} 1080p`, size: count * 100, seeders: 10, evidence: 'unverified' };
+    title: releaseTitle ?? `Example 01-${String(count).padStart(2, '0')} 1080p`, size: count * 100, seeders: 10, evidence: 'unverified' };
   const selectedFiles = files.filter(file => selected.includes(file.index + 1))
     .map(file => ({ name: file.name, size: file.size, episodeIds: [ids[file.index]] }));
   let attemptId = null;

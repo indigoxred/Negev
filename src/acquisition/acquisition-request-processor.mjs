@@ -630,6 +630,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     let selected;
     let ranked;
     const finalists=[], inspected=[];
+    const inspectedHashes=new Set();
+    const offerLabel=c=>c.title.normalize('NFC').toLowerCase().replace(/^\s*\[[^\]]+\]\s*/,'')
+      .replace(/\s*\[[a-f0-9]{8}\]\s*$/,'').trim();
+    const comparableHash=c=>typeof c.infoHash==='string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(c.infoHash);
+
     let uncertainSelection;
     let groupWait;
     const deferredEpisodes=new Set();
@@ -643,6 +648,27 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     for (let index = start; index < ordered.length; index++) {
       if (freshReads >= maxPreflights || (adaptive && freshReads>0 &&
           now()-turnStarted >= 8_000 && !ranked && !uncertainSelection)) break;
+      // Once a real preview corroborates a listing hash, try a different
+      // advertised hash within the same label, quality and supply tier.
+      // Raw bytes and peers still count in the final comparison.
+      // Never drop a listing, inherit a plan or disturb a saved choice.
+      const head=ordered[index];
+      if(inspectedHashes.has(head.infoHash)){
+        for(let j=index+1;j<ordered.length;j++){
+          const other=ordered[j];
+          if(!comparableHash(other) || grades.get(order[index])!==grades.get(order[j]) ||
+              head.targetEpisodeId!==other.targetEpisodeId ||
+              Boolean(found.laterSingles?.includes(head))!==Boolean(found.laterSingles?.includes(other)) ||
+              hasSingleEpisodeHint(head)!==hasSingleEpisodeHint(other) ||
+              hasSeasonPackHint(head)!==hasSeasonPackHint(other) ||
+              offerLabel(head)!==offerLabel(other) ||
+              compareReleaseRecognitionTier(head,other)!==0 ||
+              compareReleases(head,{...other,seeders:head.seeders,size:head.size},{preferSeasonPack})!==0)break;
+          if(inspectedHashes.has(other.infoHash))continue;
+          for(const sequence of [ordered,order])sequence.splice(index,0,...sequence.splice(j,1));
+          break;
+        }
+      }
       const candidate = ordered[index];
       // A completed sweep already inspected the remaining packs. Once
       // both leading options revalidate, avoid fresh weaker-source previews.
@@ -883,7 +909,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           continue;
         }
       }
-      if (!pinned && !control?.preference && !candidateGroup && !recovery && !resumingReservation) inspected.push({candidate,preview});
+      if (!pinned && !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
+        inspected.push({candidate,preview});
+        if(requireReleasePolicy && preferRegisteredCorrespondence && !boundChoices.size && comparableHash(candidate) &&
+            candidate.infoHash===preview.torrentHash?.toLowerCase())inspectedHashes.add(candidate.infoHash);
+      }
       if (!pinned && preferShokoPreview && !uncertainPackPhase &&
           !(control?.preference&&found.releaseState==='airing'&&matchesPreferredGroup(candidate,control.preference.group))&&
           (preferRegisteredCorrespondence ? correspondenceLevel(preview)==='unknown' : preview.shokoPreview !== 'exact')) {

@@ -376,3 +376,46 @@ test('duplicate ranges cannot crowd out a distinct extended run before either ca
   assert.equal(new Set(result.items.map(i=>i.guid)).size,50);
  }
 });
+
+test('Auto compares equal mirrors and distinct content through real search, cached continuation and final recheck',async()=>{
+ const {createAcquisitionRequestProcessor}=await import('../src/acquisition/acquisition-request-processor.mjs');
+ for(const count of [1,12])for(const variant of ['tie','byte','peers','unverified byte','unverified peers']){
+   const episodes=Array.from({length:count},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Chapter '+(i+1),airDate:'2025-05-02'}));
+   const detail={anidbId:42,title:'Northern Skies',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,
+     nextPage:null,state:'details',total:count,episodeCount:count,airDate:'2025-05-01',endDate:'2025-05-03',episodes};
+   const episodeIds=episodes.map(e=>e.id);
+   const request={id:12,requesterId:1,status:'held',kind:'series',anidbId:42,episodeIds,monitorFuture:false};
+   const data=Array.from({length:9},(_,i)=>({guid:'mirror-'+i,indexerId:7,protocol:'torrent',size:count*100000000,seeders:10,
+     infoHash:(i===8?'b':'a').repeat(40),title:'[Group'+i+'] Northern Skies '+(count===1?'- 01':'Complete 01-12')+' [1080p]'}));
+   if(variant.includes('byte'))data[8].size++;
+   if(variant.includes('peers')){data.forEach(row=>row.seeders=12);data[8].seeders=11}
+   let calls=0,picked;
+   const seen=[];
+   const base={readRequest:()=>request,loadDetail:async()=>detail,now:()=>Date.parse('2026-12-27')};
+   const discover=createRequestCandidateDiscovery({...base,pause:async()=>{},searchReleases:input=>searchReleaseCandidates({
+     ...config,...input,includeProxyUrl:true,fetchImpl:async()=>{calls++;return Response.json(data)}})});
+   const process=createAcquisitionRequestProcessor({...base,adaptive:true,preferRegisteredCorrespondence:true,requireReleasePolicy:true,
+     preferShokoPreview:true,discoverCandidates:discover,previewCandidate:async({candidate:c})=>{
+       seen.push(c.guid);
+       const named=c.guid==='mirror-8';
+       const preview={state:'preflight',requestId:12,anidbId:42,identityTitle:detail.title,completeSeason:count>1,episodeIds,
+         shokoPreview:named?'exact':'uncertain',torrentHash:c.infoHash,files:episodeIds.map((id,i)=>({name:(named?'Northern Skies ':'')+'S01E'+String(i+1).padStart(2,'0')+'.mkv',size:100000000,episodeIds:[id]}))};
+       if(named&&variant.includes('byte'))preview.files[0].size++;
+       if(named&&['byte','peers'].includes(variant))preview.correspondence={files:preview.files.map((file,i)=>({...file,anidbFileId:2000+i,state:'likely'}))};
+       return preview;
+     },submitCandidate:async input=>{picked=input;return {state:'stopped_observed',attemptId:7}}});
+   let result,first;
+   for(let pass=1;pass<=12&&!picked;pass++){
+     const before=seen.length;
+     result=await process({requestId:12,pass,candidateOffset:result?.nextCandidateOffset,candidateFingerprint:result?.nextCandidateFingerprint});
+     first??=calls;
+     assert.equal(calls,first);
+     assert.ok(seen.length-before<=3);
+   }
+   assert.equal(calls>0,true);
+   assert.ok(seen.slice(0,3).includes('mirror-8'),JSON.stringify({count,variant,seen}));
+   assert.equal(picked?.candidate.guid,variant.startsWith('unverified')?'mirror-0':'mirror-8',JSON.stringify({count,seen,result}));
+   assert.equal(picked.expectedHash,(variant.startsWith('unverified')?'a':'b').repeat(40));
+   assert.deepEqual(picked.episodeIds,episodeIds);
+ }
+});

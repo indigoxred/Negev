@@ -53,13 +53,41 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   const trusted=[detail.title,...aliases].filter(t=>typeof t==='string');
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
   if(!seasons.size)return false;
+  const names=new Set(trusted.flatMap(t=>[key(t),key(t.replace(year,''))]));
+  const conflict=n=>seasons.size!==1||!seasons.has(n);
+  // Only whole external markers are evidence. Never rewrite words inside
+  // an episode title, infer the requested season or supply an offset.
+  const markerWords=['one','two','three','four','five','six','seven','eight','nine','ten'];
+  const ordinals=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
+  const wordConflict=value=>{
+    if(typeof value!=='string')return false;
+    const raw=value.normalize('NFKC').toLowerCase().trim();
+    let title=raw.replace(/^\[[^\]]+\]\s+/,'');
+    if(names.has(key(raw)))return false;
+    // Examine the whole marker before peeling off trailing technical tags.
+    // A terminal year can be inside the marker, as in [First Season (2025)].
+    for(;;){
+      if(names.has(key(title)))return false;
+      const stem=title.replace(/\s+(?:complete|\((?:19|20)\d{2}\))(?=[)\]]?$)/,'');
+      if(names.has(key(stem)))return false;
+      const phrase=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?$/.exec(stem);
+      if(phrase && (!phrase[1]||names.has(key(phrase[1])))){
+        const n=1+(phrase[2]?markerWords.indexOf(phrase[2]):ordinals.indexOf(phrase[3]));
+        if(n>0)return conflict(n);
+      }
+      const previous=title.replace(/\s*\[[^\]]+\]$/,'').trim();
+      if(!previous || previous===title)return false;
+      title=previous;
+    }
+  };
+  if(wordConflict(label)||wordConflict(rootName)||files.some(file=>
+      file.name.split(/[\\/]/).slice(0,-1).some(wordConflict)))return true;
   // A descriptor root may name a collection including extras. Only a
   // standalone contradictory label for the same work vetoes a whole season.
   if(rootName && files.length>1 && detail.complete && detail.nextPage==null){
     const roster=detail.episodes.filter(e=>e.type==='Episode');
     const selected=new Set(files.flatMap(f=>f.episodeIds));
     const root=rootName.normalize('NFKC').trim();
-    const names=new Set(trusted.flatMap(t=>[key(t),key(t.replace(year,''))]));
     if(roster.length===detail.episodeCount && roster.length===selected.size &&
        roster.every(e=>selected.has(e.id)) && !names.has(key(root))){
       let token=root;
@@ -80,7 +108,6 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
     const text=value.normalize('NFKC');
     // The planner may infer a number from the end of a filename. Keep
     // the season prefix binding regardless of suffix grammar or separators.
-    const conflict=n=>seasons.size!==1||!seasons.has(n);
     for(const match of text.matchAll(/(?<![\p{L}\p{N}])s(?:eason(?=\d))?[ ._-]*(\d{1,3})(?=$|[^\p{L}\p{N}]|[a-z]+\d)/giu))
       if(conflict(Number(match[1])))return true;
     for(const match of text.matchAll(/(?<![\p{L}\p{N}])(\d{1,2})[x\u00d7]\d{1,3}(?:v\d+)?(?![\p{L}\p{N}]|\.\d)/giu))

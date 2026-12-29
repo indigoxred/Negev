@@ -809,7 +809,10 @@ export function createSeriesRequestController(detailView) {
       if(!live())return true;
       const row=rows.get(item.anidbId);
       if(!row)throw Error('Season unavailable');
-      const scope=d=>JSON.stringify([d.releaseState,d.regularSeason,d.regularEpisodeGaps,
+      // Snapshot field order is immaterial. Keep every value, including gap lists.
+      const fields=value=>value && typeof value==='object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])) : value;
+      const scope=d=>JSON.stringify([d.releaseState,fields(d.regularSeason),fields(d.regularEpisodeGaps),
         d.episodes?.filter(e=>e.type==='Episode').map(e=>[e.id,e.number,e.availability,e.requestEligible]).sort((a,b)=>a[0]-b[0])]);
       // Refresh selected related seasons in bounded groups. Hold submission
       // until each current revision has been checked for this dialog.
