@@ -661,6 +661,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     // listing operation at a time and retain the existing provider gap.
     const pacedListings=paceListingSearch(searchReleaseCandidates);
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
+      // Retrieval uses only verified local relations. Never fetch an archive
+      // or hydrate an absent title just to try an alternate search term.
+      readRelatedTitles:Object.assign(({anidbId,signal})=>metadata.run(()=>readAniDbRelatedTitles({
+        baseUrl:shokoBaseUrl,apiKey:shokoApiKey,anidbId,timeoutMs:4000,
+        fetchImpl:(url,init)=>fetchImpl(url,{...init,signal})})),
+        {broadcast:path=>readRelatedTitles.broadcast(path)}),
       readSubscription: id=>requests.getReleaseControl(id,now())?.preference,
       takeFeedCandidates: (id,accept)=>requests.takeFeedCandidates(id,now(),accept)
         .filter(c=>prowlarr.indexerIds.includes(c.indexerId))
@@ -676,6 +682,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         trustedIndexerIds: prowlarr.trustedIndexerIds ?? [],
         includeProxyUrl: true, query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit, extended:limit>50, fetchImpl }),
     }) : undefined;
+    releaseQueries.absoluteQuery=discoverCandidates?.absoluteQuery;
     // Preview, submission, and start must use identical relation evidence.
     // Shoko may not know an unowned season yet, while the AniDB archive does.
     const readArchiveRelations = createArchiveRelationReader({ titleSource,
@@ -690,7 +697,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       });
       return includeIndirect ? readIndirectInstallments(direct) : direct;
     };
-    // Only the guarded absolute-folder planner supplies these numeric paths.
+    // Only the checked broadcast ordering reader supplies these numeric paths.
     readRelatedTitles.broadcast=async path=>{
       const url=new URL('/api/v3/'+path,shokoBaseUrl);
       if(!/^\/api\/v3\/(?:Series\/AniDB\/\d+\/(?:Series|Episode)|TMDB\/Show\/\d+(?:\/Episode)?)$/.test(url.pathname))return;

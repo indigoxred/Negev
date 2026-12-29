@@ -1,3 +1,5 @@
+import { broadcastSearchEnd } from './absolute-numbering-scope.mjs';
+import { createReadDeadline } from './read-deadline.mjs';
 import {createHash} from 'node:crypto';
 import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
@@ -21,7 +23,7 @@ const heldAfter = heldReporter('acquisition/request-candidate-discovery');
 // This joins a saved exact request to a current Shoko title before searching.
 // Neither a title nor a Prowlarr hit proves the release's AniDB file identity.
 export function createRequestCandidateDiscovery({ readRequest, loadDetail, readEpisode,
-  searchReleases, takeFeedCandidates, readSubscription, releaseQueries = async () => [], recordDecision,
+  searchReleases, readRelatedTitles, takeFeedCandidates, readSubscription, releaseQueries = async () => [], recordDecision,
   now = Date.now,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   if (typeof readRequest !== 'function' || typeof loadDetail !== 'function' ||
@@ -33,6 +35,75 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   // Retain only ranked, successful season windows, never file evidence,
   // empty responses, RSS, interactive choices or interrupted searches.
   const windows = new Map();
+  // A previous empty sweep can trade a duplicate batch spelling for a
+  // catalogue coordinate. This memo never supplies file or folder evidence.
+  const orders = new Map();
+  const stamp = (request, detail, aliases) => JSON.stringify([request.anidbId,
+    detail.title,aliases,detail.airDate,detail.endDate,detail.episodeCount,
+    detail.episodes.map(e=>[e.id,e.number,e.type,e.airDate])]);
+  const ownerScope=request=>JSON.stringify([request.id,request.episodeIds]);
+  function absoluteQuery(request,detail,aliases) {
+    const row=orders.get(request.anidbId);
+    if(row?.scopes.has(ownerScope(request)) && now()>=row.at && now()<row.until && row.key===stamp(request,detail,aliases))return row.query;
+  }
+  async function ending(request,detail,aliases,targets,afterGapSearch) {
+    const id=request.anidbId;
+    const current=detail.episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
+    if(!current.length || current.length!==detail.episodeCount || current.some((e,i)=>e.number!==i+1) ||
+       !targets.includes(current.at(-1).id) || targets.length>2 ||
+       targets.some(t=>!request.episodeIds.includes(t)||!current.some(e=>e.id===t))) return;
+    const key=stamp(request,detail,aliases), prev=orders.get(id), at=now();
+    const scope=ownerScope(request);
+    if(prev && at>=prev.at && at<prev.until) {
+      if(prev.key!==key || (!afterGapSearch && !prev.scopes.has(scope)))return;
+      await prev.pending;
+      if(orders.get(id)!==prev || !targets.every(t=>prev.exact?.has(t)))return;
+      if(prev.scopes.size<32)prev.scopes.add(scope);
+      return absoluteQuery(request,detail,aliases);
+    }
+    if(!afterGapSearch || typeof readRelatedTitles?.broadcast!=='function' || orders.size>=32&&!prev &&
+       ![...orders.values()].some(r=>r.until<=at))return;
+    for(const [aid,r] of orders)if(at>=r.until)orders.delete(aid);
+    const row={key,scopes:new Set([scope]),at,until:at+6*3600_000};
+    orders.set(id,row);
+    const budget=createReadDeadline(4000);
+    // A local reader denial or transport failure must not suppress the
+    // next ordinary sweep. No timer or immediate retry is scheduled.
+    const retryLater=()=>{row.until=at+15*60_000;};
+    const read=async fn=>{
+      if(orders.get(id)!==row)return;
+      try {
+        const value=await budget.read(fn);
+        if(value==null || ['busy','unavailable'].includes(value.state))retryLater();
+        return value;
+      } catch { retryLater(); }
+    };
+    row.dependencies=new Set([id]);
+    row.pending=(async()=>{
+      const related=await read(signal=>readRelatedTitles({anidbId:id,signal,includeIndirect:false}));
+      if(related?.state!=='related_titles'||related.anidbId!==id)return;
+      const prior=related.items.filter(i=>i.relation==='Prequel');
+      if(prior.length!==1 || prior[0].anidbId===id)return;
+      row.dependencies.add(prior[0].anidbId);
+      const base=detail.title.replace(/ \(\d{4}\)$/,'');
+      const stem=base.replace(/\.$/,'');
+      if(stem.length<5 || stem.length>110 || /[\x00-\x1f\x7f]/.test(stem) || !/\p{L}/u.test(stem) ||
+          prior[0].title.replace(/ \(\d{4}\)$/,'')!==base || prior[0].title===detail.title)return;
+      const exactDates=new Set();
+      const end=await broadcastSearchEnd({detail,current,exactDates,prior:prior[0].anidbId,requested:targets,
+        read:path=>{
+          const anime=path.match(/^Series\/AniDB\/(\d+)\//);
+          if(anime)row.dependencies.add(Number(anime[1]));
+          return read(()=>readRelatedTitles.broadcast(path));
+        }});
+      if(end && !budget.expired && orders.get(id)===row){
+        row.query=stem+' '+end;
+        row.exact=exactDates;
+      }
+    })().catch(()=>{});
+    await row.pending;
+    return absoluteQuery(request,detail,aliases);
+  }
   const active = new Map();
   const discover = async input => {
     const { requestId, interactive=false, query=null, resultOffset=0, filters=null } = input;
@@ -61,7 +132,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if (--group.readers===0 && active.get(id)===group) active.delete(id);
     }
   };
-  const run = async ({ requestId, sweepTargets, searchTargetEpisodeId = null,
+  const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
     coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, recoveryAttempt = null }, request, group) => {
     const { anidbId } = request;
@@ -249,14 +320,24 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // For a single outstanding subscription, search its episode aliases before broad catch-up.
     if (subscribedTarget) queries=[...new Set([...primaryAliases,...queries])].slice(0,16);
-    const scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
+    let scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
       !recoveryAttempt && !preference && Array.isArray(sweepTargets) && sweepTargets.length
       ? JSON.stringify([anidbId,request.episodeIds,sweepTargets,detail.title,aliases,
         seasonPolicy,packWindow,refinement,releaseState,detail.episodes.map(e=>[e.id,e.type,e.number])])
       : null;
     if (active.get(anidbId)!==group) return held('release_search_incomplete');
+    if(scope && completed && !request.preview && ['TV','TV Series'].includes(detail.format) &&
+       Array.isArray(aliases) && aliases.includes(detail.title) && detail.title.endsWith(' ('+detail.airDate?.slice(0,4)+')') &&
+       queries.includes(detail.title+' batch') && queries.includes(detail.title.replace(/ \(\d{4}\)$/,'')+' batch')){
+      const term=await ending(request,detail,aliases,sweepTargets,afterGapSearch);
+      if(active.get(anidbId)!==group)return held('release_search_incomplete');
+      if(term && !queries.includes(term)){
+        queries=queries.map(q=>q===detail.title+' batch'?term:q);
+        scope+=JSON.stringify(term);
+      }
+    }
     const savedWindow = windows.get(requestId);
-    if(scope && savedWindow?.scope===scope && savedWindow.until>now()){
+    if(scope && savedWindow?.scope===scope && savedWindow.at<=now() && savedWindow.until>now()){
       const found=structuredClone(savedWindow.found);
       try{recordDecision?.({requestId,stage:'search',outcome:'season_window_reused',
         details:[0,0,found.items.length,found.items.length,found.items.length]})}catch{}
@@ -318,7 +399,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       // A watch or empty-transfer retry can revisit the same search window.
       // Share a negative only inside its normal five-minute listing lifetime.
-      const cached = saved && saved.until > now() &&
+      const cached = saved && saved.queriedMs<=now() && saved.until > now() &&
         (saved.result.items.length || (watchKey && saved.watchKey===watchKey) ||
           now()-saved.queriedMs<20_000);
       let queriedMs, joined=false;
@@ -631,13 +712,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         searchIncomplete: true, failedQueries } : {}),
       ...(releaseState === 'unknown' ? {} : { releaseState }) };
     if(scope && found.items.length && !found.searchIncomplete && Number.isFinite(oldestQueryMs)){
-      windows.set(requestId,{scope,found:structuredClone(found),until:oldestQueryMs+20*60_000});
+      windows.set(requestId,{scope,at:now(),found:structuredClone(found),until:oldestQueryMs+20*60_000});
       while(windows.size>32)windows.delete(windows.keys().next().value);
     }
     return found;
   };
   discover.forgetSweep=id=>windows.delete(id);
+  discover.absoluteQuery=absoluteQuery;
   discover.invalidateTitle = (anidbId) => {
+    for(const [id,row] of orders)if(row.dependencies.has(anidbId))orders.delete(id);
     active.delete(anidbId);
     for(const [id,row] of windows)if(row.found.anidbId===anidbId)windows.delete(id);
     for (const [key, value] of queryCache) {

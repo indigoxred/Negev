@@ -102,7 +102,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
   const queries = trustedReleaseQueries(detail.title, aliases);
-  const packQueries = [...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
+  const packQueries = [releaseQueries?.absoluteQuery?.(request,detail,aliases),...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));

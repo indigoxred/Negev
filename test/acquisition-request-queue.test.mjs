@@ -54,6 +54,8 @@ test('an exhausted search advances the window once across restart, not on a cont
     queue.recordResult({requestId:1,pass:second.pass,state:'held',reason:'no_safe_release',checkedMs:100000001,nextCandidateOffset:0});
     queue.close();queue=openAcquisitionRequestQueue(dbPath);
     assert.equal(queue.getCandidateRound(1),1);
+    assert.equal(queue.claimNext({nowMs:200000000,priorityRequestId:1}).requestId,1);
+    assert.equal(queue.afterGapSearch(1),true);
   }finally{queue.close();}
 }));
 test('a newly chosen release bypasses only the previous empty-search delay, once across restart',

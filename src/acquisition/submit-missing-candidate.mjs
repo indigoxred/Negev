@@ -145,6 +145,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
         trustedResidualEpisodeQuery(detail.title, aliases, episode.number)?.toLocaleLowerCase('en') === queryKey);
     });
     if (!trusted.some(matchesQuery) && !targeted &&
+        searchQuery!==releaseQueries?.absoluteQuery?.(request,detail,aliases) &&
         ![...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
           ...trustedExtraRetrievalQueries(detail, request, aliases)].some(matchesQuery)) {
       return held('untrusted_release_query');

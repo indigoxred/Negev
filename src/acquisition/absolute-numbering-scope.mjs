@@ -67,6 +67,11 @@ export async function verifyAbsoluteNumberingScope({ anidbId, offset,
 // joins one-to-one to complete, dated local regular rosters. A related
 // title or a side story by itself never contributes an offset.
 export async function broadcastScope({read,detail,current,offset,uniqueArc,prior,requested}){
+  if(!Number.isSafeInteger(offset)||offset<1||typeof uniqueArc!=='function')return false;
+  const order=await checkedOrder({read,detail,current,offset,uniqueArc,prior,requested});
+  return Boolean(order);
+}
+async function checkedOrder({read,detail,current,offset,uniqueArc,prior,requested}){
   const valid=n=>Number.isSafeInteger(n)&&n>0;
   const pageSize=500;
   const pages=async(path,total)=>{
@@ -89,7 +94,7 @@ export async function broadcastScope({read,detail,current,offset,uniqueArc,prior
   };
   try{
     const aid=detail.anidbId;
-    if(!valid(aid)||!valid(prior)||!valid(offset)||!current.length||!requested?.length||requested.some(id=>!current.some(e=>e.id===id)))return false;
+    if(!valid(aid)||!valid(prior)||!current.length||!requested?.length||requested.some(id=>!current.some(e=>e.id===id)))return false;
     const series=await read('Series/AniDB/'+aid+'/Series');
     const ids=series?.IDs?.TMDB?.Show;
     if(series?.IDs?.AniDB!==aid||!Array.isArray(ids)||ids.length!==1||!valid(ids[0]))return false;
@@ -102,7 +107,8 @@ export async function broadcastScope({read,detail,current,offset,uniqueArc,prior
        list.some(e=>e.ShowID!==id||!valid(e.ID)||e.IsHidden!==false||
          !Number.isSafeInteger(e.SeasonNumber)||e.SeasonNumber<0))return false;
     const ordered=list.filter(e=>e.SeasonNumber>0).sort((a,b)=>a.SeasonNumber-b.SeasonNumber||a.EpisodeNumber-b.EpisodeNumber);
-    if(ordered.length!==offset+current.length)return false;
+    if(offset!==undefined ? ordered.length!==offset+current.length :
+       ordered.length<=50 || ordered.length<=current.length)return false;
     const groups=new Map(),seen=new Set();
     let season=0,number=0,last=0,date='';
     for(const row of ordered){
@@ -124,7 +130,7 @@ export async function broadcastScope({read,detail,current,offset,uniqueArc,prior
        (!Array.isArray(e.CrossReferences)||e.CrossReferences.some(r=>!valid(r?.AnidbEpisodeID)||seen.has(r.AnidbEpisodeID)))))return false;
     let localDate='';
     for(const [anime,linked] of groups){
-      if(anime!==aid&&!uniqueArc(anime))return false;
+      if(anime!==aid&&uniqueArc&&!uniqueArc(anime))return false;
       const roster=await pages('Series/AniDB/'+anime+'/Episode?includeMissing=true&includeUnaired=true&includeHidden=true&type=Episode',linked.length);
       if(!roster)return false;
       roster.sort((a,b)=>a.EpisodeNumber-b.EpisodeNumber);
@@ -136,6 +142,19 @@ export async function broadcastScope({read,detail,current,offset,uniqueArc,prior
         if(anime===aid&&(current[i].id!==x.eid||current[i].airDate!==r.AirDate||requested.includes(x.eid)&&x.date!==r.AirDate))return false;
       }
     }
-    return true;
+    return ordered;
   }catch{return false}
+}
+
+// Query evidence is separate from file evidence. Only the planner above can
+// verify a folder. Derive a search coordinate from a full ordering without
+// asserting that any release uses it.
+export async function broadcastSearchEnd({read,detail,current,prior,requested,exactDates}){
+  const order=await checkedOrder({read,detail,current,prior,requested});
+  if(order && exactDates){
+    for(const [i,row] of order.slice(-current.length).entries()){
+      if(current[i].airDate===row.AiredAt)exactDates.add(current[i].id);
+    }
+  }
+  return order?.length;
 }
