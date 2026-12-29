@@ -11,7 +11,49 @@ import {pollAiringWatches} from '../src/requests/airing-watch-poll.mjs';
 import {openHydrationLedger} from '../src/catalogue/hydration-ledger.mjs';
 import {createCatalogueHydrator} from '../src/catalogue/catalogue-hydrator.mjs';
 
-for(const [show,labels] of [['Nana',['E02','Ep.02','Episode 02','02','— 02']],['86',['Ep02','- 02']],['Example Anime',['Part 2 - 02','Season 2 - 02v2','S02 - 02','- 02 [2026-01-02]','S02E02','2nd Season - 02','- 02 [E8FE09EB].mkv','- 02 [MultiSub][E3A3F0F3]','- 02 + 03']]])for(const label of labels){
+test('split-season aliases use the full same-ID name set without matching an older season',async t=>{
+ const root=await mkdtemp(path.join(tmpdir(),'negev-feed-split-'));
+ const db=path.join(root,'test.sqlite'),ledger=openRequestLedger(db),queue=openAcquisitionRequestQueue(db);
+ const title='Northern Forest (2027)',stem='Kita no Mori',names=[stem+' Dai 4 Ki (2027)',stem+' S4 Part 2',stem+' 4th Season Part 2',title];
+ const {requestId}=ledger.submit({requesterId:1,requestKey:'split-feed',nowMs:1,
+    intent:{state:'ready',title,anidbId:42,kind:'series',monitorFuture:true,episodeIds:[1001]}});
+ const wakes=[];
+ let feed=openReleaseFeedLedger(db,{aliasesForId:id=>id===42?names:[],onWake:id=>wakes.push(id)});
+ t.after(async()=>{feed.close();queue.close();ledger.close();await rm(root,{recursive:true,force:true})});
+ feed.accept({indexerId:5,items:[],nowMs:10000});
+ const check=(label,yes)=>{
+   const item={guid:'feed-'+label,title:'[Team] '+label+' [1080p]',publishedMs:10500,indexerId:5};
+   feed.accept({indexerId:5,items:[item],nowMs:11000});
+   feed.accept({indexerId:5,items:[item],nowMs:12000});
+   assert.deepEqual(wakes.splice(0),yes?[requestId]:[],label);
+ };
+ for(const label of ['Northern Forest S01 | Kita no Mori Season 1','Northern Forest Season 2 Part 1 (S02)',
+   'Kita no Mori S2 [BD] | Northern Forest | Season 2','Northern Forest S03E01',
+   'Northern Forest S04P01E01','Northern Forest 4th Season Part 1 - 01',
+   'Kita no Mori Gaiden [BD] | Northern Forest: A Different Story',
+   'Northern Forest S04 P01 - 01','Northern Forest S04Part01E01','Northern Forest S04P02E01 | Northern Forest S4P1E01',
+   'Northern Forest S00E01','Kita no Mori S04P02E01 OVA','Kita no Mori S04P02E01 [S03]',
+   'Northern Forest S04P02E01 [S04P02E03]','Northern Forest [S4Part2E03] S04P02E01',
+   'Unrelated Series S4P2E01','Kita no Mori S04P02E01 [Movie]'])check(label,false);
+ feed.close();
+ feed=openReleaseFeedLedger(db,{aliasesForId:()=>[...names].reverse(),onWake:id=>wakes.push(id)});
+ for(const label of ['Northern Forest S04E02','Northern Forest - 01','Northern Forest: 02','Kita no Mori S04P02E01',
+   'Kita no Mori 4th Season Part 2 - 02','Kita no Mori S4 Part 2 - 01','Kita no Mori Season 4 Part 2 - 01'])check(label,true);
+ feed.close();
+ feed=openReleaseFeedLedger(db,{aliasesForId:()=>['Northern Forest S3 Part 2','Northern Forest S4 Part 2'],onWake:id=>wakes.push(id)});
+ check('Northern Forest S03E03',true);
+ check('Northern Forest S04E03',true);
+ assert.deepEqual(ledger.getRequest(requestId).episodeIds,[1001]);
+});
+
+test('one split-season coordinate is a metadata hint only',()=>{
+ for(const suffix of ['S04P02E02','S04Part2E02v2','4th Season Part 2 - 02'])
+  assert.deepEqual(observedReleaseEpisodes(['Example '+suffix]),[2],suffix);
+ for(const suffix of ['S04P02E02 [S04P02E03]','[S04P02E03] S04P02E02','S04P02E02-E03','S04P02E02 + 03','S04P02E02 [E03]','S04P02E02 S04P02E03','S04P02E00','S04P02E02 [Batch]'])
+  assert.deepEqual(observedReleaseEpisodes(['Example '+suffix]),[],suffix);
+});
+
+for(const [show,labels] of [['Nana',['E02','Ep.02','Episode 02','02','— 02']],['86',['Ep02','- 02']],['Example Anime',['Part 2 - 02','Season 2 - 02v2','S02 - 02','- 02 [2026-01-02]','S02E02','S04P02E02','4th Season Part 2 - 02','2nd Season - 02','- 02 [E8FE09EB].mkv','- 02 [MultiSub][E3A3F0F3]','- 02 + 03']]])for(const label of labels){
  test('feed to catalogue ownership '+show+' '+label,async t=>{
   const root=await mkdtemp(path.join(tmpdir(),'negev-wake-'));
   const db=path.join(root,'test.sqlite'),ledger=openRequestLedger(db);

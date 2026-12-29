@@ -21,6 +21,13 @@ export function feedCoordinates(release){
   // A classified movie tag is outside weekly TV coverage. Keep literal
   // words such as "Movie" in an ordinary series name or episode title.
   const movie=/[\[(]\s*(?:(?:bd|web|dvd)[ .-]+)?(?:movie|film)(?:[ .-]*\d{1,2})?(?:[ .-]+(?:v\d{1,2}|\d{3,4}p|bd|web|dvd))*\s*[\])]/i.test(label.replace(/^\s*\[[^\]]+\]\s*/, ''));
+  // A second compact coordinate in brackets can be invisible to the
+  // episode delimiter check. Never hydrate from competing split labels.
+  if (/\bs\d{1,2}p(?:art)?\d{1,2}e\d/i.test(label)) {
+    const episodes = new Set([...label.matchAll(/\bs\d{1,2}(?:p(?:art)?\d{1,2})?e(\d{1,4})(?:v\d+)?\b/gi)]
+      .map(m=>Number(m[1])));
+    if(episodes.size>1)return {label,season:0};
+  }
   return {label,season:movie || new Set(seasons).size>1?0:seasons[0]};
 }
 export function shortFeedEpisode(release,expected,season){
@@ -59,7 +66,7 @@ export function observedReleaseEpisodes(titles = []) {
     if(short!==undefined){numbers.add(short);continue}
     const label=clean.replace(/\b(?:s(?:eason)?|part|cour)[ ._-]*\d{1,2}(?=\s+[-–]\s+)/gi,' ');
     if(/\d(?:v\d+)?\s*[-–~+&,/]\s*(?:s\d+)?(?:ep?)?\d/i.test(label))continue;
-    const matches=[...label.matchAll(/(?:\bS\d{1,2}E|\s[-–]\s)(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi)];
+    const matches=[...label.matchAll(/(?:\bS\d{1,2}(?:P(?:art)?\d{1,2})?E|\s[-–]\s)(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi)];
     if(matches.length!==1 || conflictingTail(label.slice(matches[0].index+matches[0][0].length)))continue;
     const rest=label.replace(matches[0][0],' ');
     if(/\b(?:s\d+)?(?:ep?|episode)[ ._-]*\d/i.test(rest))continue;
