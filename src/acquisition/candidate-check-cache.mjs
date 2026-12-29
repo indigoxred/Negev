@@ -6,8 +6,8 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
 const packBudgetRevision = 'completed-pack-capacity-v2';
-const titleIdentityRevision = 'literal-season-title-v9-corroborated-alias';
-const titleEvidenceRevision = 13;
+const titleIdentityRevision = 'literal-season-title-v10-named-marker';
+const titleEvidenceRevision = 14;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
