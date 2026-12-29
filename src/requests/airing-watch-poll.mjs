@@ -40,10 +40,12 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
         !validId(item.anidbId))) return held('invalid_watch_page');
   const results = [];
   const detailCache = new Map();
+  let firstPageDenials=0;
   const read = typeof loadPage === 'function' ? ({ anidbId }) => collectAniDbDetail({
     anidbId, maxPages: watchPageLimit,
     async loadPage(input) {
       const page = await loadPage(input);
+      if(input.page===1 && page?.state==='busy')firstPageDenials++;
       return page?.total > watchCatalogueLimit ? { state: 'unavailable' } : page;
     },
   }) : loadDetail;
@@ -156,5 +158,8 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
       ...(completionUnconfirmed ? { reason: 'completion_unconfirmed' } : {}) });
   }
   return { state: 'page', results,
+    ...(requestId===null && afterId>0 && !watches.length ? {emptyAtMs:nowMs} : {}),
+    ...(requestId===null && reads>0 && reads===firstPageDenials &&
+      results.every(row=>row.reason==='detail_incomplete') ? {allReadsDenied:true} : {}),
     nextAfterId: watches.length === limit ? watches.at(-1).requestId : null };
 }
