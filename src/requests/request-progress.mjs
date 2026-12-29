@@ -82,6 +82,18 @@ export function openRequestProgress(dbPath, { now = Date.now,
     FROM request_targets rt JOIN targets target ON target.id=rt.target_id
     WHERE rt.request_id=? AND target.episode_id NOT IN (SELECT value FROM json_each(?)))
     WHERE attempt_id IS NOT NULL LIMIT 1`);
+  // A member can be waiting on a completed selection owned elsewhere. Share
+  // only the wait, and only while every outstanding target is still covered.
+  const pendingLibrary = native && db.prepare(`
+    SELECT COUNT(*)>0 AND COUNT(*)=COUNT(n.attempt_id) AS waiting
+    FROM request_targets rt JOIN targets t ON t.id=rt.target_id
+    LEFT JOIN acquisition_target_claims c ON c.anidb_id=t.anidb_id
+      AND c.episode_id=t.episode_id AND c.active=1
+    LEFT JOIN native_completions n ON n.attempt_id=c.attempt_id
+      AND NOT EXISTS(SELECT 1 FROM acquisition_rejections j WHERE j.attempt_id=c.attempt_id)
+      AND NOT EXISTS(SELECT 1 FROM acquisition_releases x WHERE x.attempt_id=c.attempt_id)
+      AND NOT EXISTS(SELECT 1 FROM acquisition_retirements r WHERE r.attempt_id=c.attempt_id)
+    WHERE rt.request_id=? AND t.episode_id NOT IN (SELECT value FROM json_each(?))`);
   const attempts = db.prepare(`WITH active_attempts AS (
     SELECT a.id AS attempt_id,a.status,
       ${hasBindings ? `EXISTS(SELECT 1 FROM request_group_extras e JOIN acquisition_bonus_files b
@@ -484,6 +496,8 @@ export function openRequestProgress(dbPath, { now = Date.now,
       return { state, targetCount: item.target_count,...(comparison?{comparison}:{}),...(storageWait?{storageWait:true}:{}),
         privateVerifiedTargets, activeAttempts: summary.active_count,
         reviewRequired:reviewRequired || state==='identification_review', publicAvailability: 'unverified',
+        ...(state==='saved' && requestCheck==='awaiting_availability_evidence' &&
+          pendingLibrary && pendingLibrary.get(requestId,availableIdsJson).waiting ? {awaitingLibrary:true} : {}),
         ...(state==='saved' && requestCheck==='transfer_in_progress' &&
           recovery?.owned?.some(id=>!available.has(id)) ? {alreadyAcquiring:true} : {}),
         ...(state==='saved' && searchStage && available.size<item.target_count ? {searchStage} : {}),

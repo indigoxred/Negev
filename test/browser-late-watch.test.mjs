@@ -54,9 +54,9 @@ async function existingSeason({el,row,set,detail,wait,advance,refresh,posts}){
     monitorFuture:false,regularSeason:{total:2,verified:1},regularEpisodeGaps:{all:[2]},
     episodes:[{id:101,number:1,type:'Episode',title:'One',airDate:'2020-01-01',availability:'available'},
       {id:102,number:2,type:'Episode',title:'Two',airDate:'2020-01-02',availability:'unknown',
-        ...(saved?{existingRequest:{requestId:398,state:'identifying'}}:{})}]}));
+        ...(saved?{existingRequest:{requestId:8201,state:'identifying'}}:{})}]}));
   location.hash='#/title/42';
-  const receipt=()=>el('.detail-action-row a[href*="requestId=398"]:not([hidden])');
+  const receipt=()=>el('.detail-action-row a[href*="requestId=8201"]:not([hidden])');
   await wait('saved request on the title',receipt);
   const link=receipt().getAttribute('href');
   const before=posts();
@@ -73,7 +73,7 @@ test('reopened season links the saved request and releases a cancelled gap witho
     try {
       const result=await runNavigationBrowser(browser,profile,new URL(server.url),{
         viewport:'800,800',resultId:'availability-test'});
-      assert.deepEqual(result,{link:'#/requests?requestId=398',writes:0});
+      assert.deepEqual(result,{link:'#/requests?requestId=8201',writes:0});
     }finally{await server.close();await rm(profile,{recursive:true,force:true,maxRetries:5});}
 });
 test('monitored catch-up review shows individual claims without submitting a season',
