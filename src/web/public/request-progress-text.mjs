@@ -139,8 +139,8 @@ export function requestPresentation(progress, kind,
         note: '' };
       case 'identification_review': return { stage:'Identification needs attention',
         detail:attentionNote, note:'' };
-      case 'identifying': return { stage:'Downloaded — awaiting identification',
-        detail:'The library is identifying your download.', note:'' };
+      case 'identifying': return { stage:'Awaiting library confirmation',
+        detail:'Your request is saved. A download finished, but availability in Plex is unconfirmed.', note:'' };
       case 'partial_private_copy': return {stage:'Previous download needs review',
         detail:'Plex availability is unconfirmed.',note:measuredDownload()?.detail ?? ''};
       case 'private_copy_recorded': return {stage:'Previous download needs review',detail:'Plex availability is unconfirmed.',note:''};
