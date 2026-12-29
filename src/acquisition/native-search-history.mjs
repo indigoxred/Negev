@@ -1,5 +1,61 @@
 import {normalizeManagedRelativePath} from '../availability/shoko-folder-path.mjs';
 
+import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
+import { conflictingSeasonMarkers } from './selected-file-evidence.mjs';
+import { catalogueSeasonHints } from './trusted-release-queries.mjs';
+
+// This is an authenticated hint for independent matching, never a link or
+// proof. Only the existing paced provisional turn can submit one. Earlier
+// deliveries need no synthetic copy of a missed notification.
+export async function offerDeliveryContext({observed,ledger,folderId,observedMs,now,current,
+  titleSource,baseUrl,apiKey,admit,fetchImpl,contextSent,authorize}) {
+  try {
+    const path=observed?.observedPaths?.[0], source=observed?.unlinkedSource;
+    if(observed?.state!=='file'||observed.item?.state!=='provisional'||!valid(observed.item.fileId)||
+       observed.item.pairs?.length!==0||!valid(source?.locationId)||!valid(source.size)||
+       observed.observedPaths?.length!==1||!valid(folderId)||path.ManagedFolderID!==folderId||
+       !path.RelativePath||!apiKey||!valid(observedMs))return;
+    const base=new URL(baseUrl);
+    if(!['https:','http:'].includes(base.protocol)||base.username||base.password||base.search||base.hash)return;
+    const url=new URL('/api/plugin/offline/v1/context',base);
+    // Admit through the existing single metadata slot. Release it before
+    // waiting on an importer acknowledgement on this serial turn.
+    const offer=await admit(()=>{
+      const nowMs=now();
+      if(!valid(nowMs)||nowMs<observedMs||nowMs-observedMs>=60000||!current())return;
+      const intent=ledger.deliveryContext({name:path.RelativePath,size:source.size,nowMs});
+      if(!intent)return;
+      const {body,title,label}=intent,anidbId=body.animeId;
+      const canonical=titleSource.getTitle(anidbId);
+      if(!canonical||authorize(body)!==true)return;
+      const aliases=[...titleSource.releaseQueries(anidbId),title].filter(Boolean);
+      const detail={title:canonical,anidbId};
+      const hints=catalogueSeasonHints(detail,aliases,titleSource);
+      if(hints.size>1||conflictingSeasonMarkers(detail,aliases,titleSource,label,
+          body.files.map(f=>({name:f.fileName})),hints))return;
+      const json=JSON.stringify(body);
+      if(Buffer.byteLength(json)>65536||!current())return;
+      // Only a transport throttle. Shoko owns durable idempotency. Always
+      // re-evaluate the observation and all current claims after restart.
+      const last=contextSent?.get(body.attemptId);
+      if(last && nowMs<last.until)return;
+      if(contextSent){
+        if(contextSent.size>=256)contextSent.delete(contextSent.keys().next().value);
+        contextSent.set(body.attemptId,{until:nowMs+30*60000});
+      }
+      return {response:fetchImpl(url,{method:'POST',redirect:'manual',
+        headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json',
+          Accept:'application/json','X-Intent-Time':String(nowMs)},
+        body:json,signal:AbortSignal.timeout(25000)})};
+    });
+    if(offer?.response){
+      const response=await offer.response;
+      if(response.status!==202){await cancelResponseBody(response);return;}
+      if((await readBoundedJson(response,1024))?.status==='accepted')return 'accepted';
+    }
+  } catch { /* A failed handoff cannot change the inventory observation. */ }
+}
+
 const valid=id=>Number.isSafeInteger(id)&&id>0;
 const day=86_400_000;
 // Unpaired events stay connection-local. Never reconstruct gaps.

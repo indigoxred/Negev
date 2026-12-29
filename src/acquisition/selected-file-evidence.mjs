@@ -79,6 +79,11 @@ export function hasSeriesBasenames({identityTitle,files}){
 export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName) {
   if (!['TV','TV Series'].includes(detail?.format) ||
       !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
+  return conflictingSeasonMarkers(detail,aliases,source,label,files,hints,rootName);
+}
+
+// A veto only. Delivery intent has no authority over episode types or identity.
+export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints,rootName){
   const trusted=[detail.title,...aliases].filter(t=>typeof t==='string');
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
   if(!seasons.size)return false;

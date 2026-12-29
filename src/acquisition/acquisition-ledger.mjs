@@ -846,6 +846,49 @@ export function openAcquisitionLedger(dbPath) {
         ORDER BY m.completed_ms DESC LIMIT 128`).all(anidbId,torrentHash.toLowerCase(),nowMs-30*86400000,nowMs);
     },
     // Match only the original native delivery, independently of mirror GUID.
+    // Intent only. Shoko independently establishes the source, the actual
+    // file identity and the outcome of native and ordinary fallback matching.
+    deliveryContext({name,size,nowMs}) {
+      if(typeof name!=='string'||!validId(size)||!validTime(nowMs))return null;
+      const owners=db.prepare(`SELECT a.id,a.request_id,a.anidb_id,a.torrent_hash
+        FROM acquisition_file_plans p JOIN acquisition_attempts a ON a.id=p.attempt_id
+        JOIN native_deliveries d ON d.attempt_id=a.id AND d.torrent_hash=a.torrent_hash
+        JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=a.torrent_hash
+        JOIN native_completions n ON n.attempt_id=a.id
+        WHERE p.file_name=? AND p.file_size=? AND d.save_path='/Shoko'
+          AND a.status='torrent_observed' AND a.expected_hash=a.torrent_hash
+          AND s.created_ms>=a.created_ms AND n.observed_ms>=s.created_ms AND n.observed_ms<=?
+        LIMIT 2`);
+      const rows=owners.all(name,size,nowMs);
+      if(rows.length!==1)return null;
+      const {id:attemptId,request_id:requestId,anidb_id:animeId,torrent_hash:torrentHash}=rows[0];
+      const intId=id=>validId(id)&&id<=2147483647;
+      if(![attemptId,requestId,animeId].every(intId)||!/^[a-f0-9]{40}$/.test(torrentHash)||
+         findRelease.get(attemptId)||findRejection.get(attemptId)||findRetirement.get(attemptId))return null;
+      const request=db.prepare("SELECT title FROM requests WHERE id=? AND anidb_id=? AND cancelled_ms IS NULL AND kind='series' AND status='held'").get(requestId,animeId);
+      const label=db.prepare('SELECT release_label FROM acquisition_release_labels WHERE attempt_id=?').get(attemptId)?.release_label;
+      if(!request||!label)return null;
+      const claims=db.prepare(`SELECT c.episode_id FROM acquisition_target_claims c
+        JOIN targets t ON t.anidb_id=c.anidb_id AND t.episode_id=c.episode_id
+        JOIN request_targets rt ON rt.target_id=t.id AND rt.request_id=?
+        WHERE c.attempt_id=? AND c.anidb_id=? AND c.active=1 LIMIT 101`).all(requestId,attemptId,animeId);
+      const ids=new Set(claims.map(c=>c.episode_id)),names=new Set(),files=[];
+      const plans=db.prepare('SELECT file_name,file_size,episode_key FROM acquisition_file_plans WHERE attempt_id=? LIMIT 101').all(attemptId);
+      if(!plans.length||plans.length>100||plans.length!==ids.size||
+          plans.length!==activeAttemptEpisodes.all(attemptId).length)return null;
+      plans.sort((a,b)=>a.file_name<b.file_name?-1:a.file_name>b.file_name?1:0);
+      for(const row of plans){
+        const {name:fileName,size:fileSize,episodeIds}=readPlanFile(row);
+        const key=fileName.normalize('NFC').toLowerCase();
+        if(Buffer.byteLength(fileName)>255||fileName.includes(':')||!fileName.isWellFormed()||fileName.trim()!==fileName||/[\\/\x00-\x1f\x7f-\x9f]/.test(fileName)||
+           !/^.+\.mkv$/i.test(fileName)||names.has(key)||!validId(fileSize)||
+           !Array.isArray(episodeIds)||episodeIds.length!==1||!intId(episodeIds[0])||!ids.delete(episodeIds[0])||
+           owners.all(fileName,fileSize,nowMs).length!==1)return null;
+        names.add(key);
+        files.push({fileIndex:files.length,fileName,fileSize,episodeId:episodeIds[0]});
+      }
+      return {title:request.title,label,body:{version:1,attemptId,requestId,torrentHash,animeId,files}};
+    },
     nativeSearchOwner({anidbId,torrentHash,file,at}) {
       if(!validHash(torrentHash)||!validId(anidbId)||!validTime(at))return false;
       const rows=db.prepare(`SELECT a.id,a.anidb_id,a.torrent_hash,p.episode_key
