@@ -62,14 +62,23 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   const wordConflict=value=>{
     if(typeof value!=='string')return false;
     const raw=value.normalize('NFKC').toLowerCase().trim();
-    const title=raw.replace(/^\[[^\]]+\]\s+/,'').replace(/(?:\s*\[(?!(?:season[ ._-]+[a-z]+|[a-z]+[ ._-]+season)\])[^\]]+\])+$/,'').trim();
-    if(names.has(key(title))||names.has(key(raw)))return false;
-    const stem=title.replace(year,'').replace(/\s+complete$/,'').trim();
-    if(names.has(key(stem)))return false;
-    const phrase=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?$/.exec(stem);
-    if(!phrase || (phrase[1]&&!names.has(key(phrase[1]))))return false;
-    const n=1+(phrase[2]?markerWords.indexOf(phrase[2]):ordinals.indexOf(phrase[3]));
-    return n>0 && conflict(n);
+    let title=raw.replace(/^\[[^\]]+\]\s+/,'');
+    if(names.has(key(raw)))return false;
+    // Examine the whole marker before peeling off trailing technical tags.
+    // A terminal year can be inside the marker, as in [First Season (2025)].
+    for(;;){
+      if(names.has(key(title)))return false;
+      const stem=title.replace(/\s+(?:complete|\((?:19|20)\d{2}\))(?=[)\]]?$)/,'');
+      if(names.has(key(stem)))return false;
+      const phrase=/^(?:(.*?)\s+(?:-\s+)?)?[([]?(?:season[ ._-]+([a-z]+)|([a-z]+)[ ._-]+season)[)\]]?$/.exec(stem);
+      if(phrase && (!phrase[1]||names.has(key(phrase[1])))){
+        const n=1+(phrase[2]?markerWords.indexOf(phrase[2]):ordinals.indexOf(phrase[3]));
+        if(n>0)return conflict(n);
+      }
+      const previous=title.replace(/\s*\[[^\]]+\]$/,'').trim();
+      if(!previous || previous===title)return false;
+      title=previous;
+    }
   };
   if(wordConflict(label)||wordConflict(rootName)||files.some(file=>
       file.name.split(/[\\/]/).slice(0,-1).some(wordConflict)))return true;

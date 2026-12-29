@@ -520,6 +520,19 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
  for(const rootName of ['[Season Two]','Season Two','Second Season','Second Season Complete',title+' Season Two (2026)',title+' Second Season',title+' Season Two Complete','My First Season','Series 1','First Season Memories']){
    assert.equal((await previewRequestCandidate({...opts,candidate:second,prepare:async()=>({...await opts.prepare(),rootName,files:seasonTwo})})).state,'preflight',rootName);
  }
+ const members=seasonTwo.map((file,i)=>({...file,episodeIds:[roster[i]]}));
+ for(const word of ['Season One','First Season','Season Two','Second Season'])
+ for(const qualifier of ['',' Complete',' (2025)'])
+ for(const [open,close] of [['',''],['(',')'],['[',']']])
+ for(const separator of [' ',' - ']){
+   const text=title+separator+open+word+qualifier+close;
+   for(const side of ['caption','root','parent']){
+     const label=side==='caption'?'[Team] '+text+tags+'[Batch]':second.title;
+     const plan=members.map((f,i)=>i===11&&side==='parent'?{...f,name:text+'/'+f.name}:f);
+     assert.equal(contradictsCatalogueSeason(show,aliases,releases,label,plan,undefined,side==='root'?text:undefined),
+       ['Season One','First Season'].includes(word),side+' '+text);
+   }
+ }
  const selected=files.map((file,i)=>({...file,episodeIds:[roster[i]]}));
  assert.equal(contradictsCatalogueSeason({...show,title:'First Season'},['First Season'],releases,'[Team] First Season [1080p]',selected.map(f=>({...f,name:'First Season/'+f.name.replace('S01E','S02E')})),new Set([2]),'First Season'),false);
  for(const [label,members] of [[candidate.title,selected],[candidate.title,selected.map(f=>({...f,name:f.name.replace('S01E','S02E')}))],
