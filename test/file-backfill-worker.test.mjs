@@ -1003,3 +1003,67 @@ try{
  assert.equal(reads,cards*2);
 }finally{close();await rm(dir,{recursive:true,force:true})}
 });
+
+for (const mode of ['return','part','source','absent','busy','leased','retained','arrival'])
+test('exact scalar withdrawal and an ordinary file backlog: '+mode,async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-withdraw-')), db=path.join(dir,'test.sqlite');
+  let ms=1000,cursor,inventory,plex,proofs,direct;
+  const open=()=>{
+    cursor=openFileBackfillCursor(db);
+    inventory=openShokoInventoryLedger(db);
+    plex=openPlexCardIndex(db);
+    proofs=openFileProofLedger(db,{positiveLifetimeMs:604800000,now:()=>ms});
+    direct=openDirectAvailabilityQueue(db);
+  };
+  const close=()=>{for(const item of [cursor,inventory,plex,proofs,direct])item.close()};
+  const target=i=>({anidbId:42,episodeId:1000+i});
+  const file=i=>({...candidate(1),fileId:i,pairs:[target(i)],anidbFileId:i+5000,
+    identities:[{...candidate(1).identities[0],episodeId:1000+i,shokoEpisodeId:i+2000}],
+    sourcePaths:['/pure/Anime/'+i+'.mkv']});
+  const item=i=>({fileId:i,updated:file(i).updated,state:'linked',pairs:[target(i)],
+    hint:{size:5,sourcePaths:file(i).sourcePaths}});
+  const proof={fileId:41,libraryId:102,ratingKey:501,partId:601,storageKey:'1:1:5'};
+  const link=(candidateKey,options={})=>plex.recordCard({libraryId:102,ratingKey:501,kind:'episode',
+    observedMs:ms,parts:[{libraryId:102,partId:mode==='part'&&ms>1000?602:601,
+      size:5,plexPath:'/source-pure/41.mkv',candidateKey}],...options});
+  open();
+  try{
+    for(let i=1;i<=41;i++)inventory.recordFileObservation({item:item(i),observedMs:100});
+    link(proof.storageKey);
+    proofs.observe({...target(41),proof,checkedMs:ms});
+    direct.enqueue({...target(41),observedMs:ms});
+    const claim=direct.claimNext({nowMs:ms});
+    if(mode!=='leased')direct.recordResult({claim,state:'unknown',checkedMs:ms});
+    for(let i=1;i<=40;i++)direct.enqueue({...target(i),observedMs:ms});
+    ms+=310000;
+    if(mode==='arrival')cursor.prioritizeFile({fileId:40,observedMs:ms});
+    const storageKey='1:2:5';
+    const result=link(storageKey,{exactVersion:plex.getWitnessVersion(),expectedRevision:plex.getCardRevision(proof),
+      ...(mode==='retained'?{revalidated:{...target(41),...proof,storageKey}}:{})});
+    assert.equal(result.state,'recorded_card');
+    close();open();
+    const visited=[];
+    const worker=createFileBackfillWorker({cursor,inventory,proofs,directQueue:direct,maxFilesPerTick:10,now:()=>ms,
+      resolveKind:async()=>'movie',readCandidate:async({fileId})=>file(fileId),
+      observeCandidate:async({candidate:{fileId},budget})=>{
+        visited.push(fileId);budget.cardReads++;
+        if(fileId!==41||mode==='absent')return {state:'unknown'};
+        if(mode==='busy'&&visited.filter(i=>i===41).length===1)return {state:'busy'};
+        if(mode==='source')inventory.recordFileObservation({item:{...item(41),updated:'2026-11-03T00:00:00Z'},observedMs:ms});
+        return {state:'available',fileId,proof:{...proof,storageKey},cardRevision:plex.getCardRevision(proof)};
+      }});
+    for(let i=0;i<3;i++){
+      const before=visited.length;
+      ms+=20000;
+      await worker.runOnce();
+      assert.ok(visited.length-before<=10);
+    }
+    if(mode==='arrival')assert.equal(visited[0],40);
+    assert.ok(visited.includes(1));
+    // Busy admission and stale Part proposals use the worker's existing
+    // one retry on the same receipt. Neither creates another nomination.
+    assert.equal(visited.filter(id=>id===41).length,mode==='retained'?0:['busy','part'].includes(mode)?2:1);
+    assert.equal(proofs.getCurrent(target(41)).state,['absent','source','part'].includes(mode)?'unknown':'available');
+    assert.equal(direct.getStatus({...target(41),nowMs:ms}).state,'unknown');
+  }finally{close();await rm(dir,{recursive:true,force:true})}
+});

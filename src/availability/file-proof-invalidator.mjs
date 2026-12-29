@@ -304,7 +304,16 @@ export function createFileProofInvalidator(db, { witnessRevisions } = {}) {
               ? `OR (components_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(components_json) w
                 WHERE json_extract(w.value,'$.libraryId')=?1 AND json_extract(w.value,'$.ratingKey')=?2
                 AND json_extract(w.value,'$.partId') IN (SELECT value FROM json_each(?3))))`
-              : ''} RETURNING anidb_id,episode_id,verified_ms,file_id`).all(libraryId, ratingKey, ids,...keep);
+              : ''} RETURNING anidb_id,episode_id,verified_ms,file_id,
+                ${multipart ? 'components_json IS NULL' : '1'} AS scalar`).all(libraryId, ratingKey, ids,...keep);
+          // An exact Part update can withdraw the only witness while the
+          // direct row is unknown or leased. Give just the displaced files
+          // one ordinary backfill opportunity, behind new arrivals. No claim,
+          // direct deadline or evidence is changed by this nomination.
+          if (removed.length && db.prepare('PRAGMA table_info(file_backfill_priority)').all().some(c=>c.name==='rank')) {
+            const nominate = db.prepare('INSERT OR IGNORE INTO file_backfill_priority(file_id,rank) VALUES(?,0)');
+            for (const row of removed) if (row.scalar) nominate.run(row.file_id);
+          }
         }
       }
       if (signature !== previousSignature &&
