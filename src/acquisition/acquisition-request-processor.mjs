@@ -1,4 +1,4 @@
-import {absoluteFolderLabel,continuationTitle} from './continuous-cour.mjs';
+import {absoluteFolderLabel,verifiedRangeLabel,continuationTitle} from './continuous-cour.mjs';
 import {installmentHint} from './captioned-installment.mjs';
 import { openQualityInspectionRetry, transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { MAX_ACQUISITION_TARGETS, MAX_ACQUISITION_VIDEOS, MAX_TORRENT_FILES, exceedsLegacyBatchLimit } from './torrent-file-limits.mjs';
@@ -337,6 +337,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const inspectable = found.deferredSingles && !anchorWithoutExtras
       ? found.items.filter(item=>!found.deferredSingles.has(item)) : found.items;
     if (!inspectable.length) return { ...held(found.searchIncomplete ? 'release_search_incomplete' : 'no_safe_release'), nextCandidateOffset:0 };
+    const rangeChecks=new Set();
     let safeTitles = inspectable;
     if (readRelatedTitles) {
       let related;
@@ -356,6 +357,18 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         const titleEvidence = { anidbId: request.anidbId,
           requestedTitle: request.title, requestedAliases, related, releaseTitle: item.title };
         let checked = checkRelatedInstallment(titleEvidence);
+        if(checked.reason==='related_installment_mismatch' && !pinned && !recovery &&
+           !request.monitorFuture && request.kind==='series' && related?.indirectInstallments?.length &&
+           verifiedRangeLabel(request.title,item.title,found.broadcastRange)){
+          const stem=found.broadcastRange.term.replace(/ \d+$/,'');
+          const indirectInstallments=related.indirectInstallments.filter(r=>
+            !found.broadcastRange.priorIds?.includes(r.anidbId) || r.title.replace(/[.'’\x60]+$/u,'')!==stem);
+          const other=checkRelatedInstallment({...titleEvidence,related:{...related,indirectInstallments}});
+          if(other.state==='related_title_clear'){
+            rangeChecks.add(item.title);
+            checked=other;
+          }
+        }
         if (checked.reason === 'related_installment_mismatch' && request.kind === 'series' &&
             shortSpecialCoordinate(item.title, { releaseTitle: true })) {
           if (specialTargets === undefined) {
@@ -756,6 +769,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const shortNumber = short ? singleLetterEpisodeNumber(candidate.title, short) : null;
       const verifiedShort = shortNumber !== null && preview?.files?.length === 1 &&
         matchesSingleLetterFile(preview.files[0].name, short, shortNumber);
+      if(rangeChecks.has(candidate.title) && preview?.state==='preflight' &&
+         (!preview.catalogueCaption || !preview.completeSeason || !Array.isArray(preview.mappingFiles))){
+        trace('title',candidate,'related_installment_mismatch');
+        continue;
+      }
       if (preview?.state !== 'preflight' ||
           preview.requestId !== requestId ||
           preview.anidbId !== request.anidbId ||

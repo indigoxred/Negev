@@ -303,10 +303,25 @@ async function rangePlan({hint,prepared,current,offset,request,offlineLookup,off
 // coordinates. Every member, folder, target ID and date still has to agree.
 export const absoluteFolderLabel=/^\[([^\]]+)\]\s*([^\[\]()]+?)\s+(?=\([\d –-]+\)|\[[\d –-]+\]|\d[\d –-]*(?:\[|$))[(\[]?(\d{1,4}) *[-–] *(\d{1,4})[)\]]?((?:\s*\[[^\]]+\])*)$/u;
 
+
+// A shared franchise name can also be the exact title of an older series.
+// Only nominate a broad range ending at the independently checked finale.
+// The descriptor, selected folder and first Start still need their own proof.
+export function verifiedRangeLabel(title,releaseTitle,range){
+  const match=absoluteFolderLabel.exec(releaseTitle);
+  if(!range || !match || competingTag(match[1]) || !Number.isSafeInteger(range.count) ||
+      range.count<2 || +match[3]<1 || +match[4]-match[3]+1<=range.count ||
+      !/^.+ \((?:19|20)\d{2}\)$/.test(title))return false;
+  const base=title.slice(0,-7).replace(/\.$/,'');
+  return match[2]===base && range.term===base+' '+Number(match[4]) &&
+    [...match[5].matchAll(/\[([^\]]+)\]/g)].every(m=>technicalRangeTag(m[1]));
+}
+const technicalRangeTag=s=>metadata(s.replace(/(^|[ _])bd(?=\d{3,4}p)/ig,'$1BD '));
+
 export async function planCaptionedSeason({request,detail,releaseTitle,files,related,aliases=[],offlineLookup,
   offlineCache,maxElapsedMs,releaseQueries,readRelatedTitles,loadDetail,today=new Date().toISOString().slice(0,10)}) {
   const key=s=>words(s)??'';
-  const technical=s=>metadata(s.replace(/(^|[ _])bd(?=\d{3,4}p)/ig,'$1BD '));
+  const technical=technicalRangeTag;
   // " - S02" alone may be a special. Only resolve the separated form
   // for a complete, independently corroborated regular season. Keep the
   // original names intact for every prediction, selection and Start.
@@ -416,6 +431,7 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
   const completed=inferReleaseState({...detail,today}).state==='completed';
   if(files.length>50&&!completed)
     return held('large_pack_requires_completed_series');
+  const requiredPrior=(related.indirectInstallments??[]).filter(r=>key(r.title)===base).map(r=>r.anidbId);
   let scope,broadcast,busy=false;
   const independent=async budget=>{
     if(!completed)return false;
@@ -436,13 +452,13 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
       }});
     if(budget.expired)return false;
     if(busy)return 'busy';
-    if(scope.state==='scope_confirmed')return true;
+    if(scope.state==='scope_confirmed' && !requiredPrior.length)return true;
     if(typeof readRelatedTitles?.broadcast!=='function')return false;
     broadcast??=await broadcastScope({read:async path=>{
       const result=await budget.read(()=>readRelatedTitles.broadcast(path));
       if(result?.state==='busy')busy=true;
       return result;
-    },detail,current,offset,requested:request.episodeIds,
+    },detail,current,offset,requiredPrior,requested:request.episodeIds,
       prior:related.items.find(r=>r.relation?.toLowerCase()==='prequel').anidbId,
       uniqueArc:id=>{
         const names=releaseQueries.aliases(id);
@@ -450,13 +466,18 @@ export async function planCaptionedSeason({request,detail,releaseTitle,files,rel
       }});
     return busy?'busy':broadcast;
   };
-  return verifyRange({independent,rows:positions,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,
+  return verifyRange({independent,requireOrder:requiredPrior.length>0,rows:positions,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,
     explicit:false,completeSeason:true,catalogueCaption:true});
 }
 
-async function verifyRange({independent,rows,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,explicit,
+async function verifyRange({independent,requireOrder=false,rows,subtitles,request,offlineLookup,offlineCache,maxElapsedMs,explicit,
   catalogueCaption,verifiedStems,completeSeason}){
   const plannedFiles=[],excludedVideoNames=[],budget=createReadDeadline(maxElapsedMs);
+  if(requireOrder){
+    const evidence=await independent(budget);
+    if(budget.expired || evidence==='busy')return {...held('metadata_reader_busy'),readerBusy:evidence==='busy'};
+    if(evidence!==true)return held('related_installment_mismatch');
+  }
   for(const file of rows.values()){
     const [id]=file.episodeIds;
     if(!request.episodeIds.includes(id)){excludedVideoNames.push(file.name);continue;}

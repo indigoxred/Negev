@@ -89,8 +89,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const stem=base.replace(/\.$/,'');
       if(stem.length<5 || stem.length>110 || /[\x00-\x1f\x7f]/.test(stem) || !/\p{L}/u.test(stem) ||
           prior[0].title.replace(/ \(\d{4}\)$/,'')!==base || prior[0].title===detail.title)return;
-      const exactDates=new Set();
-      const end=await broadcastSearchEnd({detail,current,exactDates,prior:prior[0].anidbId,requested:targets,
+      const exactDates=new Set(), priorIds=new Set();
+      const end=await broadcastSearchEnd({detail,current,exactDates,priorIds,prior:prior[0].anidbId,requested:targets,
         read:path=>{
           const anime=path.match(/^Series\/AniDB\/(\d+)\//);
           if(anime)row.dependencies.add(Number(anime[1]));
@@ -99,6 +99,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if(end && !budget.expired && orders.get(id)===row){
         row.query=stem+' '+end;
         row.exact=exactDates;
+        row.priorIds=[...priorIds];
       }
     })().catch(()=>{});
     await row.pending;
@@ -320,6 +321,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // For a single outstanding subscription, search its episode aliases before broad catch-up.
     if (subscribedTarget) queries=[...new Set([...primaryAliases,...queries])].slice(0,16);
+    let broadcastRange;
     let scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
       !recoveryAttempt && !preference && Array.isArray(sweepTargets) && sweepTargets.length
       ? JSON.stringify([anidbId,request.episodeIds,sweepTargets,detail.title,aliases,
@@ -334,6 +336,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if(term && !queries.includes(term)){
         queries=queries.map(q=>q===detail.title+' batch'?term:q);
         scope+=JSON.stringify(term);
+        broadcastRange={term,count:detail.episodeCount,priorIds:orders.get(anidbId)?.priorIds};
       }
     }
     const savedWindow = windows.get(requestId);
@@ -700,6 +703,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
