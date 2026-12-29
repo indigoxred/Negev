@@ -105,6 +105,15 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   return labels.some(value=>{
     if(typeof value!=='string')return false;
     const text=value.normalize('NFKC');
+    // A whole season tag after an explicit coordinate is additional
+    // evidence. Leave leading groups and ordinary episode text alone.
+    for(const tag of text.matchAll(/\[([^[\]()]{1,64})\]|\(([^()[\]]{1,64})\)/g)){
+      const phrase=namedSeason((tag[1]??tag[2]).trim().toLowerCase());
+      if(!phrase || phrase.stem || !conflict(phrase.season))continue;
+      const before=text.slice(0,tag.index);
+      if(/(?:^|[^\p{L}\p{N}])(?:s(?:eason)?[ ._-]*\d{1,2}(?:[ ._-]*e\d{1,4})?|\d{1,2}[x×]\d{1,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.test(before) &&
+         !names.has(key(text.slice(0,tag.index+tag[0].length))))return true;
+    }
     // The planner may infer a number from the end of a filename. Keep
     // the season prefix binding regardless of suffix grammar or separators.
     for(const match of text.matchAll(/(?<![\p{L}\p{N}])s(?:eason(?=\d))?[ ._-]*(\d{1,3})(?=$|[^\p{L}\p{N}]|[a-z]+\d)/giu))

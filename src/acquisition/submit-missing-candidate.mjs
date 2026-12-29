@@ -20,7 +20,7 @@ import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs
 import { coversRegularSeason, hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
+import { datedSeasonPlanTitle, packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -155,16 +155,18 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   if (!selectedQuery) return held('untrusted_release_query');
   const verifiedIdentity = trustedIdentityTitles(detail.title, aliases)
     .find((query) => matchesTrustedReleaseTitle(candidate?.title, query));
-  const identityQuery = verifiedIdentity ??
+  const matchedQuery = verifiedIdentity ??
     trustedReleaseQueries(detail.title, aliases)
       .find((query) => matchesTrustedReleaseTitle(candidate?.title, query)) ??
     trustedIdentityTitles(detail.title, aliases)
       .find((title) => matchesSeasonLabelledTitle(candidate?.title, title)) ?? shortTarget?.title;
   const continuous = !requiresRegistered && offlineLookup && candidate?.title &&
-    (continuationHint(request,detail,aliases,candidate.title) ?? (!identityQuery &&
+    (continuationHint(request,detail,aliases,candidate.title) ?? (!matchedQuery &&
     continuousHint(request,detail,aliases,candidate.title)));
-  const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!requiresRegistered && !identityQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
+  const partitionTitleHint = continuous?.title ?? (installmentHint(detail.title,candidate?.title) ? detail.title : null) ?? (!requiresRegistered && !matchedQuery && request.kind === 'series' && !request.monitorFuture && offlineLookup
     ? mixedSeasonTitleHint(candidate?.title, [detail.title, ...aliases]) : null);
+  const identityQuery = matchedQuery ?? (!partitionTitleHint
+    ? datedSeasonPlanTitle(request,detail,aliases,releaseQueries,candidate?.title) : undefined);
   if (!requiresRegistered && (!identityQuery && !partitionTitleHint || !verifiedIdentity && !offlineLookup)) {
     return held('release_title_mismatch');
   }

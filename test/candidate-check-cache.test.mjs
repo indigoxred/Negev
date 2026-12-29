@@ -449,3 +449,25 @@ test('an unavailable title stamp cannot seed a reusable hold or positive',async(
    assert.equal(cache.get({...scope,titleContext:'b'.repeat(64)}).reason,'release_title_mismatch');
  }finally{cache.close()}
 });
+
+test('a prior stamp without a canonical title cannot match a return to the saved name',async()=>{
+ const {candidateTitleContext}=await import('../src/acquisition/candidate-check-cache.mjs');
+ const aliases=['Northern Skies (2026)','Winter Story (2026)'];
+ const related={state:'related_titles',anidbId:42,items:[]};
+ const previous=createHash('sha256').update(JSON.stringify([42,aliases,[],[],[]])).digest('hex');
+ const cache=openCandidateCheckCache(':memory:');
+ try{
+   for(const [i,title] of aliases.entries()){
+     const scope={request:{...request,title,episodeIds:[1001,1002]},candidate};
+     const stamp=candidateTitleContext(42,aliases,related,{},title);
+     const other=candidateTitleContext(42,aliases,related,{},aliases[1-i]);
+     const result=i?{state:'preflight',episodeIds:[1001]}:{state:'held',reason:'release_title_mismatch'};
+     cache.put({...scope,titleContext:previous,result});
+     assert.equal(cache.get({...scope,titleContext:previous}).state,result.state);
+     assert.equal(cache.get({...scope,titleContext:stamp}),null);
+     cache.put({...scope,titleContext:stamp,result});
+     assert.equal(cache.get({...scope,titleContext:stamp}).state,result.state);
+     assert.equal(cache.get({...scope,titleContext:other}),null);
+   }
+ }finally{cache.close()}
+});

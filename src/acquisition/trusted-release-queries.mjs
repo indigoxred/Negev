@@ -257,6 +257,29 @@ export function catalogueSeasonHints(detail,aliases,source) {
   return hints;
 }
 
+// An archive may display the dated English name while the same-ID dump
+// uses a dated romanized main title. Plan a clearly numbered TV season
+// provisionally. This is neither a new query nor verified identity.
+export function datedSeasonPlanTitle(request,detail,aliases,source,label) {
+  if(request.kind!=='series'||request.monitorFuture||request.episodeIds.length<2)return;
+  if(!['TV Series','TV'].includes(detail.format)||
+     typeof label!=='string'||!Array.isArray(aliases)||!aliases.includes(detail.title))return;
+  const year=/ \(((?:19|20)\d{2})\)$/.exec(detail.title)?.[0];
+  const main=aliases[0];
+  if(!year||typeof main!=='string'||main===detail.title||!main.endsWith(year)||
+     !trustedIdentityTitles(detail.title,aliases).includes(main))return;
+  const stem=withoutCatalogueYear(main);
+  const key=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  if(key(stem).length<6)return;
+  const caption=label.replace(/^\s*\[[^\]]+\]\s*/,'').replace(/(?:\s*\[[^\]]+\])+\s*$/,'').trim();
+  const match=/^(.+?)[ ._-]+(?:\((?:season[ ._-]+|s)(\d{1,2})\)|(?:season[ ._-]+|s)(\d{1,2}))$/i.exec(caption);
+  const season=Number(match?.[2]??match?.[3]);
+  if(!match||season<2||key(match[1])!==key(stem))return;
+  const hints=catalogueSeasonHints(detail,aliases,source);
+  if(hints.size===1 && hints.has(season) &&
+      catalogueSeasonHints({...detail,title:main},[main],source).has(season))return stem;
+}
+
 export function packTitleConflict(detail,aliases,source,label,files) {
   if (!['TV','TV Series'].includes(detail.format) || !files?.length ||
       !files.every(f=>f.episodeIds.every(id=>detail.episodes.some(e=>e.id===id&&e.type==='Episode'))))return false;

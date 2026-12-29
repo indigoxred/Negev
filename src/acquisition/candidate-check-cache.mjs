@@ -37,7 +37,7 @@ const fields = ['state', 'reason', 'requestId', 'anidbId', 'searchQuery', 'ident
 
 // Hash only local evidence already consulted for this title. A title dump
 // refresh or reciprocal-link change need not emit a hydration notification.
-export function candidateTitleContext(id,aliases,related,releaseQueries){
+export function candidateTitleContext(id,aliases,related,releaseQueries,catalogueTitle){
   if(related?.state!=='related_titles'||related.anidbId!==id||!Array.isArray(aliases))return;
   try{
     const names=aid=>[...(releaseQueries.aliases?.(aid)??[])].sort();
@@ -45,7 +45,7 @@ export function candidateTitleContext(id,aliases,related,releaseQueries){
     const indirect=(related.indirectInstallments??[]).map(r=>[r.anidbId,r.title,names(r.anidbId)]);
     const byId=(a,b)=>a[0]-b[0];
     return createHash('sha256').update(JSON.stringify([id,aliases,names(id),
-      direct.sort(byId),indirect.sort(byId)])).digest('hex');
+      direct.sort(byId),indirect.sort(byId),catalogueTitle])).digest('hex');
   }catch{return;}
 }
 const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stringify([
