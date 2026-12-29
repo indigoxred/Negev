@@ -209,6 +209,43 @@ for(const anchored of [true,false,"broadcast","covered"])test('a complete distin
  }else if(anchored){Object.assign(opts,dated,{offlineLookup:undefined});Object.assign(args,opts)}
  const discover=createRequestCandidateDiscovery({...args,pause:async()=>{},today:()=> '2026-12-28',
    searchReleases:async()=>({state:'candidates',items:[candidate]})});
+ if(residual){
+   let available=[1043,1044],owned=[],uncertain=[],sent,turn;
+   const inspect=async()=>{
+     const run=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
+       preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
+       discoveryScope:()=>({owned}),readPublicCoverage:async()=>({targetCount:4,verifiedTargets:available.length,
+         availableEpisodeIds:available,uncertainEpisodeIds:uncertain}),
+       previewCandidate:input=>previewRequestCandidate({...args,...input}),
+       submitCandidate:async input=>{sent=input.episodeIds;return {state:'stopped_observed',attemptId:1};}});
+     turn=await run({requestId:x.requestId,pass:1,candidateFingerprint:turn?.nextCandidateFingerprint,
+       candidateOffset:turn?.nextCandidateOffset});
+   };
+   const finish=async ids=>{
+     sent=undefined;
+     for(let i=0;i<6&&!sent;i++)await inspect();
+     assert.deepEqual(sent,ids,JSON.stringify(turn));
+   };
+   await inspect();
+   assert.equal(sent,undefined);
+   assert.ok(turn.nextCandidateFingerprint);
+   // Resume the same pool after one previously verified episode expires and another arrives.
+   available=[1043,1046];
+   await finish([1044,1045]);
+   available=[1043];
+   await finish([1044,1045,1046]);
+   available=[1044];
+   await finish(undefined);
+   available=[1043,1044];
+   owned=[1045];
+   await finish(undefined);
+   owned=[];
+   uncertain=[1046];
+   await finish(undefined);
+   uncertain=[];
+   await finish(expected);
+   assert.equal(x.state.adds,0);
+ }
  let submission;
  const worker=createAcquisitionRequestProcessor({...args,discoverCandidates:discover,requireReleasePolicy:true,
     preferShokoPreview:true,preferRegisteredCorrespondence:true,adaptive:true,
