@@ -105,6 +105,20 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
        AND outcome='stopped_observed' ORDER BY id DESC LIMIT 26)
      ORDER BY id LIMIT (SELECT max(0,count(*)-36) FROM acquisition_candidate_decisions
        WHERE request_id=? AND stage='submit'))`);
+  // Cache hits carry no descriptor. Retain the newest inspection per key
+  // and its original diagnostic within the existing request/global limits.
+  const pruneInspections=db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN (
+    WITH recent AS (SELECT id,candidate_key,outcome,details_json FROM acquisition_candidate_decisions
+      WHERE request_id=? AND stage='inspection'),
+    latest AS (SELECT max(id) id FROM recent GROUP BY candidate_key ORDER BY max(id) DESC LIMIT 50),
+    evidence AS (SELECT max(r.id) id FROM recent r JOIN recent h
+      ON h.candidate_key=r.candidate_key AND h.outcome=r.outcome
+      WHERE h.id IN (SELECT id FROM latest) AND json_valid(r.details_json)
+        AND json_extract(r.details_json,'$[0]')=0 AND json_array_length(r.details_json)>=34
+        AND r.outcome IN ('ambiguous_or_unrequested_video','release_title_mismatch')
+      GROUP BY r.candidate_key)
+    SELECT id FROM recent ORDER BY CASE WHEN id IN (SELECT id FROM latest) THEN 0
+      WHEN id IN (SELECT id FROM evidence) THEN 1 ELSE 2 END,id DESC LIMIT -1 OFFSET 64)`);
   const pruneDecisions = db.prepare(`DELETE FROM acquisition_candidate_decisions WHERE id IN
     (SELECT id FROM acquisition_candidate_decisions WHERE id NOT IN
       (SELECT id FROM acquisition_candidate_decisions WHERE stage='submit' AND outcome='stopped_observed'
@@ -197,7 +211,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       }
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       if(stage==='submit')pruneSubmits.run(requestId,requestId,requestId);
-      else pruneRequestDecisions.run(requestId, stage,stage==='inspection'?64:stage==='window'?4:36);
+      else if(stage==='inspection')pruneInspections.run(requestId);
+      else pruneRequestDecisions.run(requestId, stage,stage==='window'?4:36);
       pruneDecisions.run();
     },
     get(input) {

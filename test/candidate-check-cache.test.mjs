@@ -491,3 +491,32 @@ test('only fresh ambiguous singles retain a validated shape across reopen',async
    }finally{db.close()}
  }finally{await rm(dir,{recursive:true,force:true})}
 });
+
+test('cached turns preserve the last fresh diagnostic per hold without displacing distinct current inspections',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-holds-')),file=path.join(dir,'state.sqlite');
+ try{
+   for(const hit of [0,1]){
+     const cache=openCandidateCheckCache(file);
+     try{
+       for(let pass=0;pass<(hit?12:1);pass++)for(let i=0;i<24;i++){
+         if(hit&&pass<11&&i<6)continue;
+         const listing={...candidate,guid:'private-key-'+i};
+         cache.recordDecision({requestId:1,stage:'inspection',candidate:listing,
+           outcome:i<8?'ambiguous_or_unrequested_video':'release_title_mismatch',
+           details:[hit,...Array(17).fill(0)],descriptor:[1,1,0,4000,0,0,3],
+           titleHold:[6,1,1,2,2,0,2]});
+       }
+     }finally{cache.close()}
+   }
+   const db=new DatabaseSync(file,{readOnly:true});
+   try{
+     const rows=db.prepare('SELECT candidate_key,details_json FROM acquisition_candidate_decisions ORDER BY id DESC').all();
+     assert.equal(rows.length,64);
+     assert.equal(new Set(rows.slice(0,24).map(r=>r.candidate_key)).size,24);
+     const counts=rows.map(r=>JSON.parse(r.details_json));
+     assert.ok(counts.slice(0,24).every(c=>c[0]===1&&c.length===27));
+     assert.equal(counts.filter(c=>c[0]===0&&c[33]===3).length,8);
+     assert.equal(counts.filter(c=>c[0]===0&&c[33]===6).length,16);
+   }finally{db.close()}
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
