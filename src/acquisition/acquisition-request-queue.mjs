@@ -30,7 +30,7 @@ const validCandidateFingerprint = (value) => {
   if (groups.length < 1 || groups.length > 2 || groups.some((group) =>
     !/^(?:[0-9a-f]{64}(?:,[0-9a-f]{64})*)?$/.test(group))) return false;
   const ids = groups.flatMap((group) => group ? group.split(',') : []);
-  if (parts.length===3 && (parts[2].length!==ids.length || !/^[0-8]+$/.test(parts[2]))) return false;
+  if (parts.length===3 && (parts[2].length!==ids.length || !/^[0-9]+$/.test(parts[2]))) return false;
   return ids.length > 0 && ids.length <= 50 &&
     new Set(ids).size === ids.length;
 };

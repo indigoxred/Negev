@@ -379,7 +379,7 @@ test('duplicate ranges cannot crowd out a distinct extended run before either ca
 
 test('Auto compares equal mirrors and distinct content through real search, cached continuation and final recheck',async()=>{
  const {createAcquisitionRequestProcessor}=await import('../src/acquisition/acquisition-request-processor.mjs');
- for(const count of [1,12])for(const variant of ['tie','byte','peers','unverified byte','unverified peers']){
+ for(const count of [1,12])for(const variant of ['tie','byte','peers','predicted byte','predicted peers','unverified byte','unverified peers']){
    const episodes=Array.from({length:count},(_,i)=>({id:1001+i,number:i+1,type:'Episode',title:'Chapter '+(i+1),airDate:'2025-05-02'}));
    const detail={anidbId:42,title:'Northern Skies',kind:'series',format:'TV Series',restricted:false,complete:true,page:1,
      nextPage:null,state:'details',total:count,episodeCount:count,airDate:'2025-05-01',endDate:'2025-05-03',episodes};
@@ -399,7 +399,7 @@ test('Auto compares equal mirrors and distinct content through real search, cach
        seen.push(c.guid);
        const named=c.guid==='mirror-8';
        const preview={state:'preflight',requestId:12,anidbId:42,identityTitle:detail.title,completeSeason:count>1,episodeIds,
-         shokoPreview:named?'exact':'uncertain',torrentHash:c.infoHash,files:episodeIds.map((id,i)=>({name:(named?'Northern Skies ':'')+'S01E'+String(i+1).padStart(2,'0')+'.mkv',size:100000000,episodeIds:[id]}))};
+         shokoPreview:named&&!variant.startsWith('unverified')?'exact':'uncertain',torrentHash:c.infoHash,files:episodeIds.map((id,i)=>({name:(named?'Northern Skies ':'')+'S01E'+String(i+1).padStart(2,'0')+'.mkv',size:100000000,episodeIds:[id]}))};
        if(named&&variant.includes('byte'))preview.files[0].size++;
        if(named&&['byte','peers'].includes(variant))preview.correspondence={files:preview.files.map((file,i)=>({...file,anidbFileId:2000+i,state:'likely'}))};
        return preview;
