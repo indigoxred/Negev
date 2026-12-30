@@ -1,5 +1,5 @@
 import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
-import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
+import { selectedLanguageConflict, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
@@ -294,6 +294,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const conflict = selectedFileConflict({ streamed, registeredSingle:requiresRegistered && localRegular, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
+  const languageConflict=selectedLanguageConflict(candidate.title,selectedFiles,candidate.selectionPolicy?.allowEnglishDub);
+  if(languageConflict)return held(languageConflict);
   if (request.kind==='series' && (fractionalEpisode(candidate.title) ||
       selectedFiles.some(file=>fractionalEpisode(file.name))))return held('ambiguous_episode_numbering');
   if (!requiresRegistered && !seasonPartition && conflictingSingleEpisode(detail, candidate.title, selectedFiles, prepared.files)) {
