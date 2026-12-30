@@ -346,3 +346,36 @@ test('release dialog preserves manual choice through polling and offers alternat
  const file=join(dir,'test.html');writeFileSync(file,html);const dom=execFileSync(browser,['--headless=new','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--no-sandbox',`--user-data-dir=${join(dir,'profile')}`,'--virtual-time-budget=5000','--dump-dom',pathToFileURL(file).href],{encoding:'utf8',timeout:25000,stdio:['ignore','pipe','ignore'],windowsHide:true});const match=dom.match(/<pre id="result">([^<]+)<\/pre>/);assert.ok(match,dom.slice(-800));assert.deepEqual(JSON.parse(match[1].replaceAll('&quot;','"')),{receipt:true,modesHidden:true,href:'#/requests?requestId=42',writes:0,pollsAfterClose:0});
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('explicit future HD repair binds to a visible unchanged group in the preference dialog',
+ {skip:browser?false:browserSkipReason},()=>{
+ const dir=mkdtempSync(join(tmpdir(),'negev-future-hd-'));
+ try{
+ const html=`<!doctype html><meta charset="utf-8"><style>${css}</style><pre id="result">pending</pre><script>${source}
+ const element=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
+ (async()=>{
+ const outcomes=[];
+ for(const mode of ['hidden','changed','allowed']){
+  let reads=0;const posts=[];
+  const api=async(url,options={})=>{
+   if(options.method)posts.push(JSON.parse(options.body));else reads++;
+   return {state:'updated',control:{mode:'auto',phase:'consumed',revision:mode==='changed'&&reads>1?5:4,
+     preference:{strict:true,group:'Example',resolution:posts.length?1080:2160,audio:'japanese'}},
+     context:{confirmedAiring:true,metadataRestricted:mode==='hidden',preferredGroup:'Example'}};
+  };
+  const picker=createReleaseDialog({api,element});
+  await picker.open({requestId:42,title:'Example',preferenceOnly:true});
+  const btn=[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent.startsWith('Use this group at 1080p'));
+  const hidden=btn.hidden;
+  btn.click();await new Promise(resolve=>setTimeout(resolve,30));
+  outcomes.push([hidden,posts.map(x=>[x.action,x.group,x.revision,x.futureResolution])]);
+  picker.close();
+ }
+ document.querySelector('#result').textContent=JSON.stringify(outcomes);
+ })().catch(e=>document.querySelector('#result').textContent='ERROR '+e.stack);</script>`;
+ const file=join(dir,'test.html');writeFileSync(file,html);
+ const dom=execFileSync(browser,['--headless=new','--no-first-run','--disable-gpu','--disable-dev-shm-usage','--no-sandbox',`--user-data-dir=${join(dir,'profile')}`,'--virtual-time-budget=5000','--dump-dom',pathToFileURL(file).href],{encoding:'utf8',timeout:25000,stdio:['ignore','pipe','ignore'],windowsHide:true});
+ const match=dom.match(/<pre id="result">([^<]+)<\/pre>/);assert.ok(match,dom.slice(-800));
+ assert.deepEqual(JSON.parse(match[1].replaceAll('&quot;','"')),[[true,[]],[false,[]],[false,[['preference','Example',4,1080]]]]);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

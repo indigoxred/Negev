@@ -28,6 +28,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       provider_unavailable: 'Release evidence is temporarily unavailable. Retry inspection shortly.',
       torrent_preflight_unavailable:
         'File details could not be checked. Retry inspection.',
+      future_resolution_unsupported: 'Auto-Pick excludes 4K. Choose 1080p for future episodes or leave the future group unchecked to keep this pick only.',
       release_search_unavailable: 'Indexers could not be reached. Retry search.',
       release_search_incomplete: 'Some indexers could not be reached. Retry search.',
       release_already_processing:
@@ -161,6 +162,17 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     );
     preferLabel.title =
       'Only use this group for new episodes. If it stops releasing, change or clear the group here.';
+    const futureHd = element('input');
+    futureHd.type = 'checkbox';
+    futureHd.addEventListener('change', () => {
+      if (futureHd.checked) preferFuture.checked = true;
+    });
+    preferFuture.addEventListener('change', () => {
+      if (!preferFuture.checked) futureHd.checked = false;
+    });
+    const hdLabel = element('label', undefined, 'release-future-resolution');
+    hdLabel.hidden = true;
+    hdLabel.append(futureHd, element('span','Keep my 4K pick and require the same group at 1080p for future episodes.'));
     const preferenceEditor = element('details', undefined, 'release-preference-editor');
     preferenceEditor.hidden = true;
     const preferenceSummary = element('summary', 'Edit future release preference');
@@ -170,7 +182,9 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     groupInput.setAttribute('aria-label', 'Preferred release group');
     const saveGroup = element('button', 'Save group', 'quiet'),
       clearGroup = element('button', 'Clear preference', 'quiet');
-    preferenceEditor.append(preferenceSummary, groupInput, saveGroup, clearGroup);
+    const repair = element('button', 'Use this group at 1080p for future episodes', 'quiet');
+    repair.hidden = true;
+    preferenceEditor.append(preferenceSummary, groupInput, saveGroup, clearGroup, repair);
     const query = element('input');
     query.type = 'search';
     query.placeholder = 'Refine release search…';
@@ -179,7 +193,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
     actions.append(query, searchButton);
     actions.hidden = mode === 'auto';
     const results = element('div', undefined, 'release-results');
-    dialog.append(header, modes, actions, preferLabel, preferenceEditor, status);
+    dialog.append(header, modes, actions, preferLabel, hdLabel, preferenceEditor, status);
     if (reopen) dialog.append(reopen);
     dialog.append(results);
     if (next) {
@@ -270,6 +284,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       completedSeries = ctx.completedSeries === true;
       packsLabel.hidden = !completedSeries;
       confirmedAiring = ctx.confirmedAiring === true;
+      repair.hidden = metadataRestricted || preferredGroupHidden || !confirmedAiring ||
+        !(control?.preference?.strict && control.preference.resolution >= 2160 && control.preference.group);
       preferenceEditor.hidden = !confirmedAiring;
       if (!preferenceInitialized) {
         preferFuture.checked = !metadataRestricted && Boolean(ctx.preferredGroup) &&
@@ -302,6 +318,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         packsOnly,
         query,
         preferFuture,
+        futureHd,
+        repair,
         saveGroup,
         clearGroup,
         groupInput,
@@ -360,13 +378,17 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
       clearTimeout(expiryTimer);
       rowVersion++;
       evidenceQueue.clear();
+      hdLabel.hidden = true;
+      futureHd.checked = false;
       statusOwner = null;
       if (preferenceOnly) {
         dialog.classList.add('is-submitted');
         modes.hidden = actions.hidden = preferLabel.hidden = true;
         preferenceEditor.hidden = !confirmedAiring && !control.preference?.group && !control.preference?.groupHidden;
         preferenceEditor.open = true;
-        status.textContent = confirmedAiring
+        status.textContent = !repair.hidden
+          ? 'Auto-Pick cannot use the saved 4K requirement. Choose 1080p for the same group or clear the preference.'
+          : confirmedAiring
           ? 'Wait for this exact group. Change or clear it to allow another release.'
           : 'Only currently airing titles can set a preferred group. An existing preference can still be cleared.';
         results.replaceChildren();
@@ -644,6 +666,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         evidenceQueue.clear();
         results.replaceChildren();
         shown.clear();
+        hdLabel.hidden = true;
+        futureHd.checked = false;
         nextButton = null;
       }
       const rowEpoch = rowVersion;
@@ -671,6 +695,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         updateContext(data);
         preferLabel.hidden = metadataRestricted || !confirmedAiring;
         if (!confirmedAiring) preferFuture.checked = false;
+        if (!metadataRestricted && confirmedAiring && !recoveryEpisodeIds && data.items.some(c=>c.resolution>=2160))
+          hdLabel.hidden = false;
         const previousCount = shown.size;
         for (const c of data.items) {
           const key = `${c.indexerId}:${c.guid}`;
@@ -714,6 +740,8 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
                   action: 'choose',
                   token: c.token, recoveryEpisodeIds,
                   preferFutureGroup: !metadataRestricted && confirmedAiring && preferFuture.checked,
+                  ...(!metadataRestricted && confirmedAiring && preferFuture.checked && c.resolution>=2160 &&
+                    !hdLabel.hidden && futureHd.checked ? {futureResolution:1080} : {}),
                 });
               },
               isCurrent: () => current() && rowEpoch === rowVersion,
@@ -814,14 +842,17 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         buttons(false);
       }
     };
-    const savePreference = async (group) => {
+    const savePreference = async (group, repairRevision) => {
       if (busy || existing) return;
       buttons(true);
       try {
         await refresh();
+        if (repairRevision !== undefined && (repairRevision !== control.revision || repair.hidden ||
+          group !== control.preference?.group)) throw Object.assign(Error('Preference changed'),{reason:'stale_release_selection'});
         const data = await command({
           action: 'preference',
           group,
+          ...(repairRevision===undefined?{}:{futureResolution:1080}),
           audio: preferenceOnly
             ? (control.preference?.audio ?? 'japanese')
             : audio.value === 'english'
@@ -843,6 +874,10 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         buttons(false);
       }
     };
+    repair.addEventListener('click', () => {
+      if (!repair.hidden && control?.preference?.group)
+        void savePreference(control.preference.group, control.revision);
+    });
     saveGroup.addEventListener('click', () => {
       if(preferredGroupHidden&&!groupInput.value.trim()){
         status.textContent='Enter a replacement group, or use Clear preference to remove the saved group.';return;

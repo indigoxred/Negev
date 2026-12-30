@@ -72,3 +72,44 @@ test('a consumed airing choice retains editable preference without reopening sel
  assert.equal(acquisitions.getAttempt(attempt.attemptId).status,'reserved');
  const cleared=await restarted.setPreference(requestId,null,edited.control.revision);assert.equal(cleared.control.preference,null);assert.equal(cleared.control.phase,'consumed');
 }));
+
+test('Manual can keep a 4K release while future group subscription needs explicit Auto-compatible consent',()=>fixture(async({service,requests,requestId,setTitle})=>{
+ setTitle('[Snowdrop] Example - 02 WEB 2160p');
+ const found=await service.search(requestId);
+ const pick=(extra={})=>service.choose(requestId,found.items[0].token,1,true,undefined,extra);
+ assert.equal((await pick()).reason,'future_resolution_unsupported');
+ assert.equal(requests.getReleaseControl(requestId).revision,1);
+ assert.equal((await pick({futureResolution:720})).reason,'invalid_release_preference');
+ const r=await pick({futureResolution:1080});
+ assert.equal(r.state,'updated');
+ assert.match(r.control.selection.candidate.title,/2160p/);
+ assert.equal(r.control.preference.group,'Snowdrop');
+ assert.equal(r.control.preference.resolution,1080);
+ assert.equal(r.control.preference.strict,true);
+}));
+test('4K without subscribing stays Manual and the resolution override cannot alter an HD choice',()=>fixture(async({service,requestId,setTitle})=>{
+ let found=await service.search(requestId);
+ assert.equal((await service.choose(requestId,found.items[0].token,1,true,undefined,{futureResolution:1080})).reason,'invalid_release_preference');
+ setTitle('[Snowdrop] Example - 02 WEB 2160p');
+ found=await service.search(requestId);
+ const saved=await service.choose(requestId,found.items[0].token,1,false);
+ assert.equal(saved.state,'updated');
+ assert.equal(saved.control.preference,null);
+}));
+test('changing an existing strict 4K preference is deliberate and bound to its revision, audio and group',()=>fixture(async({service,requests,requestId,now})=>{
+ const prior={group:'Snowdrop',strict:true,audio:'dual',resolution:2160,knownEpisodeIds:[101],createdMs:now};
+ const saved=requests.updateReleasePreference(requestId,1,prior,now);
+ const rev=saved.control.revision;
+ await service.search(requestId);
+ assert.equal(service.begin(requestId,'auto',rev).reason,'future_resolution_unsupported');
+ assert.equal((await service.autoPickFuture(requestId,rev)).reason,'future_resolution_unsupported');
+ const repair=(g,authorize)=>service.setPreference(requestId,g,rev,'japanese',authorize,1080);
+ assert.equal((await repair('Other')).reason,'invalid_release_preference');
+ assert.equal((await repair('Snowdrop',async()=>({state:'held',reason:'account_access_changed'}))).reason,'account_access_changed');
+ assert.deepEqual(service.snapshot(requestId).preference,prior);
+ const r=await repair('Snowdrop');
+ assert.equal(r.state,'updated');
+ assert.deepEqual(r.control.preference,{...prior,resolution:1080});
+ assert.equal((await repair('Snowdrop')).reason,'stale_release_selection');
+ assert.equal(service.begin(requestId,'auto',rev+1).state,'updated');
+}));
