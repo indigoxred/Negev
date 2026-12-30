@@ -1,4 +1,4 @@
-import { unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
+import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
@@ -286,7 +286,11 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       !exactFilePlan(mainPrepared, plannedFiles, episodeIds, allowOptionalClips,
         mapped.excludedVideoNames)) return held('file_plan_mismatch');
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
-  const conflict = selectedFileConflict({ registeredSingle:requiresRegistered && localRegular, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
+  const anchor=!requiresRegistered && !seasonPartition && verifiedIdentity && prepared.files.length===1 &&
+    streamedSubtitle(candidate.title,plannedFiles ?? mapped.plannedFiles);
+  const streamed=anchor && confirmsSubtitle(anchor,request,detail,related,aliases,plannedFiles ?? mapped.plannedFiles,new Date(now()).toISOString().slice(0,10));
+  if(streamed && torrentChanged)return held('preflight_torrent_changed');
+  const conflict = selectedFileConflict({ streamed, registeredSingle:requiresRegistered && localRegular, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
   if (!requiresRegistered && !seasonPartition && conflictingSingleEpisode(detail, candidate.title, selectedFiles, prepared.files)) {
@@ -362,13 +366,13 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     const unverified = await verifySelectedIdentity();
     if (unverified) return inspectionResult(unverified);
   } else if (!requiresRegistered && !seasonPartition &&
-      (allFilenameProof || seasonalProofFiles.length)) {
+      (allFilenameProof || streamed || seasonalProofFiles.length)) {
     if (typeof offlineLookup !== 'function') {
       return held(absolute && scope.reason === 'provider_unavailable' ? 'provider_unavailable' :
         absolute ? 'absolute_numbering_unverified' :
           seasonalProofFiles.length ? 'related_installment_mismatch' : 'release_title_mismatch');
     }
-    const proofFiles = allFilenameProof ? selectedFiles : seasonalProofFiles;
+    const proofFiles = allFilenameProof || streamed ? selectedFiles : seasonalProofFiles;
     const budget = createReadDeadline();
     for (const file of proofFiles) {
       if (file.episodeIds.length !== 1) return held('release_title_mismatch');
@@ -380,6 +384,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       const evaluated = evaluateOfflinePreview(preview, { animeId: request.anidbId,
         episodeIds: file.episodeIds, filename });
       if(evaluated.reason==='provider_unavailable')return held('provider_unavailable');
+      if (streamed && !allFilenameProof && !seasonalProofFiles.length && evaluated.reason==='offline_lookup_inconclusive')continue;
       if (evaluated.state !== 'accepted') {
         if (absolute && scope.reason === 'provider_unavailable' &&
             evaluated.state !== 'rejected') return held('provider_unavailable');

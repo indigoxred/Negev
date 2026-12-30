@@ -556,17 +556,18 @@ test('old ambiguity reopens only for eligible named first-season single captions
  finally{cache.close();}
 });
 
-test('only reconsider prior contracted regular title holds once after upgrade',async t=>{
+for(const stream of [false,true])test('only reconsider prior contracted regular title holds once after upgrade '+stream,async t=>{
   const dir=await mkdtemp(path.join(tmpdir(),'negev-subtitle-')), file=path.join(dir,'cache.sqlite');
   let cache=openCandidateCheckCache(file,{now:()=>101});
   t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true});});
-  const label='[Group] Blue and Red S01E02 1080p NF WEB-DL DUAL AAC2.0 H.264 (Sky Legend: Blue & Red, Multi-Subs)';
+  const label=stream?'[Group] Blue and Red S01E02 1080p NF WEB-DL DUAL AAC2.0 H.264 (Sky Legend: Blue & Red, Dual-Audio, Multi-Subs)':'[Group] Blue and Red S01E02 1080p NF WEB-DL DUAL AAC2.0 H.264 (Sky Legend: Blue & Red, Multi-Subs)';
   const rows=[label,label.replace('Red S','Reds S'),label.replace('02 ','02-E06 '),label.split(' (')[0]]
     .map(title=>({request:{...request,episodeIds:[1001,1002]},candidate:{...candidate,title},
       result:{state:'held',reason:'release_title_mismatch'}}));
   for(const row of rows)cache.put(row);
   const db=new DatabaseSync(file);
-  db.exec("UPDATE acquisition_candidate_checks SET result_json=json_set(result_json,'$._titleIdentityRevision','literal-season-title-v10-named-marker')");
+  const revision=stream?'registered-subtitle-v1':'literal-season-title-v10-named-marker';
+  db.prepare("UPDATE acquisition_candidate_checks SET result_json=json_set(result_json,'$._titleIdentityRevision',?) WHERE json_extract(result_json,'$._titleIdentityRevision')=?").run(revision,stream?'regular-subtitle-v1':'registered-subtitle-v1');
   db.close();
   assert.equal(cache.get(rows[0]),null);
   for(const row of rows.slice(1))assert.deepEqual(cache.get(row),row.result);
