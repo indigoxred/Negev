@@ -11,7 +11,7 @@ import { retainResidualSingles, advertisedSeasonRange, pageComparator, hasTarget
 export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
-  targetEpisodeNumber = null, subscription, packWindow, preferSeasonPack=false,
+  targetEpisodeNumber = null, targetSeason, subscription, packWindow, preferSeasonPack=false,
   includeProxyUrl = false, includeRemaining = false, windowKey, manualWindow,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
@@ -101,14 +101,16 @@ export async function searchReleaseCandidates({
     if (targetEpisodeNumber !== null || subscription?.strict || preferSeasonPack) {
       for (const bucket of byIndexer.values()) {
         const compare=pageComparator(preferSeasonPack);
+        const targeted=targetEpisodeNumber!==null && !packWindow
+          ? new Set(bucket.filter(item=>hasTargetEpisodeHint(item,targetEpisodeNumber,targetSeason))) : null;
         bucket.sort((left, right) => {
           if(subscription?.strict){
             const exact=Number(matchesSubscription(right,subscription))-Number(matchesSubscription(left,subscription));
             if(exact)return exact;
           }
-          if(targetEpisodeNumber===null || packWindow)return compare(left,right);
-          const a = hasTargetEpisodeHint(left, targetEpisodeNumber);
-          const b = hasTargetEpisodeHint(right, targetEpisodeNumber);
+          if(!targeted)return compare(left,right);
+          const a = targeted.has(left);
+          const b = targeted.has(right);
           if (a !== b) return Number(b) - Number(a);
           return a ? compare(left,right) : 0;
         });

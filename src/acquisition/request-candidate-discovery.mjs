@@ -231,7 +231,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const resolution=releaseFacts(item.title).resolution;
         return matchesSubscription(item,preference) && item.seeders>=3 &&
           (preference.resolution || resolution===1080) && (!coord || +coord[1]===(season||1)) &&
-          hasTargetEpisodeHint(item,target.number) && hasSingleEpisodeHint(item) &&
+          hasTargetEpisodeHint(item,target.number,season) && hasSingleEpisodeHint(item) &&
           matchesTrustedReleaseTitle(item.title,...trustedIdentityTitles(detail.title,aliases)) &&
           matchesReleaseFilters(item,{audio:preference.audio==='japanese'?'japanese_dual':preference.audio,quality:'all'}) &&
           assessRelease(item).eligible;
@@ -396,7 +396,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     for (const [index, query] of queries.entries()) {
       let result;
       const queryTarget = targetByQuery.get(query);
-      const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
+      const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,queryTarget?season:null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
       const cacheKey=keyFor(searchLimit)+(includeRemaining?'|remaining':'');
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
@@ -449,6 +449,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
                 ...(preference?.strict?{subscription:preference}:{}),
                 ...(interactive || extendedWindow ? { limit: searchLimit } : {}),
+                ...(queryTarget && season ? {targetSeason:season} : {}),
                 targetEpisodeNumber: queryTarget?.number ?? null }) };
             })();
             if (share) group.pending.set(cacheKey,read);
@@ -511,10 +512,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       buckets.push(rows.filter(matchesQuery).map((item) => ({ ...item,
         ...(interactive&&filters!==null?{selectionPolicy:{allowUhd:true,allowEnglishDub:filters.audio==='english'}}:{}),
         ...(!interactive || extras.includes(query) ? { sourceQuery: query } : {}),
-        ...(queryTargets.some((episode) => hasTargetEpisodeHint(item, episode.number)) ?
+        ...(queryTargets.some((episode) => hasTargetEpisodeHint(item,episode.number,season)) ?
           { targetedEpisode: true } : {}),
         ...(queryTarget ? {
-          ...(shortTitle ? { targetedEpisode: true } : !hasTargetEpisodeHint(item, queryTarget.number) ?
+          ...(shortTitle ? { targetedEpisode: true } : !hasTargetEpisodeHint(item,queryTarget.number,season) ?
             { targetedEpisode: false } : {}),
           targetEpisodeId: queryTarget.id } : {}) })));
     }
@@ -528,7 +529,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           const pool=[...bestByCandidate.values()];
           details.push(candidateRound);
           for(const episode of detail.episodes.filter(e=>ids.has(e.id)&&e.type==='Episode').slice(0,10)){
-            const matches=item=>hasTargetEpisodeHint(item,episode.number);
+            const matches=item=>hasTargetEpisodeHint(item,episode.number,season);
             details.push(episode.id,episode.number,pool.filter(matches).length,items.filter(matches).length);
           }
         }
@@ -705,9 +706,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             !matchesTrustedReleaseTitle(item.title,...titles))continue;
           const coord=/\bS(\d{1,2})E\d+/i.exec(item.title);
           if(season && coord && Number(coord[1])!==season)continue;
-          const hits=queryTargets.filter(e=>hasTargetEpisodeHint(item,e.number));
+          const hits=queryTargets.filter(e=>hasTargetEpisodeHint(item,e.number,season));
           if(hits.length!==1)continue;
-          if(priority.some(leading=>hasTargetEpisodeHint(leading,hits[0].number)))continue;
+          if(priority.some(leading=>hasTargetEpisodeHint(leading,hits[0].number,season)))continue;
           const id=hits[0].id, prior=representatives.get(id);
           if(!prior || compareReleases(item,prior)<0)representatives.set(id,item);
         }

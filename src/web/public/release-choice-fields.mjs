@@ -18,6 +18,29 @@ export function enumeratedEpisodes(title){
   return {season,episode,end:episode+rows.length-1,prefix:title.slice(0,match.index).trim()};
 }
 
+// Listing syntax only. Preserve the single classification for Manual Pick
+// even if the label is too ambiguous to promote in targeted discovery.
+export function advertisedSingle(value) {
+  if(fractionalEpisode(value))return;
+  const title=typeof value==='string'?value.replaceAll('_',' '):'';
+  const coords=[...title.matchAll(/(?:^|[ .(\[-])(?:S(\d{1,2})[ .-]*)?E(?:p(?:isode)?)?[ .-]*(\d{1,4})(?:v\d+)?(?=$|[ .~\-\[\]()])|\s[-–]\s(\d{1,4})(?:v\d+)?(?=$|[ .~\-\[\]()])/gi)];
+  const episodeNumber=Number(coords[0]?.[2]??coords[0]?.[3]);
+  if(!episodeNumber || (coords[0][3] && episodeNumber>=1900 && episodeNumber<=2100))return;
+  const seasons=new Set();
+  for(const m of title.matchAll(/\b(?:s(?:eason)?[ .-]*(\d{1,2})(?=e\d|\b)|(\d{1,2})(?:st|nd|rd|th)[ .-]+season\b)/gi))
+    seasons.add(Number(m[1]??m[2]));
+  const ordinals=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'];
+  for(const m of title.matchAll(/\b([a-z]+)[ .-]+season\b/gi)){
+    const n=ordinals.indexOf(m[1].toLowerCase())+1;
+    if(n)seasons.add(n);
+  }
+  const season=seasons.values().next().value;
+  const ambiguous=coords.length!==1 || seasons.size>1 || season===0 ||
+    /\b(?:OVA|OAV|OAD|SP|special|film|movie|PV|NCOP|NCED)(?:\d+)?\b/i.test(title) ||
+    /^\s*[-~–+&]\s*(?:S\d{1,2})?E?\d/i.test(title.slice(coords[0].index+coords[0][0].length));
+  return {episodeNumber,season,ambiguous,...(seasons.size>1?{conflictingSeasons:true}:{})};
+}
+
 // Decimal episode numbers have no implicit regular-episode equivalent.
 // Normalize width for detection only. A dotted resolution, codec or bit
 // depth is not a decimal suffix. Never return the integer prefix as a hint.
@@ -39,13 +62,12 @@ export function releaseCoverageHint(title = '') {
   if(fractionalEpisode(title))return {kind:'unknown'};
   title = typeof title === 'string' ? title.replaceAll('_',' ') : '';
   if(enumeratedEpisodes(title))return {kind:"advertised_pack"};
-  const ranges=[...title.matchAll(/(?:^|[ ._(-])(?:S\d{1,2})?E?(\d{1,4})(?:v\d+)?\s*[-–]\s*(?:S\d{1,2})?E?(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/gi)];
+  const ranges=[...title.matchAll(/(?:^|[ ._(-])(?:(?:S\d{1,2}[ .-]*)?E(?:p(?:isode)?)?[ .-]*)?(\d{1,4})(?:v\d+)?\s*[-~–]\s*(?:(?:S\d{1,2}[ .-]*)?E(?:p(?:isode)?)?[ .-]*)?(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/gi)];
   if(ranges.some(m=>!/\bSeason\s*$/i.test(title.slice(0,m.index))&&Number(m[1])>0&&Number(m[2])>Number(m[1])&&Number(m[2])<=9999&&
     !(Number(m[1])>=1900&&Number(m[2])<=2100)))return {kind:'advertised_pack'};
-  const coordinate=/(?:^|[ ._-])S\d{1,2}[ ._-]*E(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/i.exec(title)?.[1]??
-    /(?:^|[ ._-])E(?:pisode[ ._-]*)?(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/i.exec(title)?.[1]??
-    /\s[-–]\s(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/i.exec(title)?.[1];
-  if(coordinate&&Number(coordinate)>0)return {kind:'single_episode',episodeNumber:Number(coordinate)};
+  const single=advertisedSingle(title);
+  if(single?.conflictingSeasons)return {kind:'unknown'};
+  if(single)return {kind:'single_episode',episodeNumber:single.episodeNumber};
   return /\b(?:complete(?:[ ._-]*season)?|season[ ._-]*\d{1,2}|batch|s\d{1,2})\b/i.test(title)
     ? {kind:'advertised_pack'} : {kind:'unknown'};
 }
