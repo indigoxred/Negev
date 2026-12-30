@@ -1900,7 +1900,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         if (!Number.isSafeInteger(beforeMs) || beforeMs < 0) {
           return { state: 'idle' };
         }
-        const candidate = inventory.getOldestProvisionalFile({ beforeMs });
+        const candidate = inventory.getOldestProvisionalFile({ beforeMs, nowMs:observedMs });
         if (!candidate) return { state: 'idle' };
         // One Shoko GET per paced tick. A failed read cannot pin later files.
         inventory.recordProvisionalRecheck({ fileId: candidate.fileId,
