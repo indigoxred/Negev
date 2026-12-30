@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   };
   const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, candidateWindow = 0, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
+    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
@@ -326,7 +326,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let broadcastRange;
     let scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
       !recoveryAttempt && !preference && Array.isArray(sweepTargets) && sweepTargets.length
-      ? JSON.stringify([anidbId,candidateWindow,request.episodeIds,sweepTargets,detail.title,aliases,
+      ? JSON.stringify([anidbId,request.episodeIds,sweepTargets,detail.title,aliases,
         seasonPolicy,packWindow,refinement,releaseState,detail.episodes.map(e=>[e.id,e.type,e.number])])
       : null;
     if (active.get(anidbId)!==group) return held('release_search_incomplete');
@@ -341,6 +341,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         broadcastRange={term,count:detail.episodeCount,priorIds:orders.get(anidbId)?.priorIds};
       }
     }
+    const scopeKey=scope && createHash('sha256').update(scope).digest('hex');
+    const continuing=scopeKey && Array.isArray(candidateWindow) && candidateWindow[0]===scopeKey;
+    if(continuing)scope+=JSON.stringify(candidateWindow);
     const savedWindow = windows.get(requestId);
     if(scope && savedWindow?.scope===scope && savedWindow.at<=now() && savedWindow.until>now()){
       const found=structuredClone(savedWindow.found);
@@ -578,7 +581,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (!any) break;
     }
-    let moreCandidates=false;
+    let remainingWindow;
     if(completed) {
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
@@ -617,16 +620,23 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (scope && ordered.length>combinedLimit)
         retainResidualSingles(items,ordered,packWindow,item=>item.titleHintMatch,undefined,continuationTitle);
-      // Keep the existing first-window hints. Later rounds partition only
-      // the unrepresented listings, never raising the per-turn budget.
-      if(scope && !interactive && request.episodeIds.length>1 && ordered.length>combinedLimit &&
-         Number.isSafeInteger(candidateWindow) && candidateWindow>=0){
-        const page=candidateWindow%Math.ceil(ordered.length/combinedLimit);
-        moreCandidates=(page+1)*combinedLimit<ordered.length;
-        if(page){
+      // Resume by identity, not by the current rank. A seed-count change
+      // can move a previously unseen listing into the old first window.
+      // Only current provider answers can supply a candidate or its URL.
+      if(scopeKey && !interactive && request.episodeIds.length>1){
+        const key=item=>createHash('sha256').update(JSON.stringify([
+          item.indexerId,item.guid,item.title,item.size,item.infoHash])).digest('hex');
+        let remaining=[];
+        if(continuing){
+          const current=new Map(ordered.map(item=>[key(item),item]));
+          const available=candidateWindow.slice(1).filter(id=>current.has(id));
+          items=available.slice(0,combinedLimit).map(id=>current.get(id));
+          remaining=available.slice(combinedLimit);
+        }else if(ordered.length>combinedLimit){
           const first=new Set(items);
-          items=ordered.filter(item=>!first.has(item)).slice((page-1)*combinedLimit,page*combinedLimit);
+          remaining=ordered.filter(item=>!first.has(item)).map(key);
         }
+        if(remaining.length)remainingWindow=[scopeKey,...remaining];
       }
     }
     let pages = 1;
@@ -721,7 +731,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
-      ...(moreCandidates?{moreCandidates}:{}),
+      ...(remainingWindow?{remainingWindow}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
