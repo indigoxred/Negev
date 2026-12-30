@@ -98,10 +98,19 @@ function technicalGroup(value){
 // subtitle language identifies an audio track. These remain listing hints.
 function audioDeclaration(title) {
   const english = /^(?:eng|english|en)$/i, japanese = /^(?:jpn|japanese|ja|jp)$/i;
-  let en=false, jp=false, noJp=false, onlyEnglish=false, onlyOther=false;
+  // A complete negative or exclusive field takes precedence over "dual".
+  // Never take a qualifier from a longer commentary or trailer caption.
+  const tail=title.replace(/(?:\s*(?:\[[^\[\]]{1,96}\]|\([^()]{1,96}\)))+\s*$/u,'');
+  let noJp=/\bno[ .-]+(?:jpn|japanese)[ .-]+audio(?:[ .-]+track)?\s*$/i.test(tail);
+  let onlyEnglish=/\beng(?:lish)?[ .-]+dub(?:bed)?[ .-]+only\s*$/i.test(tail);
+  let en=false, jp=false, onlyOther=false;
   for (const [,field] of title.matchAll(/[\[(]([^\[\]()\r\n]{1,96})[\])]/g)) {
     const words=field.toLowerCase().split(/[\s:.,/+&_-]+/).filter(Boolean);
-    if (words[0]==='no' && words.length===3 && japanese.test(words[1]) && words[2]==='audio') {
+    if(words.length===3 && english.test(words[0]) && /^(?:dub|dubbed)$/.test(words[1]) && words[2]==='only'){
+      onlyEnglish=true;
+      continue;
+    }
+    if (words[0]==='no' && (words.length===3 || words.length===4 && words[3]==='track') && japanese.test(words[1]) && words[2]==='audio') {
       noJp=true;
       continue;
     }

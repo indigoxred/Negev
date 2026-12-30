@@ -1,5 +1,5 @@
 import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
-import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
+import { selectedLanguageConflict, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -127,6 +127,8 @@ export async function startStoppedCandidate(options) {
     return held('related_title_unavailable');
   const firstStart = !ledger.getStart?.(attemptId);
   const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
+  const languageConflict=firstStart && selectedLanguageConflict(releaseTitle,plannedFiles,ledger.getTrackPolicy?.(attemptId)?.english);
+  if(languageConflict)return held(languageConflict);
   if(firstStart && request.kind==='series' && (fractionalEpisode(releaseTitle) ||
       plannedFiles.some(file=>fractionalEpisode(file.name))))return held('ambiguous_episode_numbering');
   const anchor=firstStart && streamedSubtitle(releaseTitle,plannedFiles);

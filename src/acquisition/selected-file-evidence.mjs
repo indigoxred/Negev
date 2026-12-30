@@ -277,6 +277,19 @@ export function registeredConjunction(detail, related, title, files, aliases=[],
     !(related.indirectInstallments??[]).length);
 }
 
+// Recheck the selected video labels even when an earlier build approved
+// the listing. Never infer a manual language choice from the filename.
+export function selectedLanguageConflict(title,files,english) {
+  const options={allowEnglishDub:english===true};
+  const listing=releaseLanguageSuitability(title,options);
+  if(!listing.eligible)return listing.reason;
+  for(const file of files){
+    const name=file.name.split(/[\\/]/).pop().replace(/\.[a-z0-9]{2,5}$/i,'');
+    const language=releaseLanguageSuitability(name,options);
+    if(!language.eligible)return language.reason;
+  }
+}
+
 // Episode captions after the coordinate are not alternate show titles.
 export function selectedFileConflict({ streamed=false, registeredSingle=false, detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
   function mismatch(code){
