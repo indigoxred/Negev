@@ -1,4 +1,4 @@
-import { currentRequestCompletionSql } from '../requests/request-check-scope.mjs';
+import { currentRequestCompletionSql, currentNativeDeliverySql } from '../requests/request-check-scope.mjs';
 import {prepareCurrentFileProofRead} from '../availability/current-file-proof-read.mjs';
 
 export function coverageDetails(intervals){
@@ -36,17 +36,21 @@ export function readRequests(db,complete){
   // Reuse the same claim snapshot as scheduling. Legacy ledgers have no
   // snapshot column and keep the original advisory display.
   const historical = complete && db.prepare("SELECT 1 FROM sqlite_master WHERE name='pure_move_publish_checks'").get();
+  const native=complete && db.prepare("SELECT 1 FROM sqlite_master WHERE name='native_completions'").get();
   const checks=modern ? `WITH checked AS MATERIALIZED (
     SELECT c.request_id,c.checked_ms,c.next_due_ms,
       CASE WHEN c.reason='request_fully_available' AND NOT ${currentRequestCompletionSql}
         THEN NULL ELSE c.reason END AS reason
     FROM acquisition_request_checks c JOIN requests r ON r.id=c.request_id WHERE r.cancelled_ms IS NULL)` : '';
+  const delivered=native ? `, EXISTS(SELECT 1 FROM acquisition_target_claims c
+    WHERE c.anidb_id=t.anidb_id AND c.episode_id=t.episode_id AND c.active=1
+      AND ${currentNativeDeliverySql}) nativeWait` : '';
   const rows=db.prepare(`${checks} SELECT r.anidb_id a,t.episode_id id,r.id request,r.title,r.kind,r.monitor_future AND NOT r.watch_closed watching,
     coalesce(m.paused,0) paused ${complete?`, c.checked_ms checked,c.next_due_ms retry,c.reason,
       c.request_id IS NOT NULL AND c.checked_ms IS NULL AND c.reason IS NULL scanning,
       c.reason IN ('no_release_candidates','no_safe_release') searching,
       k.attempt_id attempt,p.detail_reason='registry_no_matching_digest' AND p.state='held' AND p.reason!='private_replaced' registration,
-      p.state='held' AND p.reason!='private_replaced' processing,p.next_due_ms identification`:''}
+      p.state='held' AND p.reason!='private_replaced' processing,p.next_due_ms identification${delivered}`:''}
     FROM requests r LEFT JOIN request_monitoring m ON m.request_id=r.id
     LEFT JOIN request_targets l ON l.request_id=r.id LEFT JOIN targets t ON t.id=l.target_id AND t.anidb_id=r.anidb_id
     ${complete?`LEFT JOIN ${modern?'checked':'acquisition_request_checks'} c ON c.request_id=r.id
@@ -56,6 +60,12 @@ export function readRequests(db,complete){
     WHERE r.cancelled_ms IS NULL ORDER BY r.id DESC`).all();
   const requests=new Map(),watches=new Map(),titles=new Map();
   for(const {a,id,title,kind,...r} of rows){
+    if(r.nativeWait && r.reason!=='request_fully_available'){
+      // A request-wide retry may belong to another gap. It is never an
+      // identification deadline for this completed target.
+      Object.assign(r,{registration:1,processing:1,scanning:0,searching:0,
+        reason:'awaiting_availability_evidence',retry:null,checked:null,identification:null});
+    }
     if(r.watching){
       if(!watches.has(a))watches.set(a,new Map());
       watches.get(a).set(r.request,r.paused);

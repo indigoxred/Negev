@@ -125,6 +125,7 @@ export function createMissingMedia({api,byId,element,currentAdminSession,state,p
             if(e.category==='identity')more.append(element('p','Compare the approved story, file, catalogue and Plex destination before revising the mapping.'));
             for(const r of e.requests??[]){
               more.append(link('Request #'+r.request,requestRoute(r.request)),element('small',
+                r.nativeWait?'Download recorded · Awaiting library confirmation':
                 r.scanning?'Request check pending · Next schedule available after the check finishes':(r.reason?.replaceAll('_',' ')??'No recorded outcome')+' · Last check '+when(r.checked)+' · Next '+when(r.retry)));
               if(r.unverifiedTitles)more.append(element('small','Recent listings could not be matched to this exact title or instalment. Numbering alone cannot confirm a release. Automatic checks continue.'));
               if(r.attempt)more.append(element('small','Attempt #'+r.attempt+(r.identification?' · Identification check '+when(r.identification):'')));
