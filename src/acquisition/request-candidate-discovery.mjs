@@ -193,7 +193,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const searchLimit = interactive ? 200 : extendedWindow ? 50 : 25;
     const matches=item=>(filters===null||matchesReleaseFilters(item,filters))&&
       !(completedSeries&&packsOnly&&hasSingleEpisodeHint(item));
-    const targets = exact ? detail.episodes : (releaseState !== 'completed' || shortTitle) && searchTargetEpisodeIds
+    const targets = exact ? detail.episodes : (interactive || releaseState !== 'completed' || shortTitle) && searchTargetEpisodeIds
       ? searchTargetEpisodeIds.map((id) => detail.episodes.find((episode) =>
         episode.id === id)) : target ? [target] : shortTitle
         ? detail.episodes.filter(episode => episode.type === 'Episode' && request.episodeIds.includes(episode.id)).slice(0, 10)
@@ -258,6 +258,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let queries = originalQueries.length <= 16 ? originalQueries :
       [...new Set([...canonicalTargets, ...titleQueries,
         ...extras, ...primaryAliases, ...targeted])].slice(0, 16);
+    const recoveryNumbers=interactive && searchTargetEpisodeIds && queryTargets.length ?
+      queryTargets.map(episode=>episode.number):null;
+    if(recoveryNumbers && !query && !shortTitle && !packsOnly)
+      queries=[...new Set([...canonicalTargets.slice(0,3),...titleQueries,...queries])];
     const interactiveTruncated=interactive&&!query&&queries.length>4;
     if(interactive) {
       if(query) {
@@ -359,6 +363,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const prefixKeys=new Set();
     const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
+    let manualLimited=false;
+    const listingKey=item=>interactive
+      ? createHash('sha256').update(item.indexerId+':'+item.guid).digest('base64url').slice(0,22)
+      : item.indexerId+':'+item.guid;
     // Same digest as candidate decisions. Never used to deduplicate or select.
     const windowKey=automaticPacks && !request.preview && recordDecision ? item=>
       createHash('sha256').update(JSON.stringify([item.indexerId,item.guid])).digest().readUIntBE(0,6) : null;
@@ -390,12 +398,17 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const queryTarget = targetByQuery.get(query);
       const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
       const cacheKey=keyFor(searchLimit)+(includeRemaining?'|remaining':'');
+      const matchesQuery = item => matches(item) && (!shortTitle ||
+        singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
+      const manualKey=interactive && filters!==null ? JSON.stringify([cacheKey,'manual',
+        filters.quality,filters.audio,completedSeries&&packsOnly,shortTitle]) : null;
       // Only an uncapped provider response is independent of which single
       // episodes occupied reserved slots. Rerank it for this exact request
       // without extending the lifetime or reusing any past authorization.
       const completeKey=scope && packWindow ? JSON.stringify(['complete-season',requestId,anidbId,
         request.episodeIds,query,queryTarget?.number??null,searchLimit,packWindow.titles,packWindow.count,packWindow.season]) : null;
       let saved=queryCache.get(cacheKey);
+      if(manualKey && (!saved || saved.until<=now() || saved.result.items.length>=searchLimit))saved=queryCache.get(manualKey);
       if(completeKey && (!saved || saved.until<=now())) saved=queryCache.get(completeKey);
       // The Auto picker immediately hands a film to the same worker.
       // Share only a fresh, nonempty page smaller than the worker window.
@@ -432,6 +445,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (index > 0) await pause(1_000);
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
+                ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
                 ...(preference?.strict?{subscription:preference}:{}),
                 ...(interactive || extendedWindow ? { limit: searchLimit } : {}),
@@ -475,15 +489,18 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         for(const item of rows)passed.add(windowKey(item));
       }
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
-      const matchesQuery = item => matches(item) && (!shortTitle ||
-        singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
+      if(manualKey && result.manualCut){
+        manualLimited ||= result.manualCut.limited;
+        for(const key of result.manualCut.rejected)rawKeys.add(key);
+        for(const key of result.manualCut.matching){rawKeys.add(key);matchingKeys.add(key);}
+      }
       if(includeRemaining)for(const item of result.items.filter(matchesQuery))prefixKeys.add(item.indexerId+':'+item.guid);
       if (query === refinement) for (const item of result.items.filter(matchesQuery)) {
         refinedKeys.add(`${item.indexerId}:${item.guid}`);
       }
-      for(const item of rows){const key=`${item.indexerId}:${item.guid}`;rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
+      for(const item of rows){const key=listingKey(item);rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
       const reusable=completeKey && result.underLimit===true && result.items.length>0 && result.items.length<searchLimit;
-      if(!cached && !joined)queryCache.set(reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
+      if(!cached && !joined)queryCache.set(manualKey && (result.manualCut || result.items.length>=searchLimit) ? manualKey : reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
         filmRequest:defaultMovieSearch ? requestId : null,
         until:now()+(result.items.length?300_000:20_000)});
       if(!result.items.length && watchKey && !joined)emptyBuckets.push(queryCache.get(cacheKey));
@@ -702,6 +719,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const start = (candidateRound % pages)*width;
       items = [...priority,...rest.slice(start,start+width)];
     }
+    if(recoveryNumbers)items.sort((a,b)=>Number(b.targetedEpisode===true)-Number(a.targetedEpisode===true));
     const retry = failedQueries.length && Number.isSafeInteger(cooldown?.retryAtMs) &&
       cooldown.retryAtMs>now() ? {retryAtMs:Math.min(now()+7200000,cooldown.retryAtMs)} : {};
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
@@ -747,6 +765,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
@@ -754,7 +773,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
       ...(emptyQuerySinceMs === undefined ? {} : { emptyQuerySinceMs }),
-      ...(interactiveTruncated?{searchIncomplete:true}:{}),
+      ...(interactiveTruncated || manualLimited || (interactive && bestByCandidate.size>combinedLimit)?{searchIncomplete:true}:{}),
       items:items.slice(resultOffset,resultOffset+50), exhaustive: false,
       ...(interactive?{filteredOut:rawKeys.size-matchingKeys.size,nextOffset:items.length>resultOffset+50&&resultOffset<150?resultOffset+50:null}:{}),
       ...(failedQueries.length > 0 ? {

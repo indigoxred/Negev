@@ -29,7 +29,7 @@ const api=async(url,options={})=>{
  if(url.includes('offset=50')&&!failedMore){failedMore=true;throw new Error('Temporary indexer outage');}
  if(url.includes('/releases'))searchUrls.push(url);
  if(url.includes('/releases'))return url.includes('offset=50')
-   ?{state:'candidates',items:[{...candidate,guid:'two',title:'[Another] Example WEB 1080p',token:'second'}],nextOffset:null,confirmedAiring:!completedMode,completedSeries:completedMode}
+   ?{state:'candidates',items:[{...candidate,guid:'two',title:'[Another] Example WEB 1080p',token:'second'},candidate],filteredOut:4,searchIncomplete:true,nextOffset:null,confirmedAiring:!completedMode,completedSeries:completedMode}
    :{state:'candidates',items:[candidate],nextOffset:50,confirmedAiring:!completedMode,completedSeries:completedMode};
  const body=JSON.parse(options.body);if(url.includes('/release-previews/')){previewWrites++;previewCommands.push({url,action:body.action??'close'});}
  if(body.action==='inspect'){inspectionCalls++;if(holdInspection)return new Promise((resolve,reject)=>{releaseInspection={resolve,reject};});if(inspectionFailure){const reason=inspectionFailure;inspectionFailure=false;throw Object.assign(Error('Transient inspection failed'),{reason});}}
@@ -54,7 +54,9 @@ const click=text=>[...document.querySelectorAll('dialog button')].find(b=>b.text
  click('Show more releases');await tick();
  const recoveredPage=document.querySelectorAll('dialog .release-entry').length===1;
  click('Show more releases');await tick();
- const paged=document.querySelectorAll('dialog .release-entry').length===2;
+ const paged=document.querySelectorAll('dialog .release-entry').length===2&&
+   document.querySelector('dialog').textContent.includes('2 listings · 1 added · 4 excluded by filters')&&
+   document.querySelector('dialog').textContent.includes('Partial results.');
  document.querySelector('#request-list').replaceChildren(element('p','Refreshed request card'));
  const survived=Boolean(document.querySelector('dialog[open] .release-entry'));
  document.querySelector('dialog .release-file-evidence').open=true;await tick();

@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false, includeRemaining = false, windowKey,
+  includeProxyUrl = false, includeRemaining = false, windowKey, manualWindow,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -114,6 +114,32 @@ export async function searchReleaseCandidates({
         });
       }
     }
+    // Only a crowded Manual search needs filter-specific caching. Validate the
+    // complete response first. Apply the same local predicate as discovery,
+    // then take turns among sources that still have distinct matching rows.
+    let manualCut;
+    if (manualWindow && extended && limit===200 && data.length>limit) {
+      const rejected=new Set(),matching=new Set();
+      let inconsistent=false;
+      for(const [id,bucket] of byIndexer){
+        const unique=new Map();
+        for(const row of bucket){
+          const key=manualWindow.key(row);
+          if(!manualWindow.matches(row)){rejected.add(key);continue;}
+          matching.add(key);
+          const prior=unique.get(row.guid);
+          if(!prior){unique.set(row.guid,row);continue;}
+          if(prior.size!==row.size || prior.title!==row.title){inconsistent=true;continue;}
+          if(prior.infoHash!==row.infoHash)delete prior.infoHash;
+          if(prior.seeders!==row.seeders)prior.seeders=[prior.seeders,row.seeders].every(Number.isSafeInteger)
+            ? Math.min(prior.seeders,row.seeders):null;
+        }
+        byIndexer.set(id,[...unique.values()]);
+      }
+      // Count the same listing once across aliases. Do not retain excluded
+      // URLs, titles or provider payloads in the bounded query cache.
+      manualCut={rejected:[...rejected],matching:[...matching],limited:inconsistent||matching.size>limit};
+    }
     const selected = [];
     for (let position = 0; selected.length < limit; position++) {
       let added = false;
@@ -179,6 +205,7 @@ export async function searchReleaseCandidates({
     return {
       state: 'candidates',
       ...(cut?{cut}:{}),
+      ...(manualCut?{manualCut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: projected.slice(0,selected.length),
       ...(projected.length>selected.length?{remainingItems:projected.slice(selected.length)}:{}),

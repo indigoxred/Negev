@@ -671,15 +671,7 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
         updateContext(data);
         preferLabel.hidden = metadataRestricted || !confirmedAiring;
         if (!confirmedAiring) preferFuture.checked = false;
-        searchStatus =
-          data.waitingFor === 'first_episode'
-            ? 'No released episodes to search yet. This request watches for the first release.'
-            : data.items.length
-              ? `${data.items.length} listings${data.filteredOut ? ` · ${data.filteredOut} excluded by filters` : ''} · audio and quality are advertised hints.`
-              : data.filteredOut
-                ? 'Releases were found, but none match the selected filters. Change filters or refine the search.'
-                : 'No matches returned. Refine the title or retry search.';
-        status.textContent = searchStatus;
+        const previousCount = shown.size;
         for (const c of data.items) {
           const key = `${c.indexerId}:${c.guid}`;
           if (shown.has(key)) continue;
@@ -751,6 +743,20 @@ export function createReleaseDialog({ api, element, onSaved = () => {} }) {
             }),
           );
         }
+        const added = shown.size - previousCount;
+        const excluded = data.filteredOut ? ` · ${data.filteredOut} excluded by filters` : '';
+        const more = append ? ` · ${added} added` : '';
+        searchStatus = data.waitingFor === 'first_episode'
+          ? 'No released episodes to search yet. This request watches for the first release.'
+          : shown.size
+            ? `${shown.size} ${shown.size === 1 ? 'listing' : 'listings'}${more}${excluded} · audio and quality are advertised hints.`
+            : data.filteredOut
+              ? `No matches in these results. ${data.filteredOut} excluded by filters.`
+              : 'No matches returned. Refine the title or retry search.';
+        if (data.recoveryNumbers?.length)
+          searchStatus += ' Recovery search for episodes ' + data.recoveryNumbers.join(', ') + '. Inspect files to confirm coverage.';
+        if (data.searchIncomplete) searchStatus += ' Partial results. Refine the search or retry.';
+        status.textContent = searchStatus;
         if (data.nextOffset !== null && data.nextOffset !== undefined) {
           nextButton = element('button', 'Show more releases', 'quiet');
           nextButton.addEventListener('click', () => {
