@@ -857,7 +857,7 @@ export function openAcquisitionRequestQueue(dbPath,
           (nextCandidateFingerprint !== null &&
             !validCandidateFingerprint(nextCandidateFingerprint)) ||
           (retryAtMs !== null && (!validTime(retryAtMs) ||
-            (retryAtMs < checkedMs && reason !== 'preferred_group_wait') ||
+            (retryAtMs < checkedMs && !['preferred_group_wait','release_search_incomplete'].includes(reason)) ||
             retryAtMs > checkedMs + 7_200_000)) ||
           !validTime(checkedMs) || !validTime(checkedMs + RETRY_DELAY_MS)) {
         throw new TypeError('Invalid acquisition check result');
@@ -922,7 +922,8 @@ export function openAcquisitionRequestQueue(dbPath,
       const rebasedWatch = watched?.monitor_future === 1 && state === 'held' &&
         reason === 'no_safe_release' && previous?.pass === pass && previous.state === null &&
         newlyInspected(previous, nextCandidateFingerprint, nextCandidateOffset);
-      const nextDueMs = reason==='release_search_unavailable' && preferredRetryMs!==null ?
+      const nextDueMs = reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
+        reason==='release_search_unavailable' && preferredRetryMs!==null ?
         Math.max(checkedMs+RELATED_RETRY_MS,preferredRetryMs) :
         reason==='metadata_reader_busy' ? checkedMs+15_000 : pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
         ? null : reason === 'candidate_scan_time_budget'

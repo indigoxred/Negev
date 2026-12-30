@@ -662,9 +662,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const start = (candidateRound % pages)*width;
       items = [...priority,...rest.slice(start,start+width)];
     }
+    const retry = failedQueries.length && Number.isSafeInteger(cooldown?.retryAtMs) &&
+      cooldown.retryAtMs>now() ? {retryAtMs:Math.min(now()+7200000,cooldown.retryAtMs)} : {};
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
       reportSearch('release_search_incomplete', 0);
-      return held('release_search_incomplete');
+      return {...held('release_search_incomplete'),...retry};
     }
     if(windowKey){
       try{
@@ -715,7 +717,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       items:items.slice(resultOffset,resultOffset+50), exhaustive: false,
       ...(interactive?{filteredOut:rawKeys.size-matchingKeys.size,nextOffset:items.length>resultOffset+50&&resultOffset<150?resultOffset+50:null}:{}),
       ...(failedQueries.length > 0 ? {
-        searchIncomplete: true, failedQueries } : {}),
+        searchIncomplete: true, failedQueries, ...retry } : {}),
       ...(releaseState === 'unknown' ? {} : { releaseState }) };
     if(scope && found.items.length && !found.searchIncomplete && Number.isFinite(oldestQueryMs)){
       windows.set(requestId,{scope,at:now(),found:structuredClone(found),until:oldestQueryMs+20*60_000});

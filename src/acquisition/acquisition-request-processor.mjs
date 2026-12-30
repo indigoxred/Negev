@@ -283,7 +283,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         candidateOffset=0;candidateFingerprint=null;
       }
     }
+    const incomplete = () => ({...held('release_search_incomplete'),
+      ...(Number.isSafeInteger(found?.retryAtMs) && found.retryAtMs>now()
+        ? {retryAtMs:Math.min(found.retryAtMs,now()+7200000)} : {})});
     if (found?.state !== 'candidates') {
+      if(found?.reason==='release_search_incomplete')return incomplete();
       if(found?.reason==='release_search_unavailable'&&Number.isSafeInteger(found.retryAtMs)&&
           found.retryAtMs>now()+300_000)return {...held(found.reason),retryAtMs:found.retryAtMs};
       return held(validReason(found?.reason) ? found.reason :
@@ -304,13 +308,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(pinnedAuto){
       const live=found.items.find(c=>c.indexerId===pinned.candidate.indexerId&&c.guid===pinned.candidate.guid);
       if(found.seasonPolicy || !live || !assessRelease(live).eligible){
-        if(found.searchIncomplete)return held('release_search_incomplete');
+        if(found.searchIncomplete)return incomplete();
         consumeReleaseChoice?.(requestId,control.revision);
         return held('release_choice_changed');
       }
       found={...found,items:[live]};
     }
     function exhausted(reason) {
+      if(found.searchIncomplete)return incomplete();
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
         (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');
@@ -324,7 +329,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       } catch (error) { return heldAfter(error, 'request_unavailable'); }
     }
     if (found.items.length === 0) {
-      if (anchorWithoutExtras && found.searchIncomplete === true) return held('release_search_incomplete');
+      if (anchorWithoutExtras && found.searchIncomplete === true) return incomplete();
       if (!anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true &&
           Number.isSafeInteger(found.emptyQuerySinceMs) && found.emptyQuerySinceMs >= 0) {
         // A completed series search includes the broad title and season-pack
@@ -349,7 +354,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // evidence of an empty search or release another reservation.
     if(correction)inspectable=inspectable.filter(item=>!item.infoHash ||
       String(item.infoHash).toLowerCase()===correction.hash);
-    if (!inspectable.length) return { ...held(found.searchIncomplete ? 'release_search_incomplete' : 'no_safe_release'), nextCandidateOffset:0 };
+    if (!inspectable.length) return { ...(found.searchIncomplete ? incomplete() : held('no_safe_release')), nextCandidateOffset:0 };
     const rangeChecks=new Set();
     let titleContext, matchesTitleContext;
     let safeTitles = inspectable;
@@ -446,7 +451,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       });
     }
     if (safeTitles.length === 0) {
-      if (anchorWithoutExtras && found.searchIncomplete === true) return held('release_search_incomplete');
+      if (anchorWithoutExtras && found.searchIncomplete === true) return incomplete();
       return recoverUnlistedPack() ?? { ...exhausted('no_safe_release'), nextCandidateOffset: 0 };
     }
     const recoveryHold = recoverUnlistedPack();
@@ -1130,7 +1135,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
     }
     if(recovery?.probing)return held('transfer_in_progress');
-    if(recovery && !pinned && found.searchIncomplete)return held('release_search_incomplete');
+    if(recovery && !pinned && found.searchIncomplete)return incomplete();
     // A failed alias/indexer query is not evidence that only a lower-quality
     // fallback exists. Retry the complete bounded search before downgrading.
     const exactExpiredFallback=expiredFallback&&
@@ -1140,8 +1145,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       sameReleaseFiles(selected.preview.files,expiredFallback.preview.files);
     if (found.searchIncomplete === true && !exactExpiredFallback &&
         (publicRelease(selected.candidate).resolution??0) < 1080) {
-      return { ...held('release_search_incomplete'),
-        nextCandidateOffset: 0 };
+      return { ...incomplete(), nextCandidateOffset: 0 };
     }
     if(requireReleasePolicy&&!pinned&&!boundChoices.size&&qualityInspectionRetry.protects(request,selected.candidate,selected.preview.episodeIds,now())) {
       return {...held('release_preflight_unavailable'),nextCandidateOffset:0,nextCandidateFingerprint:cursor};
