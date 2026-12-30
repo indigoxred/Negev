@@ -1,3 +1,4 @@
+import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { allowsRegistrySingleCaption, contractedCaption, streamedCaption } from './selected-file-evidence.mjs';
 import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
@@ -233,6 +234,8 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         if(result._titleContext && result._titleContext!==input.titleContext)return null;
         delete result._titleContext;
         if (result.state === 'preflight' && result._titleEvidenceRevision !== titleEvidenceRevision) return null;
+        if(result.state==='preflight' && input.request.kind==='series' &&
+           (fractionalEpisode(input.candidate.title) || result.files?.some(file=>fractionalEpisode(file.name))))return null;
         delete result._titleEvidenceRevision;
         if (result.state === 'preflight' && (result.seasonPartition || result.bonusFiles?.length ||
             result.filesToExclude?.some(file => torrentFileKind(file.name) === 'video')) &&

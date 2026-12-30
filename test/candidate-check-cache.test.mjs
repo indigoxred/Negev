@@ -574,3 +574,18 @@ for(const stream of [false,true])test('only reconsider prior contracted regular 
   cache.put(rows[0]);cache.close();cache=openCandidateCheckCache(file,{now:()=>102});
   assert.deepEqual(cache.get(rows[0]),rows[0].result);
 });
+
+test('reopen refuses a fractional positive without clearing unaffected previews',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'negev-fraction-'));
+ const file=path.join(dir,'test.sqlite');
+ let cache=openCandidateCheckCache(file,{now:()=>100});
+ try{
+  for(const name of ['S01E01.5','S01E01.1080p']){
+   cache.put({request,candidate:{...candidate,guid:name},result:{state:'preflight',episodeIds:[1001],
+     files:[{name:name+'.mkv',size:1000,episodeIds:[1001]}]}});
+  }
+  cache.close();cache=openCandidateCheckCache(file,{now:()=>101});
+  assert.equal(cache.get({request,candidate:{...candidate,guid:'S01E01.5'}}),null);
+  assert.equal(cache.get({request,candidate:{...candidate,guid:'S01E01.1080p'}}).state,'preflight');
+ }finally{cache.close();await rm(dir,{recursive:true,force:true});}
+});
