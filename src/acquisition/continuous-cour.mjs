@@ -46,7 +46,7 @@ function splitLabel(text){
 const clipKind=/^(?:opening|ending|credits?|ncop|nced|op|ed|pv|promo|promotional|teaser|trailer|commercial|cm)(?:[0-9]+)?$/;
 // A bracket can carry an installment, coordinate or clip instead of a team.
 // Match the coordinate prefix before any compact part/episode/version suffix.
-function competingTag(value){
+export function competingTag(value){
   const label=words(value);
   if(!label||metadata(value))return false;
   if(/\b(?:s|season|part|cour|pt|p|e|ep|episode) *\d|\b(?:part|cour|season|episode)\b|\b\d+(?:x\d|(?:st|nd|rd|th) *(?:part|cour|season)|\b)/.test(label))return true;

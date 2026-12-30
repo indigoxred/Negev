@@ -1452,15 +1452,15 @@ for(const scenario of ['reverse','colon','symbol','word','ordinary','late-rival'
 
 for (const alternate of [false,true]) {
  for (const scenario of ['full','reopened','lost','changed','wrong-episode','rival','no-crc','suffix','special','unverified','owned','late-rival','submit-rival','late-number','other-plan','busy','two-crcs','contradiction','missing-detail','incomplete','withdrawn','opposite','unpinned',
-    ...(alternate?['nf','tag-season','tag-ova','file-season','file-short','tag-control','absent-format','late-format','group-coordinate','file-coordinate','wrong-season','plural','no-full','untrusted','late-alias','late-loss','late-switch']:[])]) {
+    ...(alternate?['nf',...['S02P01','Season Two','Second Season','SP01','2x02','02x02','Movie','OAV','PV01','02×02'].flatMap(tag=>['caption:'+tag,'member:'+tag]),'tag-season','tag-ova','file-season','file-short','tag-control','absent-format','late-format','group-coordinate','file-coordinate','wrong-season','plural','no-full','untrusted','late-alias','late-loss','late-switch']:[])]) {
   test((alternate?'conjunction subtitle':'exact single registration')+' within a season: '+scenario,async t=>{
     const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
     const series=alternate?'Sky Legend: Blue & Red':'Sky Legend', ids=[1001,1002], id=1001;
     const stem=alternate?'Blue and Red'+(scenario==='plural'?'s':''):series;
-    const name=({ 'file-coordinate':'[S01E03] ', 'file-season':'[Season 2] ', 'file-short':'[S02] ' }[scenario]??'')+stem+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
+    const name=(scenario.startsWith('member:')?'['+scenario.slice(7)+'] ':{ 'file-coordinate':'[S01E03] ', 'file-season':'[Season 2] ', 'file-short':'[S02] ' }[scenario]??'')+stem+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
       (alternate?scenario==='nf'?' S01E01 1080p NF WEB-DL DUAL AAC2.0 H.264':' S01E01 1080p AMZN WEB-DL':'')+
       (scenario==='no-crc'?'':scenario==='two-crcs'?' [AAAAABCD] [1234ABCD]':' [1234ABCD]')+'.mkv';
-    const title=(alternate?({'group-coordinate':'[S01E03] ','wrong-season':'[S02] ','tag-season':'[Season 2] ','tag-ova':'[OVA] ','tag-control':'[GroupV2] '}[scenario]??'[Group] '):'')+stem+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+
+    const title=(alternate?(scenario.startsWith('caption:')?'['+scenario.slice(8)+'] ':{'group-coordinate':'[S01E03] ','wrong-season':'[S02] ','tag-season':'[Season 2] ','tag-ova':'[OVA] ','tag-control':'[GroupV2] '}[scenario]??'[Group] '):'')+stem+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+
       (alternate?(scenario==='nf'?' 1080p NF WEB-DL DUAL AAC2.0 H.264':' 1080p AMZN WEB-DL DUAL DDP2.0 H.264')+(scenario==='no-full'?'':' ('+
         (scenario==='untrusted'?'Lost Legend: Blue & Red':series)+', Dual-Audio, Multi-Subs)'):' [1080p WEB-DL]');
     const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:false,

@@ -1,3 +1,4 @@
+import { competingTag } from './continuous-cour.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { episodeNumbers } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
@@ -223,7 +224,10 @@ export function registeredConjunction(detail, related, title, files, aliases=[],
     detail.episodes.filter(e=>e.type==='Episode' && e.number===local.episode).length===1 &&
     normalize(full[2])===opposite(member) &&
     [detail?.title,...aliases].some(t=>t && t.toLowerCase()===full[1].toLowerCase()) &&
-    contractedCaption(title) && ![title,name].some(t=>/^\s*\[\s*(?:S\d+|Season[ ._-]*\d+|PV\d*|OVA\d*)\s*\]/i.test(t)) &&
+    contractedCaption(title) && ![title,name].some(text=>{
+      const group=/^\s*\[([^\]]+)\]/.exec(text);
+      return group && competingTag(group[1]);
+    }) &&
     checksum && standard(name.slice(0,checksum.index))
     : detail && label===normalize(detail.title);
   return Boolean(detail && matches && local && listing &&
