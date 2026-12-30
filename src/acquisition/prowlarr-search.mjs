@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false, windowKey,
+  includeProxyUrl = false, includeRemaining = false, windowKey,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -133,12 +133,28 @@ export async function searchReleaseCandidates({
         retainResidualSingles(selected,bucket,packWindow,item=>matchesTrustedReleaseTitle(item.title,...packWindow.titles),id,continuationTitle);
       }
     }
+    // A single answer can already contain a full page from several sources.
+    // Keep the fair, promoted prefix. Retain a bounded round-robin tail for
+    // the ordinary complete-season worker, with identical URL and field checks.
+    // No offset or extra HTTP request, no additional inspection authority.
+    const retained=selected.slice();
+    if(includeRemaining===true && limit===50 && preferSeasonPack && !extended &&
+       !subscription && byIndexer.size>1 && selected.length===limit){
+      const chosen=new Set(selected);
+      for(let p=0;p<limit && retained.length<200;p++){
+        for(const bucket of byIndexer.values()){
+          const row=bucket[p];
+          if(row && !chosen.has(row))retained.push(row);
+          if(retained.length===200)break;
+        }
+      }
+    }
     // Keep only diagnostic prefixes of already validated torrent identities.
     // A later query may still retain the same listing.
     let cut;
     if(windowKey && selected.length===limit){
       try{
-        const kept=new Set(selected),keys=new Set();
+        const kept=new Set(retained),keys=new Set();
         let truncated=false;
         outer:for(const bucket of byIndexer.values())for(const item of bucket){
           if(kept.has(item))continue;
@@ -148,11 +164,7 @@ export async function searchReleaseCandidates({
         cut={keys:[...keys],truncated};
       }catch{cut={keys:[],truncated:true}}
     }
-    return {
-      state: 'candidates',
-      ...(cut?{cut}:{}),
-      ...(packWindow && data.length<limit ? {underLimit:true} : {}),
-      items: selected.map((item) => ({
+    const projected=retained.map((item) => ({
         ...(includeProxyUrl && typeof item.infoHash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(item.infoHash)
           ? {infoHash:item.infoHash.toLowerCase()} : {}),
         guid: item.guid, indexerId: item.indexerId, title: item.title,
@@ -163,7 +175,13 @@ export async function searchReleaseCandidates({
         ...(includeProxyUrl && isTrustedProxy(item.downloadUrl ?? item.magnetUrl,
           base, apiKey, item.indexerId) ?
           { proxyUrl: item.downloadUrl ?? item.magnetUrl } : {}),
-      })),
+      }));
+    return {
+      state: 'candidates',
+      ...(cut?{cut}:{}),
+      ...(packWindow && data.length<limit ? {underLimit:true} : {}),
+      items: projected.slice(0,selected.length),
+      ...(projected.length>selected.length?{remainingItems:projected.slice(selected.length)}:{}),
       ...(data.length === 0 ? { exhaustive: false } : {}),
     };
   } catch (error) {

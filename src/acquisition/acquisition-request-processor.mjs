@@ -66,7 +66,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       typeof now !== 'function' || typeof today !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
-  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null,
+  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null, candidateWindow = null,
     candidateFingerprint = null, scanStartedMs = null } = {}) => {
     function trace(stage, candidate, outcome, details) {
       try { recordDecision?.({ requestId, stage, candidate, outcome, details }); }
@@ -262,6 +262,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
       ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
       ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
+      ...(!pinned && !recovery && Array.isArray(candidateWindow) ? {candidateWindow} : {}),
       ...(missingIds.length === 1 && exactAvailable.size > 0 && exactAvailable.size === request.episodeIds.length - 1 &&
         request.episodeIds.length <= 30 && !request.monitorFuture ? { refineResidual: true } : {}),
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
@@ -316,6 +317,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     }
     function exhausted(reason) {
       if(found.searchIncomplete)return incomplete();
+      if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow};
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
         (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');
@@ -354,7 +356,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // evidence of an empty search or release another reservation.
     if(correction)inspectable=inspectable.filter(item=>!item.infoHash ||
       String(item.infoHash).toLowerCase()===correction.hash);
-    if (!inspectable.length) return { ...(found.searchIncomplete ? incomplete() : held('no_safe_release')), nextCandidateOffset:0 };
+    if (!inspectable.length) return { ...exhausted('no_safe_release'), nextCandidateOffset:0 };
     const rangeChecks=new Set();
     let titleContext, matchesTitleContext;
     let safeTitles = inspectable;

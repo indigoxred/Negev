@@ -134,6 +134,14 @@ export function openAcquisitionRequestQueue(dbPath,
       request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
       candidate_round INTEGER NOT NULL CHECK(candidate_round>=0)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS acquisition_candidate_windows (
+      request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+      remaining TEXT NOT NULL CHECK(length(remaining)<=60000)
+    ) STRICT;
+    CREATE TEMP TRIGGER reset_candidate_window AFTER UPDATE ON acquisition_request_checks
+    WHEN OLD.state IS NULL AND (NEW.state='stopped_observed' OR
+      (NEW.candidate_offset=0 AND NEW.reason IN ('no_safe_release','no_release_candidates','request_fully_available')))
+    BEGIN DELETE FROM acquisition_candidate_windows WHERE request_id=NEW.request_id; END;
     CREATE TEMP TRIGGER rotate_watch_results AFTER UPDATE ON acquisition_request_checks
     WHEN OLD.state IS NULL AND NEW.state='held' AND NEW.candidate_offset=0
       AND NEW.reason IN ('no_safe_release','no_release_candidates')
@@ -843,7 +851,7 @@ export function openAcquisitionRequestQueue(dbPath,
       });
     },
     recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
-      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null }) {
+      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow }) {
       if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
         throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
@@ -922,7 +930,8 @@ export function openAcquisitionRequestQueue(dbPath,
       const rebasedWatch = watched?.monitor_future === 1 && state === 'held' &&
         reason === 'no_safe_release' && previous?.pass === pass && previous.state === null &&
         newlyInspected(previous, nextCandidateFingerprint, nextCandidateOffset);
-      const nextDueMs = reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
+      const nextDueMs = reason==='candidate_window_exhausted' ? checkedMs+SESSION_RETRY_MS :
+        reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
         reason==='release_search_unavailable' && preferredRetryMs!==null ?
         Math.max(checkedMs+RELATED_RETRY_MS,preferredRetryMs) :
         reason==='metadata_reader_busy' ? checkedMs+15_000 : pacedFence || rebasedWatch ? checkedMs + SESSION_RETRY_MS : reason==='availability_check_pending' ? checkedMs+COVERAGE_CONTINUATION_MS : reason==='preferred_group_wait'&&preferredRetryMs!==null?preferredRetryMs:reason === 'interrupted_attempt_present'
@@ -947,6 +956,19 @@ export function openAcquisitionRequestQueue(dbPath,
         requestId, pass).changes === 1
         ? { state: 'recorded' } : held('stale_claim');
       if(active?.pass===pass)inFlight.delete(requestId);
+      if(reason==='candidate_window_exhausted'){
+        if(nextCandidateOffset!==0 || !Array.isArray(remainingWindow) || remainingWindow.length<2 ||
+          remainingWindow.length>801 || !remainingWindow.every(key=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key)))
+          throw new TypeError('Invalid search continuation');
+        return transact(()=>{
+          const result=persist();
+          if(result.state==='recorded')db.prepare(
+            'INSERT INTO acquisition_candidate_windows(request_id,remaining) VALUES(?,?) '+
+            'ON CONFLICT(request_id) DO UPDATE SET remaining=excluded.remaining'
+          ).run(requestId,JSON.stringify(remainingWindow));
+          return result;
+        });
+      }
       if (!pacedFence || nextCandidateOffset !== 0 || !watched?.monitor_future) return persist();
       // Advance the discovery window only for a won final-page write.
       return transact(() => {
@@ -968,6 +990,10 @@ export function openAcquisitionRequestQueue(dbPath,
         ...(candidateFingerprint ? { candidateFingerprint } : {}) };
     },
     afterGapSearch(requestId) { return inFlight.get(requestId)?.afterGapSearch===1; },
+    getCandidateWindow(requestId) {
+      const row=db.prepare('SELECT remaining FROM acquisition_candidate_windows WHERE request_id=?').get(requestId);
+      return row ? JSON.parse(row.remaining) : null;
+    },
     getCandidateRound(requestId) {
       return db.prepare('SELECT candidate_round FROM acquisition_search_rounds WHERE request_id=?')
         .get(requestId)?.candidate_round ?? 0;
@@ -1032,6 +1058,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
               ? queue.getScanStartedMs(next.requestId) : undefined,
             candidateOffset: next.candidateOffset ?? 0,
             ...(queue.afterGapSearch?.(next.requestId)?{afterGapSearch:true}:{}),
+            ...(queue.getCandidateWindow ? {candidateWindow:queue.getCandidateWindow(next.requestId)} : {}),
             ...(queue.getCandidateRound ? {candidateRound:queue.getCandidateRound(next.requestId)} : {}),
             candidateFingerprint: next.candidateFingerprint ?? null }); }
           catch (error) { outcome = heldAfter(error, 'worker_unavailable'); }
@@ -1054,6 +1081,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
               pass: next.pass, state, reason,
               ...(outcome.reconcileAttemptId ? { reconcileAttemptId: outcome.reconcileAttemptId } : {}),
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
+              remainingWindow: outcome.remainingWindow,
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,
               retryAtMs: outcome.retryAtMs??null,
