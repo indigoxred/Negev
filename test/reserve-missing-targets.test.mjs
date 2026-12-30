@@ -561,7 +561,7 @@ test('a later public positive vetoes ordinary reservation before any claim',asyn
     }
   }));
 
-for(const scenario of ['success','refusal','rollback','late availability','cancelled'])
+for(const scenario of ['success','refusal','rollback','late availability','cancelled','archived'])
 test('native wrong-season recovery requires complete proof and a scoped, current approval: '+scenario,async()=>{
  await withLedgers(async ({request,acquisitions:l,dbPath,requests})=>{
   const hash='a'.repeat(40), next='b'.repeat(40), owner=request.id;
@@ -575,7 +575,7 @@ test('native wrong-season recovery requires complete proof and a scoped, current
   l.beginStart({attemptId:id,hash,manifestDigest:'e'.repeat(64),nowMs:25});
   assert.equal(l.recordNativeCompletion(id,delivery,26).state,'download_complete');
   const db=new DatabaseSync(dbPath);
-  const members=files.map((file,i)=>({fileId:51+i,locationId:81+i,actualAnimeId:41,episodeId:1001+i,actualEpisodeId:901+i,size:file.size}));
+  const members=files.map((file,i)=>({fileId:51+i,locationId:81+i,actualAnimeId:41,ratingKey:251+i,partId:351+i,episodeId:1001+i,actualEpisodeId:901+i,size:file.size}));
   for(const [i,m] of members.entries()) db.prepare('INSERT INTO native_search_misses VALUES(?,?,?,?,?,?)').run(
     m.fileId,m.locationId,id,files[i].name,27,28);
   const plan=[{name:'Example S02E01 [ABCD1234].mkv',size:600,episodeIds:[1001],registeredEd2k:'B'.repeat(32)}];
@@ -591,12 +591,15 @@ test('native wrong-season recovery requires complete proof and a scoped, current
   inventory.close();proofs.close();
   const grant={actorId:1,sessionVersion:1,requesterId:1,publicLibraryId:102,requestId:owner,attemptId:id,anidbId:42,episodeId:1001,originalHash:hash,
     actualAnimeId:41,members,replacementHash:next,plannedFile:plan[0],approvedMs:50,expiresMs:1000};
-  const proof={requestId:owner,attemptId:id,episodeId:1001,plannedFile:plan[0],state:'confirmed_wrong_season',observedMs:99,originalHash:hash,anidbId:42,actualAnimeId:41,
+  const proof={publicLibraryId:102,requestId:owner,attemptId:id,episodeId:1001,plannedFile:plan[0],state:'confirmed_wrong_season',observedMs:99,originalHash:hash,anidbId:42,actualAnimeId:41,
     members,prequelVerified:true,complete:true,registration:'absent',requested:'absent',
     replacementHash:next,replacementEpisodeId:1001,replacementRegistered:true,registeredEd2k:'B'.repeat(32)};
   let observed=proof, approved=grant,clock=101;
+  const archive={state:'verified_delivery',originalHash:hash,requestId:owner,attemptId:id,anidbId:42,
+    capturedMs:30,members:members.map((m,i)=>({...m,name:files[i].name}))};
+  let receipt;
   const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:{now:()=>clock,
-   readApproval:()=>approved,readDisposition:()=>observed}});
+   readApproval:()=>approved,readDisposition:()=>observed,readDeliveryReceipt:()=>receipt}});
   const scope=a=>a.discoveryScope(owner,episodeIds,clock).owned;
   assert.deepEqual(scope(l),episodeIds);
   let a=open();
@@ -619,6 +622,18 @@ test('native wrong-season recovery requires complete proof and a scoped, current
    db.exec('UPDATE native_search_misses SET observed_ms=10, completed_ms=11');
    assert.deepEqual(scope(a),episodeIds);
    db.exec('UPDATE native_search_misses SET observed_ms=27, completed_ms=28');
+   if(scenario==='archived'){
+    db.exec('DELETE FROM native_search_misses WHERE file_id=52');
+    receipt=archive;
+    assert.deepEqual(scope(a),episodeIds);
+    db.exec('DELETE FROM native_search_misses');
+    for(const change of [{capturedMs:10},{originalHash:next},{requestId:2},{members:archive.members.slice(1)},
+      {members:[archive.members[0],{...archive.members[1],name:'wrong.mkv'}]}]){
+     receipt={...archive,...change};assert.deepEqual(scope(a),episodeIds);
+    }
+    receipt=archive;
+    assert.deepEqual(scope(a),[1002]);
+   }
    const reserve=()=>reserveMissingTargets({request,candidate:{indexerId:9,guid:'new'},
     episodeIds:[1001],ledger:a,readEvidence:async()=>evidence({episodeIds:[1001]}),publicLibraryIds:[102],
     now:()=>clock,authorizeRequest:async()=>({state:'authorized',restricted:false}),

@@ -260,7 +260,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     // No production adapter is configured. Independent operator authorization
     // and current observations can only be provided by the service host.
     acquisitions = openAcquisitionLedger(dbPath, {nativeRecovery: nativeRecovery && {
-      now, readApproval: nativeRecovery.readApproval, readDisposition: nativeRecovery.readDisposition
+      now, readApproval: nativeRecovery.readApproval, readDisposition: nativeRecovery.readDisposition,
+      readDeliveryReceipt: nativeRecovery.readDeliveryReceipt
     }});
     const monitored={Shoko:shokoBaseUrl,Plex:plex?.plexBaseUrl,Prowlarr:prowlarr?.baseUrl,qBittorrent:null};
     fetchImpl=observeProviders(fetchImpl,monitored,acquisitions.operations);

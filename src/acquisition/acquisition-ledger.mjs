@@ -499,45 +499,61 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       if (!origin || origin.torrent_hash !== grant.originalHash || origin.completed_ms > grant.approvedMs) return null;
       const rows = planRows.all(id).map(readPlanFile);
       const misses = db.prepare('SELECT * FROM native_search_misses WHERE attempt_id=? LIMIT 101').all(id);
+      // Successful identification clears advisory misses. Only a complete,
+      // independently attested pre-recovery receipt can replace that join.
+      const archive=misses.length ? null : nativeRecovery.readDeliveryReceipt?.({...scope});
+      if (!misses.length && (archive?.state!=='verified_delivery' || archive.originalHash!==origin.torrent_hash ||
+          archive.requestId!==owner || archive.anidbId!==anime || archive.attemptId!==id ||
+          !validTime(archive.capturedMs) || archive.capturedMs<origin.completed_ms ||
+          archive.capturedMs>grant.approvedMs || !Array.isArray(archive.members) ||
+          archive.members.length!==rows.length)) return null;
       if (!Array.isArray(grant.members) || !Array.isArray(proof.members) ||
-          !rows.length || rows.length>100 || misses.length!==rows.length ||
+          !rows.length || rows.length>100 || (!archive && misses.length!==rows.length) ||
           grant.members.length!==rows.length || proof.members.length!==rows.length ||
           attemptEpisodes.all(id).length!==rows.length) return null;
       if (!validId(grant.requesterId) || !db.prepare(`SELECT 1 FROM requests WHERE id=? AND requester_id=?
           AND kind='series' AND monitor_future=0 AND anidb_id=? AND cancelled_ms IS NULL`).get(owner,grant.requesterId,anime) ||
-          !validId(grant.publicLibraryId) ||
+          !validId(grant.publicLibraryId) || proof.publicLibraryId!==grant.publicLibraryId ||
           db.prepare('SELECT 1 FROM shoko_inventory_pairs WHERE anidb_id=? AND episode_id=?').get(anime,episode) ||
           db.prepare('SELECT 1 FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?').get(anime,episode)) return null;
       const links=db.prepare(`SELECT i.anidb_id,i.episode_id,p.rating_key,p.part_id
         FROM shoko_inventory_pairs i JOIN shoko_inventory_files f USING(file_id)
         LEFT JOIN file_availability_proofs p USING(file_id,anidb_id,episode_id)
         WHERE i.file_id=? AND f.state='linked' AND p.library_id=? AND p.presentation='exact'
-          AND p.verified_ms BETWEEN f.observed_ms AND ? AND p.verified_ms>=?
+          AND p.verified_ms BETWEEN ? AND ? AND f.observed_ms<=?
           AND (SELECT count(*) FROM shoko_inventory_pairs WHERE file_id=i.file_id)=1 LIMIT 2`);
       const cards=new Set(),parts=new Set();
-      const keys=['fileId','locationId','episodeId','actualEpisodeId'];
+      const keys=['fileId','locationId','episodeId','actualEpisodeId','ratingKey','partId'];
       const originals=new Set(attemptEpisodes.all(id).map(row=>row.episode_id));
       if (keys.some(k=>new Set(grant.members.map(m=>m[k])).size!==rows.length)) return null;
       for (const m of grant.members) {
-        const matches=links.all(m.fileId,grant.publicLibraryId,time,time-30000);
+        const matches=links.all(m.fileId,grant.publicLibraryId,origin.started_ms,proof.observedMs,proof.observedMs);
         const match=matches[0];
         if(matches.length!==1 || match.anidb_id!==grant.actualAnimeId || match.episode_id!==m.actualEpisodeId ||
-            cards.has(match.rating_key) || parts.has(match.part_id))return null;
+            match.rating_key!==m.ratingKey || match.part_id!==m.partId || cards.has(match.rating_key) || parts.has(match.part_id))return null;
         cards.add(match.rating_key);
         parts.add(match.part_id);
         const p=proof.members.find(item=>item.fileId===m.fileId);
         const file=rows.find(row=>row.episodeIds.length===1 && row.episodeIds[0]===m.episodeId);
         const miss=misses.find(row=>row.file_id===m.fileId);
-        if (!p || !file || !miss || !originals.delete(m.episodeId) || p.actualAnimeId!==grant.actualAnimeId ||
+        if (!file) return null;
+        if(archive){
+          const prior=archive.members.find(item=>item.fileId===m.fileId);
+          if(!prior || prior.episodeId!==m.episodeId || prior.locationId!==m.locationId ||
+              prior.name!==file.name || prior.size!==file.size ||
+              db.prepare('SELECT 1 FROM native_search_misses WHERE file_id=?').get(m.fileId))return null;
+        } else if(!miss || miss.file_name!==file.name || miss.location_id!==m.locationId ||
+            miss.observed_ms<origin.started_ms || miss.completed_ms>grant.approvedMs || miss.observed_ms>miss.completed_ms)return null;
+        if (!p || !originals.delete(m.episodeId) || p.actualAnimeId!==grant.actualAnimeId ||
             m.actualAnimeId!==grant.actualAnimeId || keys.some(k=>!validId(m[k]) || p[k]!==m[k]) ||
             !requestedEpisode.get(owner,anime,m.episodeId) || m.size!==file.size || p.size!==file.size ||
-            miss.file_name!==file.name || miss.location_id!==m.locationId ||
-            miss.observed_ms<origin.started_ms || miss.completed_ms>grant.approvedMs || miss.observed_ms>miss.completed_ms ||
             grant.members.some(other=>other.episodeId===m.actualEpisodeId)) return null;
       }
       const planned=canonicalFilePlan([grant.plannedFile]);
       if (!grant.members.some(m=>m.episodeId===episode) || planned.targetIds[0]!==episode) return null;
-      const digest=createHash('sha256').update(JSON.stringify(grant)).digest('hex');
+      const end=nativeRecovery.now();
+      if(!validTime(end) || end<time || end>=grant.expiresMs || end-proof.observedMs>30000)return null;
+      const digest=createHash('sha256').update(JSON.stringify([grant,archive])).digest('hex');
       return {...origin, approved_hash:grant.replacementHash,digest,plan:JSON.stringify(planned.files)};
     } catch { return null; }
   }
