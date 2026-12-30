@@ -34,6 +34,19 @@ export function advertisedSingle(value) {
     const n=ordinals.indexOf(m[1].toLowerCase())+1;
     if(n)seasons.add(n);
   }
+  // Only contradict an already explicit season. A wrapped tag alone
+  // never supplies a season, an episode number or a targeting boost.
+  if(seasons.size===1){
+    const words=['one','two','three','four','five','six','seven','eight','nine','ten'];
+    for(const tag of title.matchAll(/\[([^\[\]]{1,40})\]|\(([^()]{1,40})\)/g)){
+      const marker=(tag[1]??tag[2]).trim().toLowerCase();
+      const word=marker.match(/^season[ .-]+([a-z]+)$/);
+      const n=word?words.indexOf(word[1])+1:0;
+      if(n)seasons.add(n);
+      const numbered=marker.match(/^(?:s(\d{1,2})(?:[ .-]*[pc]\d{1,2})?(?:[ .-]*e(?:p(?:isode)?)?[ .-]*\d{1,4}(?:v\d+)?)?|(\d{1,2})[x×]\d{1,3}(?:v\d+)?)$/);
+      if(numbered)seasons.add(Number(numbered[1]??numbered[2]));
+    }
+  }
   const season=seasons.values().next().value;
   const ambiguous=coords.length!==1 || seasons.size>1 || season===0 ||
     /\b(?:OVA|OAV|OAD|SP|special|film|movie|PV|NCOP|NCED)(?:\d+)?\b/i.test(title) ||

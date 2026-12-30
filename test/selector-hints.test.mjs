@@ -69,3 +69,20 @@ test('conflicting explicit season labels do not advertise a manual or targeted s
   }
   assert.equal(releaseCoverageHint(candidate('Season 2 S02E04').title).episodeNumber,4);
 });
+
+for(const marker of ['Season One','01x04','1×04','S01P01','S01C02','S01EP04','S01Episode04','S01P01E04']) {
+  test('contradictory wrapped installment is not a manual single or targeted hint: '+marker,()=>{
+    for(const text of ['S02E04 ['+marker+']','('+marker+') S02E04']){
+      const item=candidate(text);
+      assert.equal(hasTargetEpisodeHint(item,4,2),false);
+      assert.equal(releaseCoverageHint(item.title).kind,'unknown');
+    }
+  });
+}
+test('matching and technical markers leave a numbered episode unchanged',()=>{
+  for(const marker of ['Season Two','02x04','S02P01','1920x1080','10bit','SPSubs','Season One Studios']){
+    const item=candidate('S02E04 ['+marker+']');
+    assert.equal(hasTargetEpisodeHint(item,4,2),true,marker);
+    assert.equal(releaseCoverageHint(item.title).kind,'single_episode');
+  }
+});

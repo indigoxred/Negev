@@ -27,3 +27,22 @@ export const currentNativeDeliverySql = `EXISTS(
     AND NOT EXISTS(SELECT 1 FROM acquisition_releases x WHERE x.attempt_id=n.attempt_id)
     AND NOT EXISTS(SELECT 1 FROM acquisition_retirements r WHERE r.attempt_id=n.attempt_id)
 )`;
+
+// Only report a continuation for a persisted search phase. A temporary
+// outage may also have a retry deadline, without any evidence of progress.
+export function continuingSearchSql(db, alias) {
+  if(!['q','c'].includes(alias))throw new TypeError('Invalid check alias');
+  const columns=new Set(db.prepare('PRAGMA table_info(acquisition_request_checks)').all().map(row=>row.name));
+  if(!columns.has('state'))return '0';
+  const offset=columns.has('candidate_offset')?alias+'.candidate_offset':'0';
+  const window=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_candidate_windows'").get()
+    ? `EXISTS(SELECT 1 FROM acquisition_candidate_windows w WHERE w.request_id=${alias}.request_id
+        AND CASE WHEN json_valid(w.remaining) THEN json_array_length(w.remaining) BETWEEN 2 AND 801
+          AND NOT EXISTS(SELECT 1 FROM json_each(w.remaining) WHERE type<>'text' OR length(value)<>64
+            OR value GLOB '*[^0-9a-f]*') ELSE 0 END)`
+    : '0';
+  return `(${alias}.state='held' AND (${alias}.reason IN
+    ('season_pack_search_pending','season_pack_scan_complete','season_pack_uncertain_complete')
+    OR (${alias}.reason='no_safe_release' AND ${offset}>0)
+    OR (${alias}.reason='candidate_window_exhausted' AND ${window})))`;
+}
