@@ -561,7 +561,7 @@ test('a later public positive vetoes ordinary reservation before any claim',asyn
     }
   }));
 
-for(const scenario of ['success','refusal','rollback','late availability','cancelled','archived'])
+for(const scenario of ['success','refusal','rollback','late availability','cancelled','archived','renew reservation','renew stopped'])
 test('native wrong-season recovery requires complete proof and a scoped, current approval: '+scenario,async()=>{
  await withLedgers(async ({request,acquisitions:l,dbPath,requests})=>{
   const hash='a'.repeat(40), next='b'.repeat(40), owner=request.id;
@@ -666,6 +666,24 @@ test('native wrong-season recovery requires complete proof and a scoped, current
    if(scenario==='rollback'){
     assert.throws(()=>db.prepare("UPDATE acquisition_attempts SET status='dispatch_unknown' WHERE id=?").run(successor),/requires revalidation/);
    }
+   function reapprove(check){
+    const priorDigest=db.prepare('SELECT approval_digest FROM native_claim_successors WHERE attempt_id=?').get(successor).approval_digest;
+    const renewal={priorDigest,successorId:successor,approvedMs:50,expiresMs:1000};
+    clock=1001;
+    assert.equal(check(a).state,'held');
+    const fresh={...grant,approvedMs:1000,expiresMs:2000};
+    observed={...proof,observedMs:1001};
+    for(const change of [{},{renewal:{...renewal,priorDigest:'b'.repeat(64)}},
+      {renewal:{...renewal,successorId:successor+1}},{renewal:{...renewal,expiresMs:999}},
+      {renewal,approvedMs:999},{renewal,plannedFile:{...plan[0],name:'wrong.mkv'}}]){
+     approved={...fresh,...change};
+     assert.equal(check(a).state,'held');
+    }
+    approved={...fresh,renewal};
+    observed=proof;
+    assert.equal(check(a).state,'held');
+    observed={...proof,observedMs:1001};
+   }
    const dispatch=x=>x.beginDispatch({attemptId:successor,delivery:{...delivery,hash:next},nowMs:clock});
    assert.equal(dispatch(l).state,'held');
    observed=null;assert.equal(dispatch(a).state,'held');
@@ -673,6 +691,7 @@ test('native wrong-season recovery requires complete proof and a scoped, current
    a.recordFilePlan({attemptId:successor,hash:next,plannedFiles:plan,nowMs:clock});
    for (const bad of [undefined,{...delivery,hash:next,savePath:'/Else'},{...delivery,hash:next,downloadPath:'/temp'}])
     assert.equal(a.beginDispatch({attemptId:successor,delivery:bad,nowMs:clock}).state,'held');
+   if(scenario==='renew reservation')reapprove(dispatch);
    assert.equal(dispatch(a).sendNow,true);
    if(scenario==='refusal'){
     assert.equal(a.rejectDispatch({attemptId:successor,candidate:offer,hash:next,nowMs:clock,httpStatus:403}).state,'dispatch_rejected');
@@ -700,6 +719,19 @@ test('native wrong-season recovery requires complete proof and a scoped, current
    db.exec('UPDATE users SET session_version=2 WHERE id=1');
    assert.equal(start(a).state,'held');
    db.exec('UPDATE users SET session_version=1 WHERE id=1');
+   if(scenario.startsWith('renew')){
+    if(scenario==='renew stopped')reapprove(start);
+    else {
+     const saved=approved;
+     approved={...saved,expiresMs:2001};
+     assert.equal(start(a).state,'held');
+     approved=saved;
+    }
+    assert.equal(start(a).sendNow,true);
+    assert.equal(start(a).sendNow,false);
+    assert.equal(db.prepare('SELECT count(*) n FROM native_claim_renewals').get().n,1);
+    return;
+   }
    approved=null;assert.equal(start(a).state,'held');approved=grant;
    observed={...proof,registration:'present'};assert.equal(start(a).state,'held');
    observed=proof;assert.equal(start(a).sendNow,true);assert.equal(start(a).sendNow,false);
