@@ -1057,7 +1057,9 @@ test('Auto preserves bounded redacted evidence of the last discovery stage for e
    assert.equal(found.items.length,50);
    assert.equal(receipts.length,1);
    const {details}=receipts[0];
-   assert.deepEqual(details.slice(0,5),[0,parts===1?55:0,0,parts===3?55:0,50]);
+   // Both layouts retain the other 55 identities for a later page.
+   assert.equal(found.remainingWindow.length,56);
+   assert.deepEqual(details.slice(0,5),[0,0,0,55,50]);
    assert.deepEqual(new Set(details.slice(5)),new Set(pool.map(key)));
    assert.deepEqual(details.slice(-50),found.items.map(key));
    assert.doesNotMatch(JSON.stringify(receipts),/token|Northern|http/);
@@ -1084,8 +1086,9 @@ test('season evidence reports recovered first cuts, clipping and empty turns wit
  assert.deepEqual(receipts.at(-1).slice(0,5),[0,0,0,1,50]);
  assert.ok(first.items.every(x=>x.evidence==='unverified'));
  sets=[pool];
- await single();
- assert.deepEqual(receipts.at(-1).slice(0,5),[1,256,0,0,50]);
+ const crowded=await single();
+ assert.equal(crowded.remainingWindow.length,151);
+ assert.deepEqual(receipts.at(-1).slice(0,5),[1,200,0,150,50]);
  assert.equal(receipts.at(-1).length,261);
  sets=[[]];
  await single();
