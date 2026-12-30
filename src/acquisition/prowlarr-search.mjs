@@ -167,9 +167,9 @@ export async function searchReleaseCandidates({
     // No offset or extra HTTP request, no additional inspection authority.
     const retained=selected.slice();
     if(includeRemaining===true && limit===50 && preferSeasonPack && !extended &&
-       !subscription && byIndexer.size>1 && selected.length===limit){
+       !subscription && selected.length===limit){
       const chosen=new Set(selected);
-      for(let p=0;p<limit && retained.length<200;p++){
+      for(let p=0;p<200 && retained.length<200;p++){
         for(const bucket of byIndexer.values()){
           const row=bucket[p];
           if(row && !chosen.has(row))retained.push(row);
