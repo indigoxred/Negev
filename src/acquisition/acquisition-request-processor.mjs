@@ -7,7 +7,7 @@ import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-su
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { createHash } from 'node:crypto';
-import { assessRelease, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
+import { assessRelease, listingIdentityOrder, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
@@ -258,6 +258,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const pinnedAuto=pinned && requireReleasePolicy && control.mode==='auto';
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(pinnedAuto && !recovery?{recheckAuto:true}:{}),
       ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds,...(afterGapSearch?{afterGapSearch:true}:{})}:{}),
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
       ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
@@ -480,7 +481,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const listingOrder=(a,b)=>{
       const rank=compareReleases(a,b,{preferSeasonPack});
       if(rank || !stableAuto)return rank;
-      return a.indexerId-b.indexerId || (a.guid<b.guid?-1:a.guid>b.guid?1:0);
+      return listingIdentityOrder(a,b);
     };
     // Prefer a release with reported peers before a zero-seeder result.
     // Among those, inspect exact-episode hits before broad title hits.
