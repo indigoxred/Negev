@@ -1,6 +1,6 @@
 import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import { readBoundedJson, cancelResponseBody } from '../http/bounded-response.mjs';
-import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './release-candidate-limits.mjs';
+import { MAX_LISTING_RETRY_MS, MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './release-candidate-limits.mjs';
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
 import { matchesSubscription } from './preferred-release.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
@@ -62,7 +62,7 @@ export async function searchReleaseCandidates({
       const delay=/^\d{1,12}$/.test(value)?Number(value)*1000:
         /^[A-Za-z]{3}, .{20,30} GMT$/.test(value)?Date.parse(value)-Date.now():0;
       return {state:'unavailable',status,
-        ...([429,503].includes(status)&&delay>0?{retryAfterMs:Math.min(delay,86_400_000)}:{})};
+        ...([429,503].includes(status)&&delay>0?{retryAfterMs:Math.min(delay,MAX_LISTING_RETRY_MS)}:{})};
     }
     const data = await readBoundedJson(response, 2_000_000);
     if (!Array.isArray(data) || data.length > MAX_PROWLARR_ROWS_PER_INDEXER * indexerIds.length || data.some((item) =>

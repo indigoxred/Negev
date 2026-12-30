@@ -1,3 +1,4 @@
+import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
 import {candidateTitleContext} from './candidate-check-cache.mjs';
 import {absoluteFolderLabel,verifiedRangeLabel,continuationTitle} from './continuous-cour.mjs';
 import {installmentHint} from './captioned-installment.mjs';
@@ -287,11 +288,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     }
     const incomplete = () => ({...held('release_search_incomplete'),
       ...(Number.isSafeInteger(found?.retryAtMs) && found.retryAtMs>now()
-        ? {retryAtMs:Math.min(found.retryAtMs,now()+7200000)} : {})});
+        ? {retryAtMs:Math.min(found.retryAtMs,now()+MAX_LISTING_RETRY_MS)} : {})});
     if (found?.state !== 'candidates') {
       if(found?.reason==='release_search_incomplete')return incomplete();
       if(found?.reason==='release_search_unavailable'&&Number.isSafeInteger(found.retryAtMs)&&
-          found.retryAtMs>now()+300_000)return {...held(found.reason),retryAtMs:found.retryAtMs};
+          found.retryAtMs>now()+300_000)return {...held(found.reason),retryAtMs:Math.min(found.retryAtMs,now()+MAX_LISTING_RETRY_MS)};
       return held(validReason(found?.reason) ? found.reason :
         'release_search_unavailable');
     }
