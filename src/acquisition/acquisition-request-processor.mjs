@@ -66,7 +66,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       typeof now !== 'function' || typeof today !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
-  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null, candidateWindow = 0,
+  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null, candidateWindow = null,
     candidateFingerprint = null, scanStartedMs = null } = {}) => {
     function trace(stage, candidate, outcome, details) {
       try { recordDecision?.({ requestId, stage, candidate, outcome, details }); }
@@ -262,7 +262,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
       ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
       ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
-      ...(!pinned && !recovery && candidateWindow>0 ? {candidateWindow} : {}),
+      ...(!pinned && !recovery && Array.isArray(candidateWindow) ? {candidateWindow} : {}),
       ...(missingIds.length === 1 && exactAvailable.size > 0 && exactAvailable.size === request.episodeIds.length - 1 &&
         request.episodeIds.length <= 30 && !request.monitorFuture ? { refineResidual: true } : {}),
       ...(missingIds.length > 1 && missingIds.length <= 10 ?
@@ -317,7 +317,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     }
     function exhausted(reason) {
       if(found.searchIncomplete)return incomplete();
-      if(found.moreCandidates)return held('candidate_window_exhausted');
+      if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow};
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
         (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');

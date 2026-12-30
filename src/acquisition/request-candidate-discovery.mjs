@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   };
   const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, candidateWindow = 0, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
+    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
@@ -330,7 +330,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let broadcastRange;
     let scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
       !recoveryAttempt && !preference && Array.isArray(sweepTargets) && sweepTargets.length
-      ? JSON.stringify([anidbId,candidateWindow,request.episodeIds,sweepTargets,detail.title,aliases,
+      ? JSON.stringify([anidbId,request.episodeIds,sweepTargets,detail.title,aliases,
         seasonPolicy,packWindow,refinement,releaseState,detail.episodes.map(e=>[e.id,e.type,e.number])])
       : null;
     if (active.get(anidbId)!==group) return held('release_search_incomplete');
@@ -345,6 +345,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         broadcastRange={term,count:detail.episodeCount,priorIds:orders.get(anidbId)?.priorIds};
       }
     }
+    const scopeKey=scope && createHash('sha256').update(scope).digest('hex');
+    const continuing=scopeKey && Array.isArray(candidateWindow) && candidateWindow[0]===scopeKey;
+    if(continuing)scope+=JSON.stringify(candidateWindow);
+    const includeRemaining=!!scopeKey && !interactive && request.episodeIds.length>1;
     const savedWindow = windows.get(requestId);
     if(scope && savedWindow?.scope===scope && savedWindow.at<=now() && savedWindow.until>now()){
       const found=structuredClone(savedWindow.found);
@@ -356,6 +360,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
+    const prefixKeys=new Set();
     const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
     let manualLimited=false;
@@ -392,7 +397,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       let result;
       const queryTarget = targetByQuery.get(query);
       const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
-      const cacheKey=keyFor(searchLimit);
+      const cacheKey=keyFor(searchLimit)+(includeRemaining?'|remaining':'');
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
       const manualKey=interactive && filters!==null ? JSON.stringify([cacheKey,'manual',
@@ -439,7 +444,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             const read = (async () => {
               if (index > 0) await pause(1_000);
               if (active.get(anidbId)!==group) return {};
-              return { queriedMs:now(), result:await searchReleases({ query, ...(windowKey?{windowKey}:{}),
+              return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
                 ...(preference?.strict?{subscription:preference}:{}),
@@ -460,8 +465,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         continue;
       }
       if (active.get(anidbId)!==group) return held('release_search_incomplete');
-      if (result?.state !== 'candidates' || !Array.isArray(result.items) ||
-          result.items.length > (interactive?200:50) || result.items.some((item) =>
+      const extra=includeRemaining ? result?.remainingItems??[] : [];
+      const rows=Array.isArray(result?.items) && Array.isArray(extra) && extra.length<=150 &&
+        (!extra.length || result.items.length===50) ? result.items.concat(extra) : null;
+      if (result?.state !== 'candidates' || !rows ||
+          result.items.length > (interactive?200:50) || rows.some((item) =>
             typeof item?.guid !== 'string' || !item.guid ||
             typeof item.title !== 'string' || !item.title || item.evidence !== 'unverified')) {
         if (query === refinement) refinementFailed = true;
@@ -473,12 +481,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           result?.retryAfterMs??0,result?.deferred?4:result?.status?1:result?.timeout?2:result?.transportFailure?5:3]);
         continue;
       }
-      reportQuery(query, 'candidates', [searchLimit, result.items.length, Number(Boolean(cached)), Number(joined)]);
+      reportQuery(query, 'candidates', [searchLimit, rows.length, Number(Boolean(cached)), Number(joined)]);
       successful++;
       if(windowKey){
         if(result.cut?.truncated || (!Array.isArray(result.cut?.keys) && result.items.length>=searchLimit))clipped=true;
         for(const key of Array.isArray(result.cut?.keys)?result.cut.keys:[])firstCut.add(key);
-        for(const item of result.items)passed.add(windowKey(item));
+        for(const item of rows)passed.add(windowKey(item));
       }
       oldestQueryMs = Math.min(oldestQueryMs, queriedMs);
       if(manualKey && result.manualCut){
@@ -486,10 +494,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         for(const key of result.manualCut.rejected)rawKeys.add(key);
         for(const key of result.manualCut.matching){rawKeys.add(key);matchingKeys.add(key);}
       }
+      if(includeRemaining)for(const item of result.items.filter(matchesQuery))prefixKeys.add(item.indexerId+':'+item.guid);
       if (query === refinement) for (const item of result.items.filter(matchesQuery)) {
         refinedKeys.add(`${item.indexerId}:${item.guid}`);
       }
-      for(const item of result.items){const key=listingKey(item);rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
+      for(const item of rows){const key=listingKey(item);rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
       const reusable=completeKey && result.underLimit===true && result.items.length>0 && result.items.length<searchLimit;
       if(!cached && !joined)queryCache.set(manualKey && (result.manualCut || result.items.length>=searchLimit) ? manualKey : reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
         filmRequest:defaultMovieSearch ? requestId : null,
@@ -499,7 +508,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // Preserve which bucket answered the exact missing-episode query. This
       // is ordering evidence only; stopped metainfo and identity checks still
       // decide whether a candidate can be submitted.
-      buckets.push(result.items.filter(matchesQuery).map((item) => ({ ...item,
+      buckets.push(rows.filter(matchesQuery).map((item) => ({ ...item,
         ...(interactive&&filters!==null?{selectionPolicy:{allowUhd:true,allowEnglishDub:filters.audio==='english'}}:{}),
         ...(!interactive || extras.includes(query) ? { sourceQuery: query } : {}),
         ...(queryTargets.some((episode) => hasTargetEpisodeHint(item, episode.number)) ?
@@ -595,12 +604,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (!any) break;
     }
-    let moreCandidates=false;
+    let remainingWindow;
     if(completed) {
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
       // evict real title hits; every survivor still needs exact file checks.
-      const ordered=[...bestByCandidate.values()].map(item=>{
+      const ranked=[...bestByCandidate.values()].map(item=>{
         const suffix=/-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(item.title);
         // Only remove a suffix that could itself supply the title match.
         // A hyphenated anime title is not automatically a release group.
@@ -614,8 +623,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       })
         .sort((a,b)=>Number(matchesSubscription(b,preference))-Number(matchesSubscription(a,preference))||Number(b.titleHintMatch)-Number(a.titleHintMatch)||
           compareReleases(a,b,{preferSeasonPack:true}) ||
-          (scope && bestByCandidate.size>combinedLimit ? a.indexerId-b.indexerId ||
+          (scope && (includeRemaining?prefixKeys.size:bestByCandidate.size)>combinedLimit ? a.indexerId-b.indexerId ||
             (a.guid<b.guid?-1:a.guid>b.guid?1:0) : 0));
+      // Extra rows must not displace a fair first-window result. Still fold
+      // conflicting seed counts and hashes across every copy above.
+      const ordered=includeRemaining?ranked.filter(item=>prefixKeys.has(item.indexerId+':'+item.guid)):ranked;
       items = ordered.slice(0, combinedLimit);
       if (packWindow && !preference?.strict && ordered.length > combinedLimit && !refinedKeys.size) {
         retainPrimaryPack(items, ordered);
@@ -634,16 +646,30 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (scope && ordered.length>combinedLimit)
         retainResidualSingles(items,ordered,packWindow,item=>item.titleHintMatch,undefined,continuationTitle);
-      // Keep the existing first-window hints. Later rounds partition only
-      // the unrepresented listings, never raising the per-turn budget.
-      if(scope && !interactive && request.episodeIds.length>1 && ordered.length>combinedLimit &&
-         Number.isSafeInteger(candidateWindow) && candidateWindow>=0){
-        const page=candidateWindow%Math.ceil(ordered.length/combinedLimit);
-        moreCandidates=(page+1)*combinedLimit<ordered.length;
-        if(page){
-          const first=new Set(items);
-          items=ordered.filter(item=>!first.has(item)).slice((page-1)*combinedLimit,page*combinedLimit);
+      // Resume by identity, not by the current rank. A seed-count change
+      // can move a previously unseen listing into the old first window.
+      // Only current provider answers can supply a candidate or its URL.
+      if(scopeKey && !interactive && request.episodeIds.length>1){
+        const key=item=>createHash('sha256').update(JSON.stringify([
+          item.indexerId,item.guid,item.title,item.size,item.infoHash])).digest('hex');
+        let remaining=[],resumed=false;
+        if(continuing){
+          const current=new Map(ranked.map(item=>[key(item),item]));
+          const available=candidateWindow.slice(1).filter(id=>current.has(id));
+          if(available.length){
+            resumed=true;
+            items=available.slice(0,combinedLimit).map(id=>current.get(id));
+            remaining=available.slice(combinedLimit);
+          }
         }
+        // A completely replaced pool starts a fresh sweep. A vanished
+        // continuation is not evidence that the current search was empty.
+        if(!resumed && ranked.length>items.length){
+          const first=new Set(items);
+          remaining=ranked.filter(item=>!first.has(item)).map(key);
+        }
+        if(remaining.length>800)clipped=true;
+        if(remaining.length)remainingWindow=[scopeKey,...remaining.slice(0,800)];
       }
     }
     let pages = 1;
@@ -739,8 +765,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
-      ...(moreCandidates?{moreCandidates}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),
+      ...(remainingWindow?{remainingWindow}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
