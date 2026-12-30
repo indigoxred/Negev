@@ -555,3 +555,21 @@ test('old ambiguity reopens only for eligible named first-season single captions
  try{for(const {input,result} of cases)assert.deepEqual(cache.get(input),result);}
  finally{cache.close();}
 });
+
+test('only reconsider prior contracted regular title holds once after upgrade',async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'negev-subtitle-')), file=path.join(dir,'cache.sqlite');
+  let cache=openCandidateCheckCache(file,{now:()=>101});
+  t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true});});
+  const label='[Group] Blue and Red S01E02 1080p NF WEB-DL DUAL AAC2.0 H.264 (Sky Legend: Blue & Red, Multi-Subs)';
+  const rows=[label,label.replace('Red S','Reds S'),label.replace('02 ','02-E06 '),label.split(' (')[0]]
+    .map(title=>({request:{...request,episodeIds:[1001,1002]},candidate:{...candidate,title},
+      result:{state:'held',reason:'release_title_mismatch'}}));
+  for(const row of rows)cache.put(row);
+  const db=new DatabaseSync(file);
+  db.exec("UPDATE acquisition_candidate_checks SET result_json=json_set(result_json,'$._titleIdentityRevision','literal-season-title-v10-named-marker')");
+  db.close();
+  assert.equal(cache.get(rows[0]),null);
+  for(const row of rows.slice(1))assert.deepEqual(cache.get(row),row.result);
+  cache.put(rows[0]);cache.close();cache=openCandidateCheckCache(file,{now:()=>102});
+  assert.deepEqual(cache.get(rows[0]),rows[0].result);
+});

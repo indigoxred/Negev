@@ -1,4 +1,4 @@
-import { allowsRegistrySingleCaption } from './selected-file-evidence.mjs';
+import { allowsRegistrySingleCaption, contractedCaption } from './selected-file-evidence.mjs';
 import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import { createHash } from 'node:crypto';
@@ -7,7 +7,9 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 
 const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
 const packBudgetRevision = 'completed-pack-capacity-v2';
-const titleIdentityRevision = 'literal-season-title-v10-named-marker';
+const titleIdentityRevision = ({request,candidate}) => request.kind==='series' &&
+  !request.monitorFuture && request.episodeIds.length>1 && contractedCaption(candidate.title)
+    ? 'registered-subtitle-v1' : 'literal-season-title-v10-named-marker';
 const titleEvidenceRevision = 14;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
@@ -240,7 +242,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         if (result.state === 'held' && result.reason === 'related_installment_mismatch' &&
             result._relatedGuardRevision !== relatedGuardRevision) return null;
         if (result.state === 'held' && result.reason === 'release_title_mismatch' &&
-            result._titleIdentityRevision !== titleIdentityRevision) return null;
+            result._titleIdentityRevision !== titleIdentityRevision(input)) return null;
         if (result.state === 'held' && result.reason === 'shoko_preview_wrong_identity' &&
             result._previewIdentityRevision !== previewIdentityRevision) return null;
         if (result.state === 'held' && result.reason === 'video_budget_exceeded' &&
@@ -285,7 +287,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         safe._titleEvidenceRevision = titleEvidenceRevision;
       }
       if (result.reason === 'related_installment_mismatch') safe._relatedGuardRevision = relatedGuardRevision;
-      if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision;
+      if (result.reason === 'release_title_mismatch') safe._titleIdentityRevision = titleIdentityRevision(input);
       if (result.reason === 'shoko_preview_wrong_identity') safe._previewIdentityRevision = previewIdentityRevision;
       if (result.reason === 'video_budget_exceeded') safe._packBudgetRevision = packBudgetRevision;
       if (['ambiguous_or_unrequested_video', 'no_requested_video'].includes(result.reason)) safe._packSubsetRevision = subsetRevision(input,result);
