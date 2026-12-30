@@ -135,3 +135,42 @@ test('ordinary targeted search rotates only on a committed final negative page',
   at+=3600000;
  }
 });
+
+import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
+import {paceListingSearch} from '../src/acquisition/discovery-budget.mjs';
+
+for(const completed of [true,false])for(const kind of ['empty','zero','wrong','pack','winner','cooldown','empty-cooldown','late-recovery'])
+test('failed required search with '+kind+' on '+(completed?'completed':'airing')+' series',async t=>{
+ let now=NOW,calls=0,failed=false,missingQuery;
+ const search=paceListingSearch(searchReleaseCandidates,()=>now,async()=>{});
+ const f=await fixture(t,{native:true,completed,episodes:2,requested:[1,2],aliases:['Alternate'],
+  items:kind.startsWith('empty')?[]:[kind==='winner'&&completed?release('single','[G] Example Batch 1080p',[1,2]):['pack','late-recovery'].includes(kind)?release('pack','[G] Example Batch 1080p',[6,7]):
+    release('single','[G] Example S01E01 [1080p]',[kind==='wrong'?6:1],['zero','cooldown'].includes(kind)?0:15)],
+  searchWith:(input,rows)=>search({...input,baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3],
+   fetchImpl:async()=>{
+    if(++calls===2)missingQuery=input.query;
+    if(input.query===missingQuery && (!completed||kind!=='late-recovery'||!failed)){failed=true;return new Response(null,{status:503,headers:kind.endsWith('cooldown')?{'Retry-After':'240'}:{}});}
+    return Response.json(rows);
+   }})});
+ f.detail.format='TV Series';
+ let queue=openAcquisitionRequestQueue(f.dbPath);
+ try{
+  const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>now,processRequest:input=>f.run(input)});
+  for(let i=0;i<10;i++){
+   f.setClock(now);
+   await worker.runOnce();
+   const row=queue.getResult(f.requestId);
+   if(row.nextDueMs>now||f.added.length)break;
+   now+=15000;
+  }
+  assert.ok(failed);
+  if(kind==='winner'){assert.deepEqual(f.added,['single']);return;}
+  queue.close();queue=openAcquisitionRequestQueue(f.dbPath);
+  const row=queue.getResult(f.requestId);
+  if(kind==='late-recovery'&&completed){assert.equal(row.reason,'no_safe_release');return;}
+  assert.equal(row.reason,'release_search_incomplete');
+  assert.equal(row.nextDueMs,kind.endsWith('cooldown')?NOW+240000:now+60000);
+  assert.equal(queue.getCandidateRound(f.requestId),0);
+  assert.equal(f.added.length,0);
+ }finally{queue.close();}
+});
