@@ -2,7 +2,7 @@ import { hasSeriesBasenames } from './selected-file-evidence.mjs';
 import { reasonCode, singleReason } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { assessRelease, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
+import { assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
 import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
@@ -489,7 +489,8 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
       const eligible=found.items.filter(c=>c.eligible).map(c=>({...c,entry:receipt(id,c.token)}));
       if(eligible.some(c=>!c.entry))return held('release_search_expired');
       for(const c of eligible.filter(row=>assessRelease(row.entry.candidate).eligible).sort((a,b)=>Number(b.entry.candidate.titleHintMatch===true)-Number(a.entry.candidate.titleHintMatch===true)||compareReleases(
-        a.entry.candidate,b.entry.candidate,{preferSeasonPack:preferPack})).slice(0,3)) {
+        a.entry.candidate,b.entry.candidate,{preferSeasonPack:preferPack}) ||
+        listingIdentityOrder(a.entry.candidate,b.entry.candidate)).slice(0,3)) {
         const preview=await inspect(id,c.token,coverage);
         if(eligible.some(row=>receipt(id,row.token)!==row.entry))return held('release_search_expired');
         if(transientInspectionFailure(preview))transient.push(c.entry.candidate);

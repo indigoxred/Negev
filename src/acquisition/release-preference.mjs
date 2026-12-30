@@ -129,6 +129,10 @@ export function advertisedSeasonRange(title,count,season=1) {
   return false;
 }
 
+export function listingIdentityOrder(a,b) {
+  return a.indexerId-b.indexerId || (a.guid<b.guid?-1:a.guid>b.guid?1:0);
+}
+
 // A provider page can have thousands of comparisons. Parse each listing
 // once per sort, without carrying facts into another request or policy.
 export function pageComparator(preferSeasonPack) {

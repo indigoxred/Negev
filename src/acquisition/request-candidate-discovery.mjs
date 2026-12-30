@@ -13,7 +13,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { coveredSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { listingIdentityOrder, pageComparator, coveredSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -719,6 +719,21 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       pages = Math.ceil(rest.length/width);
       const start = (candidateRound % pages)*width;
       items = [...priority,...rest.slice(start,start+width)];
+    }
+    // Auto only sees the first 50 of the bounded interactive pool. Resolve
+    // ties in place so different ranks keep their original positions.
+    if(interactive && delegateSeason && filters===null && !recoveryNumbers && items.length>50){
+      const compare=pageComparator(completed);
+      const positions=items.map((_,i)=>i).sort((a,b)=>compare(items[a],items[b]));
+      for(let i=0;i<positions.length;){
+        let end=i+1;
+        while(end<positions.length && compare(items[positions[i]],items[positions[end]])===0)end++;
+        if(end>i+1){
+          const equal=positions.slice(i,end).map(k=>items[k]).sort(listingIdentityOrder);
+          for(let k=i;k<end;k++)items[positions[k]]=equal[k-i];
+        }
+        i=end;
+      }
     }
     if(recoveryNumbers)items.sort((a,b)=>Number(b.targetedEpisode===true)-Number(a.targetedEpisode===true));
     const retry = failedQueries.length && Number.isSafeInteger(cooldown?.retryAtMs) &&
