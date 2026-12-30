@@ -183,7 +183,7 @@ export async function startStoppedCandidate(options) {
         if (conflicts(selection?.files)) return held('ambiguous_episode_numbering');
         if (!selection) checkRecoveredCoordinates = conflicts;
       }
-      if (!captionLabel && contradictsCatalogueSeason(detail,requestedAliases,releaseQueries,releaseTitle,plannedFiles))
+      if (!captionLabel && contradictsCatalogueSeason(detail,requestedAliases,releaseQueries,releaseTitle,plannedFiles,undefined,undefined,related))
         return held('related_installment_mismatch');
       if (hasReleaseEditionConflict({ detail, releaseTitle, trustedTitles: requestedAliases, files: plannedFiles })) {
         return held('related_installment_mismatch');

@@ -79,10 +79,38 @@ export function hasSeriesBasenames({identityTitle,files}){
 // Same-ID season aliases may be longer than the official title and absent
 // from the short search list. Use them only as negative evidence for local
 // regular coordinates. Independently verified partitions have their own map.
-export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName) {
+export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName, related) {
   if (!['TV','TV Series'].includes(detail?.format) ||
       !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
-  return conflictingSeasonMarkers(detail,aliases,source,label,files,hints,rootName);
+  const seasons=hints??catalogueSeasonHints(detail,aliases,source);
+  if(seasons.size)return conflictingSeasonMarkers(detail,aliases,source,label,files,seasons,rootName);
+  // An unnumbered original with a same-title numbered sequel can still
+  // contradict its own explicit S01 coordinate. Never infer an offset or
+  // promote an unnumbered title from a relationship alone.
+  if(related?.state!=='related_titles' || related.anidbId!==detail.anidbId ||
+     !Array.isArray(related.items) || related.items.some(row=>/^prequel$/i.test(row?.relation)))return false;
+  const sequels=related.items.filter(row=>/^sequel$/i.test(row?.relation) &&
+    Number.isSafeInteger(row.anidbId) && row.anidbId>0 && row.anidbId!==detail.anidbId)
+    .map(row=>row.title);
+  if(!sequels.length)return false;
+  const other=catalogueSeasonHints(detail,aliases,{aliases:()=>sequels});
+  if(other.size!==1||other.has(1))return false;
+  const names=new Set([detail.title,...aliases].map(key));
+  return [label,...files.map(file=>file.name.split(/[\\/]/).pop())].some(value=>{
+    if(typeof value!=='string')return false;
+    const text=value.normalize('NFKC');
+    for(const tag of text.matchAll(/\[([^[\]()]{1,64})\]|\(([^()[\]]{1,64})\)/g)){
+      const token=(tag[1]??tag[2]).trim().toLowerCase();
+      const words=namedSeason(token);
+      const numeric=/^(?:s(?:eason[ ._-]*)?(\d{1,2})(?:e\d{1,4})?|(\d{1,2})[x×]\d{1,3})(?:v\d+)?$/.exec(token);
+      const season=words&&!words.stem?words.season:Number(numeric?.[1]??numeric?.[2]);
+      if(!other.has(season))continue;
+      const before=text.slice(0,tag.index).replace(/^\s*\[[^\]]+\]\s*/,'');
+      if(/(?:^|[^\p{L}\p{N}])(?:s(?:eason)?[ ._-]*0?1(?:[ ._-]*e\d{1,4})?|0?1[x×]\d{1,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.test(before) &&
+         !names.has(key(text.slice(0,tag.index+tag[0].length))))return true;
+    }
+    return false;
+  });
 }
 
 // A veto only. Delivery intent has no authority over episode types or identity.
@@ -298,7 +326,7 @@ export function selectedFileConflict({ streamed=false, registeredSingle=false, d
   }
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
-  if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
+  if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName,related)) return 'related_installment_mismatch';
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
   const tv = ['TV','TV Series'].includes(detail.format);
   if (!tv && registeredConjunction(detail,related,candidate.title,files,aliases,true)===false) return mismatch(6);
