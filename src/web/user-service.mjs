@@ -680,11 +680,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       readRequest: readSelectionRequest,
       loadDetail: withSavedEpisodeEdition(loadCurrentDetail), readEpisode: readCurrentEpisode,
       releaseQueries,
-      searchReleases: ({ query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit = 25 }) => pacedListings({
+      searchReleases: ({ query, manualWindow, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit = 25 }) => pacedListings({
         baseUrl: prowlarr.baseUrl, apiKey: prowlarr.apiKey,
         indexerIds: prowlarr.indexerIds,
         trustedIndexerIds: prowlarr.trustedIndexerIds ?? [],
-        includeProxyUrl: true, query, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit, extended:limit>50, fetchImpl }),
+        includeProxyUrl: true, query, manualWindow, targetEpisodeNumber, subscription, preferSeasonPack, packWindow, windowKey, limit, extended:limit>50, fetchImpl }),
     }) : undefined;
     releaseQueries.absoluteQuery=discoverCandidates?.absoluteQuery;
     // Preview, submission, and start must use identical relation evidence.
@@ -852,9 +852,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       return seasonEvidence(candidate,result,offlineCache);
     } : undefined;
     const historicalFor = target => ({ids:inventory.getObservedFileIds(target),mount:plex?.shokoMount});
-    const readRequestCoverage = async (request) => {
-      if(!plexObserver||(await plexObserver.ensureScope()).state!=='ready') throw new Error('Public scope unverified');
-      const { anidbId, episodeIds } = request;
+    const cachedRequestCoverage = ({anidbId,episodeIds}) => {
       const checkedMs = now();
       const applicable=reviewed?.titles.get(anidbId);
       const cached = recentPublicCoverage({ episodeIds, includeIds: true,
@@ -865,6 +863,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         cached.availableEpisodeIds=cached.availableEpisodeIds.filter(id=>!applicable.has(id));
         cached.verifiedTargets=cached.availableEpisodeIds.length;
       }
+      return cached;
+    };
+    const readRequestCoverage = async (request) => {
+      if(!plexObserver||(await plexObserver.ensureScope()).state!=='ready') throw new Error('Public scope unverified');
+      const { anidbId, episodeIds } = request;
+      const applicable=reviewed?.titles.get(anidbId);
+      const cached=cachedRequestCoverage(request);
       const coverage = await verifyCachedPositiveCoverage({ request, cached,
         ...acquisitionCoverage, now,
         readWitnessVersion:()=>directAvailability.getWitnessVersion(),
@@ -896,6 +901,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const releaseSelection=discoverCandidates&&previewCandidate?createReleaseSelection({
       legacyCopy: false,
       requests,priorMiss:history.missed,discoverCandidates,previewCandidate,readGroupRegistry,readPublicCoverage:readRequestCoverage,
+      readRecoveryHints:cachedRequestCoverage,
       suggestSubscription:request=>acquisitions?.suggestedSubscription(request.id,episodeId=>{
         const target={anidbId:request.anidbId,episodeId,nowMs:now()};
         return (resolveReview(target)??fileProofs?.getCurrent(target))?.state==='available';

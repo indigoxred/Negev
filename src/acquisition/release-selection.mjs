@@ -233,7 +233,7 @@ function ordinaryProposal(selections) {
 // Candidate receipts are bounded and short-lived; the selected descriptor and
 // exact torrent hash are persisted in the request ledger before any worker wake.
 export function createReleaseSelection({requests,priorMiss,discoverCandidates,previewCandidate,
-  readPublicCoverage,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,suggestSubscription=()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
+  readPublicCoverage,readRecoveryHints,loadDetail,verifyReleaseDates,legacyCopy=false,readGroupRegistry=async()=>null,suggestSubscription=()=>null,readReselectionRequired=()=>false,wake=()=>{},now=Date.now,
   today=()=>new Date(now()).toISOString().slice(0,10)}) {
   const receipts=new Map();
   const inFlight=new Map();
@@ -372,21 +372,38 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
     const request=requests.getRequest(id);
     if(!request||request.status!=='held') return held('request_missing');
     if(!request.episodeIds.length) return {state:'candidates',requestId:id,items:[],waitingFor:'first_episode'};
+    // Only the server can nominate recovery targets. Refresh the same
+    // coverage again on inspection before authorizing any selection.
+    const recovery=recoveryScope(id);
+    let recoveryTargets;
+    if(recovery && request.kind==='series' && filters!==null){
+      let coverage;
+      try{coverage=readRecoveryHints?.(request)??{availableEpisodeIds:[]};}catch{return held('availability_evidence_stale');}
+      if(!Array.isArray(coverage?.availableEpisodeIds))return held('availability_evidence_stale');
+      const excluded=new Set([...coverage.availableEpisodeIds,...(coverage.uncertainEpisodeIds??[]),
+        ...(coverage.pendingEpisodeIds??[]),...(request.packOwnedEpisodeIds??[])]);
+      recoveryTargets=recovery.eligible.filter(ep=>request.episodeIds.includes(ep)&&!excluded.has(ep));
+      if(!recoveryTargets.length)return held('stale_release_selection');
+    }
     const registryRead=filters===null ? null : Promise.resolve().then(()=>readGroupRegistry()).catch(()=>null);
     let result;
-    try {result=await discoverCandidates({requestId:id,interactive:true,resultOffset,filters,...(filters===null?{delegateSeason:true}:{}),...(query?{query}:{})});}
+    try {result=await discoverCandidates({requestId:id,interactive:true,resultOffset,filters,...(recoveryTargets?{searchTargetEpisodeIds:recoveryTargets.slice(0,10)}:{}),...(filters===null?{delegateSeason:true}:{}),...(query?{query}:{})});}
     catch (error) { return heldAfter(error, 'release_search_unavailable'); }
     if(result?.state!=='candidates') return result??held('release_search_unavailable');
     remember(id,request,result.releaseState);
     const items=result.items.filter(c=>filters===null||matchesReleaseFilters(c,filters)).map(c=>filters===null?c:
       {...c,selectionPolicy:{allowUhd:true,allowEnglishDub:filters.audio==='english'}});
     const registry=await registryRead;
-    const recovery=recoveryScope(id);
+    const current=await context(id);
+    if(recovery && JSON.stringify(recoveryScope(id))!==JSON.stringify(recovery))return held('stale_release_selection');
     const publicCandidate=c=>{const item=publicRelease(c);let groupRegistration=null;
       try{groupRegistration=registry?.match(item.group)??null;}catch{/* Optional display evidence stays neutral. */}
+      if(recoveryTargets) item.coverage=(c.targetedEpisode===true?'Matches a requested episode number. ':
+        item.coverageKind==='single_episode'?'No confirmed recovery match. ':'Check for missing episodes. ')+item.coverage;
       return {...item,groupRegistration,token:cache(id,c,null,recovery)};};
-    return {...result,...await context(id),
-      items:items.sort((a,b)=>Number(b.titleHintMatch===true)-Number(a.titleHintMatch===true)||
+    return {...result,...current,
+      items:items.sort((a,b)=>(recoveryTargets ? Number(b.targetedEpisode===true)-Number(a.targetedEpisode===true) : 0)||
+        Number(b.titleHintMatch===true)-Number(a.titleHintMatch===true)||
         compareReleases(a,b,{preferSeasonPack:request.kind==='series'&&result.releaseState==='completed'})).map(publicCandidate)};
   };
   const begin=(id,mode,revision)=>{
@@ -416,6 +433,8 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
     let preference;
     const ctx=await context(id);
     if(authorize){const denied=await authorize();if(denied)return denied;}
+    if(recovery && !recoveryCovers(recoveryScope(id),preview.episodeIds,preview.torrentHash))
+      return held('stale_release_selection');
     // All evidence and authorization awaits precede the final policy read.
     preserveFuturePreference ||= Boolean(canChangeFuturePreference && canChangeFuturePreference()!==true);
     if(preferFutureGroup&&!preserveFuturePreference){
