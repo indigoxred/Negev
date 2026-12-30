@@ -1125,10 +1125,29 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
     discoveryScope(requestId,ids,ms) {
       const request=requestRow.get(requestId);
       const owned=[], recoveryRows=new Map(), attempts=new Set();
+      const successors=hasTable('native_claim_successors') &&
+        db.prepare('SELECT * FROM native_claim_successors WHERE attempt_id=?');
       let correction;
       for(const id of ids){
         const aid=busyTarget.get(request.anidb_id,id)?.attempt_id;
-        if(!aid || !stalls.live(aid))continue;
+        if(!aid)continue;
+        if(!stalls.live(aid)){
+          // A stopped Add may have been interrupted after reservation.
+          // Keep the exact registry lookup on resume, never authorize a
+          // different owner or consume a renewal during discovery.
+          const link=successors && successors.get(aid);
+          if(link){
+            const row=findAttempt.get(aid);
+            const fresh=row?.status==='reserved' && row.request_id===requestId &&
+              link.episode_id===id && nativeReplacement(link.original_id,request.anidb_id,id,requestId,ms,aid);
+            if(fresh && fresh.approved_hash===row.expected_hash &&
+                [fresh.digest,fresh.priorDigest].includes(link.approval_digest) &&
+                JSON.stringify(planRows.all(aid).map(readPlanFile))===fresh.plan)
+              correction={episodeId:id,hash:fresh.approved_hash};
+            else owned.push(id);
+          }
+          continue;
+        }
         const prior=replacementClaim(aid,request.anidb_id,id,requestId);
         if(prior){
           if(prior.digest)correction={episodeId:id,hash:prior.approved_hash};
@@ -1403,6 +1422,14 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         const active = busyTarget.get(request.anidb_id, episodeId);
         return active && !!replacementClaim(active.attempt_id, request.anidb_id, episodeId, requestId);
       });
+    },
+    isNativePredecessor(hash) {
+      return !!nativeRecovery && !!db.prepare('SELECT 1 FROM native_completions n ' +
+        'JOIN acquisition_attempts a ON a.id=n.attempt_id WHERE a.torrent_hash=?').get(hash);
+    },
+    isNativeSuccessor(attemptId) {
+      return hasTable('native_claim_successors') &&
+        !!db.prepare('SELECT 1 FROM native_claim_successors WHERE attempt_id=?').get(attemptId);
     },
     getPublishedReplacementPredecessors(attemptId) {
       return db.prepare(`SELECT DISTINCT a.torrent_hash FROM acquisition_published_claim_replacements r

@@ -18,9 +18,10 @@ test('signed recovery keeps all twelve claims while independently checking the l
     originalHash:hash,approvalKey:key(admin),witnessKey:key(witness)};
   const numbers=Array.from({length:12},(_,i)=>i+1), episodeIds=numbers.map(i=>1000+i);
   const name='Example S02E01 [ABCD1234].mkv';
-  let registry=null;
+  let registry=null, freshReads=0, failAt=0;
   const x=await fixture(t,{native:true,completed:true,title:'Example Season 2',aliases:['Example Season 2'],
-    episodes:12,requested:numbers,registered:true,readRegisteredIdentity:async()=>registry,
+    episodes:12,requested:numbers,registered:false,prediction:false,readRegisteredIdentity:async({fresh})=>
+      fresh && ++freshReads===failAt?null:registry,
     saveThrough:async({requests,dbPath})=>{
       const accounts=openAccountLedger(dbPath,{now:()=>90});
       const {id}=await accounts.bootstrapAdmin({username:'ReviewAdmin',password:'local-admin-fixture-pass'});
@@ -97,6 +98,27 @@ test('signed recovery keeps all twelve claims while independently checking the l
   assert.ok(seen,JSON.stringify([held,x.previews,x.inspected]));
   assert.deepEqual(x.added,[]);retained();
   x.reopen();
+  failAt=freshReads+1;
+  await run(x.qbitFetch);
+  assert.equal(db.prepare('SELECT count(*) n FROM acquisition_attempts').get().n,1);
+  assert.deepEqual(x.added,[]);
+  // Withdraw the packet between reservation and dispatch. A reserved
+  // successor still needs its registry-backed scope on the next turn.
+  let checked=0;
+  const interrupted=await run(async(url,options)=>{
+    if(new URL(url).searchParams.get('hashes')?.split('|').includes(hash) && ++checked===2)await unlink(packet);
+    return x.qbitFetch(url,options);
+  });
+  assert.equal(interrupted.reason,'replacement_scope_unverified');
+  assert.equal(db.prepare("SELECT count(*) n FROM acquisition_attempts WHERE status='reserved'").get().n,1);
+  retained();
+  x.reopen();
+  await publish();
+  failAt=freshReads+1;
+  await run(x.qbitFetch);
+  assert.deepEqual(x.added,[]);
+  retained();
+  x.reopen();
   const added=await run(x.qbitFetch);
   assert.deepEqual(x.added,['correct'],JSON.stringify([added,x.previews]));
   retained();
@@ -109,6 +131,16 @@ test('signed recovery keeps all twelve claims while independently checking the l
   await x.runStart(id,active);
   assert.deepEqual(x.started,[]);
   x.reopen();
+  failAt=freshReads+1;
+  await x.runStart(id);
+  assert.deepEqual(x.started,[]);
+  for(registry of [null,'F'.repeat(32)]){
+    await x.runStart(id);
+    assert.deepEqual(x.started,[]);
+    retained();
+    x.reopen();
+  }
+  registry=registeredEd2k;
   const started=await x.runStart(id);
   assert.deepEqual(x.started,['correct'],JSON.stringify(started));
   retained();

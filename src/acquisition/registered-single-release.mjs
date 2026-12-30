@@ -7,6 +7,22 @@ import { episodeNumbers } from './plan-torrent-targets.mjs';
 
 export const validRegisteredEd2k = value => typeof value === 'string' && /^[A-F0-9]{32}$/.test(value);
 
+// A stored plan and a generic absence of contradiction cannot establish
+// that the exact independent registration still exists at a send boundary.
+export async function recheckRegisteredFile(request,files,readRegisteredIdentity){
+  if(files?.length!==1 || files[0]?.episodeIds?.length!==1 ||
+     !validRegisteredEd2k(files[0].registeredEd2k) || !request.episodeIds.includes(files[0].episodeIds[0]))
+    return {state:'held',reason:'file_identity_unverified'};
+  const {name,size,episodeIds,registeredEd2k}=files[0];
+  let current;
+  try{
+    current=await readRegisteredIdentity({requestId:request.id,anidbId:request.anidbId,
+      file:{name,size,episodeIds:[...episodeIds]},fresh:true});
+  }catch{return {state:'held',reason:'provider_unavailable'};}
+  if(current!==registeredEd2k)return {state:'held',reason:validRegisteredEd2k(current)
+    ? 'file_wrong_identity' : current?.state==='held' ? 'provider_unavailable' : 'file_identity_unverified'};
+}
+
 export function canSearchRegisteredSingle(request) {
   return !request.monitorFuture && (request.episodeIds.length === 1 ||
     request.linkedExtraWork === true && request.episodeIds.length <= 50);

@@ -83,14 +83,14 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       ]);
     } finally { clearTimeout(timer); }
   };
-  const lookup = async (kind, hash, size, budget, requireAvailable = false) => {
+  const lookup = async (kind, hash, size, budget, requireAvailable = false, fresh = false) => {
     const key = `${kind}:${hash.toUpperCase()}:${size}`;
     const cached = cache.get(key);
-    if (cached && now() < cached.until && (!requireAvailable || cached.rows !== null)) {
+    if (!fresh && cached && now() < cached.until && (!requireAvailable || cached.rows !== null)) {
       cache.delete(key); cache.set(key, cached); return cached.rows;
     }
     cache.delete(key);
-    if (inFlight.has(key)) return bounded(() => inFlight.get(key), budget.remaining());
+    if (inFlight.has(key)) return fresh ? null : bounded(() => inFlight.get(key), budget.remaining());
     if (now() - minuteStart >= 60_000) { minuteStart = now(); minuteCalls = 0; }
     if (budget.calls >= maxLookups || budget.remaining() <= 0 ||
         minuteCalls >= 60 || inFlight.size >= 2) {
@@ -191,7 +191,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   };
   // The advertised CRC nominates a registry entry. Only the exact Shoko
   // release can establish complete, uncorrupted coverage for its ED2K digest.
-  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report, checkingPack }) => {
+  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report, checkingPack, fresh = false }) => {
     function decided(outcome, value = null) {
       try { report?.(outcome); } catch { /* Diagnostics are optional. */ }
       return value;
@@ -200,7 +200,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     if (!crc32) return decided('registry_no_crc');
     const start = performance.now();
     const rows = await lookup('crc32', crc32, file.size, {
-      calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) }, true);
+      calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) }, true, fresh);
     if (rows === null) return decided('registry_provider_unavailable',
       { state: 'held', reason: 'provider_unavailable' });
     if (!rows.length) return decided('registry_no_row');
@@ -213,7 +213,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // and target, briefly. Publication still hashes the downloaded file.
     const key = JSON.stringify([match.anidbFileId, anidbId, file.episodeIds, file.size, ed2k]);
     const proofUntil = registeredProofs.get(key);
-    if (proofUntil > now()) return decided('registry_proven_cached', ed2k);
+    if (!fresh && proofUntil > now()) return decided('registry_proven_cached', ed2k);
     registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
     if (result?.state === 'held') {

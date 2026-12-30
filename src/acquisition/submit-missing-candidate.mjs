@@ -31,7 +31,7 @@ import { planSharedRegisteredExtras } from './plan-shared-registered-extras.mjs'
 import { refreshBonusOwnership } from './bonus-ownership.mjs';
 import { cancelResponseBody, readBoundedJson } from '../http/bounded-response.mjs';
 import { qbittorrentSessionCookie } from './qbittorrent-session-cookie.mjs';
-import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k } from './registered-single-release.mjs';
+import { canSearchRegisteredPack, canSearchRegisteredSingle, planRegisteredCandidate, validRegisteredEd2k, recheckRegisteredFile } from './registered-single-release.mjs';
 
 function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, excludedVideoNames = []) {
   if (!Array.isArray(plannedFiles) || plannedFiles.length < 1 || plannedFiles.length > MAX_ACQUISITION_VIDEOS ||
@@ -400,6 +400,10 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     if(retainedPredecessor?.state==='retained_pack_already_reserved') {
       return {state:'ready',retainedTorrent:{evidence:retainedPredecessor.evidence,observedAtMs:now()}};
     }
+    if(predecessors.some(hash=>ledger.isNativePredecessor?.(hash))){
+      const heldIdentity=await recheckRegisteredFile(request,selectedFiles,readRegisteredIdentity);
+      if(heldIdentity)return heldIdentity;
+    }
     const queried = [...new Set([desiredHash, ...predecessors])];
     let sid = qbittorrent.sessionId;
     let fetchImpl = qbittorrent.fetchImpl;
@@ -536,6 +540,10 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
   const parkedChain=ledger.parkedPredecessors?.(reserved.attemptId)??[];
   const verifyReplacement = predecessors.length || reserved.historical || parkedChain.length ? async () => {
+    if(ledger.isNativeSuccessor?.(reserved.attemptId)){
+      const heldIdentity=await recheckRegisteredFile(request,selectedFiles,readRegisteredIdentity);
+      if(heldIdentity)return heldIdentity;
+    }
     const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,
       readEvidence, publicLibraryIds, now, safetyPhase:2,
       ...(parkedChain.length && ledger.getAttempt(reserved.attemptId)?.evidencePolicy==="first_time_permissive" ? {firstTimePolicy} : {}) });

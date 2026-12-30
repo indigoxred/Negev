@@ -154,6 +154,38 @@ test('registered identity retries a temporary catalogue outage without caching i
   assert.equal(calls, 2);
 });
 
+test('a fresh identity fence cannot reuse either registry rows or a Shoko positive',async()=>{
+  let reads=0, verified=0, rows=[row], accepted=true;
+  const inspect=createAniDbCorrespondence({fetchImpl:async()=>{reads++;return Response.json(rows);}});
+  const read=fresh=>inspect.readRegisteredIdentity({anidbId:42,file,fresh,verify:async()=>{
+    verified++;
+    return accepted?{state:'accepted',fileId:99,isCorrupted:false,coverage:[{start:0,end:100}]}:null;
+  }});
+  assert.equal(await read(false),row.ed2k.toUpperCase());
+  accepted=false;
+  assert.equal(await read(false),row.ed2k.toUpperCase());
+  assert.equal(await read(true),null);
+  assert.deepEqual([reads,verified],[2,2]);
+  accepted=true;
+  assert.equal(await read(true),row.ed2k.toUpperCase());
+  rows=[];
+  assert.equal(await read(true),null);
+  rows=[{...row,ed2k:'a'.repeat(32)}];
+  assert.equal(await read(true),'A'.repeat(32));
+  assert.deepEqual([reads,verified],[5,4]);
+});
+
+test('fresh registry checks hold while the same key is in flight',async()=>{
+  let complete;
+  const inspect=createAniDbCorrespondence({fetchImpl:()=>new Promise(resolve=>{complete=resolve;})});
+  const input={anidbId:42,file,verify:async()=>({state:'accepted',fileId:99,isCorrupted:false,coverage:[{start:0,end:100}]})};
+  const first=inspect.readRegisteredIdentity(input);
+  try{
+    assert.deepEqual(await inspect.readRegisteredIdentity({...input,fresh:true}),{state:'held',reason:'provider_unavailable'});
+  }finally{complete(Response.json([row]));}
+  assert.equal(await first,row.ed2k.toUpperCase());
+});
+
 test('a missing registry record remains a cached definitive miss', async () => {
   let calls = 0;
   const inspect = createAniDbCorrespondence({ fetchImpl: async () => {
