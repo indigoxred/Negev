@@ -82,7 +82,7 @@ test('unavailable discovery carries only safe diagnostics and a bounded deadline
     recordDecision:e=>events.push(e),now:x.now,pause:x.pause,searchReleases:()=>x.read()});
   const held=await discover({requestId:12,searchTargetEpisodeId:1001});
   assert.equal(held.reason,'release_search_unavailable');
-  assert.equal(held.retryAtMs,NOW+7200000);
+  assert.equal(held.retryAtMs,NOW+86_400_000);
   assert.equal(x.calls.length,1);
   assert.deepEqual(events.find(e=>e.stage==='query').details.slice(1),[503,0,86400000,1]);
   assert.ok(!JSON.stringify([events,held]).includes('private'));
