@@ -1,4 +1,4 @@
-import { currentRequestCompletionSql, currentNativeDeliverySql } from '../requests/request-check-scope.mjs';
+import { continuingSearchSql, currentRequestCompletionSql, currentNativeDeliverySql } from '../requests/request-check-scope.mjs';
 import {prepareCurrentFileProofRead} from '../availability/current-file-proof-read.mjs';
 
 export function coverageDetails(intervals){
@@ -38,17 +38,18 @@ export function readRequests(db,complete){
   const historical = complete && db.prepare("SELECT 1 FROM sqlite_master WHERE name='pure_move_publish_checks'").get();
   const native=complete && db.prepare("SELECT 1 FROM sqlite_master WHERE name='native_completions'").get();
   const checks=modern ? `WITH checked AS MATERIALIZED (
-    SELECT c.request_id,c.checked_ms,c.next_due_ms,
+    SELECT c.request_id,c.checked_ms,c.next_due_ms,${continuingSearchSql(db,'c')} continuing,
       CASE WHEN c.reason='request_fully_available' AND NOT ${currentRequestCompletionSql}
         THEN NULL ELSE c.reason END AS reason
     FROM acquisition_request_checks c JOIN requests r ON r.id=c.request_id WHERE r.cancelled_ms IS NULL)` : '';
   const delivered=native ? `, EXISTS(SELECT 1 FROM acquisition_target_claims c
     WHERE c.anidb_id=t.anidb_id AND c.episode_id=t.episode_id AND c.active=1
       AND ${currentNativeDeliverySql}) nativeWait` : '';
+  const continuing=modern?'c.continuing':complete?continuingSearchSql(db,'c'):'0';
   const rows=db.prepare(`${checks} SELECT r.anidb_id a,t.episode_id id,r.id request,r.title,r.kind,r.monitor_future AND NOT r.watch_closed watching,
     coalesce(m.paused,0) paused ${complete?`, c.checked_ms checked,c.next_due_ms retry,c.reason,
-      c.request_id IS NOT NULL AND c.checked_ms IS NULL AND c.reason IS NULL scanning,
-      c.reason IN ('no_release_candidates','no_safe_release') searching,
+      (${continuing} OR (c.request_id IS NOT NULL AND c.checked_ms IS NULL AND c.reason IS NULL)) scanning,
+      NOT ${continuing} AND c.reason IN ('no_release_candidates','no_safe_release') searching,
       k.attempt_id attempt,p.detail_reason='registry_no_matching_digest' AND p.state='held' AND p.reason!='private_replaced' registration,
       p.state='held' AND p.reason!='private_replaced' processing,p.next_due_ms identification${delivered}`:''}
     FROM requests r LEFT JOIN request_monitoring m ON m.request_id=r.id

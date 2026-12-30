@@ -1,4 +1,4 @@
-import {currentNativeDeliverySql} from './request-check-scope.mjs';
+import {currentNativeDeliverySql,continuingSearchSql} from './request-check-scope.mjs';
 import { decodePackComparison } from '../acquisition/pack-comparison.mjs';
 import { readManualRecovery } from './manual-recovery.mjs';
 import { pendingRecognitionSql, unreconciledAttemptSql } from '../acquisition/recognition-release-sql.mjs';
@@ -285,7 +285,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
       const rows = db.prepare(`WITH selected AS (
         SELECT json_extract(value,'$.requestId') req,json_extract(value,'$.episodeId') ep FROM json_each(?)
       ) SELECT req,ep,r.monitor_future,r.watch_closed,a.id attempt,s.status started,h.status handoff,
-        ${search ? 'q.reason searched,q.state search_state,q.request_id checked,' : ''}
+        ${search ? `q.reason searched,q.state search_state,q.request_id checked,${continuingSearchSql(db,'q')} continuing,` : ''}
         ${transfer ? 'd.reason download,d.checked_ms observed,d.progress_bp progress,d.transfer_state transfer,' : ''}
         ${publish ? 'p.attempt_id publishing,p.state publication,p.reason held,p.next_due_ms due,p.detail_reason detail,' : ''}
         ${publish && pureMode ? `EXISTS(SELECT 1 FROM json_each(h.manifest_json,
@@ -333,7 +333,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
           row.observed<=checked && row.observed>checked-900000 ?
           ({stalled:'waiting_peers',queued:'download_queued',paused:'download_paused'}[row.transfer] ?? 'downloading') : 'download_unverified';
         else if (row.attempt) state='release_preparing';
-        else if (row.checked && row.search_state===null) state='searching';
+        else if (row.continuing || row.checked && row.search_state===null) state='searching';
         else if (['no_safe_release','no_release_candidates'].includes(row.searched)) state='waiting_release';
         out.set(row.ep,{requestId:row.req,state});
       }
@@ -434,18 +434,16 @@ export function openRequestProgress(dbPath, { now = Date.now,
         connectionRetrying = authRetryReason(check?.reason);
       }
       if (!activeRequestCheck && hasAcquisitionChecks.get()) {
-        const offset = db.prepare('PRAGMA table_info(acquisition_request_checks)').all()
-          .some(column=>column.name==='candidate_offset') ? 'candidate_offset' : '0';
-        activeRequestCheck = db.prepare(`SELECT reason, ${offset} AS position FROM acquisition_request_checks
+        activeRequestCheck = db.prepare(`SELECT reason, ${continuingSearchSql(db,'c')} continuing FROM acquisition_request_checks c
           WHERE request_id=? AND state='held'`);
       }
       const check = activeRequestCheck?.get(requestId);
       if (!completionRetrying && !completionChecking && !connectionRetrying)
         connectionRetrying = authRetryReason(check?.reason);
-      const requestCheck = check?.reason==='no_safe_release' && check.position>0 ? 'search_continues' : check?.reason;
+      const requestCheck = check?.continuing ? 'search_continues' : check?.reason;
       const searchStage = ['release_search_unavailable','release_search_incomplete'].includes(requestCheck) ? 'interrupted' :
         requestCheck==='release_preflight_unavailable' ? 'retry' :
-        ['search_continues','season_pack_search_pending','season_pack_scan_complete','season_pack_uncertain_complete'].includes(requestCheck)
+        requestCheck==='search_continues'
           ? 'searching' : null;
       // A season can have both a private import and different, unclaimed
       // episodes. Offer recovery only for the latter after search exhaustion.
