@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   };
   const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
+    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, candidateWindow = 0, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
@@ -326,7 +326,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     let broadcastRange;
     let scope = automaticPacks && !request.monitorFuture && !request.linkedExtraWork &&
       !recoveryAttempt && !preference && Array.isArray(sweepTargets) && sweepTargets.length
-      ? JSON.stringify([anidbId,request.episodeIds,sweepTargets,detail.title,aliases,
+      ? JSON.stringify([anidbId,candidateWindow,request.episodeIds,sweepTargets,detail.title,aliases,
         seasonPolicy,packWindow,refinement,releaseState,detail.episodes.map(e=>[e.id,e.type,e.number])])
       : null;
     if (active.get(anidbId)!==group) return held('release_search_incomplete');
@@ -578,6 +578,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (!any) break;
     }
+    let moreCandidates=false;
     if(completed) {
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
@@ -595,7 +596,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           ...(packWindow && titleHintMatch && advertisedSeasonRange(item.title,count,packWindow.season)?{fullRangeHint:true}:{})};
       })
         .sort((a,b)=>Number(matchesSubscription(b,preference))-Number(matchesSubscription(a,preference))||Number(b.titleHintMatch)-Number(a.titleHintMatch)||
-          compareReleases(a,b,{preferSeasonPack:true}));
+          compareReleases(a,b,{preferSeasonPack:true}) ||
+          (scope && bestByCandidate.size>combinedLimit ? a.indexerId-b.indexerId ||
+            (a.guid<b.guid?-1:a.guid>b.guid?1:0) : 0));
       items = ordered.slice(0, combinedLimit);
       if (packWindow && !preference?.strict && ordered.length > combinedLimit && !refinedKeys.size) {
         retainPrimaryPack(items, ordered);
@@ -614,6 +617,17 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (scope && ordered.length>combinedLimit)
         retainResidualSingles(items,ordered,packWindow,item=>item.titleHintMatch,undefined,continuationTitle);
+      // Keep the existing first-window hints. Later rounds partition only
+      // the unrepresented listings, never raising the per-turn budget.
+      if(scope && !interactive && request.episodeIds.length>1 && ordered.length>combinedLimit &&
+         Number.isSafeInteger(candidateWindow) && candidateWindow>=0){
+        const page=candidateWindow%Math.ceil(ordered.length/combinedLimit);
+        moreCandidates=(page+1)*combinedLimit<ordered.length;
+        if(page){
+          const first=new Set(items);
+          items=ordered.filter(item=>!first.has(item)).slice((page-1)*combinedLimit,page*combinedLimit);
+        }
+      }
     }
     let pages = 1;
     if (rotate) {
@@ -707,6 +721,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(moreCandidates?{moreCandidates}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),

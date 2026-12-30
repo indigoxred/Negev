@@ -174,3 +174,42 @@ test('failed required search with '+kind+' on '+(completed?'completed':'airing')
   assert.equal(f.added.length,0);
  }finally{queue.close();}
 });
+for(const position of [60,49,50,51,100,115,59])test('completed season rotates through stable automatic listings to position '+position,async t=>{
+ const requested=Array.from({length:12},(_,i)=>i+1),count=position>60?120:60;
+ let at=NOW,calls=0;
+ const queries=new Map();
+ const f=await fixture(t,{native:true,completed:true,episodes:12,requested,
+  items:Array.from({length:count},(_,i)=>release('offer'+String(i+1).padStart(2,'0'),'[Group'+i+'] Example Batch 1080p',
+    i+1===position?requested:[...requested.slice(0,-1),99],position===59?30:count+30-i)),
+  searchWith:(input,rows)=>searchReleaseCandidates({...input,baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3],
+   fetchImpl:async()=>{
+    if(!queries.has(input.query))queries.set(input.query,queries.size);
+    const offset=queries.get(input.query)*30;
+    const bucket=rows.slice(offset,offset+30);
+    if(position===59&&bucket.length){
+     if(calls%2)bucket.reverse();
+     bucket.push(bucket[0]);
+    }
+    return Response.json(bucket);
+   }})});
+ f.detail.format='TV Series';
+ const outcomes=[];
+ for(let i=0;i<160&&!f.added.length;i++){
+  const queue=openAcquisitionRequestQueue(f.dbPath);
+  try{
+   const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:async input=>{
+    f.setClock(at);calls++;return f.run(input);
+   }});
+   await worker.runOnce();
+   const row=queue.getResult(f.requestId);
+   if(row.nextDueMs>at)outcomes.push([row.reason,queue.getCandidateRound(f.requestId),f.inspected.at(-1)]);
+   at=Math.max(at+15000,row.nextDueMs??0);
+  }finally{queue.close();}
+  if(i%5===4)f.reopen();
+ }
+ assert.deepEqual(f.added,['offer'+position],JSON.stringify({outcomes,calls,n:new Set(f.inspected).size}));
+ assert.equal(outcomes.filter(([reason])=>reason==='candidate_window_exhausted').length,Math.floor((position-1)/50));
+ assert.ok(outcomes.every(([reason,round])=>round===0&&reason!=='no_safe_release'));
+ f.reopen();await f.runStart(1);
+ assert.equal(f.started.length,1);
+});
