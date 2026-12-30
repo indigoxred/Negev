@@ -33,7 +33,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{native=false,nativeRecovery,title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,searchWith,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
+export async function fixture(t,{indexerIds=[3],native=false,nativeRecovery,title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,searchWith,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:nativeRecovery?.(root,()=>clock)});
@@ -124,7 +124,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     offlineLookup, readRegisteredIdentity, ...(group ? { readVideoExtensions: async () => ({state:'extensions',values:['.mkv']}),
       readBonusOwnership: async () => ({state:'missing'}) } : {}),
     inspectCorrespondence:async({files})=>({files:files.map(f=>({...f,state:registered?'likely':'unknown'}))}),
-    prepare:input=>prepareStoppedCandidate({baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3],fetchImpl:prowlarrFetch,...input})});previews.push({state:checked.state,reason:checked.reason,shokoPreview:checked.shokoPreview,files:checked.files?.length});return checked;};
+    prepare:input=>prepareStoppedCandidate({baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds,fetchImpl:prowlarrFetch,...input})});previews.push({state:checked.state,reason:checked.reason,shokoPreview:checked.shokoPreview,files:checked.files?.length});return checked;};
   const added=[],started=[],startPriorities=[],priorities=new Map();let active=null,phase='stoppedDL';
   const qbitFetch=async(input,options={})=>{
     const url=new URL(input);
@@ -151,7 +151,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     ...(group || pureMode ? {pureMode:true,pureMoves:{getIntent:()=>null,recordIntent:()=>{},markPrepared:()=>{}}} : {}),
     readPublicCoverage:coverageReader??(async request=>({verifiedTargets:request.episodeIds.filter(id=>available.has(id)).length,targetCount:request.episodeIds.length,availableEpisodeIds:request.episodeIds.filter(id=>available.has(id)),uncertainEpisodeIds:[]})),
     readEvidence:async({anidbId,episodeIds})=>({anidbId,episodeIds,observedAtMs:clock-1,importFence:{state:'settled',anidbId,episodeIds,beforeObservedAtMs:clock-2,afterObservedAtMs:clock-1},shoko:shokoOnline()?{state:'ok',complete:true,files:[]}:{state:'unavailable'},plex:{state:'ok',complete:true,sourceVerified:true,libraryIds:[102],parts:[]}}),
-    publicSections:{episode:[102],movie:[123]},prowlarr:{baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3]},
+    publicSections:{episode:[102],movie:[123]},prowlarr:{baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds},
     stagingHostPath:native?root:'/srv/negev/staging',qbitStagingRoot:native?{importPath:'/Shoko'}:'/Downloads/negev',holdingRoot:'/srv/negev/holding',importRoot:'/srv/shoko/import',
     verifyStagingRoot:async()=>({state:'verified_staging_root'}),realpathImpl:async p=>p,ensureImportRoot:async()=>({state:'import_child_ready'}),verifyShokoSource:async()=>({state:'verified_shoko_source'}),
     shoko:{baseUrl:'http://shoko:8111/',apiKey:'synthetic',providerId:'11111111-2222-4333-8444-555555555555'},now:()=>clock});
