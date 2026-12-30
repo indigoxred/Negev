@@ -1145,3 +1145,22 @@ test('automatic continuation uses current answers and resets on changed targets 
  assert.equal(replaced.items.length,50);
  assert.ok(replaced.items.every(item=>item.guid.startsWith('new-')));
 });
+
+test('continuation never spills more than 800 additional digests or promotes overflow into the fair prefix',async()=>{
+ const ids=[1001,1002];
+ const show={...detail,total:2,episodeCount:2,format:'TV Series',airDate:'2018-01-01',endDate:'2018-01-08',
+   episodes:[...detail.episodes,{id:1002,number:2,type:'Episode',title:'Second'}]};
+ const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:ids}),
+  loadDetail:async()=>show,pause:async()=>{},releaseQueries:()=>['Canonical Anime','Another Canonical Anime','Canonical Series'],
+  searchReleases:async({query,includeRemaining})=>{
+   assert.equal(includeRemaining,true);
+   const rows=Array.from({length:200},(_,i)=>({indexerId:3,guid:query+'-'+i,title:'Canonical Anime Batch 1080p',
+     size:2000000,seeders:i<50?10:100,evidence:'unverified'}));
+   return {state:'candidates',items:rows.slice(0,50),remainingItems:rows.slice(50)};
+  }});
+ const first=await discover({requestId:12,sweepTargets:ids});
+ assert.equal(first.items.length,50);
+ assert.ok(first.items.every(item=>item.seeders===10));
+ assert.equal(first.remainingWindow.length,801);
+ assert.equal(new Set(first.remainingWindow).size,801);
+});

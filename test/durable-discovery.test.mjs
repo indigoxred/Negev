@@ -174,16 +174,22 @@ test('failed required search with '+kind+' on '+(completed?'completed':'airing')
   assert.equal(f.added.length,0);
  }finally{queue.close();}
 });
-for(const position of [60,49,50,51,100,115,59,58])test('completed season rotates through automatic listings to position '+position,async t=>{
+for(const position of [60,49,50,51,100,115,59,58,25,26,30])test('completed season rotates through automatic listings to position '+position,async t=>{
  const requested=Array.from({length:12},(_,i)=>i+1),count=position>60?120:60;
  let at=NOW,calls=0,page=0;
  const queries=new Map();
  const f=await fixture(t,{native:true,completed:true,episodes:12,requested,
-  items:Array.from({length:count},(_,i)=>release('offer'+String(i+1).padStart(2,'0'),'[Group'+i+'] Example Batch 1080p',
+  indexerIds:position<=30?[3,4]:[3],items:Array.from({length:count},(_,i)=>release('offer'+String(i+1).padStart(2,'0'),'[Group'+i+'] Example Batch 1080p',
     i+1===position?requested:[...requested.slice(0,-1),99],position===59?30:count+30-i)),
-  searchWith:(input,rows)=>searchReleaseCandidates({...input,baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',indexerIds:[3],
+  searchWith:(input,rows)=>searchReleaseCandidates({...input,baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',includeProxyUrl:true,indexerIds:position<=30?[3,4]:[3],
    fetchImpl:async()=>{
     if(!queries.has(input.query))queries.set(input.query,queries.size);
+    if(position<=30){
+     // One HTTP response with 30 offers per indexer. Only the first source
+     // carries a viable pack, near the boundary of the fair 25/25 split.
+     return Response.json(input.query==='Example'?rows.map((r,i)=>i<30?r:
+      {...r,indexerId:4,downloadUrl:r.downloadUrl.replace('/3/','/4/')}):[]);
+    }
     const offset=queries.get(input.query)*30;
     const bucket=rows.slice(offset,offset+30);
     if(position===58&&page)for(const row of bucket)if(row.guid==='offer58')row.seeders=112;
@@ -208,8 +214,8 @@ for(const position of [60,49,50,51,100,115,59,58])test('completed season rotates
   }finally{queue.close();}
   if(i%5===4 || outcomes.length&&position===58)f.reopen();
  }
- assert.deepEqual(f.added,['offer'+position],JSON.stringify({outcomes,calls,n:new Set(f.inspected).size}));
- assert.equal(outcomes.filter(([reason])=>reason==='candidate_window_exhausted').length,Math.floor((position-1)/50));
+ assert.deepEqual(f.added,['offer'+position],JSON.stringify({outcomes,calls,n:new Set(f.inspected).size,tail:f.previews.slice(-2)}));
+ assert.equal(outcomes.filter(([reason])=>reason==='candidate_window_exhausted').length,position<=30?Number(position>25):Math.floor((position-1)/50));
  assert.ok(outcomes.every(([reason,round])=>round===0&&reason!=='no_safe_release'));
  f.reopen();await f.runStart(1);
  assert.equal(f.started.length,1);
