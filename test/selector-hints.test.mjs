@@ -59,3 +59,13 @@ test('absent and false hints tie only on the hint, for any input order',()=>{
  const sized=[{...rows[0],size:2},{...rows[0],targetedEpisode:undefined,size:1}];
  assert.ok(pageComparator(true)(...sized)>0);
 });
+
+test('conflicting explicit season labels do not advertise a manual or targeted single',()=>{
+  for(const tag of ['S01E04 [S02E04]','S02E04 (S01E04)','Season 1 S02E04','Second Season S01E04']){
+    const item=candidate(tag);
+    assert.equal(hasTargetEpisodeHint(item,4,1),false);
+    assert.equal(hasTargetEpisodeHint(item,4,2),false);
+    assert.equal(releaseCoverageHint(item.title).kind,'unknown',tag);
+  }
+  assert.equal(releaseCoverageHint(candidate('Season 2 S02E04').title).episodeNumber,4);
+});
