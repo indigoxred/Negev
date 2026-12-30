@@ -33,7 +33,7 @@ export function createSonarrOwnershipGuard({ sonarrBaseUrl, sonarrApiKey,
   let observation = null;
   let pending = null;
   const readMap = async (time) => {
-    if (cachedMap && mapCheckedMs + MAP_CACHE_MS > time && Date.parse(cachedMap.generated_at) + MAX_MAP_AGE_MS > time) return cachedMap;
+    if (cachedMap && mapCheckedMs <= time && mapCheckedMs + MAP_CACHE_MS > time && Date.parse(cachedMap.generated_at) + MAX_MAP_AGE_MS > time) return cachedMap;
     const [mapResponse, digestResponse] = await fetchResponsesOrCancel([
       () => fetchImpl(MAP_URL, { signal: AbortSignal.timeout(20_000),
         headers: { Accept: 'application/json' } }),
@@ -52,9 +52,11 @@ export function createSonarrOwnershipGuard({ sonarrBaseUrl, sonarrApiKey,
         expected.toLowerCase()) throw new Error('Ownership map checksum mismatch');
     const map = JSON.parse(raw);
     const generatedMs = Date.parse(map?.generated_at);
+    const finished = now();
     if (map?.version !== 2 || !Number.isSafeInteger(generatedMs) ||
         generatedMs > time + 24 * 60 * 60_000 ||
-        generatedMs + MAX_MAP_AGE_MS <= time) {
+        generatedMs + MAX_MAP_AGE_MS <= time || !Number.isSafeInteger(finished) ||
+        finished < time || generatedMs + MAX_MAP_AGE_MS <= finished) {
       throw new Error('Ownership map stale or unsupported');
     }
     cachedMap = map;
@@ -63,15 +65,16 @@ export function createSonarrOwnershipGuard({ sonarrBaseUrl, sonarrApiKey,
   };
   const refresh = ({ force = true } = {}) => {
     if (pending) return pending;
-    if (!force && observation && Date.parse(cachedMap?.generated_at) + MAX_MAP_AGE_MS > now() &&
-        observation.checkedMs + 30_000 > now()) {
+    const time = now();
+    if (!force && observation && Number.isSafeInteger(time) && observation.checkedMs <= time &&
+        Date.parse(cachedMap?.generated_at) + MAX_MAP_AGE_MS > time &&
+        observation.checkedMs + 30_000 > time) {
       return Promise.resolve({ state: 'ready',
         monitoredSeries: observation.monitoredSeries,
         blockedTitles: observation.ownedAnidbIds.size });
     }
     pending = (async () => {
       observation = null;
-      const time = now();
       if (!Number.isSafeInteger(time) || time < 0) {
         return held('sonarr_ownership_unavailable');
       }
@@ -90,6 +93,12 @@ export function createSonarrOwnershipGuard({ sonarrBaseUrl, sonarrApiKey,
       } catch (error) { return heldAfter(error, 'sonarr_ownership_unavailable'); }
       const mapped = mapSonarrOwnership(map, series);
       if (mapped.state !== 'ready') return mapped;
+      const finished = now();
+      if (!Number.isSafeInteger(finished) || finished < time ||
+          time + OWNERSHIP_FRESH_MS <= finished ||
+          Date.parse(map.generated_at) + MAX_MAP_AGE_MS <= finished) {
+        return held('sonarr_ownership_unavailable');
+      }
       observation = { ...mapped, checkedMs: time };
       return { state: 'ready', monitoredSeries: mapped.monitoredSeries,
         blockedTitles: mapped.ownedAnidbIds.size };
@@ -99,8 +108,10 @@ export function createSonarrOwnershipGuard({ sonarrBaseUrl, sonarrApiKey,
   return {
     refresh,
     status(anidbId) {
-      if (!validId(anidbId) || !observation || Date.parse(cachedMap?.generated_at) + MAX_MAP_AGE_MS <= now() ||
-          observation.checkedMs + OWNERSHIP_FRESH_MS <= now()) {
+      const time = now();
+      if (!validId(anidbId) || !observation || !Number.isSafeInteger(time) ||
+          observation.checkedMs > time || Date.parse(cachedMap?.generated_at) + MAX_MAP_AGE_MS <= time ||
+          observation.checkedMs + OWNERSHIP_FRESH_MS <= time) {
         return 'unavailable';
       }
       if (!observation.knownAnidbIds.has(anidbId)) return 'unmapped';
