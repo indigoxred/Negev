@@ -76,13 +76,54 @@ export function hasSeriesBasenames({identityTitle,files}){
   });
 }
 
+// Read only a balanced, self-contained season marker. The qualifier
+// belongs to the tag, never to the series name or episode text outside it.
+const seasonQualifier=/\s+(?:-\s+)?(?:complete|\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])(?=[)\]]?$)/;
+function* wrappedSeasons(text) {
+  for(const tag of text.matchAll(/([([])([^\[\]()]{1,64}(?:\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])?)([)\]])/gi)){
+    if(tag[3] !== (tag[1]==='[' ? ']' : ')'))continue;
+    const token=tag[2].trim().toLowerCase();
+    const stem=token.replace(seasonQualifier,'').replace(seasonQualifier,'');
+    const phrase=namedSeason(stem);
+    const ordinal=/^([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season$/.exec(stem);
+    if(ordinal)yield {tag,season:Number(ordinal[1]),word:true};
+    const numeric=/^(?:s(?:eason[ ._-]*)?(\d{1,2})(?:e\d{1,4})?|(\d{1,2})[x×]\d{1,3})(?:v\d+)?$/.exec(token);
+    if(phrase&&!phrase.stem)yield {tag,season:phrase.season,word:true};
+    else if(numeric)yield {tag,season:Number(numeric[1]??numeric[2]),word:false};
+  }
+}
+
 // Same-ID season aliases may be longer than the official title and absent
 // from the short search list. Use them only as negative evidence for local
 // regular coordinates. Independently verified partitions have their own map.
-export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName) {
+export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName, related) {
   if (!['TV','TV Series'].includes(detail?.format) ||
       !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
-  return conflictingSeasonMarkers(detail,aliases,source,label,files,hints,rootName);
+  const seasons=hints??catalogueSeasonHints(detail,aliases,source);
+  if(seasons.size)return conflictingSeasonMarkers(detail,aliases,source,label,files,seasons,rootName);
+  // An unnumbered original with a same-title numbered sequel can still
+  // contradict its own explicit S01 coordinate. Never infer an offset or
+  // promote an unnumbered title from a relationship alone.
+  if(related?.state!=='related_titles' || related.anidbId!==detail.anidbId ||
+     !Array.isArray(related.items) || related.items.some(row=>/^prequel$/i.test(row?.relation)))return false;
+  const sequels=related.items.filter(row=>/^sequel$/i.test(row?.relation) &&
+    Number.isSafeInteger(row.anidbId) && row.anidbId>0 && row.anidbId!==detail.anidbId)
+    .map(row=>row.title);
+  if(!sequels.length)return false;
+  const other=catalogueSeasonHints(detail,aliases,{aliases:()=>sequels});
+  if(other.size!==1||other.has(1))return false;
+  const names=new Set([detail.title,...aliases].map(key));
+  return [label,...files.map(file=>file.name.split(/[\\/]/).pop())].some(value=>{
+    if(typeof value!=='string')return false;
+    const text=value.normalize('NFKC');
+    for(const {tag,season} of wrappedSeasons(text)){
+      if(!other.has(season))continue;
+      const before=text.slice(0,tag.index).replace(/^\s*\[[^\]]+\]\s*/,'');
+      if(/(?:^|[^\p{L}\p{N}])(?:s(?:eason)?[ ._-]*0?1(?:[ ._-]*e\d{1,4})?|0?1[x×]\d{1,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.test(before) &&
+         !names.has(key(text.slice(0,tag.index+tag[0].length))))return true;
+    }
+    return false;
+  });
 }
 
 // A veto only. Delivery intent has no authority over episode types or identity.
@@ -106,7 +147,7 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
       // Complete and a year may qualify the season inside the same wrapper.
       let stem=title;
       for(let i=0;i<2;i++){
-        stem=stem.replace(/\s+(?:-\s+)?(?:complete|\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])(?=[)\]]?$)/,'');
+        stem=stem.replace(seasonQualifier,'');
         if(names.has(key(stem)))return false;
       }
       const phrase=namedSeason(stem);
@@ -144,9 +185,8 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
     const text=value.normalize('NFKC');
     // A whole season tag after an explicit coordinate is additional
     // evidence. Leave leading groups and ordinary episode text alone.
-    for(const tag of text.matchAll(/\[([^[\]()]{1,64})\]|\(([^()[\]]{1,64})\)/g)){
-      const phrase=namedSeason((tag[1]??tag[2]).trim().toLowerCase());
-      if(!phrase || phrase.stem || !conflict(phrase.season))continue;
+    for(const {tag,season,word} of wrappedSeasons(text)){
+      if(!word || !conflict(season))continue;
       const before=text.slice(0,tag.index);
       if(/(?:^|[^\p{L}\p{N}])(?:s(?:eason)?[ ._-]*\d{1,2}(?:[ ._-]*e\d{1,4})?|\d{1,2}[x×]\d{1,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.test(before) &&
          !names.has(key(text.slice(0,tag.index+tag[0].length))))return true;
@@ -298,7 +338,7 @@ export function selectedFileConflict({ streamed=false, registeredSingle=false, d
   }
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
-  if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName)) return 'related_installment_mismatch';
+  if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName,related)) return 'related_installment_mismatch';
   const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
   const tv = ['TV','TV Series'].includes(detail.format);
   if (!tv && registeredConjunction(detail,related,candidate.title,files,aliases,true)===false) return mismatch(6);

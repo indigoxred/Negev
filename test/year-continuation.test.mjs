@@ -507,9 +507,11 @@ test('same-ID season synonyms veto a conflicting first season even when retrieva
    assert.deepEqual(await gate(other+' '+marker,candidate,files),['held',0],marker);
    assert.deepEqual(await gate(other+' '+marker,second,seasonTwo),['preflight',1],marker);
  }
- for(const tag of ['[First Season]','[Season One]','[Season Two]','[A Winter Night]',
+ for(const tag of ['[Season One Complete (2026)]','[Season One (Complete)]','[1st Season]','[2nd Season]',
+     '[Season Two (Complete)]','[Season One Complete]','[Season One (2026)]','(First Season (2026))','[Season Two Complete]','[Season One Bonus]',
+     '[S01E01]','[First Season]','[Season One]','[Season Two]','[A Winter Night]',
      '(First Season)','(Season One)','(Second Season)','(A Winter Night)']){
-   const expected=['First Season','Season One'].includes(tag.slice(1,-1))?['held',0]:['preflight',1];
+   const expected=['Season One Complete (2026)','Season One (Complete)','1st Season','Season One Complete','Season One (2026)','First Season (2026)','S01E01','First Season','Season One'].includes(tag.slice(1,-1))?['held',0]:['preflight',1];
    const caption={...second,title:second.title+' '+tag};
    const last=seasonTwo.map((file,i)=>i!==11?file:{...file,name:file.name.replace('.mkv',' '+tag+'.mkv')});
    assert.deepEqual(await gate(other+' Season 2',caption,seasonTwo),expected,'caption '+tag);
