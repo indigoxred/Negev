@@ -474,6 +474,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         candidateFingerprint = null;
       }
     }
+    // Only break listing ties at the Auto sort boundaries. Keep genuine
+    // equality inside the evidence comparisons and never reorder a choice.
+    const stableAuto=!pinned && !recovery && !correction && !recoveredTargets.size && !boundChoices.size && !control?.preference;
+    const listingOrder=(a,b)=>{
+      const rank=compareReleases(a,b,{preferSeasonPack});
+      if(rank || !stableAuto)return rank;
+      return a.indexerId-b.indexerId || (a.guid<b.guid?-1:a.guid>b.guid?1:0);
+    };
     // Prefer a release with reported peers before a zero-seeder result.
     // Among those, inspect exact-episode hits before broad title hits.
     // Metainfo, ownership and exact file checks still decide safety.
@@ -487,7 +495,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           const preferred=Number(matchesPreferredGroup(b,control.preference.group))-Number(matchesPreferredGroup(a,control.preference.group));
           if(preferred)return preferred;
         }
-        return compareReleases(a,b,{preferSeasonPack});
+        return listingOrder(a,b);
       }
       const peers = (item) => Number.isSafeInteger(item.seeders) &&
         item.seeders >= 0 ? item.seeders : -1;
@@ -611,8 +619,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const originalIds = new Set(originalOrder);
     const priorityRemaining = requireReleasePolicy ?
       [...remaining, ...newcomers].sort((left, right) =>
-        compareReleases(currentById.get(left), currentById.get(right),
-          { preferSeasonPack })) : [
+        listingOrder(currentById.get(left), currentById.get(right))) : [
       ...remaining.filter((id) => originalIds.has(id) &&
         currentById.get(id).targetedEpisode === true),
       ...remaining.filter((id) => originalIds.has(id) &&
