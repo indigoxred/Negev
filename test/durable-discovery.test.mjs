@@ -7,7 +7,7 @@ const pack=()=>release('pack','[G] Example Batch 1080p',[1,2],20);
 
 import {openHandoffLedger} from './helpers/historical-handoff-ledger.mjs';
 import {openRequestProgress} from '../src/requests/request-progress.mjs';
-import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
+import {openAcquisitionRequestQueue,createAcquisitionPageWorker} from '../src/acquisition/acquisition-request-queue.mjs';
 import {requestPresentation,supplyExplanation} from '../src/web/public/request-progress-text.mjs';
 
 for(const [reason,nextCandidateOffset,label] of [
@@ -79,4 +79,59 @@ test('current complete proof supersedes storage wait only for the covered target
    }
  }
  assert.match(supplyExplanation({supply:['verification']}),/pre-download verification/);
+});
+
+for(const empty of [true,false])test('idle cursor wraps cannot strand a later missing episode after '+(empty?'empty search':'exhausted offers'),async t=>{
+ const queries=[],requested=Array.from({length:10},(_,i)=>i+1);
+ const f=await fixture(t,{native:true,completed:true,episodes:10,requested,owned:requested.slice(0,6),
+  observeSearch:({query})=>queries.push(query),
+  items:[release('wanted','[G] Example S01E08 [1080p]',[8]),release('old','[G] Example S01E02 [1080p]',[2])],
+  visibleCandidate:(item,query)=>item.guid==='wanted'?query.endsWith(' 08'):!empty});
+ f.detail.format='TV Series';
+ let at=NOW,passes=[];
+ for(let round=0;round<2;round++){
+  const queue=openAcquisitionRequestQueue(f.dbPath);
+  try{
+   const worker=createAcquisitionPageWorker({queue,limit:1,slots:2,now:()=>at,processRequest:async input=>{
+    passes.push(input.pass);f.setClock(at);const result=await f.run(input);at+=1000;return result;
+   }});
+   queries.length=0;
+   await worker.runOnce();
+   assert.ok(queries.length<=16);
+   if(round===0){
+    assert.equal(queue.getResult(f.requestId).reason,empty?'no_release_candidates':'no_safe_release');
+    assert.equal(f.added.length,0);
+    // One request slot every three 15s stages, with no other work for 30 minutes.
+    for(let tick=1;tick<=40;tick++){
+     at=NOW+tick*45000;
+     assert.equal((await worker.runOnce()).state,'pass_complete');
+    }
+    at+=45000;
+   }
+  }finally{queue.close();}
+  f.reopen();
+ }
+ assert.deepEqual(passes,[1,41]);
+ assert.deepEqual(f.added,['wanted']);
+ await f.runStart(1);
+ assert.equal(f.started.length,1);
+});
+
+test('ordinary targeted search rotates only on a committed final negative page',async t=>{
+ const f=await fixture(t,{native:true,completed:true,episodes:3,requested:[1,2,3],items:[]});
+ let at=NOW;
+ for(const [reason,offset,round] of [['no_safe_release',2,0],['release_search_incomplete',0,0],
+  ['no_release_candidates',0,1],['no_safe_release',0,2]]){
+  const queue=openAcquisitionRequestQueue(f.dbPath);
+  try{
+   const claim=queue.claimNext({nowMs:at,priorityRequestId:f.requestId});
+   assert.equal(claim.requestId,f.requestId);
+   const result={requestId:f.requestId,pass:claim.pass,state:'held',reason,checkedMs:at,
+    nextCandidateOffset:offset,nextCandidateFingerprint:offset?'a'.repeat(64):null};
+   assert.equal(queue.recordResult(result).state,'recorded');
+   assert.equal(queue.recordResult(result).reason,'stale_claim');
+   assert.equal(queue.getCandidateRound(f.requestId),round);
+  }finally{queue.close();}
+  at+=3600000;
+ }
 });

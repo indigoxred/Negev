@@ -66,7 +66,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       typeof now !== 'function' || typeof today !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
-  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = 0,
+  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null,
     candidateFingerprint = null, scanStartedMs = null } = {}) => {
     function trace(stage, candidate, outcome, details) {
       try { recordDecision?.({ requestId, stage, candidate, outcome, details }); }
@@ -248,8 +248,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(!missingIds.length)return held(scope?.allCompleted?'awaiting_availability_evidence':'transfer_in_progress');
     const correction=!recovery && !pinned && missingIds.length===1 && scope?.correction?.episodeId===missingIds[0]
       ? scope.correction : null;
+    // Idle queue wraps can advance pass by an exact multiple of the gap count.
+    // Keep one targeted query stable through a sweep, then rotate on exhaustion.
+    const targetRound = !request.monitorFuture && !pinned && !recovery &&
+      Number.isSafeInteger(candidateRound) && candidateRound >= 0 ? candidateRound : pass - 1;
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
-      missingIds[(pass - 1) % missingIds.length] : null;
+      missingIds[targetRound % missingIds.length] : null;
     const searchStartedMs = now();
     const pinnedAuto=pinned && requireReleasePolicy && control.mode==='auto';
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,

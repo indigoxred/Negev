@@ -135,9 +135,13 @@ export function openAcquisitionRequestQueue(dbPath,
       candidate_round INTEGER NOT NULL CHECK(candidate_round>=0)
     ) STRICT;
     CREATE TEMP TRIGGER rotate_watch_results AFTER UPDATE ON acquisition_request_checks
-    WHEN OLD.state IS NULL AND NEW.state='held' AND NEW.reason='no_safe_release'
-      AND NEW.candidate_offset=0 AND EXISTS(SELECT 1 FROM requests
-        WHERE id=NEW.request_id AND monitor_future=1 AND cancelled_ms IS NULL)
+    WHEN OLD.state IS NULL AND NEW.state='held' AND NEW.candidate_offset=0
+      AND NEW.reason IN ('no_safe_release','no_release_candidates')
+      AND EXISTS(SELECT 1 FROM requests
+        WHERE id=NEW.request_id AND cancelled_ms IS NULL AND (
+          (monitor_future=1 AND NEW.reason='no_safe_release') OR
+          (monitor_future=0 AND kind='series' AND EXISTS(
+            SELECT 1 FROM request_targets WHERE request_id=NEW.request_id LIMIT 1 OFFSET 1))))
     BEGIN
       INSERT INTO acquisition_search_rounds(request_id,candidate_round) VALUES(NEW.request_id,1)
         ON CONFLICT(request_id) DO UPDATE SET candidate_round=candidate_round+1;
