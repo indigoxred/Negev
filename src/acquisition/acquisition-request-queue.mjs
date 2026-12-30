@@ -1,3 +1,4 @@
+import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
 import { pendingRecognitionSql, unreconciledAttemptSql } from './recognition-release-sql.mjs';
 import { activeRequestOwnerSql } from './request-owner.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -866,7 +867,8 @@ export function openAcquisitionRequestQueue(dbPath,
             !validCandidateFingerprint(nextCandidateFingerprint)) ||
           (retryAtMs !== null && (!validTime(retryAtMs) ||
             (retryAtMs < checkedMs && !['preferred_group_wait','release_search_incomplete'].includes(reason)) ||
-            retryAtMs > checkedMs + 7_200_000)) ||
+            retryAtMs > checkedMs + (state==='held' &&
+              ['release_search_incomplete','release_search_unavailable'].includes(reason) ? MAX_LISTING_RETRY_MS : 7_200_000))) ||
           !validTime(checkedMs) || !validTime(checkedMs + RETRY_DELAY_MS)) {
         throw new TypeError('Invalid acquisition check result');
       }

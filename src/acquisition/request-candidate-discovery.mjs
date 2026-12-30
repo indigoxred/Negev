@@ -1,3 +1,4 @@
+import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
 import { broadcastSearchEnd } from './absolute-numbering-scope.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import {createHash} from 'node:crypto';
@@ -543,7 +544,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       reportSearch('release_search_unavailable', 0);
       const at=now();
       if(cooldown?.retryAtMs>at+300_000)return {...held('release_search_unavailable'),
-        retryAtMs:Math.min(at+7_200_000,cooldown.retryAtMs)};
+        retryAtMs:Math.min(at+MAX_LISTING_RETRY_MS,cooldown.retryAtMs)};
       return held('release_search_unavailable');
     }
     // A wholly empty search can release unsent reservations. Keep its
@@ -730,7 +731,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(recoveryNumbers)items.sort((a,b)=>Number(b.targetedEpisode===true)-Number(a.targetedEpisode===true));
     const retry = failedQueries.length && Number.isSafeInteger(cooldown?.retryAtMs) &&
-      cooldown.retryAtMs>now() ? {retryAtMs:Math.min(now()+7200000,cooldown.retryAtMs)} : {};
+      cooldown.retryAtMs>now() ? {retryAtMs:Math.min(now()+MAX_LISTING_RETRY_MS,cooldown.retryAtMs)} : {};
     if (items.length === 0 && (failedQueries.length > 0 || refinementFailed)) {
       reportSearch('release_search_incomplete', 0);
       return {...held('release_search_incomplete'),...retry};
