@@ -458,12 +458,13 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
   function nativeReplacement(id, anime, episode, owner, at) {
     if (!nativeRecovery) return null;
     try {
-      const time = nativeRecovery.now();
+      const before = nativeRecovery.now();
       const scope = {attemptId:id, anidbId:anime, episodeId:episode, requestId:owner};
       const grant = nativeRecovery.readApproval({...scope});
       const proof = nativeRecovery.readDisposition({...scope});
-      if (!validTime(time) || (at !== undefined && at !== time) ||
-          !grant || !proof || Object.entries(scope).some(([key,value]) => grant[key] !== value) ||
+      const time=nativeRecovery.now();
+      if (!validTime(before) || before>time || !validTime(time) || (at !== undefined && (at>time || time-at>1000)) ||
+          !grant || !proof || Object.entries(scope).some(([key,value]) => grant[key] !== value || proof[key] !== value) ||
           !validTime(grant.approvedMs) || !validTime(grant.expiresMs) ||
           grant.approvedMs > time || grant.expiresMs <= time || grant.expiresMs-grant.approvedMs > 3600000 ||
           !validTime(proof.observedMs) || proof.observedMs < grant.approvedMs ||
@@ -478,9 +479,17 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
           proof.replacementEpisodeId !== episode || proof.replacementRegistered !== true ||
           !validRegisteredEd2k(grant.plannedFile?.registeredEd2k) ||
           proof.registeredEd2k !== grant.plannedFile.registeredEd2k ||
+          JSON.stringify(canonicalFilePlan([proof.plannedFile]))!==JSON.stringify(canonicalFilePlan([grant.plannedFile])) ||
+          !validId(grant.actorId) || !validId(grant.sessionVersion) ||
+          !db.prepare("SELECT 1 FROM users WHERE id=? AND disabled=0 AND role='admin' AND session_version=?")
+            .get(grant.actorId,grant.sessionVersion) ||
+          !db.prepare("SELECT 1 FROM users WHERE id=? AND disabled=0").get(grant.requesterId) ||
           requestRow.get(owner)?.status !== 'held' || findRelease.get(id) || findRejection.get(id) ||
           findRetirement.get(id) || findStallIntent.get(id)) return null;
-      const origin = db.prepare(`SELECT a.id,a.torrent_hash,n.observed_ms completed_ms
+      if(hasTable('native_claim_successors') && db.prepare(`SELECT 1 FROM native_claim_successors n
+        JOIN acquisition_dispatch_refusals r ON r.attempt_id=n.attempt_id
+        WHERE n.original_id=? AND n.episode_id=?`).get(id,episode)) return null;
+      const origin = db.prepare(`SELECT a.id,a.torrent_hash,s.created_ms started_ms,n.observed_ms completed_ms
         FROM acquisition_attempts a JOIN native_completions n ON n.attempt_id=a.id
         JOIN native_deliveries d ON d.attempt_id=a.id AND d.torrent_hash=a.torrent_hash
         JOIN acquisition_starts s ON s.attempt_id=a.id AND s.torrent_hash=a.torrent_hash
@@ -494,16 +503,36 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
           !rows.length || rows.length>100 || misses.length!==rows.length ||
           grant.members.length!==rows.length || proof.members.length!==rows.length ||
           attemptEpisodes.all(id).length!==rows.length) return null;
+      if (!validId(grant.requesterId) || !db.prepare(`SELECT 1 FROM requests WHERE id=? AND requester_id=?
+          AND kind='series' AND monitor_future=0 AND anidb_id=? AND cancelled_ms IS NULL`).get(owner,grant.requesterId,anime) ||
+          !validId(grant.publicLibraryId) ||
+          db.prepare('SELECT 1 FROM shoko_inventory_pairs WHERE anidb_id=? AND episode_id=?').get(anime,episode) ||
+          db.prepare('SELECT 1 FROM file_availability_proofs WHERE anidb_id=? AND episode_id=?').get(anime,episode)) return null;
+      const links=db.prepare(`SELECT i.anidb_id,i.episode_id,p.rating_key,p.part_id
+        FROM shoko_inventory_pairs i JOIN shoko_inventory_files f USING(file_id)
+        LEFT JOIN file_availability_proofs p USING(file_id,anidb_id,episode_id)
+        WHERE i.file_id=? AND f.state='linked' AND p.library_id=? AND p.presentation='exact'
+          AND p.verified_ms BETWEEN f.observed_ms AND ? AND p.verified_ms>=?
+          AND (SELECT count(*) FROM shoko_inventory_pairs WHERE file_id=i.file_id)=1 LIMIT 2`);
+      const cards=new Set(),parts=new Set();
       const keys=['fileId','locationId','episodeId','actualEpisodeId'];
+      const originals=new Set(attemptEpisodes.all(id).map(row=>row.episode_id));
       if (keys.some(k=>new Set(grant.members.map(m=>m[k])).size!==rows.length)) return null;
       for (const m of grant.members) {
+        const matches=links.all(m.fileId,grant.publicLibraryId,time,time-30000);
+        const match=matches[0];
+        if(matches.length!==1 || match.anidb_id!==grant.actualAnimeId || match.episode_id!==m.actualEpisodeId ||
+            cards.has(match.rating_key) || parts.has(match.part_id))return null;
+        cards.add(match.rating_key);
+        parts.add(match.part_id);
         const p=proof.members.find(item=>item.fileId===m.fileId);
         const file=rows.find(row=>row.episodeIds.length===1 && row.episodeIds[0]===m.episodeId);
         const miss=misses.find(row=>row.file_id===m.fileId);
-        if (!p || !file || !miss || keys.some(k=>!validId(m[k]) || p[k]!==m[k]) ||
+        if (!p || !file || !miss || !originals.delete(m.episodeId) || p.actualAnimeId!==grant.actualAnimeId ||
+            m.actualAnimeId!==grant.actualAnimeId || keys.some(k=>!validId(m[k]) || p[k]!==m[k]) ||
             !requestedEpisode.get(owner,anime,m.episodeId) || m.size!==file.size || p.size!==file.size ||
             miss.file_name!==file.name || miss.location_id!==m.locationId ||
-            miss.completed_ms>grant.approvedMs || miss.observed_ms>miss.completed_ms ||
+            miss.observed_ms<origin.started_ms || miss.completed_ms>grant.approvedMs || miss.observed_ms>miss.completed_ms ||
             grant.members.some(other=>other.episodeId===m.actualEpisodeId)) return null;
       }
       const planned=canonicalFilePlan([grant.plannedFile]);
@@ -527,15 +556,32 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       WHEN NEW.status='dispatch_unknown' AND OLD.status='reserved' AND EXISTS
         (SELECT 1 FROM native_claim_successors WHERE attempt_id=NEW.id AND sending=0)
       BEGIN SELECT RAISE(ABORT,'native successor requires revalidation'); END;
+      CREATE TRIGGER IF NOT EXISTS native_successor_hold BEFORE UPDATE OF active ON acquisition_target_claims
+      WHEN OLD.active=1 AND NEW.active=0 AND EXISTS
+        (SELECT 1 FROM native_claim_successors WHERE attempt_id=OLD.attempt_id)
+        AND NOT EXISTS (SELECT 1 FROM acquisition_dispatch_refusals WHERE attempt_id=OLD.attempt_id)
+      BEGIN SELECT RAISE(ABORT,'native successor ownership protected'); END;
+      CREATE TRIGGER IF NOT EXISTS native_successor_refused AFTER UPDATE OF active ON acquisition_target_claims
+      WHEN OLD.active=1 AND NEW.active=0 AND EXISTS
+        (SELECT 1 FROM native_claim_successors WHERE attempt_id=OLD.attempt_id)
+      BEGIN
+        UPDATE acquisition_target_claims SET active=1
+          WHERE attempt_id=(SELECT original_id FROM native_claim_successors WHERE attempt_id=OLD.attempt_id)
+          AND episode_id=OLD.episode_id AND anidb_id=OLD.anidb_id AND active=0;
+        SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'original claim changed') END;
+      END;
       CREATE TRIGGER IF NOT EXISTS native_successor_start BEFORE INSERT ON acquisition_starts
       WHEN EXISTS (SELECT 1 FROM native_claim_successors WHERE attempt_id=NEW.attempt_id AND sending=0)
       BEGIN SELECT RAISE(ABORT,'native successor requires revalidation'); END;`);
     db.prepare('INSERT INTO native_claim_successors VALUES(?,?,?,?,0)').run(id,previous,episode,digest);
   }
-  function withNativeFence(row,time,send) {
+  function withNativeFence(row,time,delivery,send) {
     const link=hasTable('native_claim_successors') &&
       db.prepare('SELECT * FROM native_claim_successors WHERE attempt_id=?').get(row.id);
     if (!link) return send();
+    if (delivery === null) delivery = db.prepare('SELECT torrent_hash AS hash,save_path AS savePath,download_path AS downloadPath FROM native_deliveries WHERE attempt_id=?').get(row.id);
+    if (delivery?.savePath!=='/Shoko' || delivery.downloadPath!=='' || delivery.hash!==row.expected_hash)
+      return held('replacement_scope_unverified');
     const current=nativeReplacement(link.original_id,row.anidb_id,link.episode_id,row.request_id,time);
     if (!current || current.digest!==link.approval_digest || current.approved_hash!==row.expected_hash ||
         busyTarget.get(row.anidb_id,link.episode_id)?.attempt_id!==row.id ||
@@ -817,6 +863,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       sameReleaseFiles(expected.files, planned) ? null : 'release_choice_changed';
   }
   const replaceableUnsent=(attemptId,requestId,episodeIds,nowMs=Number.MAX_SAFE_INTEGER)=>{
+    if (hasTable('native_claim_successors') && db.prepare('SELECT 1 FROM native_claim_successors WHERE attempt_id=?').get(attemptId))return false;
     const old=findAttempt.get(attemptId);
     if (old?.request_id !== requestId || !isProvablyUnsentReservation(db, old, nowMs) ||
         hasReservationPackBinding(db, attemptId)) return false;
@@ -2255,15 +2302,15 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
           if (consentHold) return held(consentHold);
           const capacityHold=ops.check(attemptId,storage);
           if(capacityHold)return held(capacityHold);
-          return withNativeFence(row,nowMs,()=>{
-          if (delivery?.downloadPath !== undefined) {
-            if (delivery.hash !== row.expected_hash || delivery.savePath === delivery.downloadPath)
-              return held('storage_path_changed');
-            db.prepare('INSERT INTO native_deliveries VALUES (?,?,?,?)').run(
-              attemptId, delivery.hash, delivery.savePath, delivery.downloadPath);
-          }
-          begin.run(nowMs, attemptId);
-          return { state: 'dispatch_unknown', sendNow: true };
+          return withNativeFence(row,nowMs,delivery,()=>{
+            if (delivery?.downloadPath !== undefined) {
+              if (delivery.hash !== row.expected_hash || delivery.savePath === delivery.downloadPath)
+                return held('storage_path_changed');
+              db.prepare('INSERT INTO native_deliveries VALUES (?,?,?,?)').run(
+                attemptId, delivery.hash, delivery.savePath, delivery.downloadPath);
+            }
+            begin.run(nowMs, attemptId);
+            return { state: 'dispatch_unknown', sendNow: true };
           });
         }
         return { state: row.status, sendNow: false };
@@ -2344,10 +2391,10 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         }
         const capacityHold=ops.check(attemptId,storage);
         if(capacityHold)return held(capacityHold);
-        return withNativeFence(row,nowMs,()=>{
-        insertStart.run(attemptId, normalizedHash, normalizedDigest, nowMs, nowMs);
-        db.prepare('UPDATE acquisition_starts SET send_token=? WHERE attempt_id=?').run(sendToken,attemptId);
-        return { state: 'start_unknown', sendNow: true };
+        return withNativeFence(row,nowMs,null,()=>{
+          insertStart.run(attemptId, normalizedHash, normalizedDigest, nowMs, nowMs);
+          db.prepare('UPDATE acquisition_starts SET send_token=? WHERE attempt_id=?').run(sendToken,attemptId);
+          return { state: 'start_unknown', sendNow: true };
         });
       });
     },
