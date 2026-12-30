@@ -8,7 +8,7 @@ import { catalogueSeasonHints } from './trusted-release-queries.mjs';
 // proof. Only the existing paced provisional turn can submit one. Earlier
 // deliveries need no synthetic copy of a missed notification.
 export async function offerDeliveryContext({observed,ledger,folderId,observedMs,now,current,
-  titleSource,baseUrl,apiKey,admit,fetchImpl,contextSent,authorize}) {
+  titleSource,baseUrl,apiKey,admit,fetchImpl,contextSent,authorize,reportContext}) {
   try {
     const path=observed?.observedPaths?.[0], source=observed?.unlinkedSource;
     if(observed?.state!=='file'||observed.item?.state!=='provisional'||!valid(observed.item.fileId)||
@@ -42,24 +42,60 @@ export async function offerDeliveryContext({observed,ledger,folderId,observedMs,
       // Only a transport throttle. Shoko owns durable idempotency. Always
       // re-evaluate the observation and all current claims after restart.
       const last=contextSent?.get(body.attemptId);
-      if(last && nowMs<last.until)return;
+      if(last && (last.state==='pending'||nowMs<last.until))return;
+      const marker={state:'pending',until:nowMs+contextWait};
       if(contextSent){
-        if(contextSent.size>=256)contextSent.delete(contextSent.keys().next().value);
-        contextSent.set(body.attemptId,{until:nowMs+30*60000});
+        if(contextSent.size>=256){
+          for(const [id,entry] of contextSent){
+            if(entry.state!=='pending' && entry.until<=nowMs)contextSent.delete(id);
+          }
+          if(contextSent.size>=256)return;
+        }
+        contextSent.set(body.attemptId,marker);
       }
-      return {response:fetchImpl(url,{method:'POST',redirect:'manual',
-        headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json',
-          Accept:'application/json','X-Intent-Time':String(nowMs)},
-        body:json,signal:AbortSignal.timeout(25000)})};
+      const dispatch={marker,attemptId:body.attemptId,requestId:body.requestId,sent:nowMs};
+      try {
+        const response=Promise.resolve(fetchImpl(url,{method:'POST',redirect:'manual',
+          headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json',
+            Accept:'application/json','X-Intent-Time':String(nowMs)},
+          body:json,signal:AbortSignal.timeout(25000)})).catch(()=>null);
+        return {...dispatch,response};
+      }catch{return {...dispatch,response:null};}
     });
-    if(offer?.response){
+    if(!offer?.marker)return;
+    const {marker,attemptId,requestId,sent}=offer;
+    let state='indeterminate',status=0,after;
+    try{
       const response=await offer.response;
-      if(response.status!==202){await cancelResponseBody(response);return;}
-      if((await readBoundedJson(response,1024))?.status==='accepted')return 'accepted';
+      status=response?.status??0;
+      if(status===202){
+        state='malformed_ack';
+        if((await readBoundedJson(response,1024))?.status==='accepted')state='accepted';
+      }else if(response){
+        await cancelResponseBody(response);
+        state=status===429?'rate_limited':status>=500?'unavailable':
+          status===401||status===403?'unauthorized':status===409?'conflict':
+          status===404||status===405?'unsupported':status>=400?'rejected':
+          status>=200&&status<300?'malformed_ack':'indeterminate';
+        if(status===429||status===503)after=response.headers?.get('retry-after')?.trim();
+      }
+    }finally{
+      marker.state=state;
+      const observedAt=now(),end=valid(observedAt)?Math.max(sent,observedAt):sent;
+      // A 503 may follow a receiver checkpoint. Only the next independently
+      // eligible observation may repeat this exact delivery intent.
+      const deferred=after && (/^\d+$/.test(after)?end+Number(after)*1000:Date.parse(after));
+      marker.until=Math.max(end+contextWait,Number.isSafeInteger(deferred)?deferred:0);
+      try{
+        reportContext?.({requestId,stage:'identity',outcome:'context_'+state,
+          details:[attemptId,status,marker.until]});
+      }catch{ /* Diagnostics never authorize a transfer or update inventory. */ }
     }
+    if(state==='accepted')return 'accepted';
   } catch { /* A failed handoff cannot change the inventory observation. */ }
 }
 
+const contextWait=30*60000;
 const valid=id=>Number.isSafeInteger(id)&&id>0;
 const day=86_400_000;
 // Unpaired events stay connection-local. Never reconstruct gaps.
