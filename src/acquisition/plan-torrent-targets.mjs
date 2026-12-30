@@ -1,3 +1,4 @@
+import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 import { MAX_TORRENT_FILES, MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
 import path from 'node:path';
@@ -91,6 +92,7 @@ export function matchesSeasonLabelledTitle(releaseTitle, ...titles) {
 }
 
 export function episodeNumbers(name) {
+  if(fractionalEpisode(name))return null;
   const stem = path.posix.basename(name, path.posix.extname(name));
   if (/(?<!\d)\d{1,4}\s*(?:\+|&|\band\b)\s*\d{1,4}(?!\d)/iu.test(stem)) return null;
   const matches = [];

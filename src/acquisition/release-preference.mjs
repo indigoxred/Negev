@@ -1,3 +1,4 @@
+import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { retrievalSeason } from './trusted-release-queries.mjs';
 import { releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
@@ -8,6 +9,7 @@ export const hasSeasonPackHint = candidate => releaseCoverageHint(candidate?.tit
 export const hasSingleEpisodeHint = candidate => releaseCoverageHint(candidate?.title).kind === 'single_episode';
 
 export const hasTargetEpisodeHint = (candidate, number) => {
+  if(fractionalEpisode(candidate?.title))return false;
   if (!Number.isSafeInteger(number) || number < 1 || number > 9999) return false;
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
   const patterns = [

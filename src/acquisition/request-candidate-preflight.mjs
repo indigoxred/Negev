@@ -1,3 +1,4 @@
+import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
@@ -391,6 +392,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
     return titleHold(2,{...plan,...(inspectedFiles?{inspectedFiles}:{})});
   }
+  if (request.kind==='series' && (fractionalEpisode(candidate.title) ||
+      plan.plannedFiles?.some(file=>fractionalEpisode(file.name))))return held('ambiguous_episode_numbering');
   if (plan.plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   if (!registered && !plannedPartition && !shortTarget &&
       packTitleConflict(detail,aliases,releaseQueries,candidate.title,plan.plannedFiles)) return titleHold(3);

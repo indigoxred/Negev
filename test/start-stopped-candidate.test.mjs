@@ -905,3 +905,13 @@ test('a saved blocked-group release cannot contact the downloader or record Star
     assert.equal(calls, 0);
     assert.equal(ledger.getStart(attemptId), null);
   }, { plannedName: '[shincaps] Example.mkv' }));
+
+test('a stopped plan saved before fractional validation cannot start on reopen',async()=>
+ withObservedTorrent(async({ledger,attemptId,readRequest})=>{
+  let calls=0;
+  const result=await startStoppedCandidate({...options,ledger,attemptId,readRequest,
+   fetchImpl:async()=>{calls++;throw new Error('unexpected transport')}});
+  assert.equal(result.reason,'ambiguous_episode_numbering');
+  assert.equal(calls,0);
+  assert.equal(ledger.getStart(attemptId)==null,true);
+ },{plannedName:'Example S01E01.5v2.mkv',evidencePolicy:'first_time_permissive'}));

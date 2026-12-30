@@ -1,3 +1,4 @@
+import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
@@ -126,6 +127,8 @@ export async function startStoppedCandidate(options) {
     return held('related_title_unavailable');
   const firstStart = !ledger.getStart?.(attemptId);
   const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
+  if(firstStart && request.kind==='series' && (fractionalEpisode(releaseTitle) ||
+      plannedFiles.some(file=>fractionalEpisode(file.name))))return held('ambiguous_episode_numbering');
   const anchor=firstStart && streamedSubtitle(releaseTitle,plannedFiles);
   if(anchor && selection && selection.files.length!==1)return held('file_plan_mismatch');
   if(anchor && (!readRelatedTitles || !loadDetail || !releaseQueries || !offlineLookup))return held('provider_unavailable');

@@ -18,7 +18,18 @@ export function enumeratedEpisodes(title){
   return {season,episode,end:episode+rows.length-1,prefix:title.slice(0,match.index).trim()};
 }
 
+// Decimal episode numbers have no implicit regular-episode equivalent.
+// Normalize width for detection only. A dotted resolution, codec or bit
+// depth is not a decimal suffix. Never return the integer prefix as a hint.
+export function fractionalEpisode(value) {
+  if(typeof value!=='string')return null;
+  const text=value.replace(/[！-～]/gu,c=>c.normalize('NFKC'));
+  const match=/(?:^|[ ./_\[(–-])(?:(?:S\d{1,3}[ ._-]*)?E(?:p(?:isode)?)?[ ._-]*|\d{1,2}[x×]|第|[-–]\s+)(\d{1,4}(?:[.,]\d+|[¼½¾⅐-⅞]))(?:v\d+)?(?=$|[ ./_~+\-–\[\]()]|話)/iu.exec(text);
+  return match ? {kind:'fractional',coordinate:match[1]} : null;
+}
+
 export function releaseCoverageHint(title = '') {
+  if(fractionalEpisode(title))return {kind:'unknown'};
   title = typeof title === 'string' ? title.replaceAll('_',' ') : '';
   if(enumeratedEpisodes(title))return {kind:"advertised_pack"};
   const ranges=[...title.matchAll(/(?:^|[ ._(-])(?:S\d{1,2})?E?(\d{1,4})(?:v\d+)?\s*[-–]\s*(?:S\d{1,2})?E?(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/gi)];
