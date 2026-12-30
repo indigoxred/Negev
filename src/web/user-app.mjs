@@ -1903,12 +1903,14 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
     config:{rateLimit:{max:30,timeWindow:'1 minute'}}},async(request,reply)=>{
     reply.header('Cache-Control','no-store');const id=await releaseAccess(request,reply);if(!id)return;
     const b=request.body;
-    if(!allowedBody(b,['action','mode','revision','token','preferFutureGroup','group','audio','recoveryEpisodeIds'])||!['begin','inspect','choose','auto','better','registered','preference','future-auto'].includes(b.action)||
+    if(!allowedBody(b,['action','mode','revision','token','preferFutureGroup','group','audio','recoveryEpisodeIds','futureResolution'])||!['begin','inspect','choose','auto','better','registered','preference','future-auto'].includes(b.action)||
       (b.action==='future-auto'&&request.params.previewId)||
       (b.recoveryEpisodeIds!==undefined && (b.action!=='choose' || request.params.previewId ||
         !Array.isArray(b.recoveryEpisodeIds) || !b.recoveryEpisodeIds.length || b.recoveryEpisodeIds.length>2000 ||
         b.recoveryEpisodeIds.some(ep=>!Number.isSafeInteger(ep)||ep<1)))||
       !Number.isSafeInteger(b.revision)||b.revision<0||
+      (b.futureResolution!==undefined && (b.futureResolution!==1080 ||
+        !(b.action==='choose' && b.preferFutureGroup===true || b.action==='preference' && b.group))) ||
       (b.preferFutureGroup!==undefined&&typeof b.preferFutureGroup!=='boolean')||
       (b.audio!==undefined&&!['japanese','dual','english'].includes(b.audio))||
       (b.action==='preference'&&b.group!==null&&(typeof b.group!=='string'||b.group.length>80))||
@@ -1916,19 +1918,22 @@ export async function buildUserApp({ operations, accounts, sessionKey, publicOri
       return reply.code(400).send({error:'Invalid release selection'});
     }
     try {
+      if(b.futureResolution!==undefined && currentUser(request)?.adultAllowed!==true)
+        return reply.code(403).send({reason:'account_access_changed'});
       let deniedStatus = null;
       const authorize = async () => {
         const saved = request.adultReleaseRequest;
         deniedStatus = await titleAccess(request, saved.anidbId, saved.requesterId);
+        if(!deniedStatus && b.futureResolution!==undefined && currentUser(request)?.adultAllowed!==true)deniedStatus=403;
         if (!deniedStatus && saved.requesterId !== request.negevUser.id && request.negevUser.role !== 'admin') deniedStatus = 404;
         return deniedStatus ? { state: 'held', reason: 'account_access_changed' } : null;
       };
-      const choiceOptions={recoveryEpisodeIds:b.recoveryEpisodeIds,preserveFuturePreference:currentUser(request)?.adultAllowed!==true,
+      const choiceOptions={recoveryEpisodeIds:b.recoveryEpisodeIds,futureResolution:b.futureResolution,preserveFuturePreference:currentUser(request)?.adultAllowed!==true,
         canChangeFuturePreference:()=>currentUser(request)?.adultAllowed===true};
       const result=request.params.previewId?await releasePreviews.command(request.params.previewId,request.negevUser.id,b,authorize,choiceOptions):b.action==='begin'?releaseSelection.begin(id,b.mode,b.revision):
         b.action==='inspect'?await releaseSelection.inspect(id,b.token):
         b.action==='choose'?await releaseSelection.choose(id,b.token,b.revision,b.preferFutureGroup??false,authorize,choiceOptions):
-        b.action==='preference'?await releaseSelection.setPreference(id,b.group,b.revision,b.audio,authorize):
+        b.action==='preference'?await releaseSelection.setPreference(id,b.group,b.revision,b.audio,authorize,b.futureResolution):
         b.action==='auto'?releaseSelection.queueAuto(id,b.revision):
         b.action==='future-auto'?await releaseSelection.autoPickFuture(id,b.revision,authorize):
         releaseSelection.decide(id,b.action,b.revision);

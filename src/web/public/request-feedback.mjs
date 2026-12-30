@@ -9,6 +9,7 @@ const messages = {
   episode_not_aired: 'That episode has not aired yet. Request the series to watch for future episodes.',
   selected_extra_release_unknown: 'The catalogue could not confirm this extra’s release date yet.',
   selected_extra_not_released: 'This extra is waiting for its release date.',
+  future_resolution_unsupported: 'Auto-Pick cannot use 4K. In Release-group preference, explicitly choose 1080p for this group or clear the preference.',
   current_episodes_pending: 'Finish the current episodes before enabling Auto-Pick for future episodes.',
   future_airing_mode_unavailable: 'This request is no longer eligible to change future episodes to Auto-Pick.',
   stale_release_selection: 'The saved release choice changed. Refresh My Requests and try again.',

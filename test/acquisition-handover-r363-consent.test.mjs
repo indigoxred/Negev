@@ -369,3 +369,30 @@ for (const alreadySkipped of [false, true]) test(`cancelling a proven-unsent sel
     episodeIds: [2021], nowMs: NOW + 3, candidate: { indexerId: 3, guid: 'child' } }).state, 'reserved');
   assert.deepEqual(worker.added, []);
 });
+
+test('strict UHD watch repair preserves group and future-only consent across restart',async t=>{
+  const worker=await fixture(t,{native:true,owned:[1],registered:true,items:[
+    {...release('uhd','[Snowdrop] Example - 02 2160p',[2],60),names:['[Snowdrop] Example - 02 [2160p].mkv']},
+    {...release('other','[Other] Example - 02 1080p',[2],80),names:['[Other] Example - 02 [1080p].mkv']},
+    release('hd','[Snowdrop] Example - 02 1080p',[2],7)]});
+  worker.detail.episodes[1].airDate='2026-11-24';
+  const {requests,requestId}=worker;
+  const prior={strict:true,group:'Snowdrop',resolution:2160,audio:'japanese',createdMs:NOW,knownEpisodeIds:[1001]};
+  const current=requests.getReleaseControl(requestId);
+  const saved=requests.updateReleaseControl(requestId,current.revision,{mode:'manual',phase:'selecting',preference:prior},NOW);
+  const s=createReleaseSelection({requests,now:()=>NOW,today:()=>TODAY,
+    loadDetail:async()=>worker.detail,
+    readPublicCoverage:async()=>({targetCount:1,verifiedTargets:1,availableEpisodeIds:[1001]})});
+  const rev=saved.control.revision;
+  const blocked=await s.autoPickFuture(requestId,rev);
+  assert.equal(blocked.reason,'future_resolution_unsupported');
+  const repaired=await s.setPreference(requestId,'Snowdrop',rev,'japanese',undefined,1080);
+  assert.equal(repaired.state,'updated',JSON.stringify(repaired));
+  assert.equal((await s.autoPickFuture(requestId,repaired.control.revision)).state,'updated');
+  advance(worker);
+  worker.reopen();
+  worker.setClock(LATER);
+  const r=await worker.run();
+  assert.equal(r.state,'stopped_observed',JSON.stringify([blocked.reason,r.reason,worker.inspected]));
+  assert.deepEqual(worker.added,['hd']);
+});

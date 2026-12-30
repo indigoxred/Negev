@@ -2546,7 +2546,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         // Preserve the acquisition policy. A listing is not proof of actual tracks.
         const {group,resolution}=releaseFacts(row.release_label);
         const audio=row.audio;
-        if (!validPreferredGroup(group) || !resolution || !['japanese','dual'].includes(audio))return null;
+        if (!validPreferredGroup(group) || !resolution || resolution>=2160 || !['japanese','dual'].includes(audio))return null;
         const next={group,audio,resolution};
         if (suggestion && (audio!==suggestion.audio ||
             !matchesSubscription({title:row.release_label},{...suggestion,strict:true})))return null;

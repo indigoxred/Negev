@@ -59,6 +59,11 @@ test('release filters and future preferences validate input and retain ownership
   const post=(id,body=payload,h=headers)=>app.inject({method:'POST',url:`/api/requests/${id}/release-choice`,headers:h,payload:body});
   assert.equal((await post(2)).statusCode,404);
   assert.equal((await post(1,payload,{cookie:headers.cookie,origin:headers.origin})).statusCode,403);
+  for (const futureResolution of ['1080',720,2160,null]) {
+    assert.equal((await post(1,{...payload,futureResolution})).statusCode,400);
+  }
+  assert.equal((await post(1,{action:'choose',token:'receipt',revision:1,futureResolution:1080})).statusCode,400);
+  assert.equal((await post(1,{action:'future-auto',revision:1,futureResolution:1080})).statusCode,400);
   assert.equal((await post(1,{...payload,audio:'invalid'})).statusCode,400);
   assert.equal((await post(1,{action:'choose',token:'receipt',revision:1,preferFutureGroup:'yes'})).statusCode,400);
   assert.equal(calls.length,0);
@@ -104,3 +109,15 @@ test('Manual coverage exposes only selected-extra counts, including for a filter
       assert.equal(saved.body.includes('internal-target-'), false);
     }
   }));
+
+test('an account with hidden group metadata cannot probe a strict profile by requesting repair',()=>fixture(async({app,headers,selection,allowAdult})=>{
+ let writes=0;
+ selection.setPreference=async()=>{writes++;return {state:'updated'};};
+ const post=()=>app.inject({method:'POST',url:'/api/requests/1/release-choice',headers,
+  payload:{action:'preference',group:'Group',revision:1,futureResolution:1080}});
+ assert.equal((await post()).statusCode,403);
+ assert.equal(writes,0);
+ allowAdult();
+ assert.equal((await post()).statusCode,200);
+ assert.equal(writes,1);
+}));

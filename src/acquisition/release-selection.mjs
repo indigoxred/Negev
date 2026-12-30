@@ -278,6 +278,9 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
     if(!current&&contextReads.size<1)void context(id).catch(()=>{});
     return contextValue(id,request,current);
   };
+  // Auto excludes UHD. Existing strict subscriptions remain readable so that
+  // the owner can repair or clear them without changing the saved Manual pick.
+  const incompatible=p=>p?.strict===true && p.resolution>=2160;
   const makePreference=(id,group,audio,resolution)=>{
     if(!validPreferredGroup(group))return null;
     const request=requests.getRequest(id),prior=snapshot(id).preference;
@@ -409,13 +412,14 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
   const begin=(id,mode,revision)=>{
     if(!['auto','manual'].includes(mode)) return held('invalid_release_selection');
     if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
+    if(mode==='auto' && incompatible(snapshot(id).preference))return held('future_resolution_unsupported');
     const updated=save(id,revision,{mode,phase:'selecting',...(mode==='auto'?{expiresMs:now()+300_000}:{})});
     if(updated.state==='updated') wake(id);
     return updated;
   };
   // Interactive callers may supply a fresh access check returning a held
   // result or null. Run it after evidence awaits, immediately before saving.
-  const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference,recoveryEpisodeIds}={})=>{
+  const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference,recoveryEpisodeIds,futureResolution}={})=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
     if(!assessRelease(found.candidate,{manual:true}).eligible) return held('release_not_eligible');
     if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
@@ -437,9 +441,14 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
       return held('stale_release_selection');
     // All evidence and authorization awaits precede the final policy read.
     preserveFuturePreference ||= Boolean(canChangeFuturePreference && canChangeFuturePreference()!==true);
+    if(futureResolution!==undefined && (futureResolution!==1080 || !preferFutureGroup || preserveFuturePreference))
+      return held('invalid_release_preference');
     if(preferFutureGroup&&!preserveFuturePreference){
       if(!ctx.confirmedAiring)return held('title_not_airing');
-      const facts=releaseFacts(found.candidate.title);preference=makePreference(id,facts.group,facts.audio,facts.resolution);
+      const facts=releaseFacts(found.candidate.title);
+      if(futureResolution!==undefined && !(facts.resolution>=2160))return held('invalid_release_preference');
+      if(facts.resolution>=2160 && futureResolution===undefined)return held('future_resolution_unsupported');
+      preference=makePreference(id,facts.group,facts.audio,futureResolution??facts.resolution);
       if(!preference)return held('release_group_unavailable');
     }else if(!recovery&&ctx.confirmedAiring&&!preserveFuturePreference)preference=null;
     const updated=save(id,revision,{mode:'manual',phase:'chosen',...(recovery?{resumeAuto:true}:{}),
@@ -523,6 +532,7 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
         (!reconfirming && (control.mode !== 'manual' || !['selecting', 'consumed'].includes(control.phase)))) {
       return held('future_airing_mode_unavailable');
     }
+    if(incompatible(control.preference))return held('future_resolution_unsupported');
     if (!reconfirming && request.episodeIds.length) {
       const coverage = await readPublicCoverage(request);
       const available = new Set(coverage?.availableEpisodeIds);
@@ -565,13 +575,16 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
     const updated=save(id,revision,{mode:'auto',phase:'chosen',selection:current.proposal[action]});
     if(updated.state==='updated') wake(id);return updated;
   };
-  const setPreference=async(id,group,revision,audio,authorize)=>{
+  const setPreference=async(id,group,revision,audio,authorize,futureResolution)=>{
     if(group!==null&&!(await context(id)).confirmedAiring)return held('title_not_airing');
     const current=snapshot(id);
     if(current.revision!==revision)return held('stale_release_selection');
     const suggestion=group!==null&&!current.preference?suggestSubscription(requests.getRequest(id)):null;
     const profile=suggestion?.group===group?suggestion:current.preference?.group===group?current.preference:null;
-    const preference=group===null?null:makePreference(id,group,profile?.audio??audio??'japanese',profile?.resolution);
+    if(futureResolution!==undefined && (futureResolution!==1080 || !group || !(profile?.resolution>=2160)))
+      return held('invalid_release_preference');
+    if(group && profile?.resolution>=2160 && futureResolution===undefined)return held('future_resolution_unsupported');
+    const preference=group===null?null:makePreference(id,group,profile?.audio??audio??'japanese',futureResolution??profile?.resolution);
     if(group!==null&&!preference)return held('release_group_unavailable');
     if(authorize){const denied=await authorize();if(denied)return denied;}
     const updated=requests.updateReleasePreference(id,revision,preference,now());

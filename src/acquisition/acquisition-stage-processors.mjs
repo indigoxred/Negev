@@ -186,7 +186,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         readRequest: (id) => requests.getRequest(id),
         rememberSubscription(id,revision,available) {
           const profile=acquisitions.suggestedSubscription?.(id,episode=>available.has(episode));
-          if (!profile) return;
+          if (!profile || profile.resolution>=2160) return;
           const current=requests.getRequest(id);
           if (!current?.monitorFuture || current.watchClosed || current.status!=='held' ||
               current.episodeIds.some(episode=>!available.has(episode))) return;

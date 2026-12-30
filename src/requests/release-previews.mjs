@@ -118,7 +118,7 @@ export function createReleasePreviews({ requests, prepare, selectionOptions,
       } finally { session.inspections--; discardAbandoned(token,session); }
     }
     const commandKey = JSON.stringify([body.action, body.revision, body.token,
-      body.mode, body.group, body.audio, body.preferFutureGroup ?? false,preserveFuturePreference]);
+      body.mode, body.group, body.audio, body.preferFutureGroup ?? false,body.futureResolution,preserveFuturePreference]);
     if (session.pending) return session.pendingKey === commandKey ? session.pending : held('release_search_in_progress');
     const before = session.control;
     const reject = result => { session.control = before; return result; };
@@ -159,9 +159,9 @@ export function createReleasePreviews({ requests, prepare, selectionOptions,
         const denied = await authorizeMutation(); if (denied) return reject(denied);
       }
       const result = action === 'begin' ? selection.begin(id, body.mode, revision) :
-        action === 'choose' ? await selection.choose(id, body.token, revision, body.preferFutureGroup ?? false, authorizeMutation,{preserveFuturePreference,canChangeFuturePreference}) :
+        action === 'choose' ? await selection.choose(id, body.token, revision, body.preferFutureGroup ?? false, authorizeMutation,{preserveFuturePreference,canChangeFuturePreference,futureResolution:body.futureResolution}) :
         action === 'auto' ? await selection.auto(id, revision, authorizeMutation) :
-        action === 'preference' ? await selection.setPreference(id, body.group, revision, body.audio, authorizeMutation) :
+        action === 'preference' ? await selection.setPreference(id, body.group, revision, body.audio, authorizeMutation,body.futureResolution) :
         selection.decide(id, action, revision);
       if (!commits || result?.state !== 'updated') return result;
       if (session.expiresMs <= now()) return reject(held('release_preview_expired'));
