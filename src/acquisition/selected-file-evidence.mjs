@@ -78,10 +78,15 @@ export function hasSeriesBasenames({identityTitle,files}){
 
 // Read only a balanced, self-contained season marker. The qualifier
 // belongs to the tag, never to the series name or episode text outside it.
+const seasonQualifier=/\s+(?:-\s+)?(?:complete|\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])(?=[)\]]?$)/;
 function* wrappedSeasons(text) {
-  for(const tag of text.matchAll(/\[([^\[\]()]{1,64}(?:\((?:19|20)\d{2}\))?)\]|\(([^\[\]()]{1,64}(?:\((?:19|20)\d{2}\))?)\)/g)){
-    const token=(tag[1]??tag[2]).trim().toLowerCase();
-    const phrase=namedSeason(token.replace(/\s+(?:-\s+)?(?:complete|\((?:19|20)\d{2}\))$/,''));
+  for(const tag of text.matchAll(/([([])([^\[\]()]{1,64}(?:\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])?)([)\]])/gi)){
+    if(tag[3] !== (tag[1]==='[' ? ']' : ')'))continue;
+    const token=tag[2].trim().toLowerCase();
+    const stem=token.replace(seasonQualifier,'').replace(seasonQualifier,'');
+    const phrase=namedSeason(stem);
+    const ordinal=/^([1-9]\d?)(?:st|nd|rd|th)[ ._-]+season$/.exec(stem);
+    if(ordinal)yield {tag,season:Number(ordinal[1]),word:true};
     const numeric=/^(?:s(?:eason[ ._-]*)?(\d{1,2})(?:e\d{1,4})?|(\d{1,2})[x×]\d{1,3})(?:v\d+)?$/.exec(token);
     if(phrase&&!phrase.stem)yield {tag,season:phrase.season,word:true};
     else if(numeric)yield {tag,season:Number(numeric[1]??numeric[2]),word:false};
@@ -142,7 +147,7 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
       // Complete and a year may qualify the season inside the same wrapper.
       let stem=title;
       for(let i=0;i<2;i++){
-        stem=stem.replace(/\s+(?:-\s+)?(?:complete|\((?:complete|(?:19|20)\d{2})\)|\[(?:complete|(?:19|20)\d{2})\])(?=[)\]]?$)/,'');
+        stem=stem.replace(seasonQualifier,'');
         if(names.has(key(stem)))return false;
       }
       const phrase=namedSeason(stem);

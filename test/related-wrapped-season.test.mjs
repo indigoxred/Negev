@@ -8,6 +8,8 @@ const relatedRows=id=>id===42?[{anidbId:43,title:'Example Season 2',relation:'Se
   id===43?[{anidbId:42,title:'Example',relation:'Prequel'}]:[];
 const readRelatedTitles=async({anidbId})=>({state:'related_titles',anidbId,items:relatedRows(anidbId)});
 for(const side of ['listing','member'])for(const [suffix,allowed] of [
+ [' [2nd Season]',false],[' [Season Two Complete (2026)]',false],[' [Season Two (Complete)]',false],
+ [' [1st Season]',true],[' [Season One Complete (2026)]',true],[' [Season Two (Bonus)]',true],
  [' [Season Two Complete]',false],[' (Second Season (2026))',false],[' [Season Two Bonus]',true],
  [' [Season Two]',false],[' (Second Season)',false],[' [S02E01]',false],
  [' [Season One]',true],[' [Season Two Subs]',true],[' [13]',true]
