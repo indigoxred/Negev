@@ -1,4 +1,4 @@
-import { unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
+import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -402,8 +402,12 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     plan = { ...plan, episodeIds: remainder.episodeIds, plannedFiles: remainder.files,
       excludedVideoNames: [...(plan.excludedVideoNames ?? []), ...remainder.excludedFiles.map(file => file.name)] };
   }
+  const anchor=!registered && !plannedPartition && verifiedIdentity && prepared.files.length===1 &&
+    streamedSubtitle(candidate.title,plan.plannedFiles);
+  const streamed=confirmsSubtitle(anchor,request,detail,related,aliases,plan.plannedFiles);
+  if (streamed && !offlineLookup)return held('provider_unavailable');
   let memberConflict=6;
-  const checkMember = () => selectedFileConflict({ registeredSingle:Boolean(registered && singleRegular), onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
+  const checkMember = () => selectedFileConflict({ streamed, registeredSingle:Boolean(registered && singleRegular), onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });
   let conflict = checkMember();
   if (conflict && plan.plannedFiles.length>1) return titleHold(memberConflict,held(conflict));
   plan.excludedSubtitleNames=exclusiveSubtitleNames(prepared.files,
@@ -464,6 +468,8 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       if (result?.state === 'busy') { offlineCache?.delete(filename); return busy(); }
       const verdict = evaluateOfflinePreview(result, {
         animeId: request.anidbId, episodeIds: file.episodeIds, filename });
+      if(streamed && verdict.state!=='accepted' && verdict.reason!=='offline_lookup_inconclusive')
+        return held(verdict.state==='rejected'?'shoko_preview_wrong_identity':'provider_unavailable');
       if(verdict.reason==='provider_unavailable')filenameProviderUnavailable=true;
       if (verdict.reason === 'invalid_offline_evidence' && shortExtra) {
         return held('provider_unavailable');

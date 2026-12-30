@@ -197,6 +197,35 @@ export function contractedCaption(title) {
     label.replace(' and ',' & ')===full[2].toLowerCase();
 }
 
+// A literal streamed member repeats the complete listing minus its trailing
+// translated title. This is title evidence only, never a file registration.
+export function streamedSubtitle(title,files) {
+  if(files?.length!==1 || !contractedCaption(title))return;
+  const match=/^\[([a-z]{3,24}(?:v\d+)?)\] ([\p{L}]{3,}) and ([\p{L}]{3,}) S01E(\d{2}) (1080p (?:AMZN|NF) WEB-DL DUAL (?:DDP|AAC)\d\.\d H\.264) \(([^(),:]+): ([^(),:]+), Dual-Audio, Multi-Subs\)$/iu.exec(title);
+  if(!match)return;
+  const [,group,left,right,episode,tech,prefix,suffix]=match;
+  const expected=left+'.and.'+right+'.S01E'+episode+'.'+tech.replaceAll(' ','.')+'.MSubs-'+group+'.mkv';
+  if(files[0].name!==expected || competingTag(group) || suffix!==left+' & '+right)return;
+  return {episode:Number(episode),title:prefix+': '+suffix,suffix};
+}
+
+export function confirmsSubtitle(anchor,request,detail,related,aliases,files) {
+  if(!anchor || request?.kind!=='series' || request.monitorFuture || request.linkedExtraWork ||
+     !isCompleteAniDbDetail(detail,request.anidbId) || !['TV','TV Series'].includes(detail.format) ||
+     !detail.endDate || !Array.isArray(aliases) || related?.state!=='related_titles' ||
+     related.anidbId!==request.anidbId || !Array.isArray(related.items) || related.items.length ||
+     (related.indirectInstallments??[]).length || files[0].episodeIds?.length!==1)return false;
+  const titles=aliases.filter(t=>typeof t==='string' && t.split(':').length===2 &&
+    t.endsWith(': '+anchor.suffix));
+  if(!titles.includes(anchor.title) || !titles.includes(detail.title) ||
+     new Set(titles.map(t=>key(t.split(':')[0]))).size<2)return false;
+  const regular=detail.episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
+  if(regular.length!==detail.episodeCount || regular.length<2 || regular.length>30 ||
+     regular.some((e,i)=>e.number!==i+1 || e.editionAlias || !/^\d{4}-\d\d-\d\d$/.test(e.airDate)))return false;
+  const id=regular[anchor.episode-1]?.id;
+  return Boolean(id && id===files[0].episodeIds[0] && request.episodeIds.includes(id));
+}
+
 // Match a single standalone conjunction between the complete listing and
 // member stems. Never fold alternate words or use a filename guess as proof.
 export function registeredConjunction(detail, related, title, files, aliases=[], probe=false) {
@@ -239,7 +268,7 @@ export function registeredConjunction(detail, related, title, files, aliases=[],
 }
 
 // Episode captions after the coordinate are not alternate show titles.
-export function selectedFileConflict({ registeredSingle=false, detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
+export function selectedFileConflict({ streamed=false, registeredSingle=false, detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
   function mismatch(code){
     try{onTitleConflict?.(code)}catch{}
     return 'release_title_mismatch';
@@ -313,6 +342,7 @@ export function selectedFileConflict({ registeredSingle=false, detail, aliases, 
     if (short.length>=6 && (!suffix || linked) &&
         (linked || /[ .-]/.test(plain)) && [...stems].some(t=>t.includes(short))) continue;
 
+    if (streamed && !partition && explicit===1) continue;
     if (registeredSingle && !partition && explicit && registeredConjunction(detail, related, candidate.title, files, aliases)) continue;
     if (/\p{L}{2}/u.test(plain) && !names.has(key(plain)) &&
         !/^(?:BD|WEB|DVD|\d+p|x26[45])$/i.test(plain)) return mismatch(6);

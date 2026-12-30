@@ -1,4 +1,4 @@
-import { unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
+import { streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -124,6 +124,9 @@ export async function startStoppedCandidate(options) {
   if (!readRelatedTitles && !ledger.getStart?.(attemptId) && plannedFiles[0]?.registeredEd2k &&
       registeredConjunction(null,null,ledger.readAttemptReleaseTitle?.(attemptId),plannedFiles,[],true)===false)
     return held('related_title_unavailable');
+  const anchor=!ledger.getStart?.(attemptId) &&
+    streamedSubtitle(ledger.readAttemptReleaseTitle?.(attemptId),plannedFiles);
+  if(anchor && (!readRelatedTitles || !loadDetail || !releaseQueries || !offlineLookup))return held('provider_unavailable');
   if (readRelatedTitles) {
     let related;
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
@@ -143,6 +146,7 @@ export async function startStoppedCandidate(options) {
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
     }
+    if(anchor && !confirmsSubtitle(anchor,request,detail,related,requestedAliases,plannedFiles))return held('release_title_mismatch');
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
     const firstStart = !ledger.getStart?.(attemptId);
     const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
@@ -181,10 +185,10 @@ export async function startStoppedCandidate(options) {
       }
       const unverified = shortWorkSeasonCoordinateFiles(detail,
         plannedFiles.filter(file => !file.registeredEd2k), releaseTitle);
-      if (unverified.length) {
+      if (anchor || unverified.length) {
         if (!offlineLookup) return held('related_installment_mismatch');
         const deadline = createReadDeadline(Math.min(timeoutMs, 30_000));
-        for (const file of unverified) {
+        for (const file of anchor ? plannedFiles : unverified) {
           if (file.episodeIds.length !== 1) return held('related_installment_mismatch');
           const filename = posix.basename(file.name);
           let preview;
@@ -194,6 +198,7 @@ export async function startStoppedCandidate(options) {
           const checked = evaluateOfflinePreview(preview, { filename,
             animeId: request.anidbId, episodeIds: file.episodeIds });
           if (checked.reason === 'provider_unavailable') return held('provider_unavailable');
+          if (anchor && !unverified.length && checked.reason==='offline_lookup_inconclusive')continue;
           if (checked.state !== 'accepted') return held('related_installment_mismatch');
         }
       }
