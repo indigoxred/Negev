@@ -560,3 +560,69 @@ test('a later public positive vetoes ordinary reservation before any claim',asyn
       assert.ok(!acquisitions.getAttempt(1));
     }
   }));
+
+test('native wrong-season recovery requires complete proof and a scoped, current approval',async()=>{
+ await withLedgers(async ({request,acquisitions:l,dbPath,requests})=>{
+  const hash='a'.repeat(40), next='b'.repeat(40), owner=request.id;
+  const episodeIds=[1001,1002], delivery={hash,savePath:'/Shoko',downloadPath:''};
+  const {attemptId:id}=l.reserve({requestId:owner,candidate,episodeIds,nowMs:20});
+  const files=episodeIds.map((episode,i)=>({name:'Example S01E0'+(i+1)+'.mkv',size:300+i,episodeIds:[episode]}));
+  l.bindPreparedTorrent({attemptId:id,candidate,hash,nowMs:21});
+  l.recordFilePlan({attemptId:id,hash,plannedFiles:files,nowMs:22});
+  l.beginDispatch({attemptId:id,delivery,nowMs:23});
+  l.recordTorrent({attemptId:id,hash,nowMs:24});
+  l.beginStart({attemptId:id,hash,manifestDigest:'e'.repeat(64),nowMs:25});
+  assert.equal(l.recordNativeCompletion(id,delivery,26).state,'download_complete');
+  const db=new DatabaseSync(dbPath);
+  const members=files.map((file,i)=>({fileId:51+i,locationId:81+i,episodeId:1001+i,actualEpisodeId:901+i,size:file.size}));
+  for(const [i,m] of members.entries()) db.prepare('INSERT INTO native_search_misses VALUES(?,?,?,?,?,?)').run(
+    m.fileId,m.locationId,id,files[i].name,27,28);
+  const plan=[{name:'Example S02E01.mkv',size:600,registeredEd2k:'B'.repeat(32),episodeIds:[1001]}];
+  const grant={requestId:owner,attemptId:id,anidbId:42,episodeId:1001,originalHash:hash,
+    actualAnimeId:41,members,replacementHash:next,plannedFile:plan[0],approvedMs:50,expiresMs:1000};
+  const proof={state:'confirmed_wrong_season',observedMs:99,originalHash:hash,anidbId:42,actualAnimeId:41,
+    members,prequelVerified:true,complete:true,registration:'absent',requested:'absent',
+    replacementHash:next,replacementEpisodeId:1001,replacementRegistered:true,registeredEd2k:'B'.repeat(32)};
+  let observed=proof, approved=grant,clock=101;
+  const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:{now:()=>clock,
+   readApproval:()=>approved,readDisposition:()=>observed}});
+  const scope=a=>a.discoveryScope(owner,episodeIds,clock).owned;
+  assert.deepEqual(scope(l),episodeIds);
+  let a=open();
+  try{
+   for(const change of [{members:members.slice(1)},{registration:'present'},{requested:'unknown'},
+     {complete:false},{prequelVerified:false},{replacementRegistered:false},{observedMs:110},{actualAnimeId:42},
+     {members:[members[0],members[0]]},{members:[members[0],{...members[1],actualEpisodeId:1002}]}]){
+    observed={...proof,...change};assert.deepEqual(scope(a),episodeIds);
+   }
+   observed=proof;
+   assert.deepEqual(scope(a),[1002]);
+   const reserve=()=>reserveMissingTargets({request,candidate:{indexerId:9,guid:'new'},
+    episodeIds:[1001],ledger:a,readEvidence:async()=>evidence({episodeIds:[1001]}),publicLibraryIds:[102],
+    now:()=>clock,authorizeRequest:async()=>({state:'authorized',restricted:false}),
+    preparedHash:next,plannedFiles:plan,claimPreparedTorrent:true,beforeReserve:async()=>({
+      state:'ready',absentTorrentHash:next,absentPredecessorHashes:[hash],observedAtMs:100})});
+   const result=await reserve();
+   assert.equal(result.state,'reserved',JSON.stringify(result));
+   const successor=result.attemptId;
+   assert.deepEqual(a.getPublishedReplacementPredecessors(successor),[hash]);
+   a.close();a=open();
+   const dispatch=x=>x.beginDispatch({attemptId:successor,delivery:{...delivery,hash:next},nowMs:clock});
+   assert.equal(dispatch(l).state,'held');
+   observed=null;assert.equal(dispatch(a).state,'held');
+   observed=proof;
+   a.recordFilePlan({attemptId:successor,hash:next,plannedFiles:plan,nowMs:clock});
+   assert.equal(dispatch(a).sendNow,true);
+   a.recordTorrent({attemptId:successor,hash:next,nowMs:clock});
+   a.close();a=open();
+   const start=x=>x.beginStart({attemptId:successor,hash:next,manifestDigest:'f'.repeat(64),nowMs:clock});
+   assert.equal(start(l).state,'held');
+   approved=null;assert.equal(start(a).state,'held');approved=grant;
+   observed={...proof,registration:'present'};assert.equal(start(a).state,'held');
+   observed=proof;assert.equal(start(a).sendNow,true);assert.equal(start(a).sendNow,false);
+   assert.equal(db.prepare('SELECT count(*) n FROM acquisition_target_claims WHERE active=1').get().n,2);
+   assert.equal(db.prepare('SELECT count(*) n FROM native_completions').get().n,1);
+   assert.equal(requests.getRequest(owner).status,'held');
+  }finally{a.close();db.close();}
+ });
+});
