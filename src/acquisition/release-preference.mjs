@@ -133,6 +133,21 @@ export function listingIdentityOrder(a,b) {
   return a.indexerId-b.indexerId || (a.guid<b.guid?-1:a.guid>b.guid?1:0);
 }
 
+// Reorder equal ranks only inside their existing slots. In particular, a
+// provider's mixture of different grades is not a new sorting policy.
+export function stabilizeListingTies(items,compare) {
+  const positions=items.map((_,i)=>i).sort((a,b)=>compare(items[a],items[b]));
+  for(let i=0;i<positions.length;){
+    let end=i+1;
+    while(end<positions.length && compare(items[positions[i]],items[positions[end]])===0)end++;
+    if(end>i+1){
+      const equal=positions.slice(i,end).map(k=>items[k]).sort(listingIdentityOrder);
+      for(let k=i;k<end;k++)items[positions[k]]=equal[k-i];
+    }
+    i=end;
+  }
+}
+
 // A provider page can have thousands of comparisons. Parse each listing
 // once per sort, without carrying facts into another request or policy.
 export function pageComparator(preferSeasonPack) {

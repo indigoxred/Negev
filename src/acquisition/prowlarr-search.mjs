@@ -4,7 +4,7 @@ import { MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_INDEXER } from './releas
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
 import { matchesSubscription } from './preferred-release.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
-import { retainResidualSingles, advertisedSeasonRange, pageComparator, hasTargetEpisodeHint, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { stabilizeListingTies, retainResidualSingles, advertisedSeasonRange, pageComparator, hasTargetEpisodeHint, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 
 // Prowlarr GET /api/v1/search only. A release is a search candidate, not
 // evidence that its video is registered in AniDB or safe to import.
@@ -192,7 +192,7 @@ export async function searchReleaseCandidates({
         cut={keys:[...keys],truncated};
       }catch{cut={keys:[],truncated:true}}
     }
-    const projected=retained.map((item) => ({
+    const project=item => ({
         ...(includeProxyUrl && typeof item.infoHash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(item.infoHash)
           ? {infoHash:item.infoHash.toLowerCase()} : {}),
         guid: item.guid, indexerId: item.indexerId, title: item.title,
@@ -203,9 +203,35 @@ export async function searchReleaseCandidates({
         ...(includeProxyUrl && isTrustedProxy(item.downloadUrl ?? item.magnetUrl,
           base, apiKey, item.indexerId) ?
           { proxyUrl: item.downloadUrl ?? item.magnetUrl } : {}),
-      }));
+      });
+    const projected=retained.map(project);
+    // Preserve the original page for Manual and ordinary searches sharing
+    // the same cache. Explicit Auto may use a different equal-rank subset
+    // from this very response, with exactly the same slots per source.
+    let autoItems;
+    if(includeProxyUrl && !manualWindow && !subscription && !preferSeasonPack &&
+       selected.length===limit && data.length>limit){
+      const slots=new Map();
+      for(const item of selected)slots.set(item.indexerId,(slots.get(item.indexerId)??0)+1);
+      for(const [id,count] of slots){
+        const bucket=byIndexer.get(id);
+        if(bucket.length<=count)continue;
+        const compare=pageComparator(false);
+        const target=targetEpisodeNumber===null?null:
+          new Set(bucket.filter(row=>hasTargetEpisodeHint(row,targetEpisodeNumber,targetSeason)));
+        stabilizeListingTies(bucket,(a,b)=>(target && Number(target.has(b))-Number(target.has(a)))||compare(a,b));
+      }
+      const used=new Map();
+      const stable=selected.map(item=>{
+        const pos=used.get(item.indexerId)??0;
+        used.set(item.indexerId,pos+1);
+        return byIndexer.get(item.indexerId)[pos];
+      });
+      if(stable.some((item,i)=>item!==selected[i]))autoItems=stable.map(project);
+    }
     return {
       state: 'candidates',
+      ...(autoItems?{autoItems}:{}),
       ...(cut?{cut}:{}),
       ...(manualCut?{manualCut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),

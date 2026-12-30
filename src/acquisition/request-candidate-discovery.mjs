@@ -13,7 +13,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { listingIdentityOrder, pageComparator, coveredSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { stabilizeListingTies, pageComparator, coveredSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   };
   const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    coveredEpisodeIds = [], delegateSeason = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
+    coveredEpisodeIds = [], delegateSeason = false, recheckAuto = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
@@ -466,9 +466,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         continue;
       }
       if (active.get(anidbId)!==group) return held('release_search_incomplete');
+      const autoPage=!recoveryNumbers && !preference?.strict &&
+        (interactive ? delegateSeason && filters===null : recheckAuto);
+      const page=autoPage && result?.autoItems ? result.autoItems : result?.items;
       const extra=includeRemaining ? result?.remainingItems??[] : [];
-      const rows=Array.isArray(result?.items) && Array.isArray(extra) && extra.length<=150 &&
-        (!extra.length || result.items.length===50) ? result.items.concat(extra) : null;
+      const rows=Array.isArray(page) && page.length===result?.items?.length && Array.isArray(extra) && extra.length<=150 &&
+        (!extra.length || result.items.length===50) ? page.concat(extra) : null;
       if (result?.state !== 'candidates' || !rows ||
           result.items.length > (interactive?200:50) || rows.some((item) =>
             typeof item?.guid !== 'string' || !item.guid ||
@@ -723,17 +726,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
     // ties in place so different ranks keep their original positions.
     if(interactive && delegateSeason && filters===null && !recoveryNumbers && items.length>50){
-      const compare=pageComparator(completed);
-      const positions=items.map((_,i)=>i).sort((a,b)=>compare(items[a],items[b]));
-      for(let i=0;i<positions.length;){
-        let end=i+1;
-        while(end<positions.length && compare(items[positions[i]],items[positions[end]])===0)end++;
-        if(end>i+1){
-          const equal=positions.slice(i,end).map(k=>items[k]).sort(listingIdentityOrder);
-          for(let k=i;k<end;k++)items[positions[k]]=equal[k-i];
-        }
-        i=end;
-      }
+      stabilizeListingTies(items,pageComparator(completed));
     }
     if(recoveryNumbers)items.sort((a,b)=>Number(b.targetedEpisode===true)-Number(a.targetedEpisode===true));
     const retry = failedQueries.length && Number.isSafeInteger(cooldown?.retryAtMs) &&

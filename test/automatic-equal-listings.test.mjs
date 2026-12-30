@@ -37,17 +37,20 @@ for (const pack of [false,true]) {
 
 import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
 
-for(const total of [3,4,51,200])for(const gone of total===51?[false,true]:[false])test('explicit Auto resolves ties before preview and visible cuts: '+total+', missing at recheck='+gone,async t=>{
+for(const [total,sources=1,gone=false] of [[3],[4],[26,2],[50,2],[51],[51,1,true],[200],[201]])
+test('explicit Auto resolves ties before preview and visible cuts: '+total+', sources='+sources+', missing at recheck='+gone,async t=>{
   const requested=[1];
   const items=Array.from({length:total},(_,i)=>{
     const key=String(total-i).padStart(3,'0');
     const item=release(key,'[Group'+key+'] Example - 01 WEB 1080p',requested,10);
-    return {...item,names:['[Group'+key+'] Example - 01.mkv']};
+    return {...item,indexerId:sources===2 && total-i>25?4:3,names:['[Group'+key+'] Example - 01.mkv']};
   });
-  const f=await fixture(t,{native:true,episodes:3,requested,items,prediction:false,
+  const indexerIds=sources===2?[3,4]:[3];
+  const f=await fixture(t,{native:true,episodes:3,requested,items,indexerIds,prediction:false,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',
-      indexerIds:[3],includeProxyUrl:true,extended:input.limit===200,
-      fetchImpl:async()=>Response.json(input.limit===200?rows:gone?rows.slice(0,25):rows.slice(-25))
+      indexerIds,includeProxyUrl:true,extended:input.limit===200,
+      fetchImpl:async()=>Response.json((gone && input.limit!==200?rows.slice(0,25):rows).map(row=>
+        row.indexerId===4?{...row,downloadUrl:row.downloadUrl.replace('/3/','/4/')}:row))
     })});
   f.detail.format='TV Series';
   const current=f.selection.snapshot(f.requestId);
@@ -56,8 +59,8 @@ for(const total of [3,4,51,200])for(const gone of total===51?[false,true]:[false
   assert.equal(result.state,'updated');
   assert.deepEqual(f.inspected,['001','002','003']);
   f.reopen();
-  await f.run({});
-  if(gone){assert.deepEqual(f.added,[]);return;}
+  const run=await f.run({});
+  if(gone){assert.equal(run.reason,'release_choice_changed');assert.deepEqual(f.added,[]);return;}
   assert.deepEqual(f.added,['001']);
   f.reopen();
   await f.runStart(1);

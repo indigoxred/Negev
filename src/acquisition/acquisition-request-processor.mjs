@@ -258,6 +258,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const pinnedAuto=pinned && requireReleasePolicy && control.mode==='auto';
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(pinnedAuto && !recovery?{recheckAuto:true}:{}),
       ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds,...(afterGapSearch?{afterGapSearch:true}:{})}:{}),
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
       ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
