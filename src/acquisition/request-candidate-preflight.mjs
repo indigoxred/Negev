@@ -404,7 +404,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   }
   const anchor=!registered && !plannedPartition && verifiedIdentity && prepared.files.length===1 &&
     streamedSubtitle(candidate.title,plan.plannedFiles);
-  const streamed=confirmsSubtitle(anchor,request,detail,related,aliases,plan.plannedFiles);
+  const streamed=anchor && confirmsSubtitle(anchor,request,detail,related,aliases,plan.plannedFiles,today?.() ?? new Date().toISOString().slice(0,10));
   if (streamed && !offlineLookup)return held('provider_unavailable');
   let memberConflict=6;
   const checkMember = () => selectedFileConflict({ streamed, registeredSingle:Boolean(registered && singleRegular), onTitleConflict:code=>{memberConflict=code;}, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plan.plannedFiles, partition: plannedPartition });

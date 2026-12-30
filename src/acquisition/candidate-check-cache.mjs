@@ -1,4 +1,4 @@
-import { allowsRegistrySingleCaption, contractedCaption } from './selected-file-evidence.mjs';
+import { allowsRegistrySingleCaption, contractedCaption, streamedCaption } from './selected-file-evidence.mjs';
 import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import { createHash } from 'node:crypto';
@@ -9,7 +9,8 @@ const relatedGuardRevision = 'trusted-title-season-v11-captioned-partition';
 const packBudgetRevision = 'completed-pack-capacity-v2';
 const titleIdentityRevision = ({request,candidate}) => request.kind==='series' &&
   !request.monitorFuture && request.episodeIds.length>1 && contractedCaption(candidate.title)
-    ? 'registered-subtitle-v1' : 'literal-season-title-v10-named-marker';
+    ? (streamedCaption(candidate.title) ? 'regular-subtitle-v1' : 'registered-subtitle-v1')
+    : 'literal-season-title-v10-named-marker';
 const titleEvidenceRevision = 14;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';

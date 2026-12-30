@@ -1,3 +1,4 @@
+import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { competingTag } from './continuous-cour.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { episodeNumbers } from './plan-torrent-targets.mjs';
@@ -199,29 +200,38 @@ export function contractedCaption(title) {
 
 // A literal streamed member repeats the complete listing minus its trailing
 // translated title. This is title evidence only, never a file registration.
-export function streamedSubtitle(title,files) {
-  if(files?.length!==1 || !contractedCaption(title))return;
+export function streamedCaption(title) {
+  if(!contractedCaption(title) || title.length>500 || /[\x00-\x1f\x7f]|[=/]/.test(title))return;
   const match=/^\[([a-z]{3,24}(?:v\d+)?)\] ([\p{L}]{3,}) and ([\p{L}]{3,}) S01E(\d{2}) (1080p (?:AMZN|NF) WEB-DL DUAL (?:DDP|AAC)\d\.\d H\.264) \(([^(),:]+): ([^(),:]+), Dual-Audio, Multi-Subs\)$/iu.exec(title);
   if(!match)return;
   const [,group,left,right,episode,tech,prefix,suffix]=match;
   const expected=left+'.and.'+right+'.S01E'+episode+'.'+tech.replaceAll(' ','.')+'.MSubs-'+group+'.mkv';
-  if(files[0].name!==expected || competingTag(group) || suffix!==left+' & '+right)return;
-  return {episode:Number(episode),title:prefix+': '+suffix,suffix};
+  if(!Number(episode) || competingTag(group) || suffix!==left+' & '+right)return;
+  return {expected,episode:Number(episode),title:prefix+': '+suffix,suffix};
 }
 
-export function confirmsSubtitle(anchor,request,detail,related,aliases,files) {
+export function streamedSubtitle(title,files) {
+  if(files?.length!==1)return;
+  const anchor=streamedCaption(title);
+  if(anchor && files[0].name===anchor.expected)return anchor;
+}
+
+export function confirmsSubtitle(anchor,request,detail,related,aliases,files,today) {
   if(!anchor || request?.kind!=='series' || request.monitorFuture || request.linkedExtraWork ||
      !isCompleteAniDbDetail(detail,request.anidbId) || !['TV','TV Series'].includes(detail.format) ||
-     !detail.endDate || !Array.isArray(aliases) || related?.state!=='related_titles' ||
+     detail.kind!=='series' || !parsePartialDate(detail.airDate,true) || !parsePartialDate(detail.endDate,true) ||
+     inferReleaseState({...detail,today}).state!=='completed' || !Array.isArray(aliases) || related?.state!=='related_titles' ||
      related.anidbId!==request.anidbId || !Array.isArray(related.items) || related.items.length ||
-     (related.indirectInstallments??[]).length || files[0].episodeIds?.length!==1)return false;
+     (related.indirectInstallments!==undefined && (!Array.isArray(related.indirectInstallments) ||
+      related.indirectInstallments.length)) || files[0].episodeIds?.length!==1)return false;
   const titles=aliases.filter(t=>typeof t==='string' && t.split(':').length===2 &&
-    t.endsWith(': '+anchor.suffix));
+    t.endsWith(': '+anchor.suffix) && key(t.split(':')[0]).length>=4);
   if(!titles.includes(anchor.title) || !titles.includes(detail.title) ||
      new Set(titles.map(t=>key(t.split(':')[0]))).size<2)return false;
   const regular=detail.episodes.filter(e=>e.type==='Episode').sort((a,b)=>a.number-b.number);
   if(regular.length!==detail.episodeCount || regular.length<2 || regular.length>30 ||
-     regular.some((e,i)=>e.number!==i+1 || e.editionAlias || !/^\d{4}-\d\d-\d\d$/.test(e.airDate)))return false;
+     regular.some((e,i)=>e.number!==i+1 || e.editionAlias || !parsePartialDate(e.airDate,true) ||
+       e.airDate<detail.airDate || e.airDate>detail.endDate || i>0 && e.airDate<regular[i-1].airDate))return false;
   const id=regular[anchor.episode-1]?.id;
   return Boolean(id && id===files[0].episodeIds[0] && request.episodeIds.includes(id));
 }

@@ -288,7 +288,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const selectedEpisodeIds = episodeIds ?? mapped.episodeIds;
   const anchor=!requiresRegistered && !seasonPartition && verifiedIdentity && prepared.files.length===1 &&
     streamedSubtitle(candidate.title,plannedFiles ?? mapped.plannedFiles);
-  const streamed=confirmsSubtitle(anchor,request,detail,related,aliases,plannedFiles ?? mapped.plannedFiles);
+  const streamed=anchor && confirmsSubtitle(anchor,request,detail,related,aliases,plannedFiles ?? mapped.plannedFiles,new Date(now()).toISOString().slice(0,10));
   if(streamed && torrentChanged)return held('preflight_torrent_changed');
   const conflict = selectedFileConflict({ streamed, registeredSingle:requiresRegistered && localRegular, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);

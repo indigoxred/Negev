@@ -124,8 +124,10 @@ export async function startStoppedCandidate(options) {
   if (!readRelatedTitles && !ledger.getStart?.(attemptId) && plannedFiles[0]?.registeredEd2k &&
       registeredConjunction(null,null,ledger.readAttemptReleaseTitle?.(attemptId),plannedFiles,[],true)===false)
     return held('related_title_unavailable');
-  const anchor=!ledger.getStart?.(attemptId) &&
-    streamedSubtitle(ledger.readAttemptReleaseTitle?.(attemptId),plannedFiles);
+  const firstStart = !ledger.getStart?.(attemptId);
+  const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
+  const anchor=firstStart && streamedSubtitle(releaseTitle,plannedFiles);
+  if(anchor && selection && selection.files.length!==1)return held('file_plan_mismatch');
   if(anchor && (!readRelatedTitles || !loadDetail || !releaseQueries || !offlineLookup))return held('provider_unavailable');
   if (readRelatedTitles) {
     let related;
@@ -146,10 +148,8 @@ export async function startStoppedCandidate(options) {
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
     }
-    if(anchor && !confirmsSubtitle(anchor,request,detail,related,requestedAliases,plannedFiles))return held('release_title_mismatch');
+    if(anchor && !confirmsSubtitle(anchor,request,detail,related,requestedAliases,plannedFiles,new Date(now()).toISOString().slice(0,10)))return held('release_title_mismatch');
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
-    const firstStart = !ledger.getStart?.(attemptId);
-    const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
     if (registered && firstStart && (!selection || selection.files.length===1)) {
       const target=unnumberedRegistryTarget(request, detail, related, releaseTitle, plannedFiles);
       if (target!==undefined && target!==attempt.episodeIds[0]) return held('file_plan_mismatch');
