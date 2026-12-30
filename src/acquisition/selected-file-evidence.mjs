@@ -76,6 +76,18 @@ export function hasSeriesBasenames({identityTitle,files}){
   });
 }
 
+// Read only a balanced, self-contained season marker. The qualifier
+// belongs to the tag, never to the series name or episode text outside it.
+function* wrappedSeasons(text) {
+  for(const tag of text.matchAll(/\[([^\[\]()]{1,64}(?:\((?:19|20)\d{2}\))?)\]|\(([^\[\]()]{1,64}(?:\((?:19|20)\d{2}\))?)\)/g)){
+    const token=(tag[1]??tag[2]).trim().toLowerCase();
+    const phrase=namedSeason(token.replace(/\s+(?:-\s+)?(?:complete|\((?:19|20)\d{2}\))$/,''));
+    const numeric=/^(?:s(?:eason[ ._-]*)?(\d{1,2})(?:e\d{1,4})?|(\d{1,2})[x×]\d{1,3})(?:v\d+)?$/.exec(token);
+    if(phrase&&!phrase.stem)yield {tag,season:phrase.season,word:true};
+    else if(numeric)yield {tag,season:Number(numeric[1]??numeric[2]),word:false};
+  }
+}
+
 // Same-ID season aliases may be longer than the official title and absent
 // from the short search list. Use them only as negative evidence for local
 // regular coordinates. Independently verified partitions have their own map.
@@ -99,11 +111,7 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   return [label,...files.map(file=>file.name.split(/[\\/]/).pop())].some(value=>{
     if(typeof value!=='string')return false;
     const text=value.normalize('NFKC');
-    for(const tag of text.matchAll(/\[([^[\]()]{1,64})\]|\(([^()[\]]{1,64})\)/g)){
-      const token=(tag[1]??tag[2]).trim().toLowerCase();
-      const words=namedSeason(token);
-      const numeric=/^(?:s(?:eason[ ._-]*)?(\d{1,2})(?:e\d{1,4})?|(\d{1,2})[x×]\d{1,3})(?:v\d+)?$/.exec(token);
-      const season=words&&!words.stem?words.season:Number(numeric?.[1]??numeric?.[2]);
+    for(const {tag,season} of wrappedSeasons(text)){
       if(!other.has(season))continue;
       const before=text.slice(0,tag.index).replace(/^\s*\[[^\]]+\]\s*/,'');
       if(/(?:^|[^\p{L}\p{N}])(?:s(?:eason)?[ ._-]*0?1(?:[ ._-]*e\d{1,4})?|0?1[x×]\d{1,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.test(before) &&
@@ -172,9 +180,8 @@ export function conflictingSeasonMarkers(detail,aliases,source,label,files,hints
     const text=value.normalize('NFKC');
     // A whole season tag after an explicit coordinate is additional
     // evidence. Leave leading groups and ordinary episode text alone.
-    for(const tag of text.matchAll(/\[([^[\]()]{1,64})\]|\(([^()[\]]{1,64})\)/g)){
-      const phrase=namedSeason((tag[1]??tag[2]).trim().toLowerCase());
-      if(!phrase || phrase.stem || !conflict(phrase.season))continue;
+    for(const {tag,season,word} of wrappedSeasons(text)){
+      if(!word || !conflict(season))continue;
       const before=text.slice(0,tag.index);
       if(/(?:^|[^\p{L}\p{N}])(?:s(?:eason)?[ ._-]*\d{1,2}(?:[ ._-]*e\d{1,4})?|\d{1,2}[x×]\d{1,3})(?:v\d+)?(?![\p{L}\p{N}])/iu.test(before) &&
          !names.has(key(text.slice(0,tag.index+tag[0].length))))return true;
