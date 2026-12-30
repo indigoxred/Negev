@@ -1,6 +1,5 @@
-import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { retrievalSeason } from './trusted-release-queries.mjs';
-import { releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
+import { advertisedSingle, releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 // Search titles and tracker counts are hints for selection. Missing stream
 // tags do not disprove language suitability; Shoko identifies imported files.
@@ -8,17 +7,11 @@ const has = (title, expression) => expression.test(title);
 export const hasSeasonPackHint = candidate => releaseCoverageHint(candidate?.title).kind === 'advertised_pack';
 export const hasSingleEpisodeHint = candidate => releaseCoverageHint(candidate?.title).kind === 'single_episode';
 
-export const hasTargetEpisodeHint = (candidate, number) => {
-  if(fractionalEpisode(candidate?.title))return false;
+export const hasTargetEpisodeHint = (candidate, number, season) => {
   if (!Number.isSafeInteger(number) || number < 1 || number > 9999) return false;
-  const title = typeof candidate?.title === 'string' ? candidate.title : '';
-  const patterns = [
-    /(?:^|[ ._-])S(?!0{1,2}E)\d{1,2}E(0*[1-9]\d{0,3})(?:v\d+)?(?=$|[ ._\-[\(])/gi,
-    /(?:^|[ ._-])E(0*[1-9]\d{0,3})(?:v\d+)?(?=$|[ ._\-[\(])/gi,
-    /\s[-–]\s(0*[1-9]\d{0,3})(?:v\d+)?(?=\s|$|[.\[(])/gi,
-  ];
-  return patterns.some((pattern) => [...title.matchAll(pattern)]
-    .some((match) => Number(match[1]) === number));
+  const hint=advertisedSingle(candidate?.title);
+  return hint?.episodeNumber===number && !hint.ambiguous &&
+    (!season || !hint.season || hint.season===season);
 };
 
 export function assessRelease(candidate,{manual=false}={}) {
@@ -169,10 +162,8 @@ function compareRanked(left,right,preferSeasonPack,a,b) {
   if (suitability !== 0) return suitability;
   if (preferSeasonPack && !!left.primaryTitleHint!==!!right.primaryTitleHint) return left.primaryTitleHint ? -1 : 1;
   if (preferSeasonPack && !!left.fullRangeHint!==!!right.fullRangeHint) return left.fullRangeHint ? -1 : 1;
-  if (left.targetedEpisode !== right.targetedEpisode && !preferSeasonPack) {
-    return Number(right.targetedEpisode === true) -
-      Number(left.targetedEpisode === true);
-  }
+  const targeted = Number(right.targetedEpisode === true) - Number(left.targetedEpisode === true);
+  if (!preferSeasonPack && targeted) return targeted;
   if(left.titleHintMatch!==right.titleHintMatch) {
     const relevance=Number(right.titleHintMatch===true)-Number(left.titleHintMatch===true);
     if(relevance)return relevance;
@@ -191,10 +182,7 @@ function compareRanked(left,right,preferSeasonPack,a,b) {
     return Number(a.dualAudio) - Number(b.dualAudio);
   }
   if (a.seeders !== b.seeders) return b.seeders - a.seeders;
-  if (left.targetedEpisode !== right.targetedEpisode) {
-    return Number(right.targetedEpisode === true) -
-      Number(left.targetedEpisode === true);
-  }
+  if (targeted) return targeted;
   return (left.size ?? 0) - (right.size ?? 0);
 }
 
