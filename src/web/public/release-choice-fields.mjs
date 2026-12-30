@@ -38,7 +38,7 @@ export function advertisedSingle(value) {
   const ambiguous=coords.length!==1 || seasons.size>1 || season===0 ||
     /\b(?:OVA|OAV|OAD|SP|special|film|movie|PV|NCOP|NCED)(?:\d+)?\b/i.test(title) ||
     /^\s*[-~–+&]\s*(?:S\d{1,2})?E?\d/i.test(title.slice(coords[0].index+coords[0][0].length));
-  return {episodeNumber,season,ambiguous};
+  return {episodeNumber,season,ambiguous,...(seasons.size>1?{conflictingSeasons:true}:{})};
 }
 
 // Decimal episode numbers have no implicit regular-episode equivalent.
@@ -66,6 +66,7 @@ export function releaseCoverageHint(title = '') {
   if(ranges.some(m=>!/\bSeason\s*$/i.test(title.slice(0,m.index))&&Number(m[1])>0&&Number(m[2])>Number(m[1])&&Number(m[2])<=9999&&
     !(Number(m[1])>=1900&&Number(m[2])<=2100)))return {kind:'advertised_pack'};
   const single=advertisedSingle(title);
+  if(single?.conflictingSeasons)return {kind:'unknown'};
   if(single)return {kind:'single_episode',episodeNumber:single.episodeNumber};
   return /\b(?:complete(?:[ ._-]*season)?|season[ ._-]*\d{1,2}|batch|s\d{1,2})\b/i.test(title)
     ? {kind:'advertised_pack'} : {kind:'unknown'};
