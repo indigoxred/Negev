@@ -626,13 +626,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if(scopeKey && !interactive && request.episodeIds.length>1){
         const key=item=>createHash('sha256').update(JSON.stringify([
           item.indexerId,item.guid,item.title,item.size,item.infoHash])).digest('hex');
-        let remaining=[];
+        let remaining=[],resumed=false;
         if(continuing){
           const current=new Map(ordered.map(item=>[key(item),item]));
           const available=candidateWindow.slice(1).filter(id=>current.has(id));
-          items=available.slice(0,combinedLimit).map(id=>current.get(id));
-          remaining=available.slice(combinedLimit);
-        }else if(ordered.length>combinedLimit){
+          if(available.length){
+            resumed=true;
+            items=available.slice(0,combinedLimit).map(id=>current.get(id));
+            remaining=available.slice(combinedLimit);
+          }
+        }
+        // A completely replaced pool starts a fresh sweep. A vanished
+        // continuation is not evidence that the current search was empty.
+        if(!resumed && ordered.length>combinedLimit){
           const first=new Set(items);
           remaining=ordered.filter(item=>!first.has(item)).map(key);
         }
