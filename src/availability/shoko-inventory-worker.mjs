@@ -239,6 +239,10 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
         WHERE e.id=(SELECT MAX(id) FROM shoko_file_change_events WHERE file_id=f.file_id)
           AND e.observed_ms<=:before AND e.file_id=f.file_id
           AND CASE WHEN json_valid(e.after_json) THEN
+            json_type(e.after_json,'$.fileId')='integer' AND
+            json_type(e.after_json,'$.observedMs')='integer' AND
+            json_type(e.after_json,'$.updated')='text' AND
+            json_type(e.after_json,'$.pairs')='array' AND
             json_extract(e.after_json,'$.fileId')=f.file_id AND
             json_extract(e.after_json,'$.observedMs')=e.observed_ms AND
             json_extract(e.after_json,'$.state')='provisional' AND

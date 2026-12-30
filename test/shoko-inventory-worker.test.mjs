@@ -1074,3 +1074,29 @@ for(const period of [300000,360000,370000])test('ordinary 2-minute provisional t
   assert.ok([...seen.values()].every(at=>at>=2880000));
  }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('only the latest matching change can age a provisional revision early',async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-change-shape-'));
+ const dbPath=path.join(dir,'inventory.sqlite');
+ const ledger=openShokoInventoryLedger(dbPath);
+ const db=new DatabaseSync(dbPath);
+ try{
+  const next=()=>ledger.getOldestProvisionalFile({beforeMs:100,nowMs:400});
+  ledger.recordFileObservation({item:provisional,observedMs:99});
+  const item={...provisional,updated:'2026-11-01T01:00:00Z'};
+  ledger.recordFileObservation({item,observedMs:100});
+  ledger.recordFileObservation({item,observedMs:400});
+  const row=db.prepare('SELECT id,after_json FROM shoko_file_change_events ORDER BY id DESC LIMIT 1').get();
+  const change=JSON.parse(row.after_json);
+  const set=db.prepare('UPDATE shoko_file_change_events SET after_json=? WHERE id=?');
+  assert.equal(next()?.fileId,10);
+  for(const value of [null,'{',...[
+    {fileId:11},{fileId:'10'},{state:'linked'},{updated:provisional.updated},
+    {pairs:'[]'},{pairs:null},{observedMs:'100'},{observedMs:99},{observedMs:true},
+  ].map(delta=>JSON.stringify({...change,...delta}))]){
+   set.run(value,row.id);
+   assert.equal(next(),null,String(value));
+  }
+  assert.equal(ledger.getOldestProvisionalFile({beforeMs:400})?.fileId,10);
+ }finally{db.close();ledger.close();await rm(dir,{recursive:true,force:true});}
+});
