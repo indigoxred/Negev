@@ -455,7 +455,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
   let completedClaim;
   // No runtime authority is installed. An activation must supply two independent
   // synchronous snapshots, never a flag or a value from a release candidate.
-  function nativeReplacement(id, anime, episode, owner, at) {
+  function nativeReplacement(id, anime, episode, owner, at, successorId) {
     if (!nativeRecovery) return null;
     try {
       const before = nativeRecovery.now();
@@ -553,8 +553,19 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       if (!grant.members.some(m=>m.episodeId===episode) || planned.targetIds[0]!==episode) return null;
       const end=nativeRecovery.now();
       if(!validTime(end) || end<time || end>=grant.expiresMs || end-proof.observedMs>30000)return null;
-      const digest=createHash('sha256').update(JSON.stringify([grant,archive])).digest('hex');
-      return {...origin, approved_hash:grant.replacementHash,digest,plan:JSON.stringify(planned.files)};
+      const fingerprint=value=>createHash('sha256').update(JSON.stringify([value,archive])).digest('hex');
+      const {renewal,...original}=grant;
+      if (renewal!==undefined) {
+        // A renewal cannot reserve. Reconstruct the previous approval with
+        // only its times restored, binding the entire plan and receipt.
+        if (!validId(successorId) || renewal?.successorId!==successorId ||
+            !validTime(renewal.approvedMs) || !validTime(renewal.expiresMs) ||
+            renewal.expiresMs<=renewal.approvedMs || renewal.expiresMs>grant.approvedMs ||
+            fingerprint({...original,approvedMs:renewal.approvedMs,expiresMs:renewal.expiresMs})!==renewal.priorDigest)
+          return null;
+      }
+      return {...origin, approved_hash:grant.replacementHash,digest:fingerprint(grant),
+        priorDigest:renewal?.priorDigest,plan:JSON.stringify(planned.files)};
     } catch { return null; }
   }
   const replacementClaim = (id, anime, episode, owner, at) =>
@@ -598,10 +609,23 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
     if (delivery === null) delivery = db.prepare('SELECT torrent_hash AS hash,save_path AS savePath,download_path AS downloadPath FROM native_deliveries WHERE attempt_id=?').get(row.id);
     if (delivery?.savePath!=='/Shoko' || delivery.downloadPath!=='' || delivery.hash!==row.expected_hash)
       return held('replacement_scope_unverified');
-    const current=nativeReplacement(link.original_id,row.anidb_id,link.episode_id,row.request_id,time);
-    if (!current || current.digest!==link.approval_digest || current.approved_hash!==row.expected_hash ||
+    const current=nativeReplacement(link.original_id,row.anidb_id,link.episode_id,row.request_id,time,row.id);
+    if (!current || current.approved_hash!==row.expected_hash ||
         busyTarget.get(row.anidb_id,link.episode_id)?.attempt_id!==row.id ||
         JSON.stringify(planRows.all(row.id).map(readPlanFile))!==current.plan) return held('replacement_scope_unverified');
+    if(current.digest!==link.approval_digest){
+      if(current.priorDigest!==link.approval_digest) return held('replacement_scope_unverified');
+      db.exec(`CREATE TABLE IF NOT EXISTS native_claim_renewals (
+        attempt_id INTEGER PRIMARY KEY REFERENCES native_claim_successors(attempt_id),
+        prior_digest TEXT NOT NULL, replacement_digest TEXT NOT NULL, renewed_ms INTEGER NOT NULL
+      ) STRICT`);
+      if(db.prepare('SELECT 1 FROM native_claim_renewals WHERE attempt_id=?').get(row.id))
+        return held('replacement_scope_unverified');
+      db.prepare('INSERT INTO native_claim_renewals VALUES(?,?,?,?)')
+        .run(row.id,link.approval_digest,current.digest,time);
+      db.prepare('UPDATE native_claim_successors SET approval_digest=? WHERE attempt_id=?')
+        .run(current.digest,row.id);
+    }
     const latch=db.prepare('UPDATE native_claim_successors SET sending=? WHERE attempt_id=?');
     latch.run(1,row.id);
     try { return send(); } finally { latch.run(0,row.id); }
