@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -598,7 +598,8 @@ test('native wrong-season recovery requires complete proof and a scoped, current
   const archive={state:'verified_delivery',originalHash:hash,requestId:owner,attemptId:id,anidbId:42,
     capturedMs:30,members:members.map((m,i)=>({...m,name:files[i].name}))};
   let receipt;
-  const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:{now:()=>clock,
+  let host;
+  const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:host ? {...host,now:()=>clock} : {now:()=>clock,
    readApproval:()=>approved,readDisposition:()=>observed,readDeliveryReceipt:()=>receipt}});
   const scope=a=>a.discoveryScope(owner,episodeIds,clock).owned;
   assert.deepEqual(scope(l),episodeIds);
@@ -634,6 +635,37 @@ test('native wrong-season recovery requires complete proof and a scoped, current
     receipt=archive;
     assert.deepEqual(scope(a),[1002]);
    }
+   let publish;
+   if(scenario==='archived'){
+    const {generateKeyPairSync,sign}=await import('node:crypto');
+    const {nativeRecoverySource}=await import('../src/web/user-server-config.mjs');
+    const admin=generateKeyPairSync('ed25519'), witness=generateKeyPairSync('ed25519');
+    const key=pair=>pair.publicKey.export({format:'jwk'}).x;
+    const config={instance:'d'.repeat(32),actorId:1,requestId:owner,attemptId:id,episodeId:1001,originalHash:hash,
+      approvalKey:key(admin),witnessKey:key(witness)};
+    const dir=path.join(path.dirname(dbPath),'secrets'), file=path.join(dir,'native-recovery.json');
+    await mkdir(dir,{mode:0o700});
+    const source=c=>nativeRecoverySource(path.dirname(dbPath),JSON.stringify(c),[102]);
+    assert.throws(()=>source({...config,approvalKey:key(witness)}));
+    host=source(config);
+    a.close();a=open();
+    assert.deepEqual(scope(a),episodeIds);
+    const signed=(pair,data)=>sign(null,Buffer.from(JSON.stringify(data)),pair.privateKey).toString('base64url');
+    publish=async(disposition=proof,changes={})=>{
+     const body=['negev-native-v1',config.instance,grant,archive];
+     await writeFile(file,JSON.stringify({grant,archive,disposition,
+       approval:signed(admin,body),witness:signed(witness,[...body,disposition]),...changes}),{mode:0o600});
+    };
+    for(const changes of [{approval:'bad'},{witness:'bad'},{grant:{...grant,expiresMs:2000}},
+      {archive:{...archive,capturedMs:29}},{disposition:{...proof,observedMs:100}}]){
+      await publish(proof,changes);assert.deepEqual(scope(a),episodeIds);
+    }
+    await publish({...proof,registration:'present'});assert.deepEqual(scope(a),episodeIds);
+    await publish();assert.deepEqual(scope(a),[1002]);
+    await unlink(file);assert.deepEqual(scope(a),episodeIds);
+    await writeFile(file,'{',{mode:0o600});assert.deepEqual(scope(a),episodeIds);
+    await unlink(file);
+   }
    const reserve=()=>reserveMissingTargets({request,candidate:{indexerId:9,guid:'new'},
     episodeIds:[1001],ledger:a,readEvidence:async()=>evidence({episodeIds:[1001]}),publicLibraryIds:[102],
     now:()=>clock,authorizeRequest:async()=>({state:'authorized',restricted:false}),
@@ -647,7 +679,10 @@ test('native wrong-season recovery requires complete proof and a scoped, current
     readPublicCoverage:async()=>({targetCount:2,verifiedTargets:0,availableEpisodeIds:[]}),
     readRegisteredIdentity:async()=>plan[0].registeredEd2k,discoveryScope:a.discoveryScope,inspectCandidateTargets:a.inspectCandidateTargets,
     discoverCandidates:async()=>({state:'candidates',requestId:owner,anidbId:42,items:[offer]}),
-    previewCandidate:async()=>({state:'preflight',requestId:owner,anidbId:42,torrentHash:next,episodeIds:[1001],files:plan}),
+    previewCandidate:async input=>{
+      assert.deepEqual(input.registeredEpisodeIds,[1001]);
+      return {state:'preflight',requestId:owner,anidbId:42,torrentHash:next,episodeIds:[1001],files:plan};
+    },
     submitCandidate:async input=>{
       assert.deepEqual(input.episodeIds,[1001]);
       assert.equal(input.expectedHash,next);
@@ -656,7 +691,7 @@ test('native wrong-season recovery requires complete proof and a scoped, current
     }});
    let result;
    approved=null;assert.equal((await worker({requestId:owner})).reason,'awaiting_availability_evidence');
-   approved=grant;
+   approved=grant;await publish?.();
    const processed=await worker({requestId:owner});
    assert.equal(processed.state,'stopped_observed',JSON.stringify(processed));
    assert.equal(result.state,'reserved',JSON.stringify(result));
@@ -732,9 +767,10 @@ test('native wrong-season recovery requires complete proof and a scoped, current
     assert.equal(db.prepare('SELECT count(*) n FROM native_claim_renewals').get().n,1);
     return;
    }
+   if(publish)await unlink(path.join(path.dirname(dbPath),'secrets','native-recovery.json'));
    approved=null;assert.equal(start(a).state,'held');approved=grant;
-   observed={...proof,registration:'present'};assert.equal(start(a).state,'held');
-   observed=proof;assert.equal(start(a).sendNow,true);assert.equal(start(a).sendNow,false);
+   observed={...proof,registration:'present'};await publish?.(observed);assert.equal(start(a).state,'held');
+   observed=proof;await publish?.();assert.equal(start(a).sendNow,true);assert.equal(start(a).sendNow,false);
    assert.equal(db.prepare('SELECT count(*) n FROM acquisition_target_claims WHERE active=1').get().n,2);
    assert.equal(db.prepare('SELECT count(*) n FROM native_completions').get().n,1);
    assert.equal(requests.getRequest(owner).status,'held');

@@ -246,6 +246,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     }
     missingIds=recovery ? recovery.episodeIds : unclaimed;
     if(!missingIds.length)return held(scope?.allCompleted?'awaiting_availability_evidence':'transfer_in_progress');
+    const correction=!recovery && !pinned && missingIds.length===1 && scope?.correction?.episodeId===missingIds[0]
+      ? scope.correction : null;
     const searchTargetEpisodeId = request.kind === 'series' && missingIds.length > 0 ?
       missingIds[(pass - 1) % missingIds.length] : null;
     const searchStartedMs = now();
@@ -337,8 +339,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       (missingIds.length > 1 || !!found.seasonPolicy) && found.releaseState === 'completed';
     // Keep discovery intact for reservation reconciliation, even if every
     // single on this page has already been verified.
-    const inspectable = found.deferredSingles && !anchorWithoutExtras
+    let inspectable = found.deferredSingles && !anchorWithoutExtras
       ? found.items.filter(item=>!found.deferredSingles.has(item)) : found.items;
+    // Filter only the inspection set. Never treat a different hash as
+    // evidence of an empty search or release another reservation.
+    if(correction)inspectable=inspectable.filter(item=>!item.infoHash ||
+      String(item.infoHash).toLowerCase()===correction.hash);
     if (!inspectable.length) return { ...held(found.searchIncomplete ? 'release_search_incomplete' : 'no_safe_release'), nextCandidateOffset:0 };
     const rangeChecks=new Set();
     let titleContext, matchesTitleContext;
@@ -731,7 +737,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let preview;
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
-        preview = await previewCandidate({ requestId, candidate, offlineCache, ...(titleContext?{titleContext,matchesTitleContext}:{}),
+        preview = await previewCandidate({ requestId, candidate, offlineCache,
+          ...(correction?{registeredEpisodeIds:[correction.episodeId]}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),
           // A caption can lack a single-episode hint. The exact descriptor,
           // not the search phase, determines whether a single memo applies.
           ...(scope && (missingIds.length<request.episodeIds.length || fallbackPhase && hasSingleEpisodeHint(candidate)) &&
@@ -785,6 +792,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         transientFailure = true;
         if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());
       } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','file_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
+      if(correction && preview?.state==='preflight' &&
+          (preview.torrentHash!==correction.hash || preview.episodeIds?.length!==1 ||
+           preview.episodeIds[0]!==correction.episodeId || preview.files?.length!==1 ||
+           !validRegisteredEd2k(preview.files[0]?.registeredEd2k)))continue;
       const short = preview?.shokoPreview === 'exact' ? singleLetterTitle(preview.identityTitle) : null;
       const shortNumber = short ? singleLetterEpisodeNumber(candidate.title, short) : null;
       const verifiedShort = shortNumber !== null && preview?.files?.length === 1 &&

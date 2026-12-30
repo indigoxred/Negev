@@ -1,5 +1,7 @@
 import { nativeDeliveryRoot } from '../acquisition/staging-save-path.mjs';
 import path from 'node:path';
+import {createPublicKey, verify} from 'node:crypto';
+import {constants, closeSync, fstatSync, lstatSync, openSync, readSync} from 'node:fs';
 import { validStagingSaveRoot } from '../acquisition/staging-save-path.mjs';
 import { parsePlexWebUrl } from './public/plex-web-url.mjs';
 
@@ -14,6 +16,61 @@ function baseUrl(value, label) {
 }
 
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
+// An optional host pin for one original delivery and one episode. Neither
+// signing key belongs to the service. No HTTP parameter can set these pins.
+export function nativeRecoverySource(dataDir, raw, libraries) {
+  const invalid = () => { throw new TypeError('Invalid NEGEV_NATIVE_RECOVERY'); };
+  let pin, admin, witness;
+  try {
+    if (!Array.isArray(libraries) || !libraries.length || typeof raw!=='string' || raw.length>1024) invalid();
+    pin=JSON.parse(raw);
+    const key=x=>{
+      if(typeof x!=='string'|| Buffer.from(x,'base64url').length!==32 ||
+          Buffer.from(x,'base64url').toString('base64url')!==x) invalid();
+      return createPublicKey({format:'jwk',key:{kty:'OKP',crv:'Ed25519',x}});
+    };
+    admin=key(pin.approvalKey);
+    witness=key(pin.witnessKey);
+    if (admin.equals(witness) || Object.keys(pin).length!==8 ||
+        typeof pin.instance!=='string' || !/^[a-f0-9]{32}$/.test(pin.instance) ||
+        typeof pin.originalHash!=='string' || !/^[a-f0-9]{40}$/.test(pin.originalHash) ||
+        ![pin.actorId,pin.requestId,pin.attemptId,pin.episodeId].every(validId)) invalid();
+  } catch { invalid(); }
+  const dir=path.join(dataDir,'secrets'), file=path.join(dir,'native-recovery.json');
+  const privateMode=s=>process.platform==='win32'||(s.mode & 0o077)===0;
+  const signed=(key,body,signature)=>typeof signature==='string' && signature.length===86 &&
+    Buffer.from(signature,'base64url').toString('base64url')===signature &&
+    verify(null,Buffer.from(JSON.stringify(body)),key,Buffer.from(signature,'base64url'));
+  return {readSnapshot({requestId,attemptId,episodeId}){
+    if(requestId!==pin.requestId || attemptId!==pin.attemptId || episodeId!==pin.episodeId) return null;
+    // Reopen each time, including at the dispatch and first Start fences.
+    // Read a single bounded regular file, never a pipe or an arbitrary path.
+    let fd;
+    try {
+      for(const base of [dataDir,dir]){
+        const s=lstatSync(base);
+        if(!s.isDirectory() || !privateMode(s))return null;
+      }
+      const prior=lstatSync(file,{bigint:true});
+      if(!prior.isFile() || prior.size<1n || prior.size>131072n || prior.nlink!==1n ||
+         (process.platform!=='win32' && (prior.mode&0o077n)!==0n))return null;
+      fd=openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0));
+      const same=s=>s.dev===prior.dev && s.ino===prior.ino && s.ctimeNs===prior.ctimeNs && s.size===prior.size;
+      if(!same(fstatSync(fd,{bigint:true})))return null;
+      const bytes=Buffer.alloc(Number(prior.size));
+      if(readSync(fd,bytes,0,bytes.length,0)!==bytes.length)return null;
+      const {grant,archive,disposition,approval,witness:signature}=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(bytes));
+      if(grant.actorId!==pin.actorId || grant.originalHash!==pin.originalHash ||
+         !libraries.includes(grant.publicLibraryId) || !archive || !disposition)return null;
+      const body=['negev-native-v1',pin.instance,grant,archive];
+      if(!signed(admin,body,approval) || !signed(witness,[...body,disposition],signature) ||
+         !same(lstatSync(file,{bigint:true})))return null;
+      return {grant,archive,disposition};
+    } catch {return null;}
+    finally {if(fd!==undefined)closeSync(fd);}
+  }};
+}
+
 // An on/off setting: unset or "0" is off, "1" is on, anything else is refused.
 function flag(env, name, message = `${name} must be 0 or 1`) {
   const value = env[name];
@@ -465,7 +522,10 @@ export function parseUserServerConfig(env) {
   } else if (acquisitionNames.some((name) => Object.hasOwn(env, name))) {
     throw new TypeError('Acquisition runtime is disabled');
   }
-  return { dataDir, dbPath: path.join(dataDir, 'negev.sqlite'), logLevel,
+  const recovery=env.NEGEV_NATIVE_RECOVERY;
+  if(recovery!==undefined && !acquisitionRuntime)throw new TypeError('Recovery requires acquisition runtime');
+  return { ...(recovery===undefined?{}:{nativeRecovery:nativeRecoverySource(dataDir,recovery,plex?.publicSections?.episode)}),
+    dataDir, dbPath: path.join(dataDir, 'negev.sqlite'), logLevel,
     acquisitionRuntime, acquisition, sonarrOwnership, animeSoleOwner,
     sessionKeyPath: path.join(dataDir, 'session.key'),
     shokoBaseUrl, shokoApiKeyPath, shokoImportRoot, shokoImportFolderId,
