@@ -226,13 +226,29 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
     }
     return updated;
   };
-  // Other metadata reads must still respect the quiet period, but they
-  // cannot stand in for a dedicated turn once both ages are eligible.
+  // A metadata sweep can observe the same provisional revision more often
+  // than the quiet period. Only its latest change receipt can establish the
+  // earlier start of that interval. Always return the current revision.
   const oldestProvisional = db.prepare(`SELECT f.file_id AS fileId,
     f.observed_ms AS observedMs FROM shoko_inventory_files f
     LEFT JOIN shoko_provisional_rechecks r ON r.file_id=f.file_id
-    WHERE f.state='provisional' AND f.observed_ms<=?
-      AND (r.last_attempt_ms IS NULL OR r.last_attempt_ms<=?)
+    WHERE f.state='provisional' AND f.observed_ms<=:now
+      AND (r.last_attempt_ms IS NULL OR r.last_attempt_ms<=:before)
+      AND (f.observed_ms<=:before OR EXISTS (
+        SELECT 1 FROM shoko_file_change_events e
+        WHERE e.id=(SELECT MAX(id) FROM shoko_file_change_events WHERE file_id=f.file_id)
+          AND e.observed_ms<=:before AND e.file_id=f.file_id
+          AND CASE WHEN json_valid(e.after_json) THEN
+            json_type(e.after_json,'$.fileId')='integer' AND
+            json_type(e.after_json,'$.observedMs')='integer' AND
+            json_type(e.after_json,'$.updated')='text' AND
+            json_type(e.after_json,'$.pairs')='array' AND
+            json_extract(e.after_json,'$.fileId')=f.file_id AND
+            json_extract(e.after_json,'$.observedMs')=e.observed_ms AND
+            json_extract(e.after_json,'$.state')='provisional' AND
+            json_extract(e.after_json,'$.updated')=f.updated AND
+            json_extract(e.after_json,'$.pairs')='[]' AND f.pairs_json='[]'
+          END))
     ORDER BY COALESCE(r.last_attempt_ms,0),f.observed_ms,f.file_id LIMIT 1`);
   const saveProvisionalAttempt = db.prepare(`INSERT INTO shoko_provisional_rechecks
     (file_id,last_attempt_ms) VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET
@@ -547,11 +563,11 @@ export function openShokoInventoryLedger(dbPath, { pageSize = 100 } = {}) {
       if(!validId(fileId))throw new TypeError('Invalid Shoko file ID');
       return witnessRevisions.fileVersion(fileId);
     },
-    getOldestProvisionalFile({ beforeMs } = {}) {
-      if (!Number.isSafeInteger(beforeMs) || beforeMs < 0) {
+    getOldestProvisionalFile({ beforeMs, nowMs = beforeMs } = {}) {
+      if (!Number.isSafeInteger(beforeMs) || beforeMs < 0 || !Number.isSafeInteger(nowMs) || nowMs < beforeMs) {
         throw new TypeError('Invalid provisional recheck time');
       }
-      const row = oldestProvisional.get(beforeMs, beforeMs);
+      const row = oldestProvisional.get({before:beforeMs, now:nowMs});
       return row ? { fileId: row.fileId, observedMs: row.observedMs } : null;
     },
     recordProvisionalRecheck({ fileId, attemptedMs } = {}) {

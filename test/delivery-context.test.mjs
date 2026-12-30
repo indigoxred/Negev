@@ -130,6 +130,10 @@ test('ordinary provisional cycle uses only available title evidence after startu
   const inventory=openShokoInventoryLedger(x.path);
   for(const fileId of [1,2])inventory.recordFileObservation({item:{fileId,updated:'2026-11-08T00:00:00Z',
     state:'provisional',pairs:[]},observedMs:100});
+  // An independent inventory pass can see the same revision just before
+  // the dedicated turn. The turn must still make a fresh single-file read.
+  if(cold==='saved')for(const fileId of [1,2])inventory.recordFileObservation({
+    item:{fileId,updated:'2026-11-08T00:00:00Z',state:'provisional',pairs:[]},observedMs:clock-1});
   inventory.close();
   const posts=[], dataDir=dirname(x.path);
   let remoteReads=0;

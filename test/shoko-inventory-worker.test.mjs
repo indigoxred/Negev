@@ -1015,3 +1015,88 @@ test('dedicated provisional order retains both age checks and forgets an old lin
     assert.equal(ledger.getOldestProvisionalFile({beforeMs:900}).fileId,10);
   }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('repeated observations of the same provisional revision cannot mask a dedicated turn',async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-stable-age-'));
+ const dbPath=path.join(dir,'inventory.sqlite');
+ let ledger=openShokoInventoryLedger(dbPath);
+ try{
+  const observe=(item,time)=>ledger.recordFileObservation({item,observedMs:time});
+  const next=nowMs=>ledger.getOldestProvisionalFile({beforeMs:nowMs-300000,nowMs});
+  observe(provisional,1000);
+  observe(provisional,300000);
+  assert.equal(next(300999),null);
+  ledger.close();ledger=openShokoInventoryLedger(dbPath);
+  assert.deepEqual(next(301000),{fileId:10,observedMs:300000});
+  ledger.recordProvisionalRecheck({fileId:10,attemptedMs:301000});
+  observe(provisional,600000);
+  assert.equal(next(600999),null);
+  assert.equal(next(601000)?.fileId,10);
+  const newer={...provisional,updated:'2026-11-01T00:00:00Z'};
+  observe(newer,610000);
+  observe(newer,900000);
+  assert.equal(next(909999),null);
+  assert.equal(next(910000)?.fileId,10);
+  observe(newer,930000);
+  assert.equal(next(929999),null);
+  observe({...newer,state:'unverified'},940000);
+  assert.equal(next(1300000),null);
+  observe(newer,1350000);
+  observe(newer,1500000);
+  assert.equal(next(1649999),null);
+  assert.equal(next(1650000)?.fileId,10);
+ }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
+});
+
+for(const period of [300000,360000,370000])test('ordinary 2-minute provisional turns remain fair under '+period+'ms refresh',async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-stable-turns-'));
+ const ledger=openShokoInventoryLedger(path.join(dir,'inventory.sqlite'));
+ try{
+  const times=new Map(),seen=new Map();
+  for(let fileId=1;fileId<=6;fileId++)times.set(fileId,10000*fileId);
+  for(let nowMs=360000;nowMs<=3600000;nowMs+=120000){
+   for(const [fileId,at] of times){
+    if(at>nowMs)continue;
+    for(let t=at;t<=nowMs;t+=period){
+     ledger.recordFileObservation({item:{...provisional,fileId},observedMs:t});
+     times.set(fileId,t+period);
+    }
+   }
+   const file=ledger.getOldestProvisionalFile({beforeMs:nowMs-300000,nowMs});
+   if(!file)continue;
+   const {fileId}=file;
+   assert.ok(nowMs-(seen.get(fileId)??10000*fileId)>=300000);
+   seen.set(fileId,nowMs);
+   ledger.recordProvisionalRecheck({fileId,attemptedMs:nowMs});
+   ledger.recordFileObservation({item:{...provisional,fileId},observedMs:nowMs});
+  }
+  assert.equal(seen.size,6);
+  assert.ok([...seen.values()].every(at=>at>=2880000));
+ }finally{ledger.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('only the latest matching change can age a provisional revision early',async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'negev-change-shape-'));
+ const dbPath=path.join(dir,'inventory.sqlite');
+ const ledger=openShokoInventoryLedger(dbPath);
+ const db=new DatabaseSync(dbPath);
+ try{
+  const next=()=>ledger.getOldestProvisionalFile({beforeMs:100,nowMs:400});
+  ledger.recordFileObservation({item:provisional,observedMs:99});
+  const item={...provisional,updated:'2026-11-01T01:00:00Z'};
+  ledger.recordFileObservation({item,observedMs:100});
+  ledger.recordFileObservation({item,observedMs:400});
+  const row=db.prepare('SELECT id,after_json FROM shoko_file_change_events ORDER BY id DESC LIMIT 1').get();
+  const change=JSON.parse(row.after_json);
+  const set=db.prepare('UPDATE shoko_file_change_events SET after_json=? WHERE id=?');
+  assert.equal(next()?.fileId,10);
+  for(const value of [null,'{',...[
+    {fileId:11},{fileId:'10'},{state:'linked'},{updated:provisional.updated},
+    {pairs:'[]'},{pairs:null},{observedMs:'100'},{observedMs:99},{observedMs:true},
+  ].map(delta=>JSON.stringify({...change,...delta}))]){
+   set.run(value,row.id);
+   assert.equal(next(),null,String(value));
+  }
+  assert.equal(ledger.getOldestProvisionalFile({beforeMs:400})?.fileId,10);
+ }finally{db.close();ledger.close();await rm(dir,{recursive:true,force:true});}
+});
