@@ -1450,13 +1450,19 @@ for(const scenario of ['reverse','colon','symbol','word','ordinary','late-rival'
  });
 }
 
-for (const scenario of ['full','reopened','lost','changed','wrong-episode','rival','no-crc','suffix','special','unverified','owned','late-rival','submit-rival','late-number','other-plan','busy','two-crcs','contradiction','missing-detail','incomplete','withdrawn','opposite','unpinned']) {
-  test('exact single registration within a season: '+scenario,async t=>{
+for (const alternate of [false,true]) {
+ for (const scenario of ['full','reopened','lost','changed','wrong-episode','rival','no-crc','suffix','special','unverified','owned','late-rival','submit-rival','late-number','other-plan','busy','two-crcs','contradiction','missing-detail','incomplete','withdrawn','opposite','unpinned',
+    ...(alternate?['plural','no-full','untrusted','late-alias','late-loss','late-switch']:[])]) {
+  test((alternate?'conjunction subtitle':'exact single registration')+' within a season: '+scenario,async t=>{
     const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
-    const series='Sky Legend', ids=[1001,1002], id=1001;
-    const name=series+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
+    const series=alternate?'Sky Legend: Blue & Red':'Sky Legend', ids=[1001,1002], id=1001;
+    const stem=alternate?'Blue and Red'+(scenario==='plural'?'s':''):series;
+    const name=stem+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
+      (alternate?' S01E01 1080p AMZN WEB-DL':'')+
       (scenario==='no-crc'?'':scenario==='two-crcs'?' [AAAAABCD] [1234ABCD]':' [1234ABCD]')+'.mkv';
-    const title=series+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+' [1080p WEB-DL]';
+    const title=(alternate?'[Group] ':'')+stem+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+
+      (alternate?' 1080p AMZN WEB-DL DUAL DDP2.0 H.264'+(scenario==='no-full'?'':' ('+
+        (scenario==='untrusted'?'Lost Legend: Blue & Red':series)+', Dual-Audio, Multi-Subs)'):' [1080p WEB-DL]');
     const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:false,
       exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
     x.state.clock=Date.UTC(2026,11,28);
@@ -1475,7 +1481,7 @@ for (const scenario of ['full','reopened','lost','changed','wrong-episode','riva
       }};
     const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,
       verifiedAvailableEpisodeIds:scenario==='owned'?[id]:[],prepare:async()=>x.prepared});
-    if(!['full','reopened','lost','changed','late-rival','late-number','submit-rival','missing-detail','incomplete','withdrawn'].includes(scenario)){
+    if(!['full','reopened','lost','changed','late-rival','late-number','submit-rival','missing-detail','incomplete','withdrawn','late-alias','late-loss','late-switch'].includes(scenario)){
       assert.equal(preview.state,'held');
       assert.ok(reads.length<=1);
       if (scenario==='owned') assert.deepEqual(reads,[]);
@@ -1508,9 +1514,16 @@ for (const scenario of ['full','reopened','lost','changed','wrong-episode','riva
     if(scenario==='missing-detail')opts.loadDetail=undefined;
     if(scenario==='incomplete')detail.complete=false;
     if(scenario==='withdrawn')opts.inspectCorrespondence=async()=>({state:'contradicted'});
-    const hold=rival||['late-number','missing-detail','incomplete','withdrawn'].includes(scenario);
+    if(scenario==='late-alias'){
+      detail.title='Sky Legend: Yellow & Gold';
+      opts.releaseQueries=async()=>[detail.title];
+    }
+    if(scenario==='late-loss')proof=null;
+    if(scenario==='late-switch')proof='C'.repeat(32);
+    const hold=rival||['late-number','missing-detail','incomplete','withdrawn','late-alias','late-loss','late-switch'].includes(scenario);
     const start=await x.start(opts);
     assert.equal(start.state,hold?'held':'start_unknown');
     assert.equal(x.state.starts,hold?0:1);
   });
+ }
 }

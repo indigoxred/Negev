@@ -187,20 +187,35 @@ export function unnumberedRegistryTarget(request, detail, related, title, files)
 
 // Match a single standalone conjunction between the complete listing and
 // member stems. Never fold alternate words or use a filename guess as proof.
-export function registeredConjunction(detail, related, title, files, aliases=[]) {
-  if (files.length!==1 || !title || !files[0].registeredEd2k) return;
+export function registeredConjunction(detail, related, title, files, aliases=[], probe=false) {
+  if (files.length!==1 || !title || (!probe && !files[0].registeredEd2k)) return;
   const file=files[0], name=file.name.split(/[\\/]/).at(-1);
   const normalize=text=>text.normalize('NFKC').toLowerCase().replace(/:(?=\s)/g,'').replace(/[ ._-]+/g,' ').trim();
   const stem=text=>normalize(text.replace(/^\s*\[[^\]]+\]\s*/,'')
     .split(/[ ._-]+s\d{1,2}e\d/i)[0]);
   const label=stem(title), member=stem(name);
   const opposite=text=>text.includes(' & ')?text.replace(' & ',' and '):text.replace(' and ',' & ');
-  if (label===member || opposite(label)!==member) return;
+  // A short stem shared by the listing and file may nominate one registration
+  // only when the listing also contains the complete trusted colon title.
+  const full=label===member && /^[\p{L}\d]{2,} and [\p{L}\d]{2,}$/u.test(member) &&
+    title.match(/\(([^(),:]+:\s+([^(),:]+))(?:,\s*(?:dual-audio|multi-subs))*\)\s*$/i);
+  if (!full && (probe || label===member || opposite(label)!==member)) return;
   // A member already matching a trusted name uses the existing identity checks.
   if ([detail?.title,...aliases].some(t=>key(t)===key(member))) return;
   const local=singleCoordinate(name), listing=singleCoordinate(title);
   const episode=detail?.episodes?.find(e=>e.id===file.episodeIds?.[0]);
-  return Boolean(detail && label===normalize(detail.title) && local && listing &&
+  // With a shared short label, allow only the regular coordinate and
+  // technical tags between the stem, checksum and trusted full title.
+  const standard=text=>/[ ._-]s01e\d{1,3}(?:[ ._-]+(?:\d{3,4}p|AMZN|WEB-DL|DUAL|DDP\d\.\d|H\.26[45]))*\s*$/i.test(text);
+  const checksum=full && /\s\[[0-9a-f]{8}\]\.mkv$/i.exec(name);
+  const matches=full ? local?.season===1 && file.name===name &&
+    isCompleteAniDbDetail(detail,detail?.anidbId) && ['TV','TV Series'].includes(detail.format) &&
+    detail.episodes.filter(e=>e.type==='Episode' && e.number===local.episode).length===1 &&
+    normalize(full[2])===opposite(member) &&
+    [detail?.title,...aliases].some(t=>t && t.toLowerCase()===full[1].toLowerCase()) &&
+    standard(title.slice(0,full.index)) && checksum && standard(name.slice(0,checksum.index))
+    : detail && label===normalize(detail.title);
+  return Boolean(detail && matches && local && listing &&
     local.season===listing.season && local.episode===listing.episode &&
     file.episodeIds?.length===1 && episode?.type==='Episode' && !episode.editionAlias &&
     episode.number===local.episode && related?.state==='related_titles' &&
@@ -282,7 +297,7 @@ export function selectedFileConflict({ registeredSingle=false, detail, aliases, 
     if (short.length>=6 && (!suffix || linked) &&
         (linked || /[ .-]/.test(plain)) && [...stems].some(t=>t.includes(short))) continue;
 
-    if (registeredSingle && !partition && explicit && registeredConjunction(detail, related, candidate.title, files)) continue;
+    if (registeredSingle && !partition && explicit && registeredConjunction(detail, related, candidate.title, files, aliases)) continue;
     if (/\p{L}{2}/u.test(plain) && !names.has(key(plain)) &&
         !/^(?:BD|WEB|DVD|\d+p|x26[45])$/i.test(plain)) return mismatch(6);
   }
