@@ -1,4 +1,4 @@
-import { unnumberedRegistryTarget, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
+import { unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {verifyParked,checkParkedChain} from './stall-observation.mjs';
@@ -253,8 +253,11 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       await planSeasonPartition({ input: planInput, allFiles: prepared.files, related, aliases, offlineLookup }) : null);
   if (seasonPartition?.state === 'held') return inspectionResult(seasonPartition);
   if ((requireSeasonPartition || partitionTitleHint) && !seasonPartition) return held('preflight_mapping_changed');
+  const namedSingle = requiresRegistered && registeredConjunction(detail, related, candidate.title, plannedFiles, aliases, true);
   const mapped = requiresRegistered
-    ? await planRegisteredCandidate({ request: { ...request, episodeIds }, detail, prepared, readRegisteredIdentity, regularPack })
+    ? await planRegisteredCandidate({ request: { ...request, episodeIds }, detail, prepared, regularPack,
+      readRegisteredIdentity: namedSingle && readRegisteredIdentity
+        ? input => readRegisteredIdentity({...input,fresh:true}) : readRegisteredIdentity })
     : shortTarget ? planSingleLetterEpisode(shortTarget, prepared.files) :
     seasonPartition ?? await planWithStandaloneSpecialPrediction(planInput, offlineLookup);
   if (requiresRegistered && !mapped) return held('provider_unavailable');

@@ -1,4 +1,4 @@
-import { unnumberedRegistryTarget, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
+import { unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
 import {absoluteFolderLabel,continuationHint,continuousHint,planContinuous} from './continuous-cour.mjs';
@@ -322,6 +322,15 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   const probeId=unnumbered && registeredScope.episodeIds.includes(unnumbered) &&
     (candidate.targetEpisodeId===undefined || candidate.targetEpisodeId===unnumbered) ? unnumbered : undefined;
   if(probeId) regularPack=true;
+  const namedSingle = canProbeRegularPack && !regularPack && !matchRegistered && verifiedIdentity &&
+    !packExtras?.length && !partitionHold && !partitionTitleHint && !plannedPartition &&
+    !bonus.bonusFiles?.length && !bonus.skippedBonuses?.length &&
+    relatedResult?.state==='related_title_clear' && plan.state==='planned_targets' &&
+    plan.episodeIds.length===1 && prepared.files.length===1 &&
+    registeredConjunction(detail,related,candidate.title,plan.plannedFiles,aliases,true);
+  if(namedSingle && (!registeredScope.episodeIds.includes(plan.episodeIds[0]) ||
+      candidate.targetEpisodeId!==undefined && candidate.targetEpisodeId!==plan.episodeIds[0]))
+    return held('file_plan_mismatch');
   const regularResidual = canProbeRegularPack && !canSearchRegisteredPack(request, detail) &&
     (!unnumbered || probeId!==undefined) &&
     verifiedIdentity && related?.state === 'related_titles' && registeredScope.episodeIds.length === 1 &&
@@ -335,17 +344,17 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     prepared.files.filter(file=>torrentFileKind(file.name)==='video').length===1 &&
     detail.episodes.some(e=>e.id===plan.episodeIds[0] && e.type==='Episode' && !e.editionAlias) &&
     (!relatedResult || relatedResult.state==='related_title_clear') && typeof readRegisteredIdentity==='function';
-  if (singleRegular && requireRegistered && exactEpisodeIds.length===1) regularPack=true;
+  if (singleRegular && (namedSingle || requireRegistered && exactEpisodeIds.length===1)) regularPack=true;
   const canUseRegisteredPlan = regularPack || matchRegistered && (canSearchRegisteredSingle(request) ||
     prepared.files.filter(file => torrentFileKind(file.name) === 'video').length > 1);
   const registration = canUseRegisteredPlan && registeredScope.episodeIds.length && !bonus.bonusFiles?.length &&
-    (requireRegistered || regularResidual || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
+    (requireRegistered || namedSingle || regularResidual || plan.state !== 'planned_targets' || !verifiedIdentity || sharedExtraName ||
       shortWorkSeasonCoordinateFiles(detail, plan.plannedFiles ?? [], candidate.title).length > 0 ||
       relatedResult && relatedResult.state !== 'related_title_clear')
     ? await planRegisteredCandidate({ request: registeredScope, detail, prepared, readRegisteredIdentity,
-      targetEpisodeId: probeId ?? (hasBroadMatch ? undefined : candidate.targetEpisodeId), regularPack }) : null;
+      targetEpisodeId: namedSingle ? plan.episodeIds[0] : probeId ?? (hasBroadMatch ? undefined : candidate.targetEpisodeId), regularPack }) : null;
   const registrationUnavailable = registration?.state === 'held' && registration.reason === 'provider_unavailable';
-  if (registration?.state === 'held' && (!registrationUnavailable || requireRegistered ||
+  if (registration?.state === 'held' && (!registrationUnavailable || requireRegistered || namedSingle ||
       regularResidual || plan.state !== 'planned_targets' ||
       relatedResult && relatedResult.state !== 'related_title_clear')) {
     return held(registration.reason);

@@ -1450,13 +1450,19 @@ for(const scenario of ['reverse','colon','symbol','word','ordinary','late-rival'
  });
 }
 
-for (const scenario of ['full','reopened','lost','changed','wrong-episode','rival','no-crc','suffix','special','unverified','owned','late-rival','submit-rival','late-number','other-plan','busy','two-crcs','contradiction','missing-detail','incomplete','withdrawn','opposite','unpinned']) {
-  test('exact single registration within a season: '+scenario,async t=>{
+for (const alternate of [false,true]) {
+ for (const scenario of ['full','reopened','lost','changed','wrong-episode','rival','no-crc','suffix','special','unverified','owned','late-rival','submit-rival','late-number','other-plan','busy','two-crcs','contradiction','missing-detail','incomplete','withdrawn','opposite','unpinned',
+    ...(alternate?['nf',...['S02P01','Season Two','Second Season','SP01','2x02','02x02','Movie','OAV','PV01','02×02'].flatMap(tag=>['caption:'+tag,'member:'+tag]),'tag-season','tag-ova','file-season','file-short','tag-control','absent-format','late-format','group-coordinate','file-coordinate','wrong-season','plural','no-full','untrusted','late-alias','late-loss','late-switch']:[])]) {
+  test((alternate?'conjunction subtitle':'exact single registration')+' within a season: '+scenario,async t=>{
     const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
-    const series='Sky Legend', ids=[1001,1002], id=1001;
-    const name=series+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
+    const series=alternate?'Sky Legend: Blue & Red':'Sky Legend', ids=[1001,1002], id=1001;
+    const stem=alternate?'Blue and Red'+(scenario==='plural'?'s':''):series;
+    const name=(scenario.startsWith('member:')?'['+scenario.slice(7)+'] ':{ 'file-coordinate':'[S01E03] ', 'file-season':'[Season 2] ', 'file-short':'[S02] ' }[scenario]??'')+stem+(scenario==='suffix'?' Returns':scenario==='special'?' OVA':'')+
+      (alternate?scenario==='nf'?' S01E01 1080p NF WEB-DL DUAL AAC2.0 H.264':' S01E01 1080p AMZN WEB-DL':'')+
       (scenario==='no-crc'?'':scenario==='two-crcs'?' [AAAAABCD] [1234ABCD]':' [1234ABCD]')+'.mkv';
-    const title=series+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+' [1080p WEB-DL]';
+    const title=(alternate?(scenario.startsWith('caption:')?'['+scenario.slice(8)+'] ':{'group-coordinate':'[S01E03] ','wrong-season':'[S02] ','tag-season':'[Season 2] ','tag-ova':'[OVA] ','tag-control':'[GroupV2] '}[scenario]??'[Group] '):'')+stem+(scenario==='opposite'?' S01E01 [S02] [1080p WEB-DL]':scenario==='unpinned'?' - 01 [1080p WEB-DL]':scenario==='wrong-episode'?' S01E02':' S01E01')+
+      (alternate?(scenario==='nf'?' 1080p NF WEB-DL DUAL AAC2.0 H.264':' 1080p AMZN WEB-DL DUAL DDP2.0 H.264')+(scenario==='no-full'?'':' ('+
+        (scenario==='untrusted'?'Lost Legend: Blue & Red':series)+', Dual-Audio, Multi-Subs)'):' [1080p WEB-DL]');
     const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:false,
       exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
     x.state.clock=Date.UTC(2026,11,28);
@@ -1464,6 +1470,7 @@ for (const scenario of ['full','reopened','lost','changed','wrong-episode','riva
       page:1,nextPage:null,total:2,title:series,endDate:'2023-04-01',airDate:'2023-01-01',episodeCount:2,
       episodes:ids.map((id,i)=>({id,number:i+1,type:'Episode',title:'Lesson',airDate:'2023-02-10'}))};
     const request={id:x.requestId,title:series,anidbId:42,episodeIds:ids,status:'held',kind:'series',monitorFuture:false};
+    if(scenario==='absent-format')delete detail.format;
     const candidate=scenario==='other-plan'?{...x.candidate,targetEpisodeId:1002}:x.candidate, reads=[];
     let rival=scenario==='rival', proof=scenario==='busy'?{state:'held',reason:'provider_unavailable'}:scenario==='unverified'?null:'A'.repeat(32);
     const opts={readRequest:()=>request,loadDetail:async()=>detail,releaseQueries:async()=>[series],
@@ -1475,7 +1482,7 @@ for (const scenario of ['full','reopened','lost','changed','wrong-episode','riva
       }};
     const preview=await previewRequestCandidate({...opts,requestId:request.id,candidate,
       verifiedAvailableEpisodeIds:scenario==='owned'?[id]:[],prepare:async()=>x.prepared});
-    if(!['full','reopened','lost','changed','late-rival','late-number','submit-rival','missing-detail','incomplete','withdrawn'].includes(scenario)){
+    if(!['full','reopened','lost','changed','late-rival','late-number','submit-rival','missing-detail','incomplete','withdrawn','late-alias','late-loss','late-switch','nf','tag-control','late-format'].includes(scenario)){
       assert.equal(preview.state,'held');
       assert.ok(reads.length<=1);
       if (scenario==='owned') assert.deepEqual(reads,[]);
@@ -1508,9 +1515,17 @@ for (const scenario of ['full','reopened','lost','changed','wrong-episode','riva
     if(scenario==='missing-detail')opts.loadDetail=undefined;
     if(scenario==='incomplete')detail.complete=false;
     if(scenario==='withdrawn')opts.inspectCorrespondence=async()=>({state:'contradicted'});
-    const hold=rival||['late-number','missing-detail','incomplete','withdrawn'].includes(scenario);
+    if(scenario==='late-format')delete detail.format;
+    if(scenario==='late-alias'){
+      detail.title='Sky Legend: Yellow & Gold';
+      opts.releaseQueries=async()=>[detail.title];
+    }
+    if(scenario==='late-loss')proof=null;
+    if(scenario==='late-switch')proof='C'.repeat(32);
+    const hold=rival||['late-number','missing-detail','incomplete','withdrawn','late-alias','late-loss','late-switch','late-format'].includes(scenario);
     const start=await x.start(opts);
     assert.equal(start.state,hold?'held':'start_unknown');
     assert.equal(x.state.starts,hold?0:1);
   });
+ }
 }

@@ -121,6 +121,9 @@ export async function startStoppedCandidate(options) {
   let checkRecoveredCoordinates;
   const captionLabel=ledger.captionedRelease?.(attemptId);
   if(captionLabel && (!readRelatedTitles||!loadDetail||!selection||(!offlineLookup&&!releaseQueries?.aliases)))return held('provider_unavailable');
+  if (!readRelatedTitles && !ledger.getStart?.(attemptId) && plannedFiles[0]?.registeredEd2k &&
+      registeredConjunction(null,null,ledger.readAttemptReleaseTitle?.(attemptId),plannedFiles,[],true)===false)
+    return held('related_title_unavailable');
   if (readRelatedTitles) {
     let related;
     try { related = await readRelatedTitles({ anidbId: request.anidbId }); }
@@ -149,6 +152,9 @@ export async function startStoppedCandidate(options) {
     }
     if (registered && firstStart && request.kind==='series' &&
         registeredConjunction(detail, related, releaseTitle, plannedFiles, requestedAliases)===false) return held('release_title_mismatch');
+    if (registered && firstStart && request.kind==='series' &&
+        registeredConjunction(detail, related, releaseTitle, plannedFiles, requestedAliases, true))
+      requireFreshRegistration=true;
     if(captionLabel && firstStart){
       const hint=continuationHint(request,detail,requestedAliases,captionLabel) ?? continuousHint(request,detail,requestedAliases,captionLabel);
       const plan=hint ? await planContinuous({hint,request:{...request,episodeIds:attempt.episodeIds},detail,
