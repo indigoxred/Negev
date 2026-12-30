@@ -47,8 +47,15 @@ export function advertisedSingle(value) {
 export function fractionalEpisode(value) {
   if(typeof value!=='string')return null;
   const text=value.replace(/[！-～]/gu,c=>c.normalize('NFKC'));
-  const match=/(?:^|[ ./_\[(–-])(?:(?:S\d{1,3}[ ._-]*)?E(?:p(?:isode)?)?[ ._-]*|\d{1,2}[x×]|第|[-–]\s+)(\d{1,4}(?:[.,]\d+|[¼½¾⅐-⅞]))(?:v\d+)?(?=$|[ ./_~+\-–\[\]()]|話)/iu.exec(text);
-  return match ? {kind:'fractional',coordinate:match[1]} : null;
+  // Any decimal tail blocks the integer, irrespective of trailing text.
+  // Only a complete, recognizable technical tag after a dot may intervene.
+  const numeric=/(?:^|[ ./_\[(–-])(?:(?:S\d{1,3}[ ._-]*)?E(?:p(?:isode)?)?[ ._-]*|\d{1,2}[x×]|第|[-–]\s+)(\d{1,4})([.,]\d+|[¼½¾⅐-⅞])/giu;
+  const technical=/^\.(?:(?:360|480|576|720|1080|1440|2160|4320)[pi]?|(?:8|10|12|16)[ -]?bit|\d{3,5}[x×]\d{3,5}|(?:19|20)\d{2})(?=$|[ ._\-\[\]()])/iu;
+  for(const match of text.matchAll(numeric)){
+    const tail=text.slice(match.index+match[0].length-match[2].length);
+    if(!technical.test(tail))return {kind:'fractional',coordinate:match[1]+match[2]};
+  }
+  return null;
 }
 
 export function releaseCoverageHint(title = '') {
