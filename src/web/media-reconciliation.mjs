@@ -14,8 +14,8 @@ export function classifyMedia({anidbId,episode:e,review,present,request,register
   if(e.airDate>asOf)return 'future';
   if(/\b(recap|summary (?:episode|\d+)|recapitulation)\b/i.test(e.title??''))return 'recap';
   if(/^(?:unaired|cancelled|unaired episode)$/i.test(e.title??''))return 'unaired';
-  if(request?.registration)return 'registration';
-  if(request?.processing)return 'processing';
+  if(!request?.nativeWait && request?.registration)return 'registration';
+  if(!request?.nativeWait && request?.processing)return 'processing';
   if(review?.state==='absent')return 'withdrawn';
   if(edition||companion)return 'edition';
   if(registered?.coverage?.partial)return 'partial';
@@ -23,6 +23,7 @@ export function classifyMedia({anidbId,episode:e,review,present,request,register
   if(registered?.provisional&&!registered.linked)return 'provisional';
   if(registered?.parts>0)return 'unverified';
   if(registered)return 'registered';
+  if(request?.nativeWait)return 'registration';
   if(observed?.state==='checking'||observed?.priority)return 'checking';
   if(request?.scanning)return 'checking';
   if(request?.searching)return 'search';

@@ -1,3 +1,4 @@
+import {currentNativeDeliverySql} from './request-check-scope.mjs';
 import { decodePackComparison } from '../acquisition/pack-comparison.mjs';
 import { readManualRecovery } from './manual-recovery.mjs';
 import { pendingRecognitionSql, unreconciledAttemptSql } from '../acquisition/recognition-release-sql.mjs';
@@ -85,14 +86,10 @@ export function openRequestProgress(dbPath, { now = Date.now,
   // A member can be waiting on a completed selection owned elsewhere. Share
   // only the wait, and only while every outstanding target is still covered.
   const pendingLibrary = native && db.prepare(`
-    SELECT COUNT(*)>0 AND COUNT(*)=COUNT(n.attempt_id) AS waiting
+    SELECT COUNT(*)>0 AND COUNT(*)=SUM(${currentNativeDeliverySql}) AS waiting
     FROM request_targets rt JOIN targets t ON t.id=rt.target_id
     LEFT JOIN acquisition_target_claims c ON c.anidb_id=t.anidb_id
       AND c.episode_id=t.episode_id AND c.active=1
-    LEFT JOIN native_completions n ON n.attempt_id=c.attempt_id
-      AND NOT EXISTS(SELECT 1 FROM acquisition_rejections j WHERE j.attempt_id=c.attempt_id)
-      AND NOT EXISTS(SELECT 1 FROM acquisition_releases x WHERE x.attempt_id=c.attempt_id)
-      AND NOT EXISTS(SELECT 1 FROM acquisition_retirements r WHERE r.attempt_id=c.attempt_id)
     WHERE rt.request_id=? AND t.episode_id NOT IN (SELECT value FROM json_each(?))`);
   const attempts = db.prepare(`WITH active_attempts AS (
     SELECT a.id AS attempt_id,a.status,
@@ -294,11 +291,12 @@ export function openRequestProgress(dbPath, { now = Date.now,
         ${publish && pureMode ? `EXISTS(SELECT 1 FROM json_each(h.manifest_json,
           '$.files['||coalesce(p.file_index,0)||'].episodeIds') WHERE value=ep
           AND (p.file_index IS NOT NULL OR json_array_length(h.manifest_json,'$.files')=1))` : '0'} exact_file,
-        j.attempt_id rejected
+        j.attempt_id rejected,
+        ${native ? currentNativeDeliverySql : '0'} native_wait
         FROM selected JOIN requests r ON r.id=req AND r.cancelled_ms IS NULL
-        LEFT JOIN acquisition_target_claims t ON t.anidb_id=r.anidb_id AND t.episode_id=ep AND t.active=1
+        LEFT JOIN acquisition_target_claims c ON c.anidb_id=r.anidb_id AND c.episode_id=ep AND c.active=1
         LEFT JOIN acquisition_attempts a ON a.id=COALESCE(
-          (SELECT own.id FROM acquisition_attempts own WHERE own.id=t.attempt_id AND own.request_id=r.id),
+          (SELECT own.id FROM acquisition_attempts own WHERE own.id=c.attempt_id AND own.request_id=r.id),
           ${sharedAttempt('r.id','ep')})
         LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
         LEFT JOIN ${handoffTable} h ON h.attempt_id=a.id
@@ -320,7 +318,7 @@ export function openRequestProgress(dbPath, { now = Date.now,
         if (row.rejected || row.publication==='held' && row.due===null) state='review_needed';
         else if (row.publication==='held' && row.held==='extra_identity_unavailable' &&
             row.detail==='registry_no_matching_digest' && row.exact_file) state='import_identity_waiting';
-        else if (row.handoff==='download_complete') state='identifying';
+        else if (row.native_wait || row.handoff==='download_complete') state='identifying';
         else if (row.handoff==='published_observed') {
           // Historical publication is not a new claim on a missing episode.
           const stage = published.get(row.req+':'+row.ep);

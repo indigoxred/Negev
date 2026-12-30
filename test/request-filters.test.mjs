@@ -62,7 +62,8 @@ test('identification is outstanding until verified and is not a replacement oppo
     const item={status:'held',monitorFuture:true,progress:{state,reviewRequired:state==='identification_review',
       targetCount:11,publicAvailability:'verified_recently',publicVerifiedTargets:1}};
     for(const stage of ['processing','pending'])assert.ok(matchesRequest(item,{stage}));
-    for(const stage of ['selection','ready','registration'])assert.equal(matchesRequest(item,{stage}),false);
+    assert.equal(matchesRequest(item,{stage:'registration'}),state!=='import_unverified');
+    for(const stage of ['selection','ready'])assert.equal(matchesRequest(item,{stage}),false);
     assert.equal(matchesRequest(item,{stage:'attention'}),state==='identification_review');
   }
 });

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { openRequestLedger } from '../src/requests/request-ledger.mjs';
 import { openAcquisitionLedger } from '../src/acquisition/acquisition-ledger.mjs';
 
-async function fixture(t) {
+async function fixture(t,mixed=false) {
   const dir=await mkdtemp(join(tmpdir(),'delivery-context-'));
   const path=join(dir,'test.sqlite');
   const requests=openRequestLedger(path);
@@ -16,7 +16,7 @@ async function fixture(t) {
   t.after(async()=>{db.close();ledger.close();requests.close();await rm(dir,{recursive:true,force:true});});
   const episodeIds=[1001,1002],hash='1'.repeat(40);
   const {requestId}=requests.submit({requesterId:1,requestKey:'example-intent',nowMs:100,
-    intent:{state:'ready',anidbId:51,title:'Example',kind:'series',episodeIds,monitorFuture:false}});
+    intent:{state:'ready',anidbId:51,title:'Example',kind:'series',episodeIds:mixed?[...episodeIds,1003]:episodeIds,monitorFuture:false}});
   const candidate={indexerId:7,guid:'fiction',title:'Example [Batch]'};
   const {attemptId}=ledger.reserve({requestId,candidate,episodeIds,nowMs:110});
   ledger.bindPreparedTorrent({attemptId,candidate,hash,nowMs:111});
@@ -181,4 +181,55 @@ test('ordinary provisional cycle uses only available title evidence after startu
     assert.equal(posts[0].files.length,2);
     assert.deepEqual(service.getObservedShokoFileIds({anidbId:51,episodeId:1001}),[]);
   }finally{await service.close();}
+});
+
+import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
+import {openRequestProgress} from '../src/requests/request-progress.mjs';
+import {readManualRecovery} from '../src/requests/manual-recovery.mjs';
+import {readRequests} from '../src/web/reconciliation-evidence.mjs';
+import {classifyMedia} from '../src/web/media-reconciliation.mjs';
+import {matchesRequest} from '../src/web/public/request-match.mjs';
+
+for(const reason of ['no_safe_release','awaiting_availability_evidence'])
+test('native delivery stays separate from a sibling '+reason,async t=>{
+ let view;t.after(()=>view?.close());
+ const x=await fixture(t,true);
+ const queue=openAcquisitionRequestQueue(x.path);
+ const claim=queue.claimNext({nowMs:200});
+ assert.equal(claim.requestId,x.requestId);
+ queue.recordResult({requestId:x.requestId,pass:claim.pass,state:'held',reason,checkedMs:210,nextCandidateOffset:0});
+ queue.close();
+ x.finish();x.reopen();
+ view=openRequestProgress(x.path,{native:true,now:()=>250});
+ const projected=view.episodeStates([1001,1002,1003].map(episodeId=>({requestId:x.requestId,episodeId})));
+ const rows=()=>readRequests(x.db,true).requests;
+ const category=(request,present=false)=>classifyMedia({request,present,anidbId:51,episode:{airDate:'2020-01-01'},asOf:'2026-01-01'});
+ for(const id of [1001,1002]){
+  assert.equal(projected.get(id).state,'identifying');
+  const [row]=rows().get('51:'+id);
+  assert.equal(category(row),'registration');
+  assert.equal(category(row,true),'verified');
+  assert.equal(classifyMedia({request:row,anidbId:51,episode:{airDate:'2020-01-01'},
+    registered:{linked:true},asOf:'2026-01-01'}),'registered');
+  assert.ok(!row.scanning&&!row.searching&&!row.retry);
+ }
+ assert.equal(category(rows().get('51:1003')[0]),reason==='no_safe_release'?'search':'gap');
+ assert.deepEqual(readManualRecovery(x.db,x.requestId,250).eligible,[1003]);
+ const progress=view.read(x.requestId);
+ assert.equal(matchesRequest({progress,status:'held'},{stage:'registration'}),true);
+ const other=openRequestLedger(x.path);
+ const second=other.submit({requesterId:2,requestKey:'other-member',nowMs:235,
+   intent:{state:'ready',anidbId:51,title:'Example',kind:'series',episodeIds:[1001,1002],monitorFuture:false}});
+ other.close();
+ const shared=rows().get('51:1001').find(r=>r.request===second.requestId);
+ assert.equal(shared.attempt,null);
+ assert.equal(category(shared),'registration');
+ assert.deepEqual(view.episodeStates([{requestId:second.requestId,episodeId:1001}]).get(1001),
+   {requestId:second.requestId,state:'identifying'});
+ x.db.exec('UPDATE acquisition_target_claims SET active=0 WHERE episode_id=1001');
+ assert.notEqual(category(rows().get('51:1001')[0]),'registration');
+ x.db.exec("INSERT INTO acquisition_rejections SELECT id,torrent_hash,'file_wrong_identity',251 FROM acquisition_attempts");
+ assert.notEqual(category(rows().get('51:1002')[0]),'registration');
+ x.db.exec('UPDATE requests SET cancelled_ms=255');
+ assert.equal(rows().size,0);
 });

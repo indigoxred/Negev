@@ -14,10 +14,10 @@ export function matchesRequest(item,filter){
     case 'cancelled':return cancelled;
     case 'ready':return !cancelled&&ready;
     case 'selection':return !cancelled&&requestNeedsReleaseChoice(item);
-    case 'registration':return !cancelled&&p.state==='import_identity_waiting';
+    case 'registration':return !cancelled&&!ready&&(p.awaitingLibrary===true||['import_identity_waiting','identifying','identification_review'].includes(p.state));
     case 'attention':return !cancelled&&!ready&&(p.reviewRequired||needsProgressReview(p));
     case 'downloading':return !cancelled&&p.transfer?.transferState==='active';
-    case 'processing':return !cancelled&&!ready&&(/private|import|identif|identity/.test(p.state)||p.completionChecking);
+    case 'processing':return !cancelled&&!ready&&(/private|import|identif|identity/.test(p.state)||p.completionChecking||p.awaitingLibrary===true);
     case 'pending':return requestHasPendingAcquisition(item);
     default:return true;
   }
