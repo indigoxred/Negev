@@ -141,6 +141,7 @@ test('ordinary provisional cycle uses only available title evidence after startu
     cold==='saved'?gzipSync('51|1|x-jat|Example\n'):'bad');
 
   const service=await createUserService({dataDir,dbPath:x.path,shokoBaseUrl:'http://shoko.invalid:8111',
+    prowlarr:{baseUrl:'http://prowlarr.invalid:9696/',apiKey:'synthetic',indexerIds:[3]},
     shokoApiKey:'placeholder',sessionKey:randomBytes(32),shokoImportRoot:tmpdir(),shokoImportFolderId:1,
     acquisition:{shokoProviderId:'11111111-2222-4333-8444-555555555555'},
     anidbTitleDump:true,publicOrigin:origin,secureCookies:false,now,
@@ -173,6 +174,9 @@ test('ordinary provisional cycle uses only available title evidence after startu
       if(cold==='missing'||cold==='corrupt'){assert.equal(posts.length,0);return;}
       assert.equal(posts.length,elapsed===1800000?2:1);
     }
+    const notes=x.db.prepare("SELECT outcome, details_json FROM acquisition_candidate_decisions WHERE request_id=? AND stage='identity' ORDER BY id").all(x.requestId);
+    assert.deepEqual(notes.map(row=>row.outcome),['context_indeterminate','context_accepted']);
+    assert.deepEqual(notes.map(row=>JSON.parse(row.details_json).slice(0,2)),[[x.attemptId,0],[x.attemptId,202]]);
     clock+=1800000;
     x.db.prepare('UPDATE users SET disabled=1 WHERE id=?').run(owner.id);
     assert.equal((await service.tickShokoProvisional()).state,'recorded_file');

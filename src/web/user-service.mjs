@@ -1739,7 +1739,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                 (!acquisitionAllowedAnidbIds || acquisitionAllowedAnidbIds.includes(animeId)) &&
                 accounts.getActiveUser({userId:request.requesterId})?.id===request.requesterId;
             },
-            admit:operation=>metadata.run(operation),fetchImpl,contextSent});
+            admit:operation=>metadata.run(operation),fetchImpl,contextSent,
+            reportContext:row=>candidateChecks?.recordDecision(row)});
         }
         return includeObservation ? receipt : saved;
       })());
