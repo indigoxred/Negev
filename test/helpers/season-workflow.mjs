@@ -33,10 +33,11 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{native=false,title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
+export async function fixture(t,{native=false,nativeRecovery,title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
-  const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=openAcquisitionLedger(dbPath);
+  const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:nativeRecovery?.(root,()=>clock)});
+  const dbPath=path.join(root,'db.sqlite');const cleanups=[];let requests=openRequestLedger(dbPath),acquisitions=open();
   const available=new Set(owned.map(n=>1000+n));
   t.after(async()=>{for(const fn of cleanups)fn();acquisitions.close();requests.close();await rm(root,{recursive:true,force:true});});
   const offlineLookup=async({filename})=>{
@@ -158,7 +159,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     readPublicCoverage: async request => ({ availableEpisodeIds: request.episodeIds.filter(id => available.has(id)), uncertainEpisodeIds: [] }) });
   let stages=createStages(), selection=createSelection();
   return {restart:()=>{qualityInspectionRetry.close();qualityInspectionRetry=openQualityInspectionRetry(dbPath);stages=createStages()},
-    reopen:(upgrade=false)=>{if(upgrade) legacySeasonPacks=false;qualityInspectionRetry.close();acquisitions.close();requests.close();requests=openRequestLedger(dbPath,{independentExtraRequests:upgrade});acquisitions=openAcquisitionLedger(dbPath);qualityInspectionRetry=openQualityInspectionRetry(dbPath);discovery=createDiscovery();stages=createStages();selection=createSelection()},
+    reopen:(upgrade=false)=>{if(upgrade) legacySeasonPacks=false;qualityInspectionRetry.close();acquisitions.close();requests.close();requests=openRequestLedger(dbPath,{independentExtraRequests:upgrade});acquisitions=open();qualityInspectionRetry=openQualityInspectionRetry(dbPath);discovery=createDiscovery();stages=createStages();selection=createSelection()},
     get requests(){return requests},get acquisitions(){return acquisitions},available,added,started,startPriorities,inspected,previews,records,detail,root,dbPath,qbitFetch,metadataPages,setClock:value=>{clock=value},cleanup:fn=>cleanups.push(fn),finishDownload:()=>{phase=native?'stoppedUP':'uploading'},runCompletion:attemptId=>stages.processCompletion({attemptId,qbittorrent:{baseUrl:'http://qb:8080/',sessionId:'syntheticSID'},fetchImpl:qbitFetch}),requestId:saved.requestId,group,
     runStart:(attemptId,fetchImpl=qbitFetch)=>stages.processStart({attemptId,qbittorrent:{baseUrl:"http://qb:8080/",sessionId:"syntheticSID"},fetchImpl}),
     get selection(){return selection},

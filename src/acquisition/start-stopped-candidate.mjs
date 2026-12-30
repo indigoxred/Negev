@@ -23,6 +23,7 @@ import { observeStoppedManifest } from './observe-stopped-manifest.mjs';
 import { evaluateStagingMountIsolation } from './staging-mount-isolation.mjs';
 import { matchesStagingSavePath } from './staging-save-path.mjs';
 import { confirmMissingTargets } from './confirm-missing-targets.mjs';
+import { recheckRegisteredFile } from './registered-single-release.mjs';
 import { confirmReplacementDownloader } from './confirm-replacement-downloader.mjs';
 import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
@@ -44,7 +45,7 @@ export async function startStoppedCandidate(options) {
   ledger, attemptId, expected, hostPath, inspectMounts, realpathImpl, authorizeRequest,
   verifyStagingRoot, saveRoot,
   baseUrl, sessionId, readRequest, readEvidence, readPublicCoverage, publicLibraryIds,
-  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence,
+  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence, readRegisteredIdentity,
   retireSatisfiedPack, legacyCopy = false,
   now = Date.now, fetchImpl = fetch, renewQbittorrent, timeoutMs = 10_000,
 } = options;
@@ -91,6 +92,7 @@ export async function startStoppedCandidate(options) {
   const plannedFiles = ledger.getFilePlan(attemptId);
   if (!plannedFiles) return held('file_plan_missing');
   if (plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
+  let requireFreshRegistration = !ledger.getStart?.(attemptId) && ledger.isNativeSuccessor?.(attemptId);
   let singleLetterFile;
   let selection = ledger.getTorrentSelection?.(attemptId);
   let bonusSelectionChanged = false;
@@ -421,6 +423,10 @@ export async function startStoppedCandidate(options) {
       torrentHash: attempt.torrentHash, files: plannedFiles }).catch(() => null);
     if (identity?.state === 'contradicted') return held('file_wrong_identity');
     if (identity?.state === 'unavailable') return held('provider_unavailable');
+  }
+  if(requireFreshRegistration){
+    const heldIdentity=await recheckRegisteredFile(request,plannedFiles,readRegisteredIdentity);
+    if(heldIdentity)return heldIdentity;
   }
   const checked = await confirmMissingTargets({ request,
     episodeIds: attempt.episodeIds, readEvidence, publicLibraryIds, safetyPhase:3,

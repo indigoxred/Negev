@@ -228,6 +228,13 @@ test('acquisition opt-in requires guarded providers and portable staging paths',
     NEGEV_ACQUISITION_RUNTIME: '1' };
   const parsed = parseUserServerConfig(configured);
   assert.equal(parsed.acquisitionRuntime, true);
+  assert.equal(parsed.nativeRecovery,undefined);
+  const recovery=JSON.stringify({instance:'a'.repeat(32),actorId:1,requestId:2,attemptId:3,episodeId:4,
+    originalHash:'b'.repeat(40),approvalKey:Buffer.alloc(32,3).toString('base64url'),witnessKey:Buffer.alloc(32,4).toString('base64url')});
+  assert.throws(()=>parseUserServerConfig({...valid,NEGEV_NATIVE_RECOVERY:recovery}));
+  assert.throws(()=>parseUserServerConfig({...configured,NEGEV_NATIVE_RECOVERY:'{}'}));
+  const source=parseUserServerConfig({...configured,NEGEV_NATIVE_RECOVERY:recovery}).nativeRecovery;
+  assert.equal(source.readSnapshot({requestId:2,attemptId:3,episodeId:4}),null);
   // Each unmet acquisition requirement names the setting to fix.
   for (const [change, message] of [
     [{ NEGEV_SHOKO_EVENTS: undefined }, /NEGEV_SHOKO_EVENTS=1 is required/],

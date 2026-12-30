@@ -266,7 +266,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
         stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
         verifyStagingRoot, realpathImpl,
         readEvidence, readPublicCoverage, publicLibraryIds: publicLibraryIds(request.kind),
-        readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries, offlineLookup, inspectCorrespondence,
+        readRelatedTitles: relatedTitleReader, loadDetail, releaseQueries, offlineLookup, inspectCorrespondence, readRegisteredIdentity,
         readVideoExtensions, readBonusOwnership: selectedBonusOwnership(relatedExtras, request.anidbId),
         fetchImpl, renewQbittorrent, now });
     },

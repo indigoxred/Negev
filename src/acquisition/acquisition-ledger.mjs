@@ -453,15 +453,17 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
   const recordPublishedReplacement = db.prepare(`INSERT INTO acquisition_published_claim_replacements
     VALUES (?,?,?,?)`);
   let completedClaim;
-  // No runtime authority is installed. An activation must supply two independent
+  // Disabled by default. An activation must supply two independent
   // synchronous snapshots, never a flag or a value from a release candidate.
   function nativeReplacement(id, anime, episode, owner, at, successorId) {
     if (!nativeRecovery) return null;
     try {
       const before = nativeRecovery.now();
       const scope = {attemptId:id, anidbId:anime, episodeId:episode, requestId:owner};
-      const grant = nativeRecovery.readApproval({...scope});
-      const proof = nativeRecovery.readDisposition({...scope});
+      const snapshot=nativeRecovery.readSnapshot?.({...scope});
+      if(nativeRecovery.readSnapshot && !snapshot)return null;
+      const grant = snapshot ? snapshot.grant : nativeRecovery.readApproval({...scope});
+      const proof = snapshot ? snapshot.disposition : nativeRecovery.readDisposition({...scope});
       const time=nativeRecovery.now();
       if (!validTime(before) || before>time || !validTime(time) || (at !== undefined && (at>time || time-at>1000)) ||
           !grant || !proof || Object.entries(scope).some(([key,value]) => grant[key] !== value || proof[key] !== value) ||
@@ -501,7 +503,8 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       const misses = db.prepare('SELECT * FROM native_search_misses WHERE attempt_id=? LIMIT 101').all(id);
       // Successful identification clears advisory misses. Only a complete,
       // independently attested pre-recovery receipt can replace that join.
-      const archive=misses.length ? null : nativeRecovery.readDeliveryReceipt?.({...scope});
+      const archive=snapshot ? snapshot.archive : misses.length ? null : nativeRecovery.readDeliveryReceipt?.({...scope});
+      if(snapshot && misses.length)return null;
       if (!misses.length && (archive?.state!=='verified_delivery' || archive.originalHash!==origin.torrent_hash ||
           archive.requestId!==owner || archive.anidbId!==anime || archive.attemptId!==id ||
           !validTime(archive.capturedMs) || archive.capturedMs<origin.completed_ms ||
@@ -1122,9 +1125,34 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
     discoveryScope(requestId,ids,ms) {
       const request=requestRow.get(requestId);
       const owned=[], recoveryRows=new Map(), attempts=new Set();
+      const successors=hasTable('native_claim_successors') &&
+        db.prepare('SELECT * FROM native_claim_successors WHERE attempt_id=?');
+      let correction;
       for(const id of ids){
         const aid=busyTarget.get(request.anidb_id,id)?.attempt_id;
-        if(!aid || !stalls.live(aid) || replacementClaim(aid,request.anidb_id,id,requestId))continue;
+        if(!aid)continue;
+        if(!stalls.live(aid)){
+          // A stopped Add may have been interrupted after reservation.
+          // Keep the exact registry lookup on resume, never authorize a
+          // different owner or consume a renewal during discovery.
+          const link=successors && successors.get(aid);
+          if(link){
+            const row=findAttempt.get(aid);
+            const fresh=row?.status==='reserved' && row.request_id===requestId &&
+              link.episode_id===id && nativeReplacement(link.original_id,request.anidb_id,id,requestId,ms,aid);
+            if(fresh && fresh.approved_hash===row.expected_hash &&
+                [fresh.digest,fresh.priorDigest].includes(link.approval_digest) &&
+                JSON.stringify(planRows.all(aid).map(readPlanFile))===fresh.plan)
+              correction={episodeId:id,hash:fresh.approved_hash};
+            else owned.push(id);
+          }
+          continue;
+        }
+        const prior=replacementClaim(aid,request.anidb_id,id,requestId);
+        if(prior){
+          if(prior.digest)correction={episodeId:id,hash:prior.approved_hash};
+          continue;
+        }
         attempts.add(aid);
         const row=stalls.eligible(aid,ms);
         if(row?.requestId===requestId && row.episodeIds.every(target=>ids.includes(target))){
@@ -1136,7 +1164,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       const recovery=[...recoveryRows.values()].sort((a,b)=>a.first_ms-b.first_ms)[0]??null;
       const allCompleted = !recovery && owned.length===ids.length && attempts.size>0 &&
         [...attempts].every(id=>nativeDone.get(id));
-      return {owned:owned.filter(id=>!recovery?.episodeIds.includes(id)),recovery,
+      return {owned:owned.filter(id=>!recovery?.episodeIds.includes(id)),recovery,...(correction?{correction}:{}),
         ...(allCompleted?{allCompleted:true}:{})};
     },
     operations:ops,
@@ -1394,6 +1422,14 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         const active = busyTarget.get(request.anidb_id, episodeId);
         return active && !!replacementClaim(active.attempt_id, request.anidb_id, episodeId, requestId);
       });
+    },
+    isNativePredecessor(hash) {
+      return !!nativeRecovery && !!db.prepare('SELECT 1 FROM native_completions n ' +
+        'JOIN acquisition_attempts a ON a.id=n.attempt_id WHERE a.torrent_hash=?').get(hash);
+    },
+    isNativeSuccessor(attemptId) {
+      return hasTable('native_claim_successors') &&
+        !!db.prepare('SELECT 1 FROM native_claim_successors WHERE attempt_id=?').get(attemptId);
     },
     getPublishedReplacementPredecessors(attemptId) {
       return db.prepare(`SELECT DISTINCT a.torrent_hash FROM acquisition_published_claim_replacements r

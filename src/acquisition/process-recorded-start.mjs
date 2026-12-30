@@ -20,7 +20,7 @@ const heldAfter = heldReporter('acquisition/process-recorded-start');
 export async function processRecordedStart({ attemptId, requests, acquisitions, authorizeRequest,
   stagingHostPath, qbitStagingRoot, qbittorrent, inspectMounts,
   verifyStagingRoot, realpathImpl, readEvidence, readPublicCoverage,
-  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence,
+  readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence, readRegisteredIdentity,
   publicLibraryIds, fetchImpl = fetch, renewQbittorrent, now = Date.now,
   legacyCopy = false, attemptOperationHeld = false, start = startStoppedCandidate } = {}) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1 ||
@@ -179,6 +179,6 @@ export async function processRecordedStart({ attemptId, requests, acquisitions, 
     saveRoot: qbitStagingRoot,
     baseUrl: qbittorrent.baseUrl, sessionId: qbittorrent.sessionId,
     readRequest: (id) => requests.getRequest(id), readEvidence, readPublicCoverage,
-    readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence,
+    readRelatedTitles, loadDetail, releaseQueries, readVideoExtensions, readBonusOwnership, offlineLookup, inspectCorrespondence, readRegisteredIdentity,
     publicLibraryIds, fetchImpl, renewQbittorrent, now, retireSatisfiedPack });
 }

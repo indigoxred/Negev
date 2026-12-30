@@ -257,10 +257,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     accounts = openAccountLedger(dbPath, { now });
     requests = openRequestLedger(dbPath, { independentExtraRequests: true });
     pendingTitles = openPendingTitleLedger(dbPath);
-    // No production adapter is configured. Independent operator authorization
-    // and current observations can only be provided by the service host.
+    // Only the service host can supply the independent recovery credentials.
     acquisitions = openAcquisitionLedger(dbPath, {nativeRecovery: nativeRecovery && {
-      now, readApproval: nativeRecovery.readApproval, readDisposition: nativeRecovery.readDisposition,
+      now, readSnapshot:nativeRecovery.readSnapshot, readApproval: nativeRecovery.readApproval, readDisposition: nativeRecovery.readDisposition,
       readDeliveryReceipt: nativeRecovery.readDeliveryReceipt
     }});
     const monitored={Shoko:shokoBaseUrl,Plex:plex?.plexBaseUrl,Prowlarr:prowlarr?.baseUrl,qBittorrent:null};
