@@ -150,7 +150,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
   dataDir = null, logger = false,
   shokoImportRoot = null, shokoImportFolderId = null,
   acquisitionImportParent = null, acquisitionImportFolderId = null,
-  acquisition = null,
+  acquisition = null, nativeRecovery = null,
   qbitSidecarObserver = null,
   acquisitionAllowedAnidbIds = null,
   acquisitionOwnershipGate = null,
@@ -257,7 +257,12 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     accounts = openAccountLedger(dbPath, { now });
     requests = openRequestLedger(dbPath, { independentExtraRequests: true });
     pendingTitles = openPendingTitleLedger(dbPath);
-    acquisitions = openAcquisitionLedger(dbPath);
+    // No production adapter is configured. Independent operator authorization
+    // and current observations can only be provided by the service host.
+    acquisitions = openAcquisitionLedger(dbPath, {nativeRecovery: nativeRecovery && {
+      now, readApproval: nativeRecovery.readApproval, readDisposition: nativeRecovery.readDisposition,
+      readDeliveryReceipt: nativeRecovery.readDeliveryReceipt
+    }});
     const monitored={Shoko:shokoBaseUrl,Plex:plex?.plexBaseUrl,Prowlarr:prowlarr?.baseUrl,qBittorrent:null};
     fetchImpl=observeProviders(fetchImpl,monitored,acquisitions.operations);
     if (prowlarr) candidateChecks = openCandidateCheckCache(dbPath, { now });
