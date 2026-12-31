@@ -716,13 +716,17 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       try { return previousPackHash?.({requestId,anidbId:request.anidbId,episodeIds:missingIds,preceding,snapshot:true}); }
       catch { return null; }
     };
-    let freshReads = 0, coveredOffers = 0;
+    let freshReads = 0, coveredOffers = 0, coveredSingle = false, cappedAt = 0;
+    function accountCovered(candidate,preview) {
+      coveredOffers++;
+      coveredSingle ||= preview.episodeIds.length===1 && hasSingleEpisodeHint(candidate);
+    }
     const turnStarted = now();
     let transientFailure = false;
     let exceedsLegacyLimit = false;
     for (let index = start; index < ordered.length; index++) {
-      if (freshReads >= maxPreflights || (adaptive && freshReads>0 &&
-          now()-turnStarted >= 8_000 && !ranked && !uncertainSelection)) break;
+      if (freshReads >= maxPreflights) { cappedAt=index; break; }
+      if (adaptive && freshReads>0 && now()-turnStarted >= 8_000 && !ranked && !uncertainSelection) break;
       // Once a real preview corroborates a listing hash, try a different
       // advertised hash within the same label, quality and supply tier.
       // Raw bytes and peers still count in the final comparison.
@@ -908,7 +912,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // Current exact public proof makes this release unnecessary. Inspect
       // another candidate in the same bounded run so older episodes are not
       // delayed by a separate queue retry for each new-episode release.
-      if (preview.episodeIds.every((id) => exactAvailable.has(id))) {coveredOffers++;continue;}
+      if (preview.episodeIds.every((id) => exactAvailable.has(id))) {accountCovered(candidate,preview);continue;}
       let activeEpisodeIds = [];
       let resumingReservation = false;
       if (inspectCandidateTargets) {
@@ -924,7 +928,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         if (claim?.state === 'skip_active') {
           // A released candidate or an earlier subset of this torrent can
           // also be skipped. Neither proves the whole offer is accounted for.
-          if (preview.episodeIds.every(id=>exactAvailable.has(id) || scope?.owned.includes(id))) coveredOffers++;
+          if (preview.episodeIds.every(id=>exactAvailable.has(id) || scope?.owned.includes(id))) accountCovered(candidate,preview);
           continue;
         }
         if (claim?.state === 'partially_active' || claim?.state === 'reserved_subset') {
@@ -1233,15 +1237,24 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const predictedWindow = !start && !recheck && inspected.length>=5 && ordered.length<=50 &&
         (inspected.length+coveredOffers===ordered.length || fullPrefix) &&
         inspected.every(({preview})=>preview.shokoPreview==='exact');
+      // Cached packs can precede five fresh singles. Compare only the
+      // visited prefix when each slot is either eligible or proved covered.
+      // A skipped, failed or unvisited listing contributes no evidence.
+      const visited=inspected.length+coveredOffers;
+      const mixedWindow = !start && !recheck && ordered.length<=50 && maxPreflights===5 &&
+        inspected.length>=2 && (visited===ordered.length || visited===cappedAt) &&
+        (coveredSingle || inspected.some(({candidate,preview})=>
+          preview.episodeIds.length===1 && !preview.activeEpisodeIds?.length && hasSingleEpisodeHint(candidate))) &&
+        inspected.every(({preview})=>preview.shokoPreview==='exact');
       const preferred=preferRecognition(selected,inspected);
       if(preferred!==selected){
         selected={...preferred,comparisonReason:fullRegistration(preferred.preview)?'file evidence':'filename context'};
         nextIndex=preferred.index+1;
       }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
           !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
-          !candidateWindow?.length && (originalWindow || accountedWindow || predictedWindow)){
-        const completeTurn = !start && !recheck && inspected.length+coveredOffers===ordered.length;
-        const choice=residualPackChoice(selected,inspected,missingIds,completeTurn);
+          !candidateWindow?.length && (originalWindow || accountedWindow || predictedWindow || mixedWindow)){
+        const accounted = mixedWindow || (!start && !recheck && visited===ordered.length);
+        const choice=residualPackChoice(selected,inspected,missingIds,accounted);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }
     }
