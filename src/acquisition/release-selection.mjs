@@ -257,7 +257,7 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
   }
 
   const sizes=new Map();
-  let disclosure,pattern,companions;
+  let disclosure,pattern,companions,packCaption;
   for(const {candidate,preview:p,packGroup,missed,untrimmed} of inspected){
     const one=single(p);
     const members=p.mappingFiles??p.files;
@@ -284,11 +284,16 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
       const coordinate=/ S(\d{2})E(\d{2,3}) /.exec(caption);
       if(!coordinate || coordinate[2]!==number ||
          candidate.size!==members[0].size+subs.reduce((sum,row)=>sum+row.size,0))return head;
-      caption=caption.replace(coordinate[0],' S'+coordinate[1]+' Complete Batch ');
+      // Only the coverage marker may differ. All packs must still have
+      // identical captions, including any batch qualifier.
+      if(!['',' Batch',' Complete',' Complete Batch',' - Batch'].some(suffix=>
+        caption.replace(coordinate[0],' S'+coordinate[1]+suffix+' ')===packCaption))return head;
+      caption=packCaption;
       // Compare actual assessments without promoting a single to a pack.
       const base=assessRelease(old.candidate),facts=assessRelease(candidate);
       if(!facts.eligible || Object.keys(base).some(key=>base[key]!==facts[key]))return head;
     }
+    packCaption??=caption;
     const label=JSON.stringify([caption,source,resolution,audio]);
     if((disclosure??=label)!==label)return head;
     const seen=new Set(),paired=new Set();

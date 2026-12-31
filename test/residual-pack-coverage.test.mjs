@@ -190,9 +190,11 @@ for(const drift of ['none','claimed','bytes','sidecar','evidence','id','partial'
  });
 }
 
-for(const variant of ['shared','last','both','reverse','size','sub','source','quality','seeders','edition','unknown','late']){
+for(const variant of ['shared','last','both','reverse','short','bare','complete','separated','size','sub','source','quality','seeders','edition','unknown','late']){
  test('fully inspected residual pack alongside singles: '+variant,async t=>{
   const items=[pack('A',4),pack('B',1),pack('C',7)];
+  const qualifier={short:' Batch',bare:'',complete:' Complete',separated:' - Batch'}[variant];
+  if(qualifier!==undefined)for(const pack of items)pack.title=pack.title.replace(' Complete Batch',qualifier);
   for(const number of (variant==='both'?[7,12]:[variant==='last'?12:7])){
     const one=pack('T'+number,number);
     one.names=one.names.slice(0,2);
@@ -221,7 +223,7 @@ for(const variant of ['shared','last','both','reverse','size','sub','source','qu
   await acquire(f,at+120000,2);
   if(variant==='late')f.available.add(1007);
   for(let i=0;i<2;i++){await f.runStart(2);f.reopen()}
-  const full=['shared','last','both','reverse','late'].includes(variant);
+  const full=qualifier!==undefined || ['shared','last','both','reverse','late'].includes(variant);
   assert.deepEqual(f.started,['B',full?'C':'A']);
   const numbers=Array.from({length:full?6:3},(_,i)=>i+7).filter(n=>!f.available.has(n+1000));
   assert.deepEqual(f.startPriorities[1].filter(r=>r.priority>0).map(r=>r.name.split(' - ')[1]).sort(),
