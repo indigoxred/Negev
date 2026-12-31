@@ -71,6 +71,21 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   // witnessed conflict. Keep only exact registry coordinates for vetoes,
   // never proof of eligibility. Reads do not renew the observation.
   const witnesses = new Map();
+  // A stopped pack pins one digest per selected video. A later CRC lookup
+  // may replace a nomination while another member or access is checked.
+  // Keep only unambiguous changes for that exact target, never a grant.
+  const nominations = new Map();
+  function rememberNomination(key, rows, hash, size, observed, until) {
+    if (rows?.length !== 1) return;
+    const [row] = rows;
+    if (!validId(row?.anidb_file_id) || !validId(row.anidb_id) ||
+        !validId(row.anidb_episode_id) || row.size !== size ||
+        !hex(row.crc32, 8) || row.crc32.toUpperCase() !== hash || !hex(row.ed2k, 32)) return;
+    const target = key + ':' + row.anidb_id + ':' + row.anidb_episode_id;
+    nominations.delete(target);
+    nominations.set(target, { digest: row.ed2k.toUpperCase(), observed, until });
+    while (nominations.size > maxCacheEntries) nominations.delete(nominations.keys().next().value);
+  }
   function rememberIdentity(key, rows, hash, size, observed, until) {
     const first = rows?.[0];
     if (!validId(first?.anidb_file_id) || !validId(first.anidb_id) ||
@@ -174,12 +189,14 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       // Cache raw records; every caller revalidates its own title/episode/size.
       const until = observed + (rows?.length ? 6 * 60 * 60_000 : 5 * 60_000);
       if (kind === 'ed2k') rememberIdentity(key, rows, hash.toUpperCase(), size, observed, until);
+      if (kind === 'crc32') rememberNomination(key, rows, hash.toUpperCase(), size, observed, until);
       cache.set(key, { rows, observed, until });
       while (cache.size > maxCacheEntries) cache.delete(cache.keys().next().value);
       return rows;
     } finally { inFlight.delete(key); }
   };
-  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false, retainVeto, retainPin, retainRevocation } = {}) => {
+  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false,
+    selectedBonuses = [], retainVeto, retainPin, retainRevocation } = {}) => {
     if (!validId(anidbId) || !hex(torrentHash, 40) && !hex(torrentHash, 64) ||
         !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
         files.some((file) => typeof file?.name !== 'string' || file.name.length > 1000 ||
@@ -221,8 +238,19 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // is unavailable. Only a witnessed conflict can veto on this path.
     const checkedPriors = checkRegistration ? files.filter(file => hex(file.registeredEd2k, 32))
       .map(file => ({key:'ed2k:' + file.registeredEd2k.toUpperCase() + ':' + file.size, file})) : [];
+    // The bonus journal has already excluded any unselected extras. Consult
+    // local vetoes for the remaining pins without adding lookups or mixing
+    // another title's evidence into the main files or their ranking.
+    if (checkRegistration) {
+      for (const file of selectedBonuses) {
+        if (!hex(file.registeredEd2k, 32)) continue;
+        checkedPriors.push({key:'ed2k:' + file.registeredEd2k.toUpperCase() + ':' + file.size,
+          file, owner:file.anidbId});
+      }
+    }
     if (checkedPriors.length) {
-      const pins = checkedPriors.map(({file}) => proofKey(anidbId, file.episodeIds, file.size, file.registeredEd2k));
+      const pins = checkedPriors.map(({file, owner = anidbId}) =>
+        proofKey(owner, file.episodeIds, file.size, file.registeredEd2k));
       retainRevocation?.(() => {
         const at = now();
         return pins.some(key => {
@@ -231,8 +259,15 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
         });
       });
     }
-    function conflicts({ key, file }) {
-      return observedConflict(key, anidbId, file, now());
+    function conflicts({ key, file, owner = anidbId }) {
+      const at = now();
+      if (observedConflict(key, owner, file, at)) return true;
+      if (!checkRegistration || !hex(file.registeredEd2k, 32) || file.episodeIds.length !== 1) return false;
+      const crc = advertisedCrc(file.name);
+      if (!crc) return false;
+      const latest = nominations.get('crc32:' + crc + ':' + file.size + ':' + owner + ':' + file.episodeIds[0]);
+      return Boolean(latest && Number.isSafeInteger(at) && latest.observed <= at && at < latest.until &&
+        latest.digest !== file.registeredEd2k.toUpperCase());
     }
     if (!freshPrior && checkedPriors.some(conflicts)) return { state:'contradicted', files:[] };
     let checkedContradiction = false;

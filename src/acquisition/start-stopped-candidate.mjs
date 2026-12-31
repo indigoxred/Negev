@@ -440,6 +440,7 @@ export async function startStoppedCandidate(options) {
   if (inspectCorrespondence) {
     const identity = await inspectCorrespondence({ anidbId: request.anidbId,
       torrentHash: attempt.torrentHash, files: plannedFiles, checkRegistration: firstStart,
+      selectedBonuses: bonusFiles,
       retainVeto: check => { lateConflict = check; },
       retainRevocation: check => { revoked = check; },
       retainPin: check => { latePin = check; } }).catch(() => null);
