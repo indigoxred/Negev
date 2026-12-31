@@ -711,9 +711,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const deferredCandidates=[];
     const start = consumed.length < ordered.length ? consumed.length : 0;
     let nextIndex = start;
-    let historyHash;
-    const readHistory=()=>{
-      try { return previousPackHash?.({requestId,anidbId:request.anidbId,episodeIds:missingIds}); }
+    let historyHash, latestRecord, earlierRecord, previousPeer;
+    const readHistory=(preceding=false)=>{
+      try { return previousPackHash?.({requestId,anidbId:request.anidbId,episodeIds:missingIds,preceding,snapshot:true}); }
       catch { return null; }
     };
     let freshReads = 0, coveredOffers = 0;
@@ -762,7 +762,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
             request.episodeIds.length===missingIds.length && ranked.preview.episodeIds.length===missingIds.length &&
             ranked.preview.episodeIds.every(id=>missingIds.includes(id)) &&
             assessRelease(ranked.candidate).resolution===1080 && assessRelease(candidate).resolution===1440) {
-          historyHash = readHistory();
+          latestRecord=readHistory();
+          historyHash=latestRecord?.hash;
+          if(historyHash) earlierRecord=readHistory(true);
         }
         if (!historyHash) break;
       }
@@ -788,7 +790,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
-          ...(historyHash ? {refreshVerifiedHash:historyHash} : {}),
+          ...(historyHash ? {refreshVerifiedHash:historyHash,refreshPeerHash:earlierRecord?.hash} : {}),
           ...(correction?{registeredEpisodeIds:[correction.episodeId]}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),
           // A caption can lack a single-episode hint. The exact descriptor,
           // not the search phase, determines whether a single memo applies.
@@ -882,10 +884,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         if(requireReleasePolicy&&!pinned&&preview?.state==='preflight'){qualityInspectionRetry.fail(request,candidate,now());transientFailure=true;}
         continue;
       }
-      if (historyHash && (preview.cacheHit || preview.torrentHash!==historyHash ||
+      if (historyHash && (preview.cacheHit || !preview.torrentHash ||
           !preview.completeSeason || !fullRegistration(preview) || recognitionRank(preview)!==3 ||
           preview.episodeIds.length!==missingIds.length || !preview.episodeIds.every(id=>missingIds.includes(id)) ||
           preview.seasonPartition || preview.bonusFiles?.length || preview.shokoPreviewConflict)) continue;
+      const earlier = historyHash && preview.torrentHash!==historyHash;
+      if (earlier && (!inspectCandidateTargets || preview.torrentHash!==earlierRecord?.hash || readHistory(true)?.stamp!==earlierRecord.stamp)) continue;
       const originalFiles = preview.files;
       // A preview can include old episodes to establish file numbering.
       // Outside the saved consent, only entirely separate files can be omitted.
@@ -1037,7 +1041,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         }
       }
       if (!pinned && !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
-        inspected.push({candidate,preview,index});
+        if (!earlier) inspected.push({candidate,preview,index});
         if(requireReleasePolicy && preferRegisteredCorrespondence && !boundChoices.size && comparableHash(candidate) &&
             candidate.infoHash===preview.torrentHash?.toLowerCase())inspectedHashes.add(candidate.infoHash);
       }
@@ -1130,6 +1134,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           continue;
         }
       }
+      // Preserve a verified latest winner and the original inspection window.
+      // Only fall back to an independently verified predecessor over a likely leader.
+      if (earlier) {
+        previousPeer ??= { candidate, preview, index };
+        continue;
+      }
       selected = { candidate, preview, packGroup: candidateGroup };
       break;
     }
@@ -1149,6 +1159,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const cursor=fingerprint+':'+sweep;
     const completeInspection=!start && !transientFailure && !found.searchIncomplete && !found.remainingWindow &&
       !candidateWindow?.length && !recheck && finalists.length===ordered.length;
+    if (!selected && previousPeer && !transientFailure && nextIndex===ordered.length) selected=previousPeer;
     if (!selected && ranked) {
       selected = completeInspection && finalists.length>1 && finalists.includes(ranked)
         ? chooseInspectedPack(finalists,ranked) : ranked;
@@ -1295,7 +1306,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       } : {}) };
     }
     let outcome;
-    if (historyHash && selected.candidate!==ranked?.candidate && readHistory()!==historyHash)
+    if (historyHash && selected.candidate!==ranked?.candidate && (readHistory()?.stamp!==latestRecord.stamp ||
+        (selected===previousPeer && readHistory(true)?.stamp!==earlierRecord.stamp)))
       return held('preflight_mapping_changed');
     const finalist=found.refreshFinalist?{...selected.candidate}:selected.candidate;
     if(found.refreshFinalist){delete finalist.proxyUrl;delete finalist.proxyDescriptor}

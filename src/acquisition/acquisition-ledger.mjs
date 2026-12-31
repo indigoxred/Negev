@@ -2486,13 +2486,14 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
     },
     // Local inspection hint only. A published plan retired under an older
     // policy can have same-file evidence, even under a different listing ID.
-    // Read only the last attempt for this request. Never use this as a grade.
-    previousPackHash({requestId, anidbId, episodeIds}) {
+    // Only the latest attempt opens inspection. An already inspected peer
+    // can also be checked against its immediate predecessor. Neither is a grade.
+    previousPackHash({requestId, anidbId, episodeIds, preceding=false, snapshot=false}) {
       if (!validId(requestId) || !validId(anidbId) || !Array.isArray(episodeIds) ||
           episodeIds.length < 2 || episodeIds.length > 8 || !episodeIds.every(validId) ||
           !hasTable('pure_move_intents') || !hasTable('file_availability_proofs')) return null;
       const row = db.prepare(`SELECT id,expected_hash,torrent_hash FROM acquisition_attempts
-        WHERE request_id=? AND anidb_id=? ORDER BY id DESC LIMIT 1`).get(requestId,anidbId);
+        WHERE request_id=? AND anidb_id=? ORDER BY id DESC LIMIT 1 OFFSET ?`).get(requestId,anidbId,preceding?1:0);
       const retirement = row && findRetirement.get(row.id);
       if (!row || !validHash(row.torrent_hash) || row.torrent_hash !== row.expected_hash ||
           retirement?.reason !== 'policy_reset' || retirement.torrent_hash !== row.torrent_hash ||
@@ -2502,10 +2503,17 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
           episodeIds.some(id=>busyTarget.get(anidbId,id))) return null;
       const files = this.getFilePlan(row.id);
       const remaining = new Set(episodeIds);
-      if (files?.length !== episodeIds.length || files.some(file=>file.episodeIds.length !== 1 ||
-          !remaining.delete(file.episodeIds[0]) ||
-          !this.findPreviouslyVerifiedFile({anidbId,torrentHash:row.torrent_hash,file}))) return null;
-      return row.torrent_hash;
+      if (files?.length !== episodeIds.length) return null;
+      const witnesses=[];
+      for(const file of files) {
+        if(file.episodeIds.length!==1 || !remaining.delete(file.episodeIds[0])) return null;
+        const witness=this.findPreviouslyVerifiedFile({anidbId,torrentHash:row.torrent_hash,file});
+        if(!witness) return null;
+        witnesses.push(witness);
+      }
+      if(!snapshot) return row.torrent_hash;
+      const stamp=createHash('sha256').update(JSON.stringify([row,retirement,files,witnesses])).digest('hex');
+      return {hash:row.torrent_hash,stamp};
     },
     findPreviouslyVerifiedFile({ anidbId, torrentHash, file } = {}) {
       if (!validId(anidbId) || !validHash(torrentHash)) return null;
