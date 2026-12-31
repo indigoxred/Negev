@@ -2493,8 +2493,9 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
           !hasTable('pure_move_intents') || !hasTable('file_availability_proofs')) return null;
       const row = db.prepare(`SELECT id,expected_hash,torrent_hash FROM acquisition_attempts
         WHERE request_id=? AND anidb_id=? ORDER BY id DESC LIMIT 1`).get(requestId,anidbId);
+      const retirement = row && findRetirement.get(row.id);
       if (!row || !validHash(row.torrent_hash) || row.torrent_hash !== row.expected_hash ||
-          findRetirement.get(row.id)?.reason !== 'policy_reset' ||
+          retirement?.reason !== 'policy_reset' || retirement.torrent_hash !== row.torrent_hash ||
           !db.prepare("SELECT 1 FROM pure_move_intents WHERE attempt_id=? AND torrent_hash=? AND status='published_observed'")
             .get(row.id,row.torrent_hash) ||
           busyHash.get(row.torrent_hash,row.id,anidbId,'[]') ||

@@ -34,17 +34,19 @@ function historical(f,candidate,variant) {
   // A legacy retirement in this isolated database, not a worker operation.
   const db=new DatabaseSync(f.dbPath);
   try{
-    db.prepare("INSERT INTO acquisition_retirements VALUES(?,?,'policy_reset',300)").run(attemptId,hash);
+    db.prepare("INSERT INTO acquisition_retirements VALUES(?,?,'policy_reset',300)").run(attemptId,variant==='retirement-mismatch'?'f'.repeat(40):hash);
     db.prepare("UPDATE acquisition_target_claims SET active=0 WHERE attempt_id=?").run(attemptId);
   }finally{db.close()}
 }
 
-for(const variant of ['higher','peer','none','missing','stale','active','conflict','lower']){
+for(const variant of ['higher','peer','none','missing','stale','active','conflict','lower',
+    'retirement-mismatch','lost-proof','lost-after-add','moved-guid','lower-supply','no-match']){
  test('prior evidence beyond a resolution change '+variant,async t=>{
    const requested=[1,2,3];
    const items=['BD 1080p',variant==='lower'?'BD 720p':'WEB 1440p','WEB 1080p'].map((format,i)=>{
      const item=release('P'+i,'[Cloud'+i+'] Example S01 Complete Batch '+format,requested,10);
      item.names=requested.map(n=>'[Cloud'+i+'] Example - 0'+n+' [CC000'+i+'0'+n+'].mkv');
+     if(variant==='lower-supply'&&i>0)item.seeders=4;
      return item;
    });
    let reads=0;
@@ -61,20 +63,35 @@ for(const variant of ['higher','peer','none','missing','stale','active','conflic
        return Response.json([{anidb_file_id:100+Number(crc.slice(-3)),anidb_id:42,size:1000,
          anidb_episode_id:variant==='conflict'&&digest?2000:1000+Number(crc.at(-1)),crc32:crc,ed2k:crc.repeat(4)}]);
      }});
-   const f=await fixture(t,{native:true,completed:true,episodes:3,requested,items,inspectCorrespondence:inspect,prediction:false});
+   const inspectAndRecheck=async input=>{
+     const result=await inspect(input);
+     if(variant==='lost-proof' && result.state==='previously_verified'){
+       const db=new DatabaseSync(f.dbPath);
+       try{db.exec("UPDATE file_availability_proofs SET presentation='alternate_card'")}
+       finally{db.close()}
+     }
+     return result;
+   };
+   const f=await fixture(t,{native:true,completed:true,episodes:3,requested,items,inspectCorrespondence:inspectAndRecheck,prediction:false});
    f.detail.format='TV Series';
    const peer=variant==='peer'?2:1;
-   if(variant!=='none')historical(f,f.records[peer],variant);
+   if(variant!=='none'){
+     const old={...f.records[peer]};
+     if(variant==='moved-guid')old.guid='previous';
+     if(variant==='no-match')old.metadata={hash:'e'.repeat(40)};
+     historical(f,old,variant);
+   }
    f.reopen();
    const q=openAcquisitionRequestQueue(f.dbPath);
    try{await createAcquisitionPageWorker({queue:q,limit:1,now:()=>NOW,processRequest:f.run}).runOnce()}
    finally{q.close()}
    f.reopen();
    const attempt=variant==='none'?1:2;
+   if(variant==='lost-after-add')for(const n of requested)f.available.add(1000+n);
    if(f.added.length){await f.runStart(attempt);f.reopen();await f.runStart(attempt)}
-   const winner=variant==='active'?[]:['peer','higher'].includes(variant)?['P'+peer]:['P0'];
+   const winner=['active','lost-proof'].includes(variant)?[]:['peer','higher','moved-guid','lost-after-add'].includes(variant)?['P'+peer]:['P0'];
    assert.deepEqual(f.added,winner);
-   assert.deepEqual(f.started,winner);
-   if(['none','missing'].includes(variant))assert.equal(reads,3);
+   assert.deepEqual(f.started,variant==='lost-after-add'?[]:winner);
+   if(['none','missing','retirement-mismatch','lower-supply'].includes(variant))assert.equal(reads,3);
  });
 }
