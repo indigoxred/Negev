@@ -34,8 +34,9 @@ function comparableCoordinate(text) {
       // group chain is not evidence of the advertised episode.
       const before = stem.slice(0,start);
       const field = /(?:\[([^[\]]{1,64})\]|\(([^()]{1,64})\))$/.exec(before);
-      if (!field || !technicalGroup(field[1] ?? field[2]) ||
-          !/[\p{L}\d]/u.test(before.slice(0,field.index).replace(/\[[^[\]]*\]|\([^()]*\)/g,''))) return null;
+      const prefix = field ?? /(?:^|[ ._-])(?:360|480|576|720|1080|1440|2160|4320)p$/i.exec(before);
+      if (!prefix || (field && !technicalGroup(field[1] ?? field[2])) ||
+          !/[\p{L}\d]/u.test(before.slice(0,prefix.index).replace(/\[[^[\]]*\]|\([^()]*\)/g,''))) return null;
     }
     if (end < stem.length && !/[ ._-]/.test(stem[end]) &&
         !/^(?:\[[^[\]]{1,64}\]|\([^()]{1,64}\))/.test(stem.slice(end))) return null;

@@ -1427,7 +1427,7 @@ test('single coordinate veto requires two distinct local regular numbers and one
     conflictingSingleEpisode(detail,title,[{name,episodeIds:ids}],[{name},...extra.map(name=>({name}))]);
   assert.equal(check('Example S01E02 [1080p]'),true);
   for(const prefix of ['[WEB](S01E02)','[1080p][S01E02v2]','[WEB][S01E02][1080p]',
-    '[WEB]S01E02','(WEB)[S01E02]','[WEB-DL 1080p][S01E02]']){
+    '[WEB]S01E02','(WEB)[S01E02]','[WEB-DL 1080p][S01E02]','1080p[S01E02]','720p(S01E02)']){
     const title='[Cloud] Example '+prefix;
     assert.equal(check(title),true,title);
     assert.equal(check('Example S01E01',title+'.mkv',[],[1002]),true,title);
@@ -1435,7 +1435,9 @@ test('single coordinate veto requires two distinct local regular numbers and one
   }
   for(const title of ['[WEB][S01E02] Example','[Cloud][WEB][S01E02] Example','Example [Cloud][S01E02]',
     'Example [1080p][S01E02][E09]','Example [WEB][S01E02] - 09','Example [WEB][S01E02][Batch]',
-    'Example [WEB][S01E02][S02E03]','Example [WEB][S01E02.5]','Example [WEB)[S01E02]'])
+    'Example [WEB][S01E02][S02E03]','Example [WEB][S01E02.5]','Example [WEB)[S01E02]',
+    '1080p[S01E02] Example','[Cloud] 1080p[S01E02] Example','Example1080p[S01E02]',
+    'Example 1080p[S01E02] - E09','Example 1080p[S01E02][S02E03]'])
     assert.equal(check(title),false,title);
   for (const label of ['S01-E02','S01E02 (S01E02)','[S01E02]','S01.E02','Ｓ０１Ｅ０２ [S1E2]',
     'S01 - E02','1x02','01×02','Season 1 Episode 02','S01Ep02','[S01E02v2]',
