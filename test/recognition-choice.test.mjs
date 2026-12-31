@@ -95,3 +95,25 @@ test('fixed reference prevents chained size promotions and keeps exact coverage'
     assert.equal(chooseReleaseProposal([sequence[0],rival]).selection,sequence[0]);
   }
 });
+
+for(const tags of ['WEB Eng Subs','WEB Japanese Audio Eng Subs']){
+ for(const state of ['unknown','likely','previously_verified']){
+  test('equivalent inspected packs keep listing audio order for '+tags+' '+state,async()=>{
+   const preferred=option(1,{tags,state,peers:12});
+   const dual=option(2,{tags:'WEB Dual Audio Eng Subs',state,peers:30});
+   for(const options of [[preferred,dual],[dual,preferred]]){
+    const interactive=chooseReleaseProposal(options).selection;
+    const automatic=await run(options,true);
+    assert.deepEqual([interactive.candidate.guid,automatic],['item-1','item-1']);
+   }
+  });
+ }
+}
+
+for(const [base,rival] of [['unknown','likely'],['unknown','previously_verified'],['likely','previously_verified']])
+test('stronger supporting evidence stays ahead of an audio tie '+base+' / '+rival,async()=>{
+ const options=[option(1,{tags:'WEB Japanese Audio Eng Subs',state:base}),
+   option(2,{tags:'WEB Dual Audio Eng Subs',state:rival})];
+ const interactive=chooseReleaseProposal(options).selection;
+ assert.equal(interactive.candidate.guid,'item-2');
+});

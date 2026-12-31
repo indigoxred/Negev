@@ -12,7 +12,7 @@ import { assessListing, assessRelease, listingIdentityOrder, compareReleases, co
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { residualPackChoice, recognitionOpportunity, preferRecognition, compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
+import { chooseInspectedPack, residualPackChoice, recognitionOpportunity, preferRecognition, compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { sameFallback, matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -1110,8 +1110,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       (grades.size?':'+primaryIds.map(id=>grades.get(id)??0).join(''):'');
     const cursor=fingerprint+':'+sweep;
     if (!selected && ranked) {
-      selected = ranked;
-      nextIndex = ranked.index + 1;
+      selected = finalists.length>1 && finalists.includes(ranked)
+        ? chooseInspectedPack(finalists) : ranked;
+      nextIndex = selected.index + 1;
     }
     if (!selected && uncertainSelection && (!preferSeasonPack || fallbackPhase)) {
       selected = uncertainSelection;
