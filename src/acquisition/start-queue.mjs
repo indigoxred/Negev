@@ -124,6 +124,17 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
     db.exec(`UPDATE start_checks SET next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),
       checked_ms+60000) WHERE state='held' AND reason IN ('metadata_reader_busy','availability_evidence_stale','import_activity_unverified')
       AND checked_ms IS NOT NULL AND (next_due_ms IS NULL OR next_due_ms>checked_ms+60000)`);
+    // The old first-check fallback scheduled even an observed identity
+    // contradiction. Keep the evidence and claims, and preserve an explicit
+    // operator retry only for the exact check it authorised.
+    ensureOperatorReviewLog(db);
+    db.exec(`UPDATE start_checks SET next_due_ms=NULL
+      WHERE version=1 AND state='held' AND reason='file_wrong_identity'
+        AND next_due_ms IS NOT NULL ${REVIEWABLE_START}
+        AND NOT EXISTS (SELECT 1 FROM operator_review_actions o
+          WHERE o.stage='start' AND o.action='retry' AND o.attempt_id=start_checks.attempt_id
+            AND o.check_version=start_checks.version AND o.reason=start_checks.reason
+            AND o.checked_ms=start_checks.checked_ms AND o.acted_ms=start_checks.next_due_ms)`);
     // Earlier builds parked a transient start hold in terminal review after
     // any earlier claim of the same attempt. Give those rows one more paced
     // turn; each is logged so the change can be undone exactly.
@@ -264,7 +275,7 @@ export function openStartQueue(dbPath, { acquisitions = null } = {}) {
         // A failed observation never becomes terminal review; it backs off.
         state === 'held' && isTransientStartHold(reason)
           ? checkedMs + transientRetryDelayMs(version) :
-        state === 'held' && version === 1 ? checkedMs + RETRY_MS : null;
+        state === 'held' && version === 1 && reason !== 'file_wrong_identity' ? checkedMs + RETRY_MS : null;
       if (due !== null && !validTime(due)) throw new TypeError('Invalid start clock');
       return transact(() => {
         const intent = start.get(attemptId);
