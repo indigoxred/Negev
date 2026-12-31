@@ -14,7 +14,7 @@ import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
 import { residualPackChoice, recognitionOpportunity, preferRecognition, compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
-import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
+import { sameFallback, matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
 import { singleLetterEpisodeNumber, matchesSingleLetterFile, singleLetterReleaseTarget,
@@ -703,7 +703,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const comparableHash=c=>typeof c.infoHash==='string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(c.infoHash);
 
     let uncertainSelection;
-    let groupWait;
+    let groupWait, refreshedFallback;
+    const waitPeers=[];
     const deferredEpisodes=new Set();
     const deferredCandidates=[];
     const start = consumed.length < ordered.length ? consumed.length : 0;
@@ -965,7 +966,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       if(!pinned&&control?.preference&&checkPreferredRelease){
         const durableAlternative=getPreferredFallback?.(requestId,preview.episodeIds,now(),true);
-        if(durableAlternative&&assessRelease(durableAlternative.candidate).eligible&&strongerRequiredTier(durableAlternative.candidate,candidate)){
+        if(!start && ordered.length<=maxPreflights && requireReleasePolicy && preferRegisteredCorrespondence &&
+            !control.preference.strict && !recovery && !resumingReservation && !candidateGroup &&
+            !boundChoices.size && !expiredFallback && !found.searchIncomplete && found.releaseState==='airing' &&
+            preview.episodeIds.length===1)
+          waitPeers.push({candidate,preview,index,prior:durableAlternative});
+        if(durableAlternative&&assessRelease(durableAlternative.candidate).eligible&&strongerRequiredTier(durableAlternative.candidate,candidate)&&
+            !sameFallback(durableAlternative,candidate,preview)){
           const waiting=checkPreferredRelease({requestId,...durableAlternative,releaseState:found.releaseState,nowMs:now()});
           if(waiting?.reason==='preferred_group_wait'){
             groupWait={...waiting,retryAtMs:Math.min(groupWait?.retryAtMs??Infinity,waiting.retryAtMs)};
@@ -982,6 +989,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           releaseState:found.releaseState,nowMs:now()});
         if(waiting?.state==='held'){
           if(waiting.reason!=='preferred_group_wait')return waiting;
+          if(waiting.updatedSupply)refreshedFallback={candidate,preview};
           groupWait={...waiting,retryAtMs:Math.min(groupWait?.retryAtMs??Infinity,waiting.retryAtMs)};
           for(const id of preview.episodeIds)deferredEpisodes.add(id);
           deferredCandidates.push({candidate,episodeIds:preview.episodeIds});
@@ -1106,6 +1114,21 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if (!selected && uncertainSelection && (!preferSeasonPack || fallbackPhase)) {
       selected = uncertainSelection;
       nextIndex = uncertainSelection.index + 1;
+    }
+    // A preferred single can be inspected before the saved fallback loses
+    // supply. Reconsider only a fully inspected set for that same episode.
+    if(!selected && groupWait && refreshedFallback && !transientFailure &&
+        waitPeers.length===ordered.length && waitPeers.length>1){
+      const {candidate,preview}=refreshedFallback;
+      const choice=waitPeers.find(peer=>matchesPreferredGroup(peer.candidate,control.preference.group));
+      if(choice?.prior && sameFallback(choice.prior,candidate,preview) &&
+         waitPeers.every(peer=>peer.preview.episodeIds[0]===preview.episodeIds[0] &&
+           !strongerRequiredTier(peer.candidate,choice.candidate)) &&
+         checkPreferredRelease({requestId,candidate:choice.candidate,preview:choice.preview,
+            releaseState:found.releaseState,nowMs:now()})?.state==='ready'){
+        selected=choice;
+        nextIndex=choice.index+1;
+      }
     }
     if(!selected&&groupWait)return {...groupWait,
       retryAtMs:transientFailure||nextIndex<ordered.length||missingIds.some(id=>!deferredEpisodes.has(id))?

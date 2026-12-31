@@ -1,4 +1,4 @@
-import { durableSelection, rememberLegacySelection } from './durable-release-candidate.mjs';
+import { canonicalReleaseGuid, sameReleaseFiles, durableSelection, rememberLegacySelection } from './durable-release-candidate.mjs';
 import { releaseFacts } from '../web/public/release-choice-fields.mjs';
 import { compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
 
@@ -37,7 +37,24 @@ export function initializePreferredReleases(db) {
     if(clean!==row.fallback_json)db.prepare('UPDATE preferred_release_waits SET fallback_json=? WHERE request_id=? AND episode_id=? AND fallback_json=?').run(clean,row.request_id,row.episode_id,row.fallback_json);
   }
 }
-export function checkPreferredRelease(db, preference, { requestId, candidate, preview, releaseState, nowMs }) {
+// A current inspection may revise a pending fallback, never a different
+// descriptor, changed selection, or a record read back from the wait itself.
+export function sameFallback(prior,candidate,preview) {
+  const old=prior.candidate, plan=prior.preview;
+  return preview.state==='preflight' && plan?.state==='preflight' && Array.isArray(plan.episodeIds) &&
+    typeof old?.guid==='string' && typeof candidate.guid==='string' &&
+    old.indexerId===candidate.indexerId && old.guid===canonicalReleaseGuid(candidate.guid,candidate.indexerId) &&
+    old.title===candidate.title && old.size===candidate.size &&
+    Number.isSafeInteger(candidate.seeders) && candidate.seeders>=3 &&
+    /^[a-f0-9]{40}$/i.test(preview.torrentHash) && plan.torrentHash===preview.torrentHash &&
+    plan.episodeIds.length===preview.episodeIds.length && plan.episodeIds.every(id=>preview.episodeIds.includes(id)) &&
+    sameReleaseFiles(plan.files,preview.files);
+}
+
+const registered=p=>p.files?.length>0&&p.files.every(f=>p.correspondence?.files?.some(e=>
+  e.name===f.name&&e.size===f.size&&['likely','previously_verified'].includes(e.state)));
+
+export function checkPreferredRelease(db, preference, { requestId, candidate, preview, releaseState, nowMs, observedMs }) {
   if (preference?.strict) return matchesSubscription(candidate,preference)
     ? {state:'ready'} : {state:'held',reason:'preferred_group_wait',retryAtMs:nowMs+3600000};
   if (!preference || releaseState === 'completed' || matchesPreferredGroup(candidate, preference.group)) return { state: 'ready' };
@@ -49,27 +66,46 @@ export function checkPreferredRelease(db, preference, { requestId, candidate, pr
     WHERE rt.request_id=? AND t.episode_id=?`);
   if (fresh.some(id => !known.get(requestId,id))) return { state: 'held', reason: 'target_not_requested' };
   rememberLegacySelection(db,{candidate,preview});
-  const saved = JSON.stringify(durableSelection({ candidate, preview }));
+  const saved = JSON.stringify(durableSelection({ candidate, preview, observedMs:observedMs??nowMs }));
   if (saved.length > 1_000_000) return { state: 'held', reason: 'invalid_preferred_release' };
-  let retryAtMs = null;
+  let retryAtMs = null, updatedSupply=false;
   for (const id of fresh) {
     db.prepare(`INSERT INTO preferred_release_waits(request_id,episode_id,first_seen_ms,deadline_ms,fallback_json)
       VALUES(?,?,?,?,?) ON CONFLICT(request_id,episode_id) DO NOTHING`)
       .run(requestId,id,nowMs,nowMs+PREFERRED_GROUP_WAIT_MS,saved);
-    const row = db.prepare('SELECT deadline_ms,closed_ms,fallback_json FROM preferred_release_waits WHERE request_id=? AND episode_id=?').get(requestId,id);
+    const row = db.prepare('SELECT first_seen_ms,deadline_ms,closed_ms,fallback_json FROM preferred_release_waits WHERE request_id=? AND episode_id=?').get(requestId,id);
     try {
       const prior=JSON.parse(row.fallback_json);
-      const registered=p=>p.files?.length>0&&p.files.every(f=>p.correspondence?.files?.some(e=>e.name===f.name&&e.size===f.size&&['likely','previously_verified'].includes(e.state)));
+      if(row.closed_ms!==null)continue;
+      const previous=prior.observedMs??row.first_seen_ms;
+      const same=sameFallback(prior,candidate,preview);
+      const refresh=observedMs===undefined && nowMs<row.deadline_ms && nowMs>previous && same;
       const tier=compareReleaseRecognitionTier(candidate,prior.candidate);
       const better=tier<0 || tier===0&&(registered(preview)&&!registered(prior.preview)||
         registered(preview)===registered(prior.preview)&&compareReleases(candidate,prior.candidate)<0);
-      if(better)db.prepare('UPDATE preferred_release_waits SET fallback_json=? WHERE request_id=? AND episode_id=?').run(saved,requestId,id);
+      let update=better && (observedMs??nowMs)>=previous?saved:null;
+      if(refresh){
+        // A missing registry row can remove an old CRC advantage. Temporary
+        // failures, incomplete samples and prior verified files cannot.
+        const withdrawn=registered(prior.preview) && prior.preview.correspondence.files.every(e=>e.state==='likely') &&
+          preview.files.every(f=>preview.correspondence?.files?.some(e=>e.name===f.name&&e.size===f.size&&
+            e.reason==='registry_no_row'&&['unknown','filename_prediction'].includes(e.state)));
+        const retain=registered(prior.preview) && !withdrawn && (!registered(preview) ||
+          prior.preview.correspondence.files.some(e=>e.state==='previously_verified'));
+        update=retain
+          ? JSON.stringify({...prior,observedMs:nowMs,candidate:{...prior.candidate,seeders:candidate.seeders}})
+          : saved;
+      }
+      if(update&&update!==row.fallback_json&&update.length<=1_000_000){
+        db.prepare('UPDATE preferred_release_waits SET fallback_json=? WHERE request_id=? AND episode_id=?').run(update,requestId,id);
+        if(refresh && fresh.length===1 && tier>0)updatedSupply=true;
+      }
     }catch{/* The newly observed valid fallback can replace an unreadable old record. */
       db.prepare('UPDATE preferred_release_waits SET fallback_json=? WHERE request_id=? AND episode_id=?').run(saved,requestId,id);
     }
     if (row.closed_ms === null && row.deadline_ms > nowMs) retryAtMs = Math.min(retryAtMs ?? Infinity,row.deadline_ms);
   }
-  return retryAtMs === null ? { state: 'ready' } : { state: 'held', reason: 'preferred_group_wait', retryAtMs };
+  return retryAtMs === null ? { state: 'ready' } : { state: 'held', reason: 'preferred_group_wait', retryAtMs, ...(updatedSupply?{updatedSupply}:{}) };
 }
 export function getPreferredFallback(db, requestId, episodeIds, nowMs, includePending=false) {
   const rows = db.prepare(`SELECT episode_id,fallback_json FROM preferred_release_waits

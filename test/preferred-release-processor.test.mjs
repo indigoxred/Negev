@@ -10,7 +10,7 @@ async function fixture(run){
  const requests=openRequestLedger(dbPath);requests.submit({requesterId:1,requestKey:'watch',nowMs:100,
    intent:{state:'ready',anidbId:42,kind:'series',monitorFuture:true,episodeIds:[101,102]}});
  requests.updateReleasePreference(1,0,{group:'SubsPlease',audio:'japanese',knownEpisodeIds:[101],createdMs:100},100);
- let clock=1000,fail=false,preferred=false,allMissing=false,allAvailable=false,claimed=false,includeHistorical=false,many=false,preferredPatch={};const submitted=[];
+ let extra,clock=1000,fail=false,preferred=false,allMissing=false,allAvailable=false,claimed=false,includeHistorical=false,many=false,preferredPatch={};const submitted=[];
  const candidate={guid:'other',indexerId:1,title:'[Other] Example - 02 WEB 1080p',size:1000,seeders:20,evidence:'unverified'};
  const preview={state:'preflight',requestId:1,anidbId:42,torrentHash:'a'.repeat(40),shokoPreview:'uncertain',episodeIds:[102],files:[{name:'Example - 02.mkv',size:1000,episodeIds:[102]}]};
  const detail={state:'details',anidbId:42,complete:true,total:2,kind:'series',title:'Example',restricted:false,
@@ -22,10 +22,10 @@ async function fixture(run){
    readPublicCoverage:async()=>({targetCount:2,verifiedTargets:allAvailable?2:allMissing?0:1,availableEpisodeIds:allAvailable?[101,102]:allMissing?[]:[101]}),
    inspectCandidateTargets:async()=>({state:claimed?'skip_active':'eligible'}),
    discoverCandidates:async()=>fail?{state:'held',reason:'release_search_unavailable'}:{state:'candidates',requestId:1,anidbId:42,releaseState:'airing',
-     items:many?[candidate,{...candidate,guid:'other2'},{...candidate,guid:'other3'},{...candidate,guid:'preferred',title:'[SubsPlease] Example - 02 WEB 720p'}]:includeHistorical?[candidate,{...candidate,guid:'historical',title:'[Other] Example WEB 1080p',seeders:10}]:preferred?[candidate,{...candidate,guid:'preferred',title:'[SubsPlease] Example - 02 WEB 1080p',...preferredPatch}]:[candidate]},
+     items:many?[candidate,{...candidate,guid:'other2'},{...candidate,guid:'other3'},{...candidate,guid:'preferred',title:'[SubsPlease] Example - 02 WEB 720p'}]:includeHistorical?[candidate,{...candidate,guid:'historical',title:'[Other] Example WEB 1080p',seeders:10}]:preferred?[candidate,...(extra?[extra]:[]),{...candidate,guid:'preferred',title:'[SubsPlease] Example - 02 WEB 1080p',...preferredPatch}]:[candidate]},
    previewCandidate:async({candidate:c})=>c.guid==='historical'?{...preview,episodeIds:[101],files:[{name:'Example - 01.mkv',size:1000,episodeIds:[101]}]}:{...preview,correspondence:{files:preview.files.map(f=>({...f,state:c.guid==='other'?'likely':'unknown'}))}},
    loadDetail:async()=>detail,submitCandidate:async input=>{submitted.push(input);claimed=true;return {state:'stopped_observed',attemptId:77};}});
- try{await run({requests,make,submitted,setClock:v=>{clock=v},fail:()=>{fail=true},prefer:(patch={})=>{preferred=true;preferredPatch=patch},many:()=>{many=true},complete:()=>{allAvailable=true},missing:()=>{allMissing=true},historical:()=>{allMissing=true;includeHistorical=true}});}
+ try{await run({requests,make,submitted,setPeers:n=>{candidate.seeders=n},other:n=>{extra={...candidate,guid:"third",seeders:n}},setClock:v=>{clock=v},fail:()=>{fail=true},prefer:(patch={})=>{preferred=true;preferredPatch=patch},many:()=>{many=true},complete:()=>{allAvailable=true},missing:()=>{allMissing=true},historical:()=>{allMissing=true;includeHistorical=true}});}
  finally{requests.close();await rm(dir,{recursive:true,force:true});}
 }
 test('a new airing alternative waits once, then a restart preserves the deadline but requires current evidence',()=>fixture(async({make,setClock,fail,submitted})=>{
@@ -65,4 +65,40 @@ test('a preferred release arriving after the fallback cannot duplicate its activ
  assert.equal(submitted.length,1,'active fallback owns the target before Plex publication');
  complete();assert.equal((await make()({requestId:1})).reason,'request_fully_available');
  assert.equal(submitted.length,1,'playable fallback is not upgraded when the preferred group arrives');
+}));
+
+for(const [peers,preferred,resolution,ready] of [[4,5,1080,true],[4,5,720,false],[24,5,1080,false],[4,3,1080,true]])
+test('fresh supply '+peers+' vs preferred '+preferred+' at '+resolution,()=>fixture(async({make,setClock,setPeers,prefer,submitted})=>{
+ const first=await make()({requestId:1});
+ assert.equal(first.reason,'preferred_group_wait');
+ setClock(30240);
+ setPeers(peers);
+ const again=await make()({requestId:1});
+ assert.equal(again.retryAtMs,first.retryAtMs);
+ setClock(first.retryAtMs-1);
+ prefer({title:'[SubsPlease] Example - 02 WEB '+resolution+'p',seeders:preferred});
+ await make()({requestId:1});
+ assert.deepEqual(submitted.map(s=>s.candidate.guid),ready?['preferred']:[]);
+}));
+
+test('preferred group already inspected on the same turn can use the updated fallback supply',()=>fixture(async({make,setClock,setPeers,prefer,submitted})=>{
+ const first=await make()({requestId:1});
+ assert.equal(first.reason,'preferred_group_wait');
+ setClock(30240);
+ setPeers(4);
+ prefer({seeders:5});
+ await make()({requestId:1});
+ assert.deepEqual(submitted.map(s=>s.candidate.guid),['preferred']);
+}));
+
+for(const [otherPeers,ready] of [[4,true],[9,true],[10,false],[18,false]])
+test('updated supply respects another inspected fallback at '+otherPeers+' peers',()=>fixture(async({make,setClock,setPeers,prefer,other,submitted})=>{
+ const first=await make()({requestId:1});
+ setClock(30240);
+ setPeers(4);
+ other(otherPeers);
+ prefer({seeders:5});
+ const result=await make()({requestId:1});
+ if(!ready)assert.equal(result.retryAtMs,first.retryAtMs);
+ assert.deepEqual(submitted.map(s=>s.candidate.guid),ready?['preferred']:[]);
 }));
