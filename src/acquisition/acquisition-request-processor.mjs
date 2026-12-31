@@ -1223,13 +1223,22 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         inspected.length===3 && !start && !recheck && inspected.at(-1).index===ordered.length-1);
       const accountedWindow = !start && !recheck && inspected.length>=3 && ordered.length<=5 &&
         inspected.length+coveredOffers===ordered.length;
+      // Cached predictions can fill the existing page without more reads.
+      // Account for every slot. At the fresh limit, a single unseen tail
+      // contributes neither evidence nor coverage to the five-way comparison.
+      const fullPrefix = maxPreflights===5 && freshReads===maxPreflights &&
+        ordered.length===maxPreflights+1 && inspected.length===maxPreflights &&
+        inspected.every((entry,i)=>entry.index===i);
+      const predictedWindow = !start && !recheck && inspected.length>=5 && ordered.length<=50 &&
+        (inspected.length+coveredOffers===ordered.length || fullPrefix) &&
+        inspected.every(({preview})=>preview.shokoPreview==='exact');
       const preferred=preferRecognition(selected,inspected);
       if(preferred!==selected){
         selected={...preferred,comparisonReason:fullRegistration(preferred.preview)?'file evidence':'filename context'};
         nextIndex=preferred.index+1;
       }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
           !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
-          !candidateWindow?.length && (originalWindow || accountedWindow)){
+          !candidateWindow?.length && (originalWindow || accountedWindow || predictedWindow)){
         const choice=residualPackChoice(selected,inspected,missingIds);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }

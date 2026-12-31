@@ -8,6 +8,7 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
     throw new TypeError('Invalid Airing page worker');
   }
   let busy = false;
+  let first = true;
   let retriedDenial = false;
   let deniedThrough = null;
   let mixedRetry = null;
@@ -15,6 +16,8 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
     async runOnce() {
       if (busy) return { state: 'held', reason: 'poll_in_progress' };
       busy = true;
+      const startup = first;
+      first = false;
       try {
         // Consume the previous proof before polling. A failed page, replaced
         // worker or discontinuous cursor cannot certify a whole denied cycle.
@@ -45,6 +48,17 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
         const retry = !retriedDenial && (mixedRetry !== null || denied || (emptyTail &&
           ledger.listActiveAirings({ limit: 1, nowMs: page.emptyAtMs }).length > 0));
         retriedDenial = retry;
+        // Only an empty initial page can align to a persisted deadline.
+        // Never accelerate a completed cycle, cursor reset or denied read.
+        if (startup && !afterId && !retry && page.results?.length === 0 &&
+            Number.isSafeInteger(page.emptyAtMs) && page.emptyAtMs >= 0) {
+          // Wake once for the whole original hourly cohort. Waking at
+          // the first deadline can push its later siblings into the next hour.
+          const due = ledger.lastAiringInCycleMs?.(page.emptyAtMs, page.emptyAtMs + 3_600_000);
+          if (Number.isSafeInteger(due) && due > page.emptyAtMs) {
+            return { state: 'page', results: [], afterId: 0, initialDueInMs: due - page.emptyAtMs };
+          }
+        }
         return { state: 'page', results: page.results, afterId: 0,
           ...(retry ? { continueSoon: true } : {}) };
       } finally { busy = false; }

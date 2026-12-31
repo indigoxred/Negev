@@ -207,9 +207,13 @@ export function recognitionOpportunity(first,second,registered) {
 // Each alternative must cover the entire remainder, with the same evidence.
 // An existing claim excludes a file from this decision, never proves it.
 export function residualPackChoice(head,inspected,missingIds) {
-  if(![2,3,4,5].includes(inspected.length) || inspected[0].candidate!==head.candidate || head.missed)return head;
+  if(inspected.length<2 || inspected.length>50 || inspected[0].candidate!==head.candidate || head.missed)return head;
   const [old,next]=inspected;
   const a=old.preview,b=next.preview;
+  // Equal complete predictions may break a coverage tie. They are not
+  // registered identities. Never compare them with missing predictions.
+  const predicted=a.shokoPreview==='exact';
+  if(!predicted && inspected.length>5)return head;
   const count=b.episodeIds.length;
   const claimed=new Set(a.activeEpisodeIds);
   if(!claimed.size || claimed.size!==a.activeEpisodeIds.length || count<2 || count>24 ||
@@ -235,11 +239,14 @@ export function residualPackChoice(head,inspected,missingIds) {
     const subs=p.subtitles??[];
     if(!Number.isSafeInteger(candidate.size) || candidate.size<1 ||
        packGroup || missed || p.completeSeason || p.bonusFiles?.length || p.unsentReplacements?.length ||
-       p.packOwnedEpisodeIds?.length || p.shokoPreview!=='uncertain' || p.shokoPreviewConflict ||
+       p.packOwnedEpisodeIds?.length || p.shokoPreview!==(predicted?'exact':'uncertain') || p.shokoPreviewConflict ||
        packGrade(p)!==2 || p.identityTitle!==a.identityTitle || !hasSeriesBasenames(p) ||
        members.length!==count || subs.length>count*2 || p.files.length!==p.episodeIds.length ||
        p.correspondence?.files?.length!==p.files.length ||
-       p.correspondence.files.some(row=>row.state!=='unknown' || row.reason &&
+       (predicted && !p.files.every(file=>p.correspondence.files.some(row=>
+         row.name===file.name && row.size===file.size && row.state==='filename_prediction' &&
+         row.basis==='shoko_filename_prediction' && row.registration==='unknown' && row.reason==='no_advertised_checksum'))) ||
+       p.correspondence.files.some(row=>row.state!==(predicted?'filename_prediction':'unknown') || row.reason &&
          !['no_advertised_checksum','registry_no_row'].includes(row.reason)) ||
        candidate.seeders!==old.candidate.seeders || candidate.size!==old.candidate.size)return head;
     const {group,audio,source,resolution}=releaseFacts(candidate.title);
