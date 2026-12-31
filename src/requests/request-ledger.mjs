@@ -236,7 +236,8 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
       AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=r.id AND m.paused=1)`;
   const activeAirings = db.prepare(`SELECT r.id,r.anidb_id,r.requester_id ${activeWatchScope}
     AND r.id>? AND COALESCE(wt.next_metadata_ms,0)<=? ORDER BY r.id LIMIT ?`);
-  const earliestAiring = db.prepare(`SELECT MIN(COALESCE(wt.next_metadata_ms,0)) AS due ${activeWatchScope}`);
+  const lastAiringInCycle = db.prepare(`SELECT MAX(wt.next_metadata_ms) AS due ${activeWatchScope}
+    AND wt.next_metadata_ms>? AND wt.next_metadata_ms<=?`);
   const exactActiveAiring = db.prepare(`SELECT id,anidb_id,requester_id FROM requests
     WHERE id=? AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL
       AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=requests.id AND m.paused=1)`);
@@ -411,7 +412,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         ? { state: 'advanced', afterId: nextAfterId }
         : held('stale_cursor'));
     },
-    earliestAiringMs() { return earliestAiring.get().due; },
+    lastAiringInCycleMs(start, end) { return lastAiringInCycle.get(start, end).due; },
     listActiveAirings({ afterId = 0, limit = 20,
       requestId = null, nowMs = Date.now() } = {}) {
       if (!Number.isSafeInteger(afterId) || afterId < 0 ||

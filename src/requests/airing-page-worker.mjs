@@ -52,7 +52,9 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
         // Never accelerate a completed cycle, cursor reset or denied read.
         if (startup && !afterId && !retry && page.results?.length === 0 &&
             Number.isSafeInteger(page.emptyAtMs) && page.emptyAtMs >= 0) {
-          const due = ledger.earliestAiringMs?.();
+          // Wake once for the whole original hourly cohort. Waking at
+          // the first deadline can push its later siblings into the next hour.
+          const due = ledger.lastAiringInCycleMs?.(page.emptyAtMs, page.emptyAtMs + 3_600_000);
           if (Number.isSafeInteger(due) && due > page.emptyAtMs) {
             return { state: 'page', results: [], afterId: 0, initialDueInMs: due - page.emptyAtMs };
           }

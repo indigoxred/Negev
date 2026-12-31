@@ -64,8 +64,8 @@ test('stop drains an in-flight page and never schedules another', async () => {
   assert.equal(stopped, true);
 });
 
-for(const offset of [1,60000,774000,3600000,7200000]){
-  test('empty startup page respects the first active deadline at +'+offset,async t=>{
+for(const offset of [1,60000,774000,3540000,3600000,7200000]){
+  test('empty startup page groups the first hour through the active deadline at +'+offset,async t=>{
     const {openRequestLedger}=await import('../src/requests/request-ledger.mjs');
     const {createAiringPageWorker}=await import('../src/requests/airing-page-worker.mjs');
     const {pollAiringWatches}=await import('../src/requests/airing-watch-poll.mjs');
@@ -79,7 +79,7 @@ for(const offset of [1,60000,774000,3600000,7200000]){
     const clock=fakeTimers();
     let at=Date.UTC(2026,0,1);
     const calls=[];
-    for(const [id,delay] of [[1,8000000],[2,1],[3,offset]]){
+    for(const [id,delay] of [[1,8000000],[2,1],[3,offset],...(offset===3540000?[[4,3480000]]:[])]){
       const {requestId}=ledger.submit({requesterId:1,requestKey:'show'+id,nowMs:at,
         intent:{state:'ready',kind:'series',monitorFuture:true,anidbId:id,episodeIds:[101]}});
       ledger.recordAiringTiming({requestId,nowMs:at,nextMetadataMs:at+delay,feedIntervalMs:3600000});
@@ -101,7 +101,7 @@ for(const offset of [1,60000,774000,3600000,7200000]){
       assert.equal(delay,Math.min(3600000,Math.max(60000,offset)));
       at+=delay;
       await clock.fire();
-      assert.deepEqual(calls,offset>3600000?[]:[3]);
+      assert.deepEqual(calls,offset>3600000?[]:offset===3540000?[3,4]:[3]);
       assert.equal(clock.timers.values().next().value.delay,3600000);
     }finally{await scheduler.stop();}
   });
