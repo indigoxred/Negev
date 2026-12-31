@@ -114,7 +114,7 @@ export function normalizeQualityTitle(title) {
 // A standalone platform tag is not evidence of a release group. Keep
 // compound team names and explicitly saved member preferences intact.
 const platformTag=/^(?:CR|Crunchyroll|NF|Netflix|AMZN|Amazon Prime Video|ADN|HIDIVE|Hulu|DSNP|Disney\+|B-Global|Bilibili)$/i;
-function technicalGroup(value){
+export function technicalGroup(value){
   if(platformTag.test(value))return true;
   const tokens=value.replace(/\bweb[ ._-]?dl\b/gi,'webdl').replace(/\be[ ._-]?ac[ ._-]?3/gi,'eac3').split(/[ +,_]+/);
   return tokens.every(token=>platformTag.test(token)||groupLanguage.test(token)||

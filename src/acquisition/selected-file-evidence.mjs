@@ -6,7 +6,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessListing } from './release-preference.mjs';
 import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
-import { listingCoordinates, fractionalEpisode, memberResolution, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
+import { technicalGroup, listingCoordinates, fractionalEpisode, memberResolution, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 // A filename prediction repeats the member label. It cannot settle a
 // disagreement with the listing about two distinct local regular episodes.
@@ -28,11 +28,19 @@ function comparableCoordinate(text) {
       start--;
       end++;
     }
-    if (start !== from && !/[ ._-]/.test(stem[start-1])) return null;
+    const joined = start !== from && !/[ ._-]/.test(stem[start-1]);
+    if (joined) {
+      // Allow a joined technical field only after title text. A leading
+      // group chain is not evidence of the advertised episode.
+      const before = stem.slice(0,start);
+      const field = /(?:\[([^[\]]{1,64})\]|\(([^()]{1,64})\))$/.exec(before);
+      if (!field || !technicalGroup(field[1] ?? field[2]) ||
+          !/[\p{L}\d]/u.test(before.slice(0,field.index).replace(/\[[^[\]]*\]|\([^()]*\)/g,''))) return null;
+    }
     if (end < stem.length && !/[ ._-]/.test(stem[end]) &&
         !/^(?:\[[^[\]]{1,64}\]|\([^()]{1,64}\))/.test(stem.slice(end))) return null;
     if (rangeTail.test(stem.slice(end))) return null;
-    result += stem.slice(from,start) + (from ? ' ' : 'S'+season+'E'+episode+' ');
+    result += stem.slice(from,start) + (from ? ' ' : (joined ? ' S' : 'S')+season+'E'+episode+' ');
     from = end;
   }
   result += stem.slice(from);
