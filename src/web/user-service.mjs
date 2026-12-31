@@ -765,7 +765,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, titleContext, matchesTitleContext, isOwnedSingle,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle,
       offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -793,7 +793,11 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
                 Math.round(performance.now()-startedAt)]:[])] });
         } catch { /* Diagnostics cannot change inspection. */ }
       };
-      if (saved && (!includeFileListing || saved.state === 'preflight')) {
+      // An already inspected peer can compete again only after refreshing
+      // its exact prior publication. Other cache hits retain normal handling.
+      const retryPeer=refreshPeerHash && saved?.state==='preflight' &&
+        saved.torrentHash===refreshPeerHash && saved.correspondence?.state==='previously_verified';
+      if (saved && !retryPeer && (!includeFileListing || saved.state === 'preflight')) {
         if (saved.state === 'preflight') {
           const denied = await verifyReleaseDates({ anidbId: request.anidbId, episodeIds: saved.episodeIds });
           if (denied) return denied;
@@ -820,7 +824,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
-        offlineCache, inspectCorrespondence, refreshVerifiedHash, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds,
+        offlineCache, inspectCorrespondence, refreshVerifiedHash:retryPeer?refreshPeerHash:refreshVerifiedHash, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && false,
         ...(scope ? { packExtras: scope } : {}),
