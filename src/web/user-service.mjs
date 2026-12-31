@@ -765,7 +765,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate, titleContext, matchesTitleContext, isOwnedSingle,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, titleContext, matchesTitleContext, isOwnedSingle,
       offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -774,7 +774,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const reusable = !scope && !coveredFolderEpisodeIds?.length && !verifiedAvailableEpisodeIds?.length && !registeredEpisodeIds && request && !request.preview;
       const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
-        ? candidateChecks.get({ request, candidate, titleContext }) : null;
+        ? candidateChecks.get({ request, candidate, titleContext, refreshVerifiedHash }) : null;
       let descriptor,titleHold;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const calls=[0,0];
@@ -820,7 +820,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
-        offlineCache, inspectCorrespondence, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds,
+        offlineCache, inspectCorrespondence, refreshVerifiedHash, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && false,
         ...(scope ? { packExtras: scope } : {}),

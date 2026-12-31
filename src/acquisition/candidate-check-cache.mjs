@@ -275,6 +275,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         if (reusedRegistration(result.correspondence?.files)) {
           result.correspondence = {state:'unknown',files:[]};
         }
+        // A historical contender must earn its grade again on retry. Keep
+        // unrelated hits and the original receipt available to ordinary reads.
+        if (input.refreshVerifiedHash && result.state==='preflight' &&
+            input.refreshVerifiedHash===result.torrentHash &&
+            result.correspondence?.state==='previously_verified') return null;
         return result;
       } catch { return null; }
     },

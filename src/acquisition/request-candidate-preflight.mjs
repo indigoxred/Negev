@@ -36,7 +36,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   readRequest, loadDetail, readEpisode, releaseQueries = async () => [], includeFileListing = false,
   today,
   readRelatedTitles, readStoryRelations,
-  readVideoExtensions, onDescriptor, onTitleHold, onTitleInputs, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, readRegisteredIdentity,
+  readVideoExtensions, onDescriptor, onTitleHold, onTitleInputs, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, refreshVerifiedHash, readRegisteredIdentity,
   coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -566,6 +566,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   if (inspectCorrespondence) {
     try {
       correspondence = await inspectCorrespondence({ anidbId: request.anidbId,
+        ...(refreshVerifiedHash===prepared.expected.hash.toLowerCase()?{freshPrior:true}:{}),
         torrentHash: prepared.expected.hash.toLowerCase(), files: plan.plannedFiles,
         filenamePrediction: shokoPreview === 'exact' });
     } catch { /* Enrichment is optional; a provider failure is not a rejection. */ }
