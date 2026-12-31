@@ -883,7 +883,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           episodeIds: preview.episodeIds }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
         preview={...preview,unsentReplacements:claim?.unsentReplacements??[]};
-        if (claim?.state === 'skip_active') {coveredOffers++;continue;}
+        if (claim?.state === 'skip_active') {
+          // A released candidate or an earlier subset of this torrent can
+          // also be skipped. Neither proves the whole offer is accounted for.
+          if (preview.episodeIds.every(id=>exactAvailable.has(id) || scope?.owned.includes(id))) coveredOffers++;
+          continue;
+        }
         if (claim?.state === 'partially_active' || claim?.state === 'reserved_subset') {
           const reserved = claim.state === 'reserved_subset';
           if (reserved && (!Array.isArray(claim.episodeIds) || !claim.episodeIds.length ||
