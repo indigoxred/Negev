@@ -391,7 +391,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     }
     return titleHold(2,{...plan,...(inspectedFiles?{inspectedFiles}:{})});
   }
-  const policy=selectedReleasePolicy(request.kind,candidate.title,plan.plannedFiles??[],candidate.selectionPolicy?.allowEnglishDub);
+  const policy=selectedReleasePolicy(request.kind,candidate.title,plan.plannedFiles??[],candidate.selectionPolicy?.allowEnglishDub,candidate.selectionPolicy?.allowUhd);
   if(policy.state==='reject')return held(policy.reason);
   if (plan.plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   if (!registered && !plannedPartition && !shortTarget &&

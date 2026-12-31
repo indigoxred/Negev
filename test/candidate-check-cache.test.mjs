@@ -589,3 +589,18 @@ test('reopen refuses a fractional positive without clearing unaffected previews'
   assert.equal(cache.get({request,candidate:{...candidate,guid:'S01E01.1080p'}}).state,'preflight');
  }finally{cache.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('cached selected files obey the current quality profile without touching excluded files',()=>{
+ const cache=openCandidateCheckCache(':memory:');
+ try{
+   const hd={name:'Example - 01 [1080p].mkv',size:1000,episodeIds:[1001]};
+   const uhd={...hd,name:'Example - 01 [3840 × 2160].mkv'};
+   const store=file=>cache.put({request,candidate,result:{state:'preflight',episodeIds:[1001],
+     files:[file],filesToExclude:[file===uhd?hd:uhd]}});
+   store(uhd);
+   assert.equal(cache.get({request,candidate})?.reason,'outside_quality_profile');
+   assert.equal(cache.get({request,candidate:{...candidate,selectionPolicy:{allowUhd:true}}})?.state,'preflight');
+   store(hd);
+   assert.equal(cache.get({request,candidate})?.state,'preflight');
+ }finally{cache.close()}
+});

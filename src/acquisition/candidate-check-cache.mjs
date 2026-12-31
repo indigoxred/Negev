@@ -1,5 +1,5 @@
 import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
-import { allowsRegistrySingleCaption, contractedCaption, streamedCaption } from './selected-file-evidence.mjs';
+import { outsideQualityProfile, allowsRegistrySingleCaption, contractedCaption, streamedCaption } from './selected-file-evidence.mjs';
 import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
 import {enumeratedEpisodes} from '../web/public/release-choice-fields.mjs';
 import { createHash } from 'node:crypto';
@@ -267,6 +267,11 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         delete result._previewIdentityRevision;
         delete result._packSubsetRevision;
         delete result._manifestPolicyRevision;
+        // A retained inspection can predate the current dimension parser.
+        // Reassess the selected members without fetching the descriptor again.
+        if(result.state==='preflight' && outsideQualityProfile(input.candidate.title,
+          result.files??[],input.candidate.selectionPolicy?.allowUhd))
+          return {state:'held',reason:'outside_quality_profile'};
         if (reusedRegistration(result.correspondence?.files)) {
           result.correspondence = {state:'unknown',files:[]};
         }

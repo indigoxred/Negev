@@ -293,7 +293,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const conflict = selectedFileConflict({ streamed, registeredSingle:requiresRegistered && localRegular, detail, aliases, releaseQueries, candidate, related, rootName:prepared.rootName, files: plannedFiles ?? mapped.plannedFiles, partition: seasonPartition });
   if (conflict) return held(conflict);
   const selectedFiles = plannedFiles ?? mapped.plannedFiles;
-  const policy=selectedReleasePolicy(request.kind,candidate.title,selectedFiles,candidate.selectionPolicy?.allowEnglishDub);
+  const policy=selectedReleasePolicy(request.kind,candidate.title,selectedFiles,candidate.selectionPolicy?.allowEnglishDub,candidate.selectionPolicy?.allowUhd);
   if(policy.state==='reject')return held(policy.reason);
   if (!requiresRegistered && !seasonPartition && conflictingSingleEpisode(detail, candidate.title, selectedFiles, prepared.files)) {
     return held('ambiguous_episode_numbering');

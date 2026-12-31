@@ -127,7 +127,8 @@ export async function startStoppedCandidate(options) {
   const firstStart = !ledger.getStart?.(attemptId);
   const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
   if(firstStart){
-    const policy=selectedReleasePolicy(request.kind,releaseTitle,plannedFiles,ledger.getTrackPolicy?.(attemptId)?.english);
+    const track=ledger.getTrackPolicy?.(attemptId);
+    const policy=selectedReleasePolicy(request.kind,releaseTitle,plannedFiles,track?.english,track?.allowUhd);
     if(policy.state==='reject')return held(policy.reason);
   }
   const anchor=firstStart && streamedSubtitle(releaseTitle,plannedFiles);
