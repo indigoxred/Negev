@@ -215,7 +215,11 @@ function predictedMember(preview,file) {
 export function residualPackChoice(head,inspected,missingIds,completeTurn=false) {
   if(inspected.length<2 || inspected.length>50 || inspected[0].candidate!==head.candidate || head.missed)return head;
   const old=inspected[0];
-  const next=inspected.find(item=>!item.preview.activeEpisodeIds?.length);
+  // A fully inspected single can duplicate one member of the remainder.
+  // It cannot establish coverage or stand in for a pack. Keep it in the
+  // evidence checks below, including paired subtitle roles and byte sizes.
+  const single=p=>p.episodeIds.length===1 && !p.activeEpisodeIds?.length;
+  const next=inspected.find(item=>!item.preview.activeEpisodeIds?.length && !single(item.preview));
   if(!next || next===old)return head;
   const repeated=inspected.slice(1).some(item=>item.preview.activeEpisodeIds?.length);
   if(repeated && (!completeTurn || old.preview.shokoPreview!=='exact'))return head;
@@ -238,6 +242,12 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
     const partial=p.activeEpisodeIds?.length>0;
     if(partial && (p.activeEpisodeIds.length!==claimed.size || new Set(p.activeEpisodeIds).size!==claimed.size ||
         !p.activeEpisodeIds.every(id=>claimed.has(id))))return head;
+    if(single(p)){
+      if(!completeTurn || !predicted || !hash || hashes.has(hash) || !target.has(p.episodeIds[0]) ||
+         p.seasonPartition || !p.files?.[0] || p.files[0].episodeIds?.[0]!==p.episodeIds[0])return head;
+      hashes.add(hash);
+      continue;
+    }
     const expected=partial?a.episodeIds:b.episodeIds;
     if(!hash || hashes.has(hash) || p.episodeIds.length!==expected.length ||
        !p.episodeIds.every(id=>target.has(id) && expected.includes(id)) ||
@@ -247,8 +257,9 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
   }
 
   const sizes=new Map();
-  let disclosure,pattern,companions;
+  let disclosure,pattern,companions,packCaption;
   for(const {candidate,preview:p,packGroup,missed,untrimmed} of inspected){
+    const one=single(p);
     const members=p.mappingFiles??p.files;
     const repeatedPartial=repeated && p.activeEpisodeIds?.length;
     if(repeatedPartial && (untrimmed?.files?.length!==count ||
@@ -258,16 +269,32 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
        packGroup || missed || p.completeSeason || p.bonusFiles?.length || p.unsentReplacements?.length ||
        p.packOwnedEpisodeIds?.length || p.shokoPreview!==(predicted?'exact':'uncertain') || p.shokoPreviewConflict ||
        packGrade(p)!==2 || p.identityTitle!==a.identityTitle || !hasSeriesBasenames(p) ||
-       members.length!==count || subs.length>count*2 || p.files.length!==p.episodeIds.length ||
+       members.length!==(one?1:count) || subs.length>members.length*2 || p.files.length!==p.episodeIds.length ||
        p.correspondence?.files?.length!==p.files.length ||
        (predicted && !p.files.every(file=>predictedMember(p,file))) ||
        p.correspondence.files.some(row=>row.state!==(predicted?'filename_prediction':'unknown') || row.reason &&
          !['no_advertised_checksum','registry_no_row'].includes(row.reason)) ||
-       candidate.seeders!==old.candidate.seeders || candidate.size!==old.candidate.size)return head;
+       candidate.seeders!==old.candidate.seeders || (!one && candidate.size!==old.candidate.size))return head;
     const {group,audio,source,resolution}=releaseFacts(candidate.title);
     const prefix=group?'['+group+'] ':'';
     const strip=text=>text.startsWith(prefix)?text.slice(prefix.length):text;
-    const label=JSON.stringify([strip(candidate.title),source,resolution,audio]);
+    let caption=strip(candidate.title);
+    if(one){
+      const number=/ - (\d{2,3})\.mkv$/.exec(members[0].name)?.[1];
+      const coordinate=/ S(\d{2})E(\d{2,3}) /.exec(caption);
+      if(!coordinate || coordinate[2]!==number ||
+         candidate.size!==members[0].size+subs.reduce((sum,row)=>sum+row.size,0))return head;
+      // Only the coverage marker may differ. All packs must still have
+      // identical captions, including any batch qualifier.
+      if(!['',' Batch',' Complete',' Complete Batch',' - Batch'].some(suffix=>
+        caption.replace(coordinate[0],' S'+coordinate[1]+suffix+' ')===packCaption))return head;
+      caption=packCaption;
+      // Compare actual assessments without promoting a single to a pack.
+      const base=assessRelease(old.candidate),facts=assessRelease(candidate);
+      if(!facts.eligible || Object.keys(base).some(key=>base[key]!==facts[key]))return head;
+    }
+    packCaption??=caption;
+    const label=JSON.stringify([caption,source,resolution,audio]);
     if((disclosure??=label)!==label)return head;
     const seen=new Set(),paired=new Set();
     for(const file of members){
@@ -301,7 +328,7 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
       seen.add(id);
       sizes.set(id,signature);
     }
-    if(seen.size!==(repeated?count:p.files.length) || paired.size!==subs.length)return head;
+    if(seen.size!==(repeated&&!one?count:p.files.length) || paired.size!==subs.length)return head;
   }
   return next;
 }

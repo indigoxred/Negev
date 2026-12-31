@@ -189,3 +189,44 @@ for(const drift of ['none','claimed','bytes','sidecar','evidence','id','partial'
    assert.equal(winner.candidate.guid,drift==='none'?'C':'A');
  });
 }
+
+for(const variant of ['shared','last','both','reverse','short','bare','complete','separated','size','sub','source','quality','seeders','edition','unknown','late']){
+ test('fully inspected residual pack alongside singles: '+variant,async t=>{
+  const items=[pack('A',4),pack('B',1),pack('C',7)];
+  const qualifier={short:' Batch',bare:'',complete:' Complete',separated:' - Batch'}[variant];
+  if(qualifier!==undefined)for(const pack of items)pack.title=pack.title.replace(' Complete Batch',qualifier);
+  for(const number of (variant==='both'?[7,12]:[variant==='last'?12:7])){
+    const one=pack('T'+number,number);
+    one.names=one.names.slice(0,2);
+    one.title=one.title.replace(' Complete Batch','E'+String(number).padStart(2,'0'));
+    if(variant==='size')one.fileSize++;
+    if(variant==='sub')one.names[1]=one.names[1].replace('.en.', '.fr.');
+    if(variant==='source')one.title=one.title.replace('WEB','BD');
+    if(variant==='quality')one.title=one.title.replace('1080p','720p');
+    if(variant==='seeders')one.seeders--;
+    if(variant==='edition')one.title+=' [v2]';
+    items.push(one);
+  }
+  if(variant==='reverse')items.reverse();
+  let first=true;
+  const f=await fixture(t,{native:true,completed:true,requested:Array.from({length:12},(_,i)=>i+1),
+    episodes:12,items,prediction:variant!=='unknown',
+    inspectCorrespondence:createAniDbCorrespondence({fetchImpl:()=>{throw Error('offline');}}),
+    visibleCandidate:c=>!first||c.guid==='B'});
+  f.detail.format='TV Series';
+  const at=await acquire(f,NOW,1);
+  await f.runStart(1);
+  f.finishDownload();
+  assert.equal((await f.runCompletion(1)).state,'download_complete');
+  first=false;
+  f.reopen();
+  await acquire(f,at+120000,2);
+  if(variant==='late')f.available.add(1007);
+  for(let i=0;i<2;i++){await f.runStart(2);f.reopen()}
+  const full=qualifier!==undefined || ['shared','last','both','reverse','late'].includes(variant);
+  assert.deepEqual(f.started,['B',full?'C':'A']);
+  const numbers=Array.from({length:full?6:3},(_,i)=>i+7).filter(n=>!f.available.has(n+1000));
+  assert.deepEqual(f.startPriorities[1].filter(r=>r.priority>0).map(r=>r.name.split(' - ')[1]).sort(),
+    numbers.flatMap(n=>['.mkv','.en.ass'].map(ext=>String(n).padStart(2,'0')+ext)).sort());
+ });
+}
