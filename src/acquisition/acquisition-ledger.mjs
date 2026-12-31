@@ -1122,7 +1122,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         WHERE s.request_id=? AND (s.state!='watch' OR s.last_ms-s.first_ms>=1800000)
         AND c.episode_id IN (SELECT value FROM json_each(?))`).get(requestId,JSON.stringify(ids));
     },
-    discoveryScope(requestId,ids,ms) {
+    discoveryScope(requestId,ids,ms,includeOwner=false) {
       const request=requestRow.get(requestId);
       const owned=[], recoveryRows=new Map(), attempts=new Set();
       const successors=hasTable('native_claim_successors') &&
@@ -1165,6 +1165,8 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       const allCompleted = !recovery && owned.length===ids.length && attempts.size>0 &&
         [...attempts].every(id=>nativeDone.get(id));
       return {owned:owned.filter(id=>!recovery?.episodeIds.includes(id)),recovery,...(correction?{correction}:{}),
+        ...(includeOwner && allCompleted && ids.length===1 && attempts.size===1
+          ? {completedOwner: [...attempts][0]} : {}),
         ...(allCompleted?{allCompleted:true}:{})};
     },
     operations:ops,

@@ -783,6 +783,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
+      ...(deferredSingles && !request.watchClosed && pages===1 && !failedQueries.length &&
+        queryTargets.length===1 ? {focusedWatchTarget:queryTargets[0].id} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
       ...(emptyQuerySinceMs === undefined ? {} : { emptyQuerySinceMs }),

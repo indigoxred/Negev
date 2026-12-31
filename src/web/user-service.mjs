@@ -765,7 +765,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle, watchSingle,
       offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -775,6 +775,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       const generation=request && candidateChecks.generation(request.anidbId);
       const saved = reusable && request.status === 'held' && offlineCache instanceof Map
         ? candidateChecks.get({ request, candidate, titleContext, refreshVerifiedHash }) : null;
+      const watch=watchSingle && reusable && titleContext && matchesTitleContext ? watchSingle : undefined;
       let descriptor,titleHold;
       let titleGate=0,courStem=0,courStep=0,courTarget=0,courStop=0;
       const calls=[0,0];
@@ -815,10 +816,13 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if(matchesTitleContext && !matchesTitleContext(aliases,links,title))stableTitles=false;
         },
         onTitleHold:(...counts)=>{titleHold=counts;},
-        skipDescriptor: isOwnedSingle && !scope && !request.preview ? (prepared,stamp)=>{
-          if(prepared)numbering=stamp;
-          const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:stamp});
-          return id!==undefined && isOwnedSingle(id);
+        skipDescriptor: (isOwnedSingle || watch) && !scope && !request.preview ? (prepared,stamp)=>{
+          if(watch && (!stableTitles || !matchesTitleContext() ||
+              generation!==candidateChecks.generation(request.anidbId)))return false;
+          const key=watch ? JSON.stringify(['watch',watch.target,titleContext,stamp]) : stamp;
+          if(prepared)numbering=key;
+          const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:key,watch});
+          return id!==undefined && (watch || isOwnedSingle(id));
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
@@ -851,7 +855,9 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
       if (stableTitles && reusable && !includeFileListing && (!matchesTitleContext || matchesTitleContext())) {
         candidateChecks.put({ request, candidate, titleContext, result, generation });
       }
-      if(isOwnedSingle && !scope && !request.preview && generation===candidateChecks.generation(request.anidbId)) candidateChecks.rememberSingle({request,candidate,result,numbering});
+      if((isOwnedSingle || watch && stableTitles && matchesTitleContext()) && !scope &&
+          !request.preview && generation===candidateChecks.generation(request.anidbId))
+        candidateChecks.rememberSingle({request,candidate,result,numbering,watch});
       reportInspection(result, false);
       return seasonEvidence(candidate,result,offlineCache);
     } : undefined;

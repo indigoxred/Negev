@@ -153,7 +153,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   ])).digest('hex');
   return {
     generation,
-    rememberSingle({request,candidate,result,numbering}){
+    rememberSingle({request,candidate,result,numbering,watch}){
       if(!numbering)return;
       if(result?.state!=='preflight'||result.files?.length!==1||result.episodeIds?.length!==1||
         result.filesToExclude?.length||result.bonusFiles?.length||result.seasonPartition||
@@ -161,11 +161,17 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const [id]=result.episodeIds,[file]=result.files;
       if(!request.episodeIds.includes(id)||file.episodeIds?.length!==1||file.episodeIds[0]!==id)return;
       const ms=now();
+      const owner=watch?.owner(id);
+      if(watch && (!Number.isSafeInteger(owner) || owner<1 || result.shokoPreview!=='exact' ||
+          (candidate.infoHash && candidate.infoHash!==result.torrentHash.toLowerCase())))return;
+      // Watch entries are skip-only. One ordinary rotation can take slightly
+      // over an hour. Never renew a skip on a hit or extend the actual preview.
       put.run(singleKey(request,candidate,result.torrentHash,file,numbering),request.anidbId,
-        JSON.stringify([id]),JSON.stringify({single:id}),ms,ms+3600000);
+        JSON.stringify([id]),JSON.stringify(watch?{single:id,owner,round:watch.round}:{single:id}),
+        ms,ms+(watch?2:1)*3600000);
       prune.run();
     },
-    singleTarget({request,candidate,prepared,numbering}){
+    singleTarget({request,candidate,prepared,numbering,watch}){
       if(!numbering)return;
       if(prepared && (prepared.files?.length!==1||!prepared.expected?.hash))return;
       const hash=prepared?.expected.hash??candidate.infoHash;
@@ -173,7 +179,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const ms=now();
       const row=get.get(singleKey(request,candidate,hash,prepared?.files[0],numbering),ms);
       if(!row||row.checked_ms>ms)return;
-      const id=JSON.parse(row.result_json).single;
+      const {single:id,owner,round}=JSON.parse(row.result_json);
+      if(watch ? (!Number.isSafeInteger(round) || round+1!==watch.round ||
+        !Number.isSafeInteger(owner) || owner<1 || watch.owner(id)!==owner) : owner!==undefined)return;
       if(Number.isSafeInteger(id)&&request.episodeIds.includes(id))return id;
     },
     recordDecision({ requestId, stage, candidate, outcome, descriptor, titleHold, details = [] }) {
