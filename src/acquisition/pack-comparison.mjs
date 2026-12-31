@@ -1,6 +1,6 @@
 const reasons=['eligibility','resolution','file evidence','previous identification',
   'source quality','supply tier','release evidence','more matching episodes',
-  'trusted listing','subtitle hint','dual audio hint','reported seeders','smaller size','equivalent options','also inspected','filename context'];
+  'trusted listing','subtitle hint','dual audio hint','reported seeders','smaller size','equivalent options','also inspected','filename context','Japanese audio hint'];
 
 // Separate from comparison reasons so future two-option codes stay compatible.
 export const singleReason=Object.freeze({sole:101,sameTorrent:102,otherCoverage:103,recheck:104});

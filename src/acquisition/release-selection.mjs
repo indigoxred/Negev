@@ -3,7 +3,7 @@ import { hasSeriesBasenames } from './selected-file-evidence.mjs';
 import { reasonCode, singleReason } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { assessListing, assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
+import { compareAudioHint, assessListing, assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
 import { releaseFacts, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
@@ -112,7 +112,39 @@ export function compareFilenameContext(a,b) {
   return score(b.preview)-score(a.preview);
 }
 
-export function packDecision(a,b) {
+// Freeze the comparison policy for the entire inspected set. Switching
+// policies pair by pair would let an unlike third offer create a cycle.
+export function comparablePackEvidence(options) {
+  if(options.length<2)return false;
+  const first=options[0], ref=first.preview;
+  const grade=packGrade(ref,first.missed);
+  if(![2,6,7].includes(grade) || !['exact','uncertain'].includes(ref.shokoPreview) ||
+     !ref.identityTitle || !ref.episodeIds.length || !ref.files?.length)return false;
+  const coverage=coverageKey(first), facts=assessRelease(first.candidate);
+  const named=hasSeriesBasenames(ref);
+  const tracks=new Set(options.map(item=>releaseFacts(item.candidate.title).audio));
+  if(tracks.size!==2 || !tracks.has('japanese') || !tracks.has('dual'))return false;
+  return options.every(item=>{
+    const {candidate,preview,missed}=item;
+    const other=assessRelease(candidate);
+    return other.eligible && preview.anidbId===ref.anidbId && preview.requestId===ref.requestId &&
+      preview.files?.length===ref.files.length && !preview.activeEpisodeIds?.length &&
+      !preview.correspondence?.files?.some(file=>file.reason &&
+        !['no_advertised_checksum','registry_no_row'].includes(file.reason)) &&
+      !preview.bonusFiles?.length && !preview.seasonPartition && preview.completeSeason && preview.state==='preflight' &&
+      /^[a-f0-9]{40}$/i.test(preview.torrentHash) && !missed && !preview.shokoPreviewConflict &&
+      preview.shokoPreview===ref.shokoPreview && preview.identityTitle===ref.identityTitle &&
+      hasSeriesBasenames(preview)===named && packGrade(preview)===grade && coverageKey(item)===coverage &&
+      other.resolution===facts.resolution && other.quality===facts.quality && other.supplyTier===facts.supplyTier;
+  });
+}
+
+export function chooseInspectedPack(options, fallback) {
+  if(!comparablePackEvidence(options))return fallback ?? options.toSorted(comparePacks)[0];
+  return options.toSorted((a,b)=>packDecision(a,b,true)[0])[0];
+}
+
+export function packDecision(a,b,aligned=false) {
   const x=assessRelease(a.candidate), y=assessRelease(b.candidate);
   const left=a.grade??packGrade(a.preview,a.missed), right=b.grade??packGrade(b.preview,b.missed);
   const matched=left===4 && right===4 && a.preview && b.preview;
@@ -127,7 +159,7 @@ export function packDecision(a,b) {
     [matched ? matchedEpisodeCount(b.preview)-matchedEpisodeCount(a.preview):0,'more matching episodes'],
     [Number(y.trusted)-Number(x.trusted),'trusted listing'],
     [Number(y.subtitleHint)-Number(x.subtitleHint),'subtitle hint'],
-    [Number(y.dualAudio)-Number(x.dualAudio),'dual audio hint'],
+    [aligned?compareAudioHint(x,y):-compareAudioHint(x,y),aligned?'Japanese audio hint':'dual audio hint'],
     [y.seeders-x.seeders,'reported seeders'],
     [(a.candidate.size??0)-(b.candidate.size??0),'smaller size'],
     [left===2&&right===2?compareFilenameContext(a,b):0,'filename context']
@@ -137,19 +169,20 @@ export function packDecision(a,b) {
 
 // Compact numeric fields in the existing bounded decision history. No
 // descriptor URLs, titles, file names or indexer credentials.
-export function comparisonFields(selected,others,comparedPacks=true,rechecked=false){
+export function comparisonFields(selected,others,comparedPacks=true,rechecked=false,completeInspection=true){
   const alternatives=others.filter(s=>s.candidate!==selected.candidate && s.preview.torrentHash && selected.preview.torrentHash);
   const comparable=alternatives.filter(s=>coverageKey(s)===coverageKey(selected));
   const singleCode=rechecked ? singleReason.recheck : comparable.length ? singleReason.sameTorrent :
     alternatives.length ? singleReason.otherCoverage : singleReason.sole;
+  const aligned=comparedPacks && completeInspection && comparablePackEvidence(others);
   const second=comparable.filter(s=>s.preview.torrentHash.toLowerCase()!==selected.preview.torrentHash.toLowerCase())
-    .sort(comparePacks)[0];
+    .sort((a,b)=>packDecision(a,b,aligned)[0])[0];
   const describe=s=>{
     const a=assessRelease(s.candidate);
     return [s.preview.episodeIds.length,a.resolution,a.quality,a.seeders,packGrade(s.preview,s.missed),
       s.preview.correspondence?.examinedMatches??0];
   };
-  return [second?reasonCode(selected.comparisonReason??(comparedPacks?packDecision(selected,second)[1]:'also inspected')):singleCode,
+  return [second?reasonCode(selected.comparisonReason??(comparedPacks?packDecision(selected,second,aligned)[1]:'also inspected')):singleCode,
     ...describe(selected),...(second?describe(second):[])];
 }
 export function comparePacks(a,b) { return packDecision(a,b)[0]; }
@@ -251,16 +284,16 @@ export function preferRecognition(reference,options) {
     comparePacks(a,b) || a.preview.torrentHash.localeCompare(b.preview.torrentHash))[0]??reference;
 }
 
-export function chooseReleaseProposal(selections,{allowPreference=true}={}) {
-  const result=ordinaryProposal(selections);
+export function chooseReleaseProposal(selections,{allowPreference=true,completeInspection=true}={}) {
+  const result=ordinaryProposal(selections,allowPreference && completeInspection);
   if(allowPreference && result.state==='selected')result.selection=preferRecognition(result.selection,selections);
   return result;
 }
 
-function ordinaryProposal(selections) {
+function ordinaryProposal(selections,allowPreference) {
   const packs=selections.filter(s=>s.preview.completeSeason && assessRelease(s.candidate).eligible);
   if(packs.length && packs.every(s=>coverageKey(s)===coverageKey(packs[0])))
-    return {state:'selected',selection:packs.sort(comparePacks)[0]};
+    return {state:'selected',selection:allowPreference && packs.length===selections.length?chooseInspectedPack(packs):packs.sort(comparePacks)[0]};
   const ordered=selections.filter(s=>assessRelease(s.candidate).eligible)
     .sort((a,b)=>compareReleases(a.candidate,b.candidate));
   const first=ordered[0];
@@ -567,7 +600,8 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
         if(preferPack&&request.episodeIds.some(x=>!available.has(x)&&!preview.episodeIds.includes(x))) continue;
         inspected.push({candidate:c.entry.candidate,preview,missed:await priorMiss?.(preview)});
       }
-      const proposal=chooseReleaseProposal(inspected,{allowPreference:!found.searchIncomplete});
+      const proposal=chooseReleaseProposal(inspected,{allowPreference:!found.searchIncomplete,
+        completeInspection:!transient.length && !found.remainingWindow && inspected.length===eligible.length});
       const proposed=proposal.selection??proposal.registered;
       if(proposal.state==='empty'||transient.some(c=>assessRelease(c,{manual:true}).quality>assessRelease(proposed.candidate).quality&&
           (!c.targetedEpisode||!Number.isSafeInteger(c.targetEpisodeId)||proposed.preview.episodeIds.includes(c.targetEpisodeId)))||found.searchIncomplete===true&&

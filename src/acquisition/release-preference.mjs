@@ -171,6 +171,9 @@ export function compareReleases(left, right, { preferSeasonPack = false } = {}) 
   return compareRanked(left,right,preferSeasonPack,rankFacts(left,preferSeasonPack),rankFacts(right,preferSeasonPack));
 }
 
+// This is only a listing hint. An absent dual tag proves no track language.
+export const compareAudioHint=(a,b)=>Number(a.dualAudio)-Number(b.dualAudio);
+
 function compareRanked(left,right,preferSeasonPack,a,b) {
   if (a.eligible !== b.eligible) return Number(b.eligible) - Number(a.eligible);
   if (preferSeasonPack) {
@@ -200,7 +203,7 @@ function compareRanked(left,right,preferSeasonPack,a,b) {
     return Number(b.subtitleHint) - Number(a.subtitleHint);
   }
   if (a.dualAudio !== b.dualAudio) {
-    return Number(a.dualAudio) - Number(b.dualAudio);
+    return compareAudioHint(a,b);
   }
   if (a.seeders !== b.seeders) return b.seeders - a.seeders;
   if (targeted) return targeted;
