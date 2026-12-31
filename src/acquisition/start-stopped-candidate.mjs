@@ -436,16 +436,20 @@ export async function startStoppedCandidate(options) {
     }
   }
   const needsRegistration = !requireFreshRegistration && registeredConflict?.(selection?.files ?? manifest.videos);
+  let lateConflict, latePin, registeredCurrent;
   if (inspectCorrespondence) {
     const identity = await inspectCorrespondence({ anidbId: request.anidbId,
-      torrentHash: attempt.torrentHash, files: plannedFiles, checkRegistration: firstStart }).catch(() => null);
+      torrentHash: attempt.torrentHash, files: plannedFiles, checkRegistration: firstStart,
+      retainVeto: check => { lateConflict = check; },
+      retainPin: check => { latePin = check; } }).catch(() => null);
     if (identity?.state === 'contradicted') return held('file_wrong_identity');
     if (identity?.state === 'unavailable') return held('provider_unavailable');
     if (identity?.registrationCheck === 'changed') return held('file_wrong_identity');
     if (needsRegistration && identity?.registrationCheck !== 'same') return held('file_identity_unverified');
   }
   if(requireFreshRegistration || (needsRegistration && !inspectCorrespondence)){
-    const heldIdentity=await recheckRegisteredFile(request,plannedFiles,readRegisteredIdentity);
+    const heldIdentity=await recheckRegisteredFile(request,plannedFiles,readRegisteredIdentity,
+      check => { registeredCurrent = check; });
     if(heldIdentity)return heldIdentity;
   }
   const checked = await confirmMissingTargets({ request,
@@ -550,6 +554,13 @@ export async function startStoppedCandidate(options) {
     savePath: paths.save_path, downloadPath: paths.download_path,
   })).digest('hex');
   const sendToken = randomUUID();
+  // Availability and access checks yielded to other registry readers.
+  // Check their observations locally before the irreversible send intent.
+  if (lateConflict?.()) return held('file_wrong_identity');
+  const currentPin = latePin?.();
+  if (currentPin === 'changed') return held('file_wrong_identity');
+  if (needsRegistration && currentPin === 'unknown') return held('file_identity_unverified');
+  if (registeredCurrent && !registeredCurrent()) return held('provider_unavailable');
   const intent = ledger.beginStart({ storage, attemptId, hash: expected.hash,
     futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
     restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted,

@@ -915,3 +915,29 @@ test('a stopped plan saved before fractional validation cannot start on reopen',
   assert.equal(calls,0);
   assert.equal(ledger.getStart(attemptId)==null,true);
  },{plannedName:'Example S01E01.5v2.mkv',evidencePolicy:'first_time_permissive'}));
+
+test('a shared identity conflict during final availability checks prevents the first Start journal', async () =>
+  withObservedTorrent(async ({ ledger, attemptId, readRequest }) => {
+    const {createAniDbCorrespondence} = await import('../src/identity/anidb-correspondence.mjs');
+    const prior = {size:1000, ed2k:'E'.repeat(32)};
+    let reads=0, starts=0;
+    const inspectCorrespondence = createAniDbCorrespondence({readPreviouslyVerified:async()=>prior,
+      fetchImpl:async()=>Response.json([{...prior,anidb_file_id:1,anidb_id:42,anidb_episode_id:1001+reads++}])});
+    const result = await startStoppedCandidate({...options,ledger,attemptId,readRequest,inspectCorrespondence,
+      readEvidence:async()=>{
+        const updated=await inspectCorrespondence({anidbId:42,torrentHash:hash,freshPrior:true,
+          files:[{...files[0],episodeIds:[1001]}]});
+        assert.equal(updated.state,'contradicted');
+        return options.readEvidence();
+      },
+      fetchImpl:async url=>{
+        const endpoint=new URL(url).pathname;
+        if(endpoint.endsWith('/start')) {starts++;return new Response('');}
+        if(endpoint.endsWith('/properties'))return Response.json({save_path:expected.savePath,download_path:''});
+        return Response.json(endpoint.endsWith('/files')?files:[torrent]);
+      }});
+    assert.equal(reads,2);
+    assert.equal(starts,0);
+    assert.equal(ledger.getStart(attemptId),null);
+    assert.equal(result.reason,'file_wrong_identity');
+  }));
