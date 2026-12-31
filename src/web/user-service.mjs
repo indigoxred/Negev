@@ -822,7 +822,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const key=watch ? JSON.stringify(['watch',watch.target,titleContext,stamp]) : stamp;
           if(prepared)numbering=key;
           const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:key,watch});
-          return id!==undefined && (watch || isOwnedSingle(id));
+          return id!==undefined && (Boolean(watch) || isOwnedSingle(id));
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),

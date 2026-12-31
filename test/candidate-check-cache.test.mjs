@@ -626,3 +626,47 @@ test('a historical comparison retries only its verified pack after reopen',async
     assert.equal(cache.get({...input,refreshVerifiedHash:hash}).state,'held');
   } finally {cache.close();await rm(dir,{recursive:true,force:true});}
 });
+
+for (const advertised of [false,true]) test('only the next focused watch can defer a confirmed single after restart, advertised='+advertised,async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'watch-single-'));
+  const db=path.join(dir,'checks.sqlite');
+  const hash='c'.repeat(40), offer={...candidate,...(advertised?{infoHash:hash}:{})};
+  const file={name:'Example - 01.mkv',size:1000,episodeIds:[1001]};
+  const prepared={expected:{hash},files:[file]};
+  let now=100,cache=openCandidateCheckCache(db,{now:()=>now});
+  t.after(async()=>{cache.close();await rm(dir,{recursive:true,force:true})});
+  const input={request:{...request,monitorFuture:true,episodeIds:[1001,1002]},candidate:offer,numbering:'roster'};
+  let owner=21;
+  const watch={round:8,owner:id=>id===1001?owner:undefined};
+  const result={state:'preflight',episodeIds:[1001],files:[file],torrentHash:hash,shokoPreview:'exact'};
+  cache.put({...input,result});
+  cache.rememberSingle({...input,watch,result});
+  cache.close();cache=openCandidateCheckCache(db,{now:()=>now});
+  const lookup=(change={})=>cache.singleTarget({...input,prepared:advertised?null:prepared,watch:{...watch,round:9},...change});
+  now=99;assert.equal(lookup(),undefined);
+  for(const elapsed of [3599999,3600000,3600001,7199999]){
+    now=100+elapsed;
+    assert.equal(cache.get(input),null);
+    assert.equal(lookup(),1001);
+  }
+  for(const round of [8,10,15])assert.equal(lookup({watch:{...watch,round}}),undefined);
+  assert.equal(lookup({watch:undefined}),undefined);
+  assert.equal(lookup({numbering:'updated'}),undefined);
+  assert.equal(lookup({request:{...input.request,episodeIds:[1001,1002,1003]}}),undefined);
+  assert.equal(lookup({candidate:{...offer,infoHash:'b'.repeat(40)}}),undefined);
+  assert.equal(lookup({prepared:{...prepared,expected:{hash:'a'.repeat(40)}}}),undefined);
+  assert.equal(lookup({prepared:{...prepared,files:[file,file]}}),undefined);
+  if(!advertised)assert.equal(lookup({prepared:null}),undefined);
+  owner=22;assert.equal(lookup(),undefined);
+  owner=undefined;assert.equal(lookup(),undefined);
+  owner=21;now++;assert.equal(lookup(),undefined);
+  for(const change of [{shokoPreview:'uncertain'},{seasonPartition:true},
+    {filesToExclude:[file]},{bonusFiles:[file]},{files:[file,file]}]){
+    cache.rememberSingle({...input,watch,result:{...result,...change}});
+    assert.equal(lookup(),undefined);
+  }
+  cache.rememberSingle({...input,watch,result});
+  assert.equal(lookup(),1001);
+  cache.invalidateTarget({anidbId:42,episodeId:1001});
+  assert.equal(lookup(),undefined);
+});
