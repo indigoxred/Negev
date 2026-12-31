@@ -463,7 +463,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if (active.get(anidbId)!==group) return held('release_search_incomplete');
         if (query === refinement) refinementFailed = true;
         else failedQueries.push(query);
-        reportQuery(query, 'provider_unavailable', [searchLimit]);
+        reportQuery(query, 'provider_unavailable', [searchLimit,0,0,0,3,...(joined?[1]:[])]);
         continue;
       }
       if (active.get(anidbId)!==group) return held('release_search_incomplete');
@@ -481,9 +481,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         else failedQueries.push(query);
         if(result?.retryAtMs>now())cooldown=result;
         // Keep cache-hit slot zero. Failure kind 1 HTTP, 2 timeout, 3 other,
-        // 4 deferred locally, 5 transport. No body, raw header or exception text.
+        // 4 deferred locally, 5 transport. An optional sixth field marks
+        // another request's in-flight read. Keep its original failure kind.
         reportQuery(query, 'provider_unavailable', [searchLimit,result?.status??0,0,
-          result?.retryAfterMs??0,result?.deferred?4:result?.status?1:result?.timeout?2:result?.transportFailure?5:3]);
+          result?.retryAfterMs??0,result?.deferred?4:result?.status?1:result?.timeout?2:result?.transportFailure?5:3,
+          ...(joined?[1]:[])]);
         continue;
       }
       reportQuery(query, 'candidates', [searchLimit, rows.length, Number(Boolean(cached)), Number(joined)]);

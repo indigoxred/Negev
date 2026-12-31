@@ -6,7 +6,7 @@ export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(reso
   // across indexer combinations, RSS, descriptors or another client.
   const failures=new Map();
   return async input=>{
-    if(waiting>=4)return {state:'held',reason:'provider_unavailable'};
+    if(waiting>=4)return {state:'held',reason:'provider_unavailable',deferred:true};
     waiting++;
     const turn=previous.then(async()=>{
       const scope=Array.isArray(input?.indexerIds)?JSON.stringify([input.baseUrl,

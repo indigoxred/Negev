@@ -933,6 +933,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const airingWorker = createAiringPageWorker({ ledger: requests,
       pollPage: ({ afterId, limit }) => pollAiringWatches({
         ledger: requests, afterId, limit, today: today(), nowMs: now(),
+        recordDecision: candidateChecks?.recordDecision,
         adultAllowed: watchAdultAllowed,
         loadPage: readAiringPage,
       }),
