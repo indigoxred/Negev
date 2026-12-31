@@ -1,7 +1,7 @@
 import { readManualRecovery, recoveryCovers } from '../requests/manual-recovery.mjs';
 import { hasBoundSharedChoiceForChild, readPackOwnedEpisodeIds } from '../requests/request-group-ledger.mjs';
 import { selectMissingFiles } from './select-missing-files.mjs';
-import { durableControl, canonicalReleaseGuid, rememberLegacyControl } from './durable-release-candidate.mjs';
+import { sameReleaseFiles, durableControl, canonicalReleaseGuid, rememberLegacyControl } from './durable-release-candidate.mjs';
 import { initializePreferredReleases, validReleasePreference } from './preferred-release.mjs';
 import { parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { hasReservationPackBinding, isProvablyUnsentReservation } from './unsent-reservation.mjs';
@@ -70,18 +70,7 @@ export function initializeReleaseControl(db) {
     if(clean!==row.release_control)db.prepare('UPDATE requests SET release_control=? WHERE id=? AND release_control=?').run(clean,row.id,row.release_control);
   }
 }
-export function sameReleaseFiles(left,right) {
-  const normalize=files=>{
-    if(!Array.isArray(files)||!files.length||files.some(f=>typeof f?.name!=='string'||
-      !Number.isSafeInteger(f.size)||f.size<1||!Array.isArray(f.episodeIds)||!f.episodeIds.length))return null;
-    if(new Set(files.map(f=>f.name)).size!==files.length)return null;
-    return files.map(f=>({name:f.name,size:f.size,episodeIds:[...f.episodeIds].sort((a,b)=>a-b),
-      registeredEd2k:f.registeredEd2k}))
-      .sort((a,b)=>a.name.localeCompare(b.name));
-  };
-  const a=normalize(left),b=normalize(right);
-  return a!==null&&b!==null&&JSON.stringify(a)===JSON.stringify(b);
-}
+export { sameReleaseFiles };
 function hasStalePackScope(db, id, control) {
   const previews = [control.selection?.preview, control.proposal?.registered?.preview,
     control.proposal?.better?.preview].filter(preview => preview?.packOwnedEpisodeIds !== undefined);

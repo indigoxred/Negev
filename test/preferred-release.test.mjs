@@ -77,3 +77,63 @@ test('new preferred fallback saves only the exact credential-free locator across
  assert.equal(saved.candidate.proxyDescriptor.link,'exact');
  assert.equal(saved.preview.torrentHash,preview.torrentHash);
 }));
+
+for(const reason of ['registry_no_row','provider_unavailable','lookup_budget_exhausted','correspondence_unconfirmed']){
+ test('preferred fallback compares current registry evidence after restart: '+reason,()=>fixture(({ledger,id,reopen})=>{
+   ledger.updateReleasePreference(id,0,preference,100);
+   const file={...preview.files[0],name:'Example - 02 [AABBCCDD].mkv'};
+   const observation=(row,nowMs)=>({requestId:id,candidate,releaseState:'airing',nowMs,
+     preview:{...preview,state:'preflight',files:[file],correspondence:{state:row.state,files:[
+       {name:file.name,size:file.size,...row}]}}});
+   const registered={state:'likely',episodeIds:[102],anidbFileId:108,crc32:'AABBCCDD'};
+   const first=ledger.checkPreferredRelease(observation(registered,1000));
+   const current=reopen();
+   const second=current.checkPreferredRelease(observation({state:'unknown',reason},2000));
+   assert.equal(second.retryAtMs,first.retryAtMs);
+   const other={...candidate,guid:'healthier',seeders:24};
+   const third=current.checkPreferredRelease({...observation({state:'unknown',reason:'registry_no_row'},3000),
+     candidate:other,preview:{...preview,state:'preflight',torrentHash:'b'.repeat(40)}});
+   assert.equal(third.retryAtMs,first.retryAtMs);
+   const db=reopen();
+   assert.equal(db.getPreferredFallback(id,[102],first.retryAtMs-1),null);
+   assert.equal(db.getPreferredFallback(id,[102],first.retryAtMs).candidate.guid,
+     reason==='registry_no_row'?other.guid:candidate.guid);
+ }));
+}
+
+for (const change of ['reversed','equal','afterDrop','replay','title','provider','guid','hash','file','mapping','size','stamp','verified']){
+ test('fallback evidence stays scoped after reopen: '+change,()=>fixture(({ledger,id,reopen})=>{
+   ledger.updateReleasePreference(id,0,preference,100);
+   const original={...preview,state:'preflight',requestId:id,anidbId:42};
+   const file=original.files[0];
+   const read=(nowMs,seeders,patch={},changeFile={})=>({requestId:id,releaseState:'airing',nowMs,
+     candidate:{...candidate,seeders,...patch},preview:{...original,...changeFile}});
+   const first=ledger.checkPreferredRelease(read(1000,20));
+   const db=reopen();
+   const current=read(3000,4);
+   switch(change){
+    case 'afterDrop':db.checkPreferredRelease(read(2500,5));Object.assign(current,read(2000,20));break;
+    case 'equal':current.nowMs=1000;break;
+    case 'reversed':current.nowMs=999;break;
+    case 'replay':current.observedMs=1500;break;
+    case 'title':current.candidate.title+=' [v2]';break;
+    case 'provider':current.candidate.indexerId++;break;
+    case 'guid':current.candidate.guid+='new';break;
+    case 'hash':current.preview.torrentHash='f'.repeat(40);break;
+    case 'file':current.preview.files=[{...file,name:'different.mkv'}];break;
+    case 'mapping':current.preview.files=[{...file,episodeIds:[101]}];break;
+    case 'size':current.preview.files=[{...file,size:2000}];break;
+    case 'stamp':current.preview.files=[{...file,registeredEd2k:'a'.repeat(32)}];break;
+    case 'verified':{
+      const prior=read(2000,20);
+      prior.preview.correspondence={files:[{...file,state:'previously_verified',anidbFileId:111}]};
+      db.checkPreferredRelease(prior);
+      current.preview.correspondence={files:[{...file,state:'likely',anidbFileId:111}]};
+    }
+   }
+   assert.equal(db.checkPreferredRelease(current).retryAtMs,first.retryAtMs);
+   const result=reopen().getPreferredFallback(id,[102],first.retryAtMs);
+   assert.equal(result.candidate.seeders,change==='afterDrop'?5:change==='verified'?4:20);
+   if(change==='verified')assert.equal(result.preview.correspondence.files[0].state,'previously_verified');
+ }));
+}
