@@ -1,5 +1,5 @@
 import { retrievalSeason } from './trusted-release-queries.mjs';
-import { advertisedSingle, releaseLanguageSuitability, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
+import { advertisedSingle, listingEvidence, releaseCoverageHint, normalizeQualityTitle } from '../web/public/release-choice-fields.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
 // Search titles and tracker counts are hints for selection. Missing stream
 // tags do not disprove language suitability; Shoko identifies imported files.
@@ -14,16 +14,18 @@ export const hasTargetEpisodeHint = (candidate, number, season) => {
     (!season || !hint.season || hint.season===season);
 };
 
-export function assessRelease(candidate,{manual=false}={}) {
+export function assessRelease(candidate,options) {
+  return assessListing(candidate,options).assessment;
+}
+
+export function assessListing(candidate,{manual=false}={}) {
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
   const blocked = hasBlockedReleaseGroup(title);
-  const qualityTitle = normalizeQualityTitle(title);
+  const evidence=listingEvidence(title,{allowEnglishDub:candidate?.selectionPolicy?.allowEnglishDub===true});
+  const {qualityTitle,numeric:numericResolution,language}=evidence;
   const seeders = Number.isSafeInteger(candidate?.seeders) ?
     candidate.seeders : -1;
-  const language = releaseLanguageSuitability(title, {
-    allowEnglishDub: candidate?.selectionPolicy?.allowEnglishDub === true });
   const dualAudio = language.audio === 'dual';
-  const numericResolution=Number(/\b(\d{3,4})p\b/i.exec(qualityTitle)?.[1]??/\b\d{3,4}x(\d{3,4})\b/i.exec(qualityTitle)?.[1]??0);
   const fourK = has(qualityTitle, /\b(?:2160p?|4k|uhd)\b/i)||numericResolution>=2160;
   const bluray = has(qualityTitle, /\b(?:bd(?:rip|remux)?|blu[ ._-]*ray|bluray)\b/i);
   const allowUhd = candidate?.selectionPolicy?.allowUhd === true;
@@ -37,15 +39,16 @@ export function assessRelease(candidate,{manual=false}={}) {
           resolution >= 480 ? 1 : 0;
   const subtitleHint = has(title,
     /\b(?:eng(?:lish)?[ ._-]*subs?|multi[ ._-]*subs?|subbed|subsplease|erai[ ._-]*raws)\b/i);
-  return {
-    eligible: !blocked && seeders >= (manual ? 1 : 3) && language.eligible && (!fourK || allowUhd),
-    reason: blocked ? 'blocked_release_group' : !language.eligible ? language.reason :
+  const reason=blocked ? 'blocked_release_group' : !language.eligible ? language.reason :
       fourK && !allowUhd ? 'outside_quality_profile' :
-        seeders < 0 ? 'seeders_unknown' : seeders === 0 ? 'no_reported_seeders' : !manual && seeders<3 ? 'insufficient_seeders' : null,
+        seeders < 0 ? 'seeders_unknown' : seeders === 0 ? 'no_reported_seeders' : !manual && seeders<3 ? 'insufficient_seeders' : null;
+  const assessment={
+    eligible:reason===null,reason,
     quality, resolution, seeders, supplyTier: seeders>=10?3:seeders>=5?2:seeders>=3?1:0, healthyPeers: seeders >= 3,
     trusted: candidate?.trusted === true,
     subtitleHint, dualAudio, trackVerified: false,
   };
+  return {evidence,assessment};
 }
 
 // Recognition may break a tie in this tier, never reverse it. Keep the same
@@ -160,8 +163,8 @@ export function pageComparator(preferSeasonPack) {
 }
 
 function rankFacts(item,preferSeasonPack) {
-  const facts=assessRelease(item);
-  if (preferSeasonPack) facts.coverage=releaseCoverageHint(item?.title).kind;
+  const {evidence,assessment:facts}=assessListing(item);
+  if (preferSeasonPack) facts.coverage=evidence.coordinates.coverage.kind;
   return facts;
 }
 

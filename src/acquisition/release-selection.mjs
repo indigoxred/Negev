@@ -2,8 +2,8 @@ import { hasSeriesBasenames } from './selected-file-evidence.mjs';
 import { reasonCode, singleReason } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
-import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
+import { assessListing, assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
+import { releaseFacts, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { validPreferredGroup } from './preferred-release.mjs';
@@ -19,8 +19,9 @@ const heldAfter = heldReporter('acquisition/release-selection');
 const publicIdentityKey = randomBytes(32);
 export function publicRelease(c) {
   const title=c.title;
-  const facts=releaseFacts(title);
-  const hint=releaseCoverageHint(title);
+  const {evidence,assessment}=assessListing(c,{manual:true});
+  const {facts,language}=evidence;
+  const hint=evidence.coordinates.coverage;
   const coverage=hint.kind==='single_episode'?`Episode ${hint.episodeNumber} advertised; inspect file coverage`:
     hint.kind==='advertised_pack'?'Season pack advertised; inspect file coverage':'Coverage unknown; inspect files';
   const guid=createHmac('sha256',publicIdentityKey)
@@ -31,11 +32,13 @@ export function publicRelease(c) {
     resolution:facts.resolution,coverage,coverageKind:hint.kind,audio:facts.audio,audioLabel:facts.audioLabel,
     qualityLabel:[facts.source,facts.resolution?`${facts.resolution}p`:null].filter(Boolean).join(' ')||'Not specified',
     indexer:typeof c.indexer==='string'?c.indexer.slice(0,120):`Indexer ${c.indexerId}`,
-    languageHints:/dual[ ._-]?audio|multi[ ._-]?audio|\bdual\b/i.test(title)?'Dual audio advertised; subtitles unverified':
-      /\b(?:english|eng)[ ._-]*dub(?:bed)?\b|\bdub[ ._-]*only\b/i.test(title)?'English dub advertised; Japanese audio not advertised':
-      /(?:eng(?:lish)?[ ._-]?subs?|multi[ ._-]?subs?|subsplease|erai[ ._-]?raws)/i.test(title)?
-        'English subtitle hint advertised; tracks unverified':'Languages not advertised',
-    eligible:assessRelease(c,{manual:true}).eligible,reason:assessRelease(c,{manual:true}).reason};
+    languageHints:language.reason==='no_english_subtitles'?'No English subtitles advertised':
+      facts.audio==='other'?'Incompatible audio advertised':
+      facts.audio==='dual'?'Dual audio advertised; subtitles unverified':
+      facts.audio==='english'?'English dub advertised; Japanese audio not advertised':
+      facts.audio==='japanese'?'Japanese audio advertised; tracks unverified':
+      assessment.subtitleHint?'English subtitle hint advertised; tracks unverified':'Languages not advertised',
+    eligible:assessment.eligible,reason:assessment.reason};
 }
 const fileCorrespondence = (preview, file) => preview.correspondence?.files?.find(
   entry => entry.name === file.name && entry.size === file.size)?.state;
