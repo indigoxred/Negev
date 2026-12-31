@@ -711,7 +711,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const deferredCandidates=[];
     const start = consumed.length < ordered.length ? consumed.length : 0;
     let nextIndex = start;
-    let freshReads = 0;
+    let freshReads = 0, coveredOffers = 0;
     const turnStarted = now();
     let transientFailure = false;
     let exceedsLegacyLimit = false;
@@ -871,7 +871,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // Current exact public proof makes this release unnecessary. Inspect
       // another candidate in the same bounded run so older episodes are not
       // delayed by a separate queue retry for each new-episode release.
-      if (preview.episodeIds.every((id) => exactAvailable.has(id))) continue;
+      if (preview.episodeIds.every((id) => exactAvailable.has(id))) {coveredOffers++;continue;}
       let activeEpisodeIds = [];
       let resumingReservation = false;
       if (inspectCandidateTargets) {
@@ -883,7 +883,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           episodeIds: preview.episodeIds }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
         preview={...preview,unsentReplacements:claim?.unsentReplacements??[]};
-        if (claim?.state === 'skip_active') continue;
+        if (claim?.state === 'skip_active') {coveredOffers++;continue;}
         if (claim?.state === 'partially_active' || claim?.state === 'reserved_subset') {
           const reserved = claim.state === 'reserved_subset';
           if (reserved && (!Array.isArray(claim.episodeIds) || !claim.episodeIds.length ||
@@ -1167,14 +1167,20 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(requireReleasePolicy && preferRegisteredCorrespondence && preferShokoPreview &&
        !pinned && !control?.preference && !boundChoices.size && !recovery &&
        inspected.some(i=>i.candidate===selected.candidate) && !expiredFallback && !selected.packGroup && !found.searchIncomplete){
+      // Beyond the original two- and three-choice cases, account for every
+      // slot in this turn. Only positive coverage or active ownership can
+      // explain a skipped offer. Never extend the scan to fill the set.
+      const fullTurn = !start && !recheck && inspected.at(-1)?.index===ordered.length-1;
+      const residualWindow = inspected.length<=3
+        ? ordered.length<=4 && (inspected.length===2 || inspected.length===3 && fullTurn)
+        : ordered.length<=5 && fullTurn && inspected.length+coveredOffers===ordered.length;
       const preferred=preferRecognition(selected,inspected);
       if(preferred!==selected){
         selected={...preferred,comparisonReason:fullRegistration(preferred.preview)?'file evidence':'filename context'};
         nextIndex=preferred.index+1;
       }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
           !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
-          !candidateWindow?.length && ordered.length<=4 && (inspected.length===2 ||
-            inspected.length===3 && !start && !recheck && inspected.at(-1).index===ordered.length-1)){
+          !candidateWindow?.length && residualWindow){
         const choice=residualPackChoice(selected,inspected,missingIds);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }
