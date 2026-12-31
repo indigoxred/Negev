@@ -1170,17 +1170,17 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // Beyond the original two- and three-choice cases, account for every
       // slot in this turn. Only positive coverage or active ownership can
       // explain a skipped offer. Never extend the scan to fill the set.
-      const fullTurn = !start && !recheck && inspected.at(-1)?.index===ordered.length-1;
-      const residualWindow = inspected.length<=3
-        ? ordered.length<=4 && (inspected.length===2 || inspected.length===3 && fullTurn)
-        : ordered.length<=5 && fullTurn && inspected.length+coveredOffers===ordered.length;
+      const originalWindow = ordered.length<=4 && (inspected.length===2 ||
+        inspected.length===3 && !start && !recheck && inspected.at(-1).index===ordered.length-1);
+      const accountedWindow = !start && !recheck && inspected.length>=3 && ordered.length<=5 &&
+        inspected.length+coveredOffers===ordered.length;
       const preferred=preferRecognition(selected,inspected);
       if(preferred!==selected){
         selected={...preferred,comparisonReason:fullRegistration(preferred.preview)?'file evidence':'filename context'};
         nextIndex=preferred.index+1;
       }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
           !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
-          !candidateWindow?.length && residualWindow){
+          !candidateWindow?.length && (originalWindow || accountedWindow)){
         const choice=residualPackChoice(selected,inspected,missingIds);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }

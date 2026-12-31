@@ -64,9 +64,12 @@ for(const extra of [false,true])for(const scenario of ['pending','reversed','par
  });
 }
 
-for(const scenario of ['covered','gone','five','unseen','partial','last subtitle','last title','last peers','late proof','all proved']){
+for(const scenario of ['covered','gone','five','unseen','tail','tail short','tail partial','bad tail','partial','last subtitle','last title','last peers','late proof','all proved']){
  test('bounded residual choice with several equivalent offers: '+scenario,async t=>{
-  const items=[pack('A',4),pack('B',1),pack('C',7),pack('D',7),pack('E',7)];
+  const prior=scenario.startsWith('tail')?'Z':'B';
+  const items=[pack('A',4),pack(prior,1),pack('C',7),pack('D',7)];
+  if(scenario!=='tail short')items.push(pack('E',7));
+  if(scenario==='bad tail')items.at(-1).names=items.at(-1).names.map(name=>name.replace(' - 12',' - 12.5'));
   if(['five','unseen'].includes(scenario))items.push(pack('F',7));
   const last=items.at(-1);
   if(scenario==='last subtitle')last.names=last.names.map(name=>name.replace('.en.ass','.es.ass'));
@@ -74,24 +77,24 @@ for(const scenario of ['covered','gone','five','unseen','partial','last subtitle
   if(scenario==='last peers')last.seeders=9;
   let first=true;
   const f=await fixture(t,{native:true,completed:true,requested:Array.from({length:12},(_,i)=>i+1),
-    episodes:12,items,prediction:false,visibleCandidate:c=>first?c.guid==='B':
+    episodes:12,items,prediction:false,visibleCandidate:c=>first?c.guid===prior:
       !['gone','five'].includes(scenario)||c.guid!=='B'});
   f.detail.format='TV Series';
   const at=await acquire(f,NOW,1);
   await f.runStart(1);
-  assert.deepEqual(f.started,['B']);
+  assert.deepEqual(f.started,[prior]);
   f.finishDownload();
   assert.equal((await f.runCompletion(1)).state,'download_complete');
   first=false;
   f.reopen();
-  if(scenario==='partial')f.available.add(1002);
+  if(['partial','tail partial'].includes(scenario))f.available.add(1002);
   await acquire(f,at+120000,2,32);
   if(scenario==='late proof')f.available.add(1007);
   if(scenario==='all proved')for(let id=1007;id<=1012;id++)f.available.add(id);
   for(let i=0;i<2;i++){await f.runStart(2);f.reopen()}
-  if(scenario==='all proved')return assert.deepEqual(f.started,['B']);
-  const keep=scenario.startsWith('last ')||scenario==='unseen';
-  assert.deepEqual(f.started,['B',keep?'A':'C']);
+  if(scenario==='all proved')return assert.deepEqual(f.started,[prior]);
+  const keep=scenario.startsWith('last ')||['unseen','bad tail'].includes(scenario);
+  assert.deepEqual(f.started,[prior,keep?'A':'C']);
   const targets=Array.from({length:keep?3:6},(_,i)=>i+7).filter(n=>!f.available.has(1000+n));
   assert.deepEqual(f.startPriorities[1].filter(file=>file.priority>0).map(file=>file.name.split(' - ')[1]).sort(),
     targets.flatMap(n=>['.mkv','.en.ass'].map(ext=>String(n).padStart(2,'0')+ext)).sort());
