@@ -1861,3 +1861,20 @@ test('single video ambiguity records a bounded shape without changing the decisi
    assert.deepEqual(await inspect(()=>{throw Error('diagnostic unavailable')}),result);
  }
 });
+for(const [label,reason,english] of [
+ ['English Dub Only','english_dub_only',false],
+ ['Dual Audio] [English Dub Only','english_dub_only',false],
+ ['No Japanese Audio','incompatible_audio',false],
+ ['No English Subs','no_english_subtitles',true],
+ ['English Dub Only',null,true],
+ ['Dual Audio',null,false]
+])test('manual inspection and automatic preflight share the listing verdict '+label+' consent '+english,async()=>{
+ for(const includeFileListing of [true,false]){
+  const result=await previewRequestCandidate({requestId:4,candidate:{...candidate,title:'Example - 01 ['+label+']',
+    selectionPolicy:{allowEnglishDub:english}},readRequest:()=>request,loadDetail:async()=>detail,
+    prepare:async()=>prepared,includeFileListing,offlineLookup:async()=>({status:204})});
+  assert.equal(result.state,reason?'held':'preflight',JSON.stringify(result));
+  if(reason)assert.equal(result.reason,reason);
+  if(includeFileListing&&reason)assert.ok(result.inspectedFiles?.length);
+ }
+});

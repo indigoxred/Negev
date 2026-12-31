@@ -48,7 +48,9 @@ export function assessListing(candidate,{manual=false}={}) {
     trusted: candidate?.trusted === true,
     subtitleHint, dualAudio, trackVerified: false,
   };
-  return {evidence,assessment};
+  // Listing eligibility only permits inspection. A preference wait still
+  // needs the actual episode IDs and its existing persisted deadline.
+  return {state:reason?'reject':'inspect',evidence,assessment};
 }
 
 // Recognition may break a tie in this tier, never reverse it. Keep the same

@@ -48,6 +48,8 @@ test('only the existing low supply exception differs by selection mode',()=>{
  for(const seeders of [null,-1,0,1,2,3,5,10]){
    const c={title:'Example S01E01',seeders};
    const row=assessListing(c,{manual:true}),auto=assessListing(c);
+   assert.equal(row.state,seeders>=1?'inspect':'reject');
+   assert.equal(auto.state,seeders>=3?'inspect':'reject');
    assert.equal(row.assessment.eligible,seeders>=1);
    assert.equal(auto.assessment.eligible,seeders>=3);
    assert.deepEqual(row.evidence.facts,auto.evidence.facts);

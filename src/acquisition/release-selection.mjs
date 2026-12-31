@@ -19,7 +19,7 @@ const heldAfter = heldReporter('acquisition/release-selection');
 const publicIdentityKey = randomBytes(32);
 export function publicRelease(c) {
   const title=c.title;
-  const {evidence,assessment}=assessListing(c,{manual:true});
+  const {state,evidence,assessment}=assessListing(c,{manual:true});
   const {facts,language}=evidence;
   const hint=evidence.coordinates.coverage;
   const coverage=hint.kind==='single_episode'?`Episode ${hint.episodeNumber} advertised; inspect file coverage`:
@@ -38,7 +38,7 @@ export function publicRelease(c) {
       facts.audio==='english'?'English dub advertised; Japanese audio not advertised':
       facts.audio==='japanese'?'Japanese audio advertised; tracks unverified':
       assessment.subtitleHint?'English subtitle hint advertised; tracks unverified':'Languages not advertised',
-    eligible:assessment.eligible,reason:assessment.reason};
+    eligible:state==='inspect',reason:assessment.reason};
 }
 const fileCorrespondence = (preview, file) => preview.correspondence?.files?.find(
   entry => entry.name === file.name && entry.size === file.size)?.state;
@@ -424,7 +424,7 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
   // result or null. Run it after evidence awaits, immediately before saving.
   const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference,recoveryEpisodeIds,futureResolution}={})=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
-    if(!assessRelease(found.candidate,{manual:true}).eligible) return held('release_not_eligible');
+    if(assessListing(found.candidate,{manual:true}).state!=='inspect') return held('release_not_eligible');
     if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
     const preview=await inspect(id,token);
     if(preview?.state!=='preflight') return preview?.state==='inspection'?held(preview.reason):preview??held('torrent_preflight_unavailable');
@@ -491,7 +491,7 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
       const inspected=[],transient=[];
       const eligible=found.items.filter(c=>c.eligible).map(c=>({...c,entry:receipt(id,c.token)}));
       if(eligible.some(c=>!c.entry))return held('release_search_expired');
-      for(const c of eligible.filter(row=>assessRelease(row.entry.candidate).eligible).sort((a,b)=>Number(b.entry.candidate.titleHintMatch===true)-Number(a.entry.candidate.titleHintMatch===true)||compareReleases(
+      for(const c of eligible.filter(row=>assessListing(row.entry.candidate).state==='inspect').sort((a,b)=>Number(b.entry.candidate.titleHintMatch===true)-Number(a.entry.candidate.titleHintMatch===true)||compareReleases(
         a.entry.candidate,b.entry.candidate,{preferSeasonPack:preferPack}) ||
         listingIdentityOrder(a.entry.candidate,b.entry.candidate)).slice(0,3)) {
         const preview=await inspect(id,c.token,coverage);

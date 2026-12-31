@@ -8,7 +8,7 @@ import { exclusiveSubtitleNames, selectedTorrentSubtitles } from './exclusive-su
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { hasExactRegularTarget, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction } from './plan-torrent-targets.mjs';
 import { createHash } from 'node:crypto';
-import { assessRelease, listingIdentityOrder, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
+import { assessListing, assessRelease, listingIdentityOrder, compareReleases, compareReleaseSuitability, compareReleaseRecognitionTier, hasSeasonPackHint,
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
@@ -449,9 +449,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         });
       }
       safeTitles = safeTitles.filter(item => {
-        const assessed = assessRelease(item,{manual:!!pinned && control.mode==='manual'});
-        if (!assessed.eligible) trace('policy', item, assessed.reason, [assessed.seeders]);
-        return assessed.eligible;
+        const {state,assessment} = assessListing(item,{manual:!!pinned && control.mode==='manual'});
+        if (state==='reject') trace('policy', item, assessment.reason, [assessment.seeders]);
+        return state==='inspect';
       });
     }
     if (safeTitles.length === 0) {

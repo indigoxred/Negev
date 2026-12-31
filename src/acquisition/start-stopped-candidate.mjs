@@ -1,5 +1,4 @@
-import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
-import { selectedLanguageConflict, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
+import { selectedReleasePolicy, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -127,10 +126,10 @@ export async function startStoppedCandidate(options) {
     return held('related_title_unavailable');
   const firstStart = !ledger.getStart?.(attemptId);
   const releaseTitle = ledger.readAttemptReleaseTitle?.(attemptId);
-  const languageConflict=firstStart && selectedLanguageConflict(releaseTitle,plannedFiles,ledger.getTrackPolicy?.(attemptId)?.english);
-  if(languageConflict)return held(languageConflict);
-  if(firstStart && request.kind==='series' && (fractionalEpisode(releaseTitle) ||
-      plannedFiles.some(file=>fractionalEpisode(file.name))))return held('ambiguous_episode_numbering');
+  if(firstStart){
+    const policy=selectedReleasePolicy(request.kind,releaseTitle,plannedFiles,ledger.getTrackPolicy?.(attemptId)?.english);
+    if(policy.state==='reject')return held(policy.reason);
+  }
   const anchor=firstStart && streamedSubtitle(releaseTitle,plannedFiles);
   if(anchor && selection && selection.files.length!==1)return held('file_plan_mismatch');
   if(anchor && (!readRelatedTitles || !loadDetail || !releaseQueries || !offlineLookup))return held('provider_unavailable');

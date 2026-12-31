@@ -6,7 +6,7 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessListing, assessRelease } from './release-preference.mjs';
 import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
-import { releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
+import { fractionalEpisode, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 // A filename prediction repeats the member label. It cannot settle a
 // disagreement with the listing about two distinct local regular episodes.
@@ -328,6 +328,17 @@ export function selectedLanguageConflict(title,files,english) {
     const language=releaseLanguageSuitability(name,options);
     if(!language.eligible)return language.reason;
   }
+}
+
+// These vetoes need only the original listing, requested kind, selected
+// names and explicit audio consent. A pass cannot establish identity,
+// ownership, or permission to start. Recompute on each durable boundary.
+export function selectedReleasePolicy(kind,title,files,english) {
+  const language=selectedLanguageConflict(title,files,english);
+  if(language)return {state:'reject',reason:language};
+  if(kind==='series'&&(fractionalEpisode(title)||files.some(file=>fractionalEpisode(file.name))))
+    return {state:'reject',reason:'ambiguous_episode_numbering'};
+  return {state:'pass'};
 }
 
 // Episode captions after the coordinate are not alternate show titles.
