@@ -387,3 +387,42 @@ for (const mode of ['ready', 'slow', 'held', 'legacy']) {
     } finally { await pipeline.close(); journal.close(); }
   }));
 }
+
+test('observed wrong identity waits for review even on the first Start check', async () =>
+  fixture(async ctx=>{
+    const worker=createStartWorker({queue:ctx.queue,now:()=>1000,
+      processAttempt:async()=>({state:'held',reason:'file_wrong_identity'})});
+    for(const id of ctx.ids)assert.equal((await worker.runOnce()).attemptId,id.attemptId);
+    assert.equal(ctx.queue.getResult(ctx.ids[0].attemptId).nextDueMs,null);
+    ctx.reopen();
+    assert.equal(ctx.queue.listReviewNeeded().length,3);
+    assert.equal(ctx.queue.claimNext({nowMs:1e9}).state,'idle');
+    const attemptId=ctx.ids[1].attemptId;
+    assert.equal(ctx.queue.retryReview({attemptId,actorId:7,nowMs:2000}).state,'retry_scheduled');
+    ctx.reopen();
+    assert.equal(ctx.queue.claimNext({nowMs:1999}).state,'idle');
+    const claim=ctx.queue.claimNext({nowMs:2000});
+    assert.equal(claim.attemptId,attemptId);
+    assert.equal(claim.version,2);
+    ctx.queue.recordResult({...claim,state:'held',reason:'file_wrong_identity',checkedMs:2001});
+    ctx.reopen();
+    assert.equal(ctx.queue.claimNext({nowMs:1e9}).state,'idle');
+  }));
+
+test('upgrade parks a scheduled identity veto without retiming another hold',async()=>fixture(async ctx=>{
+  for(const reason of ['file_wrong_identity','provider_unavailable','file_plan_mismatch']){
+    const claim=ctx.queue.claimNext({nowMs:1000});
+    ctx.queue.recordResult({...claim,state:'held',reason,checkedMs:1000});
+  }
+  const db=new DatabaseSync(ctx.dbPath);
+  try{
+    db.exec("UPDATE start_checks SET next_due_ms=1801000 WHERE reason='file_wrong_identity'");
+    const [first,second,third]=ctx.ids.map(x=>ctx.queue.getResult(x.attemptId));
+    ctx.reopen();ctx.reopen();
+    assert.deepEqual({...ctx.queue.getResult(first.attemptId)},{...first,nextDueMs:null});
+    for(const row of [second,third])assert.deepEqual(ctx.queue.getResult(row.attemptId),row);
+    assert.equal(ctx.queue.claimNext({nowMs:1801000}).attemptId,second.attemptId);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM acquisition_target_claims WHERE active=1').get().n,3);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM acquisition_starts').get().n,0);
+  }finally{db.close()}
+}));
