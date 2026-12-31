@@ -9,11 +9,11 @@ const watchPageLimit = 50;
 const watchCatalogueLimit = watchPageLimit * 100;
 
 // One paced, read-only catalogue poll for a bounded page of durable Airing
-// watches. The request ledger is the only writer. No download is dispatched.
+// watches. Only the request ledger changes targets or schedules.
 export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
   afterId = 0, limit = 3, intervalMs = 1_000, requestId = null,
   expectedEpisodeNumbers = [], hydrateMetadata = null, nowMs = Date.now(),
-  adultAllowed = null } = {}) {
+  adultAllowed = null, recordDecision = null } = {}) {
   if (typeof ledger?.listActiveAirings !== 'function' ||
       typeof ledger?.advanceAiring !== 'function' ||
       (typeof loadPage !== 'function' && typeof loadDetail !== 'function') ||
@@ -40,12 +40,12 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
         !validId(item.anidbId))) return held('invalid_watch_page');
   const results = [];
   const detailCache = new Map();
-  let firstPageDenials=0;
+  const deniedTitles=new Set();
   const read = typeof loadPage === 'function' ? ({ anidbId }) => collectAniDbDetail({
     anidbId, maxPages: watchPageLimit,
     async loadPage(input) {
       const page = await loadPage(input);
-      if(input.page===1 && page?.state==='busy')firstPageDenials++;
+      if(input.page===1 && page?.state==='busy')deniedTitles.add(anidbId);
       return page?.total > watchCatalogueLimit ? { state: 'unavailable' } : page;
     },
   }) : loadDetail;
@@ -157,9 +157,22 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
     results.push({ ...watch, ...advanced,
       ...(completionUnconfirmed ? { reason: 'completion_unconfirmed' } : {}) });
   }
+  // Routine polls do not enqueue a new request when a catalogue read fails.
+  // Retain the latest hold only. Provider text and account fields stay out.
+  if(requestId===null && recordDecision)for(const row of results){
+    if(row.state!=='held')continue;
+    let outcome=row.reason;
+    if(outcome==='detail_incomplete'){
+      const state=detailCache.get(row.anidbId)?.state;
+      if(state==='busy' && typeof loadPage==='function')outcome=deniedTitles.has(row.anidbId)?'first_busy':'later_busy';
+      else if(['unavailable','invalid_detail_evidence','partial_detail','detail_pending'].includes(state))outcome=state;
+    }
+    try{recordDecision({requestId:row.requestId,stage:'watch',outcome})}
+    catch{ /* Retention cannot affect a watch or its cadence. */ }
+  }
   return { state: 'page', results,
     ...(requestId===null && afterId>0 && !watches.length ? {emptyAtMs:nowMs} : {}),
-    ...(requestId===null && reads>0 && reads===firstPageDenials &&
+    ...(requestId===null && reads>0 && reads===deniedTitles.size &&
       results.every(row=>row.reason==='detail_incomplete') ? {allReadsDenied:true} : {}),
     nextAfterId: watches.length === limit ? watches.at(-1).requestId : null };
 }

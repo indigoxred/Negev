@@ -178,7 +178,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     },
     recordDecision({ requestId, stage, candidate, outcome, descriptor, titleHold, details = [] }) {
       if (!Number.isSafeInteger(requestId) || requestId < 1 ||
-          !['window', 'search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
+          !['watch', 'window', 'search', 'query', 'title', 'policy', 'inspection', 'identity', 'submit'].includes(stage) ||
           !/^[a-z][a-z0-9_]{0,79}$/.test(outcome ?? '')) return;
       const key = candidate ? createHash('sha256').update(JSON.stringify([
         candidate.indexerId, candidate.guid
@@ -222,7 +222,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       insertDecision.run(requestId, stage, key, outcome, JSON.stringify(counts), now());
       if(stage==='submit')pruneSubmits.run(requestId,requestId,requestId);
       else if(stage==='inspection')pruneInspections.run(requestId);
-      else pruneRequestDecisions.run(requestId, stage,stage==='window'?4:36);
+      else pruneRequestDecisions.run(requestId, stage,stage==='watch'?1:stage==='window'?4:36);
       pruneDecisions.run();
     },
     get(input) {
