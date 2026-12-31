@@ -6,10 +6,47 @@ import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessListing } from './release-preference.mjs';
 import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
-import { fractionalEpisode, memberResolution, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
+import { listingCoordinates, fractionalEpisode, memberResolution, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 // A filename prediction repeats the member label. It cannot settle a
 // disagreement with the listing about two distinct local regular episodes.
+const rangeTail = /^\s*(?:[-–—~+&,]|\bto\b)\s*(?:ep?)?\d{1,4}\b/i;
+
+// Veto only. A repeated copy of the same explicit local coordinate still
+// asserts one episode. Never use these spellings to build a file mapping.
+function comparableCoordinate(text) {
+  const stem = text.normalize('NFKC').replace(/\.(?:mkv|mp4|m4v|avi|webm|ts)$/i, '');
+  const tags = [...stem.matchAll(/(?<![\p{L}\d])(?:s(?:eason[ ._-]+)?(\d{1,2})[ ._-]*e(?:p(?:isode)?)?[ ._-]*(\d{1,4})|(\d{1,2})[x×](\d{1,3}))(?:v\d{1,2})?(?![\p{L}\d])/giu)];
+  if (!tags.length || fractionalEpisode(stem)) return null;
+  const season = Number(tags[0][1] ?? tags[0][3]), episode = Number(tags[0][2] ?? tags[0][4]);
+  let result = '', from = 0;
+  for (const tag of tags) {
+    if (Number(tag[1] ?? tag[3]) !== season || Number(tag[2] ?? tag[4]) !== episode) return null;
+    let start = tag.index, end = start + tag[0].length;
+    if ((stem[start-1] === '[' && stem[end] === ']') || (stem[start-1] === '(' && stem[end] === ')')) {
+      if (!stem.slice(0,start-1).trim()) return null;
+      start--;
+      end++;
+    }
+    if (start !== from && !/[ ._-]/.test(stem[start-1])) return null;
+    if (end < stem.length && !/[ ._-]/.test(stem[end]) &&
+        !/^(?:\[[^[\]]{1,64}\]|\([^()]{1,64}\))/.test(stem.slice(end))) return null;
+    if (rangeTail.test(stem.slice(end))) return null;
+    result += stem.slice(from,start) + (from ? ' ' : 'S'+season+'E'+episode+' ');
+    from = end;
+  }
+  result += stem.slice(from);
+  // An isolated repeat can corroborate the explicit number, never supply it.
+  result = result.replace(/\[E(\d{1,4})(?:v\d{1,2})?\]|\(E(\d{1,4})(?:v\d{1,2})?\)/gi,
+    (label,a,b) => Number(a ?? b) === episode ? ' ' : label);
+  // Treat bracketed ranges like parenthesized ranges for this veto only.
+  const labels = listingCoordinates(result.replaceAll('[','(').replaceAll(']',')'));
+  if (labels.coverage.kind !== 'single_episode') return null;
+  const hint = labels.single;
+  if (!hint || hint.ambiguous || hint.episodeNumber !== episode || hint.season !== season) return null;
+  return singleCoordinate(result);
+}
+
 function singleCoordinate(text) {
   const stem = text.normalize('NFKC').replace(/\.(?:mkv|mp4|m4v|avi|webm|ts)$/i, '');
   const parsed = episodeNumbers(stem + '.mkv');
@@ -18,7 +55,7 @@ function singleCoordinate(text) {
   if (coordinates.length !== 1 || !Number(coordinates[0][1]) ||
       Number(coordinates[0][2]) !== parsed.numbers[0]) return null;
   const tail = stem.slice(coordinates[0].index + coordinates[0][0].length);
-  if (/^\s*(?:[-–—~+&,]|\bto\b)\s*(?:ep?)?\d{1,4}\b/i.test(tail) ||
+  if (rangeTail.test(tail) ||
       /\b(?:batch|complete|collection|part\s*\d+|cour\s*\d+)\b/i.test(stem)) return null;
   return { season:Number(coordinates[0][1]), episode:parsed.numbers[0] };
 }
@@ -26,8 +63,9 @@ function singleCoordinate(text) {
 export function conflictingSingleEpisode(detail, title, plan, files) {
   if (detail?.kind !== 'series' || !title || plan?.length !== 1 ||
       plan[0].episodeIds?.length !== 1 || files?.filter(f=>torrentFileKind(f.name)==='video').length !== 1) return false;
-  const listing = singleCoordinate(title);
-  const member = singleCoordinate(plan[0].name.split('/').at(-1));
+  const listing = singleCoordinate(title) ?? comparableCoordinate(title);
+  const name = plan[0].name.split('/').at(-1);
+  const member = singleCoordinate(name) ?? comparableCoordinate(name);
   if (!listing || listing.season !== member?.season || listing.episode === member.episode) return false;
   const local = number => detail.episodes.filter(e=>e.type==='Episode' && e.number===number);
   const advertised = local(listing.episode), selected = local(member.episode);
