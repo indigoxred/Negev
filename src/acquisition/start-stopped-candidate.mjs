@@ -436,11 +436,12 @@ export async function startStoppedCandidate(options) {
     }
   }
   const needsRegistration = !requireFreshRegistration && registeredConflict?.(selection?.files ?? manifest.videos);
-  let lateConflict, latePin, registeredCurrent;
+  let lateConflict, latePin, revoked, registeredCurrent;
   if (inspectCorrespondence) {
     const identity = await inspectCorrespondence({ anidbId: request.anidbId,
       torrentHash: attempt.torrentHash, files: plannedFiles, checkRegistration: firstStart,
       retainVeto: check => { lateConflict = check; },
+      retainRevocation: check => { revoked = check; },
       retainPin: check => { latePin = check; } }).catch(() => null);
     if (identity?.state === 'contradicted') return held('file_wrong_identity');
     if (identity?.state === 'unavailable') return held('provider_unavailable');
@@ -559,7 +560,7 @@ export async function startStoppedCandidate(options) {
   if (lateConflict?.()) return held('file_wrong_identity');
   const currentPin = latePin?.();
   if (currentPin === 'changed') return held('file_wrong_identity');
-  if (needsRegistration && currentPin === 'unknown') return held('file_identity_unverified');
+  if (revoked?.() || (needsRegistration && currentPin === 'unknown')) return held('file_identity_unverified');
   if (registeredCurrent && !registeredCurrent()) return held('provider_unavailable');
   const intent = ledger.beginStart({ storage, attemptId, hash: expected.hash,
     futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
