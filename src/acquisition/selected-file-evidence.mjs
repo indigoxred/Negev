@@ -34,7 +34,10 @@ function comparableCoordinate(text) {
     from = end;
   }
   result += stem.slice(from);
-  const hint = listingCoordinates(result).single;
+  // Treat bracketed ranges like parenthesized ranges for this veto only.
+  const labels = listingCoordinates(result.replaceAll('[','(').replaceAll(']',')'));
+  if (labels.coverage.kind !== 'single_episode') return null;
+  const hint = labels.single;
   if (!hint || hint.ambiguous || hint.episodeNumber !== episode || hint.season !== season) return null;
   return singleCoordinate(result);
 }

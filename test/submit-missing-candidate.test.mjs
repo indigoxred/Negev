@@ -1401,7 +1401,8 @@ test('single coordinate veto requires two distinct local regular numbers and one
     'Example [S01E02v2] E01','Example [S01E02.5]','Example S01E02 S02E02',
     'Example S01.E02 1x01','Example 1x02 [S01E01]','Example [S01E02] SP01',
     'Example [1x02] 1x03','Example 1x02-1x09','Example 1x02 - S01E12','Example 1920x1080',
-    'Example 1x02.5','Example S01 E02 + 03','Example [S01E02] (Movie)'])
+    'Example 1x02.5','Example S01 E02 + 03','Example [S01E02] (Movie)',
+    'Example [S01E02] [01-12]','Example 1x02 (01-12)','Example S01.E02 01-12'])
     assert.equal(check(label),false,label);
   assert.equal(check('Example S01E02','S01E01.mkv',['S01E01.srt']),true);
   for(const label of ['S01E02-E12','S01E02 - 12','S01E02 ~ 12','S01E02–12','S01E02 S01E01',
