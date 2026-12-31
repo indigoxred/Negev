@@ -85,13 +85,19 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   };
   const lookup = async (kind, hash, size, budget, requireAvailable = false, fresh = false) => {
     const key = `${kind}:${hash.toUpperCase()}:${size}`;
+    const started = now();
+    if (!Number.isSafeInteger(started) || started < 0) return null;
     const cached = cache.get(key);
-    if (!fresh && cached && now() < cached.until && (!requireAvailable || cached.rows !== null)) {
+    if (!fresh && cached && started >= cached.observed && started < cached.until && (!requireAvailable || cached.rows !== null)) {
       cache.delete(key); cache.set(key, cached); return cached.rows;
     }
     cache.delete(key);
-    if (inFlight.has(key)) return fresh ? null : bounded(() => inFlight.get(key), budget.remaining());
-    if (now() - minuteStart >= 60_000) { minuteStart = now(); minuteCalls = 0; }
+    if (inFlight.has(key)) {
+      if (fresh) return null;
+      const shared = await bounded(() => inFlight.get(key), budget.remaining());
+      return shared && shared.observed >= started ? shared.rows : null;
+    }
+    if (started - minuteStart >= 60_000) { minuteStart = started; minuteCalls = 0; }
     if (budget.calls >= maxLookups || budget.remaining() <= 0 ||
         minuteCalls >= 60 || inFlight.size >= 2) {
       if (budget.calls < maxLookups || budget.remaining() <= 0 || minuteCalls >= 60 || inFlight.size >= 2)
@@ -110,12 +116,17 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       if (response.status !== 200) return null;
       const rows = await readBoundedJson(response, 200_000);
       return Array.isArray(rows) && rows.length <= 200 ? rows : null;
-    }, budget.remaining());
+    }, budget.remaining()).then(rows => {
+      const observed = now();
+      return Number.isSafeInteger(observed) && observed >= started ? {rows,observed} : null;
+    });
     inFlight.set(key, task);
     try {
-      const rows = await task;
+      const result = await task;
+      if (!result) return null;
+      const {rows,observed} = result;
       // Cache raw records; every caller revalidates its own title/episode/size.
-      cache.set(key, { rows, until: now() + (rows?.length ? 6 * 60 * 60_000 : 5 * 60_000) });
+      cache.set(key, { rows, observed, until: observed + (rows?.length ? 6 * 60 * 60_000 : 5 * 60_000) });
       while (cache.size > maxCacheEntries) cache.delete(cache.keys().next().value);
       return rows;
     } finally { inFlight.delete(key); }
@@ -226,8 +237,10 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // submission. Reuse only positive complete evidence for the exact bytes
     // and target, briefly. Publication still hashes the downloaded file.
     const key = JSON.stringify([match.anidbFileId, anidbId, file.episodeIds, file.size, ed2k]);
-    const proofUntil = registeredProofs.get(key);
-    if (!fresh && proofUntil > now()) return decided('registry_proven_cached', ed2k);
+    const proof = registeredProofs.get(key);
+    const started = now();
+    if (!Number.isSafeInteger(started) || started < 0) return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
+    if (!fresh && proof && started >= proof.observed && started < proof.until) return decided('registry_proven_cached', ed2k);
     registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
     if (result?.state === 'held') {
@@ -238,7 +251,10 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
         result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return decided('registry_shoko_rejected');
     // A bounded pack may need several turns. Each cached observation remains
     // tied to the exact digest, and publication rechecks those actual bytes.
-    registeredProofs.set(key, now() + (checkingPack ? 30 * 60_000 : 60_000));
+    const observed = now();
+    if (!Number.isSafeInteger(observed) || observed < started)
+      return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
+    registeredProofs.set(key, {observed,until:observed + (checkingPack ? 30 * 60_000 : 60_000)});
     while (registeredProofs.size > maxCacheEntries) {
       registeredProofs.delete(registeredProofs.keys().next().value);
     }
