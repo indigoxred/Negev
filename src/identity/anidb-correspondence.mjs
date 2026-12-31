@@ -77,6 +77,8 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
         !rows.every(r => r?.anidb_file_id === first.anidb_file_id &&
           r.anidb_id === first.anidb_id && validId(r.anidb_episode_id) &&
           r.size === size && hex(r.ed2k, 32) && r.ed2k.toUpperCase() === hash)) return;
+    // Duplicate copies of one episode do not establish multi-episode coverage.
+    if (new Set(rows.map(r => r.anidb_episode_id)).size !== rows.length) return;
     witnesses.delete(key);
     // Coherent multi-episode evidence supersedes an old singleton but
     // cannot itself establish a single-episode contradiction.
@@ -150,7 +152,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       return rows;
     } finally { inFlight.delete(key); }
   };
-  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false } = {}) => {
+  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false, retainVeto, retainPin } = {}) => {
     if (!validId(anidbId) || !hex(torrentHash, 40) && !hex(torrentHash, 64) ||
         !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
         files.some((file) => typeof file?.name !== 'string' || file.name.length > 1000 ||
@@ -165,13 +167,28 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // Reuse the row already inspected. A CRC match for the same episode
     // can still identify different bytes from the saved registration.
     let registrationCheck;
-    function comparePin(rows, file) {
+    function comparePin(rows, file, kind, hash) {
       if (!checkRegistration || files.length !== 1 || file.episodeIds.length !== 1 ||
           !hex(file.registeredEd2k,32)) return;
       const different = rows.some(row => hex(row.ed2k,32) &&
         row.ed2k.toUpperCase() !== file.registeredEd2k.toUpperCase());
       if (different) registrationCheck = 'changed';
-      else if (rows.length === 1 && hex(rows[0].ed2k,32)) registrationCheck = 'same';
+      else if (rows.length === 1 && hex(rows[0].ed2k,32)) {
+        registrationCheck = 'same';
+        // A later refresh can supersede the nomination during final access checks.
+        const key = kind + ':' + hash.toUpperCase() + ':' + file.size;
+        const id = rows[0].anidb_file_id;
+        retainPin?.(() => {
+          const current = cache.get(key);
+          const at = now();
+          if (!Number.isSafeInteger(at) || !current || current.observed > at || current.until <= at ||
+              !correspondence(current.rows, {anidbId, file, kind, hash})) return 'unknown';
+          const [lead] = current.rows;
+          if (current.rows.some(row => hex(row.ed2k,32) &&
+              row.ed2k.toUpperCase() !== file.registeredEd2k.toUpperCase())) return 'changed';
+          return current.rows.length === 1 && lead.anidb_file_id === id && hex(lead.ed2k,32) ? 'same' : 'unknown';
+        });
+      }
     }
     const checkedPriors = [];
     function conflicts({ key, file }) {
@@ -194,7 +211,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           return { state: 'contradicted', files: [] };
         }
         const exact = correspondence(rows, { anidbId, file, kind: 'ed2k', hash: prior.ed2k });
-        if (exact) comparePin(rows, file);
+        if (exact) comparePin(rows, file, 'ed2k', prior.ed2k);
         if (exact) result = { state: 'previously_verified',
           basis: 'previously_downloaded_ed2k_and_size', ...exact };
       }
@@ -218,7 +235,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           if (!proof || proof.state === 'held') return { state: 'unavailable', files: [] };
         }
         const likely = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
-        if (likely) comparePin(rows, file);
+        if (likely) comparePin(rows, file, 'crc32', crc32);
         if (likely) result = { state: 'likely', basis: 'advertised_crc32_and_size',
           crc32, ...likely };
       }
@@ -228,6 +245,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           unknown(reason))) });
     }
     // A sibling lookup can yield while a shared reader refreshes an earlier member.
+    if (checkRegistration && checkedPriors.length) retainVeto?.(() => checkedPriors.some(conflicts));
     if (checkedPriors.some(conflicts)) return { state: 'contradicted', files: [] };
     if (reusedRegistration(evidence)) return {state:'unknown',files:[]};
     const all = (state) => evidence.every((file) => file.state === state);
@@ -247,7 +265,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
   };
   // The advertised CRC nominates a registry entry. Only the exact Shoko
   // release can establish complete, uncorrupted coverage for its ED2K digest.
-  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report, checkingPack, fresh = false }) => {
+  inspect.readRegisteredIdentity = async ({ anidbId, file, verify, report, checkingPack, retainCheck, fresh = false }) => {
     function decided(outcome, value = null) {
       try { report?.(outcome); } catch { /* Diagnostics are optional. */ }
       return value;
@@ -268,10 +286,28 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // submission. Reuse only positive complete evidence for the exact bytes
     // and target, briefly. Publication still hashes the downloaded file.
     const key = JSON.stringify([match.anidbFileId, anidbId, file.episodeIds, file.size, ed2k]);
+    // Shoko verification yields. A concurrent fresh lookup may have
+    // withdrawn the nomination even if its own Shoko read was busy.
+    const rawKey = 'crc32:' + crc32 + ':' + file.size;
+    function current(at) {
+      const raw = cache.get(rawKey);
+      if (!raw || raw.observed > at || raw.until <= at || raw.rows?.length !== 1) return false;
+      const [latest] = raw.rows;
+      return correspondence(raw.rows, {anidbId, file, kind:'crc32', hash:crc32})?.anidbFileId === match.anidbFileId &&
+        hex(latest.ed2k, 32) && latest.ed2k.toUpperCase() === ed2k;
+    }
+    function proven(outcome) {
+      retainCheck?.(() => {
+        const at = now();
+        const active = registeredProofs.get(key);
+        return Number.isSafeInteger(at) && active && at >= active.observed && at < active.until && current(at);
+      });
+      return decided(outcome, ed2k);
+    }
     const proof = registeredProofs.get(key);
     const started = now();
-    if (!Number.isSafeInteger(started) || started < 0) return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
-    if (!fresh && proof && started >= proof.observed && started < proof.until) return decided('registry_proven_cached', ed2k);
+    if (!Number.isSafeInteger(started) || started < 0 || !current(started)) return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
+    if (!fresh && proof && started >= proof.observed && started < proof.until) return proven('registry_proven_cached');
     registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
     if (result?.state === 'held') {
@@ -283,13 +319,13 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // A bounded pack may need several turns. Each cached observation remains
     // tied to the exact digest, and publication rechecks those actual bytes.
     const observed = now();
-    if (!Number.isSafeInteger(observed) || observed < started)
+    if (!Number.isSafeInteger(observed) || observed < started || !current(observed))
       return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
     registeredProofs.set(key, {observed,until:observed + (checkingPack ? 30 * 60_000 : 60_000)});
     while (registeredProofs.size > maxCacheEntries) {
       registeredProofs.delete(registeredProofs.keys().next().value);
     }
-    return decided('registry_proven', ed2k);
+    return proven('registry_proven');
   };
   inspect.readActualIdentity = async ({ animeId, episodeIds, ed2k, size }) => {
     const started = performance.now();

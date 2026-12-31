@@ -408,3 +408,32 @@ test('identity veto retains its original lifetime and cannot supply positive evi
   at++;
   assert.equal((await inspect(other)).state, 'unknown');
 });
+
+test('duplicate episode rows cannot clear an earlier exact conflict', async () => {
+  const other = {...row, anidb_episode_id:1002};
+  const target = {...input, freshPrior:true, files:[{...file, name:'Example 01.mkv'}]};
+  let rows = [other];
+  const read = createAniDbCorrespondence({readPreviouslyVerified:async()=>row,fetchImpl:async()=>Response.json(rows)});
+  assert.equal((await read(target)).state,'contradicted');
+  rows = [other,{...other,ed2k:other.ed2k.toUpperCase()}];
+  assert.equal((await read(target)).state,'contradicted');
+  rows = [row,other];
+  assert.equal((await read(target)).state,'unknown');
+  assert.equal((await read({...target,files:[{...file,episodeIds:[1001,1002]}]})).state,'previously_verified');
+});
+
+test('a first Start pin follows the current registry row without extra reads', async () => {
+  let rows=[row], reads=0, current;
+  const inspect=createAniDbCorrespondence({fetchImpl:async()=>{reads++;return Response.json(rows);}});
+  const result=await inspect({...input,files:[{...file,registeredEd2k:row.ed2k}],
+    checkRegistration:true,retainPin:check=>{current=check;}});
+  assert.equal(result.registrationCheck,'same');
+  assert.equal(current(),'same');
+  for(const [change,expected] of [[{ed2k:'B'.repeat(32)},'changed'],[{anidb_file_id:100},'unknown'],
+    [{anidb_episode_id:1002},'unknown'],[{ed2k:row.ed2k.toUpperCase()},'same']]){
+    rows=[{...row,...change}];
+    await inspect.readRegisteredIdentity({anidbId:42,file,fresh:true,verify:async()=>({state:'held'})});
+    assert.equal(current(),expected);
+  }
+  assert.equal(reads,5);
+});

@@ -9,7 +9,7 @@ export const validRegisteredEd2k = value => typeof value === 'string' && /^[A-F0
 
 // A stored plan and a generic absence of contradiction cannot establish
 // that the exact independent registration still exists at a send boundary.
-export async function recheckRegisteredFile(request,files,readRegisteredIdentity){
+export async function recheckRegisteredFile(request,files,readRegisteredIdentity,retainCheck){
   if(files?.length!==1 || files[0]?.episodeIds?.length!==1 ||
      !validRegisteredEd2k(files[0].registeredEd2k) || !request.episodeIds.includes(files[0].episodeIds[0]))
     return {state:'held',reason:'file_identity_unverified'};
@@ -17,7 +17,7 @@ export async function recheckRegisteredFile(request,files,readRegisteredIdentity
   let current;
   try{
     current=await readRegisteredIdentity({requestId:request.id,anidbId:request.anidbId,
-      file:{name,size,episodeIds:[...episodeIds]},fresh:true});
+      file:{name,size,episodeIds:[...episodeIds]},fresh:true,...(retainCheck ? {retainCheck} : {})});
   }catch{return {state:'held',reason:'provider_unavailable'};}
   if(current!==registeredEd2k)return {state:'held',reason:validRegisteredEd2k(current)
     ? 'file_wrong_identity' : current?.state==='held' ? 'provider_unavailable' : 'file_identity_unverified'};
@@ -102,6 +102,7 @@ async function planRegisteredPack({ request, detail, prepared, readRegisteredIde
   }
   const plannedFiles = [];
   const used = new Set();
+  const checks = [];
   const deadline = createReadDeadline();
   for (const file of candidates) {
     const parsed = regularCoordinates.get(file.name);
@@ -118,7 +119,7 @@ async function planRegisteredPack({ request, detail, prepared, readRegisteredIde
       const result = await deadline.read(() => planRegisteredSingle({
         request: { ...request, episodeIds: [id] }, detail,
         prepared: { state: 'prepared_stopped', files: [file] }, readRegisteredIdentity,
-        checkingPack: true }));
+        checkingPack: true, retainCheck: check => checks.push(check) }));
       if (deadline.expired) return { state: 'held', reason: 'provider_unavailable' };
       if (result?.state === 'held') return result;
       if (!result) continue;
@@ -131,6 +132,8 @@ async function planRegisteredPack({ request, detail, prepared, readRegisteredIde
     }
   }
   if (allowPartial ? used.size < 2 : used.size !== targets.size) return null;
+  // An earlier member can change while later members are being checked.
+  if (checks.some(check => !check())) return { state: 'held', reason: 'provider_unavailable' };
   const names = new Set(plannedFiles.map(file => file.name));
   return { state: 'planned_targets', episodeIds: [...used].sort((a, b) => a - b), plannedFiles,
     excludedVideoNames: videos.filter(file => !names.has(file.name)).map(file => file.name) };
@@ -143,7 +146,7 @@ export function canMatchRegisteredSingle(request, detail) {
   return target?.type === 'Special' || target?.type === 'Episode';
 }
 
-export async function planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity, checkingPack = false }) {
+export async function planRegisteredSingle({ request, detail, prepared, readRegisteredIdentity, retainCheck, checkingPack = false }) {
   if (typeof readRegisteredIdentity !== 'function' || !canMatchRegisteredSingle(request, detail) ||
       prepared?.state !== 'prepared_stopped') return null;
   const videos = prepared.files.filter(file => torrentFileKind(file.name) === 'video');
@@ -156,7 +159,7 @@ export async function planRegisteredSingle({ request, detail, prepared, readRegi
   let ed2k;
   try { ed2k = await readRegisteredIdentity({ anidbId: request.anidbId,
     ...(!request.preview ? { requestId: request.id } : {}),
-    ...(checkingPack ? { checkingPack } : {}),
+    ...(checkingPack ? { checkingPack, retainCheck } : {}),
     file: { name, size, episodeIds } }); }
   catch { return { state: 'held', reason: 'provider_unavailable' }; }
   if (ed2k?.state === 'held' && ed2k.reason === 'provider_unavailable') return ed2k;
