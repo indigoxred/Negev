@@ -12,7 +12,7 @@ import { assessListing, assessRelease, listingIdentityOrder, compareReleases, co
   hasSingleEpisodeHint } from './release-preference.mjs';
 import { MAX_RELEASE_GUID_LENGTH } from './release-candidate-limits.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, requestedSpecialTargets, shortSpecialCoordinate } from './related-installment-guard.mjs';
-import { recognitionOpportunity, preferRecognition, compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
+import { residualPackChoice, recognitionOpportunity, preferRecognition, compareFilenameContext, packGrade, comparisonFields, comparePacks, cleanPackSample, fullRegistration, correspondenceLevel, recognitionRank, strongerPartialMatch, publicRelease } from './release-selection.mjs';
 import { sameReleaseFiles, hasFutureOnlyConsent, futureOnlyExcludedTargets } from './release-control.mjs';
 import { matchesSubscription, matchesPreferredGroup } from './preferred-release.mjs';
 import { matchesReleaseFilters } from '../web/public/release-choice-fields.mjs';
@@ -1143,6 +1143,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(preferred!==selected){
         selected={...preferred,comparisonReason:fullRegistration(preferred.preview)?'file evidence':'filename context'};
         nextIndex=preferred.index+1;
+      }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
+          !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
+          !candidateWindow?.length && ordered.length<=4 && inspected.length===2){
+        const choice=residualPackChoice(selected,inspected,missingIds);
+        if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }
     }
     if(recovery?.probing)return held('transfer_in_progress');

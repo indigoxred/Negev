@@ -1,3 +1,4 @@
+import { subtitleAssociatedWithVideo } from './exclusive-subtitle-names.mjs';
 import { hasSeriesBasenames } from './selected-file-evidence.mjs';
 import { reasonCode, singleReason } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
@@ -167,6 +168,70 @@ export function recognitionOpportunity(first,second,registered) {
     facts.quality===base.quality && facts.supplyTier===base.supplyTier &&
     facts.seeders>=base.seeders-1 && Number.isSafeInteger(first.size) && first.size>0 &&
     Number.isSafeInteger(second.size) && second.size>0 && second.size<=first.size*1.01;
+}
+
+// Only compare two already inspected, equally supported partial packs.
+// An existing claim excludes a file from this decision, never proves it.
+export function residualPackChoice(head,inspected,missingIds) {
+  if(inspected.length!==2 || inspected[0].candidate!==head.candidate || head.missed)return head;
+  const [old,next]=inspected;
+  const a=old.preview,b=next.preview;
+  const count=b.episodeIds.length;
+  const claimed=new Set(a.activeEpisodeIds);
+  if(!claimed.size || claimed.size!==a.activeEpisodeIds.length || count<2 || count>24 || b.activeEpisodeIds?.length ||
+     !a.episodeIds.length || a.episodeIds.length>=count || a.episodeIds.length+claimed.size!==count ||
+     !a.torrentHash || !b.torrentHash || a.torrentHash.toLowerCase()===b.torrentHash.toLowerCase())return head;
+  const target=new Set(missingIds.filter(id=>!claimed.has(id)));
+  if(target.size!==count || !b.episodeIds.every(id=>target.has(id)) ||
+     !a.episodeIds.every(id=>target.has(id)) || comparePacks(old,next) ||
+     compareReleases(old.candidate,next.candidate) ||
+     compareReleases(old.candidate,next.candidate,{preferSeasonPack:true}))return head;
+
+  const sizes=new Map();
+  let disclosure,pattern,companions;
+  for(const {candidate,preview:p,packGroup,missed} of inspected){
+    const members=p.mappingFiles??p.files;
+    const subs=p.subtitles??[];
+    if(!Number.isSafeInteger(candidate.size) || candidate.size<1 ||
+       packGroup || missed || p.completeSeason || p.bonusFiles?.length || p.unsentReplacements?.length ||
+       p.packOwnedEpisodeIds?.length || p.shokoPreview!=='uncertain' || p.shokoPreviewConflict ||
+       packGrade(p)!==2 || p.identityTitle!==a.identityTitle || !hasSeriesBasenames(p) ||
+       members.length!==count || subs.length>count*2 || p.files.length!==p.episodeIds.length ||
+       p.correspondence?.files?.length!==p.files.length ||
+       p.correspondence.files.some(row=>row.state!=='unknown') ||
+       candidate.seeders!==old.candidate.seeders || candidate.size!==old.candidate.size)return head;
+    const {group,audio,source,resolution}=releaseFacts(candidate.title);
+    const prefix=group?'['+group+'] ':'';
+    const strip=text=>text.startsWith(prefix)?text.slice(prefix.length):text;
+    const label=JSON.stringify([strip(candidate.title),source,resolution,audio]);
+    if((disclosure??=label)!==label)return head;
+    const seen=new Set(),paired=new Set();
+    for(const file of members){
+      const match=/^(.+) - (\d{2,3})\.mkv$/.exec(strip(file.name));
+      if(!match || (pattern??=match[1])!==match[1] || !Number.isSafeInteger(file.size) || file.size<1)return head;
+      const roles=[];
+      const stem=file.name.slice(0,-4);
+      for(const sub of subs){
+        if(!subtitleAssociatedWithVideo(sub.name,file.name))continue;
+        if(!sub.name.startsWith(stem+'.') || paired.has(sub.name) ||
+           !Number.isSafeInteger(sub.size) || sub.size<1)return head;
+        roles.push([sub.name.slice(stem.length),sub.size]);
+        paired.add(sub.name);
+      }
+      const shape=JSON.stringify(roles.sort().map(([role])=>role));
+      if((companions??=shape)!==shape)return head;
+      const retained=p.files.find(row=>row.name===file.name&&row.size===file.size);
+      if(!retained)continue;
+      const id=retained.episodeIds?.[0];
+      const signature=JSON.stringify([match[2],file.size,roles]);
+      if(retained.episodeIds?.length!==1 || seen.has(id) || !p.episodeIds.includes(id) ||
+         (sizes.has(id)&&sizes.get(id)!==signature))return head;
+      seen.add(id);
+      sizes.set(id,signature);
+    }
+    if(seen.size!==p.files.length || paired.size!==subs.length)return head;
+  }
+  return next;
 }
 
 export function preferRecognition(reference,options) {
