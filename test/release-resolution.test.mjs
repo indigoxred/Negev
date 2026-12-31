@@ -7,6 +7,10 @@ import {assessRelease} from '../src/acquisition/release-preference.mjs';
 import {selectedReleasePolicy} from '../src/acquisition/selected-file-evidence.mjs';
 
 for(const [label,height] of [
+ ['7680p',7680],['15360x8640',8640],['8192x5460',5460],['4K60',2160],['4K60fps',2160],
+ ['8K',4320],['2160p60',2160],['3840x2160p60',2160],['2160p23.976',2160],['2160p50fps',2160],
+ ['3840x2160i',2160],['3840✕2160',2160],['４Ｋ',2160],['２１６０ｐ',2160],
+ ['2160x1080',1080],['1080p60',1080],['720 x 480',480],['3840x1600',1600],
  ['1080p 3840x2160',2160],['3840x2160 1080p',2160],['1920x1080 3840x2160',2160],
  ['3840×2160',2160],['3840 x 2160',2160],['3840x2160p',2160],['BD3840X2160p',2160],
  ['1080p 4320p',4320],['1920x1080 7680x4320',4320],['720p 1080p',1080],
@@ -54,4 +58,12 @@ for(const allow of [false,true])test('first Start uses the saved UHD policy afte
  f.reopen();
  await f.runStart(1);
  assert.equal(f.started.length,Number(allow));
+});
+
+test('words and audio details cannot advertise UHD',()=>{
+ for(const tag of ['4Kids','4koma','R8K2','AC3 2.0','S01E1080']){
+   const row=assessRelease({title:'Example '+tag,seeders:10});
+   assert.equal(row.eligible,true);
+   assert.equal(row.resolution,0);
+ }
 });

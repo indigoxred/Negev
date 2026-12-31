@@ -108,8 +108,8 @@ const bracketedSubtitleRoster = new RegExp("\\[multi(?:ple)?[ .-]*(?:subs?|subti
 // Some releases join the source to its resolution (e.g. 10bit_BD1080p_x265).
 // Split only whole tags, leaving the actual title and release group untouched.
 export function normalizeQualityTitle(title) {
-  return title.replaceAll('_', ' ').replace(
-    /\b(BD(?:Rip|Remux)?|Blu[ .-]?Ray|DVD(?:Rip)?|WEB(?:[ .-]?DL|Rip)?)(?=(?:\d{3,4}p|\d{3,4}\s*[x×]\s*\d{3,4}p?|4K|UHD)\b)/gi, '$1 ');
+  return title.replace(/[０-９Ａ-Ｚａ-ｚ]/gu,c=>c.normalize('NFKC')).replaceAll('_', ' ').replace(
+    /\b(BD(?:Rip|Remux)?|Blu[ .-]?Ray|DVD(?:Rip)?|WEB(?:[ .-]?DL|Rip)?)(?=(?:\d{3,5}[pi]|\d{3,5}\s*[x×✕]\s*\d{3,5}[pi]?|[48]K|UHD)(?:\d{2,3}(?:fps)?)?\b)/gi, '$1 ');
 }
 // A standalone platform tag is not evidence of a release group. Keep
 // compound team names and explicitly saved member preferences intact.
@@ -165,13 +165,13 @@ export function releaseFacts(title = '') {
 // Use every explicit height. A smaller tag must not hide UHD elsewhere
 // in the same caption. A bare number in a file may be an episode.
 function resolutionOf(qualityTitle,member=false) {
-  let height=/\b(?:4k|UHD)\b/i.test(qualityTitle)?2160:0;
-  for(const match of qualityTitle.matchAll(/\b(?:\d{3,4}\s*[x×]\s*(\d{3,4})p?|(\d{3,4})p)\b/gi)){
-    const value=Number(match[1]??match[2]);
-    if(value>=240 && value<=4320)height=Math.max(height,value);
+  let height=0;
+  for(const match of qualityTitle.matchAll(/\b(?:\d{3,5}\s*[x×✕]\s*(\d{3,5})(?:[pi](?:\d{2,3}(?:fps)?)?)?|(\d{3,5})[pi](?:\d{2,3}(?:fps)?)?|([48])k(?:\d{2,3}(?:fps)?)?|UHD)\b/gi)){
+    const value=match[3]?Number(match[3])*540:Number(match[1]??match[2]??2160);
+    if(value>=240)height=Math.max(height,value);
   }
   if(!member){
-    qualityTitle=qualityTitle.replace(/\b\d{3,4}\s*[x×]\s*\d{3,4}p?\b/gi,' ');
+    qualityTitle=qualityTitle.replace(/\b\d{3,5}\s*[x×✕]\s*\d{3,5}(?:[pi](?:\d{2,3}(?:fps)?)?)?\b/gi,' ');
     const bare=/\b2160\b/.test(qualityTitle)?2160:/\b1080\b/.test(qualityTitle)?1080:
       /\b720\b/.test(qualityTitle)?720:/\b(?:480|576)\b/.test(qualityTitle)?480:0;
     height=Math.max(height,bare);
