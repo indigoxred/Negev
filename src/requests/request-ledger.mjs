@@ -230,12 +230,13 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
   const monitoring=db.prepare('SELECT paused,revision,cutoff FROM request_monitoring WHERE request_id=?');
   const watchRow = db.prepare('SELECT anidb_id,kind,monitor_future,watch_closed,cancelled_ms FROM requests WHERE id=?');
   const closeWatch = db.prepare('UPDATE requests SET watch_closed=1 WHERE id=? AND watch_closed=0');
-  const activeAirings = db.prepare(`SELECT r.id,r.anidb_id,r.requester_id FROM requests r
+  const activeWatchScope = `FROM requests r
     LEFT JOIN rss_watch_timing wt ON wt.request_id=r.id
-    WHERE r.id>? AND r.monitor_future=1 AND r.watch_closed=0 AND
-      r.cancelled_ms IS NULL AND COALESCE(wt.next_metadata_ms,0)<=?
-      AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=r.id AND m.paused=1)
-    ORDER BY r.id LIMIT ?`);
+    WHERE r.monitor_future=1 AND r.watch_closed=0 AND r.cancelled_ms IS NULL
+      AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=r.id AND m.paused=1)`;
+  const activeAirings = db.prepare(`SELECT r.id,r.anidb_id,r.requester_id ${activeWatchScope}
+    AND r.id>? AND COALESCE(wt.next_metadata_ms,0)<=? ORDER BY r.id LIMIT ?`);
+  const earliestAiring = db.prepare(`SELECT MIN(COALESCE(wt.next_metadata_ms,0)) AS due ${activeWatchScope}`);
   const exactActiveAiring = db.prepare(`SELECT id,anidb_id,requester_id FROM requests
     WHERE id=? AND monitor_future=1 AND watch_closed=0 AND cancelled_ms IS NULL
       AND NOT EXISTS(SELECT 1 FROM request_monitoring m WHERE m.request_id=requests.id AND m.paused=1)`);
@@ -410,6 +411,7 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
         ? { state: 'advanced', afterId: nextAfterId }
         : held('stale_cursor'));
     },
+    earliestAiringMs() { return earliestAiring.get().due; },
     listActiveAirings({ afterId = 0, limit = 20,
       requestId = null, nowMs = Date.now() } = {}) {
       if (!Number.isSafeInteger(afterId) || afterId < 0 ||

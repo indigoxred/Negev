@@ -185,7 +185,7 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
     Number.isSafeInteger(deniedRevision) && denied.length===1 && results.length>1 && results.every(row=>row===denied[0] || row.state==='advanced');
   return { state: 'page', results,
     ...(mixed ? {retryDenied:{requestId:denied[0].requestId,anidbId:denied[0].anidbId,checkedMs:nowMs,revision:deniedRevision}} : {}),
-    ...(requestId===null && afterId>0 && !watches.length ? {emptyAtMs:nowMs} : {}),
+    ...(requestId===null && !watches.length ? {emptyAtMs:nowMs} : {}),
     ...(requestId===null && reads>0 && reads===deniedTitles.size &&
       results.every(row=>row.reason==='detail_incomplete') ? {allReadsDenied:true} : {}),
     nextAfterId: watches.length === limit ? watches.at(-1).requestId : null };

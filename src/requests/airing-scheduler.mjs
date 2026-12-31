@@ -23,6 +23,11 @@ export function createAiringScheduler({ runPage,
         lastResult = { state: 'held', reason: 'poll_failed' };
         try { onError(error); } catch { /* Reporting must not stop the loop. */ }
       }
+      const due = lastResult?.initialDueInMs;
+      if (lastResult?.state === 'page' && lastResult.afterId === 0 && !lastResult.continueSoon &&
+          lastResult.results?.length === 0 && Number.isSafeInteger(due) && due > 0) {
+        return Math.min(cycleDelayMs, Math.max(pageDelayMs, due));
+      }
       return lastResult?.state === 'page'
         ? lastResult.afterId === 0 && lastResult.continueSoon !== true ? cycleDelayMs : pageDelayMs
         : failureDelayMs;
