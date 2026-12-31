@@ -931,8 +931,8 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         today: today(), nowMs: now(), loadPage: readAiringPage }),
     });
     const airingWorker = createAiringPageWorker({ ledger: requests,
-      pollPage: ({ afterId, limit }) => pollAiringWatches({
-        ledger: requests, afterId, limit, today: today(), nowMs: now(),
+      pollPage: ({ afterId, limit, retryDenied }) => pollAiringWatches({
+        ledger: requests, afterId, limit, retryDenied, today: today(), nowMs: now(),
         recordDecision: candidateChecks?.recordDecision,
         adultAllowed: watchAdultAllowed,
         loadPage: readAiringPage,

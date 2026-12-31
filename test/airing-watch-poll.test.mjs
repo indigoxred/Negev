@@ -426,3 +426,52 @@ test('a whole denied watch cycle borrows one page delay, never a second or an in
     }finally{release();await active;await scheduler.close();ledger.close()}
   }
 });
+
+test('only one denied first read may resume after the other watch advances',async t=>{
+  const {createMetadataLimiter}=await import('../src/web/metadata-limiter.mjs');
+  const {createAiringPageWorker}=await import('../src/requests/airing-page-worker.mjs');
+  const {createAiringScheduler}=await import('../src/requests/airing-scheduler.mjs');
+  const dir=await mkdtemp(path.join(os.tmpdir(),'negev-mixed-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  for(const kind of ['recover','last','twice','pause','resume','advanced','new','error','later','clock','reopened']){
+    const file=path.join(dir,kind+'.sqlite');
+    let ledger=openRequestLedger(file),nowMs=1000,tick,delay;
+    const add=id=>ledger.submit({requesterId:1,requestKey:'watch'+id,nowMs:1,
+      intent:{state:'ready',kind:'series',anidbId:id,episodeIds:[],monitorFuture:true}});
+    add(1);add(2);ledger.close();ledger=openRequestLedger(file);
+    const denied=kind==='last'?2:1, good=3-denied;
+    const limiter=createMetadataLimiter(),reads=[];
+    let first=true;
+    const loadPage=async({anidbId,page})=>{
+      const detail=details(anidbId,{page:1,title:'Current',nextPage:null,
+        episodes:[{id:101*anidbId,type:'Episode',number:1,title:'One',airDate:'2026-01-01'}],total:1});
+      if(anidbId===denied && first && kind==='later' && page===1)
+        return {...detail,total:2,nextPage:2,complete:false};
+      let release;
+      const active=anidbId===denied && (first||kind==='twice') &&
+        limiter.run(()=>new Promise(resolve=>{release=resolve}));
+      try{return await limiter.run(()=>{reads.push(anidbId);if(kind==='error')throw Error('offline');return detail})}
+      finally{release?.();await active}
+    };
+    const make=()=>createAiringPageWorker({ledger,pollPage:opts=>pollAiringWatches({...opts,ledger,nowMs,
+      today:'2026-12-29',intervalMs:0,loadPage})});
+    let worker=make();
+    const scheduler=createAiringScheduler({runPage:()=>worker.runOnce(),pageDelayMs:60000,
+      setTimeoutImpl:(fn,ms)=>{tick=fn;delay=ms;return 1},clearTimeoutImpl:()=>{}});
+    try{
+      scheduler.start();nowMs+=delay;await tick();first=false;
+      assert.deepEqual(reads,[good],kind);
+      if(['error','later'].includes(kind)){assert.equal(delay,3600000,kind);continue}
+      assert.equal(delay,60000,kind);
+      if(['pause','resume'].includes(kind))ledger.setMonitoring({requestId:denied,requesterId:1,action:'pause',today:'2026-12-29',revision:0});
+      if(kind==='resume')ledger.setMonitoring({requestId:denied,requesterId:1,action:'resume',today:'2026-12-29',revision:1});
+      if(kind==='advanced')ledger.recordAiringTiming({requestId:denied,nextMetadataMs:nowMs+3600000,feedIntervalMs:3600000,nowMs});
+      if(kind==='new')add(3);
+      if(kind==='reopened'){ledger.close();ledger=openRequestLedger(file);worker=make()}
+      nowMs+=kind==='clock'?-1:delay;await tick();
+      assert.deepEqual(reads,['recover','last','reopened'].includes(kind)?[good,denied]:[good],kind);
+      assert.equal(delay,3600000,kind);
+      assert.equal(ledger.getAiringCursor(),0);
+    }finally{await scheduler.close();ledger.close()}
+  }
+});

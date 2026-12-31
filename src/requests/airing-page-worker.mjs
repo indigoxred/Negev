@@ -10,6 +10,7 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
   let busy = false;
   let retriedDenial = false;
   let deniedThrough = null;
+  let mixedRetry = null;
   return {
     async runOnce() {
       if (busy) return { state: 'held', reason: 'poll_in_progress' };
@@ -19,8 +20,10 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
         // worker or discontinuous cursor cannot certify a whole denied cycle.
         const previous = deniedThrough;
         deniedThrough = null;
+        const retryDenied = mixedRetry;
+        mixedRetry = null;
         const afterId = ledger.getAiringCursor();
-        const page = await pollPage({ afterId, limit });
+        const page = await pollPage({ afterId, limit, ...(retryDenied && !afterId ? {retryDenied} : {}) });
         if (page?.state !== 'page') return page;
         const nextAfterId = page.nextAfterId ?? 0;
         if (!Number.isSafeInteger(nextAfterId) || nextAfterId < 0 ||
@@ -38,7 +41,8 @@ export function createAiringPageWorker({ ledger, pollPage, limit = 3 } = {}) {
           return { state: 'page', results: page.results, afterId: nextAfterId };
         }
         const emptyTail = afterId !== 0 && continuous && page.results?.length === 0;
-        const retry = !retriedDenial && (denied || (emptyTail &&
+        if (!retriedDenial && !afterId && page.retryDenied) mixedRetry = page.retryDenied;
+        const retry = !retriedDenial && (mixedRetry !== null || denied || (emptyTail &&
           ledger.listActiveAirings({ limit: 1, nowMs: page.emptyAtMs }).length > 0));
         retriedDenial = retry;
         return { state: 'page', results: page.results, afterId: 0,
