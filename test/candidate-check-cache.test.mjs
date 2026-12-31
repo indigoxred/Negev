@@ -604,3 +604,25 @@ test('cached selected files obey the current quality profile without touching ex
    assert.equal(cache.get({request,candidate})?.state,'preflight');
  }finally{cache.close()}
 });
+
+test('a historical comparison retries only its verified pack after reopen',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'negev-retry-'));
+  const file=path.join(dir,'state.sqlite');
+  let cache=openCandidateCheckCache(file);
+  try {
+    const input={request:{...request,episodeIds:[1001,1002]},candidate};
+    const hash='a'.repeat(40);
+    const result={state:'preflight',episodeIds:[1001,1002],torrentHash:hash,
+      correspondence:{state:'previously_verified',files:[]}};
+    cache.put({...input,result});
+    cache.close();
+    cache=openCandidateCheckCache(file);
+    assert.equal(cache.get({...input,refreshVerifiedHash:'b'.repeat(40)}).state,'preflight');
+    assert.equal(cache.get({...input,refreshVerifiedHash:hash}),null);
+    assert.equal(cache.get(input).torrentHash,hash);
+    cache.put({...input,result:{...result,correspondence:{state:'likely',files:[]}}});
+    assert.equal(cache.get({...input,refreshVerifiedHash:hash}).correspondence.state,'likely');
+    cache.put({...input,result:{state:'held',reason:'release_title_mismatch'}});
+    assert.equal(cache.get({...input,refreshVerifiedHash:hash}).state,'held');
+  } finally {cache.close();await rm(dir,{recursive:true,force:true});}
+});

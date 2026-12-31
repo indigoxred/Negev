@@ -788,6 +788,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
+          ...(historyHash ? {refreshVerifiedHash:historyHash} : {}),
           ...(correction?{registeredEpisodeIds:[correction.episodeId]}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),
           // A caption can lack a single-episode hint. The exact descriptor,
           // not the search phase, determines whether a single memo applies.

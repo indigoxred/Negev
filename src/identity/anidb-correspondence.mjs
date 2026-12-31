@@ -131,7 +131,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       return rows;
     } finally { inFlight.delete(key); }
   };
-  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, checkRegistration = false } = {}) => {
+  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false } = {}) => {
     if (!validId(anidbId) || !hex(torrentHash, 40) && !hex(torrentHash, 64) ||
         !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
         files.some((file) => typeof file?.name !== 'string' || file.name.length > 1000 ||
@@ -160,7 +160,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
         torrentHash, file, signal }), budget.remaining());
       let result;
       if (prior?.size === file.size && hex(prior.ed2k, 32)) {
-        const rows = await lookup('ed2k', prior.ed2k.toLowerCase(), file.size, budget);
+        const rows = await lookup('ed2k', prior.ed2k.toLowerCase(), file.size, budget, false, freshPrior);
         if (contradictsFile(rows, anidbId, file, 'ed2k', prior.ed2k.toUpperCase())) {
           return { state: 'contradicted', files: [] };
         }
