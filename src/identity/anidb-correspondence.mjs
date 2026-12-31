@@ -86,8 +86,35 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     witnesses.set(key, { anime: first.anidb_id, episode: first.anidb_episode_id, observed, until });
     while (witnesses.size > maxCacheEntries) witnesses.delete(witnesses.keys().next().value);
   }
+  function observedConflict(key, anidbId, file, at) {
+    const prior = witnesses.get(key);
+    return Boolean(prior && Number.isSafeInteger(at) && prior.observed <= at && at < prior.until &&
+      (prior.anime !== anidbId || !file.episodeIds.includes(prior.episode)));
+  }
+  // Saved plans pin bytes and targets. The provider file ID is an
+  // additional requirement for positive reuse, never supplied by a plan.
+  function proofKey(anime, episodes, size, ed2k) {
+    return JSON.stringify([anime, episodes, size, ed2k.toUpperCase()]);
+  }
+  function completeProof(proof, id) {
+    return proof?.state === 'accepted' && proof.fileId === id && proof.isCorrupted === false &&
+      proof.coverage?.length === 1 && proof.coverage[0].start === 0 && proof.coverage[0].end === 100;
+  }
   const inFlight = new Map();
   const registeredProofs = new Map();
+  function storeProof(key, entry) {
+    registeredProofs.set(key, entry);
+    while (registeredProofs.size > maxCacheEntries) registeredProofs.delete(registeredProofs.keys().next().value);
+  }
+  function revoke(key, prior, proof) {
+    if (proof?.state !== 'accepted' && proof?.state !== 'rejected') return;
+    const at = now();
+    if (!Number.isSafeInteger(at) || at < 0) return;
+    // A lost proof is not a proven wrong identity. Retain only a local
+    // stop, without extending a warm proof's original lifetime.
+    const until = prior && prior.until > at ? prior.until : at + 60_000;
+    storeProof(key, {observed:at, until, revoked:true});
+  }
   let minuteStart = now(), minuteCalls = 0;
   const bounded = async (operation, remaining) => {
     if (remaining <= 0) return null;
@@ -152,7 +179,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       return rows;
     } finally { inFlight.delete(key); }
   };
-  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false, retainVeto, retainPin } = {}) => {
+  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, freshPrior = false, checkRegistration = false, retainVeto, retainPin, retainRevocation } = {}) => {
     if (!validId(anidbId) || !hex(torrentHash, 40) && !hex(torrentHash, 64) ||
         !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
         files.some((file) => typeof file?.name !== 'string' || file.name.length > 1000 ||
@@ -190,14 +217,24 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
         });
       }
     }
-    const checkedPriors = [];
-    function conflicts({ key, file }) {
-      const prior = witnesses.get(key);
-      if (!prior) return false;
-      const at = now();
-      return Number.isSafeInteger(at) && prior.observed <= at && at < prior.until &&
-        (prior.anime !== anidbId || !file.episodeIds.includes(prior.episode));
+    // A saved registration identifies the bytes even if today's CRC lookup
+    // is unavailable. Only a witnessed conflict can veto on this path.
+    const checkedPriors = checkRegistration ? files.filter(file => hex(file.registeredEd2k, 32))
+      .map(file => ({key:'ed2k:' + file.registeredEd2k.toUpperCase() + ':' + file.size, file})) : [];
+    if (checkedPriors.length) {
+      const pins = checkedPriors.map(({file}) => proofKey(anidbId, file.episodeIds, file.size, file.registeredEd2k));
+      retainRevocation?.(() => {
+        const at = now();
+        return pins.some(key => {
+          const entry = registeredProofs.get(key);
+          return entry?.revoked && at >= entry.observed && at < entry.until;
+        });
+      });
     }
+    function conflicts({ key, file }) {
+      return observedConflict(key, anidbId, file, now());
+    }
+    if (!freshPrior && checkedPriors.some(conflicts)) return { state:'contradicted', files:[] };
     let checkedContradiction = false;
     for (const file of files) {
       const prior = await bounded((signal) => readPreviouslyVerified({ anidbId,
@@ -227,12 +264,16 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           const [other] = rows;
           const proof = await verifyContradiction({ animeId: other.anidb_id, episodeIds: [other.anidb_episode_id],
             ed2k: other.ed2k.toUpperCase(), size: file.size }).catch(() => null);
-          if (proof?.state === 'accepted' && proof.fileId === other.anidb_file_id &&
-              proof.isCorrupted === false && proof.coverage?.length === 1 &&
-              proof.coverage[0].start === 0 && proof.coverage[0].end === 100) {
+          const key = proofKey(other.anidb_id, [other.anidb_episode_id], file.size, other.ed2k);
+          const priorProof = registeredProofs.get(key);
+          if (completeProof(proof, other.anidb_file_id)) {
+            if (priorProof?.revoked || priorProof?.fileId !== other.anidb_file_id) registeredProofs.delete(key);
             return { state: 'contradicted', files: [] };
           }
           if (!proof || proof.state === 'held') return { state: 'unavailable', files: [] };
+          // This is the same Shoko check as registration, made while assessing
+          // a conflicting listing. Withdraw stale proof, never infer a new one.
+          revoke(key, priorProof, proof);
         }
         const likely = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
         if (likely) comparePin(rows, file, 'crc32', crc32);
@@ -285,11 +326,13 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // A worker can check the same metainfo in preflight, selection and
     // submission. Reuse only positive complete evidence for the exact bytes
     // and target, briefly. Publication still hashes the downloaded file.
-    const key = JSON.stringify([match.anidbFileId, anidbId, file.episodeIds, file.size, ed2k]);
+    const key = proofKey(anidbId, file.episodeIds, file.size, ed2k);
+    const witnessKey = 'ed2k:' + ed2k + ':' + file.size;
     // Shoko verification yields. A concurrent fresh lookup may have
     // withdrawn the nomination even if its own Shoko read was busy.
     const rawKey = 'crc32:' + crc32 + ':' + file.size;
     function current(at) {
+      if (observedConflict(witnessKey, anidbId, file, at)) return false;
       const raw = cache.get(rawKey);
       if (!raw || raw.observed > at || raw.until <= at || raw.rows?.length !== 1) return false;
       const [latest] = raw.rows;
@@ -300,31 +343,29 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       retainCheck?.(() => {
         const at = now();
         const active = registeredProofs.get(key);
-        return Number.isSafeInteger(at) && active && at >= active.observed && at < active.until && current(at);
+        return Number.isSafeInteger(at) && active?.fileId === match.anidbFileId && at >= active.observed && at < active.until && current(at);
       });
       return decided(outcome, ed2k);
     }
     const proof = registeredProofs.get(key);
     const started = now();
     if (!Number.isSafeInteger(started) || started < 0 || !current(started)) return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
-    if (!fresh && proof && started >= proof.observed && started < proof.until) return proven('registry_proven_cached');
-    registeredProofs.delete(key);
+    if (!fresh && proof?.fileId === match.anidbFileId && started >= proof.observed && started < proof.until) return proven('registry_proven_cached');
+    if (!proof?.revoked) registeredProofs.delete(key);
     const result = await verify({ animeId: anidbId, episodeIds: file.episodeIds, size: file.size, ed2k });
     if (result?.state === 'held') {
       return decided('registry_provider_unavailable', { state: 'held', reason: 'provider_unavailable' });
     }
-    if (result?.state !== 'accepted' || result.fileId !== match.anidbFileId ||
-        result.isCorrupted !== false || result.coverage?.length !== 1 ||
-        result.coverage[0].start !== 0 || result.coverage[0].end !== 100) return decided('registry_shoko_rejected');
+    if (!completeProof(result, match.anidbFileId)) {
+      revoke(key, proof, result);
+      return decided('registry_shoko_rejected');
+    }
     // A bounded pack may need several turns. Each cached observation remains
     // tied to the exact digest, and publication rechecks those actual bytes.
     const observed = now();
     if (!Number.isSafeInteger(observed) || observed < started || !current(observed))
       return decided('registry_provider_unavailable', {state:'held',reason:'provider_unavailable'});
-    registeredProofs.set(key, {observed,until:observed + (checkingPack ? 30 * 60_000 : 60_000)});
-    while (registeredProofs.size > maxCacheEntries) {
-      registeredProofs.delete(registeredProofs.keys().next().value);
-    }
+    storeProof(key, {fileId:match.anidbFileId, observed,until:observed + (checkingPack ? 30 * 60_000 : 60_000)});
     return proven('registry_proven');
   };
   inspect.readActualIdentity = async ({ animeId, episodeIds, ed2k, size }) => {
