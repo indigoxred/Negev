@@ -36,7 +36,7 @@ const validReason = (value) => typeof value === 'string' &&
 export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
   discoverCandidates, previewCandidate, loadDetail, submitCandidate, offlineLookup, readRegisteredIdentity,
   recordDecision,
-  readPublicCoverage, stallChoiceCurrent, discoveryScope, offerStallChoice, inspectCandidateTargets, readRecoveredTargets,
+  readPublicCoverage, stallChoiceCurrent, discoveryScope, offerStallChoice, inspectCandidateTargets, previousPackHash, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, rememberSubscription, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
   checkPreferredRelease, getPreferredFallback, closePreferredWaits,
@@ -711,6 +711,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const deferredCandidates=[];
     const start = consumed.length < ordered.length ? consumed.length : 0;
     let nextIndex = start;
+    let historyHash;
+    const readHistory=()=>{
+      try { return previousPackHash?.({requestId,anidbId:request.anidbId,episodeIds:missingIds}); }
+      catch { return null; }
+    };
     let freshReads = 0, coveredOffers = 0;
     const turnStarted = now();
     let transientFailure = false;
@@ -744,7 +749,29 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // both leading options revalidate, avoid fresh weaker-source previews.
       if (finalists.length>=2 && !ranked?.missed && grades.get(order[index])===2 &&
           assessRelease(candidate).quality<assessRelease(ranked.candidate).quality) break;
-      if (ranked && order[index]!==challenger && assessRelease(ranked.candidate).resolution !== assessRelease(candidate).resolution) break;
+      // A full likely pack normally ends the comparison at the resolution
+      // boundary. Only a matching local publication justifies inspecting
+      // the remaining peers in this small, complete Auto window.
+      if (ranked && order[index]!==challenger && assessRelease(ranked.candidate).resolution !== assessRelease(candidate).resolution) {
+        if (!historyHash && index===1 && stableAuto && sampleSweep && !uncertainPackPhase &&
+            !request.monitorFuture && !start && !recheck && !found.searchIncomplete &&
+            !found.remainingWindow && !candidateWindow?.length && !transientFailure &&
+            ordered.length<=Math.min(3,maxPreflights) && ranked.rank===2 &&
+            ranked.preview.completeSeason && fullRegistration(ranked.preview) &&
+            !ranked.preview.unsentReplacements?.length && !ranked.preview.activeEpisodeIds?.length &&
+            request.episodeIds.length===missingIds.length && ranked.preview.episodeIds.length===missingIds.length &&
+            ranked.preview.episodeIds.every(id=>missingIds.includes(id)) &&
+            assessRelease(ranked.candidate).resolution===1080 && assessRelease(candidate).resolution===1440) {
+          historyHash = readHistory();
+        }
+        if (!historyHash) break;
+      }
+      if (historyHash) {
+        const leader=assessRelease(ranked.candidate), peer=assessRelease(candidate);
+        if (!hasSeasonPackHint(candidate) || !peer.eligible || ![1080,1440].includes(peer.resolution) ||
+            peer.supplyTier<leader.supplyTier || candidate.targetEpisodeId!==undefined ||
+            (candidate.infoHash && candidate.infoHash.toLowerCase()!==historyHash)) continue;
+      }
       nextIndex = index + 1;
       if (preferSeasonPack && !fallbackPhase &&
           hasSingleEpisodeHint(candidate)) continue;
@@ -854,6 +881,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         if(requireReleasePolicy&&!pinned&&preview?.state==='preflight'){qualityInspectionRetry.fail(request,candidate,now());transientFailure=true;}
         continue;
       }
+      if (historyHash && (preview.cacheHit || preview.torrentHash!==historyHash ||
+          !preview.completeSeason || !fullRegistration(preview) || recognitionRank(preview)!==3 ||
+          preview.episodeIds.length!==missingIds.length || !preview.episodeIds.every(id=>missingIds.includes(id)) ||
+          preview.seasonPartition || preview.bonusFiles?.length || preview.shokoPreviewConflict)) continue;
       const originalFiles = preview.files;
       // A preview can include old episodes to establish file numbering.
       // Outside the saved consent, only entirely separate files can be omitted.
@@ -882,6 +913,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           ...(recovery?{recovery,nowMs:now()}:{}),
           episodeIds: preview.episodeIds }); }
         catch (error) { return heldAfter(error, 'claim_probe_unavailable'); }
+        if (historyHash && (claim?.state!=='eligible' || claim.unsentReplacements?.length)) continue;
         preview={...preview,unsentReplacements:claim?.unsentReplacements??[]};
         if (claim?.state === 'skip_active') {
           // A released candidate or an earlier subset of this torrent can
@@ -1262,6 +1294,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       } : {}) };
     }
     let outcome;
+    if (historyHash && selected.candidate!==ranked?.candidate && readHistory()!==historyHash)
+      return held('preflight_mapping_changed');
     const finalist=found.refreshFinalist?{...selected.candidate}:selected.candidate;
     if(found.refreshFinalist){delete finalist.proxyUrl;delete finalist.proxyDescriptor}
     try { outcome = await submitCandidate({
