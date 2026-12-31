@@ -212,7 +212,7 @@ function predictedMember(preview,file) {
 // Compare only the bounded inspected set, never an unvisited alternative.
 // Each alternative must cover the entire remainder, with the same evidence.
 // An existing claim excludes a file from this decision, never proves it.
-export function residualPackChoice(head,inspected,missingIds,completeTurn=false) {
+export function residualPackChoice(head,inspected,missingIds,accountedWindow=false) {
   if(inspected.length<2 || inspected.length>50 || inspected[0].candidate!==head.candidate || head.missed)return head;
   const old=inspected[0];
   // A fully inspected single can duplicate one member of the remainder.
@@ -222,7 +222,7 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
   const next=inspected.find(item=>!item.preview.activeEpisodeIds?.length && !single(item.preview));
   if(!next || next===old)return head;
   const repeated=inspected.slice(1).some(item=>item.preview.activeEpisodeIds?.length);
-  if(repeated && (!completeTurn || old.preview.shokoPreview!=='exact'))return head;
+  if(repeated && (!accountedWindow || old.preview.shokoPreview!=='exact'))return head;
   const a=old.preview,b=next.preview;
   // Equal complete predictions may break a coverage tie. They are not
   // registered identities. Never compare them with missing predictions.
@@ -243,7 +243,7 @@ export function residualPackChoice(head,inspected,missingIds,completeTurn=false)
     if(partial && (p.activeEpisodeIds.length!==claimed.size || new Set(p.activeEpisodeIds).size!==claimed.size ||
         !p.activeEpisodeIds.every(id=>claimed.has(id))))return head;
     if(single(p)){
-      if(!completeTurn || !predicted || !hash || hashes.has(hash) || !target.has(p.episodeIds[0]) ||
+      if(!accountedWindow || !predicted || !hash || hashes.has(hash) || !target.has(p.episodeIds[0]) ||
          p.seasonPartition || !p.files?.[0] || p.files[0].episodeIds?.[0]!==p.episodeIds[0])return head;
       hashes.add(hash);
       continue;

@@ -230,3 +230,41 @@ for(const variant of ['shared','last','both','reverse','short','bare','complete'
     numbers.flatMap(n=>['.mkv','.en.ass'].map(ext=>String(n).padStart(2,'0')+ext)).sort());
  });
 }
+
+for(const mode of ['missing','claimed','mixed','mirror','withdrawn','late','unknown','drift','gap']){
+ test('bounded mixed fallback accounts only for visited slots: '+mode,async t=>{
+  const items=[pack('A',4),pack('B',1),pack('C',7)];
+  if(mode==='mirror')items.push(pack('D',4));
+  const numbers=mode==='claimed'?[1,2,3,4,5,6]:mode==='mixed'?[10,11,12,1,2,3]:[7,8,9,10,11,12];
+  for(const n of numbers){
+    const one=pack(String.fromCharCode(68+n),n);
+    one.names=one.names.slice(0,2);
+    one.title=one.title.replace(' Complete Batch','E'+String(n).padStart(2,'0'));
+    if(mode==='drift' && n===7)one.names[1]=one.names[1].replace('.en.','.fr.');
+    if(mode==='gap' && n===7)one.names[0]='Unnumbered.mkv';
+    items.push(one);
+  }
+  let first=true;
+  const f=await fixture(t,{native:true,completed:true,requested:Array.from({length:12},(_,i)=>i+1),
+    episodes:12,items,prediction:mode!=='unknown',
+    inspectCorrespondence:createAniDbCorrespondence({fetchImpl:()=>{throw Error('offline');}}),
+    visibleCandidate:c=>first?c.guid==='B':mode!=='withdrawn'||c.guid!=='B'});
+  f.detail.format='TV Series';
+  const at=await acquire(f,NOW,1);
+  await f.runStart(1);
+  f.finishDownload();
+  assert.equal((await f.runCompletion(1)).state,'download_complete');
+  first=false;
+  f.reopen();
+  await acquire(f,at+120000,2,32);
+  if(mode==='late')f.available.add(1007);
+  for(let i=0;i<2;i++){await f.runStart(2);f.reopen()}
+  if(mode==='unknown')return assert.deepEqual(f.started,['B','K']);
+  const keep=['drift','gap'].includes(mode);
+  assert.deepEqual(f.started,['B',keep?'A':'C']);
+  const chosen=f.startPriorities[1].filter(row=>row.priority>0);
+  assert.deepEqual(chosen.map(row=>row.name.split(' - ')[1]).sort(),
+    (keep?[7,8,9]:[7,8,9,10,11,12]).filter(n=>!f.available.has(1000+n))
+      .flatMap(n=>['.mkv','.en.ass'].map(ext=>String(n).padStart(2,'0')+ext)).sort());
+ });
+}
