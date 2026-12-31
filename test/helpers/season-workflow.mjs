@@ -137,6 +137,8 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
     if(url.pathname.endsWith('/add')){
       const status=addResponse();if(status!==200)return new Response(null,{status});
       const blob=options.body.get('torrents');const meta=inspectTorrentMetainfo({bytes:new Uint8Array(await blob.arrayBuffer())});
+      // A distinct stopped registration has its own file priorities.
+      if(active&&active.metadata.hash!==meta.hash){phase='stoppedDL';priorities.clear();}
       active=records.find(c=>c.metadata.hash===meta.hash);assert.ok(active);added.push(active.guid);
       assert.equal(options.body.get('stopped'),'true','normal stage must add stopped');return new Response('Ok.');
     }

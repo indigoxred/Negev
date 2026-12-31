@@ -1,9 +1,10 @@
+import { subtitleAssociatedWithVideo } from './exclusive-subtitle-names.mjs';
 import { hasSeriesBasenames } from './selected-file-evidence.mjs';
 import { reasonCode, singleReason } from './pack-comparison.mjs';
 import { transientInspectionFailure } from './quality-inspection-retry.mjs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
-import { releaseFacts, releaseCoverageHint, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
+import { assessListing, assessRelease, listingIdentityOrder, compareReleases, compareReleaseRecognitionTier } from './release-preference.mjs';
+import { releaseFacts, matchesReleaseFilters, validReleaseFilters, DEFAULT_RELEASE_FILTERS } from '../web/public/release-choice-fields.mjs';
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { validPreferredGroup } from './preferred-release.mjs';
@@ -19,8 +20,9 @@ const heldAfter = heldReporter('acquisition/release-selection');
 const publicIdentityKey = randomBytes(32);
 export function publicRelease(c) {
   const title=c.title;
-  const facts=releaseFacts(title);
-  const hint=releaseCoverageHint(title);
+  const {state,evidence,assessment}=assessListing(c,{manual:true});
+  const {facts,language}=evidence;
+  const hint=evidence.coordinates.coverage;
   const coverage=hint.kind==='single_episode'?`Episode ${hint.episodeNumber} advertised; inspect file coverage`:
     hint.kind==='advertised_pack'?'Season pack advertised; inspect file coverage':'Coverage unknown; inspect files';
   const guid=createHmac('sha256',publicIdentityKey)
@@ -31,11 +33,13 @@ export function publicRelease(c) {
     resolution:facts.resolution,coverage,coverageKind:hint.kind,audio:facts.audio,audioLabel:facts.audioLabel,
     qualityLabel:[facts.source,facts.resolution?`${facts.resolution}p`:null].filter(Boolean).join(' ')||'Not specified',
     indexer:typeof c.indexer==='string'?c.indexer.slice(0,120):`Indexer ${c.indexerId}`,
-    languageHints:/dual[ ._-]?audio|multi[ ._-]?audio|\bdual\b/i.test(title)?'Dual audio advertised; subtitles unverified':
-      /\b(?:english|eng)[ ._-]*dub(?:bed)?\b|\bdub[ ._-]*only\b/i.test(title)?'English dub advertised; Japanese audio not advertised':
-      /(?:eng(?:lish)?[ ._-]?subs?|multi[ ._-]?subs?|subsplease|erai[ ._-]?raws)/i.test(title)?
-        'English subtitle hint advertised; tracks unverified':'Languages not advertised',
-    eligible:assessRelease(c,{manual:true}).eligible,reason:assessRelease(c,{manual:true}).reason};
+    languageHints:language.reason==='no_english_subtitles'?'No English subtitles advertised':
+      facts.audio==='other'?'Incompatible audio advertised':
+      facts.audio==='dual'?'Dual audio advertised; subtitles unverified':
+      facts.audio==='english'?'English dub advertised; Japanese audio not advertised':
+      facts.audio==='japanese'?'Japanese audio advertised; tracks unverified':
+      assessment.subtitleHint?'English subtitle hint advertised; tracks unverified':'Languages not advertised',
+    eligible:state==='inspect',reason:assessment.reason};
 }
 const fileCorrespondence = (preview, file) => preview.correspondence?.files?.find(
   entry => entry.name === file.name && entry.size === file.size)?.state;
@@ -164,6 +168,70 @@ export function recognitionOpportunity(first,second,registered) {
     facts.quality===base.quality && facts.supplyTier===base.supplyTier &&
     facts.seeders>=base.seeders-1 && Number.isSafeInteger(first.size) && first.size>0 &&
     Number.isSafeInteger(second.size) && second.size>0 && second.size<=first.size*1.01;
+}
+
+// Only compare two already inspected, equally supported partial packs.
+// An existing claim excludes a file from this decision, never proves it.
+export function residualPackChoice(head,inspected,missingIds) {
+  if(inspected.length!==2 || inspected[0].candidate!==head.candidate || head.missed)return head;
+  const [old,next]=inspected;
+  const a=old.preview,b=next.preview;
+  const count=b.episodeIds.length;
+  const claimed=new Set(a.activeEpisodeIds);
+  if(!claimed.size || claimed.size!==a.activeEpisodeIds.length || count<2 || count>24 || b.activeEpisodeIds?.length ||
+     !a.episodeIds.length || a.episodeIds.length>=count || a.episodeIds.length+claimed.size!==count ||
+     !a.torrentHash || !b.torrentHash || a.torrentHash.toLowerCase()===b.torrentHash.toLowerCase())return head;
+  const target=new Set(missingIds.filter(id=>!claimed.has(id)));
+  if(target.size!==count || !b.episodeIds.every(id=>target.has(id)) ||
+     !a.episodeIds.every(id=>target.has(id)) || comparePacks(old,next) ||
+     compareReleases(old.candidate,next.candidate) ||
+     compareReleases(old.candidate,next.candidate,{preferSeasonPack:true}))return head;
+
+  const sizes=new Map();
+  let disclosure,pattern,companions;
+  for(const {candidate,preview:p,packGroup,missed} of inspected){
+    const members=p.mappingFiles??p.files;
+    const subs=p.subtitles??[];
+    if(!Number.isSafeInteger(candidate.size) || candidate.size<1 ||
+       packGroup || missed || p.completeSeason || p.bonusFiles?.length || p.unsentReplacements?.length ||
+       p.packOwnedEpisodeIds?.length || p.shokoPreview!=='uncertain' || p.shokoPreviewConflict ||
+       packGrade(p)!==2 || p.identityTitle!==a.identityTitle || !hasSeriesBasenames(p) ||
+       members.length!==count || subs.length>count*2 || p.files.length!==p.episodeIds.length ||
+       p.correspondence?.files?.length!==p.files.length ||
+       p.correspondence.files.some(row=>row.state!=='unknown') ||
+       candidate.seeders!==old.candidate.seeders || candidate.size!==old.candidate.size)return head;
+    const {group,audio,source,resolution}=releaseFacts(candidate.title);
+    const prefix=group?'['+group+'] ':'';
+    const strip=text=>text.startsWith(prefix)?text.slice(prefix.length):text;
+    const label=JSON.stringify([strip(candidate.title),source,resolution,audio]);
+    if((disclosure??=label)!==label)return head;
+    const seen=new Set(),paired=new Set();
+    for(const file of members){
+      const match=/^(.+) - (\d{2,3})\.mkv$/.exec(strip(file.name));
+      if(!match || (pattern??=match[1])!==match[1] || !Number.isSafeInteger(file.size) || file.size<1)return head;
+      const roles=[];
+      const stem=file.name.slice(0,-4);
+      for(const sub of subs){
+        if(!subtitleAssociatedWithVideo(sub.name,file.name))continue;
+        if(!sub.name.startsWith(stem+'.') || paired.has(sub.name) ||
+           !Number.isSafeInteger(sub.size) || sub.size<1)return head;
+        roles.push([sub.name.slice(stem.length),sub.size]);
+        paired.add(sub.name);
+      }
+      const shape=JSON.stringify(roles.sort().map(([role])=>role));
+      if((companions??=shape)!==shape)return head;
+      const retained=p.files.find(row=>row.name===file.name&&row.size===file.size);
+      if(!retained)continue;
+      const id=retained.episodeIds?.[0];
+      const signature=JSON.stringify([match[2],file.size,roles]);
+      if(retained.episodeIds?.length!==1 || seen.has(id) || !p.episodeIds.includes(id) ||
+         (sizes.has(id)&&sizes.get(id)!==signature))return head;
+      seen.add(id);
+      sizes.set(id,signature);
+    }
+    if(seen.size!==p.files.length || paired.size!==subs.length)return head;
+  }
+  return next;
 }
 
 export function preferRecognition(reference,options) {
@@ -421,7 +489,7 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
   // result or null. Run it after evidence awaits, immediately before saving.
   const choose=async(id,token,revision,preferFutureGroup=false,authorize,{preserveFuturePreference=false,canChangeFuturePreference,recoveryEpisodeIds,futureResolution}={})=>{
     const found=receipt(id,token);if(!found) return held('release_search_expired');
-    if(!assessRelease(found.candidate,{manual:true}).eligible) return held('release_not_eligible');
+    if(assessListing(found.candidate,{manual:true}).state!=='inspect') return held('release_not_eligible');
     if (hasFutureOnlyConsent(snapshot(id))) return held('future_airing_mode_unavailable');
     const preview=await inspect(id,token);
     if(preview?.state!=='preflight') return preview?.state==='inspection'?held(preview.reason):preview??held('torrent_preflight_unavailable');
@@ -488,7 +556,7 @@ export function createReleaseSelection({requests,priorMiss,discoverCandidates,pr
       const inspected=[],transient=[];
       const eligible=found.items.filter(c=>c.eligible).map(c=>({...c,entry:receipt(id,c.token)}));
       if(eligible.some(c=>!c.entry))return held('release_search_expired');
-      for(const c of eligible.filter(row=>assessRelease(row.entry.candidate).eligible).sort((a,b)=>Number(b.entry.candidate.titleHintMatch===true)-Number(a.entry.candidate.titleHintMatch===true)||compareReleases(
+      for(const c of eligible.filter(row=>assessListing(row.entry.candidate).state==='inspect').sort((a,b)=>Number(b.entry.candidate.titleHintMatch===true)-Number(a.entry.candidate.titleHintMatch===true)||compareReleases(
         a.entry.candidate,b.entry.candidate,{preferSeasonPack:preferPack}) ||
         listingIdentityOrder(a.entry.candidate,b.entry.candidate)).slice(0,3)) {
         const preview=await inspect(id,c.token,coverage);

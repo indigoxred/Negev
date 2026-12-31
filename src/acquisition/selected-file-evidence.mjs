@@ -4,9 +4,9 @@ import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { episodeNumbers } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
-import { assessRelease } from './release-preference.mjs';
+import { assessListing, assessRelease } from './release-preference.mjs';
 import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
-import { releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
+import { fractionalEpisode, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 // A filename prediction repeats the member label. It cannot settle a
 // disagreement with the listing about two distinct local regular episodes.
@@ -330,6 +330,17 @@ export function selectedLanguageConflict(title,files,english) {
   }
 }
 
+// These vetoes need only the original listing, requested kind, selected
+// names and explicit audio consent. A pass cannot establish identity,
+// ownership, or permission to start. Recompute on each durable boundary.
+export function selectedReleasePolicy(kind,title,files,english) {
+  const language=selectedLanguageConflict(title,files,english);
+  if(language)return {state:'reject',reason:language};
+  if(kind==='series'&&(fractionalEpisode(title)||files.some(file=>fractionalEpisode(file.name))))
+    return {state:'reject',reason:'ambiguous_episode_numbering'};
+  return {state:'pass'};
+}
+
 // Episode captions after the coordinate are not alternate show titles.
 export function selectedFileConflict({ streamed=false, registeredSingle=false, detail, aliases, releaseQueries, candidate, files, partition, related, rootName, onTitleConflict }) {
   function mismatch(code){
@@ -339,7 +350,8 @@ export function selectedFileConflict({ streamed=false, registeredSingle=false, d
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
   if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName,related)) return 'related_installment_mismatch';
-  const listing = assessRelease(candidate), source = releaseFacts(candidate.title).source;
+  const {assessment:listing,evidence}=assessListing(candidate);
+  const source=evidence.facts.source;
   const tv = ['TV','TV Series'].includes(detail.format);
   if (!tv && registeredConjunction(detail,related,candidate.title,files,aliases,true)===false) return mismatch(6);
   const season = tv && (searchSeason(detail,aliases,releaseQueries) || (hints.size===1&&[...hints][0]) || suffixNumber(detail.title) ||

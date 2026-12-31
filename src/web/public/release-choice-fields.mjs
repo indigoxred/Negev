@@ -21,8 +21,21 @@ export function enumeratedEpisodes(title){
 // Listing syntax only. Preserve the single classification for Manual Pick
 // even if the label is too ambiguous to promote in targeted discovery.
 export function advertisedSingle(value) {
-  if(fractionalEpisode(value))return;
-  const title=typeof value==='string'?value.replaceAll('_',' '):'';
+  return listingCoordinates(value).single;
+}
+
+// Width normalization applies only to the fractional veto. The raw spelling
+// remains authoritative for later, independent descriptor checks.
+export function listingCoordinates(value) {
+  const raw=typeof value==='string'?value:'';
+  const normalized=raw.replaceAll('_',' ');
+  const fractional=fractionalEpisode(raw);
+  const single=fractional?undefined:singleCoordinate(normalized);
+  return {raw,normalized,fractional,single,
+    get coverage(){return fractional?{kind:'unknown'}:coverageOf(normalized,single)} };
+}
+
+function singleCoordinate(title){
   const coords=[...title.matchAll(/(?:^|[ .(\[-])(?:S(\d{1,2})[ .-]*)?E(?:p(?:isode)?)?[ .-]*(\d{1,4})(?:v\d+)?(?=$|[ .~\-\[\]()])|\s[-–]\s(\d{1,4})(?:v\d+)?(?=$|[ .~\-\[\]()])/gi)];
   const episodeNumber=Number(coords[0]?.[2]??coords[0]?.[3]);
   if(!episodeNumber || (coords[0][3] && episodeNumber>=1900 && episodeNumber<=2100))return;
@@ -72,13 +85,14 @@ export function fractionalEpisode(value) {
 }
 
 export function releaseCoverageHint(title = '') {
-  if(fractionalEpisode(title))return {kind:'unknown'};
-  title = typeof title === 'string' ? title.replaceAll('_',' ') : '';
+  return listingCoordinates(title).coverage;
+}
+
+function coverageOf(title,single){
   if(enumeratedEpisodes(title))return {kind:"advertised_pack"};
   const ranges=[...title.matchAll(/(?:^|[ ._(-])(?:(?:S\d{1,2}[ .-]*)?E(?:p(?:isode)?)?[ .-]*)?(\d{1,4})(?:v\d+)?\s*[-~–]\s*(?:(?:S\d{1,2}[ .-]*)?E(?:p(?:isode)?)?[ .-]*)?(\d{1,4})(?:v\d+)?(?=$|[ ._\[\]()])/gi)];
   if(ranges.some(m=>!/\bSeason\s*$/i.test(title.slice(0,m.index))&&Number(m[1])>0&&Number(m[2])>Number(m[1])&&Number(m[2])<=9999&&
     !(Number(m[1])>=1900&&Number(m[2])<=2100)))return {kind:'advertised_pack'};
-  const single=advertisedSingle(title);
   if(single?.conflictingSeasons)return {kind:'unknown'};
   if(single)return {kind:'single_episode',episodeNumber:single.episodeNumber};
   return /\b(?:complete(?:[ ._-]*season)?|season[ ._-]*\d{1,2}|batch|s\d{1,2})\b/i.test(title)
@@ -145,6 +159,10 @@ function audioDeclaration(title) {
   return {en,jp,noJp,onlyEnglish,onlyOther};
 }
 export function releaseFacts(title = '') {
+  return parseListing(title).facts;
+}
+
+function parseListing(title) {
   const qualityTitle = normalizeQualityTitle(title);
   const source = /\b(?:BD(?:rip|remux)?|Blu[ ._-]?ray)\b/i.test(qualityTitle) ? 'BD' :
     /\bDVD(?:rip)?\b/i.test(qualityTitle) ? 'DVD' : /\bWEB(?:[ ._-]?DL|rip)?\b/i.test(qualityTitle) ? 'WEB' : null;
@@ -174,9 +192,10 @@ export function releaseFacts(title = '') {
     !/^(?:\d{3,4}p|BD(?:Rip|Remux)?|Blu[ ._-]?ray|DVD(?:Rip)?|WEB(?:Rip)?|HEVC|AVC|AV1|x26[45]|H[ .]?26[45]|AAC|FLAC|OPUS|AC3|DTS|dual|multi|eng(?:lish)?|jpn|japanese|subs?|[0-9]+bit)(?:\b|[ ._-])/i.test(normalizeQualityTitle(value)));
   const suffix = /(?!(?<=\bWEB)-DL\b|(?<=\bBlu)-Ray\b)-([A-Za-z][A-Za-z0-9._]{1,59})(?=\s*(?:\(|$))/.exec(title.replace(/\.(?:mkv|mp4|avi|m4v|ts)$/i,''))?.[1];
   const group = bracket ?? (suffix && !technicalGroup(suffix) ? suffix : null);
-  return { source, resolution, group, audio,
+  const facts = { source, resolution, group, audio,
     audioLabel: audio === 'dual' ? 'JP+EN*' : audio === 'english' ? 'EN dub*' :
       audio === 'japanese' ? 'JP*' : audio === 'other' ? 'Other*' : 'Not specified' };
+  return {facts,qualityTitle,numeric};
 }
 // Shared explicit-language policy. Missing tags and burned-in subtitles remain
 // unknown hints, not a reason to reject an otherwise suitable release.
@@ -229,18 +248,26 @@ function subtitleLanguageDeclarations(title) {
   return {excludesEnglish,includesEnglish};
 }
 export function releaseLanguageSuitability(title, { allowEnglishDub = false } = {}) {
-  title = (typeof title === 'string' ? title : '').replaceAll('_', ' ');
-  const facts = releaseFacts(title);
+  return listingEvidence(title,{allowEnglishDub}).language;
+}
+
+// A snapshot of this label only. Never persist it as stream or identity proof.
+export function listingEvidence(value,{allowEnglishDub=false}={}){
+  const raw=typeof value==='string'?value:'';
+  const parsed=parseListing(raw);
+  const title=raw.replaceAll('_',' ');
+  const {facts}=parsed;
   const subtitles=subtitleLanguageDeclarations(title);
   const noEnglish = subtitles.excludesEnglish || /\b(?:no[ ._-]*(?:(?:eng|english)[ ._-]*)?(?:subs?|subtitles?)|unsubbed|raw[ ._-]*only)\b/i.test(title) ||
     /\bsub[ ._-]*french\b/i.test(title) && !subtitles.includesEnglish && !/\b(?:eng(?:lish)?[ ._-]*subs?|multi[ ._-]*subs?)\b/i.test(title);
   const reason = noEnglish ? 'no_english_subtitles' : facts.audio === 'other'
     ? 'incompatible_audio' : facts.audio === 'english' && !allowEnglishDub ? 'english_dub_only' : null;
-  return { eligible: reason === null, reason, audio: facts.audio };
+  return {...parsed,raw,get coordinates(){return listingCoordinates(raw)},
+    language:{eligible:reason===null, reason, audio:facts.audio}};
 }
 export function matchesReleaseFilters(candidate, filters = DEFAULT_RELEASE_FILTERS) {
   if (!validReleaseFilters(filters)) return false;
-  const facts = releaseFacts(candidate?.title);
+  const {facts,language}=listingEvidence(candidate?.title,{allowEnglishDub:filters.audio==='english'});
   const quality = filters.quality === 'all' ||
     filters.quality === 'bd' && facts.source === 'BD' ||
     filters.quality === 'bd1080' && (facts.source === 'BD' || facts.resolution >= 1080) ||
@@ -250,6 +277,5 @@ export function matchesReleaseFilters(candidate, filters = DEFAULT_RELEASE_FILTE
     filters.audio === 'dual' ? facts.audio === 'dual' :
       filters.audio === 'japanese_dual' ? ['japanese','unknown','dual'].includes(facts.audio) :
         ['japanese','unknown'].includes(facts.audio);
-  return quality && audio && releaseLanguageSuitability(candidate?.title ?? '',
-    { allowEnglishDub: filters.audio === 'english' }).eligible;
+  return quality && audio && language.eligible;
 }
