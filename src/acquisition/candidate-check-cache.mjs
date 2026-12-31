@@ -184,7 +184,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
         candidate.indexerId, candidate.guid
       ])).digest('hex') : null;
       const mismatch=stage==='inspection'&&(outcome==='release_title_mismatch'||details[3]===5);
-      const counts = details.slice(0, stage==='window'?261:stage==='search'?46:stage==='submit'?18:mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
+      const counts = details.slice(0, stage==='window'?261:stage==='search'?46:stage==='submit'?18:stage==='query'&&outcome==='provider_unavailable'?6:mismatch?4:5).map(value => Number.isSafeInteger(value) && value >= 0 ? value : null);
       if(mismatch)counts.push(...inspectionCoordinates(candidate?.title),Number.isInteger(details[4])&&details[4]>=0&&details[4]<=12?details[4]:null);
       if(mismatch&&counts[5]>0&&counts[5]===counts[7]){
         const label=candidate?.title?.slice(0,500).normalize('NFKC').replace(/^\s*\[[^\]]+\]/,'')??'';
