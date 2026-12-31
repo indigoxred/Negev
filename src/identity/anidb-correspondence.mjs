@@ -329,11 +329,19 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     // Advisory ranking only. Distinguish a clean count-limited sample
     // from an absent checksum, provider outage or elapsed time limit.
     const hits=evidence.filter(f=>f.state==='likely');
-    const sampled=!budget.interrupted && budget.calls===maxLookups && hits.length>=8 &&
-      hits.length<files.length && evidence.every(f=>f.state==='likely'||f.reason==='lookup_budget_exhausted') &&
+    const incomplete = hits.length<files.length &&
+      evidence.every(f=>f.state==='likely'||f.reason==='lookup_budget_exhausted') &&
       new Set(hits.map(f=>f.anidbFileId)).size===hits.length &&
       files.every(f=>f.episodeIds.length===1) && new Set(files.map(f=>f.episodeIds[0])).size===files.length &&
       new Set(files.map(f=>advertisedCrc(f.name))).size===files.length;
+    const sampled = incomplete && !budget.interrupted && budget.calls===maxLookups && hits.length>=8;
+    // A busy shared minute can admit fewer than eight reads, even zero.
+    // Continue a clean pinned first Start on the next ordinary turn. A real
+    // negative or outage retains its existing policy, separate from ranking.
+    if (checkRegistration && incomplete && files.length <= Math.min(30, 4 * maxLookups, maxCacheEntries) &&
+        files.every(f => hex(f.registeredEd2k,32) && advertisedCrc(f.name))) {
+      return { state:'unavailable', files:evidence };
+    }
     return { ...(registrationCheck ? {registrationCheck} : {}),
       ...(sampled?{sampledPackLength:files.length,examinedMatches:hits.length}:{}),state: all('previously_verified') ? 'previously_verified' :
       evidence.every(known) ? 'likely' : evidence.some(known) ? 'partial' :

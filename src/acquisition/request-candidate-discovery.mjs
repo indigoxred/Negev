@@ -14,7 +14,7 @@ import { readLargeExactEpisode } from '../requests/story-extras.mjs';
 import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
-import { stabilizeListingTies, pageComparator, coveredSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { stabilizeListingTies, pageComparator, coveredSingle, coveredWatchSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 import { matchesReleaseFilters, validReleaseFilters } from '../web/public/release-choice-fields.mjs';
 
 import { heldReporter } from '../runtime/held-diagnostics.mjs';
@@ -770,7 +770,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const verified = new Set(coveredEpisodeIds);
       const covered = new Set(detail.episodes.filter(e=>e.type==='Episode' && e.number<first &&
         verified.has(e.id)).map(e=>e.number));
-      deferredSingles = new Set(items.filter(item=>coveredSingle(item, covered, season)));
+      const names = trustedIdentityTitles(detail.title, aliases);
+      deferredSingles = new Set(items.filter(item=>coveredWatchSingle(item, covered, season, names)));
     }
     // Preserve every listing for fallback, including mislabeled episodes.
     const outside = scope && ['TV','TV Series'].includes(detail.format)
