@@ -345,3 +345,66 @@ test('rewind invalidates evidence but does not replenish provider admission',asy
   assert.equal((await inspect(input)).state,'likely');
   assert.equal(reads,61);
 });
+
+for (const interruption of ['outage', 'denied', 'later member', 'in flight']) {
+  test('exact contradiction survives ' + interruption + ' without a repeat lookup', async () => {
+    let at = 100, mode = 'good', calls = 0, finish, entered;
+    const ready = new Promise(resolve => { entered = resolve; });
+    const first = { ...file, name: 'Example 01.mkv' };
+    const target = { ...input, files: [first], freshPrior: true };
+    const inspect = createAniDbCorrespondence({ now: () => at, maxLookups: 1,
+      readPreviouslyVerified: async ({ file: member }) => {
+        if (member === first) return row;
+        mode = 'bad';
+        assert.equal((await inspect(target)).state, 'contradicted');
+        return null;
+      },
+      fetchImpl: async () => {
+        calls++;
+        if (mode === 'wait') await new Promise(resolve => { finish = resolve; entered(); });
+        if (mode === 'fail' || mode === 'wait') return new Response(null, { status: 503 });
+        return Response.json([{ ...row, anidb_id: mode === 'bad' ? 43 : 42 }]);
+      } });
+    assert.equal((await inspect(target)).state, 'previously_verified');
+    if (interruption === 'later member') {
+      const last = { ...first, name: 'Example 02.mkv', episodeIds: [1002] };
+      assert.equal((await inspect({ ...input, files: [first, last] })).state, 'contradicted');
+    } else {
+      mode = 'bad';
+      assert.equal((await inspect(target)).state, 'contradicted');
+      if (interruption === 'denied') {
+        for (let i = 2; i < 60; i++) await inspect(target);
+        assert.equal((await inspect(target)).state, 'contradicted');
+        assert.equal(calls, 60);
+      } else {
+        mode = interruption === 'outage' ? 'fail' : 'wait';
+        const pending = inspect(target);
+        if (mode === 'wait') {
+          await ready;
+          const concurrent = inspect(target);
+          finish();
+          assert.equal((await concurrent).state, 'contradicted');
+        }
+        assert.equal((await pending).state, 'contradicted');
+      }
+    }
+    at += 60001;
+    mode = 'good';
+    assert.equal((await inspect(target)).state, 'previously_verified');
+  });
+}
+
+test('identity veto retains its original lifetime and cannot supply positive evidence', async () => {
+  let at = 100, available = true;
+  const inspect = createAniDbCorrespondence({ now: () => at, readPreviouslyVerified: async () => row,
+    fetchImpl: async () => available ? Response.json([row]) : new Response(null, { status: 503 }) });
+  const target = { ...input, files: [{ ...file, name: 'Example 01.mkv' }], freshPrior: true };
+  assert.equal((await inspect(target)).state, 'previously_verified');
+  available = false;
+  assert.equal((await inspect(target)).state, 'unknown');
+  const other = { ...target, anidbId: 43 };
+  at += 6 * 3600000 - 1;
+  assert.equal((await inspect(other)).state, 'contradicted');
+  at++;
+  assert.equal((await inspect(other)).state, 'unknown');
+});

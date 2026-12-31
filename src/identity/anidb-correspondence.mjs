@@ -67,6 +67,23 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     throw new TypeError('Invalid AniDB correspondence bounds');
   }
   const cache = new Map();
+  // A failed refresh must invalidate positive reuse without erasing a
+  // witnessed conflict. Keep only exact registry coordinates for vetoes,
+  // never proof of eligibility. Reads do not renew the observation.
+  const witnesses = new Map();
+  function rememberIdentity(key, rows, hash, size, observed, until) {
+    const first = rows?.[0];
+    if (!validId(first?.anidb_file_id) || !validId(first.anidb_id) ||
+        !rows.every(r => r?.anidb_file_id === first.anidb_file_id &&
+          r.anidb_id === first.anidb_id && validId(r.anidb_episode_id) &&
+          r.size === size && hex(r.ed2k, 32) && r.ed2k.toUpperCase() === hash)) return;
+    witnesses.delete(key);
+    // Coherent multi-episode evidence supersedes an old singleton but
+    // cannot itself establish a single-episode contradiction.
+    if (rows.length !== 1) return;
+    witnesses.set(key, { anime: first.anidb_id, episode: first.anidb_episode_id, observed, until });
+    while (witnesses.size > maxCacheEntries) witnesses.delete(witnesses.keys().next().value);
+  }
   const inFlight = new Map();
   const registeredProofs = new Map();
   let minuteStart = now(), minuteCalls = 0;
@@ -126,7 +143,9 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       if (!result) return null;
       const {rows,observed} = result;
       // Cache raw records; every caller revalidates its own title/episode/size.
-      cache.set(key, { rows, observed, until: observed + (rows?.length ? 6 * 60 * 60_000 : 5 * 60_000) });
+      const until = observed + (rows?.length ? 6 * 60 * 60_000 : 5 * 60_000);
+      if (kind === 'ed2k') rememberIdentity(key, rows, hash.toUpperCase(), size, observed, until);
+      cache.set(key, { rows, observed, until });
       while (cache.size > maxCacheEntries) cache.delete(cache.keys().next().value);
       return rows;
     } finally { inFlight.delete(key); }
@@ -154,6 +173,14 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       if (different) registrationCheck = 'changed';
       else if (rows.length === 1 && hex(rows[0].ed2k,32)) registrationCheck = 'same';
     }
+    const checkedPriors = [];
+    function conflicts({ key, file }) {
+      const prior = witnesses.get(key);
+      if (!prior) return false;
+      const at = now();
+      return Number.isSafeInteger(at) && prior.observed <= at && at < prior.until &&
+        (prior.anime !== anidbId || !file.episodeIds.includes(prior.episode));
+    }
     let checkedContradiction = false;
     for (const file of files) {
       const prior = await bounded((signal) => readPreviouslyVerified({ anidbId,
@@ -161,7 +188,9 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       let result;
       if (prior?.size === file.size && hex(prior.ed2k, 32)) {
         const rows = await lookup('ed2k', prior.ed2k.toLowerCase(), file.size, budget, false, freshPrior);
-        if (contradictsFile(rows, anidbId, file, 'ed2k', prior.ed2k.toUpperCase())) {
+        const checked = { key: 'ed2k:' + prior.ed2k.toUpperCase() + ':' + file.size, file };
+        checkedPriors.push(checked);
+        if (conflicts(checked) || contradictsFile(rows, anidbId, file, 'ed2k', prior.ed2k.toUpperCase())) {
           return { state: 'contradicted', files: [] };
         }
         const exact = correspondence(rows, { anidbId, file, kind: 'ed2k', hash: prior.ed2k });
@@ -198,6 +227,8 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           basis: 'shoko_filename_prediction', registration: 'unknown', reason } :
           unknown(reason))) });
     }
+    // A sibling lookup can yield while a shared reader refreshes an earlier member.
+    if (checkedPriors.some(conflicts)) return { state: 'contradicted', files: [] };
     if (reusedRegistration(evidence)) return {state:'unknown',files:[]};
     const all = (state) => evidence.every((file) => file.state === state);
     const known = (file) => ['previously_verified', 'likely'].includes(file.state);
