@@ -203,22 +203,30 @@ export function recognitionOpportunity(first,second,registered) {
     Number.isSafeInteger(second.size) && second.size>0 && second.size<=first.size*1.01;
 }
 
-// Only compare two already inspected, equally supported partial packs.
+// Compare the trimmed head with one or two fully inspected alternatives.
+// Each alternative must cover the entire remainder, with the same evidence.
 // An existing claim excludes a file from this decision, never proves it.
 export function residualPackChoice(head,inspected,missingIds) {
-  if(inspected.length!==2 || inspected[0].candidate!==head.candidate || head.missed)return head;
+  if(![2,3].includes(inspected.length) || inspected[0].candidate!==head.candidate || head.missed)return head;
   const [old,next]=inspected;
   const a=old.preview,b=next.preview;
   const count=b.episodeIds.length;
   const claimed=new Set(a.activeEpisodeIds);
-  if(!claimed.size || claimed.size!==a.activeEpisodeIds.length || count<2 || count>24 || b.activeEpisodeIds?.length ||
+  if(!claimed.size || claimed.size!==a.activeEpisodeIds.length || count<2 || count>24 ||
      !a.episodeIds.length || a.episodeIds.length>=count || a.episodeIds.length+claimed.size!==count ||
-     !a.torrentHash || !b.torrentHash || a.torrentHash.toLowerCase()===b.torrentHash.toLowerCase())return head;
+     !a.torrentHash)return head;
   const target=new Set(missingIds.filter(id=>!claimed.has(id)));
-  if(target.size!==count || !b.episodeIds.every(id=>target.has(id)) ||
-     !a.episodeIds.every(id=>target.has(id)) || comparePacks(old,next) ||
-     compareReleases(old.candidate,next.candidate) ||
-     compareReleases(old.candidate,next.candidate,{preferSeasonPack:true}))return head;
+  if(target.size!==count || !a.episodeIds.every(id=>target.has(id)))return head;
+  const hashes=new Set([a.torrentHash.toLowerCase()]);
+  for(const other of inspected.slice(1)){
+    const p=other.preview;
+    const hash=p.torrentHash?.toLowerCase();
+    if(!hash || hashes.has(hash) || p.activeEpisodeIds?.length ||
+       p.episodeIds.length!==count || !p.episodeIds.every(id=>target.has(id)) ||
+       comparePacks(old,other) || compareReleases(old.candidate,other.candidate) ||
+       compareReleases(old.candidate,other.candidate,{preferSeasonPack:true}))return head;
+    hashes.add(hash);
+  }
 
   const sizes=new Map();
   let disclosure,pattern,companions;
@@ -231,7 +239,8 @@ export function residualPackChoice(head,inspected,missingIds) {
        packGrade(p)!==2 || p.identityTitle!==a.identityTitle || !hasSeriesBasenames(p) ||
        members.length!==count || subs.length>count*2 || p.files.length!==p.episodeIds.length ||
        p.correspondence?.files?.length!==p.files.length ||
-       p.correspondence.files.some(row=>row.state!=='unknown') ||
+       p.correspondence.files.some(row=>row.state!=='unknown' || row.reason &&
+         !['no_advertised_checksum','registry_no_row'].includes(row.reason)) ||
        candidate.seeders!==old.candidate.seeders || candidate.size!==old.candidate.size)return head;
     const {group,audio,source,resolution}=releaseFacts(candidate.title);
     const prefix=group?'['+group+'] ':'';
