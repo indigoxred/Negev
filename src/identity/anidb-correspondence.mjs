@@ -120,7 +120,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       return rows;
     } finally { inFlight.delete(key); }
   };
-  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false } = {}) => {
+  const inspect = async ({ anidbId, torrentHash, files, filenamePrediction = false, checkRegistration = false } = {}) => {
     if (!validId(anidbId) || !hex(torrentHash, 40) && !hex(torrentHash, 64) ||
         !Array.isArray(files) || files.length < 1 || files.length > MAX_ACQUISITION_VIDEOS ||
         files.some((file) => typeof file?.name !== 'string' || file.name.length > 1000 ||
@@ -132,6 +132,17 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
     const start = performance.now();
     const budget = { calls: 0, remaining: () => maxElapsedMs - (performance.now() - start) };
     const evidence = [];
+    // Reuse the row already inspected. A CRC match for the same episode
+    // can still identify different bytes from the saved registration.
+    let registrationCheck;
+    function comparePin(rows, file) {
+      if (!checkRegistration || files.length !== 1 || file.episodeIds.length !== 1 ||
+          !hex(file.registeredEd2k,32)) return;
+      const different = rows.some(row => hex(row.ed2k,32) &&
+        row.ed2k.toUpperCase() !== file.registeredEd2k.toUpperCase());
+      if (different) registrationCheck = 'changed';
+      else if (rows.length === 1 && hex(rows[0].ed2k,32)) registrationCheck = 'same';
+    }
     let checkedContradiction = false;
     for (const file of files) {
       const prior = await bounded((signal) => readPreviouslyVerified({ anidbId,
@@ -143,6 +154,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           return { state: 'contradicted', files: [] };
         }
         const exact = correspondence(rows, { anidbId, file, kind: 'ed2k', hash: prior.ed2k });
+        if (exact) comparePin(rows, file);
         if (exact) result = { state: 'previously_verified',
           basis: 'previously_downloaded_ed2k_and_size', ...exact };
       }
@@ -166,6 +178,7 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
           if (!proof || proof.state === 'held') return { state: 'unavailable', files: [] };
         }
         const likely = correspondence(rows, { anidbId, file, kind: 'crc32', hash: crc32 });
+        if (likely) comparePin(rows, file);
         if (likely) result = { state: 'likely', basis: 'advertised_crc32_and_size',
           crc32, ...likely };
       }
@@ -185,7 +198,8 @@ export function createAniDbCorrespondence({ fetchImpl = fetch,
       new Set(hits.map(f=>f.anidbFileId)).size===hits.length &&
       files.every(f=>f.episodeIds.length===1) && new Set(files.map(f=>f.episodeIds[0])).size===files.length &&
       new Set(files.map(f=>advertisedCrc(f.name))).size===files.length;
-    return { ...(sampled?{sampledPackLength:files.length,examinedMatches:hits.length}:{}),state: all('previously_verified') ? 'previously_verified' :
+    return { ...(registrationCheck ? {registrationCheck} : {}),
+      ...(sampled?{sampledPackLength:files.length,examinedMatches:hits.length}:{}),state: all('previously_verified') ? 'previously_verified' :
       evidence.every(known) ? 'likely' : evidence.some(known) ? 'partial' :
         all('filename_prediction') ? 'filename_prediction' : 'unknown', files: evidence };
   };
