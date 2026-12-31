@@ -1173,7 +1173,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         nextIndex=preferred.index+1;
       }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
           !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
-          !candidateWindow?.length && ordered.length<=4 && inspected.length===2){
+          !candidateWindow?.length && ordered.length<=4 && (inspected.length===2 ||
+            inspected.length===3 && !start && !recheck && inspected.at(-1).index===ordered.length-1)){
         const choice=residualPackChoice(selected,inspected,missingIds);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }

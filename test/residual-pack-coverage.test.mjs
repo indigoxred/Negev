@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {residualPackChoice} from '../src/acquisition/release-selection.mjs';
 import assert from 'node:assert/strict';
 import {fixture,release,NOW} from './helpers/season-workflow.mjs';
 import {createAcquisitionPageWorker,openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
@@ -23,15 +24,23 @@ function pack(tag,first){
   return {...release(tag,name+' S01 Complete Batch WEB 1080p',numbers,10),fileSize:1000,
     names:numbers.flatMap(n=>['.mkv','.en.ass'].map(ext=>name+' - '+String(n).padStart(2,'0')+ext))};
 }
-for(const scenario of ['pending','reversed','partial','withdrawn','lower supply','different language','late proof','all proved']){
- test('residual coverage after a completed delivery: '+scenario,async t=>{
+for(const extra of [false,true])for(const scenario of ['pending','reversed','partial','withdrawn','lower supply','different language','late proof','all proved',
+ ...(extra?['other targets','other bytes','other sidecars','other source']:[])]){
+ test('residual coverage after a completed delivery: '+scenario+' extra='+extra,async t=>{
   const items=[pack('A',4),pack('B',1),pack('C',7)];
+  if(extra){
+    const third=pack('D',scenario==='other targets'?6:7);
+    if(scenario==='other bytes')third.fileSize=1001;
+    if(scenario==='other sidecars')third.names=third.names.map(n=>n.replace('.en.ass','.es.ass'));
+    if(scenario==='other source')third.title=third.title.replace(' WEB ',' ');
+    items.push(third);
+  }
   if(scenario==='lower supply')items[2].seeders=9;
   if(scenario==='different language')items[0].title+=' Japanese Audio';
   if(scenario==='reversed')items.reverse();
   let first=true;
   const f=await fixture(t,{native:true,completed:true,requested:Array.from({length:12},(_,i)=>i+1),
-    episodes:12,items,prediction:false,visibleCandidate:c=>first?c.guid==='B':scenario!=='withdrawn'||c.guid!=='C'});
+    episodes:12,items,prediction:false,visibleCandidate:c=>first?c.guid==='B':scenario!=='withdrawn'||!['C','D'].includes(c.guid)});
   f.detail.format='TV Series';
   const at=await acquire(f,NOW,1);
   await f.runStart(1);
@@ -46,11 +55,37 @@ for(const scenario of ['pending','reversed','partial','withdrawn','lower supply'
   if(scenario==='all proved')for(let id=1007;id<=1012;id++)f.available.add(id);
   for(let i=0;i<2;i++){await f.runStart(2);f.reopen()}
   if(scenario==='all proved')return assert.deepEqual(f.started,['B']);
-  const keep=['lower supply','different language','withdrawn'].includes(scenario);
+  const keep=scenario.startsWith('other ')||['lower supply','different language','withdrawn'].includes(scenario);
   assert.deepEqual(f.started,['B',keep?'A':'C']);
   const chosen=f.startPriorities[1].filter(file=>file.priority>0);
   const expected=Array.from({length:keep?3:6},(_,i)=>i+7).filter(n=>!f.available.has(1000+n));
   assert.deepEqual(chosen.map(file=>file.name.split(' - ')[1]).sort(),
     expected.flatMap(n=>['.mkv','.en.ass'].map(ext=>String(n).padStart(2,'0')+ext)).sort());
+ });
+}
+
+function remainder(tag,from,owned=[]){
+ const item=pack(tag,from);
+ const mappingFiles=item.names.filter(n=>n.endsWith('.mkv')).map((name,i)=>({name,size:1000,episodeIds:[from+i]}));
+ const files=mappingFiles.filter(f=>!owned.includes(f.episodeIds[0]));
+ const subtitles=item.names.filter(n=>n.endsWith('.ass')).map(name=>({name,size:1000}));
+ const candidate={...item,size:12000};
+ return {candidate,preview:{identityTitle:'Example',state:'preflight',torrentHash:tag.repeat(40),
+   files,mappingFiles,subtitles,episodeIds:files.flatMap(f=>f.episodeIds),activeEpisodeIds:owned,
+   shokoPreview:'uncertain',correspondence:{files:files.map(f=>({...f,state:'unknown',reason:'no_advertised_checksum'}))}}};
+}
+for(const change of ['same','duplicate','outage','limited','contrary','changed','registered','claimed','missed']){
+ test('a third inspected pack must independently match the full remainder '+change,()=>{
+   const a=remainder('A',4,[4,5,6]),b=remainder('B',7),c=remainder('C',7);
+   const p=c.preview;
+   if(change==='duplicate')p.torrentHash=b.preview.torrentHash;
+   if(change==='outage')p.correspondence.files[0].reason='provider_unavailable';
+   if(change==='limited')p.correspondence.files[0].reason='lookup_budget_exhausted';
+   if(change==='contrary')p.shokoPreviewConflict='wrong_episode';
+   if(change==='changed'){p.files.at(-1).size++;p.files.at(-2).size--}
+   if(change==='registered')p.correspondence.files[0].state='likely';
+   if(change==='claimed')p.activeEpisodeIds=[7];
+   if(change==='missed')c.missed=true;
+   assert.equal(residualPackChoice(a,[a,b,c],[4,5,6,7,8,9,10,11,12]),change==='same'?b:a);
  });
 }
