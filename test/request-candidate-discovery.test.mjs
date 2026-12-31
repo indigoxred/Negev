@@ -1189,3 +1189,27 @@ test('the owned single memo is limited to a focused complete watch search',async
     assert.equal(result.focusedWatchTarget,expected,JSON.stringify([round,count,interrupted,closed]));
   }
 });
+
+test('episodic Web watches can reuse exact inspection evidence but never defer by caption',async()=>{
+  const old={id:1001,number:1,type:'Episode',title:'First'};
+  const second={id:1002,number:2,type:'Episode',title:'Second'};
+  for(const [format,round,prior,expected] of [
+    ['Web',9,old,1002],['Web',15,old],['Web',9,null],['Web',9,{...old,type:'Special'}],
+    ['Web',9,{...old,editionAlias:true}],['OVA',9,old],['Movie',9,old],['TV Special',9,old],[null,9,old]
+  ]){
+    const episodes=prior?[prior,second]:[second];
+    const discover=createRequestCandidateDiscovery({
+      readRequest:()=>({...request,title:detail.title,monitorFuture:true,episodeIds:episodes.map(e=>e.id)}),
+      loadDetail:async()=>({...detail,format,episodes,total:episodes.length}),
+      releaseQueries:async()=>['Alias Anime'],pause:async()=>{},
+      searchReleases:async()=>({state:'candidates',items:[{indexerId:1,guid:'old',
+        title:'[Group] Canonical Anime - 01 [1080p AMZN WEB-DL AVC EAC3][MultiSub][1234ABCD]',
+        seeders:10,evidence:'unverified'}]})
+    });
+    const result=await discover({requestId:12,candidateRound:round,coveredEpisodeIds:[1001],searchTargetEpisodeId:1002});
+    assert.equal(result.state,'candidates');
+    assert.equal(result.focusedWatchTarget,expected,JSON.stringify([format,round,prior]));
+    assert.equal(result.deferredSingles,undefined);
+    assert.equal(result.items.length,1);
+  }
+});
