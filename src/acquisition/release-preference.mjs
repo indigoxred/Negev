@@ -214,6 +214,23 @@ export function coveredSingle(item, covered, season) {
   return !item.targetedEpisode && covered.has(singleHintNumber(item,season));
 }
 
+// Only the watch rotation can defer an explicit, already covered coordinate.
+// Leave the original label intact for eligibility and for the broad pass.
+export function coveredWatchSingle(item, covered, season, names) {
+  if (coveredSingle(item, covered, season)) return true;
+  if (item.targetedEpisode || !covered.size) return false;
+  const match = /^(.+?) +(?:\[(S\d{2}E\d{2,4}(?:v\d+)?)\]|\((S\d{2}E\d{2,4}(?:v\d+)?)\)|(S\d{2}E\d{2,4}(?:v\d+)?) +-)( +(?:\[(?:720|1080)p\]|(?:720|1080)p)(?: +(?:WEB(?:-DL)?|WEBRip|HEVC|x26[45]|H\.26[45]))*)$/i.exec(item.title);
+  if (!match) return false;
+  const [, prefix, square, round, dash, suffix] = match;
+  const name = prefix.replace(/^\[[a-z][a-z0-9]{0,31}\] +/i, '');
+  if (/^\[(?:s\d|e\d|season|episode|special|movie|ova|(?:op|ed|ncop|nced|ona|oad|oav|pv|sp)\d|batch|part|vol|cour|extra|bonus)/i.test(prefix) ||
+      !names.some(title=>title.toLowerCase()===name.toLowerCase())) return false;
+  const coordinate = square || round || dash;
+  const normalized = {...item, title:prefix+' '+coordinate+suffix};
+  const hint = advertisedSingle(normalized.title);
+  return hint?.season === (season || 1) && !hint.ambiguous && coveredSingle(normalized, covered, season);
+}
+
 function singleHintNumber(item,season,info) {
   const label = item.title.replaceAll('_', ' ');
   if (!hasSingleEpisodeHint(item) ||

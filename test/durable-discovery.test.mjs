@@ -220,3 +220,34 @@ for(const position of [60,49,50,51,100,115,59,58,25,26,30])test('completed seaso
  f.reopen();await f.runStart(1);
  assert.equal(f.started.length,1);
 });
+
+for (const label of ['[S01E01] 1080p WEB','(S01E01v2) [720p]','S01E01 - 1080p WEB']) {
+  test('compact earlier watch label defers only until the broad rotation '+label, async t=>{
+    const f=await fixture(t,{episodes:3,requested:[1,2,3],owned:[1,2],registered:true,
+      items:[release('old','[G] Example '+label,[1])]});
+    f.detail.format='TV Series';
+    for(const round of [6,7,8,15,16]){
+      f.reopen();
+      const before=f.inspected.length;
+      await f.run({candidateRound:round});
+      assert.equal(f.inspected.length>before,round%8===7,'round '+round);
+      assert.equal(f.added.length,0);
+    }
+  });
+}
+
+import {coveredWatchSingle} from '../src/acquisition/release-preference.mjs';
+test('watch rotation keeps disputed or unproved compact labels in the search',()=>{
+  const check=(title,season=1,targetedEpisode=false)=>coveredWatchSingle(
+    {title,targetedEpisode},new Set([1]),season,['Example']);
+  for(const title of ['[OP-02] Example [S01E01] 1080p','[OP01] Example [S01E01] 1080p','[ED01] Example [S01E01] 1080p',
+    '[ONA02] Example [S01E01] 1080p','[S02] Example [S01E01] 1080p','[Example] [S01E01] 1080p',
+    'Example S01E01 - 03','Example [S01E01] 1080p - 03','Example [S01E01] [03] 1080p',
+    'Example [S01E01] 1080p Batch','Example [S02E01] 1080p','Example [S01E03] 1080p',
+    'Example [S01E01.5] 1080p','Example [S01E01] [S01E03] 1080p','Example [E01] 1080p',
+    'Another Example [S01E01] 1080p','Example [S01E01] 1080p 2x03'])
+    assert.equal(check(title),false,title);
+  assert.equal(check('Example [S01E01] 1080p',1,true),false);
+  assert.equal(check('Example [S02E01] 1080p',2),true);
+  assert.equal(check('[Group2] Example [S01E01] 1080p'),true);
+});

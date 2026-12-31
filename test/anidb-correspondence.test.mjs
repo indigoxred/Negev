@@ -559,3 +559,68 @@ for (const mode of ['matching owner','opposing owner','excluded','other bytes','
     assert.equal(calls,mode==='later correction'?2:1);
   });
 }
+
+for (const length of [8,9,16,17,24,26,30]) for (const changed of [false,true]) {
+  test('pinned first Start checks a clean pack to its last member '+length+' changed='+changed, async()=>{
+    let now = 1, reads = 0;
+    const files = Array.from({length}, (_, i) => ({...file, registeredEd2k:row.ed2k,
+      name:'Example ['+String(1001+i).padStart(8,'0')+'].mkv', episodeIds:[1001+i]}));
+    const inspect = createAniDbCorrespondence({now:()=>now, fetchImpl:async url=>{
+      reads++;
+      const crc32=url.searchParams.get('crc32');
+      return Response.json([{...row,crc32,anidb_file_id:Number(crc32)+1,anidb_episode_id:Number(crc32),
+        ed2k:changed && Number(crc32)===1000+length ? 'b'.repeat(32) : row.ed2k}]);
+    }});
+    for (let offset=0;offset<length;offset+=8) {
+      const result=await inspect({...input,files,checkRegistration:true});
+      assert.equal(reads,Math.min(offset+8,length));
+      if (offset+8<length) {
+        assert.equal(result.state,'unavailable');
+      } else assert.equal(result.state,changed?'contradicted':'likely');
+      now+=60_000;
+    }
+  });
+}
+
+for (const pressure of [52,56,60]) test('shared minute leaves '+(60-pressure)+' reads for pinned first Start',async()=>{
+  let now=1, calls=0;
+  const member = n => ({...file, registeredEd2k:row.ed2k, episodeIds:[n],
+    name:'Example ['+String(n).padStart(8,'0')+'].mkv'});
+  const files=Array.from({length:9},(_,i)=>member(i+1001));
+  const inspect=createAniDbCorrespondence({now:()=>now,fetchImpl:async url=>{
+    calls++;
+    const crc32=url.searchParams.get('crc32'), n=Number(crc32);
+    return Response.json([{...row,crc32,anidb_file_id:n+1,anidb_episode_id:n,
+      ed2k:n===1009?'b'.repeat(32):row.ed2k}]);
+  }});
+  for(let i=0;i<pressure;i++) await inspect({...input,files:[member(i+2001)]});
+  const run=()=>inspect({...input,files,checkRegistration:true});
+  assert.equal((await run()).state,'unavailable');
+  assert.equal(calls,60);
+  now+=60_000;
+  if(pressure===60) {
+    assert.equal((await run()).state,'unavailable');
+    now+=60_000;
+  }
+  assert.equal((await run()).state,'contradicted');
+  assert.equal(calls,pressure+files.length);
+});
+
+for (const count of [1,2,7,8]) test('saturated minute preserves unexamined pins on '+count+' files', async()=>{
+  let now=1, calls=0;
+  const inspect=createAniDbCorrespondence({now:()=>now,fetchImpl:async url=>{
+    calls++;
+    const crc32=url.searchParams.get('crc32'), n=Number(crc32);
+    return Response.json([{...row,crc32,anidb_file_id:n+1,anidb_episode_id:n}]);
+  }});
+  const member=n=>({...file,name:'Example ['+String(n).padStart(8,'0')+'].mkv',
+    episodeIds:[n], registeredEd2k:'f'.repeat(32)});
+  for(let i=0;i<60;i++) await inspect({...input,files:[member(2001+i)]});
+  const files=Array.from({length:count},(_,i)=>member(1001+i));
+  assert.equal((await inspect({...input,files})).state,'unknown');
+  assert.equal((await inspect({...input,files,checkRegistration:true})).state,'unavailable');
+  assert.equal(calls,60);
+  now+=60_000;
+  assert.equal((await inspect({...input,files,checkRegistration:true})).state,'contradicted');
+  assert.ok(calls<=60+count);
+});
