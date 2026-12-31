@@ -1327,7 +1327,10 @@ test('a dated same-ID main title can plan an explicitly matching season only wit
   assert.equal(x.state.starts,1);
 });
 
-for (const scenario of ['empty', 'prediction', 'registered', 'range', 'matching', 'upgrade', 'legacy',
+const pinCases=['same','case','absent','changed','duplicate','mixed','reverse','empty','malformed','busy',
+  'expired','matching-changed','matching-unknown'];
+for (const scenario of [...pinCases.map(revision=>'pin-'+revision),
+  'empty', 'prediction', 'registered', 'range', 'matching', 'upgrade', 'legacy',
   'repeated','bracketed','spaced','saved-repeat','saved-bracket','saved-dot',
   'x','words','underscored','saved-x','saved-words','saved-ep','adjacent','saved-adjacent'])
 test('single regular coordinates across submission and first Start: '+scenario, async t => {
@@ -1340,8 +1343,9 @@ test('single regular coordinates across submission and first Start: '+scenario, 
     'saved-adjacent':'S01E02[WEB]'}[scenario]??'S01E02';
   const title='Example '+coordinate+(scenario==='range'?' - E09':'')+' [1080p WEB-DL]';
   const ids=[1001,1002];
-  const name=scenario==='matching'?'S01E02.mkv':'S01E01.mkv';
-  const id=scenario==='matching'?1002:1001;
+  const pin=scenario.startsWith('pin-') ? scenario.slice(4) : null;
+  const id=scenario==='matching'||pin?.startsWith('matching-')?1002:1001;
+  const name=(id===1002?'S01E02':'S01E01')+(pin?' [AABBCCDD]':'')+'.mkv';
   const x=await stoppedPack(t,{anidbId:42,episodeIds:ids,count:1,selected:[1],reserve:previous,
     exactSingle:true,fileNames:[name],releaseTitle:title,priorityFailure:'none'});
   x.state.clock=Date.UTC(2026,11,28);
@@ -1355,7 +1359,7 @@ test('single regular coordinates across submission and first Start: '+scenario, 
       ID:'offline://42-1001',OriginalFilename:filename,IsCorrupted:false,
       CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1001,PercentageStart:0,PercentageEnd:100}]}}:{status:204}};
   const candidate=x.candidate;
-  const registered=scenario==='registered';
+  const registered=Boolean(pin)||scenario==='registered';
   const pinned='A'.repeat(32);
   if(registered) opts.readRegisteredIdentity=async ({file})=>file.name===name && file.episodeIds[0]===id?pinned:null;
   const valid=registered || ['matching','range'].includes(scenario);
@@ -1383,6 +1387,34 @@ test('single regular coordinates across submission and first Start: '+scenario, 
     x.useAttempt(result.attemptId);
   }
   x.reopen();
+  if(pin){
+    const {createAniDbCorrespondence}=await import('../src/identity/anidb-correspondence.mjs');
+    const row={anidb_file_id:77,anidb_id:42,anidb_episode_id:id,size:100,crc32:'aabbccdd',ed2k:pinned};
+    const changed={...row,ed2k:'F'.repeat(32)};
+    const results={same:[row],case:[{...row,ed2k:pinned.toLowerCase()}],changed:[changed],
+      duplicate:[changed,changed],mixed:[row,changed],reverse:[changed,row],empty:[],absent:[{...row,ed2k:null}],
+      malformed:[{...row,ed2k:'bad'}],expired:[changed],'matching-changed':[changed],'matching-unknown':[]};
+    let calls=0;
+    const inspect=createAniDbCorrespondence({now:()=>x.state.clock,fetchImpl:async()=>{
+      calls++;
+      if(pin==='busy')return new Response(null,{status:503});
+      return Response.json(pin==='expired' && calls===1?[row]:results[pin]);
+    }});
+    opts.inspectCorrespondence=async input=>{
+      if(pin==='expired'){
+        await inspect(input);
+        x.state.clock+=7*3600_000;
+      }
+      return inspect(input);
+    };
+    const start=await x.start(opts);
+    const allowed=['same','case','matching-unknown'].includes(pin);
+    const different=['changed','duplicate','mixed','reverse','expired','matching-changed'].includes(pin);
+    assert.equal(start.reason??start.state,allowed?'start_unknown':different?'file_wrong_identity':'file_identity_unverified');
+    assert.equal(x.state.starts,Number(allowed));
+    assert.equal(calls,pin==='expired'?2:1);
+    return;
+  }
   const start=await x.start(opts);
   assert.equal(start.reason??start.state,valid?'start_unknown':'ambiguous_episode_numbering');
   assert.equal(x.state.starts,Number(valid));

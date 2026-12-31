@@ -281,3 +281,67 @@ test('one file can still cover two different episodes under one registration',as
  const files=[{...file,episodeIds:[1001,1002]}];
  assert.equal(fullRegistration({files,correspondence:await inspect({...input,files})}),true);
 });
+
+for (const phase of ['before','during','current','last','expiry','empty','joined']) {
+  test('registry observation time bounds '+phase,async()=>{
+    let clock=100_000, calls=0, resume;
+    const read=createAniDbCorrespondence({now:()=>clock,fetchImpl:async()=>{
+      calls++;
+      if (calls===1 && phase==='joined') await new Promise(resolve=>{resume=resolve;});
+      if (calls===1 && phase==='during') clock--;
+      return Response.json(calls===1 && phase!=='empty'?[row]:[]);
+    }});
+    const first=read(input);
+    if (phase==='joined'){
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(typeof resume,'function');
+      const second=read(input);
+      await new Promise(resolve=>setImmediate(resolve));
+      clock--;
+      resume();
+      assert.equal((await second).state,'unknown');
+    }
+    const result=await first;
+    assert.equal(result.state,['joined','during','empty'].includes(phase)?'unknown':'likely');
+    clock+=({before:-1,empty:-1,last:21_599_999,expiry:21_600_000})[phase]??0;
+    const reused=['current','last'].includes(phase);
+    assert.equal((await read(input)).state,reused?'likely':'unknown');
+    assert.equal(calls,reused?1:2);
+  });
+}
+
+test('registered approval cannot be reused before verification or stamped across a rewind', async()=>{
+  let clock=100_000,checks=0,reads=0;
+  const read=createAniDbCorrespondence({now:()=>clock,fetchImpl:async()=>{
+    reads++;
+    return Response.json([row]);
+  }});
+  const verify=async()=>{
+    if(++checks===2)clock--;
+    return {state:'accepted',fileId:99,isCorrupted:false,coverage:[{start:0,end:100}]};
+  };
+  const query=()=>read.readRegisteredIdentity({anidbId:42,file,verify});
+  assert.equal(await query(),row.ed2k.toUpperCase());
+  clock--;
+  assert.equal((await query()).state,'held');
+  assert.equal(await query(),row.ed2k.toUpperCase());
+  assert.equal(await query(),row.ed2k.toUpperCase());
+  assert.deepEqual([checks,reads],[3,3]);
+});
+
+test('rewind invalidates evidence but does not replenish provider admission',async()=>{
+  let clock=100_000,reads=0;
+  const inspect=createAniDbCorrespondence({now:()=>clock,fetchImpl:async()=>{
+    reads++;
+    return Response.json([row]);
+  }});
+  for(let i=0;i<60;i++){
+    assert.equal((await inspect(input)).state,'likely');
+    clock--;
+  }
+  assert.equal((await inspect(input)).state,'unknown');
+  assert.equal(reads,60);
+  clock=160_000;
+  assert.equal((await inspect(input)).state,'likely');
+  assert.equal(reads,61);
+});

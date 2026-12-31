@@ -118,7 +118,7 @@ export async function startStoppedCandidate(options) {
       return held('shoko_video_format_unsupported');
     }
   }
-  let checkRecoveredCoordinates;
+  let checkRecoveredCoordinates, registeredConflict;
   const captionLabel=ledger.captionedRelease?.(attemptId);
   if(captionLabel && (!readRelatedTitles||!loadDetail||!selection||(!offlineLookup&&!releaseQueries?.aliases)))return held('provider_unavailable');
   if (!readRelatedTitles && !ledger.getStart?.(attemptId) && plannedFiles[0]?.registeredEd2k &&
@@ -178,10 +178,11 @@ export async function startStoppedCandidate(options) {
     if (!registered && firstStart && detail?.episodes?.some(episode=>
       attempt.episodeIds.includes(episode.id) && episode.editionAlias===true)) return held('file_identity_unverified');
     if (detail && firstStart) {
-      if (!captionLabel && !registered) {
+      if (!captionLabel) {
         const conflicts = files => conflictingSingleEpisode(detail, releaseTitle, plannedFiles, files);
-        if (conflicts(selection?.files)) return held('ambiguous_episode_numbering');
-        if (!selection) checkRecoveredCoordinates = conflicts;
+        if (registered) registeredConflict = conflicts;
+        else if (!selection) checkRecoveredCoordinates = conflicts;
+        else if (conflicts(selection.files)) return held('ambiguous_episode_numbering');
       }
       if (!captionLabel && contradictsCatalogueSeason(detail,requestedAliases,releaseQueries,releaseTitle,plannedFiles,undefined,undefined,related))
         return held('related_installment_mismatch');
@@ -434,13 +435,16 @@ export async function startStoppedCandidate(options) {
       return saved.state==='selection_revised' ? held('file_selection_changed') : saved;
     }
   }
+  const needsRegistration = !requireFreshRegistration && registeredConflict?.(selection?.files ?? manifest.videos);
   if (inspectCorrespondence) {
     const identity = await inspectCorrespondence({ anidbId: request.anidbId,
-      torrentHash: attempt.torrentHash, files: plannedFiles }).catch(() => null);
+      torrentHash: attempt.torrentHash, files: plannedFiles, checkRegistration: firstStart }).catch(() => null);
     if (identity?.state === 'contradicted') return held('file_wrong_identity');
     if (identity?.state === 'unavailable') return held('provider_unavailable');
+    if (identity?.registrationCheck === 'changed') return held('file_wrong_identity');
+    if (needsRegistration && identity?.registrationCheck !== 'same') return held('file_identity_unverified');
   }
-  if(requireFreshRegistration){
+  if(requireFreshRegistration || (needsRegistration && !inspectCorrespondence)){
     const heldIdentity=await recheckRegisteredFile(request,plannedFiles,readRegisteredIdentity);
     if(heldIdentity)return heldIdentity;
   }
