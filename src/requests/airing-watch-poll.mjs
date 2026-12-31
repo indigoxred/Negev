@@ -13,7 +13,7 @@ const watchCatalogueLimit = watchPageLimit * 100;
 export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
   afterId = 0, limit = 3, intervalMs = 1_000, requestId = null,
   expectedEpisodeNumbers = [], hydrateMetadata = null, nowMs = Date.now(),
-  adultAllowed = null, recordDecision = null } = {}) {
+  adultAllowed = null, recordDecision = null, retryDenied = null } = {}) {
   if (typeof ledger?.listActiveAirings !== 'function' ||
       typeof ledger?.advanceAiring !== 'function' ||
       (typeof loadPage !== 'function' && typeof loadDetail !== 'function') ||
@@ -38,9 +38,18 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
       watches.some((item, index) => !validId(item?.requestId) ||
         item.requestId <= (index === 0 ? afterId : watches[index - 1].requestId) ||
         !validId(item.anidbId))) return held('invalid_watch_page');
+  // A mixed-cycle retry is a single ordinary due read, never an RSS override.
+  // Do not substitute a different watch or repeat any previously spent read.
+  if (retryDenied && (afterId || requestId !== null || nowMs < retryDenied.checkedMs ||
+      watches.length !== 1 || watches[0].requestId !== retryDenied.requestId ||
+      watches[0].anidbId !== retryDenied.anidbId ||
+      ledger.monitoring?.(retryDenied.requestId)?.revision !== retryDenied.revision)) {
+    return {state:'page',results:[],nextAfterId:null};
+  }
   const results = [];
   const detailCache = new Map();
   const deniedTitles=new Set();
+  let deniedRevision;
   const read = typeof loadPage === 'function' ? ({ anidbId }) => collectAniDbDetail({
     anidbId, maxPages: watchPageLimit,
     async loadPage(input) {
@@ -65,6 +74,7 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
       catch { detail = { state: 'unavailable' }; }
       detailCache.set(watch.anidbId, detail);
     }
+    if (deniedTitles.has(watch.anidbId)) deniedRevision = revision;
     if (paused()) { results.push({...watch,...held('watch_paused')}); continue; }
     if (!isCompleteAniDbDetail(detail, watch.anidbId, { allowEmptySeries: true }) ||
         detail.kind !== 'series' ||
@@ -170,7 +180,11 @@ export async function pollAiringWatches({ ledger, loadDetail, loadPage, today,
     try{recordDecision({requestId:row.requestId,stage:'watch',outcome})}
     catch{ /* Retention cannot affect a watch or its cadence. */ }
   }
+  const denied = results.filter(row=>row.reason==='detail_incomplete' && deniedTitles.has(row.anidbId));
+  const mixed = !retryDenied && requestId===null && afterId===0 && watches.length<limit &&
+    Number.isSafeInteger(deniedRevision) && denied.length===1 && results.length>1 && results.every(row=>row===denied[0] || row.state==='advanced');
   return { state: 'page', results,
+    ...(mixed ? {retryDenied:{requestId:denied[0].requestId,anidbId:denied[0].anidbId,checkedMs:nowMs,revision:deniedRevision}} : {}),
     ...(requestId===null && afterId>0 && !watches.length ? {emptyAtMs:nowMs} : {}),
     ...(requestId===null && reads>0 && reads===deniedTitles.size &&
       results.every(row=>row.reason==='detail_incomplete') ? {allReadsDenied:true} : {}),
