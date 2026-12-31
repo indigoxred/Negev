@@ -4,9 +4,9 @@ import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
 import { episodeNumbers } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
-import { assessListing, assessRelease } from './release-preference.mjs';
+import { assessListing } from './release-preference.mjs';
 import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
-import { fractionalEpisode, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
+import { fractionalEpisode, memberResolution, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 // A filename prediction repeats the member label. It cannot settle a
 // disagreement with the listing about two distinct local regular episodes.
@@ -330,12 +330,22 @@ export function selectedLanguageConflict(title,files,english) {
   }
 }
 
+export function outsideQualityProfile(title,files,allowUhd) {
+  const listed=releaseFacts(title??'').resolution;
+  return allowUhd!==true && listed>=2160 || files.some(file=>{
+    const height=memberResolution(file?.name);
+    return height>=2160 && allowUhd!==true || Boolean(height && listed && height!==listed);
+  });
+}
+
 // These vetoes need only the original listing, requested kind, selected
-// names and explicit audio consent. A pass cannot establish identity,
+// names and explicit track and quality consent. A pass cannot establish identity,
 // ownership, or permission to start. Recompute on each durable boundary.
-export function selectedReleasePolicy(kind,title,files,english) {
+export function selectedReleasePolicy(kind,title,files,english,allowUhd) {
   const language=selectedLanguageConflict(title,files,english);
   if(language)return {state:'reject',reason:language};
+  if(outsideQualityProfile(title,files,allowUhd))
+    return {state:'reject',reason:'outside_quality_profile'};
   if(kind==='series'&&(fractionalEpisode(title)||files.some(file=>fractionalEpisode(file.name))))
     return {state:'reject',reason:'ambiguous_episode_numbering'};
   return {state:'pass'};
@@ -350,7 +360,8 @@ export function selectedFileConflict({ streamed=false, registeredSingle=false, d
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
   if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName,related)) return 'related_installment_mismatch';
-  const {assessment:listing,evidence}=assessListing(candidate);
+  if(outsideQualityProfile(candidate.title,files,candidate.selectionPolicy?.allowUhd))return 'outside_quality_profile';
+  const {evidence}=assessListing(candidate);
   const source=evidence.facts.source;
   const tv = ['TV','TV Series'].includes(detail.format);
   if (!tv && registeredConjunction(detail,related,candidate.title,files,aliases,true)===false) return mismatch(6);
@@ -372,10 +383,6 @@ export function selectedFileConflict({ streamed=false, registeredSingle=false, d
     const name = file.name.split(/[\\/]/).pop().replace(/\.[a-z0-9]{2,5}$/i,'').replaceAll('_',' ');
     const language = releaseLanguageSuitability(name,{allowEnglishDub:candidate.selectionPolicy?.allowEnglishDub===true});
     if (!language.eligible) return language.reason;
-    // A bare episode number such as 480 is not a resolution.
-    const quality = assessRelease({...candidate,title:name.replace(/\b(?:480|576|720|1080|2160)\b/gi,'')});
-    if (quality.resolution && listing.resolution && quality.resolution!==listing.resolution ||
-        quality.reason==='outside_quality_profile') return 'outside_quality_profile';
     const fileSource = releaseFacts(name).source;
     if (source && fileSource && source!==fileSource) return mismatch(4);
     if(detail.kind==='movie' && (filmConflict(titles,name)||filmConflict(titles,candidate.title)))

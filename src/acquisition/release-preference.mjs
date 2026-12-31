@@ -22,16 +22,13 @@ export function assessListing(candidate,{manual=false}={}) {
   const title = typeof candidate?.title === 'string' ? candidate.title : '';
   const blocked = hasBlockedReleaseGroup(title);
   const evidence=listingEvidence(title,{allowEnglishDub:candidate?.selectionPolicy?.allowEnglishDub===true});
-  const {qualityTitle,numeric:numericResolution,language}=evidence;
+  const {qualityTitle,facts,language}=evidence;
   const seeders = Number.isSafeInteger(candidate?.seeders) ?
     candidate.seeders : -1;
   const dualAudio = language.audio === 'dual';
-  const fourK = has(qualityTitle, /\b(?:2160p?|4k|uhd)\b/i)||numericResolution>=2160;
+  const resolution = facts.resolution??0;
   const bluray = has(qualityTitle, /\b(?:bd(?:rip|remux)?|blu[ ._-]*ray|bluray)\b/i);
   const allowUhd = candidate?.selectionPolicy?.allowUhd === true;
-  const resolution = numericResolution>=240&&numericResolution<=4320?numericResolution:fourK ? 2160 : has(qualityTitle, /\b1080p?\b|1920x1080/i) ? 1080 :
-    has(qualityTitle, /\b720p?\b|1280x720/i) ? 720 :
-      has(qualityTitle, /\b(?:480|576)p?\b/i) ? 480 : 0;
   const quality = resolution >= 2160 ? (bluray ? 7 : 6) : bluray && resolution >= 1080 ? 5 :
     resolution >= 1080 ? 4 :
       bluray && resolution >= 720 ? 3 :
@@ -40,7 +37,7 @@ export function assessListing(candidate,{manual=false}={}) {
   const subtitleHint = has(title,
     /\b(?:eng(?:lish)?[ ._-]*subs?|multi[ ._-]*subs?|subbed|subsplease|erai[ ._-]*raws)\b/i);
   const reason=blocked ? 'blocked_release_group' : !language.eligible ? language.reason :
-      fourK && !allowUhd ? 'outside_quality_profile' :
+      resolution>=2160 && !allowUhd ? 'outside_quality_profile' :
         seeders < 0 ? 'seeders_unknown' : seeders === 0 ? 'no_reported_seeders' : !manual && seeders<3 ? 'insufficient_seeders' : null;
   const assessment={
     eligible:reason===null,reason,

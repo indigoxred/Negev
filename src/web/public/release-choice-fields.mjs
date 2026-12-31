@@ -109,7 +109,7 @@ const bracketedSubtitleRoster = new RegExp("\\[multi(?:ple)?[ .-]*(?:subs?|subti
 // Split only whole tags, leaving the actual title and release group untouched.
 export function normalizeQualityTitle(title) {
   return title.replaceAll('_', ' ').replace(
-    /\b(BD(?:Rip|Remux)?|Blu[ .-]?Ray|DVD(?:Rip)?|WEB(?:[ .-]?DL|Rip)?)(?=(?:\d{3,4}p|\d{3,4}x\d{3,4}|4K|UHD)\b)/gi, '$1 ');
+    /\b(BD(?:Rip|Remux)?|Blu[ .-]?Ray|DVD(?:Rip)?|WEB(?:[ .-]?DL|Rip)?)(?=(?:\d{3,4}p|\d{3,4}\s*[x×]\s*\d{3,4}p?|4K|UHD)\b)/gi, '$1 ');
 }
 // A standalone platform tag is not evidence of a release group. Keep
 // compound team names and explicitly saved member preferences intact.
@@ -162,15 +162,33 @@ export function releaseFacts(title = '') {
   return parseListing(title).facts;
 }
 
+// Use every explicit height. A smaller tag must not hide UHD elsewhere
+// in the same caption. A bare number in a file may be an episode.
+function resolutionOf(qualityTitle,member=false) {
+  let height=/\b(?:4k|UHD)\b/i.test(qualityTitle)?2160:0;
+  for(const match of qualityTitle.matchAll(/\b(?:\d{3,4}\s*[x×]\s*(\d{3,4})p?|(\d{3,4})p)\b/gi)){
+    const value=Number(match[1]??match[2]);
+    if(value>=240 && value<=4320)height=Math.max(height,value);
+  }
+  if(!member){
+    qualityTitle=qualityTitle.replace(/\b\d{3,4}\s*[x×]\s*\d{3,4}p?\b/gi,' ');
+    const bare=/\b2160\b/.test(qualityTitle)?2160:/\b1080\b/.test(qualityTitle)?1080:
+      /\b720\b/.test(qualityTitle)?720:/\b(?:480|576)\b/.test(qualityTitle)?480:0;
+    height=Math.max(height,bare);
+  }
+  return height;
+}
+
+export function memberResolution(path){
+  const name=typeof path==='string'?path.split(/[\\/]/).pop():'';
+  return resolutionOf(normalizeQualityTitle(name),true);
+}
+
 function parseListing(title) {
   const qualityTitle = normalizeQualityTitle(title);
   const source = /\b(?:BD(?:rip|remux)?|Blu[ ._-]?ray)\b/i.test(qualityTitle) ? 'BD' :
     /\bDVD(?:rip)?\b/i.test(qualityTitle) ? 'DVD' : /\bWEB(?:[ ._-]?DL|rip)?\b/i.test(qualityTitle) ? 'WEB' : null;
-  const namedResolution = /\b(?:2160p?|4k|UHD)\b|3840x2160/i.test(qualityTitle) ? 2160 :
-    /\b1080p?\b|1920x1080/i.test(qualityTitle) ? 1080 : /\b720p?\b|1280x720/i.test(qualityTitle) ? 720 :
-      /\b(?:480|576)p?\b|(?:640|720)x480/i.test(qualityTitle) ? 480 : null;
-  const numeric = Number(/\b(\d{3,4})p\b/i.exec(qualityTitle)?.[1] ?? /\b\d{3,4}x(\d{3,4})\b/i.exec(qualityTitle)?.[1] ?? 0);
-  const resolution = Math.max(namedResolution ?? 0,numeric >= 240 && numeric <= 4320 ? numeric : 0) || null;
+  const resolution = resolutionOf(qualityTitle) || null;
   const languageTitle = title.replaceAll('_', ' ');
   const dual = /\b(?:dual[ ._-]*audio|multi[ ._-]*audio|dual)\b/i.test(languageTitle);
   const english = /\b(?:english|eng)[ ._-]*(?:dub(?:bed)?|audio)\b|\b(?:dub(?:bed)?|audio)[ ._-]*in[ ._-]+(?:english|eng)\b|\bdub[ ._-]*only\b/i.test(languageTitle);
@@ -195,7 +213,7 @@ function parseListing(title) {
   const facts = { source, resolution, group, audio,
     audioLabel: audio === 'dual' ? 'JP+EN*' : audio === 'english' ? 'EN dub*' :
       audio === 'japanese' ? 'JP*' : audio === 'other' ? 'Other*' : 'Not specified' };
-  return {facts,qualityTitle,numeric};
+  return {facts,qualityTitle,numeric:resolution??0};
 }
 // Shared explicit-language policy. Missing tags and burned-in subtitles remain
 // unknown hints, not a reason to reject an otherwise suitable release.
