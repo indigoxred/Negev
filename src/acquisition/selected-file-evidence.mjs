@@ -28,12 +28,17 @@ function comparableCoordinate(text) {
       start--;
       end++;
     }
-    if ((start && !/[ ._-]/.test(stem[start-1])) || (end < stem.length && !/[ ._-]/.test(stem[end]))) return null;
+    if (start !== from && !/[ ._-]/.test(stem[start-1])) return null;
+    if (end < stem.length && !/[ ._-]/.test(stem[end]) &&
+        !/^(?:\[[^[\]]{1,64}\]|\([^()]{1,64}\))/.test(stem.slice(end))) return null;
     if (rangeTail.test(stem.slice(end))) return null;
-    result += stem.slice(from,start) + (from ? '' : 'S'+season+'E'+episode);
+    result += stem.slice(from,start) + (from ? ' ' : 'S'+season+'E'+episode+' ');
     from = end;
   }
   result += stem.slice(from);
+  // An isolated repeat can corroborate the explicit number, never supply it.
+  result = result.replace(/\[E(\d{1,4})(?:v\d{1,2})?\]|\(E(\d{1,4})(?:v\d{1,2})?\)/gi,
+    (label,a,b) => Number(a ?? b) === episode ? ' ' : label);
   // Treat bracketed ranges like parenthesized ranges for this veto only.
   const labels = listingCoordinates(result.replaceAll('[','(').replaceAll(']',')'));
   if (labels.coverage.kind !== 'single_episode') return null;

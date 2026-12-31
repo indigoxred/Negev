@@ -1329,14 +1329,15 @@ test('a dated same-ID main title can plan an explicitly matching season only wit
 
 for (const scenario of ['empty', 'prediction', 'registered', 'range', 'matching', 'upgrade', 'legacy',
   'repeated','bracketed','spaced','saved-repeat','saved-bracket','saved-dot',
-  'x','words','underscored','saved-x','saved-words','saved-ep'])
+  'x','words','underscored','saved-x','saved-words','saved-ep','adjacent','saved-adjacent'])
 test('single regular coordinates across submission and first Start: '+scenario, async t => {
   const {stoppedPack}=await import('./helpers/stopped-pack.mjs');
   const previous = ['upgrade','legacy'].includes(scenario) || scenario.startsWith('saved-');
   const coordinate={repeated:'S01E02 [S1E2v2]',bracketed:'[S01E02]',spaced:'S01 E02',
     'saved-repeat':'S01E02 S01E02','saved-bracket':'(S01E02)','saved-dot':'S01.E02',
     x:'01×02',words:'Season 1 Episode 02',underscored:'S01_E02',
-    'saved-x':'1x02','saved-words':'Season 1 Episode 02','saved-ep':'S01Ep02'}[scenario]??'S01E02';
+    'saved-x':'1x02','saved-words':'Season 1 Episode 02','saved-ep':'S01Ep02',adjacent:'[S01E02][1080p]',
+    'saved-adjacent':'S01E02[WEB]'}[scenario]??'S01E02';
   const title='Example '+coordinate+(scenario==='range'?' - E09':'')+' [1080p WEB-DL]';
   const ids=[1001,1002];
   const name=scenario==='matching'?'S01E02.mkv':'S01E01.mkv';
@@ -1394,7 +1395,8 @@ test('single coordinate veto requires two distinct local regular numbers and one
     conflictingSingleEpisode(detail,title,[{name,episodeIds:ids}],[{name},...extra.map(name=>({name}))]);
   assert.equal(check('Example S01E02 [1080p]'),true);
   for (const label of ['S01-E02','S01E02 (S01E02)','[S01E02]','S01.E02','Ｓ０１Ｅ０２ [S1E2]',
-    'S01 - E02','1x02','01×02','Season 1 Episode 02','S01Ep02','[S01E02v2]'])
+    'S01 - E02','1x02','01×02','Season 1 Episode 02','S01Ep02','[S01E02v2]',
+    '[S01E02][1080p]','(S01E02)[WEB]','S01E02[1080p]','[S01E02][v2]','[S01E02] [E02]','[S01E02][S01E02]'])
     assert.equal(check('Example '+label),true,label);
   for (const label of ['[S01E02] Example','Example S01E02 [S01E01]','Example S01E02 [S01E02-E12]',
     'Example S01E02 S01E02 - 12','Example [S01E02] - 12','Example S01E02 (S01E02) Batch',
@@ -1402,7 +1404,9 @@ test('single coordinate veto requires two distinct local regular numbers and one
     'Example S01.E02 1x01','Example 1x02 [S01E01]','Example [S01E02] SP01',
     'Example [1x02] 1x03','Example 1x02-1x09','Example 1x02 - S01E12','Example 1920x1080',
     'Example 1x02.5','Example S01 E02 + 03','Example [S01E02] (Movie)',
-    'Example [S01E02] [01-12]','Example 1x02 (01-12)','Example S01.E02 01-12'])
+    'Example [S01E02] [01-12]','Example 1x02 (01-12)','Example S01.E02 01-12',
+    'Example [S01E02][01-12]','Example [S01E02][E01]','Example [S01E02][S01E09]',
+    'Example [S01E02][OVA]','Example [S01E02][1080p','Example (S01E02)[Batch]'])
     assert.equal(check(label),false,label);
   assert.equal(check('Example S01E02','S01E01.mkv',['S01E01.srt']),true);
   for(const label of ['S01E02-E12','S01E02 - 12','S01E02 ~ 12','S01E02–12','S01E02 S01E01',
