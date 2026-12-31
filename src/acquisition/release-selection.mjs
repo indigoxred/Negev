@@ -203,12 +203,22 @@ export function recognitionOpportunity(first,second,registered) {
     Number.isSafeInteger(second.size) && second.size>0 && second.size<=first.size*1.01;
 }
 
+function predictedMember(preview,file) {
+  return preview.correspondence?.files?.some(row=>row.name===file.name && row.size===file.size &&
+    row.state==='filename_prediction' && row.basis==='shoko_filename_prediction' &&
+    row.registration==='unknown' && row.reason==='no_advertised_checksum');
+}
+
 // Compare only the bounded inspected set, never an unvisited alternative.
 // Each alternative must cover the entire remainder, with the same evidence.
 // An existing claim excludes a file from this decision, never proves it.
-export function residualPackChoice(head,inspected,missingIds) {
+export function residualPackChoice(head,inspected,missingIds,completeTurn=false) {
   if(inspected.length<2 || inspected.length>50 || inspected[0].candidate!==head.candidate || head.missed)return head;
-  const [old,next]=inspected;
+  const old=inspected[0];
+  const next=inspected.find(item=>!item.preview.activeEpisodeIds?.length);
+  if(!next || next===old)return head;
+  const repeated=inspected.slice(1).some(item=>item.preview.activeEpisodeIds?.length);
+  if(repeated && (!completeTurn || old.preview.shokoPreview!=='exact'))return head;
   const a=old.preview,b=next.preview;
   // Equal complete predictions may break a coverage tie. They are not
   // registered identities. Never compare them with missing predictions.
@@ -225,8 +235,12 @@ export function residualPackChoice(head,inspected,missingIds) {
   for(const other of inspected.slice(1)){
     const p=other.preview;
     const hash=p.torrentHash?.toLowerCase();
-    if(!hash || hashes.has(hash) || p.activeEpisodeIds?.length ||
-       p.episodeIds.length!==count || !p.episodeIds.every(id=>target.has(id)) ||
+    const partial=p.activeEpisodeIds?.length>0;
+    if(partial && (p.activeEpisodeIds.length!==claimed.size || new Set(p.activeEpisodeIds).size!==claimed.size ||
+        !p.activeEpisodeIds.every(id=>claimed.has(id))))return head;
+    const expected=partial?a.episodeIds:b.episodeIds;
+    if(!hash || hashes.has(hash) || p.episodeIds.length!==expected.length ||
+       !p.episodeIds.every(id=>target.has(id) && expected.includes(id)) ||
        comparePacks(old,other) || compareReleases(old.candidate,other.candidate) ||
        compareReleases(old.candidate,other.candidate,{preferSeasonPack:true}))return head;
     hashes.add(hash);
@@ -234,8 +248,11 @@ export function residualPackChoice(head,inspected,missingIds) {
 
   const sizes=new Map();
   let disclosure,pattern,companions;
-  for(const {candidate,preview:p,packGroup,missed} of inspected){
+  for(const {candidate,preview:p,packGroup,missed,untrimmed} of inspected){
     const members=p.mappingFiles??p.files;
+    const repeatedPartial=repeated && p.activeEpisodeIds?.length;
+    if(repeatedPartial && (untrimmed?.files?.length!==count ||
+        untrimmed.correspondence?.files?.length!==count))return head;
     const subs=p.subtitles??[];
     if(!Number.isSafeInteger(candidate.size) || candidate.size<1 ||
        packGroup || missed || p.completeSeason || p.bonusFiles?.length || p.unsentReplacements?.length ||
@@ -243,9 +260,7 @@ export function residualPackChoice(head,inspected,missingIds) {
        packGrade(p)!==2 || p.identityTitle!==a.identityTitle || !hasSeriesBasenames(p) ||
        members.length!==count || subs.length>count*2 || p.files.length!==p.episodeIds.length ||
        p.correspondence?.files?.length!==p.files.length ||
-       (predicted && !p.files.every(file=>p.correspondence.files.some(row=>
-         row.name===file.name && row.size===file.size && row.state==='filename_prediction' &&
-         row.basis==='shoko_filename_prediction' && row.registration==='unknown' && row.reason==='no_advertised_checksum'))) ||
+       (predicted && !p.files.every(file=>predictedMember(p,file))) ||
        p.correspondence.files.some(row=>row.state!==(predicted?'filename_prediction':'unknown') || row.reason &&
          !['no_advertised_checksum','registry_no_row'].includes(row.reason)) ||
        candidate.seeders!==old.candidate.seeders || candidate.size!==old.candidate.size)return head;
@@ -270,15 +285,23 @@ export function residualPackChoice(head,inspected,missingIds) {
       const shape=JSON.stringify(roles.sort().map(([role])=>role));
       if((companions??=shape)!==shape)return head;
       const retained=p.files.find(row=>row.name===file.name&&row.size===file.size);
-      if(!retained)continue;
-      const id=retained.episodeIds?.[0];
+      // Repeated partials must also agree on files removed by the claim
+      // filter. Never infer the skipped episode from its displayed number.
+      let member=retained;
+      if(repeatedPartial){
+        member=untrimmed.files.find(row=>row.name===file.name && row.size===file.size);
+        if(!member || !predictedMember(untrimmed,file))return head;
+        if(retained && retained.episodeIds?.[0]!==member.episodeIds?.[0])return head;
+      }
+      if(!member)continue;
+      const id=member.episodeIds?.[0];
       const signature=JSON.stringify([match[2],file.size,roles]);
-      if(retained.episodeIds?.length!==1 || seen.has(id) || !p.episodeIds.includes(id) ||
+      if(member.episodeIds?.length!==1 || seen.has(id) || !(retained?p.episodeIds.includes(id):claimed.has(id)) ||
          (sizes.has(id)&&sizes.get(id)!==signature))return head;
       seen.add(id);
       sizes.set(id,signature);
     }
-    if(seen.size!==p.files.length || paired.size!==subs.length)return head;
+    if(seen.size!==(repeated?count:p.files.length) || paired.size!==subs.length)return head;
   }
   return next;
 }

@@ -67,12 +67,18 @@ for(const prediction of [false,true])for(const extra of [false,true])for(const s
  });
 }
 
-for(const scenario of ['covered','gone','five','unseen','tail','tail short','predicted prefix','prefix mismatch','prefix tail','prefix drift','tail partial','bad tail','prior subset','partial','last subtitle','last title','last peers','late proof','all proved']){
+for(const scenario of ['covered','gone','five','unseen','tail','tail short','mirror before','mirror after','mirror scope','mirror unknown','mirror subtitle','mirror only','predicted prefix','prefix mismatch','prefix tail','prefix drift','tail partial','bad tail','prior subset','partial','last subtitle','last title','last peers','late proof','all proved']){
  test('bounded residual choice with several equivalent offers: '+scenario,async t=>{
   const prefix=scenario.includes('prefix');
+  const mirror=scenario.startsWith('mirror');
   const prior=scenario.startsWith('tail')||scenario==='prefix tail'?'Z':'B';
   const items=[pack('A',4),pack(prior,1),pack('C',7),pack('D',7)];
-  if(scenario!=='tail short')items.push(pack('E',7));
+  if(mirror){
+    const duplicate=scenario==='mirror before'?2:3;
+    items[duplicate]=pack(items[duplicate].guid,scenario==='mirror scope'?5:4);
+    if(scenario==='mirror subtitle')items[duplicate].names=items[duplicate].names.map(n=>n.replace('04.en.ass','04.fr.ass'));
+    if(scenario==='mirror only')items[2]=pack('C',4);
+  }else if(scenario!=='tail short')items.push(pack('E',7));
   if(scenario==='bad tail')items.at(-1).names=items.at(-1).names.map(name=>name.replace(' - 12',' - 12.5'));
   if(prefix || ['five','unseen'].includes(scenario))items.push(pack('F',7));
   if(scenario==='prefix drift')items.at(-1).names=items.at(-1).names.map(n=>n.replace('.en.ass','.fr.ass'));
@@ -84,7 +90,7 @@ for(const scenario of ['covered','gone','five','unseen','tail','tail short','pre
   if(scenario==='last peers')last.seeders=9;
   let first=true;
   const f=await fixture(t,{native:true,completed:true,requested:Array.from({length:12},(_,i)=>i+1),
-    episodes:12,items,prediction:prefix && (name=>scenario==='prefix mismatch' && name.includes('CloudF')?{status:204}:true),
+    episodes:12,items,prediction:mirror?scenario!=='mirror unknown':prefix && (name=>scenario==='prefix mismatch' && name.includes('CloudF')?{status:204}:true),
     inspectCorrespondence:createAniDbCorrespondence({fetchImpl:()=>{throw Error('offline');}}),
     visibleCandidate:c=>first?c.guid===prior:
       !['gone','five'].includes(scenario)||c.guid!=='B'});
@@ -104,8 +110,8 @@ for(const scenario of ['covered','gone','five','unseen','tail','tail short','pre
   if(scenario==='all proved')for(let id=1007;id<=1012;id++)f.available.add(id);
   for(let i=0;i<2;i++){await f.runStart(2);f.reopen()}
   if(scenario==='all proved')return assert.deepEqual(f.started,[prior]);
-  const keep=scenario.startsWith('last ')||['unseen','bad tail','prior subset','prefix mismatch','prefix drift'].includes(scenario);
-  assert.deepEqual(f.started,[prior,keep?'A':'C']);
+  const keep=scenario.startsWith('last ')||['unseen','bad tail','prior subset','prefix mismatch','prefix drift','mirror scope','mirror unknown','mirror subtitle','mirror only'].includes(scenario);
+  assert.deepEqual(f.started,[prior,keep?'A':scenario==='mirror before'?'D':'C']);
   const targets=Array.from({length:keep?3:6},(_,i)=>i+7).filter(n=>!f.available.has(1000+n));
   assert.deepEqual(f.startPriorities[1].filter(file=>file.priority>0).map(file=>file.name.split(' - ')[1]).sort(),
     targets.flatMap(n=>['.mkv','.en.ass'].map(ext=>String(n).padStart(2,'0')+ext)).sort());
@@ -155,5 +161,31 @@ for(const length of [6,14,50,51])for(const drift of ['same','missing','uncertain
    if(drift==='size')tail.files[0].size++;
    const choice=residualPackChoice(old,offers,[7,8,9,10,11,12]);
    assert.equal(choice.candidate.guid,drift==='same'&&length<=50?'B0':'A');
+ });
+}
+
+for(const drift of ['none','claimed','bytes','sidecar','evidence','id','partial','window','hash']){
+ test('repeated partial requires the same omitted evidence '+drift,()=>{
+   const a=remainder('A',4,[4,5,6]),b=remainder('B',4,[4,5,6]),c=remainder('C',7);
+   for(const item of [a,b,c]){
+     const p=item.preview;
+     p.shokoPreview='exact';
+     item.untrimmed=remainder(item.candidate.guid,item===c?7:4).preview;
+     for(const source of [p,item.untrimmed])for(const row of source.correspondence.files)
+       Object.assign(row,{state:'filename_prediction',basis:'shoko_filename_prediction',registration:'unknown'});
+   }
+   if(drift==='claimed')b.preview.activeEpisodeIds[0]=1;
+   if(drift==='bytes'){
+     for(const rows of [b.untrimmed.files,b.untrimmed.correspondence.files,b.preview.mappingFiles]){
+       rows[0].size++;rows[1].size--;
+     }
+   }
+   if(drift==='sidecar')b.preview.subtitles[0].size++;
+   if(drift==='evidence')b.untrimmed.correspondence.files[1].state='unknown';
+   if(drift==='id')[b.untrimmed.files[0].episodeIds,b.untrimmed.files[1].episodeIds]=[[5],[4]];
+   if(drift==='partial')b.preview.episodeIds[0]=10;
+   if(drift==='hash')b.preview.torrentHash=a.preview.torrentHash;
+   const winner=residualPackChoice(a,[a,b,c],[7,8,9,10,11,12],drift!=='window');
+   assert.equal(winner.candidate.guid,drift==='none'?'C':'A');
  });
 }

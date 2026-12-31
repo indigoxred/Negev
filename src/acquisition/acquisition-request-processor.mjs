@@ -890,6 +890,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           preview.seasonPartition || preview.bonusFiles?.length || preview.shokoPreviewConflict)) continue;
       const earlier = historyHash && preview.torrentHash!==historyHash;
       if (earlier && (!inspectCandidateTargets || preview.torrentHash!==earlierRecord?.hash || readHistory(true)?.stamp!==earlierRecord.stamp)) continue;
+      const untrimmed = preview;
       const originalFiles = preview.files;
       // A preview can include old episodes to establish file numbering.
       // Outside the saved consent, only entirely separate files can be omitted.
@@ -1041,7 +1042,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         }
       }
       if (!pinned && !control?.preference && !candidateGroup && !recovery && !resumingReservation) {
-        if (!earlier) inspected.push({candidate,preview,index});
+        if (!earlier) inspected.push({candidate,preview,index,untrimmed});
         if(requireReleasePolicy && preferRegisteredCorrespondence && !boundChoices.size && comparableHash(candidate) &&
             candidate.infoHash===preview.torrentHash?.toLowerCase())inspectedHashes.add(candidate.infoHash);
       }
@@ -1239,7 +1240,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }else if(stableAuto && preferSeasonPack && fallbackPhase && !transientFailure && !groupWait &&
           !request.monitorFuture && found.releaseState==='completed' && !found.remainingWindow &&
           !candidateWindow?.length && (originalWindow || accountedWindow || predictedWindow)){
-        const choice=residualPackChoice(selected,inspected,missingIds);
+        const completeTurn = !start && !recheck && inspected.length+coveredOffers===ordered.length;
+        const choice=residualPackChoice(selected,inspected,missingIds,completeTurn);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }
     }
