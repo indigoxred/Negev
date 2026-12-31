@@ -437,3 +437,125 @@ test('a first Start pin follows the current registry row without extra reads', a
   }
   assert.equal(reads,5);
 });
+
+for (const change of ['same', 'different', 'restore', 'outage', 'expired', 'other size', 'other episode', 'other series', 'ambiguous']) {
+  test('pack registration at first Start follows a later CRC nomination: ' + change, async () => {
+    let at = 10, reads = 0, current, rows = [row];
+    const read = createAniDbCorrespondence({now: () => at, fetchImpl: async () => {
+      reads++;
+      return rows ? Response.json(rows) : new Response(null, {status:503});
+    }});
+    const selected = {...file, registeredEd2k:row.ed2k.toUpperCase()};
+    const pack = {...input, checkRegistration:true, retainVeto:check => { current = check; },
+      files:[{...selected,name:'Other [11223344].mkv',episodeIds:[1002]},selected]};
+    await read(pack);
+    assert.equal(current(),false);
+    const refresh = () => read.readRegisteredIdentity({file, anidbId:42, fresh:true,
+      verify:async () => ({state:'held'})});
+    const alternative = {...row,ed2k:'B'.repeat(32)};
+    if (change === 'other size') alternative.size++;
+    if (change === 'other episode') alternative.anidb_episode_id++;
+    if (change === 'other series') alternative.anidb_id++;
+    rows = change === 'same' ? [row] : change === 'ambiguous' ? [row,alternative] : [alternative];
+    await refresh();
+    if (change === 'restore' || change === 'outage') {
+      assert.equal(current(),true);
+      rows = change === 'restore' ? [row] : null;
+      await refresh();
+    }
+    if (change === 'expired') at += 6 * 3600000;
+    const count = reads;
+    assert.equal(current(),change === 'different' || change === 'outage');
+    assert.equal(reads,count);
+    if (change === 'different' || change === 'outage')
+      assert.equal((await read(pack)).state,'contradicted');
+  });
+}
+
+for (const mode of ['outage before expiry','outage at expiry','empty after expiry','restored','duplicate','different CRC']) {
+  test('a failed pack refresh cannot renew or suppress a digest veto: ' + mode, async () => {
+    const ttl = 6 * 3600_000;
+    let at = 1000, calls = 0, veto, rows = [row];
+    const read = createAniDbCorrespondence({ now:()=>at, fetchImpl:async () => {
+      calls++;
+      return rows === null ? new Response(null,{status:503}) : Response.json(rows);
+    }});
+    const selected = {...file,registeredEd2k:row.ed2k.toUpperCase()};
+    const pack = {...input,checkRegistration:true,retainVeto:f=>{veto=f},
+      files:[selected,{...selected,name:'Example - 02.mkv',episodeIds:[1002]}]};
+    const refresh = () => read.readRegisteredIdentity({file,anidbId:42,fresh:true,verify:async()=>({state:'held'})});
+    await read(pack);
+    rows = [{...row,ed2k:'A'.repeat(32),...(mode==='different CRC'?{crc32:'00000000'}:{})}];
+    await refresh();
+    assert.equal(veto(),mode!=='different CRC');
+    at += ttl + (mode==='outage at expiry'?0:mode==='empty after expiry'?1:-1);
+    rows = mode==='restored'?[row]:mode==='duplicate'?[row,row]:mode==='empty after expiry'?[]:null;
+    await refresh();
+    const expected = mode==='outage before expiry'||mode==='duplicate';
+    const before = calls;
+    assert.equal(veto(),expected);
+    assert.equal(calls,before);
+    at += 2;
+    assert.equal(veto(),false);
+    assert.equal(calls,before);
+    assert.notEqual((await read(pack)).state,'contradicted');
+  });
+}
+
+for (const mode of ['changed','corrected','revoked','other series','unselected','unpinned']) {
+  test('selected extras share registration vetoes only: ' + mode, async () => {
+    let conflict, revoked, checks = 0;
+    const extra = { ...file, anidbId:42, registeredEd2k:row.ed2k.toUpperCase() };
+    const saved = mode === 'other series' ? {...extra, anidbId:43} :
+      mode === 'unpinned' ? {...extra, registeredEd2k:undefined} : extra;
+    const planned = { ...input, anidbId:41, files:[{...file,name:'Other.mkv'}],
+      checkRegistration:true, selectedBonuses:mode === 'unselected' ? [] : [saved],
+      retainVeto:check => {conflict = check;}, retainRevocation:check => {revoked = check;} };
+    let changed = true;
+    const reader = createAniDbCorrespondence({fetchImpl:async () => {
+      checks++;
+      return Response.json([{...row, ed2k:changed && mode !== 'revoked' ? 'B'.repeat(32) : row.ed2k}]);
+    }});
+    const observe = () => reader.readRegisteredIdentity({anidbId:42, file, fresh:true, verify:async () =>
+      mode === 'revoked' ? {state:'rejected',reason:'wrong_identity'} : {state:'held'}});
+    const result = await reader(planned);
+    assert.equal(result.files.length,1);
+    assert.equal(checks,0);
+    await observe();
+    if (mode === 'corrected') {
+      assert.equal(conflict(),true);
+      changed = false;
+      await observe();
+    }
+    assert.equal(Boolean(conflict?.()),mode === 'changed');
+    assert.equal(Boolean(revoked?.()),mode === 'revoked');
+    assert.equal((await reader(planned)).state === 'contradicted',mode === 'changed');
+    assert.equal(checks,mode === 'corrected' ? 2 : 1);
+  });
+}
+
+for (const mode of ['matching owner','opposing owner','excluded','other bytes','other size','later correction']) {
+  test('a prior digest observation is scoped to a selected extra: '+mode,async()=>{
+    let veto, calls=0, owner=mode==='matching owner'?42:41;
+    const reader=createAniDbCorrespondence({
+      readPreviouslyVerified:async ({torrentHash})=>torrentHash.startsWith('b')?{size:file.size,ed2k:row.ed2k}:null,
+      fetchImpl:async()=>{calls++;return Response.json([{...row,anidb_id:owner}])}
+    });
+    const extra={...file,anidbId:42,size:mode==='other size'?1001:file.size,
+      registeredEd2k:mode==='other bytes'?'F'.repeat(32):row.ed2k.toUpperCase()};
+    const start={...input,anidbId:41,files:[{...file,name:'Main.mkv'}],checkRegistration:true,
+      selectedBonuses:mode==='excluded'?[]:[extra],retainVeto:f=>{veto=f}};
+    assert.equal((await reader(start)).files.length,1);
+    const observe=()=>reader({...input,torrentHash:'b'.repeat(40),anidbId:owner,freshPrior:true});
+    await observe();
+    if(mode==='later correction'){
+      assert.equal(veto(),true);
+      owner=42;
+      await observe();
+    }
+    const expected=mode==='opposing owner';
+    assert.equal(Boolean(veto?.()),expected);
+    assert.equal((await reader(start)).state==='contradicted',expected);
+    assert.equal(calls,mode==='later correction'?2:1);
+  });
+}
