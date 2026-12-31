@@ -2310,3 +2310,23 @@ for(const closed of [false,true])test('a finished watch can skip a confirmed own
  await process({requestId:4});
  assert.deepEqual(reads,closed?[[true,false,false]]:[[undefined,undefined,undefined]]);
 });
+
+test('focused watch memo checks current owner only for an exact earlier target',async()=>{
+  let owner=42,seen;
+  const process=createAcquisitionRequestProcessor({
+    readRequest:()=>({...request,title:'Example',monitorFuture:true,watchClosed:false}),
+    requireReleasePolicy:true,adaptive:true,
+    readPublicCoverage:async()=>({availableEpisodeIds:[1001],verifiedTargets:1,targetCount:2}),
+    discoveryScope:(_,ids,ms,stamp)=>({owned:ids.filter(id=>id===1001),...(stamp?{completedOwner:owner}:{})}),
+    discoverCandidates:async()=>({state:'candidates',requestId:4,anidbId:42,releaseState:'airing',
+      focusedWatchTarget:1002,items:[{...candidate(1),title:'Example S01E01 [2026] 1080p',seeders:10}]}),
+    releaseQueries:async()=>[],readRelatedTitles:async()=>({state:'related_titles',anidbId:42,items:[]}),
+    previewCandidate:async({watchSingle:w})=>{
+      seen=[w?.round,w?.target,w?.owner(1001),w?.owner(1002)];
+      owner=undefined;
+      seen.push(w?.owner(1001));
+      return {state:'held',reason:'ambiguous_or_unrequested_video'};
+    },loadDetail:async()=>detail,submitCandidate:async()=>assert.fail()});
+  await process({requestId:4,candidateRound:9});
+  assert.deepEqual(seen,[9,1002,42,undefined,undefined]);
+});

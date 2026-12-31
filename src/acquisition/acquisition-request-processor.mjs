@@ -796,6 +796,17 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         preview = await previewCandidate({ requestId, candidate, offlineCache,
           ...(historyHash ? {refreshVerifiedHash:historyHash,refreshPeerHash:earlierRecord?.hash} : {}),
           ...(correction?{registeredEpisodeIds:[correction.episodeId]}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),
+          // A watch hint can only avoid repeating a previously inspected
+          // covered single on the next focused pass. Never bypass a new target.
+          ...(scope && request.monitorFuture && !request.watchClosed && !request.linkedExtraWork &&
+            found.focusedWatchTarget && missingIds.length===1 && missingIds[0]===found.focusedWatchTarget &&
+            Number.isSafeInteger(candidateRound) && candidateRound>=0 && titleContext &&
+            !pinned && !recovery && !candidateGroup && !expiredFallback && !correction &&
+            !candidate.targetedEpisode && !control?.preference ? {
+            watchSingle:{round:candidateRound,target:found.focusedWatchTarget,
+              owner:id=>exactAvailable.has(id) && !missingIds.includes(id)
+                ? discoveryScope(requestId,[id],now(),true).completedOwner : undefined}
+          } : {}),
           // A caption can lack a single-episode hint. The exact descriptor,
           // not the search phase, determines whether a single memo applies.
           ...(scope && (missingIds.length<request.episodeIds.length || fallbackPhase && hasSingleEpisodeHint(candidate)) &&

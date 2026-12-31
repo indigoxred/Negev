@@ -1167,3 +1167,25 @@ test('continuation never spills more than 800 additional digests or promotes ove
  assert.equal(first.remainingWindow.length,801);
  assert.equal(new Set(first.remainingWindow).size,801);
 });
+
+test('the owned single memo is limited to a focused complete watch search',async()=>{
+  const current={...request,title:detail.title,monitorFuture:true,episodeIds:[1001,1002]};
+  const tv={...detail,format:'TV Series',total:2,episodes:[...detail.episodes,
+    {id:1002,number:2,type:'Episode',title:'Second'}]};
+  for(const [round,count,interrupted,closed,expected] of [
+    [6,1,false,false,1002],[7,1,false,false,undefined],[8,1,false,false,1002],
+    [9,51,false,false,undefined],[9,1,true,false,undefined],[9,1,false,true,undefined]
+  ]){
+    let queries=0;
+    const discover=createRequestCandidateDiscovery({
+      readRequest:()=>({...current,watchClosed:closed}),loadDetail:async()=>tv,
+      releaseQueries:async()=>['Alias Anime'],pause:async()=>{},
+      searchReleases:async({query})=>interrupted && !queries++?{state:'held',reason:'provider_unavailable'}:
+        {state:'candidates',items:Array.from({length:Math.min(count,17)},(_,i)=>({
+          indexerId:1,guid:(count>50?query:'old')+i,title:'Canonical Anime S01E01 [2026] 1080p',seeders:10,evidence:'unverified'}))}
+    });
+    const result=await discover({requestId:12,candidateRound:round,coveredEpisodeIds:[1001],searchTargetEpisodeId:1002});
+    assert.equal(result.state,'candidates',JSON.stringify({round,count,interrupted,reason:result.reason}));
+    assert.equal(result.focusedWatchTarget,expected,JSON.stringify([round,count,interrupted,closed]));
+  }
+});
