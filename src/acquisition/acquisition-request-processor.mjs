@@ -491,6 +491,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       [`${item.indexerId}:${item.guid}`, item])).values()].sort((a, b) => {
       if(requireReleasePolicy){
         if(!pinned&&control?.preference&&found.releaseState==='airing'&&
+          // The same peer floor applies before a wait exists and when it expires.
+          (control.preference.strict || compareReleaseRecognitionTier(a,b)===0) &&
           assessRelease(a).healthyPeers===assessRelease(b).healthyPeers&&
           publicRelease(a).resolution===publicRelease(b).resolution&&
           a.targetedEpisode===b.targetedEpisode){

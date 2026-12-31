@@ -102,3 +102,21 @@ test('updated supply respects another inspected fallback at '+otherPeers+' peers
  if(!ready)assert.equal(result.retryAtMs,first.retryAtMs);
  assert.deepEqual(submitted.map(s=>s.candidate.guid),ready?['preferred']:[]);
 }));
+
+for(const [fallback,preferred,expect] of [[5,3,'other'],[9,4,'other'],[10,5,'other'],[24,9,'other'],
+ [4,3,'preferred'],[9,5,'preferred'],[24,10,'preferred']])
+for(const initial of [true,false])
+test('soft group at '+(initial?'first inspection':'deadline')+' respects peers '+fallback+'/'+preferred,
+ ()=>fixture(async({make,setClock,setPeers,prefer,submitted})=>{
+   setPeers(fallback);
+   if(initial)prefer({seeders:preferred});
+   const first=await make()({requestId:1});
+   if(!initial || expect==='other'){
+     assert.equal(first.reason,'preferred_group_wait');
+     assert.equal(submitted.length,0);
+     setClock(first.retryAtMs);
+     prefer({seeders:preferred});
+     await make()({requestId:1});
+   }
+   assert.deepEqual(submitted.map(row=>row.candidate.guid),[expect]);
+ }));
