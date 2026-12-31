@@ -203,11 +203,11 @@ export function recognitionOpportunity(first,second,registered) {
     Number.isSafeInteger(second.size) && second.size>0 && second.size<=first.size*1.01;
 }
 
-// Compare the trimmed head with one or two fully inspected alternatives.
+// Compare only the bounded inspected set, never an unvisited alternative.
 // Each alternative must cover the entire remainder, with the same evidence.
 // An existing claim excludes a file from this decision, never proves it.
 export function residualPackChoice(head,inspected,missingIds) {
-  if(![2,3].includes(inspected.length) || inspected[0].candidate!==head.candidate || head.missed)return head;
+  if(![2,3,4,5].includes(inspected.length) || inspected[0].candidate!==head.candidate || head.missed)return head;
   const [old,next]=inspected;
   const a=old.preview,b=next.preview;
   const count=b.episodeIds.length;
