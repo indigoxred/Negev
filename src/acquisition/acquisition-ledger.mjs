@@ -1101,6 +1101,8 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         WHERE a.request_id=? AND a.anidb_id=? AND a.status='torrent_observed'
           AND a.expected_hash=? AND a.torrent_hash=?
           AND n.observed_ms<=? AND p.presentation='exact' AND p.verified_ms BETWEEN n.observed_ms AND ?
+          AND (SELECT count(*) FROM file_availability_proofs WHERE anidb_id=c.anidb_id AND episode_id=c.episode_id)=1
+          AND (SELECT count(*) FROM shoko_inventory_pairs WHERE file_id=p.file_id)=1
           AND (SELECT count(*) FROM acquisition_file_plans WHERE attempt_id=a.id)=1 LIMIT 2`)
         .all(requestId,anidbId,hash,hash,ms,ms);
       if(rows.length!==1)return null;

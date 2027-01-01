@@ -830,7 +830,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
              !pinned && !recovery && !candidateGroup && !expiredFallback &&
              (!request.monitorFuture || request.watchClosed===true) && !request.linkedExtraWork ? {
             isOwnedSingle:id=>!missingIds.includes(id) && discoveryScope(requestId,[id],now()).owned.includes(id),
-            ...(!request.monitorFuture && !correction && !control?.preference && titleContext && exactAvailable.size ? {
+            ...(!request.monitorFuture && !correction && !candidate.targetedEpisode && !control?.preference && titleContext && exactAvailable.size ? {
               completedSingleOwner:id=>exactAvailable.has(id) && !missingIds.includes(id)
                 ? discoveryScope(requestId,[id],now(),true).completedOwner : undefined
             } : {})

@@ -159,7 +159,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     // This separate namespace only records a verified descriptor match.
     // The caller must re-establish current completion and coverage on every hit.
     completedDescriptor({request,candidate,prepared,numbering,prior}){
-      if(!candidate.infoHash)return false;
+      if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(candidate.infoHash))return false;
       const {attemptId,episodeId,name,size}=prior;
       const key=singleKey(request,candidate,candidate.infoHash,null,
         JSON.stringify(['completed',numbering,attemptId,episodeId,name,size]));
