@@ -25,7 +25,7 @@ const heldAfter = heldReporter('acquisition/request-candidate-discovery');
 // This joins a saved exact request to a current Shoko title before searching.
 // Neither a title nor a Prowlarr hit proves the release's AniDB file identity.
 export function createRequestCandidateDiscovery({ readRequest, loadDetail, readEpisode,
-  searchReleases, readRelatedTitles, takeFeedCandidates, readSubscription, releaseQueries = async () => [], recordDecision,
+  searchReleases, readRelatedTitles, takeFeedCandidates, readSubscription, releaseQueries = async () => [], recordDecision, readCandidateCheck,
   now = Date.now,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   if (typeof readRequest !== 'function' || typeof loadDetail !== 'function' ||
@@ -390,7 +390,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let watchMatch,watchLead,viableWatchHint;
+    let watchMatch,viableWatchHint;
+    const watchLeads=[];
     if(!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
         !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
         releaseState==='airing' && searchLimit===25 && ['Web','TV','TV Series'].includes(detail.format) &&
@@ -498,7 +499,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (index > 0) await pause(1_000);
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
-                ...(!queryTarget && watchMatch && !watchLead ? {watchMatch} : {}),
+                ...(!queryTarget && watchMatch && !watchLeads.length ? {watchMatch} : {}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
                 ...(preference?.strict?{subscription:preference}:{}),
@@ -559,9 +560,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         refinedKeys.add(`${item.indexerId}:${item.guid}`);
       }
       for(const item of rows){const key=listingKey(item);rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
-      if(!queryTarget && watchMatch && !watchLead && result.watchLead?.proxyUrl &&
-          result.watchLead.evidence==='unverified' && rows.length===searchLimit &&
-          watchMatch(result.watchLead))watchLead={...result.watchLead,sourceQuery:query,targetedEpisode:true};
+      if(!queryTarget && watchMatch && !watchLeads.length && rows.length===searchLimit &&
+          Array.isArray(result.watchLeads)){
+        for(const lead of result.watchLeads.slice(0,3)){
+          if(lead?.proxyUrl && lead.evidence==='unverified' && watchMatch(lead))
+            watchLeads.push({...lead,sourceQuery:query,targetedEpisode:true});
+        }
+      }
       const reusable=completeKey && result.underLimit===true && result.items.length>0 && result.items.length<searchLimit;
       if(!cached && !joined)queryCache.set(manualKey && (result.manualCut || result.items.length>=searchLimit) ? manualKey : reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
         filmRequest:defaultMovieSearch ? requestId : null,
@@ -798,13 +803,32 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // Fill a spare slot only after rotation. Never displace an existing
     // candidate or open another page, even on a cached broad response.
-    if(watchLead && !failedQueries.length && items.length<50 &&
-        !rawKeys.has(listingKey(watchLead)) && !buckets.some(rows=>rows.some(item=>
-          (item.targetedEpisode && viableWatchHint(item)) || (item.infoHash && item.infoHash===watchLead.infoHash)))){
-      bestByCandidate.set(listingKey(watchLead),watchLead);
-      items.push(watchLead);
-      rawKeys.add(listingKey(watchLead));
-      matchingKeys.add(listingKey(watchLead));
+    if(watchLeads.length && !failedQueries.length && items.length<50){
+      // Only a current, exact negative predating this response can move
+      // the spare nomination. Never remove a regular result or reuse a grant.
+      const refuted=candidate=>{
+        const prior=readCandidateCheck?.({request,candidate,beforeMs:oldestQueryMs});
+        return prior?.state==='held' && prior.reason==='shoko_preview_wrong_identity';
+      };
+      const rivals=buckets.flat().filter(item=>item.targetedEpisode && viableWatchHint(item));
+      if(!rivals.length || (rivals.length===1 && watchMatch(rivals[0]) && refuted(rivals[0]))){
+        const distinct=item=>!rawKeys.has(listingKey(item)) &&
+          !buckets.some(rows=>rows.some(other=>other.infoHash && other.infoHash===item.infoHash));
+        const first=watchLeads[0];
+        let lead;
+        if(distinct(first)){
+          if(!rivals.length)lead=first;
+          if(rivals.length || watchLeads.length>1)
+            lead=watchLeads.find(item=>distinct(item) && !refuted(item)) ?? lead;
+        }
+        if(lead){
+          const key=listingKey(lead);
+          bestByCandidate.set(key,lead);
+          items.push(lead);
+          rawKeys.add(key);
+          matchingKeys.add(key);
+        }
+      }
     }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
     // ties in place so different ranks keep their original positions.
