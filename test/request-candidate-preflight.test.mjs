@@ -1878,3 +1878,18 @@ for(const [label,reason,english] of [
   if(includeFileListing&&reason)assert.ok(result.inspectedFiles?.length);
  }
 });
+
+test('a corrective preflight excludes unrelated opaque descriptors before identity work',async()=>{
+  let probes=0,predictions=0;
+  const check=correctionHash=>previewRequestCandidate({requestId:4,candidate,
+    readRequest:()=>request,loadDetail:async()=>detail,correctionHash,registeredEpisodeIds:[1001],
+    prepare:async()=>({...prepared,files:[{name:'Example - 01 [12345678].mkv',size:1000}]}),
+    offlineLookup:async()=>{predictions++;return {status:204}},
+    readRegisteredIdentity:async()=>{probes++;return 'A'.repeat(32)}});
+  assert.equal((await check('b'.repeat(40))).reason,'preflight_torrent_changed');
+  assert.deepEqual([probes,predictions],[0,0]);
+  const result=await check(prepared.expected.hash);
+  assert.equal(result.state,'preflight',JSON.stringify(result));
+  assert.equal(probes,1);
+  assert.equal(result.files[0].registeredEd2k,'A'.repeat(32));
+});

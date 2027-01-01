@@ -37,7 +37,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   today,
   readRelatedTitles, readStoryRelations,
   readVideoExtensions, onDescriptor, onTitleHold, onTitleInputs, skipDescriptor, offlineLookup, offlineCache, inspectCorrespondence, refreshVerifiedHash, readRegisteredIdentity,
-  coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, legacyAvailableEpisodeIds = [],
+  coveredFolderEpisodeIds = [], verifiedAvailableEpisodeIds = [], registeredEpisodeIds, correctionHash, legacyAvailableEpisodeIds = [],
   readBonusOwnership, allowRestrictedBonuses = false, packExtras, legacyCopy = false,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   maxFilenamePreviewMs = 30_000, prepare = prepareStoppedCandidate } = {}) {
@@ -190,6 +190,10 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
     if (prepared?.state === 'busy') return busy();
     return held(prepared?.reason ?? 'torrent_preflight_unavailable');
   }
+  // Only this digest can be submitted for an authorized correction. Reject
+  // unrelated opaque descriptors before any registration or prediction.
+  if(correctionHash !== undefined && prepared.expected?.hash?.toLowerCase()!==correctionHash)
+    return held('preflight_torrent_changed');
   // Diagnostics only. Parsed regular coordinates describe labels, never coverage.
   // 1 title gate, 2 planner, 3 pack label, 4 source, 5 year, 6 member stem,
   // 7 required exact prediction. Zero counts with >50 videos mean unsampled.

@@ -10,7 +10,8 @@ import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-wo
 import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { nativeRecoverySource } from '../src/web/user-server-config.mjs';
 
-test('signed recovery keeps all twelve claims while independently checking the live predecessor and successor',async t=>{
+for(const advertisedFirst of [false,true])test('signed recovery keeps all twelve claims with '+
+  (advertisedFirst?'an advertised replacement behind opaque offers':'an opaque replacement'),async t=>{
   const admin=generateKeyPairSync('ed25519'), witness=generateKeyPairSync('ed25519');
   const key=pair=>pair.publicKey.export({format:'jwk'}).x;
   const hash='a'.repeat(40), registeredEd2k='B'.repeat(32);
@@ -19,6 +20,9 @@ test('signed recovery keeps all twelve claims while independently checking the l
   const numbers=Array.from({length:12},(_,i)=>i+1), episodeIds=numbers.map(i=>1000+i);
   const name='Example S02E01 [ABCD1234].mkv';
   let registry=null, freshReads=0, failAt=0;
+  let advertised;
+  const crowd=Array.from({length:advertisedFirst?8:0},(_,i)=>({...release('other'+i,'[Team'+i+'] Example Season 2 - 01 [1080p]',[1],70),
+    names:['Example S02E01 [F012100'+i+'].mkv'],fileSize:200001000+i}));
   const x=await fixture(t,{native:true,completed:true,title:'Example Season 2',aliases:['Example Season 2'],
     episodes:12,requested:numbers,registered:false,prediction:false,readRegisteredIdentity:async({fresh})=>
       fresh && ++freshReads===failAt?null:registry,
@@ -31,8 +35,11 @@ test('signed recovery keeps all twelve claims while independently checking the l
         state:'ready',anidbId:42,kind:'series',title:'Example Season 2',monitorFuture:false,episodeIds}});
     },
     nativeRecovery:(root,now)=>({...nativeRecoverySource(root,JSON.stringify(pin),[102]),now}),
+    searchWith:async(_,rows)=>({state:'candidates',items:rows.map(r=>({...r,evidence:'unverified',
+      ...(r.guid==='correct'?{infoHash:advertised}:{})}))}),
     items:[{...release('original','Example Season 1 [1080p]',numbers),infoHash:hash},
-      {...release('correct','Example Season 2 - 01 [1080p]'),names:[name],fileSize:200000000}]});
+      {...release('correct','Example Season 2 - 01 [1080p]'),names:[name],fileSize:200000000},...crowd]});
+  if(advertisedFirst)advertised=x.records[1].metadata.hash;
   const db=new DatabaseSync(x.dbPath);
 
   x.cleanup(()=>db.close());
@@ -75,7 +82,7 @@ test('signed recovery keeps all twelve claims while independently checking the l
     let result,opts={};
     for(let i=0;i<4;i++){
       result=await x.run({...opts,fetchImpl});
-      if(!result.nextCandidateOffset)break;
+      if(result.state!=='held' || !result.nextCandidateOffset || result.reason==='replacement_scope_unverified' || result.reason==='target_busy')break;
       opts={candidateOffset:result.nextCandidateOffset,candidateFingerprint:result.nextCandidateFingerprint};
     }
     return result;
@@ -119,7 +126,9 @@ test('signed recovery keeps all twelve claims while independently checking the l
   assert.deepEqual(x.added,[]);
   retained();
   x.reopen();
+  const prior=x.inspected.length;
   const added=await run(x.qbitFetch);
+  assert.deepEqual(x.inspected.slice(prior),['correct']);
   assert.deepEqual(x.added,['correct'],JSON.stringify([added,x.previews]));
   retained();
   x.reopen();

@@ -1213,3 +1213,41 @@ test('episodic Web watches can reuse exact inspection evidence but never defer b
     assert.equal(result.items.length,1);
   }
 });
+
+test('only the current correction can surface a matching overflow hash before the fair cut',async()=>{
+  const hash='c'.repeat(40),other='d'.repeat(40);
+  const show={...detail,total:2,episodeCount:2,format:'TV Series',airDate:'2018-01-01',endDate:'2018-01-08',
+    episodes:[...detail.episodes,{id:1002,number:2,type:'Episode',title:'Second'}]};
+  let calls=0;
+  const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:[1001,1002]}),
+    loadDetail:async()=>show,pause:async()=>{},releaseQueries:()=>['Canonical Anime','Another Canonical Anime'],
+    searchReleases:async({includeRemaining})=>{
+      calls++;
+      assert.equal(includeRemaining,true);
+      const rows=Array.from({length:74},(_,i)=>({indexerId:3,guid:'key'+i,title:'Canonical Anime S01E01 [1080p]',
+        ...(i>=67 && i!==72?{infoHash:hash}:i===72?{infoHash:other}:{}),
+        size:200000000,seeders:i<50?70:10,evidence:'unverified'}));
+      return {state:'candidates',items:rows.slice(0,50),remainingItems:rows.slice(50)};
+    }});
+  const input={requestId:12,sweepTargets:[1001],searchTargetEpisodeId:1001};
+  const ordinary=await discover(input);
+  const after=calls;
+  assert.ok(after>0);
+  assert.equal(ordinary.items.length,50);
+  assert.ok(ordinary.items.every(row=>!row.infoHash));
+  const approved={...input,correction:{episodeId:1001,hash}};
+  const first=await discover({...approved,candidateWindow:ordinary.remainingWindow});
+  assert.equal(first.items.length,50);
+  assert.ok(first.items.slice(0,5).every(row=>row.infoHash===hash));
+  assert.ok(!first.items[5].infoHash);
+  const tail=await discover({...approved,candidateWindow:first.remainingWindow});
+  assert.equal(new Set([...first.items,...tail.items].map(row=>row.guid)).size,74);
+  assert.equal(tail.items.filter(row=>row.infoHash===hash).length,1);
+  const changed=await discover({...input,correction:{episodeId:1001,hash:other},candidateWindow:first.remainingWindow});
+  assert.equal(changed.items[0].infoHash,other);
+  for(const correction of [null,{episodeId:1002,hash},{episodeId:1001,hash:'bad'}]){
+    const current=await discover({...input,correction});
+    assert.deepEqual(current.items,ordinary.items);
+  }
+  assert.equal(calls,after);
+});
