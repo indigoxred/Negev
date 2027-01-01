@@ -318,8 +318,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       found={...found,items:[live]};
     }
+    let inspectedFeed=false;
     function exhausted(reason) {
       if(found.searchIncomplete)return incomplete();
+      if(inspectedFeed && reason==='no_safe_release')return incomplete();
       if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow};
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
@@ -811,6 +813,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       let preview;
       const candidateGroup = boundChoices.get(candidate) ?? anchorWithoutExtras;
       try {
+        if(found.claimFeedCandidate){
+          if(!found.claimFeedCandidate(candidate))return held('release_preflight_unavailable');
+          inspectedFeed=true;
+        }
         preview = await previewCandidate({ requestId, candidate, offlineCache,
           ...(historyHash ? {refreshVerifiedHash:historyHash,refreshPeerHash:earlierRecord?.hash} : {}),
           ...(correction?{registeredEpisodeIds:[correction.episodeId],correctionHash:correction.hash}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),

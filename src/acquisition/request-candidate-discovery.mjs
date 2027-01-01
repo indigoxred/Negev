@@ -246,8 +246,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // Disagreement is different from an unnumbered title. Fall back to
       // ordinary discovery without consuming the stored descriptor.
       const consistent=!seasons.size || (seasons.size===1 && seasons.has(feedSeason));
-      const hints=feedQuery && consistent ? takeFeedCandidates(requestId,relevant).filter(relevant) : [];
+      // Eight hints can outnumber the preview budget. Consume each only
+      // when the worker actually reaches it, in the worker's current order.
+      const claims=new Map();
+      const feedKey=item=>item.indexerId+':'+item.guid;
+      const select=(item,claim)=>{
+        if(!relevant(item))return false;
+        if(!claim)return true;
+        claims.set(feedKey(item),claim);
+        return 'defer';
+      };
+      const hints=feedQuery && consistent ? takeFeedCandidates(requestId,select).filter(relevant) : [];
       if(hints.length)return {state:'candidates',requestId,anidbId,exhaustive:false,releaseState,
+        ...(claims.size?{claimFeedCandidate:item=>claims.get(feedKey(item))?.(now())}:{}),
         items:hints.map(item=>({...item,targetedEpisode:true,targetEpisodeId:target.id,sourceQuery:feedQuery}))};
     }
     const targetByQuery = new Map();

@@ -596,22 +596,28 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     updateReleasePreference(id,revision,preference,nowMs=Date.now()) {
       return transact(()=>updateReleasePreference(db,id,revision,preference,nowMs));
     },
-    // Take a bounded batch once. A lost or unusable hint falls back to the
-    // regular scheduled search. No dispatch or ownership state lives here.
+    // By default take accepted hints now. Returning 'defer' lets discovery
+    // consume the exact hint at inspection, never as dispatch authority.
     takeFeedCandidates(requestId,nowMs,accept=()=>true) {
       if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='rss_release_wakes'").get())return [];
       return transact(()=>{
-        const rows=db.prepare(`SELECT w.rowid,w.indexer_id,w.guid_hash,w.title,w.candidate_json
+        const rows=db.prepare(`SELECT w.rowid,w.indexer_id,w.guid_hash,w.title,w.observed_ms,w.candidate_json
           FROM rss_release_wakes w JOIN requests r ON r.id=w.request_id
           WHERE r.id=? AND r.monitor_future=1 AND r.cancelled_ms IS NULL AND
           w.candidate_json IS NOT NULL AND w.observed_ms BETWEEN ? AND ?
           ORDER BY w.observed_ms DESC,w.rowid DESC LIMIT 8`).all(requestId,nowMs-3600000,nowMs);
-        const consume=db.prepare('UPDATE rss_release_wakes SET candidate_json=NULL WHERE rowid=?');
+        const consume=db.prepare(`UPDATE rss_release_wakes SET candidate_json=NULL WHERE rowid=?
+          AND request_id=? AND indexer_id=? AND guid_hash=? AND observed_ms=?
+          AND title=? AND candidate_json=? AND observed_ms BETWEEN ? AND ?
+          AND EXISTS (SELECT 1 FROM requests WHERE id=? AND monitor_future=1 AND cancelled_ms IS NULL)`);
         return rows.flatMap(row=>{
           const candidate={...JSON.parse(row.candidate_json),guid:'rss:'+row.guid_hash,indexerId:row.indexer_id,
             title:row.title,protocol:'torrent',evidence:'unverified'};
-          if(!accept(candidate))return [];
-          consume.run(row.rowid);
+          const claim=at=>Number.isSafeInteger(at) && at>=nowMs &&
+            consume.run(row.rowid,requestId,row.indexer_id,row.guid_hash,row.observed_ms,
+              row.title,row.candidate_json,at-3600000,at,requestId).changes===1;
+          const decision=accept(candidate,claim);
+          if(!decision || (decision!=='defer' && !claim(nowMs)))return [];
           return [candidate];
         });
       });
