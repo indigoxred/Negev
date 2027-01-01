@@ -390,7 +390,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let watchMatch,viableWatchHint,watchAlternate,watchAlternateKey;
+    let watchMatch,viableWatchHint,watchAlternate,watchAlternateKey,watchPair;
     const watchLeads=[];
     if(!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
         !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
@@ -841,6 +841,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           rawKeys.add(key);
           matchingKeys.add(key);
         }
+        // A second unverified hint can use a spare slot only after the
+        // leading offer proves to be a completed, already covered single.
+        if(!watchAlternate && items.length<50 && !pendingWatch){
+          const primary=rivals.length?bestByCandidate.get(listingKey(rivals[0])):lead;
+          const follower=rivals.length?first:watchLeads[1];
+          if(primary && items.includes(primary) && watchMatch(primary) &&
+             follower && distinct(follower) && !refuted(follower))
+            watchPair={primary,follower,key:cursorId(follower)};
+        }
       }
     }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
@@ -905,6 +914,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(watchPair?{watchPair}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),

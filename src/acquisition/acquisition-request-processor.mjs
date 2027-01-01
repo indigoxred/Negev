@@ -291,6 +291,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         candidateOffset=0;candidateFingerprint=null;
       }
     }
+    // Run both hints through the normal listing guards, but exclude the
+    // follower from ordering until the primary has been inspected.
+    const pair=found?.watchPair;
+    const follow=pair && request.monitorFuture && !pinned && !recovery && !correction && !control?.preference &&
+      !found.searchIncomplete && Array.isArray(found.items) && found.items.length<50 &&
+      found.items.includes(pair.primary) && missingIds.length===1 &&
+      discoveryScope && requireReleasePolicy && (found.focusedWatchTarget??found.broadWatchTarget)===missingIds[0] ? pair.follower:null;
+    if(follow)found={...found,items:[...found.items,follow],watchAlternate:follow,watchAlternateKey:pair.key};
     const incomplete = () => ({...held('release_search_incomplete'),
       ...(Number.isSafeInteger(found?.retryAtMs) && found.retryAtMs>now()
         ? {retryAtMs:Math.min(found.retryAtMs,now()+MAX_LISTING_RETRY_MS)} : {})});
@@ -461,6 +469,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         return state==='inspect';
       });
     }
+    const followerEligible=follow && safeTitles.includes(follow);
+    if(follow)safeTitles=safeTitles.filter(item=>item!==follow);
     if (safeTitles.length === 0) {
       if (anchorWithoutExtras && found.searchIncomplete === true) return incomplete();
       return recoverUnlistedPack() ?? { ...exhausted('no_safe_release'), nextCandidateOffset: 0 };
@@ -654,7 +664,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(sameTarget && saved[2]?.length===savedOrder.length)
       savedOrder.forEach((id,i)=>grades.set(id,Number(saved[2][i])||0));
     const order = savedSweep.slice();
-    const alternate=stableAuto && request.monitorFuture && requireReleasePolicy && !preferSeasonPack &&
+    let alternate=stableAuto && request.monitorFuture && requireReleasePolicy && !preferSeasonPack &&
       found.watchAlternate && currentById.get(candidateId(found.watchAlternate))===found.watchAlternate
       ? found.watchAlternate : null;
     const competing=item=>assessRelease(item).resolution>=assessRelease(alternate).resolution &&
@@ -971,7 +981,27 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // Current exact public proof makes this release unnecessary. Inspect
       // another candidate in the same bounded run so older episodes are not
       // delayed by a separate queue retry for each new-episode release.
-      if (preview.episodeIds.every((id) => exactAvailable.has(id))) {accountCovered(candidate,preview);continue;}
+      if (preview.episodeIds.every((id) => exactAvailable.has(id))) {
+        accountCovered(candidate,preview);
+        // This is current evidence of a different, owned episode, never a
+        // negative about this release or a positive about the next one.
+        if(followerEligible && candidate===pair.primary && stableAuto && !preview.cacheHit &&
+          preview===untrimmed && preview.episodeIds.length===1 && preview.files.length===1 &&
+          preview.totalBytes===preview.files[0]?.size && !preview.subtitles?.length &&
+          !preview.filesToExclude?.length && !preview.bonusFiles?.length && !preview.seasonPartition &&
+          preview.files[0]?.episodeIds?.length===1 && preview.files[0].episodeIds[0]===preview.episodeIds[0] &&
+          preview.shokoPreview==='exact' && !preview.shokoPreviewConflict && freshReads<maxPreflights &&
+          (!candidate.infoHash || candidate.infoHash===preview.torrentHash?.toLowerCase()) &&
+          (!follow.infoHash || follow.infoHash!==preview.torrentHash?.toLowerCase()) &&
+          discoveryScope(requestId,preview.episodeIds,now(),true)?.completedOwner){
+          const id=candidateId(follow);
+          alternate=follow;
+          currentById.set(id,follow);
+          ordered.splice(index+1,0,follow);
+          order.splice(index+1,0,id);
+        }
+        continue;
+      }
       let activeEpisodeIds = [];
       let resumingReservation = false;
       if (inspectCandidateTargets) {
