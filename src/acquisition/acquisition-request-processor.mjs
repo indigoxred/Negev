@@ -829,7 +829,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           ...(scope && (missingIds.length<request.episodeIds.length || fallbackPhase && hasSingleEpisodeHint(candidate)) &&
              !pinned && !recovery && !candidateGroup && !expiredFallback &&
              (!request.monitorFuture || request.watchClosed===true) && !request.linkedExtraWork ? {
-            isOwnedSingle:id=>!missingIds.includes(id) && discoveryScope(requestId,[id],now()).owned.includes(id)
+            isOwnedSingle:id=>!missingIds.includes(id) && discoveryScope(requestId,[id],now()).owned.includes(id),
+            ...(!request.monitorFuture && !correction && !control?.preference && titleContext && exactAvailable.size ? {
+              completedSingleOwner:id=>exactAvailable.has(id) && !missingIds.includes(id)
+                ? discoveryScope(requestId,[id],now(),true).completedOwner : undefined
+            } : {})
           } : {}),
           ...(pinned && pinned.preview.files?.length && pinned.preview.files.every(file => validRegisteredEd2k(file.registeredEd2k))
             ? { registeredEpisodeIds: pinned.preview.episodeIds } : {}),

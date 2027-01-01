@@ -765,7 +765,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle, watchSingle,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle, watchSingle, completedSingleOwner,
       offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, correctionHash, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -822,7 +822,15 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const key=watch ? JSON.stringify(['watch',watch.target,titleContext,stamp]) : stamp;
           if(prepared)numbering=key;
           const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:key,watch});
-          return id!==undefined && (Boolean(watch) || isOwnedSingle(id));
+          if(id!==undefined)return Boolean(watch) || isOwnedSingle(id);
+          // Never turn a historical plan into a positive preview. This shortcut
+          // needs the current descriptor even when a hash was advertised.
+          if(!prepared || !completedSingleOwner || !reusable || includeFileListing ||
+              !stableTitles || !matchesTitleContext?.() || generation!==candidateChecks.generation(request.anidbId) ||
+              (candidate.infoHash && candidate.infoHash!==prepared.expected?.hash))return false;
+          const prior=acquisitions.completedNativeSingle(requestId,request.anidbId,prepared,now());
+          return !!prior && request.episodeIds.includes(prior.episodeId) &&
+            completedSingleOwner(prior.episodeId)===prior.attemptId && durableIds(request.anidbId).has(prior.episodeId);
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),

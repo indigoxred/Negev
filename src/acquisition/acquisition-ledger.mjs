@@ -1087,6 +1087,29 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
     },
     // A saved plan alone is insufficient. Tie each previous publication
     // to its own current, authorized public proof and Shoko file.
+    completedNativeSingle(requestId,anidbId,prepared,ms){
+      const hash=prepared?.expected?.hash;
+      if(!validHash(hash) || prepared.files?.length!==1 || requestRow.get(requestId)?.status!=='held' ||
+          !hasTable('file_availability_proofs') || !hasTable('shoko_inventory_pairs'))return null;
+      const [file]=prepared.files;
+      // Plain episode keys exclude registry-bound plans. A claimed coordinate
+      // alone cannot substitute for the original completed single-file plan.
+      const rows=db.prepare(`SELECT a.id AS attemptId,c.episode_id AS episodeId
+        FROM acquisition_attempts a JOIN native_completions n ON n.attempt_id=a.id
+        JOIN acquisition_target_claims c ON c.attempt_id=a.id AND c.active=1 AND c.anidb_id=a.anidb_id
+        JOIN acquisition_file_plans f ON f.attempt_id=a.id AND f.episode_key=json_array(c.episode_id)
+        JOIN file_availability_proofs p ON p.anidb_id=c.anidb_id AND p.episode_id=c.episode_id
+        JOIN shoko_inventory_pairs i ON i.file_id=p.file_id AND i.anidb_id=p.anidb_id AND i.episode_id=p.episode_id
+        WHERE a.request_id=? AND a.anidb_id=? AND a.status='torrent_observed'
+          AND a.expected_hash=? AND a.torrent_hash=? AND f.file_name=? AND f.file_size=?
+          AND n.observed_ms<=? AND p.presentation='exact' AND p.verified_ms BETWEEN n.observed_ms AND ?
+          AND (SELECT count(*) FROM acquisition_file_plans WHERE attempt_id=a.id)=1 LIMIT 2`)
+        .all(requestId,anidbId,hash,hash,file.name,file.size,ms,ms);
+      if(rows.length!==1)return null;
+      const [row]=rows,id=row.attemptId;
+      return activeAttemptEpisodes.all(id).length===1 && !findRelease.get(id) && !findRejection.get(id) &&
+        !findRetirement.get(id) && !findPrestartMismatchRetirement.get(id) ? row : null;
+    },
     courHistory(requestId,anidbId,ids,libraries,ms){
       if(!libraries?.length||ids.length!==3)return [];
       const stmt=db.prepare(`SELECT f.file_name,p.library_id,p.file_id FROM acquisition_attempts a
