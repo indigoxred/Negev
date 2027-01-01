@@ -10,20 +10,26 @@ import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-wo
 import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { nativeRecoverySource } from '../src/web/user-server-config.mjs';
 
-for(const advertisedFirst of [false,true])test('signed recovery keeps all twelve claims with '+
-  (advertisedFirst?'an advertised replacement behind opaque offers':'an opaque replacement'),async t=>{
+for(const mode of ['opaque','advertised','ordinal'])test('signed recovery keeps all twelve claims with '+mode,async t=>{
+  const alternate=mode==='ordinal',advertisedFirst=mode==='advertised';
+  const title=alternate?'Pale Fortress (2026)':'Example Season 2';
+  const ordinal='northern castle 2nd season';
+  const label=alternate?'[Team] Northern Castle 2nd Season - 01 [1080p]':'Example Season 2 - 01 [1080p]';
+  let activeAlias=true;
   const admin=generateKeyPairSync('ed25519'), witness=generateKeyPairSync('ed25519');
   const key=pair=>pair.publicKey.export({format:'jwk'}).x;
   const hash='a'.repeat(40), registeredEd2k='B'.repeat(32);
   const pin={instance:'c'.repeat(32),actorId:1,requestId:1,attemptId:1,episodeId:1001,
     originalHash:hash,approvalKey:key(admin),witnessKey:key(witness)};
   const numbers=Array.from({length:12},(_,i)=>i+1), episodeIds=numbers.map(i=>1000+i);
-  const name='Example S02E01 [ABCD1234].mkv';
+  const name=alternate?'Northern Castle 2nd Season - 01 [ABCD1234].mkv':'Example S02E01 [ABCD1234].mkv';
   let registry=null, freshReads=0, failAt=0;
   let advertised;
   const crowd=Array.from({length:advertisedFirst?8:0},(_,i)=>({...release('other'+i,'[Team'+i+'] Example Season 2 - 01 [1080p]',[1],70),
     names:['Example S02E01 [F012100'+i+'].mkv'],fileSize:200001000+i}));
-  const x=await fixture(t,{native:true,completed:true,title:'Example Season 2',aliases:['Example Season 2'],
+  const x=await fixture(t,{native:true,completed:true,title,
+    aliases:alternate?[title,'Northern Castle (2026)']:[title],
+    catalogueAliases:alternate?()=>activeAlias?[ordinal]:[]:undefined,
     episodes:12,requested:numbers,registered:false,prediction:false,readRegisteredIdentity:async({fresh})=>
       fresh && ++freshReads===failAt?null:registry,
     saveThrough:async({requests,dbPath})=>{
@@ -32,13 +38,14 @@ for(const advertisedFirst of [false,true])test('signed recovery keeps all twelve
       accounts.close();
       assert.equal(id,1);
       return requests.submit({requesterId:id,requestKey:'desired',nowMs:100,intent:{
-        state:'ready',anidbId:42,kind:'series',title:'Example Season 2',monitorFuture:false,episodeIds}});
+        state:'ready',anidbId:42,kind:'series',title,monitorFuture:false,episodeIds}});
     },
     nativeRecovery:(root,now)=>({...nativeRecoverySource(root,JSON.stringify(pin),[102]),now}),
-    searchWith:async(_,rows)=>({state:'candidates',items:rows.map(r=>({...r,evidence:'unverified',
+    searchWith:async({query},rows)=>({state:'candidates',items:rows.filter(()=>!alternate||query===ordinal).map(r=>({...r,evidence:'unverified',
       ...(r.guid==='correct'?{infoHash:advertised}:{})}))}),
     items:[{...release('original','Example Season 1 [1080p]',numbers),infoHash:hash},
-      {...release('correct','Example Season 2 - 01 [1080p]'),names:[name],fileSize:200000000},...crowd]});
+      {...release('correct',label),names:[name],fileSize:200000000},...crowd]});
+  if(alternate){x.detail.format='TV';x.detail.airDate='2026-01-01';}
   if(advertisedFirst)advertised=x.records[1].metadata.hash;
   const db=new DatabaseSync(x.dbPath);
 
@@ -150,6 +157,14 @@ for(const advertisedFirst of [false,true])test('signed recovery keeps all twelve
     x.reopen();
   }
   registry=registeredEd2k;
+  if(alternate){
+    activeAlias=false;
+    x.reopen();
+    assert.equal((await x.runStart(id)).reason,'release_title_mismatch');
+    assert.deepEqual(x.started,[]);
+    activeAlias=true;
+    x.reopen();
+  }
   const started=await x.runStart(id);
   assert.deepEqual(x.started,['correct'],JSON.stringify(started));
   retained();

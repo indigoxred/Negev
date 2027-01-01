@@ -363,3 +363,27 @@ export function packTitleConflict(detail,aliases,source,label,files,sourceFiles)
   }
   return incidental;
 }
+
+// An approved correction can use a catalogue spelling outside the two
+// display names. Never derive these aliases from the listing or a file.
+export function correctionSeasonQueries(detail,aliases,source) {
+  if(!['TV','TV Series'].includes(detail?.format) || !aliases?.includes(detail.title))return [];
+  const year=/ \((?:19|20)\d{2}\)$/.exec(detail.title)?.[0];
+  if(!year || !detail.title.endsWith(' ('+detail.airDate?.slice(0,4)+')'))return [];
+  let names;
+  try { names=source?.aliases?.(detail.anidbId); } catch { return []; }
+  if(!Array.isArray(names))return [];
+  const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>names});
+  if(hints.size!==1)return [];
+  const key=t=>t.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const roots=new Set(aliases.filter(t=>typeof t==='string' && t.endsWith(year)).map(t=>key(withoutCatalogueYear(t))));
+  const result=[];
+  for(const name of names){
+    if(typeof name!=='string'||name.length>120)continue;
+    const match=/^([\p{L} ]+) (2nd|3rd|[4-9]th) season$/iu.exec(name);
+    if(!match || !hints.has(Number(match[2][0])) || key(match[1]).length<12 || !roots.has(key(match[1])))continue;
+    if(!result.some(q=>q.toLowerCase()===name.toLowerCase()))result.push(name);
+    if(result.length===2)break;
+  }
+  return result;
+}

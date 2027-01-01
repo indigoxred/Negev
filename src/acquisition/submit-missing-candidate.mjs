@@ -1,3 +1,4 @@
+import { correctionSeasonQueries } from './trusted-release-queries.mjs';
 import { selectedReleasePolicy, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
@@ -68,7 +69,7 @@ function exactFilePlan(prepared, plannedFiles, episodeIds, allowOptionalClips, e
 // the release and exact episode subset; a title match alone cannot do that.
 // This prepares and submits only a stopped torrent. No bytes enter Shoko here.
 export async function submitMissingCandidate({ request, recovery, candidate, minimumSeeders, requireCompleteSeason = false, detail, episodeIds,
-  plannedFiles, activeEpisodeIds = [], expectedHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
+  plannedFiles, activeEpisodeIds = [], expectedHash, correctionHash, searchQuery, releaseQueries = async () => [], unsentReplacements,
   readRelatedTitles, readStoryRelations, offlineLookup, loadDetail, readVideoExtensions, readBonusOwnership, readSharedBonusOwnership,
   readRegisteredIdentity, inspectCorrespondence,
   allowRestrictedBonuses = false, packGroup, requireSeasonPartition = false,
@@ -128,6 +129,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     catch { return held('trusted_query_unavailable'); }
     shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate?.title);
   }
+  const alternate=correctionHash && correctionHash===expectedHash && requiresRegistered && episodeIds?.length===1
+    ? correctionSeasonQueries(detail,aliases,releaseQueries) : [];
   let selectedQuery = shortTarget?.query ?? trustedReleaseQueries(detail.title)[0];
   if (searchQuery !== undefined) {
     if (typeof searchQuery !== 'string' || shortTarget && searchQuery !== shortTarget.query) {
@@ -137,7 +140,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     // Keep the saved retrieval query verbatim for the exact candidate re-read.
     const queryKey = searchQuery.toLocaleLowerCase('en');
     const matchesQuery = query => query.toLocaleLowerCase('en') === queryKey;
-    const trusted = trustedReleaseQueries(detail.title, aliases);
+    const trusted = [...trustedReleaseQueries(detail.title, aliases),...alternate];
     const targeted = Array.isArray(episodeIds) && episodeIds.some((id) => {
       const episode = detail.episodes.find((entry) => entry.id === id &&
         entry.type === 'Episode');
@@ -153,7 +156,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     selectedQuery = searchQuery;
   }
   if (!selectedQuery) return held('untrusted_release_query');
-  const verifiedIdentity = trustedIdentityTitles(detail.title, aliases)
+  const verifiedIdentity = [...trustedIdentityTitles(detail.title, aliases),...alternate]
     .find((query) => matchesTrustedReleaseTitle(candidate?.title, query));
   const matchedQuery = verifiedIdentity ??
     trustedReleaseQueries(detail.title, aliases)
