@@ -395,7 +395,7 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   if(policy.state==='reject')return held(policy.reason);
   if (plan.plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   if (!registered && !plannedPartition && !shortTarget &&
-      packTitleConflict(detail,aliases,releaseQueries,candidate.title,plan.plannedFiles)) return titleHold(3);
+      packTitleConflict(detail,aliases,releaseQueries,candidate.title,plan.plannedFiles,mainPrepared.files)) return titleHold(3);
   const completeSeason = coversRegularSeason(planInput, plan, !plannedPartition && !registered && !shortTarget);
   const partitioned = plan.episodeIds.some(id => packOwned.includes(id));
   if (partitioned) {

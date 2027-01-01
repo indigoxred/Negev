@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
+import {contradictsCatalogueSeason} from '../src/acquisition/selected-file-evidence.mjs';
+import { packTitleConflict, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries,
   trustedExtraRetrievalQueries } from
   '../src/acquisition/trusted-release-queries.mjs';
 
@@ -98,4 +99,38 @@ test('a completed unnumbered title preserves batch discovery without inventing a
   assert.deepEqual(trustedIdentityTitles(title, aliases), [title, ...aliases]);
   assert.deepEqual(trustedPackQueries('Example Season 2'), ['Example Season 2 batch']);
   assert.deepEqual(trustedPackQueries('Example First Season'), ['Example First Season batch']);
+});
+
+test('a residual TV member keeps its plain pack range during title validation',()=>{
+  const episodes=Array.from({length:12},(_,i)=>({id:101+i,number:i+1,type:'Episode'}));
+  const detail={format:'TV',title:'Example',kind:'series',episodes};
+  const video=n=>({name:'Example - '+String(n).padStart(2,'0')+'.mkv',episodeIds:[100+n]});
+  const source=[video(8),video(9),video(10),{name:'Example - 10.en.ass'}];
+  const conflict=(title,n=10,contents=source)=>packTitleConflict(detail,[],()=>[],
+    '[Group] '+title+' [1080p WEB]',[video(n)],contents);
+  for(const title of ['Example 08-10','Example 08 - 10','Example [08-10]','Example 08-10 [10bit]']){
+    for(const n of [8,9,10])assert.equal(conflict(title,n),false);
+    assert.equal(conflict(title,10,[video(10)]),true);
+    assert.equal(conflict(title,10,[video(7),video(9),video(10)]),true);
+    assert.equal(conflict(title,10,[video(9),video(9),video(10)]),true);
+  }
+  for(const title of ['Example 2 - 10','Example 08-10 S02','Example Season 08 - 10',
+    'Example 09-10','Example 11-10','Example Sequel 08-10','Example 08 - 10 Season 2']){
+    assert.equal(conflict(title),true,title);
+  }
+});
+
+test('an explicit season after a Web pack range can contradict a trusted season',()=>{
+  const detail={format:'Web',title:'Example',episodes:[{id:110,number:10,type:'Episode'}]};
+  const files=[{name:'Example - 10.mkv',episodeIds:[110]}];
+  const conflict=(suffix,aliases=['Example Season 1'])=>contradictsCatalogueSeason(detail,aliases,()=>[],
+    '[Group] Example 08-10 '+suffix+' [1080p WEB]',files);
+  for(const opposite of ['Second Season','Season Two','[Season Two]','Season 2','2nd Season']){
+    assert.equal(conflict(opposite),true,opposite);
+  }
+  assert.equal(conflict('First Season',['Example Season 2']),true);
+  assert.equal(conflict('First Season'),false);
+  assert.equal(conflict('Second Season',[]),false);
+  assert.equal(conflict('Second Season',['Example 08-10 Second Season','Example Season 1']),false);
+  assert.equal(conflict('The Second Season'),false);
 });

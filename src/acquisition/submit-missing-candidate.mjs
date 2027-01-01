@@ -263,7 +263,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   if (requiresRegistered && !mapped) return held('provider_unavailable');
   if (requiresRegistered && mapped.state === 'held') return inspectionResult(mapped);
   if (!requiresRegistered && !seasonPartition && !shortTarget &&
-      packTitleConflict(detail,aliases,releaseQueries,candidate.title,mapped.plannedFiles)) return held('release_title_mismatch');
+      packTitleConflict(detail,aliases,releaseQueries,candidate.title,mapped.plannedFiles,mainPrepared.files)) return held('release_title_mismatch');
   if (requireCompleteSeason && !coversRegularSeason(planInput, mapped,
       !seasonPartition && !requiresRegistered && !shortTarget)) return inspectionResult(held('preflight_mapping_changed'));
   if (requiresRegistered && hasReleaseEditionConflict({ detail, trustedTitles: aliases,
