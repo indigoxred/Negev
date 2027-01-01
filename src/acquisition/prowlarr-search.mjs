@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, targetSeason, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false, includeRemaining = false, windowKey, manualWindow,
+  includeProxyUrl = false, includeRemaining = false, windowKey, manualWindow, watchMatch,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -205,6 +205,31 @@ export async function searchReleaseCandidates({
           { proxyUrl: item.downloadUrl ?? item.magnetUrl } : {}),
       });
     const projected=retained.map(project);
+    // A broad query can already contain the missing single beyond its fair
+    // prefix. Keep one validated alternative without changing any prefix slot.
+    let watchLead;
+    if(typeof watchMatch==='function' && targetEpisodeNumber===null && includeProxyUrl &&
+        !manualWindow && !subscription && !preferSeasonPack && !extended && limit===25 &&
+        selected.length===limit && data.length>limit){
+      const kept=new Set(selected);
+      let scanned=0;
+      outer:for(let pos=0;pos<MAX_PROWLARR_ROWS_PER_INDEXER;pos++){
+        let more=false;
+        for(const bucket of byIndexer.values()){
+          const row=bucket[pos];
+          if(!row)continue;
+          if(++scanned>200)break outer;
+          more=true;
+          if(kept.has(row))continue;
+          const item=project(row);
+          if(!item.proxyUrl || !watchMatch(item))continue;
+          if(bucket.some(other=>other!==row && other.guid===row.guid))continue;
+          watchLead=item;
+          break outer;
+        }
+        if(!more)break;
+      }
+    }
     // Preserve the original page for Manual and ordinary searches sharing
     // the same cache. Explicit Auto may use a different equal-rank subset
     // from this very response, with exactly the same slots per source.
@@ -232,6 +257,7 @@ export async function searchReleaseCandidates({
     return {
       state: 'candidates',
       ...(autoItems?{autoItems}:{}),
+      ...(watchLead?{watchLead}:{}),
       ...(cut?{cut}:{}),
       ...(manualCut?{manualCut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),

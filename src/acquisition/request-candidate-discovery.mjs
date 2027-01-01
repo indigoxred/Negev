@@ -5,7 +5,7 @@ import { createReadDeadline } from './read-deadline.mjs';
 import {createHash} from 'node:crypto';
 import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import {matchesSubscription} from './preferred-release.mjs';
-import {releaseFacts} from '../web/public/release-choice-fields.mjs';
+import {advertisedSingle,releaseFacts} from '../web/public/release-choice-fields.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { seasonRules } from './season-rules.mjs';
@@ -371,6 +371,21 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
+    let watchMatch,watchLead;
+    if(!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
+        !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
+        releaseState==='airing' && searchLimit===25 && ['Web','TV','TV Series'].includes(detail.format) &&
+        request.episodeIds.length>1 && coveredEpisodeIds.length && targets.length===1 && queryTargets.length===1 &&
+        !queryTargets[0].editionAlias && !coveredEpisodeIds.includes(queryTargets[0].id) &&
+        request.episodeIds.every(id=>id===queryTargets[0].id || coveredEpisodeIds.includes(id))){
+      const names=trustedIdentityTitles(detail.title,aliases);
+      const wanted=queryTargets[0].number;
+      watchMatch=item=>{
+        const hint=advertisedSingle(item.title);
+        return hint?.season===(season||1) && !hint.ambiguous && hint.episodeNumber===wanted &&
+          hasSingleEpisodeHint(item) && matchesTrustedReleaseTitle(item.title,...names) && assessRelease(item).eligible;
+      };
+    }
     const prefixKeys=new Set();
     const refinedKeys = new Set();
     const rawKeys=new Set(),matchingKeys=new Set();
@@ -456,6 +471,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (index > 0) await pause(1_000);
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
+                ...(!queryTarget && watchMatch && !watchLead ? {watchMatch} : {}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
                 ...(preference?.strict?{subscription:preference}:{}),
@@ -516,6 +532,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         refinedKeys.add(`${item.indexerId}:${item.guid}`);
       }
       for(const item of rows){const key=listingKey(item);rawKeys.add(key);if(matchesQuery(item))matchingKeys.add(key);}
+      if(!queryTarget && watchMatch && !watchLead && result.watchLead?.proxyUrl &&
+          result.watchLead.evidence==='unverified' && rows.length===searchLimit &&
+          watchMatch(result.watchLead))watchLead={...result.watchLead,sourceQuery:query,targetedEpisode:true};
       const reusable=completeKey && result.underLimit===true && result.items.length>0 && result.items.length<searchLimit;
       if(!cached && !joined)queryCache.set(manualKey && (result.manualCut || result.items.length>=searchLimit) ? manualKey : reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
         filmRequest:defaultMovieSearch ? requestId : null,
@@ -749,6 +768,16 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       pages = Math.ceil(rest.length/width);
       const start = (candidateRound % pages)*width;
       items = [...priority,...rest.slice(start,start+width)];
+    }
+    // Fill a spare slot only after rotation. Never displace an existing
+    // candidate or open another page, even on a cached broad response.
+    if(watchLead && !failedQueries.length && items.length<50 &&
+        !rawKeys.has(listingKey(watchLead)) && !buckets.some(rows=>rows.some(item=>
+          item.targetedEpisode || (item.infoHash && item.infoHash===watchLead.infoHash)))){
+      bestByCandidate.set(listingKey(watchLead),watchLead);
+      items.push(watchLead);
+      rawKeys.add(listingKey(watchLead));
+      matchingKeys.add(listingKey(watchLead));
     }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
     // ties in place so different ranks keep their original positions.
