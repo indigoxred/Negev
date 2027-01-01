@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
+import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
+import {fixture,release,NOW} from './helpers/season-workflow.mjs';
+
+const baseUrl='http://prowlarr.internal:9696';
+const row=(guid,n=1)=>({guid,indexerId:7,size:1024,protocol:'torrent',seeders:10,
+  title:'[Group] Example S01E0'+n+' 1080p WEB',
+  downloadUrl:baseUrl+'/7/download?apikey=fixture&link='+guid+'&file=fixture'});
+function setup({tail=[row('late',3)],format='Web',extra=[],last=[],subscription}={}){
+  const reads=[],episodes=[1,2,3].map(number=>({id:1000+number,type:'Episode',number,title:'Story '+number,airDate:'2026-01-01'}));
+  const prefix=Array.from({length:25},(_,i)=>row('prefix'+i));
+  const discover=createRequestCandidateDiscovery({
+    readRequest:id=>({id,requesterId:1,anidbId:42,kind:'series',episodeIds:[1001,1002,1003],monitorFuture:true,title:'Example',status:'held'}),
+    loadDetail:async()=>({state:'details',anidbId:42,kind:'series',restricted:false,title:'Example',format,
+      page:1,total:3,complete:true,nextPage:null,episodes,airDate:'2026-01-01',endDate:null,episodeCount:12}),
+    pause:async()=>{},readSubscription:()=>subscription,
+    releaseQueries:async()=>last.length?['Another Example','Final Example']:extra.length?['Another Example']:[],
+    searchReleases:input=>searchReleaseCandidates({...input,baseUrl,apiKey:'fixture',indexerIds:[7],includeProxyUrl:true,
+      fetchImpl:async u=>{
+        const url=new URL(u),term=url.searchParams.get('query');
+        reads.push([term,url.searchParams.get('limit')]);
+        return Response.json(term==='Example'?[...prefix,...tail]:term==='Another Example'?extra:term==='Final Example'?last:[]);
+      }})
+  });
+  return {prefix,reads,run:(change={})=>discover({requestId:12,searchTargetEpisodeId:1003,
+    searchTargetEpisodeIds:[1003],coveredEpisodeIds:[1001,1002],...change})};
+}
+test('spare slot from one broad response does not alter the first 25 or another current target',async()=>{
+  const {prefix,reads,run}=setup();
+  const result=await run();
+  assert.equal(result.items?.length,26,JSON.stringify([result.state,result.reason,reads]));
+  assert.equal(result.items.find(x=>x.guid==='late').targetedEpisode,true);
+  assert.deepEqual(result.items.filter(x=>x.guid!=='late').map(x=>x.guid),prefix.map(x=>x.guid));
+  for(const change of [{coveredEpisodeIds:[]},{searchTargetEpisodeIds:[1002],searchTargetEpisodeId:1002,coveredEpisodeIds:[1001,1003]},
+    {recheckAuto:true},{recoveryAttempt:3}]){
+    const other=await run(change);
+    if(change.recheckAuto)assert.equal(other.items.length,25);else assert.ok(!other.items?.some(x=>x.guid==='late'));
+  }
+  assert.deepEqual(reads.filter(([q])=>q==='Example'),[['Example','25']]);
+});
+for(const [reason,override] of Object.entries({
+  wrong:{title:'Example S02E03 1080p WEB'},fractional:{title:'Example S01E03.5 1080p WEB'},
+  conflicting:{title:'Example S01E03 [S02E03] 1080p WEB'},other:{title:'Other S01E03 1080p WEB'},
+  weak:{seeders:0},proxy:{downloadUrl:'http://elsewhere.invalid/'},repeat:{guid:'prefix0'}
+}))test('watch hint withheld for '+reason,async()=>{
+  const {run}=setup({tail:[{...row('late',3),...override}]});
+  const result=await run();
+  assert.equal(result.items.length,25);
+  assert.ok(result.items.every(x=>x.guid.startsWith('prefix')));
+});
+for(const n of [24,25])test('spare slot at aggregate '+(25+n),async()=>{
+  const extra=Array.from({length:n},(_,i)=>row('alternate'+i));
+  const {run}=setup({extra});
+  const result=await run();
+  assert.equal(result.items.length,50);
+  assert.equal(result.items.some(x=>x.guid==='late'),n===24);
+});
+
+test('after rotation all originals keep their pages and only the shorter page gains a lead',async()=>{
+  const extra=Array.from({length:25},(_,i)=>row('alternate'+i));
+  const last=Array.from({length:25},(_,i)=>row('last'+i));
+  const {run}=setup({extra,last});
+  const baseline=setup({extra,last,tail:[]});
+  for(const candidateRound of [15,16,17]){
+    const result=await run({candidateRound});
+    const prior=await baseline.run({candidateRound});
+    assert.equal(prior.items.length,candidateRound===16?50:25);
+    assert.deepEqual(result.items.filter(x=>x.guid!=='late'),prior.items);
+    assert.equal(result.items.some(x=>x.guid==='late'),prior.items.length<50);
+  }
+});
+test('existing advertised hash and competing target prevent extra nominations',async()=>{
+  const infoHash='A'.repeat(40);
+  for(const extra of [[{...row('other'),infoHash}],[row('other',3)]]){
+    const {run}=setup({extra,tail:[{...row('late',3),infoHash:infoHash.toLowerCase()}]});
+    assert.ok(!(await run()).items.some(x=>x.guid==='late'));
+  }
+});
+for(const [title,seeders,added] of [
+  ['Other Show S01E03 1080p WEB',10,true],['Example S01E03 1080p WEB',0,true],
+  ['Example S01E03 1080p WEB',1,true],['Example - 03 [1080p WEB]',10,false],
+  ['Example S01E03 1080p WEB',10,false]
+])test('viable earlier lead still takes precedence '+title+' '+seeders,async()=>{
+  const {run,prefix}=setup();
+  Object.assign(prefix[0],{title,seeders});
+  const result=await run();
+  assert.equal(result.items.some(x=>x.guid==='late'),added);
+  assert.ok(result.items.some(x=>x.guid===prefix[0].guid));
+});
+for(const strict of [true,false])test('group choice is not extended, strict '+strict,async()=>{
+  const {run}=setup({subscription:{strict,group:'Group'}});
+  const result=await run();
+  assert.ok(!result.items?.some(x=>x.guid==='late'));
+});
+for(const season of [1,2])test('Web watch uses the explicit catalogue season after an opposing prefix',async t=>{
+  const title='Example Season '+season,other=3-season;
+  const rows=Array.from({length:25},(_,i)=>release('id'+i,'[Group'+i+'] Example S0'+season+'E05 1080p WEB',[5]));
+  rows[0]=release('wrong','[Other] Example S0'+other+'E10 1080p WEB',[10]);
+  rows[0].names=['[Other] Example S0'+other+'E10.mkv'];
+  const lead=release('late','[New] Example S0'+season+'E10 1080p WEB',[10]);
+  lead.names=['[New] Example S0'+season+'E10.mkv'];
+  const requested=Array.from({length:10},(_,i)=>i+1);
+  const f=await fixture(t,{title,aliases:['Example'],requested,owned:requested.slice(0,9),episodes:10,
+    items:[...rows,lead],prediction:true,
+    relatedRows:id=>id===42?[{anidbId:43,title:'Example Season '+other,relation:season===1?'Sequel':'Prequel'}]:
+      id===43?[{anidbId:42,title,relation:season===1?'Prequel':'Sequel'}]:[],
+    searchWith:(input,items)=>searchReleaseCandidates({...input,indexerIds:[3],includeProxyUrl:true,
+      baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',fetchImpl:async()=>Response.json(input.query==='Example'?items:[])})});
+  f.detail.format='Web';
+  await f.run({pass:1,candidateRound:16});
+  assert.deepEqual(f.added,['late']);
+  f.reopen();
+  await f.runStart(1);
+  assert.equal(f.started.length,1);
+});
+for(const variant of ['good','misleading','unavailable','pack'])test('watch reopens and verifies the actual member on a crowded response '+variant,async t=>{
+  const requested=Array.from({length:10},(_,i)=>i+1);
+  const prefix=Array.from({length:25},(_,i)=>release('id'+i,'[Group'+i+'] Example [S01E0'+(5+i%5)+'] [1080p] [HEVC]',[5+i%5]));
+  if(variant==='misleading')prefix[24].names=['Example - 10.mkv'];
+  if(variant==='pack')prefix[24].names=['Example - 09.mkv','Example - 10.mkv'];
+  const lead=release('late','[New] Example S01E10 1080p WEB',[10]);
+  lead.names=['[New] Example - 10.mkv'];
+  const calls=[];
+  const f=await fixture(t,{requested,owned:requested.slice(0,9),episodes:10,items:[...prefix,lead],
+    prediction:name=>name.startsWith('[New]')&&variant!=='good'?{status:200,release:{ProviderName:'Offline Importer',
+      IsCorrupted:false,OriginalFilename:name,ID:'offline://42-1009',CrossReferences:[{AnidbAnimeID:42,
+      AnidbEpisodeID:1009,PercentageStart:0,PercentageEnd:100}]}}:true,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds:[3],includeProxyUrl:true,
+      baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',fetchImpl:async u=>{
+        calls.push(input.query);
+        assert.equal(new URL(u).searchParams.get('limit'),'25');
+        return Response.json(input.query==='Example'?rows:[]);
+      }})});
+  f.detail.format='Web';
+  let candidateOffset=0,candidateFingerprint;
+  for(let i=0;i<8;i++){
+    const before=f.inspected.length;
+    f.setClock(NOW+i*10000);
+    const result=await f.run({pass:i+1,candidateRound:16,candidateOffset,candidateFingerprint});
+    assert.ok(f.inspected.length-before<=5);
+    if(!result.nextCandidateOffset||f.added.length)break;
+    candidateOffset=result.nextCandidateOffset;
+    candidateFingerprint=result.nextCandidateFingerprint;
+  }
+  assert.deepEqual(calls,['Example 10','Example']);
+  if(variant==='unavailable'){assert.deepEqual(f.added,[]);return;}
+  assert.deepEqual(f.added,[variant==='good'?'late':'id24']);
+  assert.deepEqual(f.acquisitions.getFilePlan(1).map(file=>file.episodeIds),[[1010]]);
+  f.reopen();
+  await f.runStart(1);
+  assert.equal(f.started.length,1);
+});
