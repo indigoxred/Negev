@@ -763,9 +763,18 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // Keep the unfiltered page boundaries and empty-search evidence. One
     // complete rotation in eight still checks misleading or reused labels.
     let deferredSingles;
-    if (!interactive && !recoveryAttempt && request.monitorFuture && !request.linkedExtraWork &&
-        ['TV','TV Series'].includes(detail.format) && coveredEpisodeIds.length &&
-        targets.length === queryTargets.length && queryTargets.length && Math.floor(candidateRound/pages)%8 !== 7) {
+    const focusedWatch = !interactive && !recoveryAttempt && request.monitorFuture && !request.linkedExtraWork &&
+      coveredEpisodeIds.length && targets.length === queryTargets.length && queryTargets.length &&
+      Math.floor(candidateRound/pages)%8 !== 7;
+    // Web series may reuse an exact inspected single only. Keep every Web
+    // caption in the normal rotation, including apparent earlier episodes.
+    let regularWebWatch = false;
+    if (focusedWatch && detail.format==='Web' && request.kind==='series' && request.episodeIds.length>1) {
+      const regular = new Set(detail.episodes.filter(e=>e.type==='Episode' && !e.editionAlias &&
+        Number.isSafeInteger(e.number) && e.number>0).map(e=>e.id));
+      regularWebWatch = request.episodeIds.every(id=>regular.has(id));
+    }
+    if (focusedWatch && ['TV','TV Series'].includes(detail.format)) {
       const first = Math.min(...queryTargets.map(e=>e.number));
       const verified = new Set(coveredEpisodeIds);
       const covered = new Set(detail.episodes.filter(e=>e.type==='Episode' && e.number<first &&
@@ -783,7 +792,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),
-      ...(deferredSingles && !request.watchClosed && pages===1 && !failedQueries.length &&
+      ...((deferredSingles || regularWebWatch) && !request.watchClosed && pages===1 && !failedQueries.length &&
         queryTargets.length===1 ? {focusedWatchTarget:queryTargets[0].id} : {}),
       ...(seasonPolicy?{seasonPolicy}:{}),
       ...(shortTitle ? { standaloneEpisodesOnly: true } : {}),
