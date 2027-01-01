@@ -1,3 +1,4 @@
+import { titledEpisode } from './titled-episode.mjs';
 import { inferReleaseState, parsePartialDate } from '../catalogue/infer-release-state.mjs';
 import { competingTag } from './continuous-cour.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
@@ -337,6 +338,8 @@ export function streamedCaption(title) {
 
 export function streamedSubtitle(title,files) {
   if(files?.length!==1)return;
+  const titled=titledEpisode(title,files);
+  if(titled)return titled;
   const anchor=streamedCaption(title);
   if(anchor && files[0].name===anchor.expected)return anchor;
 }
@@ -442,6 +445,7 @@ export function selectedFileConflict({ streamed=false, registeredSingle=false, d
     try{onTitleConflict?.(code)}catch{}
     return 'release_title_mismatch';
   }
+  if (!streamed && titledEpisode(candidate.title,files)) return mismatch(6);
   const catalogueNames=releaseQueries?.aliases?.(detail.anidbId) ?? [];
   const hints=catalogueSeasonHints(detail,aliases,{aliases:()=>catalogueNames});
   if ((!partition || partition.localSeason) && contradictsCatalogueSeason(detail,aliases,releaseQueries,candidate.title,files,hints,rootName,related)) return 'related_installment_mismatch';

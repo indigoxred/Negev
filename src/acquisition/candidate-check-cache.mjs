@@ -1,3 +1,4 @@
+import { titledCaption } from './titled-episode.mjs';
 import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { outsideQualityProfile, allowsRegistrySingleCaption, contractedCaption, streamedCaption } from './selected-file-evidence.mjs';
 import { reusedRegistration } from '../identity/anidb-correspondence.mjs';
@@ -15,11 +16,13 @@ const titleIdentityRevision = ({request,candidate}) => request.kind==='series' &
 const titleEvidenceRevision = 14;
 const previewIdentityRevision = 'absolute-scope-v3-pinned-single';
 const packSubsetRevision = 'trusted-special-directory-v7-tagged-title';
-// An older parser could not check registration for this single-video caption.
-const subsetRevision = ({request, candidate}, result) =>
-  result.reason === 'ambiguous_or_unrequested_video' && request.kind === 'series' &&
-  !request.monitorFuture && request.episodeIds.length > 1 && allowsRegistrySingleCaption(candidate.title)
-    ? 'named-single-registration-v1' : packSubsetRevision;
+// Revisit only holds whose caption supports a newer single-file check.
+function subsetRevision({request,candidate}, result) {
+  if (result.reason!=='ambiguous_or_unrequested_video' || request.kind!=='series' ||
+      request.monitorFuture || request.episodeIds.length<=1) return packSubsetRevision;
+  if (titledCaption(candidate.title)) return 'titled-episode-v1';
+  return allowsRegistrySingleCaption(candidate.title) ? 'named-single-registration-v1' : packSubsetRevision;
+}
 const manifestPolicyRevision = 'excluded-flac-soundtrack-v1';
 const mappingContextRevision = 5;
 // Only revisit prior title rejections that can describe two labelled works.

@@ -1,3 +1,4 @@
+import { titledEpisode } from './titled-episode.mjs';
 import { fractionalEpisode } from '../web/public/release-choice-fields.mjs';
 import { exclusiveSubtitleNames } from './exclusive-subtitle-names.mjs';
 import { MAX_TORRENT_FILES, MAX_ACQUISITION_VIDEOS } from './torrent-file-limits.mjs';
@@ -582,7 +583,8 @@ export function planTorrentTargets({ request, detail, prepared,
     regular[0].id === request.episodeIds[0] && trustedUnnumberedTitle
     ? regular[0].id : null;
   for (const [index, file] of targetVideos.entries()) {
-    const episode = chapters ? {type:'Episode',numbers:[chapters.numbers.get(file.name)]} : episodeNumbers(file.name);
+    const anchor=titleMatched && !chapters && titledEpisode(releaseTitle,prepared.files);
+    const episode = anchor ? {type:'Episode',numbers:[anchor.episode]} : chapters ? {type:'Episode',numbers:[chapters.numbers.get(file.name)]} : episodeNumbers(file.name);
     if (hasRequestedSpecial && titleMatched && episode?.type === 'Unnumbered' &&
         isStandalonePackClip(file.name)) {
       excludedVideoNames.push(file.name);
