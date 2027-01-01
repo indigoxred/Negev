@@ -245,3 +245,62 @@ for(const existing of [true,false])test('an alternate watch hint preserves unsee
   await f.runStart(1);
   assert.equal(f.started.length,1);
 });
+
+for(const variant of ['prefix','overflow','active','no-owner','sidecar','ambiguous','real-primary','bad-follower']){
+  test('covered watch lead needs independent proof before inspecting a spare '+variant,async t=>{
+    const requested=Array.from({length:10},(_,i)=>i+1);
+    const rows=Array.from({length:25},(_,i)=>release('id'+i,'[Group'+i+'] Example S01E05 1080p WEB',[5]));
+    const lead=release('lead','[Team] Example S01E10 1080p WEB',[10]);
+    lead.names=['[Team] Example - '+(variant==='real-primary'?'10':'09')+'.mkv'];
+    if(variant==='sidecar')lead.names.push('[Team] Example - 09.en.ass');
+    if(variant==='overflow')rows.push(lead);
+    else rows[1]=lead;
+    const next=release('spare','[Other] Example S01E10 1080p WEB',[10]);
+    next.names=['[Other] Example - 10.mkv'];
+    const calls=[];
+    const f=await fixture(t,{requested,owned:requested.slice(0,9),episodes:10,items:[...rows,next],
+      prediction:name=>name.startsWith('[Team]')&&variant==='ambiguous'?{status:204}:
+        name.startsWith('[Other]')&&variant==='bad-follower'?{status:200,release:{ProviderName:'Offline Importer',
+          IsCorrupted:false,OriginalFilename:name,ID:'offline://42-1009',CrossReferences:[{AnidbAnimeID:42,
+            AnidbEpisodeID:1009,PercentageStart:0,PercentageEnd:100}]}}:true,
+      searchWith:(input,list)=>searchReleaseCandidates({...input,indexerIds:[3],includeProxyUrl:true,
+        baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',fetchImpl:async()=>{
+          calls.push(input.query);
+          return Response.json(input.query==='Example'?list:[]);
+        }})});
+    f.detail.format='Web';
+    if(variant!=='no-owner'){
+      const a=f.acquisitions,candidate={indexerId:3,guid:'prior'},episodeIds=[1009],hash='a'.repeat(40);
+      const {attemptId}=a.reserve({requestId:f.requestId,candidate,episodeIds,nowMs:NOW-100});
+      a.bindPreparedTorrent({attemptId,candidate,hash,nowMs:NOW-90});
+      const delivery={hash,savePath:'/Shoko',downloadPath:''};
+      const file={name:'Example - 09.mkv',size:1000,episodeIds};
+      assert.equal(a.recordFilePlan({attemptId,hash,plannedFiles:[file],nowMs:NOW-80}).state,'planned');
+      a.beginDispatch({attemptId,delivery,nowMs:NOW-70});
+      a.recordTorrent({attemptId,hash,nowMs:NOW-60});
+      a.beginStart({attemptId,hash,manifestDigest:'c'.repeat(64),nowMs:NOW-50});
+      if(variant!=='active')assert.equal(a.recordNativeCompletion(attemptId,delivery,NOW-40).state,'download_complete');
+    }
+    f.reopen();
+    let candidateOffset=0,candidateFingerprint;
+    for(let pass=1;pass<=7;pass++){
+      const before=f.inspected.length;
+      f.setClock(NOW+(pass-1)*10000);
+      const result=await f.run({pass,candidateRound:16,candidateOffset,candidateFingerprint});
+      assert.ok(f.inspected.length-before<=5);
+      if(!result.nextCandidateOffset||f.added.length)break;
+      candidateOffset=result.nextCandidateOffset;
+      candidateFingerprint=result.nextCandidateFingerprint;
+    }
+    assert.deepEqual(calls,['Example 10','Example']);
+    const spare=['prefix','overflow'].includes(variant);
+    assert.equal(f.inspected.includes('spare'),spare || variant==='bad-follower');
+    assert.ok(new Set(f.inspected).size<=50);
+    assert.deepEqual(f.added,spare?['spare']:variant==='real-primary'?['lead']:[]);
+    if(f.added.length){
+      f.reopen();
+      await f.runStart(2);
+      assert.equal(f.started.length,1);
+    }
+  });
+}
