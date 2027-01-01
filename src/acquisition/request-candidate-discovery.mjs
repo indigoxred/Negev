@@ -136,7 +136,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
   };
   const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
-    coveredEpisodeIds = [], delegateSeason = false, recheckAuto = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null }, request, group, onCatalogueTitle) => {
+    coveredEpisodeIds = [], delegateSeason = false, recheckAuto = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null, correction = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
     let first, exact;
     if (!request.monitorFuture && request.kind === 'series' && request.episodeIds.length === 1) {
@@ -346,6 +346,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         broadcastRange={term,count:detail.episodeCount,priorIds:orders.get(anidbId)?.priorIds};
       }
     }
+    const correctionHash=scope && !interactive && completed && sweepTargets.length===1 &&
+      correction?.episodeId===sweepTargets[0] && request.episodeIds.includes(correction.episodeId) &&
+      typeof correction.hash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(correction.hash)
+      ? correction.hash : null;
+    if(correctionHash)scope+=JSON.stringify(['correction',correctionHash]);
     const scopeKey=scope && createHash('sha256').update(scope).digest('hex');
     const continuing=scopeKey && Array.isArray(candidateWindow) && candidateWindow[0]===scopeKey;
     if(continuing)scope+=JSON.stringify(candidateWindow);
@@ -668,6 +673,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             items=available.slice(0,combinedLimit).map(id=>current.get(id));
             remaining=available.slice(combinedLimit);
           }
+        }
+        // Only a current correction can use the overflow of this same
+        // answer to put its one permitted hash inside the first window.
+        // Work from folded evidence and leave any displaced row in the tail.
+        if(correctionHash && !resumed){
+          // A false advertisement must not hide a second genuine mirror.
+          // Reserve no more positions than a single Auto preflight turn.
+          const matches=[];
+          for(const item of ranked){
+            if(String(item.infoHash).toLowerCase()===correctionHash && assessRelease(item).eligible)
+              matches.push(item);
+            if(matches.length===5)break;
+          }
+          if(matches.length)items=[...matches,...items.filter(item=>!matches.includes(item))].slice(0,combinedLimit);
         }
         // A completely replaced pool starts a fresh sweep. A vanished
         // continuation is not evidence that the current search was empty.

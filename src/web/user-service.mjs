@@ -766,7 +766,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
     const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle, watchSingle,
-      offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, legacyAvailableEpisodeIds }) => {
+      offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, correctionHash, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
         acquisitions.isSelectedPackAnchor?.(requestId);
@@ -828,7 +828,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
         onCourProgress: (step,id)=>{courStep=step;courTarget=id??0;},
         onTitleGate: (gate,stem,stop)=>{titleGate=gate;courStem=stem;courStop=stop;},
-        offlineCache, inspectCorrespondence, refreshVerifiedHash:retryPeer?refreshPeerHash:refreshVerifiedHash, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds,
+        offlineCache, inspectCorrespondence, refreshVerifiedHash:retryPeer?refreshPeerHash:refreshVerifiedHash, readRegisteredIdentity, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, correctionHash,
         legacyAvailableEpisodeIds,
         legacyCopy: includeFileListing === true && false,
         ...(scope ? { packExtras: scope } : {}),

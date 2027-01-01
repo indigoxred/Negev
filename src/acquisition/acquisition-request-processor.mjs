@@ -262,6 +262,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       ...(pinnedAuto && !recovery?{recheckAuto:true}:{}),
       ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds,...(afterGapSearch?{afterGapSearch:true}:{})}:{}),
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
+      ...(correction ? {correction} : {}),
       ...(!pinned && request.monitorFuture && exactAvailable.size ? {coveredEpisodeIds:[...exactAvailable]} : {}),
       ...(request.monitorFuture && candidateRound>0 ? {candidateRound} : {}),
       ...(!pinned && !recovery && Array.isArray(candidateWindow) ? {candidateWindow} : {}),
@@ -534,6 +535,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       !uncertainOwned.size && missingIds.length+exactAvailable.size===request.episodeIds.length &&
       found.items.some(item=>absoluteFolderLabel.test(item.title))
       ? [...exactAvailable].sort((a,b)=>a-b) : null;
+    if(correction)sweepTargets.push(['correction',correction.episodeId,correction.hash]);
     if(coveredFolderEpisodeIds)sweepTargets.push(['folder',...coveredFolderEpisodeIds]);
     const packFingerprint = createHash('sha256').update(JSON.stringify(
       [preferSeasonPack ? 'quality-policy-season-pack-v7' :
@@ -684,6 +686,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       order.splice(consumed.length,pending.length,...pending);
     }
+    // For this one correction only, try its advertised hash before opaque
+    // candidates. A hint never replaces descriptor or registration checks.
+    if(correction){
+      const pending=order.slice(consumed.length);
+      const advertised=id=>String(currentById.get(id).infoHash).toLowerCase()===correction.hash;
+      pending.sort((a,b)=>Number(advertised(b))-Number(advertised(a)));
+      order.splice(consumed.length,pending.length,...pending);
+    }
     if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
     const ordered = order.map((id) => currentById.get(id));
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
@@ -725,6 +735,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     let transientFailure = false;
     let exceedsLegacyLimit = false;
     for (let index = start; index < ordered.length; index++) {
+      // A registered preview of the sole authorized hash already passed
+      // the normal claim checks. Opaque mirrors cannot add another plan.
+      if(correction && !control?.preference && !ordered[index].infoHash){
+        const leader=ranked ?? ((!preferSeasonPack || fallbackPhase) ? uncertainSelection : null);
+        if(leader && !leader.missed && !leader.packGroup &&
+            leader.candidate.infoHash===correction.hash && leader.preview.torrentHash===correction.hash)break;
+      }
       if (freshReads >= maxPreflights) { cappedAt=index; break; }
       if (adaptive && freshReads>0 && now()-turnStarted >= 8_000 && !ranked && !uncertainSelection) break;
       // Once a real preview corroborates a listing hash, try a different
@@ -795,7 +812,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       try {
         preview = await previewCandidate({ requestId, candidate, offlineCache,
           ...(historyHash ? {refreshVerifiedHash:historyHash,refreshPeerHash:earlierRecord?.hash} : {}),
-          ...(correction?{registeredEpisodeIds:[correction.episodeId]}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),
+          ...(correction?{registeredEpisodeIds:[correction.episodeId],correctionHash:correction.hash}:{}), ...(titleContext?{titleContext,matchesTitleContext}:{}),
           // A watch hint can only avoid repeating a previously inspected
           // covered single on the next focused pass. Never bypass a new target.
           ...(scope && request.monitorFuture && !request.watchClosed && !request.linkedExtraWork &&
