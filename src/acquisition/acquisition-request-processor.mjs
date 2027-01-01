@@ -696,6 +696,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     }
     if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
     const ordered = order.map((id) => currentById.get(id));
+    const watchTarget=found.focusedWatchTarget ?? found.broadWatchTarget;
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
     // Save the actual inspected order or the offset would point at a different
     // candidate on the next pass.
@@ -816,11 +817,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
           // A watch hint can only avoid repeating a previously inspected
           // covered single on the next focused pass. Never bypass a new target.
           ...(scope && request.monitorFuture && !request.watchClosed && !request.linkedExtraWork &&
-            found.focusedWatchTarget && missingIds.length===1 && missingIds[0]===found.focusedWatchTarget &&
+            watchTarget && missingIds.length===1 && missingIds[0]===watchTarget &&
             Number.isSafeInteger(candidateRound) && candidateRound>=0 && titleContext &&
             !pinned && !recovery && !candidateGroup && !expiredFallback && !correction &&
             !candidate.targetedEpisode && !control?.preference ? {
-            watchSingle:{round:candidateRound,target:found.focusedWatchTarget,
+            watchSingle:{round:candidateRound,target:watchTarget,writeOnly:found.broadWatchTarget!==undefined,
               owner:id=>exactAvailable.has(id) && !missingIds.includes(id)
                 ? discoveryScope(requestId,[id],now(),true).completedOwner : undefined}
           } : {}),

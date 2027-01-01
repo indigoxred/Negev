@@ -669,4 +669,10 @@ for (const advertised of [false,true]) test('only the next focused watch can def
   assert.equal(lookup(),1001);
   cache.invalidateTarget({anidbId:42,episodeId:1001});
   assert.equal(lookup(),undefined);
+  cache.rememberSingle({...input,watch:{...watch,round:14},result});
+  const broad={...watch,round:15,writeOnly:true};
+  assert.equal(lookup({watch:broad}),undefined);
+  cache.rememberSingle({...input,watch:broad,result});
+  assert.equal(lookup({watch:{...watch,round:16}}),1001);
+  assert.equal(lookup({watch:{...watch,round:17}}),undefined);
 });
