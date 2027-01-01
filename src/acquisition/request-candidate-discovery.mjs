@@ -379,6 +379,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const continuing=scopeKey && Array.isArray(candidateWindow) && candidateWindow[0]===scopeKey;
     if(continuing)scope+=JSON.stringify(candidateWindow);
     const includeRemaining=!!scopeKey && !interactive && request.episodeIds.length>1;
+    const targetedWatch=!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
+      !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
+      releaseState==='airing' && searchLimit===25 && queryTargets.length>0 &&
+      Number.isSafeInteger(candidateRound) && candidateRound>=0;
+    let watchTail=false,watchTruncated=false,retainedPages=1;
     const savedWindow = windows.get(requestId);
     if(scope && savedWindow?.scope===scope && savedWindow.at<=now() && savedWindow.until>now()){
       const found=structuredClone(savedWindow.found);
@@ -451,7 +456,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       let result;
       const queryTarget = targetByQuery.get(query);
       const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,queryTarget?season:null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
-      const cacheKey=keyFor(searchLimit)+(includeRemaining?'|remaining':'');
+      const keepTail=targetedWatch && !!queryTarget;
+      const cacheKey=keyFor(searchLimit)+(keepTail?'|watch':includeRemaining?'|remaining':'');
+      const pendingKey=keepTail?cacheKey+'|'+candidateRound:cacheKey;
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
       const manualKey=interactive && filters!==null ? JSON.stringify([cacheKey,'manual',
@@ -462,6 +469,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const completeKey=scope && packWindow ? JSON.stringify(['complete-season',requestId,anidbId,
         request.episodeIds,query,queryTarget?.number??null,searchLimit,packWindow.titles,packWindow.count,packWindow.season]) : null;
       let saved=queryCache.get(cacheKey);
+      if(keepTail && saved?.result.retainedPages>1 && saved.round!==candidateRound)saved=null;
       if(manualKey && (!saved || saved.until<=now() || saved.result.items.length>=searchLimit))saved=queryCache.get(manualKey);
       if(completeKey && (!saved || saved.until<=now())) saved=queryCache.get(completeKey);
       // The Auto picker immediately hands a film to the same worker.
@@ -490,7 +498,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           // Share only simultaneous ordinary provider lookups. Each caller
           // still filters, ranks, verifies and records its own evidence.
           const share = !interactive && !request.preview && !recovering;
-          const other = share && group.pending.get(cacheKey);
+          const other = share && group.pending.get(pendingKey);
           if (other) {
             joined=true;
             ({result,queriedMs}=await other);
@@ -499,6 +507,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (index > 0) await pause(1_000);
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
+                ...(keepTail?{includeRemaining:true,remainingRound:candidateRound}:{}),
                 ...(!queryTarget && watchMatch && !watchLeads.length ? {watchMatch} : {}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
@@ -507,9 +516,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
                 ...(queryTarget && season ? {targetSeason:season} : {}),
                 targetEpisodeNumber: queryTarget?.number ?? null }) };
             })();
-            if (share) group.pending.set(cacheKey,read);
+            if (share) group.pending.set(pendingKey,read);
             try { ({result,queriedMs}=await read); }
-            finally { if (share) group.pending.delete(cacheKey); }
+            finally { if (share) group.pending.delete(pendingKey); }
           }
         }
       }
@@ -524,9 +533,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const autoPage=!recoveryNumbers && !preference?.strict &&
         (interactive ? delegateSeason && filters===null : recheckAuto);
       const page=autoPage && result?.autoItems ? result.autoItems : result?.items;
-      const extra=includeRemaining ? result?.remainingItems??[] : [];
-      const rows=Array.isArray(page) && page.length===result?.items?.length && Array.isArray(extra) && extra.length<=150 &&
-        (!extra.length || result.items.length===50) ? page.concat(extra) : null;
+      const extra=includeRemaining || keepTail ? result?.remainingItems??[] : [];
+      const rows=Array.isArray(page) && page.length===result?.items?.length && Array.isArray(extra) && extra.length<=200-searchLimit &&
+        (!extra.length || result.items.length===searchLimit) ? page.concat(extra) : null;
       if (result?.state !== 'candidates' || !rows ||
           result.items.length > (interactive?200:50) || rows.some((item) =>
             typeof item?.guid !== 'string' || !item.guid ||
@@ -542,7 +551,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           ...(joined?[1]:[])]);
         continue;
       }
-      reportQuery(query, 'candidates', [searchLimit, rows.length, Number(Boolean(cached)), Number(joined)]);
+      reportQuery(query, 'candidates', [searchLimit, rows.length, Number(Boolean(cached)), Number(joined),
+        ...(keepTail && result.retainedPages>1?[result.retainedPages]:[])]);
+      if(keepTail && extra.length)watchTail=true;
+      if(keepTail && Number.isSafeInteger(result.retainedPages) && result.retainedPages>1){
+        watchTruncated=true;
+        retainedPages=Math.max(retainedPages,result.retainedPages);
+      }
       successful++;
       if(windowKey){
         if(result.cut?.truncated || (!Array.isArray(result.cut?.keys) && result.items.length>=searchLimit))clipped=true;
@@ -569,7 +584,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       const reusable=completeKey && result.underLimit===true && result.items.length>0 && result.items.length<searchLimit;
       if(!cached && !joined)queryCache.set(manualKey && (result.manualCut || result.items.length>=searchLimit) ? manualKey : reusable?completeKey:cacheKey,{result,anidbId:request.anidbId,queriedMs,
-        filmRequest:defaultMovieSearch ? requestId : null,
+        round:candidateRound,filmRequest:defaultMovieSearch ? requestId : null,
         until:now()+(result.items.length?300_000:20_000)});
       if(!result.items.length && watchKey && !joined)emptyBuckets.push(queryCache.get(cacheKey));
       while (queryCache.size > 64) queryCache.delete(queryCache.keys().next().value);
@@ -801,6 +816,25 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const start = (candidateRound % pages)*width;
       items = [...priority,...rest.slice(start,start+width)];
     }
+    if(targetedWatch && (watchTail || candidateWindow) && !failedQueries.length){
+      // The ordinary first window keeps its priority and rotation. Save only
+      // unvisited identities; every use still needs current provider evidence.
+      const key=createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
+        stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
+        queryTargets.map(e=>e.id),queries,season,candidateRound])).digest('hex');
+      const current=new Map();
+      for(const item of bestByCandidate.values()){
+        const id=createHash('sha256').update(JSON.stringify([item.indexerId,item.guid,
+          item.title,item.size,item.infoHash])).digest('hex');
+        current.set(id,item);
+      }
+      const pending=candidateWindow?.[0]===key ? candidateWindow.slice(1).filter(id=>current.has(id)) : [];
+      if(pending.length)items=pending.slice(0,50).map(id=>current.get(id));
+      const first=new Set(items);
+      const remaining=pending.length ? pending.slice(50) : [...current.keys()].filter(id=>!first.has(current.get(id)));
+      if(remaining.length>800)watchTruncated=true;
+      if(remaining.length)remainingWindow=[key,...remaining.slice(0,800)];
+    }
     // Fill a spare slot only after rotation. Never displace an existing
     // candidate or open another page, even on a cached broad response.
     if(watchLeads.length && !failedQueries.length && items.length<50){
@@ -918,6 +952,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),
+      ...(watchTruncated?{remainingTruncated:true}:{}),
+      // Use the longest answer's bounded cycle. Combining different page
+      // counts with OR could keep a failed watch on short retries forever.
+      ...(retainedPages>1 && (candidateRound+1)%retainedPages ? {nextWatchSegment:true}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),

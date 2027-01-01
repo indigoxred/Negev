@@ -335,6 +335,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(found.searchIncomplete)return incomplete();
       if(inspectedFeed && reason==='no_safe_release')return incomplete();
       if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow};
+      if(found.nextWatchSegment && reason==='no_safe_release')return {...held(reason),nextWatchSegment:true};
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
         (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');

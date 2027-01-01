@@ -852,7 +852,7 @@ export function openAcquisitionRequestQueue(dbPath,
       });
     },
     recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
-      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow }) {
+      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment }) {
       if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
         throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
@@ -932,7 +932,11 @@ export function openAcquisitionRequestQueue(dbPath,
       const rebasedWatch = watched?.monitor_future === 1 && state === 'held' &&
         reason === 'no_safe_release' && previous?.pass === pass && previous.state === null &&
         newlyInspected(previous, nextCandidateFingerprint, nextCandidateOffset);
-      const nextDueMs = reason==='candidate_window_exhausted' ? checkedMs+SESSION_RETRY_MS :
+      // A terminal no_safe_release still advances the durable watch round.
+      // Revisit only a known additional segment on the existing short delay.
+      const overflow = nextWatchSegment===true && watched?.monitor_future===1 && !watched.watch_closed &&
+        reason==='no_safe_release' && nextCandidateOffset===0;
+      const nextDueMs = reason==='candidate_window_exhausted' || overflow ? checkedMs+SESSION_RETRY_MS :
         reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
         reason==='release_search_unavailable' && preferredRetryMs!==null ?
         Math.max(checkedMs+RELATED_RETRY_MS,preferredRetryMs) :
@@ -1084,6 +1088,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
               ...(outcome.reconcileAttemptId ? { reconcileAttemptId: outcome.reconcileAttemptId } : {}),
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
               remainingWindow: outcome.remainingWindow,
+              ...(outcome.nextWatchSegment===true?{nextWatchSegment:true}:{}),
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,
               retryAtMs: outcome.retryAtMs??null,

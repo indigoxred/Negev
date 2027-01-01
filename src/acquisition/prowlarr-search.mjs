@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, targetSeason, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false, includeRemaining = false, windowKey, manualWindow, watchMatch,
+  includeProxyUrl = false, includeRemaining = false, remainingRound = 0, windowKey, manualWindow, watchMatch,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -163,10 +163,32 @@ export async function searchReleaseCandidates({
     }
     // A single answer can already contain a full page from several sources.
     // Keep the fair, promoted prefix. Retain a bounded round-robin tail for
-    // the ordinary complete-season worker, with identical URL and field checks.
+    // complete seasons and explicitly targeted watches, with identical field checks.
     // No offset or extra HTTP request, no additional inspection authority.
     const retained=selected.slice();
-    if(includeRemaining===true && limit===50 && preferSeasonPack && !extended &&
+    const targetedTail=includeRemaining===true && includeProxyUrl && limit===25 &&
+      targetEpisodeNumber!==null && !preferSeasonPack && !manualWindow && !subscription && !extended &&
+      Number.isSafeInteger(remainingRound) && remainingRound>=0;
+    let retainedPages=1;
+    if(targetedTail && selected.length===limit){
+      // Keep the first fair page stable. Beyond capacity, advance through
+      // bounded slices of this response on successive exhausted sweeps.
+      const total=[...byIndexer.values()].reduce((sum,rows)=>sum+rows.length,0);
+      const width=200-limit;
+      retainedPages=Math.max(1,Math.ceil((total-limit)/width));
+      let skip=limit+(remainingRound%retainedPages)*width;
+      outer:for(let p=0;p<MAX_PROWLARR_ROWS_PER_INDEXER && retained.length<200;p++){
+        let more=false;
+        for(const bucket of byIndexer.values()){
+          if(!bucket[p])continue;
+          more=true;
+          if(skip>0){skip--;continue;}
+          retained.push(bucket[p]);
+          if(retained.length===200)break outer;
+        }
+        if(!more)break;
+      }
+    }else if(includeRemaining===true && limit===50 && preferSeasonPack && !extended &&
        !subscription && selected.length===limit){
       const chosen=new Set(selected);
       for(let p=0;p<200 && retained.length<200;p++){
@@ -263,6 +285,7 @@ export async function searchReleaseCandidates({
       ...(manualCut?{manualCut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: projected.slice(0,selected.length),
+      ...(retainedPages>1 ? {retainedPages} : {}),
       ...(projected.length>selected.length?{remainingItems:projected.slice(selected.length)}:{}),
       ...(data.length === 0 ? { exhaustive: false } : {}),
     };
