@@ -390,7 +390,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let watchMatch,viableWatchHint;
+    let watchMatch,viableWatchHint,watchAlternate;
     const watchLeads=[];
     if(!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
         !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
@@ -822,6 +822,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             lead=watchLeads.find(item=>distinct(item) && !refuted(item)) ?? lead;
         }
         if(lead){
+          if(rivals.length || lead!==first)watchAlternate=lead;
           const key=listingKey(lead);
           bestByCandidate.set(key,lead);
           items.push(lead);
@@ -892,6 +893,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(watchAlternate?{watchAlternate}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
