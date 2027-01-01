@@ -190,3 +190,33 @@ for(const variant of ['good','misleading','unavailable','pack'])test('watch reop
   await f.runStart(1);
   assert.equal(f.started.length,1);
 });
+for(const existing of [true,false])test('an alternate watch hint preserves unseen regulars after reopen '+existing,async t=>{
+  const requested=Array.from({length:10},(_,i)=>i+1);
+  const prefix=Array.from({length:25},(_,i)=>release('p'+i,'[Team'+i+'] Example S01E05 1080p WEB',[5]));
+  if(existing)prefix[19]={...prefix[19],names:['[Current] Example - 10 [ABCD1234].mkv'],fileSize:211000000};
+  const wrong=release('wrong','[Alpha] Example S01E10 1080p WEB',[10]);
+  const other=release('other','[Beta] Example S01E10 1080p WEB',[10]);
+  other.names=['[Beta] Example - 10.mkv'];
+  const f=await fixture(t,{requested,owned:requested.slice(0,9),episodes:10,items:[...prefix,wrong,other],
+    readCandidateCheck:({candidate})=>candidate.guid==='wrong'?{state:'held',reason:'shoko_preview_wrong_identity'}:null,
+    inspectCorrespondence:async({files})=>({state:files[0].name.startsWith('[Current]')?'likely':'filename_prediction',
+      files:files.map(file=>({...file,state:file.name.startsWith('[Current]')?'likely':'filename_prediction'}))}),
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds:[3],includeProxyUrl:true,
+      baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',fetchImpl:async()=>Response.json(input.query==='Example'?rows:[])})});
+  f.detail.format='Web';
+  let candidateOffset=0,candidateFingerprint;
+  for(let i=0;i<8;i++){
+    f.reopen();
+    const before=f.inspected.length;
+    f.setClock(NOW+i*10000);
+    const result=await f.run({pass:i+1,candidateRound:17,candidateOffset,candidateFingerprint});
+    assert.ok(f.inspected.length-before<=5);
+    if(f.added.length||!result.nextCandidateOffset)break;
+    candidateOffset=result.nextCandidateOffset;
+    candidateFingerprint=result.nextCandidateFingerprint;
+  }
+  assert.deepEqual(f.added,[existing?'p19':'other']);
+  f.reopen();
+  await f.runStart(1);
+  assert.equal(f.started.length,1);
+});

@@ -649,6 +649,21 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(sameTarget && saved[2]?.length===savedOrder.length)
       savedOrder.forEach((id,i)=>grades.set(id,Number(saved[2][i])||0));
     const order = savedSweep.slice();
+    const alternate=stableAuto && request.monitorFuture && requireReleasePolicy && !preferSeasonPack &&
+      found.watchAlternate && currentById.get(candidateId(found.watchAlternate))===found.watchAlternate
+      ? found.watchAlternate : null;
+    const competing=item=>assessRelease(item).resolution>=assessRelease(alternate).resolution &&
+      compareReleaseSuitability(item,alternate)<=0;
+    // A weak alternate deferred at the inspection limit stays behind the
+    // remaining peers. The saved ID carries no grade or file authority.
+    const deferred=alternate && sameTarget && appendedOrder.length>0 &&
+      appendedOrder[0]===candidateId(alternate) && remaining.includes(appendedOrder[0]);
+    if(deferred){
+      const id=appendedOrder[0];
+      order.splice(order.indexOf(id),1);
+      const at=order.findIndex((key,i)=>i>=consumed.length && !competing(currentById.get(key)));
+      order.splice(at<0?order.length:at,0,id);
+    }
     if(fallbackPhase){
       const tier=id=>grades.get(id)===partial ? 0 : hasSeasonPackHint(currentById.get(id)) ? 2 : 1;
       const pending=order.slice(consumed.length).sort((a,b)=>{
@@ -1198,7 +1213,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       return {...held('season_pack_search_pending'),nextCandidateOffset:nextIndex-1,
         nextCandidateFingerprint:fingerprint+':'+resume.join(',')+'|'};
     }
-    const sweep=primaryIds.join(',')+'|'+tailIds.join(',')+
+    const split=deferred ? order.indexOf(appendedOrder[0]) : -1;
+    const sweep=split>=0 ?
+      order.slice(0,split).join(',')+'|'+order.slice(split).join(',') : primaryIds.join(',')+'|'+tailIds.join(',')+
       (grades.size?':'+primaryIds.map(id=>grades.get(id)??0).join(''):'');
     const cursor=fingerprint+':'+sweep;
     const completeInspection=!start && !transientFailure && !found.searchIncomplete && !found.remainingWindow &&
@@ -1296,6 +1313,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         const choice=residualPackChoice(selected,inspected,missingIds,accounted);
         if(choice!==selected){selected=choice;nextIndex=choice.index+1;}
       }
+    }
+    if(alternate && selected.candidate===alternate && !deferred && inspected.some(i=>i.candidate===alternate) &&
+       !fullRegistration(selected.preview) && cappedAt>start+1 &&
+       ordered.slice(cappedAt).some(competing)){
+      const id=candidateId(alternate);
+      return {...held('no_safe_release'),nextCandidateOffset:cappedAt-1,
+        nextCandidateFingerprint:fingerprint+':'+order.filter(key=>key!==id).join(',')+'|'+id};
     }
     if(recovery?.probing)return held('transfer_in_progress');
     if(recovery && !pinned && found.searchIncomplete)return incomplete();
