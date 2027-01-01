@@ -78,6 +78,17 @@ test('existing advertised hash and competing target prevent extra nominations',a
     assert.ok(!(await run()).items.some(x=>x.guid==='late'));
   }
 });
+for(const [title,seeders,added] of [
+  ['Other Show S01E03 1080p WEB',10,true],['Example S01E03 1080p WEB',0,true],
+  ['Example S01E03 1080p WEB',1,true],['Example - 03 [1080p WEB]',10,false],
+  ['Example S01E03 1080p WEB',10,false]
+])test('viable earlier lead still takes precedence '+title+' '+seeders,async()=>{
+  const {run,prefix}=setup();
+  Object.assign(prefix[0],{title,seeders});
+  const result=await run();
+  assert.equal(result.items.some(x=>x.guid==='late'),added);
+  assert.ok(result.items.some(x=>x.guid===prefix[0].guid));
+});
 for(const strict of [true,false])test('group choice is not extended, strict '+strict,async()=>{
   const {run}=setup({subscription:{strict,group:'Group'}});
   const result=await run();

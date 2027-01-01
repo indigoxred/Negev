@@ -371,7 +371,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let watchMatch,watchLead;
+    let watchMatch,watchLead,viableWatchHint;
     if(!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
         !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
         releaseState==='airing' && searchLimit===25 && ['Web','TV','TV Series'].includes(detail.format) &&
@@ -380,10 +380,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         request.episodeIds.every(id=>id===queryTargets[0].id || coveredEpisodeIds.includes(id))){
       const names=trustedIdentityTitles(detail.title,aliases);
       const wanted=queryTargets[0].number;
+      // Keep existing eligible leads, including singles without explicit
+      // season labels. An unrelated or ineligible prefix hit is no substitute.
+      viableWatchHint=item=>matchesTrustedReleaseTitle(item.title,...names) && assessRelease(item).eligible;
       watchMatch=item=>{
         const hint=advertisedSingle(item.title);
         return hint?.season===(season||1) && !hint.ambiguous && hint.episodeNumber===wanted &&
-          hasSingleEpisodeHint(item) && matchesTrustedReleaseTitle(item.title,...names) && assessRelease(item).eligible;
+          hasSingleEpisodeHint(item) && viableWatchHint(item);
       };
     }
     const prefixKeys=new Set();
@@ -773,7 +776,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // candidate or open another page, even on a cached broad response.
     if(watchLead && !failedQueries.length && items.length<50 &&
         !rawKeys.has(listingKey(watchLead)) && !buckets.some(rows=>rows.some(item=>
-          item.targetedEpisode || (item.infoHash && item.infoHash===watchLead.infoHash)))){
+          (item.targetedEpisode && viableWatchHint(item)) || (item.infoHash && item.infoHash===watchLead.infoHash)))){
       bestByCandidate.set(listingKey(watchLead),watchLead);
       items.push(watchLead);
       rawKeys.add(listingKey(watchLead));
