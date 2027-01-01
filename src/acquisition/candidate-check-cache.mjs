@@ -156,6 +156,24 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
   ])).digest('hex');
   return {
     generation,
+    // This separate namespace only records a verified descriptor match.
+    // The caller must re-establish current completion and coverage on every hit.
+    completedDescriptor({request,candidate,prepared,numbering,prior}){
+      if(!candidate.infoHash)return false;
+      const {attemptId,episodeId,name,size}=prior;
+      const key=singleKey(request,candidate,candidate.infoHash,null,
+        JSON.stringify(['completed',numbering,attemptId,episodeId,name,size]));
+      const ms=now();
+      if(!prepared){
+        const row=get.get(key,ms);
+        return !!row && row.checked_ms<=ms && JSON.parse(row.result_json).completed===attemptId;
+      }
+      if(prepared.expected?.hash!==candidate.infoHash || prepared.files?.length!==1 ||
+          prepared.files[0].name!==name || prepared.files[0].size!==size)return false;
+      put.run(key,request.anidbId,JSON.stringify([episodeId]),JSON.stringify({completed:attemptId}),ms,ms+3600000);
+      prune.run();
+      return true;
+    },
     rememberSingle({request,candidate,result,numbering,watch}){
       if(!numbering)return;
       if(result?.state!=='preflight'||result.files?.length!==1||result.episodeIds?.length!==1||

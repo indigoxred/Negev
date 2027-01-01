@@ -823,14 +823,16 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           if(prepared)numbering=key;
           const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:key,watch});
           if(id!==undefined)return Boolean(watch) || isOwnedSingle(id);
-          // Never turn a historical plan into a positive preview. This shortcut
-          // needs the current descriptor even when a hash was advertised.
-          if(!prepared || !completedSingleOwner || !reusable || includeFileListing ||
+          // A completed plan can only suppress work, never supply a preview.
+          if(!completedSingleOwner || !reusable || includeFileListing ||
               !stableTitles || !matchesTitleContext?.() || generation!==candidateChecks.generation(request.anidbId) ||
-              (candidate.infoHash && candidate.infoHash!==prepared.expected?.hash))return false;
-          const prior=acquisitions.completedNativeSingle(requestId,request.anidbId,prepared,now());
-          return !!prior && request.episodeIds.includes(prior.episodeId) &&
-            completedSingleOwner(prior.episodeId)===prior.attemptId && durableIds(request.anidbId).has(prior.episodeId);
+              (prepared && candidate.infoHash && candidate.infoHash!==prepared.expected?.hash))return false;
+          const hash=prepared?.expected?.hash ?? candidate.infoHash;
+          const prior=acquisitions.completedNativeSingle(requestId,request.anidbId,hash,now());
+          if(!prior || !request.episodeIds.includes(prior.episodeId) ||
+              completedSingleOwner(prior.episodeId)!==prior.attemptId || !durableIds(request.anidbId).has(prior.episodeId))return false;
+          if(candidate.infoHash)return candidateChecks.completedDescriptor({request,candidate,prepared,numbering:key,prior});
+          return prepared?.files?.length===1 && prepared.files[0].name===prior.name && prepared.files[0].size===prior.size;
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
