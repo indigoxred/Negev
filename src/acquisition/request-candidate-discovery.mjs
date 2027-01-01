@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if (--group.readers===0 && active.get(id)===group) active.delete(id);
     }
   };
-  const run = async ({ requestId, afterGapSearch=false, sweepTargets, searchTargetEpisodeId = null,
+  const run = async ({ requestId, afterGapSearch=false, sweepTargets, pendingWatch, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
     coveredEpisodeIds = [], delegateSeason = false, recheckAuto = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null, correction = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
@@ -390,7 +390,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let watchMatch,viableWatchHint,watchAlternate;
+    let watchMatch,viableWatchHint,watchAlternate,watchAlternateKey;
     const watchLeads=[];
     if(!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
         !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
@@ -811,18 +811,30 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         return prior?.state==='held' && prior.reason==='shoko_preview_wrong_identity';
       };
       const rivals=buckets.flat().filter(item=>item.targetedEpisode && viableWatchHint(item));
-      if(!rivals.length || (rivals.length===1 && watchMatch(rivals[0]) && refuted(rivals[0]))){
+      if(!rivals.length || (rivals.length===1 && watchMatch(rivals[0]))){
         const distinct=item=>!rawKeys.has(listingKey(item)) &&
           !buckets.some(rows=>rows.some(other=>other.infoHash && other.infoHash===item.infoHash));
         const first=watchLeads[0];
-        let lead;
-        if(distinct(first)){
+        // A fallback already waiting its turn belongs to this sweep only.
+        // Rebuild it from this response even if the original negative has
+        // expired. Neither a rejection nor a preview is extended by this ID.
+        const cursorId=item=>createHash('sha256').update(JSON.stringify([
+          'watch-alternate-v1',requestId,anidbId,request.title,detail.title,
+          request.episodeIds,queryTargets[0].id,queryTargets[0].number,candidateRound,
+          item.indexerId,item.guid,item.sourceQuery,item.title,item.size,item.infoHash
+        ])).digest('hex');
+        const pending=pendingWatch && watchLeads.find(item=>distinct(item) && cursorId(item)===pendingWatch);
+        let lead=pending;
+        if(!lead && distinct(first) && (!rivals.length || refuted(rivals[0]))){
           if(!rivals.length)lead=first;
           if(rivals.length || watchLeads.length>1)
             lead=watchLeads.find(item=>distinct(item) && !refuted(item)) ?? lead;
         }
         if(lead){
-          if(rivals.length || lead!==first)watchAlternate=lead;
+          if(pending || rivals.length || lead!==first){
+            watchAlternate=lead;
+            watchAlternateKey=cursorId(lead);
+          }
           const key=listingKey(lead);
           bestByCandidate.set(key,lead);
           items.push(lead);
@@ -893,7 +905,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
-      ...(watchAlternate?{watchAlternate}:{}),
+      ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
