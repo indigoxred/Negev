@@ -257,8 +257,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       missingIds[targetRound % missingIds.length] : null;
     const searchStartedMs = now();
     const pinnedAuto=pinned && requireReleasePolicy && control.mode==='auto';
+    const pendingWatch=adaptive && requireReleasePolicy && !pinned && !recovery &&
+      request.monitorFuture && candidateOffset>0 && typeof candidateFingerprint==='string' &&
+      candidateFingerprint.length<=3400 && candidateFingerprint.split('|')[1]?.split(',')[0];
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(pendingWatch && /^[a-f0-9]{64}$/.test(pendingWatch)?{pendingWatch}:{}),
       ...(pinnedAuto && !recovery?{recheckAuto:true}:{}),
       ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds,...(afterGapSearch?{afterGapSearch:true}:{})}:{}),
       ...(recovery && !pinned ? {recoveryAttempt:recovery.attemptId} : {}),
@@ -515,7 +519,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       return peers(b) - peers(a);
     });
-    const candidateId = (item) => createHash('sha256').update(
+    const candidateId = (item) => item===found.watchAlternate && found.watchAlternateKey ?
+      found.watchAlternateKey : createHash('sha256').update(
       JSON.stringify([item.indexerId, item.guid])).digest('hex');
     const currentById = new Map(candidates.map((item) =>
       [candidateId(item), item]));
