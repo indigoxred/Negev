@@ -383,7 +383,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
       releaseState==='airing' && searchLimit===25 && queryTargets.length>0 &&
       Number.isSafeInteger(candidateRound) && candidateRound>=0;
-    let watchTail=false,watchTruncated=false;
+    let watchTail=false,watchTruncated=false,retainedPages=1;
     const savedWindow = windows.get(requestId);
     if(scope && savedWindow?.scope===scope && savedWindow.at<=now() && savedWindow.until>now()){
       const found=structuredClone(savedWindow.found);
@@ -469,7 +469,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const completeKey=scope && packWindow ? JSON.stringify(['complete-season',requestId,anidbId,
         request.episodeIds,query,queryTarget?.number??null,searchLimit,packWindow.titles,packWindow.count,packWindow.season]) : null;
       let saved=queryCache.get(cacheKey);
-      if(keepTail && saved?.result.remainingTruncated && saved.round!==candidateRound)saved=null;
+      if(keepTail && saved?.result.retainedPages>1 && saved.round!==candidateRound)saved=null;
       if(manualKey && (!saved || saved.until<=now() || saved.result.items.length>=searchLimit))saved=queryCache.get(manualKey);
       if(completeKey && (!saved || saved.until<=now())) saved=queryCache.get(completeKey);
       // The Auto picker immediately hands a film to the same worker.
@@ -552,9 +552,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         continue;
       }
       reportQuery(query, 'candidates', [searchLimit, rows.length, Number(Boolean(cached)), Number(joined),
-        ...(keepTail && result.remainingTruncated?[1]:[])]);
+        ...(keepTail && result.retainedPages>1?[result.retainedPages]:[])]);
       if(keepTail && extra.length)watchTail=true;
-      if(keepTail && result.remainingTruncated)watchTruncated=true;
+      if(keepTail && Number.isSafeInteger(result.retainedPages) && result.retainedPages>1){
+        watchTruncated=true;
+        retainedPages=Math.max(retainedPages,result.retainedPages);
+      }
       successful++;
       if(windowKey){
         if(result.cut?.truncated || (!Array.isArray(result.cut?.keys) && result.items.length>=searchLimit))clipped=true;
@@ -950,6 +953,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),
       ...(watchTruncated?{remainingTruncated:true}:{}),
+      // Use the longest answer's bounded cycle. Combining different page
+      // counts with OR could keep a failed watch on short retries forever.
+      ...(retainedPages>1 && (candidateRound+1)%retainedPages ? {nextWatchSegment:true}:{}),
       ...(broadcastRange?{broadcastRange}:{}),
       ...(outside?.size ? {laterSingles:items.filter(item=>coveredSingle(item,outside,season))} : {}),
       ...(deferredSingles?.size ? {deferredSingles} : {}),

@@ -169,14 +169,14 @@ export async function searchReleaseCandidates({
     const targetedTail=includeRemaining===true && includeProxyUrl && limit===25 &&
       targetEpisodeNumber!==null && !preferSeasonPack && !manualWindow && !subscription && !extended &&
       Number.isSafeInteger(remainingRound) && remainingRound>=0;
-    let overflow=false;
+    let retainedPages=1;
     if(targetedTail && selected.length===limit){
       // Keep the first fair page stable. Beyond capacity, advance through
       // bounded slices of this response on successive exhausted sweeps.
       const total=[...byIndexer.values()].reduce((sum,rows)=>sum+rows.length,0);
       const width=200-limit;
-      overflow=total>200;
-      let skip=limit+(overflow ? remainingRound%Math.ceil((total-limit)/width)*width : 0);
+      retainedPages=Math.max(1,Math.ceil((total-limit)/width));
+      let skip=limit+(remainingRound%retainedPages)*width;
       outer:for(let p=0;p<MAX_PROWLARR_ROWS_PER_INDEXER && retained.length<200;p++){
         let more=false;
         for(const bucket of byIndexer.values()){
@@ -285,7 +285,7 @@ export async function searchReleaseCandidates({
       ...(manualCut?{manualCut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),
       items: projected.slice(0,selected.length),
-      ...(overflow ? {remainingTruncated:true} : {}),
+      ...(retainedPages>1 ? {retainedPages} : {}),
       ...(projected.length>selected.length?{remainingItems:projected.slice(selected.length)}:{}),
       ...(data.length === 0 ? { exhaustive: false } : {}),
     };

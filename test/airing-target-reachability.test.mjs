@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,release,NOW} from './helpers/season-workflow.mjs';
 import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
+import {createRequestCandidateDiscovery} from '../src/acquisition/request-candidate-discovery.mjs';
 import {openAcquisitionRequestQueue,createAcquisitionPageWorker} from '../src/acquisition/acquisition-request-queue.mjs';
 
 const baseUrl='http://prowlarr:9696/';
@@ -13,24 +14,31 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
     fileSize:200000000+i,seeders:80-Math.floor(i/indexerIds.length),indexerId:indexerIds[i%indexerIds.length]};
 });
 
-for(const n of [25,26,49,50,51,100,101,200,201])test('only the last of '+n+' targeted watch listings carries episode three',async t=>{
+for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
+    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none']])
+test('only the last of '+n+' targeted watch listings carries episode three, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
-  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
+  if(mode==='none')items.at(-1).names=['[Group300] Example - 02.mkv'];
+  let at=NOW,queue,worker,windows=0,exhausted=false;
+  const f=await fixture(t,{native:true,episodes:3,requested:mode==='single'?[3]:[1,2,3],owned:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
       apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
         const params=new URL(url).searchParams;
         limits.add(params.get('limit'));
+        if(windows){
+          if(mode==='gone')rows=rows.slice(0,-1);
+          if(mode==='zero'||mode==='moved')rows=rows.map((row,i)=>i===n-1?{...row,seeders:mode==='zero'?0:125}:row);
+        }
         return Response.json(params.get('query')==='Example 03'?rows.map(row=>({...row,
           downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})):[]);
       }})});
   f.detail.format='TV Series';
-  let at=NOW,queue,worker,windows=0;
   f.cleanup(()=>queue.close());
   // Stress cases may need more than 75 worker turns at the unchanged
   // inspection budget. Keep the shorter bound for the ordinary samples.
   const turns=n>101?110:75;
   for(let turn=0;turn<turns && !f.added.length;turn++){
-    if(turn%5===0){
+    if(turn%5===0 || queue?.getResult(f.requestId)?.reason==='candidate_window_exhausted'){
       if(turn){queue.close();f.reopen();}
       queue=openAcquisitionRequestQueue(f.dbPath);
       worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
@@ -46,9 +54,24 @@ for(const n of [25,26,49,50,51,100,101,200,201])test('only the last of '+n+' tar
       assert.ok(keys.length>1 && keys.length<=801 && keys.every(k=>/^[a-f0-9]{64}$/.test(k)));
       assert.equal(result.nextDueMs-at,60000);
     }
-    if(!f.added.length)at=Math.max(at+15000,result?.nextDueMs??0);
+    if(!f.added.length){
+      if(result?.nextDueMs>at+60000 && ['zero','gone','none'].includes(mode)){
+        assert.equal(result.reason,'no_safe_release');
+        assert.equal(queue.getCandidateWindow(f.requestId),null);
+        exhausted=true;
+        break;
+      }
+      assert.ok(!result?.nextDueMs || result.nextDueMs<=at+60000,'unexpected full sweep delay before known tail');
+      at=Math.max(at+15000,result?.nextDueMs??0);
+    }
   }
   assert.deepEqual([...limits],['25']);
+  if(['zero','gone','none'].includes(mode)){
+    assert.ok(windows && exhausted);
+    assert.deepEqual(f.added,[]);
+    assert.deepEqual(f.started,[]);
+    return;
+  }
   assert.deepEqual(f.added,[items.at(-1).guid],'distinct inspections '+new Set(f.inspected).size);
   assert.deepEqual(f.acquisitions.getFilePlan(1).map(x=>x.episodeIds),[[1003]]);
   if(n>50 && new Set(f.inspected).size>50)assert.ok(windows);
@@ -56,4 +79,45 @@ for(const n of [25,26,49,50,51,100,101,200,201])test('only the last of '+n+' tar
   await f.runStart(1);
   assert.deepEqual(f.started,[items.at(-1).guid]);
   assert.deepEqual(f.startPriorities[0].filter(x=>x.priority).map(x=>x.name),items.at(-1).names);
+});
+
+test('tail caching, current coverage and provider bounds are independent of other search modes',async()=>{
+  const reads=[],queryNotes=[];
+  let clock=NOW,preference=null;
+  const indexerIds=sources(51);
+  const input={requestId:9,searchTargetEpisodeId:1003,coveredEpisodeIds:[1001,1002]};
+  const episodes=[1,2,3].map(number=>({id:1000+number,number,type:'Episode',title:'Story '+number,airDate:'2026-01-01'}));
+  const discover=createRequestCandidateDiscovery({
+    now:()=>clock,pause:async()=>{},readSubscription:()=>preference,
+    readRequest:id=>({id,requesterId:1,anidbId:42,kind:'series',episodeIds:[1001,1002,1003],monitorFuture:true,title:'Example',status:'held'}),
+    loadDetail:async()=>({state:'details',anidbId:42,kind:'series',restricted:false,title:'Example',format:'TV Series',
+      page:1,total:3,complete:true,nextPage:null,episodes,airDate:'2026-01-01',endDate:null,episodeCount:12}),
+    recordDecision:x=>{if(x.stage==='query')queryNotes.push(x.details);},
+    searchReleases:input=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        if(new URL(url).searchParams.get('query')!=='Example 03')return Response.json([]);
+        reads.push(Boolean(input.includeRemaining));
+        return Response.json(population(51,indexerIds).map(r=>({...r,protocol:'torrent',size:r.fileSize})));
+      }})
+  });
+  const first=await discover(input);
+  assert.equal(first.items.length,50);
+  assert.equal(first.remainingWindow.length,2);
+  const second=await discover({...input,candidateWindow:first.remainingWindow});
+  assert.equal(second.items.length,1);
+  assert.ok(!first.items.some(i=>i.guid===second.items[0].guid));
+  for(const override of [{requestId:10},{candidateRound:1},{coveredEpisodeIds:[1001]}]){
+    const fresh=await discover({...input,candidateWindow:first.remainingWindow,...override});
+    assert.equal(fresh.items.length,override.candidateRound?5:50);
+    assert.equal(fresh.items.length+fresh.remainingWindow.length-1,51);
+  }
+  assert.deepEqual(reads,[true]);
+  assert.equal((await discover({...input,recheckAuto:true})).items.length,25);
+  preference={group:'Rain',strict:false};
+  assert.equal((await discover(input)).items.length,25);
+  preference=null;
+  clock+=300001;
+  await discover(input);
+  assert.deepEqual(reads,[true,false,true]);
+  assert.ok(queryNotes.some(x=>x[0]===25&&x[1]===51&&x[2]===1));
 });
