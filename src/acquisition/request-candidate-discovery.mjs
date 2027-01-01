@@ -812,15 +812,21 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       };
       const rivals=buckets.flat().filter(item=>item.targetedEpisode && viableWatchHint(item));
       if(!rivals.length || (rivals.length===1 && watchMatch(rivals[0]) && refuted(rivals[0]))){
-        for(const lead of watchLeads){
+        const distinct=item=>!rawKeys.has(listingKey(item)) &&
+          !buckets.some(rows=>rows.some(other=>other.infoHash && other.infoHash===item.infoHash));
+        const first=watchLeads[0];
+        let lead;
+        if(distinct(first)){
+          if(!rivals.length)lead=first;
+          if(rivals.length || watchLeads.length>1)
+            lead=watchLeads.find(item=>distinct(item) && !refuted(item)) ?? lead;
+        }
+        if(lead){
           const key=listingKey(lead);
-          if(rawKeys.has(key) || buckets.some(rows=>rows.some(item=>item.infoHash && item.infoHash===lead.infoHash)))break;
-          if(refuted(lead))continue;
           bestByCandidate.set(key,lead);
           items.push(lead);
           rawKeys.add(key);
           matchingKeys.add(key);
-          break;
         }
       }
     }
