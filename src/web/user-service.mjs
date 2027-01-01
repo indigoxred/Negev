@@ -765,7 +765,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
         apiKey:shokoApiKey,fileId,fetchImpl,includePaths:true,timeoutMs:2500}))});
     const seasonEvidence = createSeasonReleaseReader({ baseUrl:shokoBaseUrl, apiKey:shokoApiKey,
       fetchImpl:(...args)=>metadata.run(()=>fetchImpl(...args)), readGroupRegistry, now });
-    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle, watchSingle,
+    const previewCandidate = prowlarr ? async ({ requestId, candidate, refreshVerifiedHash, refreshPeerHash, titleContext, matchesTitleContext, isOwnedSingle, watchSingle, completedSingleOwner,
       offlineCache, includeFileListing = false, packExtras, coveredFolderEpisodeIds, verifiedAvailableEpisodeIds, registeredEpisodeIds, correctionHash, legacyAvailableEpisodeIds }) => {
       const request = readSelectionRequest(requestId);
       const selectedAnchor = request?.status === 'held' && !request.preview &&
@@ -822,7 +822,17 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
           const key=watch ? JSON.stringify(['watch',watch.target,titleContext,stamp]) : stamp;
           if(prepared)numbering=key;
           const id=candidateChecks.singleTarget({request,candidate,prepared,numbering:key,watch});
-          return id!==undefined && (Boolean(watch) || isOwnedSingle(id));
+          if(id!==undefined)return Boolean(watch) || isOwnedSingle(id);
+          // A completed plan can only suppress work, never supply a preview.
+          if(!completedSingleOwner || !reusable || includeFileListing ||
+              !stableTitles || !matchesTitleContext?.() || generation!==candidateChecks.generation(request.anidbId) ||
+              (prepared && candidate.infoHash && candidate.infoHash!==prepared.expected?.hash))return false;
+          const hash=prepared?.expected?.hash ?? candidate.infoHash;
+          const prior=acquisitions.completedNativeSingle(requestId,request.anidbId,hash,now());
+          if(!prior || !request.episodeIds.includes(prior.episodeId) ||
+              completedSingleOwner(prior.episodeId)!==prior.attemptId || !durableIds(request.anidbId).has(prior.episodeId))return false;
+          if(candidate.infoHash)return candidateChecks.completedDescriptor({request,candidate,prepared,numbering:key,prior});
+          return prepared?.files?.length===1 && prepared.files[0].name===prior.name && prepared.files[0].size===prior.size;
         } : undefined,
         onPreviewConflict: ids=>{conflict??=ids;},
         readCourHistory:(id,ids)=>acquisitions.courHistory(requestId,id,ids,[...plex.publicSections.episode],now()),
