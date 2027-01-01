@@ -1,3 +1,4 @@
+import { correctionSeasonQueries } from './trusted-release-queries.mjs';
 import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
 import { broadcastSearchEnd } from './absolute-numbering-scope.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
@@ -350,7 +351,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       correction?.episodeId===sweepTargets[0] && request.episodeIds.includes(correction.episodeId) &&
       typeof correction.hash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(correction.hash)
       ? correction.hash : null;
-    if(correctionHash)scope+=JSON.stringify(['correction',correctionHash]);
+    if(correctionHash){
+      const hints=correctionSeasonQueries(detail,aliases,releaseQueries);
+      queries=[...new Set([...queries,...hints])].slice(0,16);
+      scope+=JSON.stringify(['correction',correctionHash,hints]);
+    }
     const scopeKey=scope && createHash('sha256').update(scope).digest('hex');
     const continuing=scopeKey && Array.isArray(candidateWindow) && candidateWindow[0]===scopeKey;
     if(continuing)scope+=JSON.stringify(candidateWindow);

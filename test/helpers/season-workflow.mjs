@@ -33,7 +33,7 @@ export const release = (guid,title,numbers=[1],seeders=10) => ({guid,indexerId:3
   names:numbers.map(n=>'Example - '+String(n).padStart(2,'0')+'.mkv')});
 
 // Real stage/ledger/discovery/preflight/submission. Only outside services are synthetic.
-export async function fixture(t,{indexerIds=[3],native=false,nativeRecovery,title='Example',aliases=[],items,episodes=2,requested=[1],completed=false,registered=false,inspectCorrespondence,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,searchWith,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
+export async function fixture(t,{indexerIds=[3],native=false,nativeRecovery,title='Example',aliases=[],catalogueAliases,items,episodes=2,requested=[1],completed=false,registered=false,inspectCorrespondence,prediction=true,specials=[],requestedSpecials=[],prequelEpisodes=null,prequelRead=null,prequelRelationRead=null,sequel=false,owned=[],wholeShow=false,ignorePriorities=false,addResponse=()=>200,coverageReader=null,shokoOnline=()=>true,airDate='2026-01-01',groupSpecials,groupParentMode='auto',groupResidualMode='auto',groupRelatedExtra,readStoryRelations,relatedRows=()=>[],ownershipGate=null,readSelectedBonusRelease=null,authorizeRequest,pureMode=false,onGroupBonusRead,onQbitFetch,saveThrough,searchWith,observeSearch=()=>{},visibleCandidate=()=>true,readRegisteredIdentity,readVersion=()=>new Response('v5.3.0'),legacySeasonPacks=true}={}) {
   const root=await mkdtemp(path.join(tmpdir(),'negev-worker-quality-season-'));
   let clock=NOW;const metadataPages=[];
   const open=()=>openAcquisitionLedger(dbPath,{nativeRecovery:nativeRecovery?.(root,()=>clock)});
@@ -97,6 +97,7 @@ const detail={state:'details',anidbId:42,title,kind:'series',restricted:false,co
   if(groupRelatedExtra && !groupRelatedExtra.archiveOnly)related.items.push({anidbId:groupRelatedExtra.anidbId,title:groupRelatedExtra.title,relation:'SideStory'});
   const readRelatedTitles=async({anidbId})=>anidbId===41?(prequelRelationRead?prequelRelationRead({state:'related_titles',anidbId:41,items:[]}):{state:'related_titles',anidbId:41,items:[]}):
     {state:'related_titles',anidbId,items:[...(anidbId===42?related.items:[]),...relatedRows(anidbId)]},releaseQueries=async()=>aliases;
+  if(catalogueAliases)releaseQueries.aliases=catalogueAliases;
   const loadPage=async({page=1}={})=>{metadataPages.push(page);const next=page*100<detail.total?page+1:null;return {...detail,page,complete:detail.total<=100,episodes:detail.episodes.slice((page-1)*100,page*100),nextPage:next}};
   const readEpisode = async ({ anidbId, episodeId }) =>
     anidbId === detail.anidbId ? detail.episodes.find(row => row.id === episodeId) ?? null : null;

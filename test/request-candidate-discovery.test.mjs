@@ -1251,3 +1251,30 @@ test('only the current correction can surface a matching overflow hash before th
   }
   assert.equal(calls,after);
 });
+
+for (const reverse of [false,true])test('correction uses only corroborated ordinal retrieval within the current answer '+reverse,async()=>{
+  const title='Northern Castle! (2018)',other='Pale Fortress! (2018)',alternate='northern castle 2nd season';
+  const names=reverse?[other,title]:[title,other];
+  const show={...detail,title:names[0],total:2,episodeCount:2,format:'TV Series',airDate:'2018-01-01',endDate:'2018-01-08',
+    episodes:[...detail.episodes,{id:1002,number:2,type:'Episode',title:'Second'}]};
+  const hash='c'.repeat(40),queries=[];
+  let aliases=[alternate,'Pale Fortress Season 2',alternate.toUpperCase()];
+  const releaseQueries=Object.assign(async()=>names,{aliases:id=>id===1234?aliases:[]});
+  const discover=createRequestCandidateDiscovery({readRequest:()=>({...request,episodeIds:[1001,1002]}),
+    loadDetail:async()=>show,pause:async()=>{},releaseQueries,
+    searchReleases:async({query})=>{
+      queries.push(query);
+      return {state:'candidates',items:query===alternate?[{indexerId:3,guid:'key',infoHash:hash,
+        title:'[Team] Northern Castle 2nd Season - 02 [1080p]',size:200000000,seeders:6,evidence:'unverified'}]:[]};
+    }});
+  const input={requestId:12,sweepTargets:[1002],searchTargetEpisodeId:1002};
+  const approved={...input,correction:{episodeId:1002,hash}};
+  await discover(input);
+  assert.ok(queries.length>0 && !queries.includes(alternate));
+  const result=await discover(approved);
+  assert.equal(result.items[0].sourceQuery,alternate);
+  assert.equal(queries.filter(q=>q===alternate).length,1);
+  assert.ok(queries.length<=16);
+  aliases=['Northern Castle 3rd Season',alternate];
+  assert.ok(!(await discover(approved)).items?.length);
+});

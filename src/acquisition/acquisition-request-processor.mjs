@@ -1366,7 +1366,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     try { outcome = await submitCandidate({
       request: dispatchRequest,
       ...(recovery?{recovery}:{}),
-      candidate: finalist, detail,
+      candidate: finalist, detail, ...(correction?{correctionHash:correction.hash}:{}),
       ...(found.seasonPolicy && !pinned && selected.preview.completeSeason ? {requireCompleteSeason:true} : {}),
       ...(requireReleasePolicy?{minimumSeeders:pinned && control.mode==='manual'?1:
         found.seasonPolicy?.older && !selected.preview.completeSeason?5:3}:{}),

@@ -6,7 +6,7 @@ import {continuationHint,continuousHint,planContinuous} from './continuous-cour.
 import {captionedInstallment} from './captioned-installment.mjs';
 import {checkParkedChain} from './stall-observation.mjs';
 import { hasBlockedReleaseGroup } from './blocked-release-group.mjs';
-import { hasReleaseEditionConflict, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
+import { matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, hasReleaseEditionConflict, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { evaluateOfflinePreview } from '../identity/evaluate-offline-preview.mjs';
 import { posix } from 'node:path';
 import { checkedPublicCoverage } from './checked-public-coverage.mjs';
@@ -29,7 +29,7 @@ import { checkRelatedInstallment, checkSelectedBonusInstallment, requestedSpecia
 import { createReadDeadline } from './read-deadline.mjs';
 import { exceedsLegacySubtitleLimit } from './torrent-file-limits.mjs';
 import { acceptsShokoVideo } from './shoko-video-extensions.mjs';
-import { singleLetterTitle, trustedSingleLetterTitle } from './trusted-release-queries.mjs';
+import { correctionSeasonQueries, trustedIdentityTitles, trustedReleaseQueries, datedSeasonPlanTitle, singleLetterTitle, trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { matchesSingleLetterFile, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { qbittorrentSessionCookie, validQbittorrentSessionId } from
   './qbittorrent-session-cookie.mjs';
@@ -93,6 +93,7 @@ export async function startStoppedCandidate(options) {
   if (!plannedFiles) return held('file_plan_missing');
   if (plannedFiles?.some(file => labelledClip(file?.name))) return held('unsafe_or_unselected_file');
   let requireFreshRegistration = !ledger.getStart?.(attemptId) && ledger.isNativeSuccessor?.(attemptId);
+  if(requireFreshRegistration && (!readRelatedTitles || !loadDetail || !releaseQueries))return held('provider_unavailable');
   let singleLetterFile;
   let selection = ledger.getTorrentSelection?.(attemptId);
   let bonusSelectionChanged = false;
@@ -155,6 +156,16 @@ export async function startStoppedCandidate(options) {
       try{requestedAliases=await releaseQueries({anidbId:request.anidbId});}
       catch (error) { return heldAfter(error, 'related_title_unavailable'); }
       if(!Array.isArray(requestedAliases)||requestedAliases.some(title=>typeof title!=='string'))return held('related_title_unavailable');
+    }
+    // Recheck the same title evidence as submission on a native successor.
+    // A retrieval alias can disappear without invalidating a canonical match.
+    if(requireFreshRegistration && request.kind==='series' && request.episodeIds.length>1){
+      const titles=trustedIdentityTitles(detail.title,requestedAliases);
+      if(!matchesTrustedReleaseTitle(releaseTitle,...trustedReleaseQueries(detail.title,requestedAliases),
+          ...correctionSeasonQueries(detail,requestedAliases,releaseQueries)) &&
+         !matchesSeasonLabelledTitle(releaseTitle,...titles) &&
+         !datedSeasonPlanTitle(request,detail,requestedAliases,releaseQueries,releaseTitle))
+        return held('release_title_mismatch');
     }
     if(anchor && !confirmsSubtitle(anchor,request,detail,related,requestedAliases,plannedFiles,new Date(now()).toISOString().slice(0,10)))return held('release_title_mismatch');
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);

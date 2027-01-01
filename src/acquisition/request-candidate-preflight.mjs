@@ -1,3 +1,4 @@
+import { correctionSeasonQueries } from './trusted-release-queries.mjs';
 import { selectedReleasePolicy, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, hasSeriesBasenames, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
 import {captionedInstallment,installmentHint} from './captioned-installment.mjs';
@@ -99,13 +100,15 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
   let aliases;
   try { aliases = await releaseQueries({ anidbId: request.anidbId }); }
   catch { /* The canonical title can still be used. */ }
+  const alternate=correctionHash && registeredEpisodeIds?.length===1
+    ? correctionSeasonQueries(detail,aliases,releaseQueries) : [];
   const shortTarget = singleLetterReleaseTarget(detail, request, aliases, candidate.title);
   aliases ??= [];
   onTitleInputs?.(aliases,undefined,detail.title);
-  const queries = trustedReleaseQueries(detail.title, aliases);
+  const queries = [...trustedReleaseQueries(detail.title, aliases),...alternate];
   const packQueries = [releaseQueries?.absoluteQuery?.(request,detail,aliases),...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
     ...trustedExtraRetrievalQueries(detail, request, aliases)];
-  const verifiedIdentity = trustedIdentityTitles(detail.title, aliases).find((query) =>
+  const verifiedIdentity = [...trustedIdentityTitles(detail.title, aliases),...alternate].find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query));
   const matchedQuery = verifiedIdentity ?? queries.find((query) =>
     matchesTrustedReleaseTitle(candidate.title, query)) ?? queries.find(query =>
