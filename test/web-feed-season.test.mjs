@@ -4,23 +4,25 @@ import {fixture,release,NOW} from './helpers/season-workflow.mjs';
 import {openReleaseFeedLedger} from '../src/acquisition/release-feed-ledger.mjs';
 import {openAcquisitionRequestQueue} from '../src/acquisition/acquisition-request-queue.mjs';
 import {readProwlarrRss} from '../src/acquisition/prowlarr-rss.mjs';
+import {parseAniDbTitleDump} from '../src/catalogue/anidb-title-index.mjs';
 
 for(const format of ['Web','TV Series'])for(const season of [1,2])for(const stem of [false,true]){
   test(['strict feed through reopened worker',format,season,stem].join(' '),t=>exercise(t,format,season,stem));
 }
-for(const variant of ['alias','wrong member','wrong season','opposing preview','untrusted locator','weak','lost alias']){
-  test('strict Web feed with '+variant,t=>exercise(t,'Web',2,true,variant));
+for(const variant of ['alias','mixed','mixed full','wrong member','wrong season','opposing preview','untrusted locator','weak','lost alias']){
+  test('strict Web feed with '+variant,t=>exercise(t,'Web',variant.startsWith('mixed')?1:2,true,variant));
 }
 
 async function exercise(t,format,season,stem,variant='ordinary'){
     const aliasOnly=variant==='alias'||variant==='lost alias';
     const title=aliasOnly?'Example':'Example Season '+season,queries=[];
     const aliases=[aliasOnly?'Example Season 2':'Example'];
+    let full=[];
     const candidate=release('feed','[Team] '+(stem?'Example':title)+' S0'+season+'E01 1080p',[1]);
     candidate.names=['[Team] Example S0'+season+'E01.mkv'];
     if(variant==='wrong member')candidate.names=['[Team] Example S02E02.mkv'];
     if(variant==='wrong season')candidate.names=['[Team] Example S01E01.mkv'];
-    const f=await fixture(t,{title,aliases,items:[candidate],feed:true,visibleCandidate:()=>false,
+    const f=await fixture(t,{title,aliases,catalogueAliases:()=>full,items:[candidate],feed:true,visibleCandidate:()=>false,
       prediction:variant==='opposing preview'?()=>({status:200,release:{ProviderName:'Offline Importer',
         ID:'offline://42-1002',IsCorrupted:false,CrossReferences:[{AnidbAnimeID:42,AnidbEpisodeID:1002,
           PercentageStart:0,PercentageEnd:100}]}}):true,
@@ -48,13 +50,19 @@ async function exercise(t,format,season,stem,variant='ordinary'){
     feed.close();
     assert.equal(first.wokenRequests,1);
     assert.equal(again.wokenRequests,0);
+    if(variant.startsWith('mixed')){
+      const type=variant==='mixed'?4:3;
+      const fresh=parseAniDbTitleDump('42|1|x-jat|Example Season 1\n42|4|en|Example\n42|'+type+'|en|Example Season 2').get(42);
+      aliases.splice(0,aliases.length,...fresh.releaseQueries);
+      full=[...fresh.aliases];
+    }
     if(variant==='lost alias')aliases.length=0;
     f.reopen();
     let next=q.claimNext({nowMs:NOW});
     if(next.state==='pass_complete')next=q.claimNext({nowMs:NOW});
     assert.equal(next.requestId,requestId,JSON.stringify(next));
     const result=await f.run({pass:next.pass});
-    if(['untrusted locator','lost alias','weak'].includes(variant)){
+    if(['mixed','mixed full','untrusted locator','lost alias','weak'].includes(variant)){
       assert.ok(queries.length);
       assert.deepEqual(f.added,[]);
       return;
