@@ -206,8 +206,8 @@ export async function searchReleaseCandidates({
       });
     const projected=retained.map(project);
     // A broad query can already contain the missing single beyond its fair
-    // prefix. Keep one validated alternative without changing any prefix slot.
-    let watchLead;
+    // prefix. Keep a short list for one spare slot, never another page.
+    const watchLeads=[];
     if(typeof watchMatch==='function' && targetEpisodeNumber===null && includeProxyUrl &&
         !manualWindow && !subscription && !preferSeasonPack && !extended && limit===25 &&
         selected.length===limit && data.length>limit){
@@ -224,8 +224,9 @@ export async function searchReleaseCandidates({
           const item=project(row);
           if(!item.proxyUrl || !watchMatch(item))continue;
           if(bucket.some(other=>other!==row && other.guid===row.guid))continue;
-          watchLead=item;
-          break outer;
+          if(item.infoHash && watchLeads.some(x=>x.infoHash===item.infoHash))continue;
+          watchLeads.push(item);
+          if(watchLeads.length===3)break outer;
         }
         if(!more)break;
       }
@@ -257,7 +258,7 @@ export async function searchReleaseCandidates({
     return {
       state: 'candidates',
       ...(autoItems?{autoItems}:{}),
-      ...(watchLead?{watchLead}:{}),
+      ...(watchLeads.length?{watchLeads}:{}),
       ...(cut?{cut}:{}),
       ...(manualCut?{manualCut}:{}),
       ...(packWindow && data.length<limit ? {underLimit:true} : {}),

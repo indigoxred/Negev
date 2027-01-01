@@ -260,7 +260,7 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const ms=now();
       const row = get.get(keyFor(input), ms);
       try {
-        if (!row || row.checked_ms>ms) return null;
+        if (!row || row.checked_ms>ms || (input.beforeMs!==undefined && row.checked_ms>=input.beforeMs)) return null;
         const result = JSON.parse(row.result_json);
         if(result._titleContext && result._titleContext!==input.titleContext)return null;
         delete result._titleContext;

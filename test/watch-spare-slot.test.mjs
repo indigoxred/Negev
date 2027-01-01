@@ -8,14 +8,14 @@ const baseUrl='http://prowlarr.internal:9696';
 const row=(guid,n=1)=>({guid,indexerId:7,size:1024,protocol:'torrent',seeders:10,
   title:'[Group] Example S01E0'+n+' 1080p WEB',
   downloadUrl:baseUrl+'/7/download?apikey=fixture&link='+guid+'&file=fixture'});
-function setup({tail=[row('late',3)],format='Web',extra=[],last=[],subscription}={}){
+function setup({tail=[row('late',3)],format='Web',extra=[],last=[],subscription,readCandidateCheck}={}){
   const reads=[],episodes=[1,2,3].map(number=>({id:1000+number,type:'Episode',number,title:'Story '+number,airDate:'2026-01-01'}));
   const prefix=Array.from({length:25},(_,i)=>row('prefix'+i));
   const discover=createRequestCandidateDiscovery({
     readRequest:id=>({id,requesterId:1,anidbId:42,kind:'series',episodeIds:[1001,1002,1003],monitorFuture:true,title:'Example',status:'held'}),
     loadDetail:async()=>({state:'details',anidbId:42,kind:'series',restricted:false,title:'Example',format,
       page:1,total:3,complete:true,nextPage:null,episodes,airDate:'2026-01-01',endDate:null,episodeCount:12}),
-    pause:async()=>{},readSubscription:()=>subscription,
+    pause:async()=>{},readSubscription:()=>subscription,readCandidateCheck,
     releaseQueries:async()=>last.length?['Another Example','Final Example']:extra.length?['Another Example']:[],
     searchReleases:input=>searchReleaseCandidates({...input,baseUrl,apiKey:'fixture',indexerIds:[7],includeProxyUrl:true,
       fetchImpl:async u=>{
@@ -26,6 +26,18 @@ function setup({tail=[row('late',3)],format='Web',extra=[],last=[],subscription}
   });
   return {prefix,reads,run:(change={})=>discover({requestId:12,searchTargetEpisodeId:1003,
     searchTargetEpisodeIds:[1003],coveredEpisodeIds:[1001,1002],...change})};
+}
+for(const prefixHit of [false,true])for(const reason of ['shoko_preview_wrong_identity','provider_unavailable',null]){
+  test('watch spare nomination with prefix='+prefixHit+' and earlier check '+reason,async()=>{
+    const tail=['first','second','third','fourth'].map(id=>row(id,3));
+    const {prefix,run}=setup({tail,readCandidateCheck:({candidate})=>
+      reason && ['first','second'].includes(candidate.guid)?{state:'held',reason}:null});
+    if(prefixHit)prefix[0]=tail.shift();
+    const result=await run();
+    assert.deepEqual(result.items.filter(x=>!prefix.some(p=>p.guid===x.guid)).map(x=>x.guid),
+      reason==='shoko_preview_wrong_identity'?['third']:prefixHit?[]:['first']);
+    assert.equal(result.items.filter(x=>prefix.some(p=>p.guid===x.guid)).length,25);
+  });
 }
 test('spare slot from one broad response does not alter the first 25 or another current target',async()=>{
   const {prefix,reads,run}=setup();
