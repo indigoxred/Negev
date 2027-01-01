@@ -94,6 +94,27 @@ for(const strict of [true,false])test('group choice is not extended, strict '+st
   const result=await run();
   assert.ok(!result.items?.some(x=>x.guid==='late'));
 });
+for(const season of [1,2])test('Web watch uses the explicit catalogue season after an opposing prefix',async t=>{
+  const title='Example Season '+season,other=3-season;
+  const rows=Array.from({length:25},(_,i)=>release('id'+i,'[Group'+i+'] Example S0'+season+'E05 1080p WEB',[5]));
+  rows[0]=release('wrong','[Other] Example S0'+other+'E10 1080p WEB',[10]);
+  rows[0].names=['[Other] Example S0'+other+'E10.mkv'];
+  const lead=release('late','[New] Example S0'+season+'E10 1080p WEB',[10]);
+  lead.names=['[New] Example S0'+season+'E10.mkv'];
+  const requested=Array.from({length:10},(_,i)=>i+1);
+  const f=await fixture(t,{title,aliases:['Example'],requested,owned:requested.slice(0,9),episodes:10,
+    items:[...rows,lead],prediction:true,
+    relatedRows:id=>id===42?[{anidbId:43,title:'Example Season '+other,relation:season===1?'Sequel':'Prequel'}]:
+      id===43?[{anidbId:42,title,relation:season===1?'Prequel':'Sequel'}]:[],
+    searchWith:(input,items)=>searchReleaseCandidates({...input,indexerIds:[3],includeProxyUrl:true,
+      baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',fetchImpl:async()=>Response.json(input.query==='Example'?items:[])})});
+  f.detail.format='Web';
+  await f.run({pass:1,candidateRound:16});
+  assert.deepEqual(f.added,['late']);
+  f.reopen();
+  await f.runStart(1);
+  assert.equal(f.started.length,1);
+});
 for(const variant of ['good','misleading','unavailable','pack'])test('watch reopens and verifies the actual member on a crowded response '+variant,async t=>{
   const requested=Array.from({length:10},(_,i)=>i+1);
   const prefix=Array.from({length:25},(_,i)=>release('id'+i,'[Group'+i+'] Example [S01E0'+(5+i%5)+'] [1080p] [HEVC]',[5+i%5]));

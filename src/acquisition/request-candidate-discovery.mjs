@@ -12,7 +12,7 @@ import { seasonRules } from './season-rules.mjs';
 export {seasonRules};
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
+import { retrievalSeason, searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { stabilizeListingTies, pageComparator, coveredSingle, coveredWatchSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
@@ -382,10 +382,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const wanted=queryTargets[0].number;
       // Keep existing eligible leads, including singles without explicit
       // season labels. An unrelated or ineligible prefix hit is no substitute.
-      viableWatchHint=item=>matchesTrustedReleaseTitle(item.title,...names) && assessRelease(item).eligible;
+      const watchSeason=season || retrievalSeason(detail.title,aliases) || 1;
+      viableWatchHint=item=>{
+        const hint=advertisedSingle(item.title);
+        return (!hint?.season || hint.season===watchSeason) &&
+          matchesTrustedReleaseTitle(item.title,...names) && assessRelease(item).eligible;
+      };
       watchMatch=item=>{
         const hint=advertisedSingle(item.title);
-        return hint?.season===(season||1) && !hint.ambiguous && hint.episodeNumber===wanted &&
+        return hint?.season===watchSeason && !hint.ambiguous && hint.episodeNumber===wanted &&
           hasSingleEpisodeHint(item) && viableWatchHint(item);
       };
     }
