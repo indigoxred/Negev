@@ -1238,11 +1238,11 @@ test('only the current correction can surface a matching overflow hash before th
   const approved={...input,correction:{episodeId:1001,hash}};
   const first=await discover({...approved,candidateWindow:ordinary.remainingWindow});
   assert.equal(first.items.length,50);
-  assert.ok(first.items.slice(0,5).every(row=>row.infoHash===hash));
-  assert.ok(!first.items[5].infoHash);
+  assert.ok(first.items.slice(0,6).every(row=>row.infoHash===hash));
+  assert.ok(!first.items[6].infoHash);
   const tail=await discover({...approved,candidateWindow:first.remainingWindow});
   assert.equal(new Set([...first.items,...tail.items].map(row=>row.guid)).size,74);
-  assert.equal(tail.items.filter(row=>row.infoHash===hash).length,1);
+  assert.equal(tail.items.filter(row=>row.infoHash===hash).length,0);
   const changed=await discover({...input,correction:{episodeId:1001,hash:other},candidateWindow:first.remainingWindow});
   assert.equal(changed.items[0].infoHash,other);
   for(const correction of [null,{episodeId:1002,hash},{episodeId:1001,hash:'bad'}]){

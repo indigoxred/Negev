@@ -679,12 +679,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         // Work from folded evidence and leave any displaced row in the tail.
         if(correctionHash && !resumed){
           // A false advertisement must not hide a second genuine mirror.
-          // Reserve no more positions than a single Auto preflight turn.
+          // Keep mirrors together across turns in this bounded window.
           const matches=[];
           for(const item of ranked){
             if(String(item.infoHash).toLowerCase()===correctionHash && assessRelease(item).eligible)
               matches.push(item);
-            if(matches.length===5)break;
+            if(matches.length===combinedLimit)break;
           }
           if(matches.length)items=[...matches,...items.filter(item=>!matches.includes(item))].slice(0,combinedLimit);
         }
