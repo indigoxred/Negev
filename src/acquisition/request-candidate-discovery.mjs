@@ -12,7 +12,7 @@ import { seasonRules } from './season-rules.mjs';
 export {seasonRules};
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { retrievalSeason, searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
+import { catalogueSeasonHints, retrievalSeason, searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { stabilizeListingTies, pageComparator, coveredSingle, coveredWatchSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
@@ -228,19 +228,27 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
        request.episodeIds.every(id=>id===target?.id || coveredEpisodeIds.includes(id)) &&
        target?.type==='Episode' && titleQueries.length && queryTargets.length===1;
     if(subscribedTarget && takeFeedCandidates && ['airing','completed'].includes(releaseState)){
+      const seasons=catalogueSeasonHints(detail,aliases??[],releaseQueries);
+      const feedSeason=season || (detail.format==='Web' && retrievalSeason(detail.title,aliases)) || 1;
+      // A target-bound feed item needs the same trusted query as an ordinary
+      // episode hit at preflight. Keep the stored proxy as its actual locator.
+      const [feedQuery]=trustedTargetedQueries(detail.title,aliases,target.number,season);
       const relevant=item=>{
         const coord=/\bS(\d{1,2})E\d/i.exec(item.title.replaceAll('_',' '));
         const resolution=releaseFacts(item.title).resolution;
         return matchesSubscription(item,preference) && item.seeders>=3 &&
-          (preference.resolution || resolution===1080) && (!coord || +coord[1]===(season||1)) &&
-          hasTargetEpisodeHint(item,target.number,season) && hasSingleEpisodeHint(item) &&
+          (preference.resolution || resolution===1080) && (!coord || +coord[1]===feedSeason) &&
+          hasTargetEpisodeHint(item,target.number,feedSeason) && hasSingleEpisodeHint(item) &&
           matchesTrustedReleaseTitle(item.title,...trustedIdentityTitles(detail.title,aliases)) &&
           matchesReleaseFilters(item,{audio:preference.audio==='japanese'?'japanese_dual':preference.audio,quality:'all'}) &&
           assessRelease(item).eligible;
       };
-      const hints=takeFeedCandidates(requestId,relevant).filter(relevant);
+      // Disagreement is different from an unnumbered title. Fall back to
+      // ordinary discovery without consuming the stored descriptor.
+      const consistent=!seasons.size || (seasons.size===1 && seasons.has(feedSeason));
+      const hints=feedQuery && consistent ? takeFeedCandidates(requestId,relevant).filter(relevant) : [];
       if(hints.length)return {state:'candidates',requestId,anidbId,exhaustive:false,releaseState,
-        items:hints.map(item=>({...item,targetedEpisode:true,targetEpisodeId:target.id,sourceQuery:titleQueries[0]}))};
+        items:hints.map(item=>({...item,targetedEpisode:true,targetEpisodeId:target.id,sourceQuery:feedQuery}))};
     }
     const targetByQuery = new Map();
     for (const episode of queryTargets) {
