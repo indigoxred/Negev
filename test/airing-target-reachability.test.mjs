@@ -15,9 +15,13 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
 });
 
 for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
-    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy']])
+    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy'],
+    [26,'broad'],[101,'broad'],[201,'broad'],[26,'overlap'],[100,'overlap'],[201,'overlap'],[100,'both'],
+    [51,'broad-single'],[26,'broad-dash'],[26,'broad-e']])
 test('only the last of '+n+' targeted watch listings carries episode three, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
+  if(mode==='broad-dash')items.at(-1).title='[Group125] Example - 03 [1080p] [Multi-Subs]';
+  if(mode==='broad-e')items.at(-1).title='[Group125] Example E03 WEB [1080p]';
   if(mode==='none')items.at(-1).names=['[Group300] Example - 02.mkv'];
   if(mode==='policy'){
     // Ten apparent matches just beyond the first provider page. The exclusion
@@ -31,7 +35,8 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
     }
   }
   let at=NOW,queue,worker,windows=0,exhausted=false;
-  const f=await fixture(t,{native:true,episodes:3,requested:mode==='single'?[3]:[1,2,3],owned:[1,2],indexerIds,items,
+  const f=await fixture(t,{native:true,episodes:3,requested:mode.endsWith('single')?[3]:[1,2,3],
+    owned:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
       apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
         const params=new URL(url).searchParams;
@@ -40,8 +45,12 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
           if(mode==='gone')rows=rows.slice(0,-1);
           if(mode==='zero'||mode==='moved')rows=rows.map((row,i)=>i===n-1?{...row,seeders:mode==='zero'?0:125}:row);
         }
-        return Response.json(params.get('query')==='Example 03'?rows.map(row=>({...row,
-          downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})):[]);
+        const broad=mode.startsWith('broad');
+        const query=params.get('query');
+        const answer=query==='Example 03'&&!broad?(mode==='overlap'?rows.slice(0,-1):rows):
+          query==='Example'&&(broad||mode==='overlap'||mode==='both')?rows:[];
+        return Response.json(answer.map(row=>({...row,
+          downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})));
       }})});
   f.detail.format='TV Series';
   f.cleanup(()=>queue.close());
@@ -131,4 +140,26 @@ test('tail caching, current coverage and provider bounds are independent of othe
   await discover(input);
   assert.deepEqual(reads,[true,false,true]);
   assert.ok(queryNotes.some(x=>x[0]===25&&x[1]===51&&x[2]===1));
+});
+
+for(const exact of [true,false])test('a strict subscription keeps exact group precedence, matching group '+exact,async t=>{
+  const indexerIds=sources(100),items=population(100,indexerIds);
+  const calls=[];
+  const f=await fixture(t,{native:true,feed:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        calls.push(input);
+        return Response.json(new URL(url).searchParams.get('query')==='Example 03'?
+          rows.map(row=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/')})):[]);
+      }})});
+  f.detail.format='TV Series';
+  f.requests.updateReleasePreference(f.requestId,0,{group:exact?'Group199':'Other',strict:true,
+    audio:'japanese',resolution:1080,knownEpisodeIds:[1001,1002,1003],createdMs:NOW-50000},NOW-50000);
+  f.reopen();
+  const result=await f.run({pass:1,candidateRound:0});
+  assert.ok(calls.length && calls.every(input=>input.subscription?.strict&&!input.includeRemaining));
+  if(!exact)assert.equal(result.reason,'preferred_group_wait');
+  assert.deepEqual(f.added,exact?['offer99']:[]);
+  if(exact){f.reopen();await f.runStart(1);}
+  assert.deepEqual(f.started,f.added);
 });
