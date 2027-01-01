@@ -143,10 +143,40 @@ function* wrappedSeasons(text) {
 // Same-ID season aliases may be longer than the official title and absent
 // from the short search list. Use them only as negative evidence for local
 // regular coordinates. Independently verified partitions have their own map.
+function webSeasonConflict(label,titles,seasons) {
+  if(typeof label!=='string' || seasons.size!==1)return false;
+  const normalize=s=>s.normalize('NFKC').toLowerCase().trim();
+  const names=titles.filter(t=>typeof t==='string' && t.trim()).map(normalize);
+  const raw=normalize(label);
+  let text=raw.replace(/^\[[^\]]+\]\s+/,'');
+  for(;;){
+    if(names.includes(raw) || names.includes(text))return false;
+    const base=names.filter(n=>text.startsWith(n+' ')).sort((a,b)=>b.length-a.length)[0];
+    if(!base)return false;
+    const rest=text.slice(base.length).trim();
+    // A phrase inside an episode caption is not a season marker. Only a
+    // whole wrapped tag may follow a single episode here.
+    const match=/^\[?\d{2,3}\s*[-~–]\s*\d{2,3}\]?\s+(.+)$/.exec(rest) ??
+      /^(.+?)\s+\[?\d{2,3}\s*[-~–]\s*\d{2,3}\]?$/.exec(rest) ??
+      /^-\s*\d{2,3}\s+(\[[^\]]+\]|\([^)]+\))$/.exec(rest);
+    if(match){
+      const tag=match[1].replace(/^(?:\[([^\]]+)\]|\(([^)]+)\))$/,(_,a,b)=>a??b);
+      const phrase=namedSeason(tag);
+      const number=/^(?:season\s+(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+season)$/.exec(tag);
+      const season=phrase && !phrase.stem ? phrase.season : Number(number?.[1]??number?.[2]);
+      if(season)return !seasons.has(season);
+    }
+    const previous=text.replace(/\s+\[[^\]]+\]$/,'');
+    if(previous===text)return false;
+    text=previous;
+  }
+}
+
 export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName, related) {
-  if (!['TV','TV Series'].includes(detail?.format) ||
+  if (!['TV','TV Series','Web'].includes(detail?.format) ||
       !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
+  if(detail.format==='Web')return webSeasonConflict(label,[detail.title,...aliases],seasons);
   if(seasons.size)return conflictingSeasonMarkers(detail,aliases,source,label,files,seasons,rootName);
   // An unnumbered original with a same-title numbered sequel can still
   // contradict its own explicit S01 coordinate. Never infer an offset or

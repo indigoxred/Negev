@@ -1,3 +1,4 @@
+import {torrentFileKind} from './evaluate-stopped-manifest.mjs';
 import { numberedSpecialWorks } from '../catalogue/numbered-special-works.mjs';
 
 const withoutCatalogueYear = title => typeof title === 'string' ? title.replace(/\s+\((?:19|20)\d{2}\)$/, '') : null;
@@ -280,7 +281,36 @@ export function datedSeasonPlanTitle(request,detail,aliases,source,label) {
       catalogueSeasonHints({...detail,title:main},[main],source).has(season))return stem;
 }
 
-export function packTitleConflict(detail,aliases,source,label,files) {
+// A pack can shrink to a single selected file after ownership filtering.
+// Keep the same title tokens as the full pack when the dash is a range,
+// never using that range to assign a file to an episode.
+function residualRange(title,allowed,detail,files,sourceFiles) {
+  if(files.length!==1 || files[0].episodeIds.length!==1)return false;
+  const plain=title.replace(/\[(\d{2,3}\s*-\s*\d{2,3})\](?=\s|$)/,'$1');
+  const range=/^(.+?)\s+(\d{2,3})\s*-\s*(\d{2,3})(?=\s|$)/.exec(plain);
+  if(!range || range[2].length!==range[3].length ||
+      !allowed.some(name=>name.toLowerCase()===range[1].toLowerCase()))return false;
+  const first=Number(range[2]),last=Number(range[3]);
+  if(first<1 || first>=last || last-first>=detail.episodes.length)return false;
+  const regular=detail.episodes.filter(e=>e.type==='Episode' && !e.editionAlias &&
+    e.number>=first && e.number<=last);
+  if(regular.length!==last-first+1 || new Set(regular.map(e=>e.number)).size!==regular.length ||
+      !regular.some(e=>e.id===files[0].episodeIds[0]))return false;
+  const suffix=plain.slice(range[0].length).trim();
+  if(suffix && !/^(?:[\[\]()\s._-]|(?:\d{3,4}p|WEB(?:-DL)?|BluRay|BD|HEVC|AVC|(?:8|10|12)bit|x26[45])\b)+$/i.test(suffix))return false;
+  if(!sourceFiles)return false;
+  const videos=sourceFiles.filter(f=>torrentFileKind(f.name)==='video');
+  if(videos.length!==regular.length || !videos.some(f=>f.name===files[0].name))return false;
+  const remaining=new Set(regular.map(e=>e.number));
+  for(const video of videos){
+    const member=/^(.+?)\s+-\s+(\d{2,3})\.[a-z0-9]+$/i.exec(video.name.split('/').pop());
+    if(!member || member[1].toLowerCase()!==range[1].toLowerCase() ||
+        !remaining.delete(Number(member[2])))return false;
+  }
+  return true;
+}
+
+export function packTitleConflict(detail,aliases,source,label,files,sourceFiles) {
   if (!['TV','TV Series'].includes(detail.format) || !files?.length ||
       !files.every(f=>f.episodeIds.every(id=>detail.episodes.some(e=>e.id===id&&e.type==='Episode'))))return false;
   const allowed=trustedIdentityTitles(detail.title,aliases);
@@ -294,7 +324,7 @@ export function packTitleConflict(detail,aliases,source,label,files) {
   const bare= /(?:^|[\s._-])(\d{2,3})(?:v\d+)?\b(?!\s*[-~–]\s*(?:\d|bit))/i.exec(title);
   const numbered=coordinate ?? (bare && !/season[ ._-]*$/i.test(title.slice(0,bare.index)) &&
     detail.episodes.some(e=>e.number===Number(bare[1]) && files[0].episodeIds.includes(e.id)) ? bare : null);
-  const stem=numbered && files.length===1
+  const stem=numbered && files.length===1 && !residualRange(title,allowed,detail,files,sourceFiles)
     ? title.slice(0,numbered.index)+' '+(coordinate?.[1]??'') : title;
   const tokens=words(stem.replace(/\b\d{1,4}\s*[-~–]\s*\d{1,4}\b/g,' batch '));
   const marker=/^(?:complete|batch|season|s\d{1,2}(?:e\d+)?|bd(?:rip|remux)?|blu|bluray|web|webrip|dvd|dual|multi|subbed|dubbed|remux|hevc|av1|flac|aac|eng|jpn|cr|nf|netflix|amzn|x26[45]|h26[45]|(?:bd|web|dvd)?\d{3,4}p|\d{1,4}|e\d+)$/;
