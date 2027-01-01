@@ -596,8 +596,8 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
     updateReleasePreference(id,revision,preference,nowMs=Date.now()) {
       return transact(()=>updateReleasePreference(db,id,revision,preference,nowMs));
     },
-    // Take a bounded batch once. A lost or unusable hint falls back to the
-    // regular scheduled search. No dispatch or ownership state lives here.
+    // By default take accepted hints now. Returning 'defer' lets discovery
+    // consume the exact hint at inspection, never as dispatch authority.
     takeFeedCandidates(requestId,nowMs,accept=()=>true) {
       if(!db.prepare("SELECT 1 FROM sqlite_master WHERE name='rss_release_wakes'").get())return [];
       return transact(()=>{
@@ -608,12 +608,14 @@ export function openRequestLedger(dbPath, { independentExtraRequests = false } =
           ORDER BY w.observed_ms DESC,w.rowid DESC LIMIT 8`).all(requestId,nowMs-3600000,nowMs);
         const consume=db.prepare(`UPDATE rss_release_wakes SET candidate_json=NULL WHERE rowid=?
           AND request_id=? AND indexer_id=? AND guid_hash=? AND observed_ms=?
-          AND candidate_json=? AND observed_ms BETWEEN ? AND ?`);
+          AND title=? AND candidate_json=? AND observed_ms BETWEEN ? AND ?
+          AND EXISTS (SELECT 1 FROM requests WHERE id=? AND monitor_future=1 AND cancelled_ms IS NULL)`);
         return rows.flatMap(row=>{
           const candidate={...JSON.parse(row.candidate_json),guid:'rss:'+row.guid_hash,indexerId:row.indexer_id,
             title:row.title,protocol:'torrent',evidence:'unverified'};
-          const claim=at=>Number.isSafeInteger(at) && consume.run(row.rowid,requestId,row.indexer_id,
-            row.guid_hash,row.observed_ms,row.candidate_json,at-3600000,at).changes===1;
+          const claim=at=>Number.isSafeInteger(at) && at>=nowMs &&
+            consume.run(row.rowid,requestId,row.indexer_id,row.guid_hash,row.observed_ms,
+              row.title,row.candidate_json,at-3600000,at,requestId).changes===1;
           const decision=accept(candidate,claim);
           if(!decision || (decision!=='defer' && !claim(nowMs)))return [];
           return [candidate];
