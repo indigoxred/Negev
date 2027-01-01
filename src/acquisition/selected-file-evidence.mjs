@@ -283,14 +283,22 @@ const registrySingleCaption = /^[^[\]]+ s01e\d{1,3}(?: \[(?:720p|1080p|2160p)(?:
 export const allowsRegistrySingleCaption = title =>
   typeof title === 'string' && registrySingleCaption.test(title) && singleCoordinate(title)?.episode > 0;
 
-// A fully named unnumbered single may nominate one registry check.
-// Undefined means another mapping, null means the shape lost its evidence.
-export function unnumberedRegistryTarget(request, detail, related, title, files) {
+// Derive this shape from the saved plan, independently of today's catalogue.
+// It can require a recheck, but can never establish an episode identity.
+export function unnumberedRegistryShape(request, title, files) {
   if (request.kind!=='series' || request.monitorFuture || request.episodeIds.length<2 ||
       files?.length!==1 || !title || episodeNumbers(files[0].name)?.type!=='Unnumbered') return;
   const member=/^([^/\\[\]]+) \[[a-f0-9]{8}\]\.mkv$/i.exec(files[0].name);
   const listing=/^([^[\]]+) s01e(\d{1,3})(?: \[[^\]]+\])*$/i.exec(title);
-  if (!member || !listing) return;
+  return member && listing ? {member,listing} : undefined;
+}
+
+// A fully named unnumbered single may nominate one registry check.
+// Undefined means another mapping, null means the shape lost its evidence.
+export function unnumberedRegistryTarget(request, detail, related, title, files) {
+  const shape=unnumberedRegistryShape(request,title,files);
+  if(!shape)return;
+  const {member,listing}=shape;
   if (!isCompleteAniDbDetail(detail,request.anidbId)) return null;
   // Do not let a second coordinate or an installment tag hide in the quality field.
   if (!registrySingleCaption.test(title)) return null;

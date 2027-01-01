@@ -1,4 +1,4 @@
-import { selectedReleasePolicy, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
+import { selectedReleasePolicy, streamedSubtitle, confirmsSubtitle, unnumberedRegistryShape, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode,contradictsCatalogueSeason} from './selected-file-evidence.mjs';
 import { checkImportDestination } from './import-destination.mjs';
 import { storageMatches } from './staging-save-path.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -131,6 +131,9 @@ export async function startStoppedCandidate(options) {
     const policy=selectedReleasePolicy(request.kind,releaseTitle,plannedFiles,track?.english,track?.allowUhd);
     if(policy.state==='reject')return held(policy.reason);
   }
+  const unnumbered=firstStart && plannedFiles[0]?.registeredEd2k && (!selection || selection.files.length===1) &&
+    unnumberedRegistryShape(request,releaseTitle,plannedFiles);
+  if(unnumbered && (!readRelatedTitles || !loadDetail))return held('provider_unavailable');
   const anchor=firstStart && streamedSubtitle(releaseTitle,plannedFiles);
   if(anchor && selection && selection.files.length!==1)return held('file_plan_mismatch');
   if(anchor && (!readRelatedTitles || !loadDetail || !releaseQueries || !offlineLookup))return held('provider_unavailable');
@@ -155,9 +158,12 @@ export async function startStoppedCandidate(options) {
     }
     if(anchor && !confirmsSubtitle(anchor,request,detail,related,requestedAliases,plannedFiles,new Date(now()).toISOString().slice(0,10)))return held('release_title_mismatch');
     const registered = plannedFiles.length > 0 && plannedFiles.every(file => file.registeredEd2k);
-    if (registered && firstStart && (!selection || selection.files.length===1)) {
+    if (registered && unnumbered) {
       const target=unnumberedRegistryTarget(request, detail, related, releaseTitle, plannedFiles);
-      if (target!==undefined && target!==attempt.episodeIds[0]) return held('file_plan_mismatch');
+      if (!target || target!==attempt.episodeIds[0]) return held('file_plan_mismatch');
+      // The member itself has no episode number. Its sole identity proof
+      // must still be current before starting this stopped registration.
+      requireFreshRegistration=true;
     }
     if (registered && firstStart && request.kind==='series' &&
         registeredConjunction(detail, related, releaseTitle, plannedFiles, requestedAliases)===false) return held('release_title_mismatch');
