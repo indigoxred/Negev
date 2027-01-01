@@ -83,6 +83,8 @@ test('audio lists and negations stay separate from subtitle and title words',()=
 });
 
 for(const tag of ['[JPN Audio] [No English Dialogue Subs]','[JPN Audio] [ENG Subtitles: Signs Only]',
+ '[Subtitles: None]','[Subtitles: Signs Only]','[Subtitles: English Signs and Songs Only]',
+ '[Signs & Songs Only]','[Subtitles: No English]','(EN Subs - None)','[Subtitles - No ENG]',
  '[Audio ENG/JPN] [English Signs & Songs Only]','(AUDIO ENG - LAT - JPN) (SUB LAT ONLY)']){
  test('explicit subtitle limits '+tag,()=>{
    assert.equal(assessRelease(candidate(tag)).reason,'no_english_subtitles');
@@ -91,6 +93,9 @@ for(const tag of ['[JPN Audio] [No English Dialogue Subs]','[JPN Audio] [ENG Sub
 }
 test('an extra signs track and an unspecified forced track do not exclude full dialogue',()=>{
  for(const tag of ['[English Full Subs] [English Signs & Songs Only]','[ENG Subtitles: Signs Only] [Full English Subtitles]',
+    '[Subtitles: English Signs and Songs Only] [Full English Subtitles]','[Signs & Songs Only] [Subtitles: English Full]',
+    '[English Subtitles: Forced Only]','[Commentary Subtitles: None]','[Subtitles: No English Commentary]',
+    '[Subtitles: Signs Only for Extras]','English Signs and Songs Only - 01','[No English Club]',
     '[ENG Subtitles: Forced]','[English Signs]','[ENG Subs] [LAT Subs]','[Audio ENG - LAT - JPN] (LATIN)']){
    assert.equal(assessRelease(candidate(tag)).eligible,true,tag);
  }

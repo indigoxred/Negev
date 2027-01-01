@@ -15,10 +15,21 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
 });
 
 for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
-    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none']])
+    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy']])
 test('only the last of '+n+' targeted watch listings carries episode three, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
   if(mode==='none')items.at(-1).names=['[Group300] Example - 02.mkv'];
+  if(mode==='policy'){
+    // Ten apparent matches just beyond the first provider page. The exclusion
+    // is visible either in the listing, or only in the selected file.
+    const tags=['Subtitles: None','Subtitles: Signs Only','Subtitles: English Signs and Songs Only',
+      'Signs & Songs Only','Subtitles: No English'];
+    for(const [i,row] of items.slice(25,-1).entries()){
+      const tag=' ['+tags[i%tags.length]+']';
+      row.names[0]=row.names[0].replace('02.mkv','03'+(i<tags.length?'':tag.replace(': ',' - '))+'.mkv');
+      if(i<tags.length)row.title+=tag;
+    }
+  }
   let at=NOW,queue,worker,windows=0,exhausted=false;
   const f=await fixture(t,{native:true,episodes:3,requested:mode==='single'?[3]:[1,2,3],owned:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,

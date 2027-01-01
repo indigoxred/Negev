@@ -259,9 +259,16 @@ function subtitleLanguageDeclarations(title) {
   // second explicit full track, and never infer an exclusion from "forced".
   const tracks=[...title.matchAll(/[\[(]([^\[\]()\r\n]{1,100})[\])]/g)]
     .map(m=>m[1].toLowerCase().replace(/[.:_&+/-]+/g,' ').trim().replace(/\s+/g,' '));
-  const absent=tracks.some(s=>/^no (?:english|eng|en) dialogue (?:subs?|subtitles?)$/.test(s));
-  const signs=tracks.some(s=>/^(?:english|eng|en) (?:(?:subs?|subtitles?) )?signs?(?:(?: and)? songs?)?(?: subs?| subtitles?)? only$/.test(s));
-  const full=tracks.some(s=>/^(?:full )?(?:english|eng|en) (?:(?:full|dialogue) )?(?:subs?|subtitles?)(?: full| dialogue)?$/.test(s));
+  // Require the entire bracketed field. A commentary or extras qualifier
+  // can change what "none" refers to. Accept either field order in filenames.
+  const absent=tracks.some(s=>/^no (?:english|eng|en) dialogue (?:subs?|subtitles?)$/.test(s) ||
+    /^(?:subs?|subtitles?) (?:none|no (?:english|eng|en)(?: dialogue)?)$/.test(s) ||
+    /^(?:english|eng|en) (?:subs?|subtitles?) none$/.test(s));
+  const signs=tracks.some(s=>/^(?:english|eng|en) (?:(?:subs?|subtitles?) )?signs?(?:(?: and)? songs?)?(?: subs?| subtitles?)? only$/.test(s) ||
+    /^(?:subs?|subtitles?) (?:(?:english|eng|en) )?signs?(?:(?: and)? songs?)? only$/.test(s) ||
+    /^signs?(?: and)? songs? only$/.test(s));
+  const full=tracks.some(s=>/^(?:full )?(?:english|eng|en) (?:(?:full|dialogue) )?(?:subs?|subtitles?)(?: full| dialogue)?$/.test(s) ||
+    /^(?:subs?|subtitles?) (?:full )?(?:english|eng|en)(?: full| dialogue)?$/.test(s));
   excludesEnglish ||= absent || (signs && !full);
   return {excludesEnglish,includesEnglish};
 }
