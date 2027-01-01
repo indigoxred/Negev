@@ -193,7 +193,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       prune.run();
     },
     singleTarget({request,candidate,prepared,numbering,watch}){
-      if(!numbering)return;
+      // Broad turns must inspect even a matching prior memo. Only a new
+      // exact result may seed the next focused turn.
+      if(!numbering || watch?.writeOnly)return;
       if(prepared && (prepared.files?.length!==1||!prepared.expected?.hash))return;
       const hash=prepared?.expected.hash??candidate.infoHash;
       if(typeof hash!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash))return;

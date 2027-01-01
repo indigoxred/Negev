@@ -1168,13 +1168,14 @@ test('continuation never spills more than 800 additional digests or promotes ove
  assert.equal(new Set(first.remainingWindow).size,801);
 });
 
-test('the owned single memo is limited to a focused complete watch search',async()=>{
+test('only a focused complete watch reads memos, the broad rotation can record fresh evidence',async()=>{
   const current={...request,title:detail.title,monitorFuture:true,episodeIds:[1001,1002]};
   const tv={...detail,format:'TV Series',total:2,episodes:[...detail.episodes,
     {id:1002,number:2,type:'Episode',title:'Second'}]};
   for(const [round,count,interrupted,closed,expected] of [
     [6,1,false,false,1002],[7,1,false,false,undefined],[8,1,false,false,1002],
-    [9,51,false,false,undefined],[9,1,true,false,undefined],[9,1,false,true,undefined]
+    [9,51,false,false,undefined],[9,1,true,false,undefined],[9,1,false,true,undefined],
+    [7,51,false,false],[7,1,true,false],[15,1,false,true]
   ]){
     let queries=0;
     const discover=createRequestCandidateDiscovery({
@@ -1187,6 +1188,8 @@ test('the owned single memo is limited to a focused complete watch search',async
     const result=await discover({requestId:12,candidateRound:round,coveredEpisodeIds:[1001],searchTargetEpisodeId:1002});
     assert.equal(result.state,'candidates',JSON.stringify({round,count,interrupted,reason:result.reason}));
     assert.equal(result.focusedWatchTarget,expected,JSON.stringify([round,count,interrupted,closed]));
+    assert.equal(result.broadWatchTarget,round===7 && count===1 && !interrupted ? 1002 : undefined);
+    if(round===7)assert.equal(result.deferredSingles,undefined);
   }
 });
 
@@ -1209,6 +1212,7 @@ test('episodic Web watches can reuse exact inspection evidence but never defer b
     const result=await discover({requestId:12,candidateRound:round,coveredEpisodeIds:[1001],searchTargetEpisodeId:1002});
     assert.equal(result.state,'candidates');
     assert.equal(result.focusedWatchTarget,expected,JSON.stringify([format,round,prior]));
+    assert.equal(result.broadWatchTarget,round===15?1002:undefined);
     assert.equal(result.deferredSingles,undefined);
     assert.equal(result.items.length,1);
   }
