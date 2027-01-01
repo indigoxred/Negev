@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,release} from './helpers/season-workflow.mjs';
 
-for (const mode of ['valid','translated','missing-alias','repeated','missing-format','future','bad-date',
+const bonuses=['OAV','Shorts','Opening','Recap','NCOP','OAD','Ending','Promo','Preview','Trailer','Summary','Extra','Special','SP','Music Video'];
+for (const mode of [...bonuses,'Opening the Door','valid','translated','missing-alias','repeated','missing-format','future','bad-date',
     'reordered','duplicate','edition','missing-row','outage','malformed','rival','season','different',
     'plural','fractional','range','other','extra','no-title','nested','late-alias','late-rival',
     'late-renumber','late-outage','late-contrary','late-format','late-dates']) {
@@ -12,7 +13,7 @@ for (const mode of ['valid','translated','missing-alias','repeated','missing-for
     let starting=false;
     const label='Blue and Red S01E02 1080p YT WEB-DL DUAL AAC2.0 H.264 (Sky Legend: Blue & Red, English Dub, Japanese Dub)';
     const name='BLUE & RED - Ep. 02 - Sunset Breeze.mkv';
-    const file=({season:name.replace('Sunset','Second Season'),different:name.replace('02','03'),
+    const file=bonuses.includes(mode)||mode==='Opening the Door'?name.replace('Sunset Breeze',mode):({season:name.replace('Sunset','Second Season'),different:name.replace('02','03'),
       plural:name.replace('RED','REDS'),fractional:name.replace('02','02.5'),
       range:name.replace('02','02-03'),other:name.replace('BLUE','OTHER'),
       extra:name.replace('Sunset','OVA'),nested:'S02/'+name})[mode]??name;
@@ -44,7 +45,7 @@ for (const mode of ['valid','translated','missing-alias','repeated','missing-for
       opts={candidateOffset:result.nextCandidateOffset,candidateFingerprint:result.nextCandidateFingerprint};
     }
     const late=mode.startsWith('late-');
-    if(!late&&!['valid','translated','reordered'].includes(mode)){
+    if(!late&&!['valid','translated','reordered','Opening the Door'].includes(mode)){
       assert.deepEqual(x.added,[],JSON.stringify([result,x.previews]));return;
     }
     assert.deepEqual(x.added,['single'],JSON.stringify([result,x.previews]));
