@@ -164,6 +164,8 @@ async function submitOwnedCandidate({
         base,headers,fetchImpl,timeoutMs});
       if (blocked) return blocked;
     }
+    // Access and destination checks can outlive the fresh correction proof.
+    if (replacement?.registeredCurrent && !replacement.registeredCurrent()) return held('provider_unavailable');
     const intent = ledger.beginDispatch({ storage, ...(expected.downloadPath === '' ? {delivery:expected} : {}), attemptId, nowMs: observedAt(),
       futureOnlyEvidence: refreshedAccess?.futureOnlyEvidence,
       restricted: refreshedAccess ? access.restricted || refreshedAccess.restricted : access.restricted });
