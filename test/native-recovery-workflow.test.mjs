@@ -10,7 +10,7 @@ import { openShokoInventoryLedger } from '../src/availability/shoko-inventory-wo
 import { openFileProofLedger } from '../src/availability/file-proof-ledger.mjs';
 import { nativeRecoverySource } from '../src/web/user-server-config.mjs';
 
-for(const mode of ['opaque','advertised','ordinal'])test('signed recovery keeps all twelve claims with '+mode,async t=>{
+for(const mode of ['opaque','advertised','ordinal','withdraw-before-reserve','withdraw-before-add'])test('signed recovery keeps all twelve claims with '+mode,async t=>{
   const alternate=mode==='ordinal',advertisedFirst=mode==='advertised';
   const title=alternate?'Pale Fortress (2026)':'Example Season 2';
   const ordinal='northern castle 2nd season';
@@ -23,15 +23,18 @@ for(const mode of ['opaque','advertised','ordinal'])test('signed recovery keeps 
     originalHash:hash,approvalKey:key(admin),witnessKey:key(witness)};
   const numbers=Array.from({length:12},(_,i)=>i+1), episodeIds=numbers.map(i=>1000+i);
   const name=alternate?'Northern Castle 2nd Season - 01 [ABCD1234].mkv':'Example S02E01 [ABCD1234].mkv';
-  let registry=null, freshReads=0, failAt=0;
+  let registry=null, freshReads=0, failAt=0, current=true;
   let advertised;
   const crowd=Array.from({length:advertisedFirst?8:0},(_,i)=>({...release('other'+i,'[Team'+i+'] Example Season 2 - 01 [1080p]',[1],70),
     names:['Example S02E01 [F012100'+i+'].mkv'],fileSize:200001000+i}));
   const x=await fixture(t,{native:true,completed:true,title,
     aliases:alternate?[title,'Northern Castle (2026)']:[title],
     catalogueAliases:alternate?()=>activeAlias?[ordinal]:[]:undefined,
-    episodes:12,requested:numbers,registered:false,prediction:false,readRegisteredIdentity:async({fresh})=>
-      fresh && ++freshReads===failAt?null:registry,
+    episodes:12,requested:numbers,registered:false,prediction:false,readRegisteredIdentity:async({fresh,retainCheck})=>{
+      if(fresh && ++freshReads===failAt)return null;
+      retainCheck?.(()=>current);
+      return registry;
+    },
     saveThrough:async({requests,dbPath})=>{
       const accounts=openAccountLedger(dbPath,{now:()=>90});
       const {id}=await accounts.bootstrapAdmin({username:'ReviewAdmin',password:'local-admin-fixture-pass'});
@@ -100,6 +103,24 @@ for(const mode of ['opaque','advertised','ordinal'])test('signed recovery keeps 
   assert.deepEqual(x.added,[]);
   registry=registeredEd2k;
   x.reopen();
+  if(mode.startsWith('withdraw-')){
+    const turn=mode==='withdraw-before-reserve'?1:2;
+    let checks=0;
+    await run(async(url,options)=>{
+      if(new URL(url).searchParams.get('hashes')?.split('|').includes(hash) && ++checks===turn)current=false;
+      return x.qbitFetch(url,options);
+    });
+    assert.equal(checks,turn);
+    assert.deepEqual(x.added,[]);
+    assert.equal(db.prepare('SELECT count(*) n FROM acquisition_attempts').get().n,turn);
+    retained();
+    current=true;
+    x.reopen();
+    await run(x.qbitFetch);
+    assert.deepEqual(x.added,['correct']);
+    retained();
+    return;
+  }
   let seen=0;
   const active=async(url,options)=>{
     if(new URL(url).searchParams.get('hashes')?.split('|').includes(hash)){

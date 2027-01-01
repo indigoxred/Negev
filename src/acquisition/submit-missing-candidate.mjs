@@ -413,8 +413,10 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     if(retainedPredecessor?.state==='retained_pack_already_reserved') {
       return {state:'ready',retainedTorrent:{evidence:retainedPredecessor.evidence,observedAtMs:now()}};
     }
+    let registeredCurrent;
     if(predecessors.some(hash=>ledger.isNativePredecessor?.(hash))){
-      const heldIdentity=await recheckRegisteredFile(request,selectedFiles,readRegisteredIdentity);
+      const heldIdentity=await recheckRegisteredFile(request,selectedFiles,readRegisteredIdentity,
+        check=>{registeredCurrent=check;});
       if(heldIdentity)return heldIdentity;
     }
     const queried = [...new Set([desiredHash, ...predecessors])];
@@ -482,7 +484,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       sharedPlan = fresh.files.length ? { files: fresh.files, excludedVideoNames: [...sharedPlan.excludedVideoNames,
         ...fresh.skipped.map(file => file.name)] } : null;
     }
-    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors, observedAtMs };
+    return { state: 'ready', absentTorrentHash: desiredHash, absentPredecessorHashes: predecessors, observedAtMs,
+      ...(registeredCurrent ? {registeredCurrent} : {}) };
   };
   if(recovery && (legacyCopy || packGroup || sharedPlan || recovery.hash===prepared.expected.hash ||
     recovery.requestId!==request.id || selectedEpisodeIds.length!==recovery.episodeIds.length ||
@@ -553,8 +556,10 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const predecessors = ledger.getPublishedReplacementPredecessors?.(reserved.attemptId) ?? [];
   const parkedChain=ledger.parkedPredecessors?.(reserved.attemptId)??[];
   const verifyReplacement = predecessors.length || reserved.historical || parkedChain.length ? async () => {
+    let registeredCurrent;
     if(ledger.isNativeSuccessor?.(reserved.attemptId)){
-      const heldIdentity=await recheckRegisteredFile(request,selectedFiles,readRegisteredIdentity);
+      const heldIdentity=await recheckRegisteredFile(request,selectedFiles,readRegisteredIdentity,
+        check=>{registeredCurrent=check;});
       if(heldIdentity)return heldIdentity;
     }
     const checked = await confirmMissingTargets({ request, episodeIds: selectedEpisodeIds,
@@ -567,7 +572,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       if(conflict)return conflict;
     }
     return await confirmReplacementDownloader({ ...activeQbittorrent,
-      hashes: [...predecessors, prepared.expected.hash] }) ?? checked;
+      hashes: [...predecessors, prepared.expected.hash] }) ?? (registeredCurrent ? {...checked,registeredCurrent} : checked);
   } : undefined;
   let selectedBonuses = ledger.getRecordedBonusPlan?.(reserved.attemptId);
   if (extraSelection && !packGroup?.shared && selectedBonuses?.files?.length) {

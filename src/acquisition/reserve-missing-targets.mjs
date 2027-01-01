@@ -78,6 +78,8 @@ export async function reserveMissingTargets({ request, candidate, episodeIds, ac
     return held('availability_clock_invalid');
   }
   if (checked.historical && preflight?.retainedTorrent) return held('replacement_scope_unverified');
+  // Coverage can yield to a newer observation on the shared registration reader.
+  if (preflight?.registeredCurrent && !preflight.registeredCurrent()) return held('provider_unavailable');
   const reservation = ledger.reserve({ requestId: request.id, candidate, episodeIds, activeEpisodeIds, availableEpisodeIds:coverage.availableEpisodeIds, restricted: access.restricted,
     futureOnlyEvidence: access.futureOnlyEvidence,
     unsentReplacements,...(parked?{parked}:{}),
