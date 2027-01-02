@@ -230,10 +230,12 @@ export async function searchReleaseCandidates({
     const projected=retained.map(project);
     // Only compact a normal, bounded series response. The fair prefix
     // and every usable member of this round's slice keep their order.
+    // A provider can exceed its requested limit. Cap this extra work at
+    // 500 validated response rows regardless of the number of sources.
     const omitted=[];
     const segment=remainingRound%retainedPages;
     if(watchTail && segment+1<retainedPages && targetEpisodeNumber===null &&
-        typeof watchOverflow==='function' && data.length<=limit*indexerIds.length){
+        typeof watchOverflow==='function' && data.length<=500){
       const keys=new Set(),hashes=new Set(),duplicates=new Set();
       const key=row=>row.indexerId+':'+row.guid;
       for(const bucket of byIndexer.values())for(const row of bucket){

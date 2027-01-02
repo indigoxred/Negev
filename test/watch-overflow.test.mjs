@@ -91,3 +91,26 @@ test('a later rotation can use the unvisited segment without replaying the previ
   assert.equal(result.items.length+result.remainingItems.length,200);
   assert.deepEqual(result.remainingItems.filter(x=>x.title.includes('E03')).map(x=>x.guid),['item374','item499']);
 });
+
+for(const sources of [1,3])for(const n of [200,201,376,500,501])
+test('bounded over-return from '+sources+' sources, '+n+' rows',async()=>{
+  const ids=indexerIds.slice(0,sources);
+  const rows=Array.from({length:n},(_,i)=>{
+    const indexerId=ids[i%sources],guid='x'+i;
+    return {indexerId,guid,protocol:'torrent',seeders:10,size:210000000,
+      title:'[Team] Example S01E0'+(i===n-1?3:2)+' WEB 1080p',
+      downloadUrl:baseUrl+indexerId+'/download?apikey=synthetic&link='+guid+'&file=release'};
+  });
+  let calls=0;
+  const result=await searchReleaseCandidates({query:'Example',limit:25,includeRemaining:true,
+    watchMatch:()=>false,watchOverflow:item=>item.title.includes('E03'),indexerIds:ids,includeProxyUrl:true,
+    apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+      calls++;
+      assert.equal(new URL(url).searchParams.get('limit'),'25');
+      return Response.json(rows);
+    }});
+  assert.equal(calls,1);
+  assert.deepEqual(result.items.map(x=>x.guid),rows.slice(0,25).map(x=>x.guid));
+  assert.equal(result.remainingItems.length,175);
+  assert.equal(result.remainingItems.some(x=>x.guid==='x'+(n-1)),n<=500);
+});
