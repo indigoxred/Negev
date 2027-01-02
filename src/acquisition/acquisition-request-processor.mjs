@@ -264,6 +264,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
       ...(request.monitorFuture && !anchorWithoutExtras && !pinned && !recovery && !correction &&
         !control?.preference && requireReleasePolicy && !candidateOffset && candidateWindow ? {idleWindow}:{}),
+      ...(candidateWindow && candidateOffset>0 && request.monitorFuture && !pinned && !recovery &&
+         !correction && !control?.preference && adaptive && requireReleasePolicy &&
+         typeof candidateFingerprint==='string' && candidateFingerprint.length<=3400 ?
+        {watchProgress:new Set(candidateFingerprint.split(':')[1]?.split('|')[0].split(','))}:{}),
       ...(pendingWatch && /^[a-f0-9]{64}$/.test(pendingWatch)?{pendingWatch}:{}),
       ...(pinnedAuto && !recovery?{recheckAuto:true}:{}),
       ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds,...(afterGapSearch?{afterGapSearch:true}:{})}:{}),
@@ -557,7 +561,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       return peers(b) - peers(a);
     });
-    const candidateId = (item) => mirrorKeys.has(item) ? mirrorKeys.get(item) : item===found.watchAlternate && found.watchAlternateKey ?
+    const candidateId = (item) => item===found.recovered?.item ? found.recovered.current :
+      mirrorKeys.has(item) ? mirrorKeys.get(item) : item===found.watchAlternate && found.watchAlternateKey ?
       found.watchAlternateKey : createHash('sha256').update(
       JSON.stringify([item.indexerId, item.guid])).digest('hex');
     const currentById = new Map(candidates.map((item) =>

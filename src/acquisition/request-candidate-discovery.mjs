@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if (--group.readers===0 && active.get(id)===group) active.delete(id);
     }
   };
-  const run = async ({ requestId, afterGapSearch=false, sweepTargets, pendingWatch, idleWindow, searchTargetEpisodeId = null,
+  const run = async ({ requestId, afterGapSearch=false, sweepTargets, pendingWatch, watchProgress, idleWindow, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
     coveredEpisodeIds = [], delegateSeason = false, recheckAuto = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null, correction = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
@@ -1048,6 +1048,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const done=split>0 ? new Set(candidateWindow.slice(1,split)) : new Set();
     const identity=item=>createHash('sha256').update(JSON.stringify([item.indexerId,item.guid,
       item.title,item.size,item.infoHash])).digest('hex');
+    let recovered;
+    const disputedKey=(first,second,query)=>createHash('sha256').update(JSON.stringify([
+      'watch-conflict',key,first,second,query])).digest('hex');
     if(split>0 && failedQueries.length){
       // A partial answer must not replay the completed prefix or spend
       // the continuation. Preserve the ordinary incomplete-search retry.
@@ -1076,6 +1079,29 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const saved=split>0 ? candidateWindow.slice(split+1) :
         candidateWindow?.[0]===key ? candidateWindow.slice(1) : [];
       const pending=saved.filter(id=>pool.has(id));
+      // If a disputed primary leaves this page, its previously hidden peer
+      // may now qualify in the ordinary pool. Fill only the vacated slot.
+      if(watchMatch && watchProgress?.size && !preference && !request.watchClosed &&
+          !refinementFailed && !watchTruncated && boundary<0 && split<0 &&
+          retainedPages===1 && !fresh.size && successful===queries.length &&
+          pool.size<=450 && saved.length===pending.length+1 && saved.length<=450){
+        const hole=saved.slice(0,50).findIndex(id=>!pool.has(id));
+        if(hole>=0){
+          const previous=new Set(saved);
+          for(const [id,item] of pool){
+            if(previous.has(id) || !item.infoHash || !item.proxyUrl || item.v1Checks ||
+                item.targetEpisodeId!==undefined || !item.sourceQuery)continue;
+            const token=disputedKey(saved[hole],id,item.sourceQuery);
+            const current=createHash('sha256').update('refill:'+token).digest('hex');
+            if((watchProgress.has(token)||watchProgress.has(current)) && watchMatch(item)){
+              pending.splice(hole,0,id);
+              recovered={item,current};
+              watchMirrors.set(listingKey(item),item.infoHash);
+              break;
+            }
+          }
+        }
+      }
       if(watchMatch && !preference && !request.watchClosed && !refinementFailed && !watchTruncated &&
           (boundary<0 || queued.length===1) && split<0 && candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
           pending.length>50 && pending.length===saved.length && pending.length<=450 &&
@@ -1193,7 +1219,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if(!follower || !follower.proxyUrl || follower.guid===primary.guid ||
            counts.get(listingKey(follower))!==1 ||
            bestByCandidate.has(listingKey(follower)) || !watchMatch(follower))continue;
-        const same=follower.title===primary.title && follower.size===primary.size &&
+        const fullPrefix=pages>1 && prefix.has(primary) && (replay || verify || items.length>=50);
+        const same=!fullPrefix && follower.title===primary.title && follower.size===primary.size &&
           follower.sourceQuery===primary.sourceQuery;
         // An ordinary result can falsely advertise a separate broad listing's digest.
         // The secondary is usable only after this primary actually failed v1 verification.
@@ -1202,10 +1229,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             follower.targetEpisodeId!==undefined || (follower.sourceQuery===primary.sourceQuery && !prefix.has(primary)) ||
             !broadRows.includes(follower) || !primary.proxyUrl || primary.v1Checks ||
             follower.v1Checks || (primary.targetEpisodeId!==undefined && primary.targetEpisodeId!==queryTargets[0]?.id)))continue;
-        const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,
-          listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
-          primary.size,primary.infoHash,...(same?[]:[follower.sourceQuery,follower.title,
-            follower.size,primary.targetEpisodeId])])).digest('hex');
+        const id=!same && primary.sourceQuery===follower.sourceQuery
+          ? disputedKey(identity(primary),identity(follower),follower.sourceQuery)
+          : createHash('sha256').update(JSON.stringify(['mirror-v1',key,
+            listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
+            primary.size,primary.infoHash,...(same?[]:[follower.sourceQuery,follower.title,
+              follower.size,primary.targetEpisodeId])])).digest('hex');
         if(verify && !same && queued[0]===id)matchedFallback=true;
         if(verify && !active.has(primary))continue;
         if(replay){
@@ -1274,6 +1303,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(remainingWindow && Number.isSafeInteger(freshWindowMs)?{freshWindowMs}:{}),
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
+      ...(recovered?{recovered}:{}),
       ...(watchPair?{watchPair}:{}),
       ...(overflowMirrors.size?{overflowMirrors,mirrorScope,mirrorWindowKey:key,mirrorTarget:pages>1?queryTargets[0].id:undefined}:{}),
       ...(additionalMirrors.length?{additionalMirrors}:{}),
