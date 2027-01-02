@@ -382,3 +382,67 @@ test('only a verified conflict permits an independent later watch source: '+mode
   }
   assert.deepEqual(f.started,f.added);
 });
+
+for(const mode of ['first','second','reorder','restore','withdraw','changed','same','third','bad','wrong','subs','ordinary','unknown'])
+test('independent broad tail sources after ordinary watch inspection: '+mode,async t=>{
+  const indexerIds=[3,4,5], items=population(56,indexerIds);
+  const first=items[28], last=items[55];
+  if(mode==='first'){
+    first.names=['[Group128] Example - 03.mkv'];
+    last.names=['[Group155] Example - 02.mkv'];
+  }
+  if(mode!=='same')[items[53].indexerId,last.indexerId]=[last.indexerId,items[53].indexerId];
+  if(mode==='wrong')last.names=['[Group155] Example S02E03.mkv'];
+  if(mode==='subs')last.names=['[Group155] Example - 03 [English Signs Only].mkv'];
+  if(mode==='ordinary')items[12].names=['[Group112] Example - 03.mkv'];
+  let resumed=false;
+  const terms=new Map();
+  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],items,indexerIds,
+    aliases:['Example','Alternate Example'],prediction:mode!=='unknown',
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        const term=new URL(url).searchParams.get('query');
+        if(!terms.has(term))terms.set(term,terms.size);
+        const hash=mode==='first'?f.records[28].metadata.hash:
+          mode==='bad'?'c'.repeat(40):f.records[55].metadata.hash;
+        // Two short targeted replies, then two broad terms with a pair in their tails.
+        const current=rows.filter((row,i)=>terms.get(term)===(i<2?i:i<29?2:3));
+        if(resumed && mode==='reorder')current.reverse();
+        return Response.json(current.filter(row=>!(resumed && mode==='withdraw' && row.guid===last.guid))
+          .map(row=>{
+            const i=Number(row.guid.slice(5));
+            let infoHash=f.records[i].metadata.hash;
+            if(i===28 && !(resumed && mode==='restore') || i===55 || mode==='third' && i===27)infoHash=hash;
+            if(i===55 && resumed && mode==='changed')infoHash='d'.repeat(40);
+            return {...row,infoHash,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/')};
+          }));
+      }})});
+  f.detail.format='TV Series';
+  let at=NOW;
+  for(let turn=0;turn<35 && !f.added.length;turn++){
+    if(turn)f.reopen();
+    resumed=f.inspected.includes(first.guid);
+    f.setClock(at);
+    const queue=openAcquisitionRequestQueue(f.dbPath);
+    const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+    const before=f.inspected.length;
+    try{
+      await worker.runOnce();
+      assert.ok(f.inspected.length-before<=5);
+      const result=queue.getResult(f.requestId);
+      if(result?.nextDueMs>at+60000)break;
+      at=Math.max(at+15000,result?.nextDueMs??0);
+    }finally{queue.close();}
+  }
+  const winner=mode==='ordinary'?items[12]:mode==='first'?first:
+    ['second','reorder','restore'].includes(mode)?last:null;
+  assert.deepEqual(f.added,winner?[winner.guid]:[]);
+  if(['ordinary','same','third'].includes(mode))assert.ok(!f.inspected.includes(first.guid));
+  if(['second','reorder','restore','changed','withdraw'].includes(mode))assert.ok(resumed);
+  if(winner){
+    assert.equal(new Set(f.inspected).size,f.inspected.length);
+    f.reopen();
+    await f.runStart(1);
+  }
+  assert.deepEqual(f.started,f.added);
+});

@@ -311,7 +311,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const follow=pair && request.monitorFuture && !pinned && !recovery && !correction && !control?.preference &&
       !found.searchIncomplete && Array.isArray(found.items) && found.items.length<50 &&
       found.items.includes(pair.primary) && missingIds.length===1 &&
-      discoveryScope && requireReleasePolicy && (found.focusedWatchTarget??found.broadWatchTarget)===missingIds[0] ? pair.follower:null;
+      discoveryScope && requireReleasePolicy && (found.focusedWatchTarget??found.broadWatchTarget??pair.probe)===missingIds[0] ? pair.follower:null;
     const mirrors=follow && pair.mirror ? [pair,...(found.additionalMirrors??[])]:[];
     const mirrorKeys=new Map(mirrors.map(m=>[m.follower,m.key]));
     if(mirrors.length)found={...found,items:[...found.items,...mirrorKeys.keys()]};
@@ -561,7 +561,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       return peers(b) - peers(a);
     });
-    const candidateId = (item) => item===found.recovered?.item ? found.recovered.current :
+    const candidateId = (item) => pair?.probe && item===pair.primary ? pair.primaryKey :
+      item===found.recovered?.item ? found.recovered.current :
       mirrorKeys.has(item) ? mirrorKeys.get(item) : item===found.watchAlternate && found.watchAlternateKey ?
       found.watchAlternateKey : createHash('sha256').update(
       JSON.stringify([item.indexerId, item.guid])).digest('hex');
@@ -778,6 +779,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
     // Only the bounded inspection slot survives a restart. Discovery
     // reconstructed both sources and the follower passed listing checks.
+    const lastResort=pair?.probe ? pair.primary : found.recovered?.probe ? found.recovered.item : null;
+    if(lastResort && currentById.has(candidateId(lastResort))){
+      const at=order.indexOf(candidateId(lastResort));
+      if(at>=consumed.length)order.push(...order.splice(at,1));
+    }
     const ordered = order.map((id) => currentById.get(id));
     const pendingMirrors=stableAuto && !preferSeasonPack ? eligibleMirrors : [];
     const ordinaryEnd=order.length;
@@ -843,6 +849,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       // A later mirror is a fallback only. Do not let it displace a
       // selection the ordinary window or the original pair already earned.
+      if(ordered[index]===lastResort && (ranked || uncertainSelection))break;
+      if(ordered[index]===lastResort && (transientFailure ||
+          !stableAuto || preferSeasonPack || found.searchIncomplete || !requireReleasePolicy ||
+          missingIds.length!==1 || (pair?.probe ? !follow || !followerEligible :
+          found.recovered.probe!==missingIds[0]))){
+        nextIndex=index+1;
+        continue;
+      }
       if((ranked || uncertainSelection) && mirrorKeys.has(ordered[index]) && ordered[index]!==follow)break;
       if (freshReads >= maxPreflights) { cappedAt=index; break; }
       if (adaptive && freshReads>0 && now()-turnStarted >= 8_000 && !ranked && !uncertainSelection) break;
@@ -854,7 +868,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(inspectedHashes.has(head.infoHash)){
         for(let j=index+1;j<ordered.length;j++){
           const other=ordered[j];
-          if(!comparableHash(other) || grades.get(order[index])!==grades.get(order[j]) ||
+          if(other===lastResort || !comparableHash(other) || grades.get(order[index])!==grades.get(order[j]) ||
               head.targetEpisodeId!==other.targetEpisodeId ||
               Boolean(found.laterSingles?.includes(head))!==Boolean(found.laterSingles?.includes(other)) ||
               hasSingleEpisodeHint(head)!==hasSingleEpisodeHint(other) ||
@@ -991,6 +1005,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       // Mirrors in a broad continuation shared a single slot on the strength
       // of their identical listing. Its own descriptor must corroborate that
       // hash before the normal submit and first-Start checks may use it.
+      const probe=pair?.probe && (candidate===pair.primary || candidate===pair.follower) ? pair.probe :
+        found.recovered?.item===candidate && found.recovered.probe;
+      if(probe &&
+          preview?.state==='preflight' && (preview.version!=='v1' || preview.torrentHash!==candidate.infoHash ||
+          preview.shokoPreview!=='exact' || preview.shokoPreviewConflict || preview.files?.length!==1 ||
+          preview.episodeIds?.length!==1 || preview.episodeIds[0]!==probe))continue;
       const mirrorHash=found.watchMirrors?.get(candidate.indexerId+':'+candidate.guid);
       if(mirrorHash && preview?.state==='preflight' && preview.torrentHash?.toLowerCase()!==mirrorHash)continue;
       if (transientInspectionFailure(preview)) {
