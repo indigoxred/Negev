@@ -135,7 +135,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       if (--group.readers===0 && active.get(id)===group) active.delete(id);
     }
   };
-  const run = async ({ requestId, afterGapSearch=false, sweepTargets, pendingWatch, searchTargetEpisodeId = null,
+  const run = async ({ requestId, afterGapSearch=false, sweepTargets, pendingWatch, idleWindow, searchTargetEpisodeId = null,
     searchTargetEpisodeIds = null, interactive = false, query = null, resultOffset = 0, filters = null,
     coveredEpisodeIds = [], delegateSeason = false, recheckAuto = false, refineResidual = false, candidateRound = 0, candidateWindow = null, recoveryAttempt = null, correction = null }, request, group, onCatalogueTitle) => {
     const { anidbId } = request;
@@ -994,6 +994,28 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         }
       }
     }
+    const watchSearch = !interactive && !recoveryAttempt && request.monitorFuture && !request.linkedExtraWork &&
+      coveredEpisodeIds.length && targets.length === queryTargets.length && queryTargets.length;
+    const focusedWatch = watchSearch && Math.floor(candidateRound/pages)%8 !== 7;
+    // Web series may reuse an exact inspected single only. Keep every Web
+    // caption in the normal rotation, including apparent earlier episodes.
+    let regularWebWatch = false;
+    if (watchSearch && detail.format==='Web' && request.kind==='series' && request.episodeIds.length>1) {
+      const regular = new Set(detail.episodes.filter(e=>e.type==='Episode' && !e.editionAlias &&
+        Number.isSafeInteger(e.number) && e.number>0).map(e=>e.id));
+      regularWebWatch = request.episodeIds.every(id=>regular.has(id));
+    }
+    const tvWatch = watchSearch && ['TV','TV Series'].includes(detail.format);
+    let defer;
+    if (focusedWatch && tvWatch) {
+      const first = Math.min(...queryTargets.map(e=>e.number));
+      const verified = new Set(coveredEpisodeIds);
+      const covered = new Set(detail.episodes.filter(e=>e.type==='Episode' && e.number<first &&
+        verified.has(e.id)).map(e=>e.number));
+      const names = trustedIdentityTitles(detail.title, aliases);
+      defer=item=>coveredWatchSingle(item, covered, season, names);
+    }
+    let skippedWindows=0;
     const watchWindow=targetedWatch && (watchTail || broadCandidates.size || candidateWindow);
     const key=watchWindow && createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
       stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
@@ -1051,6 +1073,21 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const additions=[...pool.keys()].filter(id=>!known.has(id)).slice(0,Math.min(50,vacancies));
         extended=additions.length>0;
         pending.push(...additions);
+      }
+      if(defer && idleWindow && watchMatch && !preference && !pendingWatch && !request.watchClosed &&
+          !refinementFailed && !watchTruncated && boundary<0 && split<0 &&
+          candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
+          pending.length>50 && pending.length===saved.length && pending.length<=450 &&
+          new Set(pending).size===pending.length){
+        // A fully deferred page never gets an inspection. Only eliminate
+        // empty intermediate pages in front of a single viable final lead.
+        const left=(pending.length-1)%50+1;
+        const tail=pending.slice(-left).filter(id=>!defer(pool.get(id)));
+        if(tail.length===1 && watchMatch(pool.get(tail[0])) &&
+           pending.slice(0,-left).every(id=>defer(pool.get(id))) && idleWindow()){
+          skippedWindows=(pending.length-left)/50;
+          pending.splice(0,pending.length-left);
+        }
       }
       let width=50;
       const resuming=pending.length || split>0 || boundary>0;
@@ -1165,31 +1202,13 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // Keep the unfiltered page boundaries and empty-search evidence. One
     // complete rotation in eight still checks misleading or reused labels.
     let deferredSingles;
-    const watchSearch = !interactive && !recoveryAttempt && request.monitorFuture && !request.linkedExtraWork &&
-      coveredEpisodeIds.length && targets.length === queryTargets.length && queryTargets.length;
-    const focusedWatch = watchSearch && Math.floor(candidateRound/pages)%8 !== 7;
-    // Web series may reuse an exact inspected single only. Keep every Web
-    // caption in the normal rotation, including apparent earlier episodes.
-    let regularWebWatch = false;
-    if (watchSearch && detail.format==='Web' && request.kind==='series' && request.episodeIds.length>1) {
-      const regular = new Set(detail.episodes.filter(e=>e.type==='Episode' && !e.editionAlias &&
-        Number.isSafeInteger(e.number) && e.number>0).map(e=>e.id));
-      regularWebWatch = request.episodeIds.every(id=>regular.has(id));
-    }
-    const tvWatch = watchSearch && ['TV','TV Series'].includes(detail.format);
-    if (focusedWatch && tvWatch) {
-      const first = Math.min(...queryTargets.map(e=>e.number));
-      const verified = new Set(coveredEpisodeIds);
-      const covered = new Set(detail.episodes.filter(e=>e.type==='Episode' && e.number<first &&
-        verified.has(e.id)).map(e=>e.number));
-      const names = trustedIdentityTitles(detail.title, aliases);
-      deferredSingles = new Set(items.filter(item=>coveredWatchSingle(item, covered, season, names)));
-    }
+    if(defer)deferredSingles=new Set(items.filter(defer));
     // Preserve every listing for fallback, including mislabeled episodes.
     const outside = scope && ['TV','TV Series'].includes(detail.format)
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(skippedWindows?{skippedWindows}:{}),
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),

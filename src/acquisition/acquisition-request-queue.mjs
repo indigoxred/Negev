@@ -852,7 +852,7 @@ export function openAcquisitionRequestQueue(dbPath,
       });
     },
     recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
-      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment }) {
+      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment, skippedWindows=0 }) {
       if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
         throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
@@ -921,6 +921,12 @@ export function openAcquisitionRequestQueue(dbPath,
         ? METADATA_SHORT_RETRY_MS : RETRY_DELAY_MS;
       const watched = watch.get(requestId);
       const elapsed = checkedMs - (emptySinceMs ?? checkedMs);
+      // Keep the normal negative sweep cost in the next deadline. Only a
+      // terminal miss can return skipped pages, never a continuation or hold
+      // for a provider failure. At most eight pages precede the final 50.
+      const excludedDelay = reason==='no_safe_release' && nextCandidateOffset===0 &&
+        Number.isSafeInteger(skippedWindows) && skippedWindows>0 && skippedWindows<=8
+          ? skippedWindows*SESSION_RETRY_MS : 0;
       const emptyDelayMs = elapsed >= 7 * 86_400_000 ? 86_400_000 :
         elapsed >= 86_400_000 ? 6 * 3_600_000 : 3_600_000;
       // A valid group deadline can expire while the processor is working.
@@ -951,7 +957,7 @@ export function openAcquisitionRequestQueue(dbPath,
           (REQUEST_SESSION_RETRY_HOLDS.includes(reason)
             ? SESSION_RETRY_MS : metadataMissing ? metadataDelayMs :
               empty && watched?.monitor_future === 1 &&
-              watched.watch_closed === 0 ? emptyDelayMs : RETRY_DELAY_MS);
+              watched.watch_closed === 0 ? emptyDelayMs+excludedDelay : RETRY_DELAY_MS);
       const scanStartedMs = previous?.scanStartedMs ?? checkedMs;
       const decisionMs = state === 'stopped_observed' || reason === 'request_fully_available' ||
         ['no_safe_release','no_release_candidates'].includes(reason) && nextCandidateOffset === 0
@@ -996,6 +1002,11 @@ export function openAcquisitionRequestQueue(dbPath,
         ...(candidateFingerprint ? { candidateFingerprint } : {}) };
     },
     afterGapSearch(requestId) { return inFlight.get(requestId)?.afterGapSearch===1; },
+    // An unserved request in either cursor direction takes precedence.
+    // Check again after discovery, when a second slot could have filled.
+    alone(nowMs) {
+      return inFlight.size===1 && !next.get(0,nowMs,...(hasRequestDate?[nowMs]:[]),...(allowedAnidbIds??[]),nowMs);
+    },
     getCandidateWindow(requestId) {
       const row=db.prepare('SELECT remaining FROM acquisition_candidate_windows WHERE request_id=?').get(requestId);
       return row ? JSON.parse(row.remaining) : null;
@@ -1064,6 +1075,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
               ? queue.getScanStartedMs(next.requestId) : undefined,
             candidateOffset: next.candidateOffset ?? 0,
             ...(queue.afterGapSearch?.(next.requestId)?{afterGapSearch:true}:{}),
+            ...(queue.alone ? {idleWindow:()=>busy===1 && queue.alone(now())}:{}),
             ...(queue.getCandidateWindow ? {candidateWindow:queue.getCandidateWindow(next.requestId)} : {}),
             ...(queue.getCandidateRound ? {candidateRound:queue.getCandidateRound(next.requestId)} : {}),
             candidateFingerprint: next.candidateFingerprint ?? null }); }
@@ -1088,6 +1100,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
               ...(outcome.reconcileAttemptId ? { reconcileAttemptId: outcome.reconcileAttemptId } : {}),
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
               remainingWindow: outcome.remainingWindow,
+              skippedWindows: outcome.skippedWindows,
               ...(outcome.nextWatchSegment===true?{nextWatchSegment:true}:{}),
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,
