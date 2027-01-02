@@ -247,8 +247,11 @@ export async function searchReleaseCandidates({
           hashes.add(hash);
         }
       }
+      // The 25-row request limit protects the prefix. All remaining
+      // positions in this 200-row slice can carry later matches if their
+      // original rows fail the same relevance and duplicate guards.
       const spare=[];
-      for(let i=projected.length-1;i>=limit && spare.length<limit;i--){
+      for(let i=projected.length-1;i>=limit;i--){
         const row=projected[i];
         if(!duplicates.has(key(row)) && !duplicates.has(row.infoHash) && !watchOverflow(row))spare.push(i);
       }

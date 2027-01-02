@@ -114,3 +114,22 @@ test('bounded over-return from '+sources+' sources, '+n+' rows',async()=>{
   assert.equal(result.remainingItems.length,175);
   assert.equal(result.remainingItems.some(x=>x.guid==='x'+(n-1)),n<=500);
 });
+
+for(const count of [25,26,50,76,175,176])
+test('series tail uses only ineligible vacancies for '+count+' plausible late rows',async()=>{
+  const rows=Array.from({length:500},(_,i)=>{
+    const indexerId=indexerIds[i%9],guid='tail'+i;
+    return {indexerId,guid,protocol:'torrent',seeders:12,size:220000000,
+      title:'[Team] Example S01E0'+(i===25 || i>=500-count?3:2)+' WEB 1080p',
+      downloadUrl:baseUrl+indexerId+'/download?apikey=synthetic&link='+guid+'&file=release'};
+  });
+  const prior=await read({watchOverflow:undefined},rows);
+  const result=await read({},rows);
+  assert.deepEqual(result.items,prior.items);
+  assert.equal(result.remainingItems.length,175);
+  const kept=rows.slice(500-count).slice(0,174);
+  assert.deepEqual(result.remainingItems.filter(x=>x.title.includes('E03')).map(x=>x.guid),
+    ['tail25',...kept.map(x=>x.guid)]);
+  assert.equal(result.omitted.length,kept.length);
+  assert.ok(result.omitted.every(x=>!x.proxyUrl && !x.title));
+});
