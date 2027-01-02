@@ -15,7 +15,7 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
 });
 
 for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
-    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy'],
+    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[40,'policy'],
     [201,'shrink'],[201,'broad-shrink'],[201,'shrink-none'],[201,'shrink-wrong'],
     [202,'shrink'],[202,'broad-shrink'],
     [201,'shrink-reverse'],[201,'shrink-interrupted'],[201,'shrink-withdraw'],
@@ -43,10 +43,11 @@ test('targeted watch reachability across '+n+' listings, '+mode,async t=>{
   if(mode==='shrink-wrong')items.at(-1).names=['[Group300] Example S02E03.mkv'];
   if(mode==='none'||mode==='shrink-none')items.at(-1).names=['[Group300] Example - 02.mkv'];
   if(mode==='policy'){
-    // Ten apparent matches just beyond the first provider page. The exclusion
+    // Fourteen apparent matches just beyond the first provider page. The exclusion
     // is visible either in the listing, or only in the selected file.
     const tags=['Subtitles: None','Subtitles: Signs Only','Subtitles: English Signs and Songs Only',
-      'Signs & Songs Only','Subtitles: No English'];
+      'Signs & Songs Only','Subtitles: No English',
+      'Subs: English (Signs Only), Spanish','Subtitles: Spanish, English (No Dialogue)'];
     for(const [i,row] of items.slice(25,-1).entries()){
       const tag=' ['+tags[i%tags.length]+']';
       row.names[0]=row.names[0].replace('02.mkv','03'+(i<tags.length?'':tag.replace(': ',' - '))+'.mkv');
