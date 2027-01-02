@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { inspectTorrentMetainfo } from '../src/acquisition/inspect-torrent-metainfo.mjs';
+import { prepareStoppedCandidate } from '../src/acquisition/prepare-stopped-candidate.mjs';
 
 function encode(value) {
   if (Buffer.isBuffer(value)) return Buffer.concat([Buffer.from(`${value.length}:`), value]);
@@ -185,4 +186,19 @@ test('retain an explicit descriptor root for preflight without changing mapped p
  const checked=inspectTorrentMetainfo({bytes:torrent(info),includeRootName:true});
  assert.equal(checked.rootName,info.name);
  assert.deepEqual(checked.files,[{name:'episode.mkv',size:12}]);
+});
+
+for (const hybrid of [false, true])
+test('an advertised v1-style hash is not compared to a truncated v2 key, hybrid=' + hybrid, async () => {
+  const info = { name: 'Example', 'piece length': 16384, 'meta version': 2,
+    'file tree': { '01.mkv': { '': { length: 1000, 'pieces root': Buffer.alloc(32, 2) } } },
+    ...(hybrid ? { files: [{ length: 1000, path: ['01.mkv'] }], pieces: Buffer.alloc(20, 7) } : {}) };
+  const infoHash = createHash('sha1').update(encode(info)).digest('hex');
+  const result = await prepareStoppedCandidate({ baseUrl: 'http://prowlarr:9696/', apiKey: 'synthetic',
+    query: 'Example', indexerIds: [3], candidate: { indexerId: 3, guid: 'example-1', title: 'Example 01',
+      size: 1000, infoHash, proxyUrl: 'http://prowlarr:9696/3/download?apikey=synthetic&link=abc&file=Example' },
+    fetchImpl: async () => new Response(torrent(info, { 'piece layers': {} }),
+      { headers: { 'content-type': 'application/x-bittorrent' } }) });
+  assert.equal(result.version, hybrid ? 'hybrid' : 'v2');
+  assert.equal(result.expected.hash, createHash('sha256').update(encode(info)).digest('hex').slice(0, 40));
 });
