@@ -259,3 +259,58 @@ for(const exact of [true,false])test('a strict subscription keeps exact group pr
   if(exact){f.reopen();await f.runStart(1);}
   assert.deepEqual(f.started,f.added);
 });
+
+for(const mode of ['covered','disputed','both','split','wrong','withdrawn','all-bad'])
+test('independent mirror pairs keep their own evidence across a watch restart: '+mode,async t=>{
+  const indexerIds=[3,4],items=population(mode==='split'?31:32,indexerIds);
+  const [a,b,c,d]=items.slice(-4);
+  Object.assign(b,{title:a.title,fileSize:a.fileSize});
+  Object.assign(c,{title:d.title,fileSize:d.fileSize});
+  a.seeders=8;
+  b.seeders=7;
+  if(mode==='both')b.names=['[Group128] Example - 03.mkv'];
+  if(mode==='wrong')d.names=['[Group131] Example S02E03.mkv'];
+  let withdrawn=false;
+  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        if(new URL(url).searchParams.get('query')!=='Example')return Response.json([]);
+        const first=mode==='covered'?f.records.at(-4).metadata.hash:
+          mode==='both'?f.records.at(-3).metadata.hash:'a'.repeat(40);
+        const second=mode==='all-bad'?'b'.repeat(40):f.records.at(-1).metadata.hash;
+        return Response.json(rows.map(row=>({...row,
+          downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
+          ...(row.guid===a.guid||row.guid===b.guid?{infoHash:first}:{}),
+          ...(row.guid===c.guid||row.guid===d.guid?{infoHash:second}:{}),
+          ...(withdrawn && row.guid===d.guid?{seeders:0}:{})})));
+      }})});
+  f.detail.format='TV Series';
+  let at=NOW;
+  for(let turn=0;turn<25 && !f.added.length;turn++){
+    if(turn)f.reopen();
+    f.setClock(at);
+    const queue=openAcquisitionRequestQueue(f.dbPath);
+    const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+    const before=f.inspected.length;
+    try{
+      await worker.runOnce();
+      assert.ok(f.inspected.length-before<=5);
+      if(mode==='withdrawn' && f.inspected.includes(c.guid))withdrawn=true;
+      const result=queue.getResult(f.requestId);
+      if(result?.nextDueMs>at+60000)break;
+      at=Math.max(at+15000,result?.nextDueMs??0);
+    }finally{queue.close();}
+  }
+  assert.ok(f.inspected.includes(a.guid) && f.inspected.includes(c.guid));
+  if(mode==='covered')assert.ok(!f.inspected.includes(b.guid));
+  if(mode==='withdrawn')assert.ok(withdrawn && !f.inspected.includes(d.guid));
+  if(['wrong','withdrawn','all-bad'].includes(mode)){
+    assert.deepEqual(f.added,[]);
+    return;
+  }
+  assert.deepEqual(f.added,[mode==='both'?b.guid:d.guid]);
+  if(mode==='both')assert.ok(!f.inspected.includes(d.guid));
+  f.reopen();
+  await f.runStart(1);
+  assert.deepEqual(f.started,f.added);
+});
