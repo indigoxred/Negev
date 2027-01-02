@@ -1,6 +1,8 @@
+import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
+
 // At most two request claims plus interactive reads. Keep the provider
 // stream serial, without building an unbounded queue of browser requests.
-export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),cooldowns){
   let previous=Promise.resolve(),next=0,waiting=0;
   // One client per configured Prowlarr service. Never carry a failure
   // across indexer combinations, RSS, descriptors or another client.
@@ -13,6 +15,19 @@ export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(reso
         [...input.indexerIds].sort(),input.categories??[]]):null;
       const prior=failures.get(scope);
       if(prior?.until>now())return {...prior.failure,deferred:true,retryAtMs:prior.until};
+      // Read inside the serialized turn. A different saved request or a
+      // partially inspected page can be due before the provider is ready.
+      if(scope && cooldowns){
+        const at=now();
+        let saved;
+        try { saved=cooldowns.read(scope,at); }
+        catch { return {state:'held',reason:'provider_unavailable',deferred:true}; }
+        if(saved){
+          const remaining=Math.min(MAX_LISTING_RETRY_MS,saved.untilMs-at);
+          return {state:'unavailable',status:saved.status,deferred:true,
+            retryAfterMs:remaining,retryAtMs:at+remaining};
+        }
+      }
       const delay=next-now();
       if(delay>0)await pause(Math.min(1000,delay));
       try{
@@ -29,6 +44,14 @@ export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(reso
         const until=wait?at+wait:0;
         failures.set(scope,{count,at,until,kind,failure:result});
         if(failures.size>64)failures.delete(failures.keys().next().value);
+        // Only provider instructions survive restart. Keep short local
+        // failure counters, responses and ordinary pacing in memory.
+        if(cooldowns && [429,503].includes(result.status) &&
+            Number.isSafeInteger(result.retryAfterMs) && result.retryAfterMs>0 &&
+            result.retryAfterMs<=MAX_LISTING_RETRY_MS && Number.isSafeInteger(until)){
+          try { cooldowns.record(scope,result.status,until,at); }
+          catch { /* Keep the in-process fence and the request's retry deadline. */ }
+        }
         return until?{...result,retryAtMs:until}:result;
       }
       finally{next=now()+1000}

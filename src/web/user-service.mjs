@@ -663,7 +663,7 @@ export async function createUserService({ dbPath, shokoBaseUrl, shokoApiKey,
     releaseQueries.aliases = id => titleSource?.aliases?.(id) ?? [];
     // A second request may evaluate while another searches. Keep one
     // listing operation at a time and retain the existing provider gap.
-    const pacedListings=paceListingSearch(searchReleaseCandidates);
+    const pacedListings=paceListingSearch(searchReleaseCandidates,now,undefined,candidateChecks?.listingCooldowns);
     const discoverCandidates = prowlarr ? createRequestCandidateDiscovery({
       // Retrieval uses only verified local relations. Never fetch an archive
       // or hydrate an absent title just to try an alternate search term.

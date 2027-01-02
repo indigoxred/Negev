@@ -93,6 +93,19 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     targets_json TEXT NOT NULL, result_json TEXT NOT NULL,
     checked_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL
   ) STRICT`);
+  // Shared provider deadlines have no title or request owner. Keep them
+  // outside candidate invalidation, receipt pruning and selection authority.
+  db.exec(`CREATE TABLE IF NOT EXISTS acquisition_listing_cooldowns (
+    scope_key TEXT PRIMARY KEY CHECK(length(scope_key)=64),
+    status INTEGER NOT NULL CHECK(status IN (429,503)),
+    until_ms INTEGER NOT NULL CHECK(until_ms>0)
+  ) STRICT`);
+  const deadline=db.prepare('SELECT status,until_ms AS untilMs FROM acquisition_listing_cooldowns WHERE scope_key=? AND until_ms>?');
+  const extend=db.prepare(`INSERT INTO acquisition_listing_cooldowns VALUES (?,?,?)
+    ON CONFLICT(scope_key) DO UPDATE SET status=excluded.status,until_ms=excluded.until_ms
+    WHERE excluded.until_ms>acquisition_listing_cooldowns.until_ms`);
+  const expired=db.prepare('DELETE FROM acquisition_listing_cooldowns WHERE until_ms<=?');
+  const scopeKey=scope=>createHash('sha256').update(scope).digest('hex');
   const get = db.prepare('SELECT result_json,checked_ms FROM acquisition_candidate_checks WHERE cache_key=? AND expires_ms>?');
   const put = db.prepare(`INSERT INTO acquisition_candidate_checks VALUES (?,?,?,?,?,?)
     ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json,
@@ -156,6 +169,13 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
     hash.toLowerCase(),...(candidate.infoHash===hash.toLowerCase()?[]:[file.name,file.size])
   ])).digest('hex');
   return {
+    listingCooldowns:{
+      read(scope,at){return deadline.get(scopeKey(scope),at);},
+      record(scope,status,untilMs,at){
+        extend.run(scopeKey(scope),status,untilMs);
+        expired.run(at);
+      },
+    },
     generation,
     // This separate namespace only records a verified descriptor match.
     // The caller must re-establish current completion and coverage on every hit.
