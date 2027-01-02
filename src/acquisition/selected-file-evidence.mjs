@@ -176,12 +176,16 @@ function webSeasonConflict(label,titles,seasons) {
 // A separate pack label can follow a spelled-out season, even with an
 // intervening numeric season. Never extract a season from episode prose.
 function opposedBatchSeason(label,titles,seasons){
-  if(typeof label!=='string' || seasons.size!==1)return false;
+  if(typeof label!=='string')return false;
   const text=label.normalize('NFKC').toLowerCase().trim().replace(/^\[[^\]]+\]\s*/, '');
-  const batch=/^(.+?)\s+(?:s\d{1,2}\s+)?(?:(?:complete\s+)?batch|complete|\[?\d{1,4}\s*[-~\u2013]\s*\d{1,4}\]?)(?=\s|$)/.exec(text);
+  const batch=/^(.+?)\s+(?:[-\u2013\u2014]\s+)?(?:s(\d{1,2})\s+)?(?:\[(?:(?:complete )?batch|complete)\]|(?:complete\s+)?batch|complete|\[?\d{1,4}\s*[-~\u2013]\s*\d{1,4}\]?)(?=\s|$)/.exec(text);
   if(!batch)return false;
   const phrase=namedSeason(batch[1]);
-  if(!phrase?.stem || seasons.has(phrase.season))return false;
+  if(!phrase?.stem)return false;
+  // Two explicit, incompatible coordinates refute each other even when
+  // the catalogue does not name a season. Neither can grant admission.
+  const opposed=batch[2] && Number(batch[2])!==phrase.season;
+  if(!opposed && (seasons.size!==1 || seasons.has(phrase.season)))return false;
   const stem=key(phrase.stem),marker=key(batch[1]),full=key(text);
   const names=titles.filter(t=>typeof t==='string').map(t=>key(t.replace(year,'')));
   return names.includes(stem) && !names.some(name=>name.startsWith(marker) && full.startsWith(name));

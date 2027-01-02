@@ -11,8 +11,10 @@ test('explicit season words before a batch or range, '+format+' '+season,()=>{
   const aliases=['Example','Example Season '+season];
   const other=season===1?'Season Two':'Season One';
   const right=season===1?'First Season':'Second Season';
+  assert.equal(contradictsCatalogueSeason(detail,[],null,'Example '+other+' S0'+season+' Complete Batch',files),true);
+  assert.equal(contradictsCatalogueSeason(detail,[],null,'Example '+other+' Complete Batch',files),false);
   const check=title=>contradictsCatalogueSeason(detail,aliases,null,title,files);
-  for(const label of [other+' Complete Batch',other+' 01-03','['+other+'] S0'+season+' Complete Batch',
+  for(const label of [other+' Complete Batch',other+' 01-03',other+' - 01-03',other+' - Complete Batch','['+other+'] S0'+season+' Complete Batch',
       other+' S0'+season+' Complete Batch']){
     const title='[Team] Example '+label+' [1080p WEB] [Multi-Subs]';
     assert.ok(check(title),title);
