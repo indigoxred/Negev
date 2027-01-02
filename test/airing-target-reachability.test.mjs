@@ -320,10 +320,15 @@ test('independent mirror pairs keep their own evidence across a watch restart: '
   assert.deepEqual(f.started,f.added);
 });
 
-for(const mode of ['targeted','broad','prefix','unchanged','ordinary','wrong-season','withdrawn','bad-subs','bad-hash','same-source','ambiguous'])
+for(const mode of ['targeted','broad','prefix','full','reorder','restore','gone','changed','unchanged','ordinary','wrong-season','withdrawn','bad-subs','bad-hash','same-source','ambiguous'])
 test('only a verified conflict permits an independent later watch source: '+mode,async t=>{
-  const indexerIds=[3,4,5],items=population(27,indexerIds);
-  const first=items[0],last=items.at(-1);
+  // Four ordinary replies. The first source is inspected on a saved
+  // page and the second is outside the last query's first 25 entries.
+  const crowded=['full','reorder','restore','gone','changed'].includes(mode);
+  const indexerIds=[3,4,5],items=population(crowded?102:27,indexerIds);
+  const first=items[crowded?76:0],last=items.at(-1);
+  if(mode==='full')Object.assign(first,{title:last.title,fileSize:last.fileSize});
+  let resumed=false;
   if(mode==='same-source')first.indexerId=last.indexerId;
   if(mode==='wrong-season')last.names=['[Group126] Example S02E03.mkv'];
   if(mode==='bad-subs')last.names=['[Group126] Example - 03 [English Signs Only].mkv'];
@@ -337,17 +342,22 @@ test('only a verified conflict permits an independent later watch source: '+mode
         if(!terms.has(term))terms.set(term,terms.size);
         const hash=mode==='unchanged'?f.records[0].metadata.hash:
           mode==='bad-hash'?'b'.repeat(40):f.records.at(-1).metadata.hash;
-        return Response.json(rows.filter((row,i)=>terms.get(term)===(i===0 && mode!=='prefix'?(mode==='broad'?2:0):3))
+        const current=rows.filter((row,i)=>terms.get(term)===(crowded?Math.min(3,Math.floor(i/25)):
+          i===0 && mode!=='prefix'?(mode==='broad'?2:0):3));
+        if(resumed && mode==='reorder')current.reverse();
+        return Response.json(current.filter(row=>!(resumed && mode==='gone' && row.guid===last.guid))
           .map(row=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
-            infoHash:row.guid===first.guid || row.guid===last.guid ||
+            infoHash:resumed && row.guid===last.guid && mode==='changed'?'c'.repeat(40):
+              row.guid===first.guid && !(resumed && mode==='restore') || row.guid===last.guid ||
               mode==='ambiguous' && row.guid===items[1].guid?hash:
               f.records[Number(row.guid.slice(5))].metadata.hash,
             ...(mode==='withdrawn' && f.inspected.length && row.guid===last.guid?{seeders:0}:{})})));
       }})});
   f.detail.format='TV Series';
   let at=NOW;
-  for(let turn=0;turn<15 && !f.added.length;turn++){
+  for(let turn=0;turn<(crowded?56:15) && !f.added.length;turn++){
     if(turn)f.reopen();
+    if(f.inspected.includes(first.guid))resumed=true;
     f.setClock(at);
     const queue=openAcquisitionRequestQueue(f.dbPath);
     const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
@@ -361,7 +371,7 @@ test('only a verified conflict permits an independent later watch source: '+mode
     }finally{queue.close();}
   }
   assert.ok(f.inspected.includes(first.guid));
-  const winner=mode==='ordinary'?items[7]:['targeted','broad','prefix'].includes(mode)?last:null;
+  const winner=mode==='ordinary'?items[7]:['targeted','broad','prefix','full','reorder','restore'].includes(mode)?last:null;
   assert.deepEqual(f.added,winner?[winner.guid]:[]);
   if(['ordinary','unchanged','withdrawn','same-source','ambiguous'].includes(mode))
     assert.ok(!f.inspected.includes(last.guid));
