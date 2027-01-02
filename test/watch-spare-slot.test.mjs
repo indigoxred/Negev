@@ -87,6 +87,48 @@ for(const [reason,override] of Object.entries({
   const result=await run();
   assert.equal(result.items.length,25);
   assert.ok(result.items.every(x=>x.guid.startsWith('prefix')));
+  assert.equal(result.remainingWindow,undefined);
+});
+test('a long unrelated broad response grants neither descriptor work nor short retries',async()=>{
+  const {run}=setup({tail:Array.from({length:390},(_,i)=>row('irrelevant'+i,2))});
+  const result=await run();
+  assert.equal(result.items.length,25);
+  assert.equal(result.remainingWindow,undefined);
+  assert.equal(result.nextWatchSegment,undefined);
+});
+
+test('a pending broad single must still match this request and its current supply after restart',async()=>{
+  const lead=row('lead',3),next=row('next',3);
+  const initial=setup({tail:[lead,next]});
+  const result=await initial.run();
+  assert.ok(result.items.some(x=>x.guid==='lead'));
+  assert.equal(result.remainingWindow.length,2);
+  const resume=change=>setup({tail:[lead,{...next,...change}]}).run({candidateWindow:result.remainingWindow});
+  const current=await resume({});
+  assert.deepEqual(current.items.map(x=>x.guid),['next']);
+  for(const change of [{seeders:1},{title:'Example S02E03 1080p WEB'},{title:'Example S01E03 [No Subtitles]'},
+      {downloadUrl:'http://elsewhere.invalid/'}, {title:'Unrelated S01E03 1080p WEB'}]){
+    const updated=await resume(change);
+    assert.ok(!updated.items.some(x=>x.guid==='next'));
+    assert.equal(updated.remainingWindow,undefined);
+  }
+});
+
+test('a low-supply broad copy in the tail cannot be masked by an earlier exact hit',async()=>{
+  const offer=row('late',3);
+  const result=await setup({tail:[{...offer,seeders:0}],extra:[offer]}).run();
+  assert.equal(result.items.find(x=>x.guid==='late').seeders,0);
+  assert.equal(result.remainingWindow,undefined);
+});
+test('a second listing cannot reintroduce a conflicting advertised hash in a later window',async()=>{
+  const infoHash='a'.repeat(40);
+  const first={...row('first',3),infoHash};
+  const next={...row('next',3),infoHash:infoHash.toUpperCase(),size:2048};
+  for(const options of [{tail:[first,next]},{tail:[next],extra:[first]}]){
+    const result=await setup(options).run();
+    assert.ok(!result.items.some(x=>x.guid==='next'));
+    assert.equal(result.remainingWindow,undefined);
+  }
 });
 for(const n of [24,25])test('spare slot at aggregate '+(25+n),async()=>{
   const extra=Array.from({length:n},(_,i)=>row('alternate'+i));

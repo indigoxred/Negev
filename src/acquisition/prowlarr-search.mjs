@@ -163,14 +163,15 @@ export async function searchReleaseCandidates({
     }
     // A single answer can already contain a full page from several sources.
     // Keep the fair, promoted prefix. Retain a bounded round-robin tail for
-    // complete seasons and explicitly targeted watches, with identical field checks.
+    // complete seasons and scoped watches, with identical field checks.
     // No offset or extra HTTP request, no additional inspection authority.
     const retained=selected.slice();
-    const targetedTail=includeRemaining===true && includeProxyUrl && limit===25 &&
-      targetEpisodeNumber!==null && !preferSeasonPack && !manualWindow && !subscription && !extended &&
+    const watchTail=includeRemaining===true && includeProxyUrl && limit===25 &&
+      (targetEpisodeNumber!==null || typeof watchMatch==='function') &&
+      !preferSeasonPack && !manualWindow && !subscription && !extended &&
       Number.isSafeInteger(remainingRound) && remainingRound>=0;
     let retainedPages=1;
-    if(targetedTail && selected.length===limit){
+    if(watchTail && selected.length===limit){
       // Keep the first fair page stable. Beyond capacity, advance through
       // bounded slices of this response on successive exhausted sweeps.
       const total=[...byIndexer.values()].reduce((sum,rows)=>sum+rows.length,0);

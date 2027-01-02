@@ -15,9 +15,21 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
 });
 
 for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
-    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy']])
+    [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy'],
+    [26,'broad'],[101,'broad'],[201,'broad'],[26,'overlap'],[100,'overlap'],[201,'overlap'],[100,'both'],
+    [51,'broad-single'],[26,'broad-dash'],[26,'broad-e'],
+    [26,'broad-two'],[100,'broad-two'],[26,'broad-two-dash'],[26,'broad-two-overlap'],
+    [26,'broad-two-other'],[26,'broad-two-covered'],[26,'broad-two-wrong']])
 test('only the last of '+n+' targeted watch listings carries episode three, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
+  const multi=mode.startsWith('broad-two');
+  const negative=['zero','gone','none','broad-two-other','broad-two-covered','broad-two-wrong'].includes(mode);
+  if(multi)for(const item of items.slice(0,-1))item.names[0]=item.names[0].replace('02.mkv','01.mkv');
+  if(mode==='broad-two-covered')items.at(-1).names[0]='[Group125] Example - 01.mkv';
+  if(mode==='broad-two-other')items.at(-1).title='[Group125] Example S01E04 WEB 1080p';
+  if(mode==='broad-two-wrong')items.at(-1).title='[Group125] Example S02E03 WEB 1080p';
+  if(mode.endsWith('-dash'))items.at(-1).title='[Group125] Example - 03 [1080p] [Multi-Subs]';
+  if(mode==='broad-e')items.at(-1).title='[Group125] Example E03 WEB [1080p]';
   if(mode==='none')items.at(-1).names=['[Group300] Example - 02.mkv'];
   if(mode==='policy'){
     // Ten apparent matches just beyond the first provider page. The exclusion
@@ -31,7 +43,8 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
     }
   }
   let at=NOW,queue,worker,windows=0,exhausted=false;
-  const f=await fixture(t,{native:true,episodes:3,requested:mode==='single'?[3]:[1,2,3],owned:[1,2],indexerIds,items,
+  const f=await fixture(t,{native:true,episodes:3,requested:mode.endsWith('single')?[3]:[1,2,3],
+    owned:multi?[1]:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
       apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
         const params=new URL(url).searchParams;
@@ -40,8 +53,13 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
           if(mode==='gone')rows=rows.slice(0,-1);
           if(mode==='zero'||mode==='moved')rows=rows.map((row,i)=>i===n-1?{...row,seeders:mode==='zero'?0:125}:row);
         }
-        return Response.json(params.get('query')==='Example 03'?rows.map(row=>({...row,
-          downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})):[]);
+        const broad=mode.startsWith('broad');
+        const query=params.get('query');
+        const answer=query==='Example 03'&&mode.endsWith('overlap')?rows.slice(0,-1):
+          query==='Example 03'&&!broad?rows:
+          query==='Example'&&(broad||mode==='overlap'||mode==='both')?rows:[];
+        return Response.json(answer.map(row=>({...row,
+          downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})));
       }})});
   f.detail.format='TV Series';
   f.cleanup(()=>queue.close());
@@ -66,7 +84,7 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
       assert.equal(result.nextDueMs-at,60000);
     }
     if(!f.added.length){
-      if(result?.nextDueMs>at+60000 && ['zero','gone','none'].includes(mode)){
+      if(result?.nextDueMs>at+60000 && negative){
         assert.equal(result.reason,'no_safe_release');
         assert.equal(queue.getCandidateWindow(f.requestId),null);
         exhausted=true;
@@ -77,8 +95,8 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
     }
   }
   assert.deepEqual([...limits],['25']);
-  if(['zero','gone','none'].includes(mode)){
-    assert.ok(windows && exhausted);
+  if(negative){
+    assert.ok((windows || multi) && exhausted);
     assert.deepEqual(f.added,[]);
     assert.deepEqual(f.started,[]);
     return;
@@ -131,4 +149,79 @@ test('tail caching, current coverage and provider bounds are independent of othe
   await discover(input);
   assert.deepEqual(reads,[true,false,true]);
   assert.ok(queryNotes.some(x=>x[0]===25&&x[1]===51&&x[2]===1));
+});
+
+for(const mode of ['same','size','title','group','false-ad','swapped','other','first-unavailable',
+    'prefix-same','prefix-unavailable','prefix-unknown','prefix-false','prefix-size','prefix-title','prefix-same-index'])test('broad mirror '+mode,async t=>{
+  const prefix=mode.startsWith('prefix-');
+  const indexerIds=[3,4],items=population(prefix?26:27,indexerIds),a=items.at(-2),b=items.at(-1);
+  const weak=mode==='first-unavailable' || prefix && mode!=='prefix-same';
+  a.title=b.title;
+  a.seeders=b.seeders+1;
+  a.fileSize=b.fileSize;
+  a.names=b.names;
+  if(mode==='prefix-same-index')b.indexerId=a.indexerId;
+  if(mode.endsWith('size'))a.fileSize++;
+  if(mode.endsWith('title'))a.title+=' [Other]';
+  if(mode==='group')a.title=a.title.replace('Group126','Different');
+  if(mode==='swapped')a.names=['[Group126] Example - 03 [Other].mkv'];
+  if(mode==='other')b.names=['[Group126] Example - 03 [Other].mkv'];
+  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        const hash=['false-ad','prefix-false'].includes(mode)?'a'.repeat(40):f.records.at(mode==='other'?-2:-1).metadata.hash;
+        return Response.json(new URL(url).searchParams.get('query')==='Example'?
+          rows.map((row,i)=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
+            ...(i>=items.length-2?{infoHash:hash}:{}),
+            ...(weak&&i===items.length-2?{seeders:mode==='prefix-unknown'?undefined:0}:{})})):[]);
+      }})});
+  f.detail.format='TV Series';
+  let at=NOW;
+  const queue=openAcquisitionRequestQueue(f.dbPath);
+  f.cleanup(()=>queue.close());
+  const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+  for(let turn=0;turn<30&&!f.added.length;turn++){
+    f.setClock(at);
+    const inspected=f.inspected.length;
+    await worker.runOnce();
+    assert.ok(f.inspected.length-inspected<=5);
+    const result=queue.getResult(f.requestId);
+    if(result?.nextDueMs>at+60000)break;
+    at=Math.max(at+15000,result?.nextDueMs??0);
+  }
+  const mirrors=new Set(f.inspected.filter(id=>[a.guid,b.guid].includes(id)));
+  assert.ok(mirrors.size<=1);
+  if(['size','title','group','false-ad','swapped','prefix-false','prefix-size','prefix-title','prefix-same-index'].includes(mode)){
+    assert.deepEqual(f.added,[]);
+    return;
+  }
+  assert.equal(f.added.length,1);
+  assert.deepEqual([...mirrors],[weak?b.guid:a.guid]);
+  if(prefix && weak)assert.equal(f.inspected.filter(id=>id===b.guid).length,1);
+  assert.equal(f.acquisitions.getAttempt(1).torrentHash,f.records.at(mode==='other'?-2:-1).metadata.hash);
+  f.reopen();
+  await f.runStart(1);
+  assert.deepEqual(f.started,f.added);
+});
+
+for(const exact of [true,false])test('a strict subscription keeps exact group precedence, matching group '+exact,async t=>{
+  const indexerIds=sources(100),items=population(100,indexerIds);
+  const calls=[];
+  const f=await fixture(t,{native:true,feed:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        calls.push(input);
+        return Response.json(new URL(url).searchParams.get('query')==='Example 03'?
+          rows.map(row=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/')})):[]);
+      }})});
+  f.detail.format='TV Series';
+  f.requests.updateReleasePreference(f.requestId,0,{group:exact?'Group199':'Other',strict:true,
+    audio:'japanese',resolution:1080,knownEpisodeIds:[1001,1002,1003],createdMs:NOW-50000},NOW-50000);
+  f.reopen();
+  const result=await f.run({pass:1,candidateRound:0});
+  assert.ok(calls.length && calls.every(input=>input.subscription?.strict&&!input.includeRemaining));
+  if(!exact)assert.equal(result.reason,'preferred_group_wait');
+  assert.deepEqual(f.added,exact?['offer99']:[]);
+  if(exact){f.reopen();await f.runStart(1);}
+  assert.deepEqual(f.started,f.added);
 });
