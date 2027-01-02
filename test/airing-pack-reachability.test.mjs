@@ -4,14 +4,15 @@ import {fixture,release,NOW} from './helpers/season-workflow.mjs';
 import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
 import {openAcquisitionRequestQueue,createAcquisitionPageWorker} from '../src/acquisition/acquisition-request-queue.mjs';
 
-for(const [total,mode] of [...['batch','range','two','contrary','single','strict','preferred','wrong-season',
+for(const [total,mode,tail=0] of [...['batch','range','two','contrary','single','strict','preferred','wrong-season',
   'wrong-member','no-dialogue','withdrawn','gone','empty'].map(mode=>[26,mode]),
+  ...[25,26,75,175,176].map(count=>[500,'tail',count]),
   ...[201,375,376,500].flatMap(n=>['batch','range','episode'].map(mode=>[n,mode])),
   ...['named','ordinal','strict-single','soft-single','single','strict','preferred','wrong-season','wrong-member','no-dialogue','withdrawn','gone','empty','two'].map(mode=>[201,mode])])
-test('airing series overflow pack: '+total+' '+mode,async t=>{
+test('airing series overflow pack: '+total+' '+mode+(tail?' '+tail:''),async t=>{
   const ids=Array.from({length:Math.ceil(total/25)},(_,i)=>i+3),two=mode==='two',prior=two?1:2;
   const items=Array.from({length:total-1},(_,i)=>({
-    ...release('row'+i,'[Team] Example S01E0'+(mode==='contrary'?3:prior)+' WEB 1080p',[prior],50),
+    ...release('row'+i,'[Team] Example S01E0'+(mode==='contrary'||i>=total-1-tail?3:prior)+' WEB 1080p',[prior],50),
     indexerId:ids[i%ids.length],fileSize:210000000+i
   }));
   const scalar=['episode','strict-single','soft-single'].includes(mode);
@@ -38,7 +39,7 @@ test('airing series overflow pack: '+total+' '+mode,async t=>{
     {group:'Team',...(mode.startsWith('strict')?{strict:true}:{}),resolution:1080,
       audio:'japanese',knownEpisodeIds:[1001,1002],createdMs:at},at).state,'updated');
   let settled=false;
-  for(let turn=0;turn<15&&!f.added.length;turn++){
+  for(let turn=0;turn<(tail?120:15)&&!f.added.length;turn++){
     f.reopen();
     const queue=openAcquisitionRequestQueue(f.dbPath);
     try{
@@ -48,7 +49,7 @@ test('airing series overflow pack: '+total+' '+mode,async t=>{
       assert.ok(f.inspected.length-before<=5);
       const result=queue.getResult(f.requestId);
       if(result?.reason==='candidate_window_exhausted' && result.nextDueMs>at){
-        assert.equal(continued,false);
+        if(!tail)assert.equal(continued,false);
         continued=true;
       }
       if(result?.nextDueMs>at+60000){
@@ -59,7 +60,11 @@ test('airing series overflow pack: '+total+' '+mode,async t=>{
       at=Math.max(at+15000,result?.nextDueMs??0);
     }finally{queue.close();}
   }
-  if(!scalar && !['batch','range','two','contrary','named','ordinal'].includes(mode)){
+  if(tail){
+    assert.equal(f.inspected.length,tail+1);
+    assert.equal(new Set(f.inspected).size,tail+1);
+  }
+  if(!tail && !scalar && !['batch','range','two','contrary','named','ordinal'].includes(mode)){
     assert.deepEqual(f.added,[]);
     assert.ok(settled);
     assert.equal(continued,['withdrawn','gone','no-dialogue','empty','wrong-member'].includes(mode));
