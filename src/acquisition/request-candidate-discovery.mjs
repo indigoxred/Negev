@@ -5,7 +5,7 @@ import { createReadDeadline } from './read-deadline.mjs';
 import {createHash} from 'node:crypto';
 import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
 import {matchesPreferredGroup,matchesSubscription,validReleasePreference} from './preferred-release.mjs';
-import {advertisedSingle,releaseFacts} from '../web/public/release-choice-fields.mjs';
+import {advertisedSingle,releaseCoverageHint,releaseFacts} from '../web/public/release-choice-fields.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
 import { seasonRules } from './season-rules.mjs';
@@ -396,7 +396,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let watchMatch,matchBroad,viableWatchHint,watchAlternate,watchAlternateKey,watchPair;
+    let watchMatch,matchBroad,matchWatchPack,viableWatchHint,watchAlternate,watchAlternateKey,watchPair;
     const watchLeads=[],broadRows=[],laterBroad=new Set();
     // A title-only result can supplement a regular coordinate that this
     // sweep already searches explicitly. Never extend the requested scope.
@@ -434,6 +434,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         return hint && !hint.ambiguous && wanted.has(hint.episodeNumber) &&
           hasSingleEpisodeHint(item) && viableWatchHint(item);
       };
+      // A series-only response can also contain the only usable batch.
+      // Nominate it for a later inspection, never for a single-episode slot.
+      if(!preference && !correction && request.episodeIds.length>1 && coveredEpisodeIds.length &&
+          queryTargets.every(e=>e.type==='Episode')){
+        const last=Math.max(...wanted);
+        matchWatchPack=item=>releaseCoverageHint(item.title).kind==='advertised_pack' &&
+          (advertisedSeasonRange(item.title,last,watchSeason) || /\b(?:batch|complete)\b/i.test(item.title)) &&
+          primaryPackTitle(item.title,{titles:names,season:watchSeason}) && viableWatchHint(item);
+      }
     }
     const prefixKeys=new Set();
     const refinedKeys = new Set();
@@ -686,10 +695,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }else bestByCandidate.set(key,best);
     }
     // The broad page and spare nomination keep their original slots. Beyond
-    // that page, only exact, eligible singles for the requested coordinate
-    // may enter a later window. Conflicting supply must still constrain a
+    // that page, keep matching singles ahead of batch nominations.
+    // Conflicting supply must still constrain a
     // copy already observed through a more specific query.
-    const broadCandidates=new Map();
+    const broadCandidates=new Map(),packKeys=new Set();
     // Keep at most one additional nomination per advertised hash. An
     // ordinary hit still owns its slot. A conflicting title or size cannot
     // supply an alternate, even through a later broad alias.
@@ -720,11 +729,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         continue;
       }
       const held=broadCandidates.get(key);
+      const single=matchBroad(row);
+      const pack=!single && matchWatchPack?.(row);
       if(held===null || held && (held.title!==row.title || held.size!==row.size ||
          held.infoHash!==row.infoHash || held.sourceQuery===row.sourceQuery) ||
-         !row.proxyUrl || row.infoHash && advertised.get(row.infoHash)===null || !matchBroad(row)){
+         !row.proxyUrl || row.infoHash && advertised.get(row.infoHash)===null || !single && !pack){
         broadCandidates.set(key,null);
-      }else if(!held || held.seeders>row.seeders)broadCandidates.set(key,row);
+      }else if(!held || held.seeders>row.seeders){
+        if(pack){
+          delete row.targetedEpisode;
+          packKeys.add(key);
+        }
+        broadCandidates.set(key,row);
+      }
     }
     for(const [key,row] of broadCandidates){
       const group=row?.infoHash && advertised.get(row.infoHash);
@@ -980,17 +997,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         rawKeys.add(id);
         matchingKeys.add(id);
       }
-      const current=new Map(),fresh=new Map();
+      const current=new Map(),fresh=new Map(),packs=new Map();
       // On a new broad segment, visit the newly exposed exact leads before
       // replaying the unchanged tail of a shorter, overlapping target query.
       // Preserve the first window and any already saved continuation.
       for(const [listing,item] of bestByCandidate){
         if(preference && broadCandidates.get(listing)!==item)continue;
         const id=identity(item);
-        if(laterBroad.has(listing) && broadCandidates.get(listing)===item)fresh.set(id,item);
+        if(packKeys.has(listing))packs.set(id,item);
+        else if(laterBroad.has(listing) && broadCandidates.get(listing)===item)fresh.set(id,item);
         else current.set(id,item);
       }
       const pool=fresh.size?new Map([...fresh,...current]):current;
+      for(const [id,item] of packs)if(!pool.has(id))pool.set(id,item);
       const saved=split>0 ? candidateWindow.slice(split+1) :
         candidateWindow?.[0]===key ? candidateWindow.slice(1) : [];
       const pending=saved.filter(id=>pool.has(id));
