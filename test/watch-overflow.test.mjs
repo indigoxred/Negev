@@ -76,3 +76,18 @@ test('shared queries isolate changed missing coordinates, subscriptions and nega
   const result=await lookup(1,1003);
   assert.equal(result.items.find(x=>x.guid==='offer199')?.seeders,0);
 });
+
+test('a later rotation can use the unvisited segment without replaying the previous one',async()=>{
+  const ids=Array.from({length:20},(_,i)=>3+i);
+  const rows=Array.from({length:500},(_,i)=>{
+    const indexerId=ids[i%20],guid='item'+i;
+    return {indexerId,guid,protocol:'torrent',seeders:12,size:220000000,
+      title:'[Team] Example S01E0'+([199,374,499].includes(i)?3:2)+' WEB 1080p',
+      downloadUrl:baseUrl+indexerId+'/download?apikey=synthetic&link='+guid+'&file=release'};
+  });
+  const result=await searchReleaseCandidates({query:'Example',limit:25,includeRemaining:true,
+    remainingRound:1,watchMatch:()=>false,watchOverflow:item=>item.title.includes('E03'),indexerIds:ids,
+    includeProxyUrl:true,apiKey:'synthetic',baseUrl,fetchImpl:async()=>Response.json(rows)});
+  assert.equal(result.items.length+result.remainingItems.length,200);
+  assert.deepEqual(result.remainingItems.filter(x=>x.title.includes('E03')).map(x=>x.guid),['item374','item499']);
+});
