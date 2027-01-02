@@ -108,7 +108,11 @@ test('targeted watch reachability across '+n+' listings, '+mode,async t=>{
       for(const guid of f.inspected)completed.add(guid);
       const keys=queue.getCandidateWindow(f.requestId);
       assert.ok(keys.length>1 && keys.length<=801 && keys.every(k=>/^[a-f0-9]{64}$/.test(k)));
-      const continued=windows>1 && ((n===200 && ['default','broad-two'].includes(mode)) || (n===101 && mode==='broad'));
+      // A bare title supplies 25 first, then a full saved window. Only
+      // complete continuations qualify. The segmented 201 stays at 60s.
+      const continued=windows>1 && ((n===200 && mode==='default') ||
+        (n===101 && mode==='broad') || (mode==='broad-two' && [100,200].includes(n)));
+      if(mode==='broad-two' && n===100)assert.equal(keys.length,windows===1?76:26);
       assert.equal(result.nextDueMs-at,continued?15000:60000);
     }
     if(!f.added.length){
