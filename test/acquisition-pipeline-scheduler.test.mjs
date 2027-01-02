@@ -778,3 +778,34 @@ for(const restart of [0,11,13])test('ready five-page sweeps keep both media lane
    assert.ok(time<600100);
  }finally{await scheduler.stop();queue.close();ledger.close();await rm(dir,{recursive:true,force:true})}
 });
+
+for(const mode of ['waiting','quiet','expired','distant'])test('empty cursor preserves a displaced wake only for waiting saves '+mode,async()=>{
+  let now=0,timer;
+  const seen=[],media=[];
+  const pipeline={initialize:async()=>({state:'reconciled'}),close:async()=>{},
+    tickCompletions:async()=>{media.push('completion');},
+    tickStarts:async()=>{media.push('start');},
+    tickRequests:async({priorityRequestId}={})=>{
+      if(priorityRequestId){seen.push(priorityRequestId);return {results:[{requestId:priorityRequestId}]};}
+      const spareDue=mode==='expired'?now:mode==='distant'?now+45001:64000;
+      return {results:[{requestId:1,spareDue,nextDueMs:now+3600000}]};
+    }};
+  const scheduler=createPipelineScheduler({pipeline,requestSlots:2,now:()=>now,
+    setTimer:(fn,delay)=>timer={fn,at:now+delay},clearTimer:()=>{timer=null}});
+  const run=async()=>{now=timer.at;await timer.fn();await new Promise(resolve=>setImmediate(resolve));};
+  await scheduler.start();
+  try{
+    await run();await run();await run();
+    assert.equal(now,45000);
+    assert.equal(timer.at,60000);
+    if(mode==='quiet')return;
+    now=49000;
+    for(const id of [2,3,4,5])scheduler.wakeRequest(id);
+    await run();
+    assert.deepEqual(seen,[2]);
+    assert.equal(timer.at,mode==='waiting'?64000:65000);
+    for(let i=0;i<12;i++)await run();
+    assert.deepEqual(seen,[2,3,4,5]);
+    assert.deepEqual(media.slice(0,4),['completion','start','completion','start']);
+  }finally{await scheduler.stop();}
+});

@@ -353,9 +353,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(inspectedFeed && reason==='no_safe_release')return incomplete();
       if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow,
         ...(reason==='no_safe_release' && !pinned && !control?.preference && !correction && !recovery &&
-          !anchorWithoutExtras && requireReleasePolicy && !found.remainingTruncated && found.items.length===50 &&
-          found.remainingWindow.length===candidateWindow?.length-50 && idleWindow?.() &&
-          Number.isSafeInteger(found.freshWindowMs)?{freshWindowMs:found.freshWindowMs}:{})};
+          !anchorWithoutExtras && requireReleasePolicy && !found.remainingTruncated && ((found.items.length===50 &&
+          found.remainingWindow.length===candidateWindow?.length-50) || (found.exactFinal &&
+          found.remainingWindow.length===3 && (found.items.length===49 || found.items.length===50))) && idleWindow?.() &&
+          Number.isSafeInteger(found.freshWindowMs)?{freshWindowMs:found.freshWindowMs,finalPair:found.exactFinal}:{})};
       if(found.preferredPrefix && !expiredFallback && reason==='no_safe_release'){
         const wait=getPreferredWait?.(requestId,now());
         if(wait?.episodeId===missingIds[0] && wait.deadlineMs>now())

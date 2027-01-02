@@ -1,3 +1,4 @@
+import { START_ATTEMPTS } from './live-attempts.mjs';
 import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
 import { pendingRecognitionSql, unreconciledAttemptSql } from './recognition-release-sql.mjs';
 import { activeRequestOwnerSql } from './request-owner.mjs';
@@ -502,6 +503,7 @@ export function openAcquisitionRequestQueue(dbPath,
     JOIN request_targets rt ON rt.target_id=t.id WHERE rt.request_id=? ORDER BY t.episode_id,t.anidb_id`);
   // A ready callback can run inside the awaited submission check, before
   // its first metadata hold exists. Remember timing only for that claim.
+  let spare;
   const inFlight=new Map();
   const claimRequest = ({ id, anidbId, afterGapSearch, candidateOffset, candidateFingerprint }, pass, nowMs) => {
     const targets = targetScope.all(id);
@@ -833,6 +835,33 @@ export function openAcquisitionRequestQueue(dbPath,
             if (wrap.run(afterId, position.pass).changes !== 1) {
               throw new Error('Acquisition cursor changed');
             }
+            // Only use an empty, ordinary pass. Recheck even the portion
+            // behind the cursor. The durable deadline survives a restart.
+            if(priorityRequestId===null && spare && inFlight.size===0 && nowMs>=spare.after && nowMs<spare.due &&
+                !next.get(0,...dueArgs)){
+              const {id,due,checked,remaining}=spare;
+              spare=null;
+              const same=db.prepare(`SELECT 1 FROM acquisition_request_checks c
+                JOIN acquisition_candidate_windows w ON w.request_id=c.request_id
+                JOIN requests r ON r.id=c.request_id AND r.monitor_future=1 AND r.watch_closed=0
+                WHERE c.request_id=? AND c.checked_ms=? AND c.next_due_ms=? AND c.state='held'
+                AND c.reason='candidate_window_exhausted' AND w.remaining=? AND w.advanced_ms<=315000`).get(id,checked,due,remaining);
+              // An earlier stopped attempt can become ready between a
+              // borrowed Start and its reserved turn. Leave that turn intact.
+              if(same && !db.prepare(`SELECT 1 FROM ${START_ATTEMPTS} a
+                  LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
+                  WHERE a.status IN ('dispatch_unknown','torrent_observed')
+                    AND s.attempt_id IS NULL LIMIT 1`).get()){
+                // Only the verified deadline differs. Date, scope, suspension
+                // and ownership still apply at actual dispatch time.
+                const idle=fresh.get(id,...dueArgs.slice(0,-1),due);
+                if(idle && !idle.candidateOffset && (ownershipGate?.status(idle.anidbId)??'eligible')==='eligible'){
+                  db.prepare('UPDATE acquisition_candidate_windows SET advanced_ms=advanced_ms+? WHERE request_id=?').run(due-nowMs,id);
+                  claimRequest(idle,position.pass,nowMs);
+                  return {state:'claimed',requestId:id,pass:position.pass,spareDue:due};
+                }
+              }
+            }
             return { state: 'pass_complete', pass: position.pass };
           }
           const ownership = ownershipGate?.status(row.anidbId) ?? 'eligible';
@@ -854,7 +883,7 @@ export function openAcquisitionRequestQueue(dbPath,
       });
     },
     recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
-      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment, freshWindowMs, skippedWindows=0 }) {
+      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment, freshWindowMs, finalPair, skippedWindows=0 }) {
       if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
         throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
@@ -949,9 +978,11 @@ export function openAcquisitionRequestQueue(dbPath,
       const credit = watched?.monitor_future===1 && (state==='stopped_observed' ||
         reason==='candidate_window_exhausted' || empty && nextCandidateOffset===0)
         ? db.prepare('SELECT advanced_ms FROM acquisition_candidate_windows WHERE request_id=?').get(requestId)?.advanced_ms??0 : 0;
-      const advance = reason==='candidate_window_exhausted' && watched?.monitor_future===1 && !watched.watch_closed &&
+      const available = reason==='candidate_window_exhausted' && watched?.monitor_future===1 && !watched.watch_closed &&
         Number.isSafeInteger(freshWindowMs) && freshWindowMs>=0 && checkedMs>=freshWindowMs &&
         checkedMs-freshWindowMs<285000 && credit<=315000 ? 45000 : 0;
+      const opportunistic=available && remainingWindow?.length===3 && finalPair===true;
+      const advance=opportunistic?0:available;
       const nextDueMs = reason==='candidate_window_exhausted' || overflow ? checkedMs+SESSION_RETRY_MS-advance+(overflow?credit:0) :
         reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
         reason==='release_search_unavailable' && preferredRetryMs!==null ?
@@ -988,6 +1019,9 @@ export function openAcquisitionRequestQueue(dbPath,
             'INSERT INTO acquisition_candidate_windows(request_id,remaining,advanced_ms) VALUES(?,?,?) '+
             'ON CONFLICT(request_id) DO UPDATE SET remaining=excluded.remaining,advanced_ms=excluded.advanced_ms'
           ).run(requestId,JSON.stringify(remainingWindow),credit+advance);
+          if(opportunistic && result.state==='recorded')spare={
+            id:requestId,after:checkedMs+15000,due:nextDueMs,checked:checkedMs,remaining:JSON.stringify(remainingWindow)
+          };
           return result;
         });
       }
@@ -1112,7 +1146,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
               remainingWindow: outcome.remainingWindow,
               skippedWindows: outcome.skippedWindows,
-              freshWindowMs: outcome.freshWindowMs,
+              freshWindowMs: outcome.freshWindowMs, finalPair:outcome.finalPair,
               ...(outcome.nextWatchSegment===true?{nextWatchSegment:true}:{}),
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,
@@ -1126,6 +1160,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
             check?.nextDueMs <= now() && (check?.candidateOffset > 0 ||
               reason?.startsWith('season_pack_'));
           results.push({ requestId: next.requestId, state,
+            ...(next.spareDue?{spareDue:next.spareDue}:{}),
             ...(saved.windowUntilMs?{windowUntilMs:saved.windowUntilMs}:{}),
             ...(state === 'stopped_observed' ? { attemptId: outcome.attemptId } : {}),
             ...(reason === null ? {} : { reason }),
