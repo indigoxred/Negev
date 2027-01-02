@@ -1176,7 +1176,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if(watchMatch && !watchPair && !watchAlternate && !failedQueries.length &&
        mirrorScope && broadRows.length){
       const pairs=new Map(), counts=new Map();
-      for(const row of [...buckets.flat(),...broadRows]){
+      const prefix=new Set(buckets.flat());
+      for(const row of [...prefix,...broadRows]){
         const id=listingKey(row);
         counts.set(id,(counts.get(id)??0)+1);
         if(!row.infoHash)continue;
@@ -1198,7 +1199,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         // The secondary is usable only after this primary actually failed v1 verification.
         if(!same && (!(tvWatch||regularWebWatch) || request.watchClosed || refinementFailed ||
             watchTruncated || primary.broadSourceQuery!==undefined ||
-            follower.targetEpisodeId!==undefined || follower.sourceQuery===primary.sourceQuery ||
+            follower.targetEpisodeId!==undefined || (follower.sourceQuery===primary.sourceQuery && !prefix.has(primary)) ||
             !broadRows.includes(follower) || !primary.proxyUrl || primary.v1Checks ||
             follower.v1Checks || (primary.targetEpisodeId!==undefined && primary.targetEpisodeId!==queryTargets[0]?.id)))continue;
         const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,

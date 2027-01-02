@@ -320,7 +320,7 @@ test('independent mirror pairs keep their own evidence across a watch restart: '
   assert.deepEqual(f.started,f.added);
 });
 
-for(const mode of ['targeted','broad','unchanged','ordinary','wrong-season','withdrawn','bad-subs','bad-hash','same-source','ambiguous'])
+for(const mode of ['targeted','broad','prefix','unchanged','ordinary','wrong-season','withdrawn','bad-subs','bad-hash','same-source','ambiguous'])
 test('only a verified conflict permits an independent later watch source: '+mode,async t=>{
   const indexerIds=[3,4,5],items=population(27,indexerIds);
   const first=items[0],last=items.at(-1);
@@ -337,7 +337,7 @@ test('only a verified conflict permits an independent later watch source: '+mode
         if(!terms.has(term))terms.set(term,terms.size);
         const hash=mode==='unchanged'?f.records[0].metadata.hash:
           mode==='bad-hash'?'b'.repeat(40):f.records.at(-1).metadata.hash;
-        return Response.json(rows.filter((row,i)=>terms.get(term)===(i===0?(mode==='broad'?2:0):3))
+        return Response.json(rows.filter((row,i)=>terms.get(term)===(i===0 && mode!=='prefix'?(mode==='broad'?2:0):3))
           .map(row=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
             infoHash:row.guid===first.guid || row.guid===last.guid ||
               mode==='ambiguous' && row.guid===items[1].guid?hash:
@@ -361,7 +361,7 @@ test('only a verified conflict permits an independent later watch source: '+mode
     }finally{queue.close();}
   }
   assert.ok(f.inspected.includes(first.guid));
-  const winner=mode==='ordinary'?items[7]:['targeted','broad'].includes(mode)?last:null;
+  const winner=mode==='ordinary'?items[7]:['targeted','broad','prefix'].includes(mode)?last:null;
   assert.deepEqual(f.added,winner?[winner.guid]:[]);
   if(['ordinary','unchanged','withdrawn','same-source','ambiguous'].includes(mode))
     assert.ok(!f.inspected.includes(last.guid));
