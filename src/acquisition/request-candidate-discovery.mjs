@@ -1070,6 +1070,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // Only an independently returned, unambiguous second source can
     // follow a mismatching v1 listing. Leave all ordinary slots intact.
+    const additionalMirrors=[];
     if(watchMatch && !watchPair && !watchAlternate && !failedQueries.length &&
        items.length<50 && broadRows.length){
       const pairs=new Map(), counts=new Map();
@@ -1092,9 +1093,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,
           listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
           primary.size,primary.infoHash])).digest('hex');
-        watchPair={primary,follower,key:id,mirror:true};
+        const pair={primary,follower,key:id,mirror:true};
+        if(!watchPair)watchPair=pair;
+        else additionalMirrors.push(pair);
         watchMirrors.set(listingKey(follower),primary.infoHash);
-        break;
+        if(items.length+1+additionalMirrors.length===50)break;
       }
     }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
@@ -1162,6 +1165,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),
+      ...(additionalMirrors.length?{additionalMirrors}:{}),
       ...(watchMirrors.size?{watchMirrors}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),

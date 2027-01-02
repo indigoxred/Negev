@@ -306,7 +306,10 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       !found.searchIncomplete && Array.isArray(found.items) && found.items.length<50 &&
       found.items.includes(pair.primary) && missingIds.length===1 &&
       discoveryScope && requireReleasePolicy && (found.focusedWatchTarget??found.broadWatchTarget)===missingIds[0] ? pair.follower:null;
-    if(follow)found={...found,items:[...found.items,follow],watchAlternate:follow,watchAlternateKey:pair.key};
+    const mirrors=follow && pair.mirror ? [pair,...(found.additionalMirrors??[])]:[];
+    const mirrorKeys=new Map(mirrors.map(m=>[m.follower,m.key]));
+    if(mirrors.length)found={...found,items:[...found.items,...mirrorKeys.keys()]};
+    else if(follow)found={...found,items:[...found.items,follow],watchAlternate:follow,watchAlternateKey:pair.key};
     const incomplete = () => ({...held('release_search_incomplete'),
       ...(Number.isSafeInteger(found?.retryAtMs) && found.retryAtMs>now()
         ? {retryAtMs:Math.min(found.retryAtMs,now()+MAX_LISTING_RETRY_MS)} : {})});
@@ -486,7 +489,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       });
     }
     const followerEligible=follow && safeTitles.includes(follow);
-    if(follow)safeTitles=safeTitles.filter(item=>item!==follow);
+    const eligibleMirrors=mirrors.filter(m=>safeTitles.includes(m.follower));
+    if(follow)safeTitles=safeTitles.filter(item=>item!==follow && !mirrorKeys.has(item));
     if (safeTitles.length === 0) {
       if (anchorWithoutExtras && found.searchIncomplete === true) return incomplete();
       return recoverUnlistedPack() ?? { ...exhausted('no_safe_release'), nextCandidateOffset: 0 };
@@ -545,7 +549,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       }
       return peers(b) - peers(a);
     });
-    const candidateId = (item) => item===found.watchAlternate && found.watchAlternateKey ?
+    const candidateId = (item) => mirrorKeys.has(item) ? mirrorKeys.get(item) : item===found.watchAlternate && found.watchAlternateKey ?
       found.watchAlternateKey : createHash('sha256').update(
       JSON.stringify([item.indexerId, item.guid])).digest('hex');
     const currentById = new Map(candidates.map((item) =>
@@ -747,13 +751,22 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
     // Only the bounded inspection slot survives a restart. Discovery
     // reconstructed both sources and the follower passed listing checks.
-    const mirror=followerEligible && pair.mirror && stableAuto && !preferSeasonPack;
-    if(mirror && sameTarget && resumedOffset && savedOrder.slice(resumedOffset).includes(pair.key) &&
-       consumed.includes(candidateId(pair.primary))){
-      currentById.set(pair.key,follow);
-      order.push(pair.key);
-    }
     const ordered = order.map((id) => currentById.get(id));
+    const pendingMirrors=stableAuto && !preferSeasonPack ? eligibleMirrors : [];
+    const ordinaryEnd=order.length;
+    // Append only behind ordinary work. Keep the first pair ahead of later
+    // pairs even if supply caused its primary to be inspected second.
+    function appendMirror(m){
+      const at=ordinaryEnd+pendingMirrors.slice(0,pendingMirrors.indexOf(m))
+        .filter(prior=>currentById.has(prior.key)).length;
+      currentById.set(m.key,m.follower);
+      ordered.splice(at,0,m.follower);
+      order.splice(at,0,m.key);
+    }
+    if(sameTarget && resumedOffset)for(const m of pendingMirrors){
+      if(savedOrder.slice(resumedOffset).includes(m.key) && consumed.includes(candidateId(m.primary)))
+        appendMirror(m);
+    }
     const watchTarget=found.focusedWatchTarget ?? found.broadWatchTarget;
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
     // Save the actual inspected order or the offset would point at a different
@@ -801,6 +814,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         if(leader && !leader.missed && !leader.packGroup &&
             leader.candidate.infoHash===correction.hash && leader.preview.torrentHash===correction.hash)break;
       }
+      // A later mirror is a fallback only. Do not let it displace a
+      // selection the ordinary window or the original pair already earned.
+      if((ranked || uncertainSelection) && mirrorKeys.has(ordered[index]) && ordered[index]!==follow)break;
       if (freshReads >= maxPreflights) { cappedAt=index; break; }
       if (adaptive && freshReads>0 && now()-turnStarted >= 8_000 && !ranked && !uncertainSelection) break;
       // Once a real preview corroborates a listing hash, try a different
@@ -940,11 +956,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if (adaptive && preview?.readerBusy === true && preview.state === 'held' && preview.reason === 'metadata_reader_busy')
         return held('metadata_reader_busy');
       if (preview?.cacheHit !== true) freshReads++;
-      if(mirror && candidate===pair.primary && preview?.state==='held' &&
-          preview.reason==='preflight_torrent_changed' && !preview.cacheHit){
-        currentById.set(pair.key,follow);
-        ordered.push(follow);
-        order.push(pair.key);
+      if(preview?.state==='held' && preview.reason==='preflight_torrent_changed' && !preview.cacheHit){
+        const mirror=pendingMirrors.find(m=>m.primary===candidate);
+        if(mirror)appendMirror(mirror);
       }
       // Mirrors in a broad continuation shared a single slot on the strength
       // of their identical listing. Its own descriptor must corroborate that
