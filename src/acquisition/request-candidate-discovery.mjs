@@ -1068,6 +1068,35 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         }
       }
     }
+    // Only an independently returned, unambiguous second source can
+    // follow a mismatching v1 listing. Leave all ordinary slots intact.
+    if(watchMatch && !watchPair && !watchAlternate && !failedQueries.length &&
+       items.length<50 && broadRows.length){
+      const pairs=new Map(), counts=new Map();
+      for(const row of [...buckets.flat(),...broadRows]){
+        const id=listingKey(row);
+        counts.set(id,(counts.get(id)??0)+1);
+        if(!row.infoHash)continue;
+        if(!pairs.has(row.infoHash))pairs.set(row.infoHash,[]);
+        pairs.get(row.infoHash).push(row);
+      }
+      for(const primary of items){
+        const rows=pairs.get(primary.infoHash);
+        if(rows?.length!==2 || !/^[a-f0-9]{40}$/.test(primary.infoHash) ||
+           counts.get(listingKey(primary))!==1 || !watchMatch(primary))continue;
+        const follower=rows.find(row=>row.indexerId!==primary.indexerId);
+        if(!follower || !follower.proxyUrl || follower.guid===primary.guid ||
+           follower.title!==primary.title || follower.size!==primary.size ||
+           follower.sourceQuery!==primary.sourceQuery || counts.get(listingKey(follower))!==1 ||
+           bestByCandidate.has(listingKey(follower)) || !watchMatch(follower))continue;
+        const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,
+          listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
+          primary.size,primary.infoHash])).digest('hex');
+        watchPair={primary,follower,key:id,mirror:true};
+        watchMirrors.set(listingKey(follower),primary.infoHash);
+        break;
+      }
+    }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
     // ties in place so different ranks keep their original positions.
     if(interactive && delegateSeason && filters===null && !recoveryNumbers && items.length>50){
