@@ -1095,6 +1095,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         }
       }
       let width=50;
+      const initial=saved.length===800 ? new Set(items) : null;
       const resuming=pending.length || split>0 || boundary>0;
       if(resuming){
         drainedWatchWindow=!pending.length;
@@ -1107,6 +1108,32 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       const first=new Set(items);
       const remaining=resuming ? pending.slice(width) : [...pool.keys()].filter(id=>!first.has(pool.get(id)));
+      // Refill only slots vacated by a complete saved page. The first
+      // 800 identities keep their order. While 800 or more remain,
+      // reserve one vacated slot for a membership digest so the
+      // next refill cannot cycle through a rearranged prefix.
+      if(saved.length===800 && pending.length>=799 && width===50 &&
+          boundary<0 && split<0 && retainedPages===1 && !watchTruncated &&
+          !refinementFailed && !fresh.size && successful===queries.length &&
+          !preference && !request.watchClosed && pool.size>800){
+        const tail=[...pool.keys()].filter(id=>!initial.has(pool.get(id)));
+        // A seed change can reorder current results. Keep the saved
+        // order, and verify membership on each side of the cursor.
+        const queued=new Set(pending);
+        const start=pending.length===800 ? 0 : tail.findIndex(id=>queued.has(id));
+        const stamp=(used,left)=>createHash('sha256').update(JSON.stringify(
+          ['tail',key,used.slice().sort(),left.slice().sort()])).digest('hex');
+        const used=tail.slice(0,start),left=tail.slice(start);
+        if(start>=0 && start%50===0 && queued.size===pending.length &&
+            (pending.length===800 || saved[0]===stamp(used,left)) &&
+            pending.every(id=>!initial.has(pool.get(id)))){
+          const unseen=left.filter(id=>!queued.has(id));
+          const more=remaining.length+unseen.length>=800;
+          if(more)remaining.unshift(stamp([...used,...pending.slice(0,width)],[...remaining,...unseen]));
+          remaining.push(...unseen.slice(0,800-remaining.length));
+          if(more)watchTruncated=true;
+        }
+      }
       if(remaining.length>800)watchTruncated=true;
       if(remaining.length){
         remainingWindow=[key,...remaining.slice(0,800)];
