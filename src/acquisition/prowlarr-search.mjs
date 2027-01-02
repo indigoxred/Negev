@@ -4,7 +4,7 @@ import { MAX_LISTING_RETRY_MS, MAX_RELEASE_GUID_LENGTH, MAX_PROWLARR_ROWS_PER_IN
 import { isTrustedProxy } from './prowlarr-torrent-bytes.mjs';
 import { matchesSubscription } from './preferred-release.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
-import { stabilizeListingTies, retainResidualSingles, advertisedSeasonRange, pageComparator, hasTargetEpisodeHint, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
+import { stabilizeListingTies, retainResidualSingles, advertisedSeasonRange, compareReleases, pageComparator, hasTargetEpisodeHint, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
 
 // Prowlarr GET /api/v1/search only. A release is a search candidate, not
 // evidence that its video is registered in AniDB or safe to import.
@@ -237,7 +237,7 @@ export async function searchReleaseCandidates({
     const segment=remainingRound%retainedPages;
     if(watchTail && segment+1<retainedPages && targetEpisodeNumber===null &&
         typeof watchOverflow==='function' && data.length<=500){
-      const keys=new Set(),hashes=new Set(),duplicates=new Set();
+      const keys=new Set(),hashes=new Set(),duplicates=new Set(),hashCounts=new Map();
       const key=row=>row.indexerId+':'+row.guid;
       for(const bucket of byIndexer.values())for(const row of bucket){
         const id=key(row),hash=typeof row.infoHash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(row.infoHash) && row.infoHash.toLowerCase();
@@ -246,6 +246,7 @@ export async function searchReleaseCandidates({
         if(hash){
           if(hashes.has(hash))duplicates.add(hash);
           hashes.add(hash);
+          hashCounts.set(hash,(hashCounts.get(hash)??0)+1);
         }
       }
       const spare=[];
@@ -256,7 +257,7 @@ export async function searchReleaseCandidates({
       // Visit only the portion after this round. An older segment may
       // already have been exhausted before a restart or supply change.
       let skip=limit+(segment+1)*(200-limit);
-      const extra=[];
+      const extra=[],laterPairs=new Map();
       outer:for(let pos=0;;pos++){
         let more=false;
         for(const bucket of byIndexer.values()){
@@ -266,7 +267,13 @@ export async function searchReleaseCandidates({
           if(skip>0){skip--;continue;}
           if(duplicates.has(key(row)))continue;
           const item=project(row);
-          if(!item.proxyUrl || duplicates.has(item.infoHash) || !watchOverflow(item))continue;
+          if(!item.proxyUrl)continue;
+          if(duplicates.has(item.infoHash)){
+            if(!laterPairs.has(item.infoHash))laterPairs.set(item.infoHash,[]);
+            laterPairs.get(item.infoHash).push(item);
+            continue;
+          }
+          if(!watchOverflow(item))continue;
           // A partial promotion would replay the same leads on the next
           // slice. Keep this segment intact and signal ordinary rotation.
           if(extra.length===spare.length){pendingWatchTail=true;break outer;}
@@ -275,6 +282,23 @@ export async function searchReleaseCandidates({
         if(!more)break;
       }
       if(!pendingWatchTail){
+        // Keep one exact two-source lead together, after ordinary leads.
+        // If it would split the set, use the same untouched segment as
+        // any other overflow. Never replace an earlier stronger source.
+        if(!subscription && watchMatch)for(const [hash,later] of laterPairs){
+          if(hash.length!==40 || hashCounts.get(hash)!==2)continue;
+          const current=projected.filter(item=>item.infoHash===hash);
+          const pair=[...current,...later];
+          if(pair.length!==2)continue;
+          const [a,b]=pair;
+          if(a.guid===b.guid || a.indexerId===b.indexerId || a.size!==b.size || a.title!==b.title ||
+            pair.some(item=>!item.proxyUrl || duplicates.has(key(item)) || !watchMatch(item) || !watchOverflow(item,{mirror:true})))continue;
+          if(compareReleases(a,b)>0 || extra.length+later.length>spare.length){
+            extra.length=0;
+            pendingWatchTail=true;
+          }else extra.push(...later);
+          break;
+        }
         for(const i of spare.slice(0,extra.length)){
           const [{indexerId,guid,infoHash,seeders}]=projected.splice(i,1);
           // Preserve supply and conflict vetoes across aliases.

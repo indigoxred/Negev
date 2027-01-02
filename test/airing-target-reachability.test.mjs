@@ -221,13 +221,16 @@ for(const mode of ['same','size','title','group','false-ad','swapped','other','f
     at=Math.max(at+15000,result?.nextDueMs??0);
   }
   const mirrors=new Set(f.inspected.filter(id=>[a.guid,b.guid].includes(id)));
-  assert.ok(mirrors.size<=1);
-  if(['size','title','group','false-ad','swapped','prefix-false','prefix-size','prefix-title','prefix-same-index'].includes(mode)){
+  const disputed=['false-ad','swapped'].includes(mode);
+  if(disputed)assert.deepEqual([...mirrors],[a.guid,b.guid]);
+  else assert.ok(mirrors.size<=1);
+  if(['size','title','group','false-ad','prefix-false','prefix-size','prefix-title','prefix-same-index'].includes(mode)){
     assert.deepEqual(f.added,[]);
     return;
   }
   assert.equal(f.added.length,1);
-  assert.deepEqual([...mirrors],[weak?b.guid:a.guid]);
+  if(disputed)assert.deepEqual(f.added,[b.guid]);
+  else assert.deepEqual([...mirrors],[weak?b.guid:a.guid]);
   if(prefix && weak)assert.equal(f.inspected.filter(id=>id===b.guid).length,1);
   assert.equal(f.acquisitions.getAttempt(1).torrentHash,f.records.at(mode==='other'?-2:-1).metadata.hash);
   f.reopen();

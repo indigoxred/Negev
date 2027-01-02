@@ -745,6 +745,14 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       order.splice(consumed.length,pending.length,...pending);
     }
     if(recheck&&order.includes(recheck))order.unshift(...order.splice(order.indexOf(recheck),1));
+    // Only the bounded inspection slot survives a restart. Discovery
+    // reconstructed both sources and the follower passed listing checks.
+    const mirror=followerEligible && pair.mirror && stableAuto && !preferSeasonPack;
+    if(mirror && sameTarget && resumedOffset && savedOrder.slice(resumedOffset).includes(pair.key) &&
+       consumed.includes(candidateId(pair.primary))){
+      currentById.set(pair.key,follow);
+      order.push(pair.key);
+    }
     const ordered = order.map((id) => currentById.get(id));
     const watchTarget=found.focusedWatchTarget ?? found.broadWatchTarget;
     // A policy newcomer can be promoted ahead of an old low-quality fallback.
@@ -932,6 +940,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if (adaptive && preview?.readerBusy === true && preview.state === 'held' && preview.reason === 'metadata_reader_busy')
         return held('metadata_reader_busy');
       if (preview?.cacheHit !== true) freshReads++;
+      if(mirror && candidate===pair.primary && preview?.state==='held' &&
+          preview.reason==='preflight_torrent_changed' && !preview.cacheHit){
+        currentById.set(pair.key,follow);
+        ordered.push(follow);
+        order.push(pair.key);
+      }
       // Mirrors in a broad continuation shared a single slot on the strength
       // of their identical listing. Its own descriptor must corroborate that
       // hash before the normal submit and first-Start checks may use it.
@@ -1008,7 +1022,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         accountCovered(candidate,preview);
         // This is current evidence of a different, owned episode, never a
         // negative about this release or a positive about the next one.
-        if(followerEligible && candidate===pair.primary && stableAuto && !preview.cacheHit &&
+        if(followerEligible && !pair.mirror && candidate===pair.primary && stableAuto && !preview.cacheHit &&
           preview===untrimmed && preview.episodeIds.length===1 && preview.files.length===1 &&
           preview.totalBytes===preview.files[0]?.size && !preview.subtitles?.length &&
           !preview.filesToExclude?.length && !preview.bonusFiles?.length && !preview.seasonPartition &&

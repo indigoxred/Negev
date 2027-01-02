@@ -448,7 +448,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           return marker?.season===watchSeason && !marker.conflicting;
         }
       }
-      if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,preference]);
+      if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,!!watchMatch,preference]);
     }
     const prefixKeys=new Set();
     const refinedKeys = new Set();
@@ -545,7 +545,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
                 ...(keepTail?{includeRemaining:true,remainingRound:candidateRound}:{}),
-                ...(overflow?{watchOverflow:item=>matchBroad(item)||matchWatchPack?.(item)}:{}),
+                ...(overflow?{watchOverflow:(item,{mirror=false}={})=>mirror ? !!watchMatch?.(item) : matchBroad(item)||matchWatchPack?.(item)}:{}),
                 ...(broad?{watchMatch:watchMatch??matchBroad}:{}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
@@ -1066,6 +1066,35 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           if(done.size+remainingWindow.length<=800)
             remainingWindow=[extended?filledKey:segmentKey,...done,...remainingWindow];
         }
+      }
+    }
+    // Only an independently returned, unambiguous second source can
+    // follow a mismatching v1 listing. Leave all ordinary slots intact.
+    if(watchMatch && !watchPair && !watchAlternate && !failedQueries.length &&
+       items.length<50 && broadRows.length){
+      const pairs=new Map(), counts=new Map();
+      for(const row of [...buckets.flat(),...broadRows]){
+        const id=listingKey(row);
+        counts.set(id,(counts.get(id)??0)+1);
+        if(!row.infoHash)continue;
+        if(!pairs.has(row.infoHash))pairs.set(row.infoHash,[]);
+        pairs.get(row.infoHash).push(row);
+      }
+      for(const primary of items){
+        const rows=pairs.get(primary.infoHash);
+        if(rows?.length!==2 || !/^[a-f0-9]{40}$/.test(primary.infoHash) ||
+           counts.get(listingKey(primary))!==1 || !watchMatch(primary))continue;
+        const follower=rows.find(row=>row.indexerId!==primary.indexerId);
+        if(!follower || !follower.proxyUrl || follower.guid===primary.guid ||
+           follower.title!==primary.title || follower.size!==primary.size ||
+           follower.sourceQuery!==primary.sourceQuery || counts.get(listingKey(follower))!==1 ||
+           bestByCandidate.has(listingKey(follower)) || !watchMatch(follower))continue;
+        const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,
+          listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
+          primary.size,primary.infoHash])).digest('hex');
+        watchPair={primary,follower,key:id,mirror:true};
+        watchMirrors.set(listingKey(follower),primary.infoHash);
+        break;
       }
     }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve

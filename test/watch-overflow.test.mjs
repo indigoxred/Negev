@@ -138,3 +138,40 @@ test('series tail uses only ineligible vacancies for '+count+' plausible late ro
   assert.equal(result.omitted.length,kept.length);
   assert.ok(result.omitted.every(x=>!x.proxyUrl && !x.title));
 });
+
+test('a matching pair uses spare space together or keeps the complete segment pending',async()=>{
+  for(const n of [0,23,24,25]){
+    const rows=offers();
+    const lead=rows[200];
+    lead.infoHash='a'.repeat(40);
+    Object.assign(rows[201],{title:lead.title,infoHash:lead.infoHash,seeders:10});
+    for(let i=0;i<n;i++){
+      const indexerId=indexerIds[rows.length%9],guid='peer'+i;
+      rows.push({...lead,indexerId,guid,infoHash:undefined,
+        downloadUrl:baseUrl+indexerId+'/download?apikey=synthetic&link='+guid+'&file=release'});
+    }
+    const match=item=>item.title.includes('E03');
+    const result=await read({watchMatch:match},rows);
+    assert.equal(result.items.length,25);
+    assert.equal(result.remainingItems.length,175);
+    if(n<=23){
+      assert.deepEqual(result.remainingItems.slice(-2).map(item=>item.guid),['offer200','offer201']);
+      assert.equal(result.omitted.length,n+2);
+    }else{
+      const prior=await read({watchOverflow:undefined},rows);
+      assert.deepEqual(result,{...prior,pendingWatchTail:true});
+    }
+  }
+});
+
+test('an ambiguous or stronger later mirror cannot replace a current result',async()=>{
+  for(const change of [{seeders:30},{size:1},{guid:'offer198'},{title:'Example S02E03 WEB 1080p'}]){
+    const rows=offers();
+    rows[198].title=rows[200].title;
+    rows[198].infoHash=rows[200].infoHash='b'.repeat(40);
+    Object.assign(rows[200],change);
+    const watchMatch=item=>item.title.includes('E03');
+    const prior=await read({watchMatch,watchOverflow:undefined},rows);
+    assert.deepEqual(await read({watchMatch},rows),change.seeders?{...prior,pendingWatchTail:true}:prior);
+  }
+});

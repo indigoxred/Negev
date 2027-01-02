@@ -9,7 +9,7 @@ const baseUrl='http://prowlarr.internal:9696';
 const row=(guid,n=1)=>({guid,indexerId:7,size:1024,protocol:'torrent',seeders:10,
   title:'[Group] Example S01E0'+n+' 1080p WEB',
   downloadUrl:baseUrl+'/7/download?apikey=fixture&link='+guid+'&file=fixture'});
-function setup({tail=[row('late',3)],format='Web',extra=[],last=[],subscription,readCandidateCheck,now}={}){
+function setup({indexerIds=[7],tail=[row('late',3)],format='Web',extra=[],last=[],subscription,readCandidateCheck,now}={}){
   const reads=[],episodes=[1,2,3].map(number=>({id:1000+number,type:'Episode',number,title:'Story '+number,airDate:'2026-01-01'}));
   const prefix=Array.from({length:25},(_,i)=>row('prefix'+i));
   const discover=createRequestCandidateDiscovery({
@@ -18,7 +18,7 @@ function setup({tail=[row('late',3)],format='Web',extra=[],last=[],subscription,
       page:1,total:3,complete:true,nextPage:null,episodes,airDate:'2026-01-01',endDate:null,episodeCount:12}),
     pause:async()=>{},readSubscription:()=>subscription,readCandidateCheck,now,
     releaseQueries:async()=>last.length?['Another Example','Final Example']:extra.length?['Another Example']:[],
-    searchReleases:input=>searchReleaseCandidates({...input,baseUrl,apiKey:'fixture',indexerIds:[7],includeProxyUrl:true,
+    searchReleases:input=>searchReleaseCandidates({...input,baseUrl,apiKey:'fixture',indexerIds,includeProxyUrl:true,
       fetchImpl:async u=>{
         const url=new URL(u),term=url.searchParams.get('query');
         reads.push([term,url.searchParams.get('limit')]);
@@ -355,5 +355,28 @@ test('a repeated locator keeps contrary v1 evidence without promoting it as a sh
     const hit=result.items.find(item=>item.guid==='same');
     assert.equal(hit.infoHash,undefined);
     assert.deepEqual(hit.v1Checks,checks);
+  }
+});
+
+test('only one independent matching source can follow a disputed watch listing',async()=>{
+  const infoHash='a'.repeat(40);
+  const primary={...row('lead',3),infoHash};
+  const mirror={...row('other',3),infoHash,indexerId:8,
+    downloadUrl:baseUrl+'/8/download?apikey=fixture&link=other&file=fixture'};
+  for(const change of [null,{seeders:0},{title:row('wrong',2).title},{size:1025},
+    {guid:primary.guid},{infoHash:undefined},{infoHash:'b'.repeat(40)}]){
+    const {prefix,run}=setup({indexerIds:[7,8],tail:[{...mirror,...change}]});
+    for(let i=1;i<24;i+=2)prefix[i]={...prefix[i],indexerId:8,
+      downloadUrl:prefix[i].downloadUrl.replace('/7/download','/8/download')};
+    prefix[24]=primary;
+    const found=await run();
+    assert.deepEqual(found.items.slice(0,25).map(item=>item.guid),prefix.map(item=>item.guid));
+    assert.equal(Boolean(found.watchPair?.mirror),!change);
+    if(!change){
+      assert.equal(found.items.length,25);
+      assert.equal(found.watchPair.primary,found.items[24]);
+      assert.equal(found.watchPair.follower.guid,'other');
+      assert.equal(found.watchMirrors.get('8:other'),infoHash);
+    }
   }
 });
