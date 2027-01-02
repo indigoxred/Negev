@@ -18,10 +18,10 @@ export async function prepareStoppedCandidate(options) {
   if (metadata.state !== 'metainfo_checked') return metadata;
   // A comparable v1 listing can veto a conflicting descriptor. The
   // client-facing hybrid and v2 keys use a different digest convention.
-  const advertised=options.candidate.infoHash;
-  if (metadata.version==='v1' && typeof advertised==='string' &&
-      /^[0-9a-f]{40}$/i.test(advertised) && advertised.toLowerCase()!==metadata.hash) {
-    return {state:'held',reason:'preflight_torrent_changed'};
+  const { infoHash, v1Checks = [] } = options.candidate;
+  if (metadata.version === 'v1' && [infoHash, ...v1Checks].some(value =>
+      typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value) && value.toLowerCase() !== metadata.hash)) {
+    return { state: 'held', reason: 'preflight_torrent_changed' };
   }
   if (metadata.files.some(file => torrentFileKind(file.name) === 'video' &&
       hasBlockedReleaseGroup(file.name))) {

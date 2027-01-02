@@ -67,6 +67,7 @@ const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stri
   request.title, candidate.guid, candidate.title, candidate.size,
   candidate.sourceQuery, candidate.targetEpisodeId,
   ...(candidate.infoHash ? [candidate.infoHash] : []),
+  ...(candidate.v1Checks ? [['v1-checks',candidate.v1Checks]] : []),
   ...(request.linkedExtraWork ? [request.packOwnedEpisodeIds ?? []] : []),
   ...(candidate.broadSourceQuery === undefined ? [] : [candidate.broadSourceQuery]),
 ])).digest('hex');

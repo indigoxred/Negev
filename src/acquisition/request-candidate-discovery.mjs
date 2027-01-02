@@ -686,6 +686,17 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         entry.until=entry.queriedMs+300_000;
       }
     }
+    // A disagreement still removes the shared hash hint. Retain at most
+    // two distinct v1 claims for this exact indexer/GUID as vetoes only.
+    // Neither can nominate a mirror, establish ownership or raise its rank.
+    function foldHash(prior,row,best){
+      if(prior.infoHash===row.infoHash && !prior.v1Checks)return best;
+      const checks=new Set(prior.v1Checks);
+      for(const hash of [prior.infoHash,row.infoHash]){
+        if(typeof hash==='string' && /^[a-f0-9]{40}$/i.test(hash))checks.add(hash.toLowerCase());
+      }
+      return {...best,infoHash:undefined,...(checks.size?{v1Checks:[...checks].slice(0,2).sort()}:{})};
+    }
     // Aggregate before applying the cap: a later bucket can correct evidence
     // even when its copy would fall outside the first 50 visible releases.
     const bestByCandidate = new Map();
@@ -696,7 +707,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const key = `${item.indexerId}:${item.guid}`;
       const prior = bestByCandidate.get(key);
       const preferred=!prior || evidenceRank(item)>evidenceRank(prior)?item:prior;
-      const best=prior && prior.infoHash!==item.infoHash ? {...preferred,infoHash:undefined} : preferred;
+      const best=prior ? foldHash(prior,item,preferred) : preferred;
       // Alias order is relevance evidence only. Conflicting swarm estimates
       // must never let a higher count mask a below-floor observation.
       if(prior && prior.seeders!==item.seeders){
@@ -734,8 +745,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const key=listingKey(row);
       const prior=bestByCandidate.get(key);
       if(prior){
-        if(prior.infoHash!==row.infoHash)delete prior.infoHash;
-        if(prior.seeders!==row.seeders)prior.seeders=[prior.seeders,row.seeders].every(Number.isSafeInteger)
+        const folded=foldHash(prior,row,prior);
+        bestByCandidate.set(key,folded);
+        if(prior.seeders!==row.seeders)folded.seeders=[prior.seeders,row.seeders].every(Number.isSafeInteger)
           ?Math.min(prior.seeders,row.seeders):null;
         continue;
       }

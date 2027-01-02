@@ -74,3 +74,12 @@ test('only a conflicting advertised v1 digest vetoes the submitted descriptor '+
     assert.equal(result.expected.hash,hash);
   }
 });
+
+test('a conflicting v1 claim survives folding even alongside a matching claim', async () => {
+  for(const v1Checks of [[hash], [hash,'c'.repeat(40)], ['c'.repeat(40)]]){
+    const result=await prepareStoppedCandidate({...config,candidate:{...candidate,proxyUrl:proxy,v1Checks},
+      fetchImpl: async () => new Response(torrent,{headers:{'content-type':'application/x-bittorrent'}})});
+    if(v1Checks.every(value=>value===hash))assert.equal(result.state,'prepared_stopped');
+    else assert.deepEqual(result,{state:'held',reason:'preflight_torrent_changed'});
+  }
+});
