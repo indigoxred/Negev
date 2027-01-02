@@ -474,7 +474,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,queryTarget?season:null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
       const broad=!queryTarget && !!matchBroad;
       const keepTail=targetedWatch && (preference ? !!matchBroad : !!queryTarget || broad);
-      const cacheKey=keyFor(searchLimit)+(keepTail && !broad?'|watch':includeRemaining?'|remaining':'');
+      // A preferred title query has different spare-lead criteria from
+      // ordinary discovery. Never share those nominations across profiles.
+      const cacheKey=keyFor(searchLimit)+(broad && preference?'|preferred':keepTail && !broad?'|watch':includeRemaining?'|remaining':'');
       const pendingKey=keepTail?cacheKey+'|'+candidateRound:cacheKey;
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
@@ -772,7 +774,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (!any) break;
     }
-    let remainingWindow;
+    let remainingWindow,preferredPrefix;
     if(completed) {
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
@@ -979,6 +981,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const pending=candidateWindow?.[0]===key ? candidateWindow.slice(1).filter(id=>pool.has(id)) : [];
       let width=50;
       if(pending.length){
+        // Retain this response's ordinary candidates only for an expired
+        // fallback recheck. Never merge the two inspection budgets.
+        if(preference && !preference.strict)preferredPrefix=items;
         if(fresh.has(pending[0]))width=Math.min(width,fresh.size);
         items=pending.slice(0,width).map(id=>pool.get(id));
         watchAlternate=watchAlternateKey=watchPair=undefined;
@@ -1050,6 +1055,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),
       ...(watchMirrors.size?{watchMirrors}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),

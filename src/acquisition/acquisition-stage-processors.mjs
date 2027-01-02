@@ -201,6 +201,7 @@ export function createAcquisitionStageProcessors({ requests, acquisitions,
           requests.updateReleaseControl?.(id, revision, { mode: 'auto', phase: 'consumed' }, when),
         checkPreferredRelease: requests.checkPreferredRelease?.bind(requests),
         getPreferredFallback: requests.getPreferredFallback?.bind(requests),
+        getPreferredWait: requests.getPreferredWait?.bind(requests),
         closePreferredWaits: requests.closePreferredWaits?.bind(requests),
         readChosenAttempt: input=>{
           const selected=acquisitions.getObservedReleaseChoice?.(input);

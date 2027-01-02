@@ -39,7 +39,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
   readPublicCoverage, stallChoiceCurrent, discoveryScope, offerStallChoice, inspectCandidateTargets, previousPackHash, readRecoveredTargets,
   readRelatedTitles, releaseQueries = async () => [],
   readReleaseControl, rememberSubscription, selectAutoRelease, consumeReleaseChoice, readChosenAttempt, retryOverBudgetAuto,
-  checkPreferredRelease, getPreferredFallback, closePreferredWaits,
+  checkPreferredRelease, getPreferredFallback, getPreferredWait, closePreferredWaits,
   readBoundRequestGroupPack, isSelectedPackAnchor, settleAvailableRequestGroupPack,
   recoverUnlistedRequestGroupPack, releaseUnlistedRequestReservations,
   preferRegisteredCorrespondence = false,
@@ -57,7 +57,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         typeof readRecoveredTargets !== 'function') ||
       (readRelatedTitles !== undefined &&
         typeof readRelatedTitles !== 'function') ||
-      [readReleaseControl,selectAutoRelease,consumeReleaseChoice,readChosenAttempt,checkPreferredRelease,getPreferredFallback,closePreferredWaits,
+      [readReleaseControl,selectAutoRelease,consumeReleaseChoice,readChosenAttempt,checkPreferredRelease,getPreferredFallback,getPreferredWait,closePreferredWaits,
         readBoundRequestGroupPack,isSelectedPackAnchor,settleAvailableRequestGroupPack,
         recoverUnlistedRequestGroupPack,releaseUnlistedRequestReservations].some(fn=>fn!==undefined&&typeof fn!=='function') ||
       typeof preferRegisteredCorrespondence!=='boolean' ||
@@ -281,14 +281,22 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       expiredFallback=getPreferredFallback(requestId,missingIds,now());
       if(found?.seasonPolicy)expiredFallback=null;
       if(expiredFallback && requireReleasePolicy){
-        const live=found?.items?.find(c=>c.indexerId===expiredFallback.candidate.indexerId && c.guid===expiredFallback.candidate.guid);
+        const same=c=>c.indexerId===expiredFallback.candidate.indexerId && c.guid===expiredFallback.candidate.guid;
+        // A pending preferred page must not hide a stronger, now due
+        // fallback. Only the live prefix can restore it after a restart.
+        if(found?.preferredPrefix?.some(same))found={...found,items:found.preferredPrefix,remainingWindow:null};
+        const live=found?.items?.find(same);
         expiredFallback=live && assessRelease(live).eligible ? {...expiredFallback,candidate:live}:null;
       }
       if(expiredFallback){
         const items=found?.state==='candidates'&&Array.isArray(found.items)?found.items:[];
         found={...found,state:'candidates',requestId,anidbId:request.anidbId,releaseState:'airing',
           items:[expiredFallback.candidate,...items.filter(c=>c.guid!==expiredFallback.candidate.guid||c.indexerId!==expiredFallback.candidate.indexerId)].slice(0,50)};
-        candidateOffset=0;candidateFingerprint=null;
+        // The first expired pass must start afresh. Subsequent pages of
+        // that same pass must still advance to a fallback below the first five.
+        if(!request.monitorFuture || missingIds.length!==1){
+          candidateOffset=0;candidateFingerprint=null;
+        }
       }
     }
     // Run both hints through the normal listing guards, but exclude the
@@ -335,6 +343,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(found.searchIncomplete)return incomplete();
       if(inspectedFeed && reason==='no_safe_release')return incomplete();
       if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow};
+      if(found.preferredPrefix && !expiredFallback && reason==='no_safe_release'){
+        const wait=getPreferredWait?.(requestId,now());
+        if(wait?.episodeId===missingIds[0] && wait.deadlineMs>now())
+          return {...held('preferred_group_wait'),retryAtMs:wait.deadlineMs};
+      }
       if(found.nextWatchSegment && reason==='no_safe_release')return {...held(reason),nextWatchSegment:true};
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
@@ -554,6 +567,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       found.items.some(item=>absoluteFolderLabel.test(item.title))
       ? [...exactAvailable].sort((a,b)=>a-b) : null;
     if(correction)sweepTargets.push(['correction',correction.episodeId,correction.hash]);
+    if(expiredFallback && request.monitorFuture && missingIds.length===1)
+      sweepTargets.push(['expired',missingIds[0],candidateId(expiredFallback.candidate)]);
     if(coveredFolderEpisodeIds)sweepTargets.push(['folder',...coveredFolderEpisodeIds]);
     const packFingerprint = createHash('sha256').update(JSON.stringify(
       [preferSeasonPack ? 'quality-policy-season-pack-v7' :
@@ -1286,6 +1301,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         nextIndex=choice.index+1;
       }
     }
+    // A pending fallback keeps its original deadline. Check a matching
+    // overflow page first only when the ordinary continuation fits.
+    if(!selected && groupWait && found.remainingWindow && !transientFailure &&
+        !found.searchIncomplete && nextIndex>=ordered.length && control?.preference &&
+        !control.preference.strict && groupWait.retryAtMs>=now()+60_000)
+      return {...exhausted('no_safe_release'),nextCandidateOffset:0};
     if(!selected&&groupWait)return {...groupWait,
       retryAtMs:transientFailure||nextIndex<ordered.length||missingIds.some(id=>!deferredEpisodes.has(id))?
         Math.min(groupWait.retryAtMs,now()+60_000):groupWait.retryAtMs,
