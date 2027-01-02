@@ -267,9 +267,16 @@ function subtitleLanguageDeclarations(title) {
   const signs=tracks.some(s=>/^(?:english|eng|en) (?:(?:subs?|subtitles?) )?signs?(?:(?: and)? songs?)?(?: subs?| subtitles?)? only$/.test(s) ||
     /^(?:subs?|subtitles?) (?:(?:english|eng|en) )?signs?(?:(?: and)? songs?)? only$/.test(s) ||
     /^signs?(?: and)? songs? only$/.test(s));
+  // Keep these limits scoped to whole subtitle fields. A bare signs tag
+  // can be a publisher at the start, or refer to a commentary in parentheses.
+  const limited=tracks.some(s=>
+    /^(?:english|eng|en) (?:subs?|subtitles?) (?:no dialogue|only signs?(?:(?: and)? songs?)?)$/.test(s) ||
+    /^(?:subs?|subtitles?) (?:(?:english|eng|en) no dialogue|only (?:english|eng|en) signs?(?:(?: and)? songs?)?)$/.test(s)) ||
+    /(?:\d[pi]?|[\])])\s*\[signs[ ._-]+only\]/i.test(title) ||
+    /\[\s*(?:english|eng|en)[ ._-]+(?:subs?|subtitles?)[ ._:-]*\(signs[ ._-]+only\)\s*\]/i.test(title);
   const full=tracks.some(s=>/^(?:full )?(?:english|eng|en) (?:(?:full|dialogue) )?(?:subs?|subtitles?)(?: full| dialogue)?$/.test(s) ||
     /^(?:subs?|subtitles?) (?:full )?(?:english|eng|en)(?: full| dialogue)?$/.test(s));
-  excludesEnglish ||= absent || (signs && !full);
+  excludesEnglish ||= absent || ((signs || limited) && !full);
   return {excludesEnglish,includesEnglish};
 }
 export function releaseLanguageSuitability(title, { allowEnglishDub = false } = {}) {
