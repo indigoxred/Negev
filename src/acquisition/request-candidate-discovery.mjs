@@ -1048,6 +1048,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const done=split>0 ? new Set(candidateWindow.slice(1,split)) : new Set();
     const identity=item=>createHash('sha256').update(JSON.stringify([item.indexerId,item.guid,
       item.title,item.size,item.infoHash])).digest('hex');
+    // An unread pair does not share evidence. Keep each side bound to its
+    // own source, listing and query through a partial inspection page.
+    const slot=(item,primary=false)=>createHash('sha256').update(JSON.stringify(
+      ['watch-probe',key,primary,identity(item),item.sourceQuery])).digest('hex');
     let recovered;
     const disputedKey=(first,second,query)=>createHash('sha256').update(JSON.stringify([
       'watch-conflict',key,first,second,query])).digest('hex');
@@ -1107,6 +1111,25 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           pending.length>50 && pending.length===saved.length && pending.length<=450 &&
           new Set(pending).size===pending.length && successful===queries.length)
         freshWindowMs=oldestQueryMs;
+      // If the second listing is now ordinary, only its saved inspection
+      // position can survive. The current descriptor must still qualify.
+      if(!recovered && watchMatch && watchProgress?.size && !preference && !request.watchClosed &&
+          !refinementFailed && !watchTruncated && boundary<0 && split<0 &&
+          retainedPages===1 && !fresh.size && successful===queries.length && pool.size<=450 &&
+          saved.length===pending.length && saved.length>0 && saved.length<=48){
+        const previous=new Set(saved);
+        for(const [id,item] of pool){
+          if(previous.has(id) || !item.infoHash || !item.proxyUrl || item.v1Checks ||
+              item.targetEpisodeId!==undefined || !item.sourceQuery)continue;
+          const current=slot(item);
+          if(watchProgress.has(current) && watchMatch(item)){
+            pending.push(id);
+            recovered={item,current,probe:queryTargets[0].id};
+            watchMirrors.set(listingKey(item),item.infoHash);
+            break;
+          }
+        }
+      }
       let extended=filled;
       if(split>0 && !filled){
         // Earlier withdrawals can expose an offer from the next segment.
@@ -1253,6 +1276,27 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if(!watchPair)watchPair=pair;
         else additionalMirrors.push(pair);
         watchMirrors.set(listingKey(follower),primary.infoHash);
+      }
+      // Two disputed tail rows outside the ordinary pool may consume the
+      // last two vacant slots. Distinct searches and sources are required.
+      // Neither row is usable on the strength of its advertisement.
+      if(!watchPair && !overflowMirrors.size && !remainingWindow && !recovered &&
+          (tvWatch || regularWebWatch) && !request.watchClosed && !watchTruncated &&
+          !refinementFailed && !preference && boundary<0 && split<0 && retainedPages===1 &&
+          items.length<=48 && candidateWindow?.[0]===key && successful===queries.length){
+        for(const [hash,rows] of pairs){
+          if(rows.length!==2 || advertised.get(hash)!==null || !/^[a-f0-9]{40}$/.test(hash) ||
+             rows[0].sourceQuery===rows[1].sourceQuery || rows[0].guid===rows[1].guid ||
+             rows[0].indexerId===rows[1].indexerId ||
+             rows.some(r=>prefix.has(r) || !r.sourceQuery || r.targetEpisodeId!==undefined ||
+               !r.proxyUrl || r.v1Checks || counts.get(listingKey(r))!==1 ||
+               bestByCandidate.has(listingKey(r)) || !watchMatch(r)))continue;
+          const [primary,follower]=[...rows].sort(compareReleases);
+          watchPair={primary,follower,key:slot(follower),primaryKey:slot(primary,true),mirror:true,probe:queryTargets[0].id};
+          items.push(primary);
+          watchMirrors.set(listingKey(follower),hash);
+          break;
+        }
       }
     }
     if(verify && !matchedFallback)freshWindowMs=undefined;
