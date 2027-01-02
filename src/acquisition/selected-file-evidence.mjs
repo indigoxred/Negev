@@ -6,7 +6,7 @@ import { episodeNumbers } from './plan-torrent-targets.mjs';
 import { torrentFileKind } from './evaluate-stopped-manifest.mjs';
 import {releaseSeasons} from './related-installment-guard.mjs';
 import { assessListing } from './release-preference.mjs';
-import { catalogueSeasonHints, namedSeason, searchSeason } from './trusted-release-queries.mjs';
+import { catalogueSeasonHints, namedSeason, namedBatchSeason, searchSeason } from './trusted-release-queries.mjs';
 import { technicalGroup, listingCoordinates, fractionalEpisode, memberResolution, releaseLanguageSuitability, releaseFacts } from '../web/public/release-choice-fields.mjs';
 
 // A filename prediction repeats the member label. It cannot settle a
@@ -177,6 +177,9 @@ export function contradictsCatalogueSeason(detail, aliases, source, label, files
   if (!['TV','TV Series','Web'].includes(detail?.format) ||
       !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
+  const batch=namedBatchSeason(label,[detail.title,...aliases]);
+  // Incompatible markers refute each other even without a season alias.
+  if(batch && (batch.conflicting || seasons.size===1 && !seasons.has(batch.season)))return true;
   if(detail.format==='Web')return webSeasonConflict(label,[detail.title,...aliases],seasons);
   if(seasons.size)return conflictingSeasonMarkers(detail,aliases,source,label,files,seasons,rootName);
   // An unnumbered original with a same-title numbered sequel can still
