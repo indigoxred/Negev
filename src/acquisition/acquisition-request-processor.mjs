@@ -915,6 +915,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if (adaptive && preview?.readerBusy === true && preview.state === 'held' && preview.reason === 'metadata_reader_busy')
         return held('metadata_reader_busy');
       if (preview?.cacheHit !== true) freshReads++;
+      // Mirrors in a broad continuation shared a single slot on the strength
+      // of their identical listing. Its own descriptor must corroborate that
+      // hash before the normal submit and first-Start checks may use it.
+      const mirrorHash=found.watchMirrors?.get(candidate.indexerId+':'+candidate.guid);
+      if(mirrorHash && preview?.state==='preflight' && preview.torrentHash?.toLowerCase()!==mirrorHash)continue;
       if (transientInspectionFailure(preview)) {
         transientFailure = true;
         if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());

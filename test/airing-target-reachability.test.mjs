@@ -142,6 +142,54 @@ test('tail caching, current coverage and provider bounds are independent of othe
   assert.ok(queryNotes.some(x=>x[0]===25&&x[1]===51&&x[2]===1));
 });
 
+for(const mode of ['same','size','title','group','false-ad','swapped','other','first-unavailable'])test('broad mirror '+mode,async t=>{
+  const indexerIds=[3,4],items=population(27,indexerIds),a=items[25],b=items[26];
+  a.title=b.title;
+  a.seeders=b.seeders+1;
+  a.fileSize=b.fileSize;
+  a.names=b.names;
+  if(mode==='size')a.fileSize++;
+  if(mode==='title')a.title+=' [Other]';
+  if(mode==='group')a.title=a.title.replace('Group126','Different');
+  if(mode==='swapped')a.names=['[Group126] Example - 03 [Other].mkv'];
+  if(mode==='other')b.names=['[Group126] Example - 03 [Other].mkv'];
+  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        const hash=mode==='false-ad'?'a'.repeat(40):f.records[mode==='other'?25:26].metadata.hash;
+        return Response.json(new URL(url).searchParams.get('query')==='Example'?
+          rows.map((row,i)=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
+            ...(i>24?{infoHash:hash}:{}),
+            ...(mode==='first-unavailable'&&i===25?{seeders:0}:{})})):[]);
+      }})});
+  f.detail.format='TV Series';
+  let at=NOW;
+  const queue=openAcquisitionRequestQueue(f.dbPath);
+  f.cleanup(()=>queue.close());
+  const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+  for(let turn=0;turn<30&&!f.added.length;turn++){
+    f.setClock(at);
+    const inspected=f.inspected.length;
+    await worker.runOnce();
+    assert.ok(f.inspected.length-inspected<=5);
+    const result=queue.getResult(f.requestId);
+    if(result?.nextDueMs>at+60000)break;
+    at=Math.max(at+15000,result?.nextDueMs??0);
+  }
+  const mirrors=new Set(f.inspected.filter(id=>[a.guid,b.guid].includes(id)));
+  assert.ok(mirrors.size<=1);
+  if(['size','title','group','false-ad','swapped'].includes(mode)){
+    assert.deepEqual(f.added,[]);
+    return;
+  }
+  assert.equal(f.added.length,1);
+  assert.deepEqual([...mirrors],[mode==='first-unavailable'?b.guid:a.guid]);
+  assert.equal(f.acquisitions.getAttempt(1).torrentHash,f.records[mode==='other'?25:26].metadata.hash);
+  f.reopen();
+  await f.runStart(1);
+  assert.deepEqual(f.started,f.added);
+});
+
 for(const exact of [true,false])test('a strict subscription keeps exact group precedence, matching group '+exact,async t=>{
   const indexerIds=sources(100),items=population(100,indexerIds);
   const calls=[];

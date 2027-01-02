@@ -669,14 +669,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // may enter a later window. Conflicting supply must still constrain a
     // copy already observed through a more specific query.
     const broadCandidates=new Map();
-    // A hash shared by different listings cannot grant a second nomination
-    // through the continuation after a spare-slot collision.
-    const advertised=new Map();
-    if(broadRows.length)for(const bucket of [...buckets,broadRows])for(const row of bucket){
+    // Keep at most one additional nomination per advertised hash. An
+    // ordinary hit still owns its slot. A conflicting title or size cannot
+    // supply an alternate, even through a later broad alias.
+    const advertised=new Map(),watchMirrors=new Map();
+    if(broadRows.length)for(const bucket of buckets)for(const row of bucket){
+      if(row.infoHash)advertised.set(row.infoHash,null);
+    }
+    for(const row of broadRows){
       if(!row.infoHash)continue;
-      const id=listingKey(row);
-      if(!advertised.has(row.infoHash))advertised.set(row.infoHash,id);
-      else if(advertised.get(row.infoHash)!==id)advertised.set(row.infoHash,null);
+      const group=advertised.get(row.infoHash);
+      if(group===null)continue;
+      if(!group)advertised.set(row.infoHash,{row});
+      else if(group.row.title!==row.title || group.row.size!==row.size)advertised.set(row.infoHash,null);
+      else if(listingKey(group.row)!==listingKey(row))group.shared=true;
     }
     for(const row of broadRows){
       const key=listingKey(row);
@@ -693,6 +699,20 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
          !row.proxyUrl || row.infoHash && advertised.get(row.infoHash)===null || !matchBroad(row)){
         broadCandidates.set(key,null);
       }else if(!held || held.seeders>row.seeders)broadCandidates.set(key,row);
+    }
+    for(const [key,row] of broadCandidates){
+      const group=row?.infoHash && advertised.get(row.infoHash);
+      if(!group?.shared)continue;
+      if(group.leader && compareReleases(group.leader,row)<=0){
+        broadCandidates.set(key,null);
+        continue;
+      }
+      if(group.leader){
+        broadCandidates.set(listingKey(group.leader),null);
+        watchMirrors.delete(listingKey(group.leader));
+      }
+      group.leader=row;
+      watchMirrors.set(key,row.infoHash);
     }
     // A numbered title can be returned by both a regular-target query and
     // an untargeted title query (including Specials with the same number).
@@ -1006,6 +1026,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
       ...(watchPair?{watchPair}:{}),
+      ...(watchMirrors.size?{watchMirrors}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
       ...(recoveryNumbers?{recoveryNumbers}:{}),
       ...(remainingWindow?{remainingWindow}:{}),
