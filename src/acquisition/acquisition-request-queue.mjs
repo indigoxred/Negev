@@ -223,12 +223,18 @@ export function openAcquisitionRequestQueue(dbPath,
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
+    // Do not shorten an explicitly spaced final provider check on reopen.
+    // The original startup repair still applies to legacy and unbound holds.
+    const preserveProofRetry=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acquisition_quality_retry'").get()
+      ? `AND NOT (reason='release_preflight_unavailable' AND next_due_ms IS NOT NULL AND EXISTS (
+        SELECT 1 FROM acquisition_quality_retry q WHERE q.request_id=acquisition_request_checks.request_id
+          AND q.attempts=2 AND q.last_ms<=checked_ms AND q.first_ms+180000=next_due_ms))` : '';
     db.exec(`UPDATE acquisition_request_checks SET
       next_due_ms=MIN(COALESCE(next_due_ms,checked_ms+60000),checked_ms+60000)
       WHERE state='held' AND reason IN ('metadata_reader_busy','release_search_expired',
         'provider_unavailable','release_preflight_unavailable',
         'availability_evidence_stale','import_activity_unverified') AND checked_ms IS NOT NULL
-        AND (next_due_ms IS NULL OR next_due_ms>checked_ms+60000)`);
+        AND (next_due_ms IS NULL OR next_due_ms>checked_ms+60000) ${preserveProofRetry}`);
     // Revisit legacy typed-target and transient-alias misses once. Preserve
     // elapsed work, claims and suspensions; fresh misses keep normal cadence.
     if (!db.prepare('PRAGMA table_info(acquisition_request_checks)').all()
@@ -984,6 +990,8 @@ export function openAcquisitionRequestQueue(dbPath,
       const opportunistic=available && remainingWindow?.length===3 && finalPair===true;
       const advance=opportunistic?0:available;
       const nextDueMs = reason==='candidate_window_exhausted' || overflow ? checkedMs+SESSION_RETRY_MS-advance+(overflow?credit:0) :
+        reason==='release_preflight_unavailable' && preferredRetryMs!==null && nextCandidateOffset===0 ?
+        Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs) :
         reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
         reason==='release_search_unavailable' && preferredRetryMs!==null ?
         Math.max(checkedMs+RELATED_RETRY_MS,preferredRetryMs) :

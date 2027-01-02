@@ -908,6 +908,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if(remaining.length)remainingWindow=[scopeKey,...remaining.slice(0,800)];
       }
     }
+    // An explicit regular single can turn up under another query in this
+    // same complete sweep. Keep the source and exact-query mismatch intact.
+    if(matchBroad && !preference && queryTargets.length>1 && !failedQueries.length &&
+        coveredEpisodeIds.length && !refinementFailed && retainedPages===1 && !watchTruncated){
+      for(const item of bestByCandidate.values()){
+        if(!item.targetEpisodeId || item.targetedEpisode!==false || item.broadSourceQuery || !item.proxyUrl ||
+            !hasSingleEpisodeHint(item) || !viableWatchHint(item))continue;
+        const hint=advertisedSingle(item.title);
+        if(!hint?.season || hint.ambiguous)continue;
+        const hits=queryTargets.filter(e=>hint.episodeNumber===e.number && hasTargetEpisodeHint(item,e.number,season));
+        if(hits.length===1 && hits[0].id!==item.targetEpisodeId)item.siblingEpisodeId=hits[0].id;
+      }
+    }
     let pages = 1;
     if (rotate) {
       // Reserve a few slots for the best relevant results across the entire
@@ -1169,6 +1182,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if(fresh.has(pending[0]))width=Math.min(width,fresh.size);
         items=pending.slice(0,width).map(id=>pool.get(id));
         watchAlternate=watchAlternateKey=watchPair=undefined;
+      }
+      // Listings from a different missing episode's search are a last resort.
+      // Keep aligned work ahead of them across the saved windows too.
+      if(!resuming && !fresh.size && pool.size<=800 && retainedPages===1 &&
+          [...pool.values()].some(item=>item.siblingEpisodeId)){
+        const siblings=[...pool].filter(([,item])=>item.siblingEpisodeId);
+        for(const [id,item] of siblings){pool.delete(id);pool.set(id,item);}
+        const ordinary=items.filter(item=>!item.siblingEpisodeId);
+        if(ordinary.length && ordinary.length<items.length && pool.size>items.length)items=ordinary;
       }
       const first=new Set(items);
       const remaining=resuming ? pending.slice(width) : [...pool.keys()].filter(id=>!first.has(pool.get(id)));

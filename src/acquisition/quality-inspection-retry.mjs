@@ -26,13 +26,21 @@ export function openQualityInspectionRetry(dbPath=':memory:') {
       rows(request,ms);const candidateKey=key(candidate);
       const old=db.prepare('SELECT * FROM acquisition_quality_retry WHERE request_id=? AND candidate_key=?').get(request.id,candidateKey);
       if(old&&ms-old.last_ms<60000)return;
-      const targets=Number.isSafeInteger(candidate.targetEpisodeId)&&candidate.targetedEpisode===true?[candidate.targetEpisodeId]:request.episodeIds;
+      const targets=candidate.siblingEpisodeId ? [candidate.siblingEpisodeId] :
+        Number.isSafeInteger(candidate.targetEpisodeId) && candidate.targetedEpisode===true ?
+          [candidate.targetEpisodeId] : request.episodeIds;
       db.prepare(`INSERT INTO acquisition_quality_retry VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(request_id,candidate_key) DO UPDATE SET last_ms=excluded.last_ms,attempts=acquisition_quality_retry.attempts+1`).run(request.id,scopeFor(request),candidateKey,assessRelease(candidate).quality,JSON.stringify(targets),ms,ms,1);
       db.prepare(`DELETE FROM acquisition_quality_retry WHERE request_id=? AND candidate_key NOT IN (SELECT candidate_key FROM acquisition_quality_retry WHERE request_id=? ORDER BY first_ms,candidate_key LIMIT 50)`).run(request.id,request.id);
+      // Space the last optional proof check across the existing retry
+      // horizon. This grants neither an extra attempt nor extra priority.
+      if(candidate.siblingEpisodeId && old?.attempts===1 && active(old,ms))return old.first_ms+180000;
     },
     resolve(request,candidate){db.prepare('DELETE FROM acquisition_quality_retry WHERE request_id=? AND candidate_key=?').run(request.id,key(candidate))},
     protects(request,candidate,episodeIds,ms){return rows(request,ms).some(r=>active(r,ms)&&r.quality>assessRelease(candidate).quality&&JSON.parse(r.targets).some(id=>episodeIds.includes(id)))},
-    pending(request,ms){return rows(request,ms).some(r=>active(r,ms))},
+    pending(request,ms,candidate){
+      const id=candidate && key(candidate);
+      return rows(request,ms).some(r=>(!id || r.candidate_key===id) && active(r,ms));
+    },
     close(){db.close()},
   };
 }

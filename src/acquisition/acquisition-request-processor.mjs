@@ -539,6 +539,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     // Metainfo, ownership and exact file checks still decide safety.
     const candidates = [...new Map(safeTitles.map((item) =>
       [`${item.indexerId}:${item.guid}`, item])).values()].sort((a, b) => {
+      if(!!a.siblingEpisodeId!==!!b.siblingEpisodeId)return a.siblingEpisodeId?1:-1;
       if(requireReleasePolicy){
         if(!pinned&&control?.preference&&found.releaseState==='airing'&&
           // The same peer floor applies before a wait exists and when it expires.
@@ -841,7 +842,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       coveredSingle ||= preview.episodeIds.length===1 && hasSingleEpisodeHint(candidate);
     }
     const turnStarted = now();
-    let transientFailure = false;
+    let transientFailure = false, fallbackRetry;
     let exceedsLegacyLimit = false;
     for (let index = start; index < ordered.length; index++) {
       // A registered preview of the sole authorized hash already passed
@@ -918,11 +919,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       nextIndex = index + 1;
       if (preferSeasonPack && !fallbackPhase &&
           hasSingleEpisodeHint(candidate)) continue;
-      // A fuzzy result from an exact-episode query can explicitly name a
-      // different episode. It should not consume a metainfo read or the
-      // bounded preview budget for the missing target.
+      // A fuzzy hit spends no inspection unless both regular episodes
+      // remain missing and discovery independently matched the sibling.
+      const sibling=candidate.siblingEpisodeId && !pinned && !control?.preference &&
+        !recovery && !correction && missingIds.includes(candidate.siblingEpisodeId) &&
+        missingIds.includes(candidate.targetEpisodeId);
       if (candidate.targetEpisodeId !== undefined &&
-          candidate.targetedEpisode === false &&
+          candidate.targetedEpisode === false && !sibling &&
           hasSingleEpisodeHint(candidate) && !(canSearchRegisteredSingle(request) && typeof readRegisteredIdentity === 'function')) continue;
       const key = `${candidate.indexerId}:${candidate.guid}`;
       if (seen.has(key)) continue;
@@ -1018,8 +1021,12 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       const mirrorHash=found.watchMirrors?.get(candidate.indexerId+':'+candidate.guid);
       if(mirrorHash && preview?.state==='preflight' && preview.torrentHash?.toLowerCase()!==mirrorHash)continue;
       if (transientInspectionFailure(preview)) {
-        transientFailure = true;
-        if(requireReleasePolicy&&!pinned)qualityInspectionRetry.fail(request,candidate,now());
+        if(requireReleasePolicy&&!pinned){
+          const retry=qualityInspectionRetry.fail(request,candidate,now());
+          if(retry && sibling && preview?.reason==='provider_unavailable')fallbackRetry=retry;
+        }
+        if(!candidate.siblingEpisodeId || qualityInspectionRetry.pending(request,now(),candidate))
+          transientFailure = true;
       } else if(requireReleasePolicy&&!pinned&&preview?.state==='held'&&['related_installment_mismatch','release_title_mismatch','shoko_preview_wrong_identity','file_wrong_identity','invalid_metainfo','release_not_eligible','ambiguous_or_unrequested_video'].includes(preview.reason))qualityInspectionRetry.resolve(request,candidate);
       if(correction && preview?.state==='preflight' &&
           (preview.torrentHash!==correction.hash || preview.episodeIds?.length!==1 ||
@@ -1399,6 +1406,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const packRetrySpent = preferSeasonPack && !fallbackPhase &&
       nextIndex >= ordered.length && !qualityInspectionRetry.pending(request,now());
     if (!selected && transientFailure && !packRetrySpent) return { ...held('release_preflight_unavailable'),
+      ...(fallbackRetry>now()+60000 && nextIndex>=ordered.length && !found.remainingWindow ? {retryAtMs:fallbackRetry}:{}),
       // Durable failure hints protect a later downgrade. Finish this bounded
       // sweep before retrying its prefix, so healthy later releases get a turn.
       nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
@@ -1591,14 +1599,24 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     }
     if (requireReleasePolicy && !pinned && outcome?.state === 'held' &&
         outcome.inspectionRetryable === true && transientInspectionFailure(outcome)) {
-      qualityInspectionRetry.fail(request,selected.candidate,now());
+      const retry=qualityInspectionRetry.fail(request,selected.candidate,now());
+      if(selected.candidate.siblingEpisodeId && !transientFailure && nextIndex>=ordered.length &&
+          !qualityInspectionRetry.pending(request,now(),selected.candidate))
+        return {...exhausted('no_safe_release'),nextCandidateOffset:0};
       return { ...held('release_preflight_unavailable'),
+        ...(selected.candidate.siblingEpisodeId && outcome.reason==='provider_unavailable' && retry>now()+60000 && nextIndex>=ordered.length &&
+            !found.remainingWindow ? {retryAtMs:retry}:{}),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };
     }
     if (requireReleasePolicy && !pinned && outcome?.state === 'held' &&
         outcome.inspectionRejected === true) {
       qualityInspectionRetry.resolve(request,selected.candidate);
+      // A final negative for the last fallback completes this page. Do not
+      // send its already inspected leaders back through the same sweep.
+      if(selected.candidate.siblingEpisodeId && !transientFailure && nextIndex>=ordered.length &&
+          !control?.preference && !recovery && !correction && finalists.length<=1)
+        return {...exhausted('no_safe_release'),nextCandidateOffset:0};
       return { ...held('release_preflight_unavailable'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };

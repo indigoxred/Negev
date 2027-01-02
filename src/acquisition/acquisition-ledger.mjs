@@ -438,6 +438,8 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
   const rememberLabel=db.prepare('INSERT INTO acquisition_release_labels(release_label,attempt_id) VALUES(?,?)');
   function prepareAttempt(id,hash,nowMs,candidate){
     if(prepare.run(hash,nowMs,id).changes!==1)throw new Error('Preparation changed');
+    if(candidate?.siblingEpisodeId)
+      db.prepare('INSERT INTO acquisition_filename_requirements(attempt_id) VALUES(?)').run(id);
     const title=candidate?.title;
     if(typeof title==='string' && title.trim() && title.length<=500 &&
         !/[\x00-\x1f\x7f]|:\/\/|magnet:|(?:token|api[_-]?key|passkey|password|auth)\s*=/i.test(title))
@@ -1735,6 +1737,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
         if (existing) {
           if (existing.request_id !== requestId || existing.anidb_id !== request.anidb_id ||
               existing.evidence_policy !== evidencePolicy ||
+              (candidate.siblingEpisodeId && existing.expected_hash && !requiresFilenameProof.get(existing.id)) ||
               JSON.stringify(attemptEpisodes.all(existing.id).map(row => row.episode_id)) !==
               JSON.stringify([...episodeIds].sort((a, b) => a - b))) return held('candidate_claimed');
           if (claimPreparedTorrent && existing.status === 'reserved' && existing.expected_hash === null && validHash(preparedHash)) {
