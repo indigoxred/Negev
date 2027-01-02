@@ -774,7 +774,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (!any) break;
     }
-    let remainingWindow,preferredPrefix;
+    let remainingWindow,preferredPrefix,drainedWatchWindow;
     if(completed) {
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
@@ -954,12 +954,26 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         }
       }
     }
-    if(targetedWatch && (watchTail || broadCandidates.size || candidateWindow) && !failedQueries.length){
-      // The ordinary first window keeps its priority and rotation. Save only
-      // digests only. Every use still needs current provider evidence.
-      const key=createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
-        stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
-        queryTargets.map(e=>e.id),queries,season,candidateRound,...(preference?[preference]:[])])).digest('hex');
+    const watchWindow=targetedWatch && (watchTail || broadCandidates.size || candidateWindow);
+    const key=watchWindow && createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
+      stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
+      queryTargets.map(e=>e.id),queries,season,candidateRound,...(preference?[preference]:[])])).digest('hex');
+    // Segmented sweeps use [scope, ...completed, separator, ...pending].
+    // The scope records whether a displaced segment has already been
+    // appended. Only opaque digests survive. Every use requires live rows.
+    const segmentKey=watchWindow && createHash('sha256').update('segment:'+key).digest('hex');
+    const filledKey=watchWindow && createHash('sha256').update('filled:'+key).digest('hex');
+    const filled=watchWindow && candidateWindow?.[0]===filledKey;
+    const split=watchWindow && (filled || candidateWindow?.[0]===segmentKey) ? candidateWindow.indexOf(key,1) : -1;
+    const done=split>0 ? new Set(candidateWindow.slice(1,split)) : new Set();
+    const identity=item=>createHash('sha256').update(JSON.stringify([item.indexerId,item.guid,
+      item.title,item.size,item.infoHash])).digest('hex');
+    if(split>0 && failedQueries.length){
+      // A partial answer must not replay the completed prefix or spend
+      // the continuation. Preserve the ordinary incomplete-search retry.
+      items=items.filter(item=>!done.has(identity(item)));
+    }
+    if(watchWindow && !failedQueries.length){
       for(const [id,item] of broadCandidates){
         if(!item || bestByCandidate.has(id))continue;
         bestByCandidate.set(id,item);
@@ -972,22 +986,27 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // Preserve the first window and any already saved continuation.
       for(const [listing,item] of bestByCandidate){
         if(preference && broadCandidates.get(listing)!==item)continue;
-        const id=createHash('sha256').update(JSON.stringify([item.indexerId,item.guid,
-          item.title,item.size,item.infoHash])).digest('hex');
+        const id=identity(item);
         if(laterBroad.has(listing) && broadCandidates.get(listing)===item)fresh.set(id,item);
         else current.set(id,item);
       }
       const pool=fresh.size?new Map([...fresh,...current]):current;
-      // A shorter reply can expose a previously hidden segment while
-      // earlier windows are still draining. Retain the initial pool's
-      // identities only until that one transition, never its permissions.
-      const segmentKey=createHash('sha256').update('segment:'+key).digest('hex');
-      const split=candidateWindow?.[0]===segmentKey ? candidateWindow.indexOf(key,1) : -1;
       const saved=split>0 ? candidateWindow.slice(split+1) :
         candidateWindow?.[0]===key ? candidateWindow.slice(1) : [];
       const pending=saved.filter(id=>pool.has(id));
+      let extended=filled;
+      if(split>0 && !filled){
+        // Earlier withdrawals can expose an offer from the next segment.
+        // Fill only vacancies, once, after the original pending identities.
+        const known=new Set(candidateWindow);
+        const vacancies=candidateWindow.slice(1).filter(id=>id!==key && !pool.has(id)).length;
+        const additions=[...pool.keys()].filter(id=>!known.has(id)).slice(0,Math.min(50,vacancies));
+        extended=additions.length>0;
+        pending.push(...additions);
+      }
       let width=50;
-      if(pending.length){
+      if(pending.length || split>0){
+        drainedWatchWindow=!pending.length;
         // Retain this response's ordinary candidates only for an expired
         // fallback recheck. Never merge the two inspection budgets.
         if(preference && !preference.strict)preferredPrefix=items;
@@ -996,29 +1015,14 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         watchAlternate=watchAlternateKey=watchPair=undefined;
       }
       const first=new Set(items);
-      const remaining=pending.length ? pending.slice(width) : [...pool.keys()].filter(id=>!first.has(pool.get(id)));
-      const segmented=retainedPages>1 && (candidateRound+1)%retainedPages!==0;
-      let extended=false;
-      if(split>0 && pending.length){
-        // Finish the original queue first. A new identity gets a normal
-        // inspection on the next page, even if this page is already full.
-        const known=new Set(candidateWindow);
-        // Admit at most one extra window once per original continuation.
-        // Revert to the ordinary queue format to prevent a moving feed
-        // from extending the sweep indefinitely.
-        const vacancies=candidateWindow.slice(1).filter(id=>id!==key && !pool.has(id)).length;
-        const additions=[...pool.keys()].filter(id=>!known.has(id)).slice(0,Math.min(50,vacancies));
-        extended=additions.length>0;
-        remaining.push(...additions);
-      }
+      const remaining=pending.length || split>0 ? pending.slice(width) : [...pool.keys()].filter(id=>!first.has(pool.get(id)));
       if(remaining.length>800)watchTruncated=true;
       if(remaining.length){
         remainingWindow=[key,...remaining.slice(0,800)];
-        if(segmented && !extended && (split>0 || !saved.length)){
-          const done=split>0 ? candidateWindow.slice(1,split) : [];
-          for(const [id,item] of pool)if(first.has(item))done.push(id);
-          if(done.length+remainingWindow.length<=800)
-            remainingWindow=[segmentKey,...done,...remainingWindow];
+        if(split>0 || (!saved.length && retainedPages>1 && (candidateRound+1)%retainedPages)){
+          for(const [id,item] of pool)if(first.has(item))done.add(id);
+          if(done.size+remainingWindow.length<=800)
+            remainingWindow=[extended?filledKey:segmentKey,...done,...remainingWindow];
         }
       }
     }
@@ -1084,6 +1088,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),
       ...(watchMirrors.size?{watchMirrors}:{}),
