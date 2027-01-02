@@ -1,3 +1,4 @@
+import { advertisedSingle } from '../web/public/release-choice-fields.mjs';
 import { correctionSeasonQueries } from './trusted-release-queries.mjs';
 import { selectedReleasePolicy, streamedSubtitle, confirmsSubtitle, unnumberedRegistryTarget, registeredConjunction, conflictingSingleEpisode, selectedFileConflict } from './selected-file-evidence.mjs';
 import { labelledClip } from './pack-bonus-name.mjs';
@@ -21,7 +22,7 @@ import { isOptionalClip, torrentFileKind } from './evaluate-stopped-manifest.mjs
 import { coversRegularSeason, hasExactRegularTarget, hasReleaseEditionConflict, matchesTrustedReleaseTitle, matchesSeasonLabelledTitle, planWithStandaloneSpecialPrediction, shortWorkSeasonCoordinateFiles } from './plan-torrent-targets.mjs';
 import { hasSeasonPartitionCoordinates, mixedSeasonTitleHint, planSeasonPartition } from './season-partition.mjs';
 import { isCompleteAniDbDetail } from '../catalogue/hydration-ledger.mjs';
-import { datedSeasonPlanTitle, packTitleConflict, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
+import { datedSeasonPlanTitle, packTitleConflict, retrievalSeason, searchSeason, courHints, trustedReleaseQueries, trustedIdentityTitles, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedResidualEpisodeQuery,
   trustedExtraRetrievalQueries } from './trusted-release-queries.mjs';
 import { singleLetterReleaseTarget, planSingleLetterEpisode, verifySingleLetterEpisode } from './single-letter-release.mjs';
 import { canVerifySharedListingAliases, checkRelatedInstallment, checkRelatedPackInstallment, hasSharedRelatedReleaseName, requestedSpecialTargets } from './related-installment-guard.mjs';
@@ -132,6 +133,9 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const alternate=correctionHash && correctionHash===expectedHash && requiresRegistered && episodeIds?.length===1
     ? correctionSeasonQueries(detail,aliases,releaseQueries) : [];
   let selectedQuery = shortTarget?.query ?? trustedReleaseQueries(detail.title)[0];
+  if(candidate?.siblingEpisodeId && (!searchQuery || !expectedHash || !plannedFiles || !offlineLookup ||
+      correctionHash || request.linkedExtraWork || request.preview || candidate.broadSourceQuery))
+    return held('untrusted_release_query');
   if (searchQuery !== undefined) {
     if (typeof searchQuery !== 'string' || shortTarget && searchQuery !== shortTarget.query) {
       return held('untrusted_release_query');
@@ -147,7 +151,22 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
       return episode && (trustedTargetedQueries(detail.title, aliases, episode.number, searchSeason(detail,aliases,releaseQueries)).some(matchesQuery) ||
         trustedResidualEpisodeQuery(detail.title, aliases, episode.number)?.toLocaleLowerCase('en') === queryKey);
     });
-    if (!trusted.some(matchesQuery) && !targeted &&
+    // Keep the actual retrieval term. Both its episode and the independent
+    // file target must still belong to this open watch.
+    const source=candidate?.siblingEpisodeId && request.kind==='series' && !recovery &&
+      request.monitorFuture && !request.watchClosed && ['TV','TV Series','Web'].includes(detail.format) &&
+      episodeIds?.length===1 && episodeIds[0]===candidate.siblingEpisodeId && request.episodeIds.includes(candidate.targetEpisodeId) &&
+      candidate.targetedEpisode===false && candidate.sourceQuery===searchQuery &&
+      detail.episodes.find(e=>e.type==='Episode' && e.id===candidate.targetEpisodeId);
+    const target=source && detail.episodes.find(e=>e.type==='Episode' && e.id===candidate.siblingEpisodeId);
+    const season=target && searchSeason(detail,aliases,releaseQueries);
+    const hint=target && advertisedSingle(candidate.title);
+    const sibling=target && target.id!==source.id && request.episodeIds.includes(target.id) &&
+      !target.editionAlias && !source.editionAlias && hint && !hint.ambiguous && hint.episodeNumber===target.number &&
+      hint.season===(season || retrievalSeason(detail.title,aliases) || 1) &&
+      trustedTargetedQueries(detail.title,aliases,source.number,season).includes(searchQuery);
+    if(candidate?.siblingEpisodeId && !sibling)return held('untrusted_release_query');
+    if (!trusted.some(matchesQuery) && !targeted && !sibling &&
         searchQuery!==releaseQueries?.absoluteQuery?.(request,detail,aliases) &&
         ![...trustedPackQueries(detail.title, aliases, { saved: true }), ...seasonSearchHints(detail), ...courHints(detail.title,aliases),
           ...trustedExtraRetrievalQueries(detail, request, aliases)].some(matchesQuery)) {
@@ -204,6 +223,8 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
   const localRegular = request.kind==='series' && identityQuery && episodeIds?.length===1 &&
     detail.episodes.some(e=>e.id===episodeIds[0] && e.type==='Episode' && !e.editionAlias) &&
     prepared.files.filter(file=>torrentFileKind(file.name)==='video').length===1;
+  if(candidate?.siblingEpisodeId && (!localRegular || !verifiedIdentity || prepared.files.length!==1 || requiresRegistered))
+    return held('targeted_result_wrong_episode');
   const singleRegular = regularPack && localRegular;
   if (requiresRegistered && !singleRegular && !canSearchRegisteredSingle(request) &&
       prepared.files.filter(file => torrentFileKind(file.name) === 'video').length < 2) {
@@ -366,7 +387,7 @@ export async function submitMissingCandidate({ request, recovery, candidate, min
     hasSharedRelatedReleaseName(detail.title, aliases, related, candidate.title);
   const seasonalProofFiles = requiresRegistered || seasonPartition ? [] :
     shortWorkSeasonCoordinateFiles(detail, selectedFiles, candidate.title);
-  const allFilenameProof = sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed';
+  const allFilenameProof = !!candidate?.siblingEpisodeId || sharedExtraName || !verifiedIdentity || absolute && scope.state !== 'scope_confirmed';
   if (verifySelectedIdentity) {
     const unverified = await verifySelectedIdentity();
     if (unverified) return inspectionResult(unverified);

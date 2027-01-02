@@ -65,7 +65,7 @@ const keyFor = ({ request, candidate }) => createHash('sha256').update(JSON.stri
   'candidate-check-v4-bonuses', request.id, request.anidbId, request.kind,
   [...request.episodeIds].sort((a, b) => a - b), candidate.indexerId,
   request.title, candidate.guid, candidate.title, candidate.size,
-  candidate.sourceQuery, candidate.targetEpisodeId,
+  candidate.sourceQuery, candidate.targetEpisodeId, ...(candidate.siblingEpisodeId?[['sibling',candidate.siblingEpisodeId]]:[]),
   ...(candidate.infoHash ? [candidate.infoHash] : []),
   ...(candidate.v1Checks ? [['v1-checks',candidate.v1Checks]] : []),
   ...(request.linkedExtraWork ? [request.packOwnedEpisodeIds ?? []] : []),
@@ -339,6 +339,9 @@ export function openCandidateCheckCache(dbPath, { now = Date.now } = {}) {
       const {request,candidate,result,titleContext,generation:started}=input;
       if(started!==undefined && started!==generation(request.anidbId))return;
       const positive = result?.state === 'preflight';
+      // Cross-query proof is specific to this inspection. In particular, a
+      // refusal at final verification must not replay a cached approval.
+      if(positive && candidate.siblingEpisodeId)return;
       if (!positive && !(result?.state === 'held' && deterministic.has(result.reason))) return;
       const safe = Object.fromEntries(fields.filter(key => result[key] !== undefined)
         .map(key => [key, result[key]]));

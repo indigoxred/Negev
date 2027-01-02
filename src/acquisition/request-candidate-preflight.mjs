@@ -436,8 +436,12 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       return held('legacy_batch_limit_exceeded');
     }
   }
+  const sibling=candidate.siblingEpisodeId && request.monitorFuture && !request.watchClosed &&
+    !request.preview && !hasBroadMatch && candidate.targetedEpisode===false &&
+    candidate.targetEpisodeId!==candidate.siblingEpisodeId && request.episodeIds.includes(candidate.siblingEpisodeId) &&
+    plan.episodeIds.length===1 && plan.episodeIds[0]===candidate.siblingEpisodeId && plan.plannedFiles.length===1;
   if (candidate.targetEpisodeId !== undefined && !hasBroadMatch &&
-      !plan.episodeIds.includes(candidate.targetEpisodeId)) {
+      !plan.episodeIds.includes(candidate.targetEpisodeId) && !sibling) {
     return held('targeted_result_wrong_episode');
   }
   // A broad release can add targets beyond the listing's episode hint.
@@ -569,6 +573,13 @@ export async function previewRequestCandidate({ requestId, candidate, readCourHi
       !['v1', 'v2', 'hybrid'].includes(prepared.version)) {
     return held('invalid_metainfo');
   }
+  // Missing optional corroboration cannot extend a different episode's
+  // query. It is not a durable identity conflict or a new search mandate.
+  if(candidate.siblingEpisodeId && shokoPreview!=='exact')
+    return held(filenameBudgetExpired?'metadata_reader_busy':filenameProviderUnavailable?'provider_unavailable':'offline_lookup_inconclusive');
+  if(candidate.siblingEpisodeId && (!sibling || prepared.files.length!==1 || registered ||
+      !verifiedIdentity || candidate.sourceQuery!==searchQuery))
+    return held('targeted_result_wrong_episode');
   let correspondence;
   if (inspectCorrespondence) {
     try {
