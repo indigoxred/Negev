@@ -151,25 +151,29 @@ test('tail caching, current coverage and provider bounds are independent of othe
   assert.ok(queryNotes.some(x=>x[0]===25&&x[1]===51&&x[2]===1));
 });
 
-for(const mode of ['same','size','title','group','false-ad','swapped','other','first-unavailable'])test('broad mirror '+mode,async t=>{
-  const indexerIds=[3,4],items=population(27,indexerIds),a=items[25],b=items[26];
+for(const mode of ['same','size','title','group','false-ad','swapped','other','first-unavailable',
+    'prefix-same','prefix-unavailable','prefix-unknown','prefix-false','prefix-size','prefix-title','prefix-same-index'])test('broad mirror '+mode,async t=>{
+  const prefix=mode.startsWith('prefix-');
+  const indexerIds=[3,4],items=population(prefix?26:27,indexerIds),a=items.at(-2),b=items.at(-1);
+  const weak=mode==='first-unavailable' || prefix && mode!=='prefix-same';
   a.title=b.title;
   a.seeders=b.seeders+1;
   a.fileSize=b.fileSize;
   a.names=b.names;
-  if(mode==='size')a.fileSize++;
-  if(mode==='title')a.title+=' [Other]';
+  if(mode==='prefix-same-index')b.indexerId=a.indexerId;
+  if(mode.endsWith('size'))a.fileSize++;
+  if(mode.endsWith('title'))a.title+=' [Other]';
   if(mode==='group')a.title=a.title.replace('Group126','Different');
   if(mode==='swapped')a.names=['[Group126] Example - 03 [Other].mkv'];
   if(mode==='other')b.names=['[Group126] Example - 03 [Other].mkv'];
   const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
       apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
-        const hash=mode==='false-ad'?'a'.repeat(40):f.records[mode==='other'?25:26].metadata.hash;
+        const hash=['false-ad','prefix-false'].includes(mode)?'a'.repeat(40):f.records.at(mode==='other'?-2:-1).metadata.hash;
         return Response.json(new URL(url).searchParams.get('query')==='Example'?
           rows.map((row,i)=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
-            ...(i>24?{infoHash:hash}:{}),
-            ...(mode==='first-unavailable'&&i===25?{seeders:0}:{})})):[]);
+            ...(i>=items.length-2?{infoHash:hash}:{}),
+            ...(weak&&i===items.length-2?{seeders:mode==='prefix-unknown'?undefined:0}:{})})):[]);
       }})});
   f.detail.format='TV Series';
   let at=NOW;
@@ -187,13 +191,14 @@ for(const mode of ['same','size','title','group','false-ad','swapped','other','f
   }
   const mirrors=new Set(f.inspected.filter(id=>[a.guid,b.guid].includes(id)));
   assert.ok(mirrors.size<=1);
-  if(['size','title','group','false-ad','swapped'].includes(mode)){
+  if(['size','title','group','false-ad','swapped','prefix-false','prefix-size','prefix-title','prefix-same-index'].includes(mode)){
     assert.deepEqual(f.added,[]);
     return;
   }
   assert.equal(f.added.length,1);
-  assert.deepEqual([...mirrors],[mode==='first-unavailable'?b.guid:a.guid]);
-  assert.equal(f.acquisitions.getAttempt(1).torrentHash,f.records[mode==='other'?25:26].metadata.hash);
+  assert.deepEqual([...mirrors],[weak?b.guid:a.guid]);
+  if(prefix && weak)assert.equal(f.inspected.filter(id=>id===b.guid).length,1);
+  assert.equal(f.acquisitions.getAttempt(1).torrentHash,f.records.at(mode==='other'?-2:-1).metadata.hash);
   f.reopen();
   await f.runStart(1);
   assert.deepEqual(f.started,f.added);

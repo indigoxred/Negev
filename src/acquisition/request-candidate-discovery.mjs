@@ -681,14 +681,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // supply an alternate, even through a later broad alias.
     const advertised=new Map(),watchMirrors=new Map();
     if(broadRows.length)for(const bucket of buckets)for(const row of bucket){
-      if(row.infoHash)advertised.set(row.infoHash,null);
+      if(!row.infoHash)continue;
+      // Zero or missing supply cannot permit inspection. Another indexer can
+      // still qualify its own copy with fresh supply and the same metadata.
+      const empty=(row.seeders===0 || row.seeders==null) && row.proxyUrl && !advertised.has(row.infoHash);
+      advertised.set(row.infoHash,empty?{row,emptyPrefix:true}:null);
     }
     for(const row of broadRows){
       if(!row.infoHash)continue;
       const group=advertised.get(row.infoHash);
       if(group===null)continue;
       if(!group)advertised.set(row.infoHash,{row});
-      else if(group.row.title!==row.title || group.row.size!==row.size)advertised.set(row.infoHash,null);
+      else if(group.row.title!==row.title || group.row.size!==row.size ||
+        group.emptyPrefix && group.row.indexerId===row.indexerId)advertised.set(row.infoHash,null);
       else if(listingKey(group.row)!==listingKey(row))group.shared=true;
     }
     for(const row of broadRows){
