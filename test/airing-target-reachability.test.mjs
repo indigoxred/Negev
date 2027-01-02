@@ -260,15 +260,18 @@ for(const exact of [true,false])test('a strict subscription keeps exact group pr
   assert.deepEqual(f.started,f.added);
 });
 
-for(const mode of ['covered','disputed','both','split','wrong','withdrawn','all-bad'])
-test('independent mirror pairs keep their own evidence across a watch restart: '+mode,async t=>{
-  const indexerIds=[3,4],items=population(mode==='split'?31:32,indexerIds);
+for(const [size,mode] of [
+  ...['covered','disputed','both','split','wrong','withdrawn','all-bad'].map(m=>[m==='split'?31:32,m]),
+  [76,'disputed'],[77,'disputed'],[77,'wrong'],[77,'withdrawn'],[77,'all-bad'],[78,'first']
+])
+test('independent mirror pairs keep their own evidence across a watch restart: '+size+' '+mode,async t=>{
+  const indexerIds=sources(size),items=population(size,indexerIds);
   const [a,b,c,d]=items.slice(-4);
   Object.assign(b,{title:a.title,fileSize:a.fileSize});
   Object.assign(c,{title:d.title,fileSize:d.fileSize});
   a.seeders=8;
   b.seeders=7;
-  if(mode==='both')b.names=['[Group128] Example - 03.mkv'];
+  if(mode==='both'||mode==='first')b.names=['[Group128] Example - 03.mkv'];
   if(mode==='wrong')d.names=['[Group131] Example S02E03.mkv'];
   let withdrawn=false;
   const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],indexerIds,items,
@@ -276,8 +279,8 @@ test('independent mirror pairs keep their own evidence across a watch restart: '
       apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
         if(new URL(url).searchParams.get('query')!=='Example')return Response.json([]);
         const first=mode==='covered'?f.records.at(-4).metadata.hash:
-          mode==='both'?f.records.at(-3).metadata.hash:'a'.repeat(40);
-        const second=mode==='all-bad'?'b'.repeat(40):f.records.at(-1).metadata.hash;
+          mode==='both'||mode==='first'?f.records.at(-3).metadata.hash:'a'.repeat(40);
+        const second=mode==='all-bad'||mode==='first'?'b'.repeat(40):f.records.at(-1).metadata.hash;
         return Response.json(rows.map(row=>({...row,
           downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
           ...(row.guid===a.guid||row.guid===b.guid?{infoHash:first}:{}),
@@ -286,7 +289,7 @@ test('independent mirror pairs keep their own evidence across a watch restart: '
       }})});
   f.detail.format='TV Series';
   let at=NOW;
-  for(let turn=0;turn<25 && !f.added.length;turn++){
+  for(let turn=0;turn<45 && !f.added.length;turn++){
     if(turn)f.reopen();
     f.setClock(at);
     const queue=openAcquisitionRequestQueue(f.dbPath);
@@ -308,7 +311,7 @@ test('independent mirror pairs keep their own evidence across a watch restart: '
     assert.deepEqual(f.added,[]);
     return;
   }
-  assert.deepEqual(f.added,[mode==='both'?b.guid:d.guid]);
+  assert.deepEqual(f.added,[mode==='both'||mode==='first'?b.guid:d.guid]);
   if(mode==='both')assert.ok(!f.inspected.includes(d.guid));
   f.reopen();
   await f.runStart(1);
