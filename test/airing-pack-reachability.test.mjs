@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,release,NOW} from './helpers/season-workflow.mjs';
+import {searchReleaseCandidates} from '../src/acquisition/prowlarr-search.mjs';
+import {openAcquisitionRequestQueue,createAcquisitionPageWorker} from '../src/acquisition/acquisition-request-queue.mjs';
+
+for(const mode of ['batch','range','two','contrary','single','strict','preferred','wrong-season',
+  'wrong-member','no-dialogue','withdrawn','gone','empty'])
+test('airing series overflow pack: '+mode,async t=>{
+  const ids=[3,4],two=mode==='two',prior=two?1:2;
+  const items=Array.from({length:25},(_,i)=>({
+    ...release('row'+i,'[Team] Example S01E0'+(mode==='contrary'?3:prior)+' WEB 1080p',[prior],50),
+    indexerId:ids[i%2],fileSize:210000000+i
+  }));
+  const label=mode==='range'?'01-03':mode==='wrong-season'?'S02 Complete Batch':'S01 Complete Batch';
+  const pack=release('pack','[Team] Example '+label+' WEB 1080p',mode==='empty'?[1,2]:[1,2,3]);
+  if(mode==='wrong-member')pack.names[2]='Example S02E03.mkv';
+  if(mode==='no-dialogue')pack.names[2]='Example - 03 [English Subs - No Dialogue].mkv';
+  items.push({...pack,indexerId:4,fileSize:630000000});
+  let at=NOW,continued=false;
+  const f=await fixture(t,{native:true,feed:true,episodes:3,requested:mode==='single'?[3]:[1,2,3],
+    owned:two?[1]:[1,2],items,indexerIds:ids,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds:ids,includeProxyUrl:true,
+      baseUrl:'http://prowlarr:9696/',apiKey:'synthetic',fetchImpl:async url=>{
+        const params=new URL(url).searchParams;
+        assert.equal(params.get('limit'),'25');
+        if(params.get('query')!=='Example')return Response.json([]);
+        if(continued&&mode==='withdrawn')rows=rows.slice(0,-1);
+        if(continued&&mode==='gone')rows.at(-1).seeders=0;
+        return Response.json(rows.map(row=>({...row,
+          downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})));
+      }})});
+  f.detail.format='TV Series';
+  if(['strict','preferred'].includes(mode))assert.equal(f.requests.updateReleasePreference(f.requestId,0,
+    {group:'Team',...(mode==='strict'?{strict:true}:{}),resolution:1080,
+      audio:'japanese',knownEpisodeIds:[1001,1002],createdMs:at},at).state,'updated');
+  let settled=false;
+  for(let turn=0;turn<15&&!f.added.length;turn++){
+    f.reopen();
+    const queue=openAcquisitionRequestQueue(f.dbPath);
+    try{
+      const before=f.inspected.length;
+      f.setClock(at);
+      await createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)}).runOnce();
+      assert.ok(f.inspected.length-before<=5);
+      const result=queue.getResult(f.requestId);
+      if(result?.reason==='candidate_window_exhausted' && result.nextDueMs>at){
+        assert.equal(continued,false);
+        continued=true;
+      }
+      if(result?.nextDueMs>at+60000){
+        assert.equal(queue.getCandidateWindow(f.requestId),null);
+        settled=true;
+        break;
+      }
+      at=Math.max(at+15000,result?.nextDueMs??0);
+    }finally{queue.close();}
+  }
+  if(!['batch','range','two','contrary'].includes(mode)){
+    assert.deepEqual(f.added,[]);
+    assert.ok(settled);
+    assert.equal(continued,['withdrawn','gone','no-dialogue','empty','wrong-member'].includes(mode));
+    return;
+  }
+  assert.ok(continued);
+  assert.deepEqual(f.added,['pack']);
+  assert.deepEqual(f.acquisitions.getFilePlan(1).map(x=>x.episodeIds),two?[[1002],[1003]]:[[1003]]);
+  f.reopen();
+  await f.runStart(1);
+  await f.runStart(1);
+  assert.deepEqual(f.started,['pack']);
+  assert.deepEqual(f.startPriorities[0].map(x=>x.priority>0),[false,two,true]);
+});
