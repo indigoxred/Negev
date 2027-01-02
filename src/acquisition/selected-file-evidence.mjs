@@ -173,10 +173,25 @@ function webSeasonConflict(label,titles,seasons) {
   }
 }
 
+// A separate pack label can follow a spelled-out season, even with an
+// intervening numeric season. Never extract a season from episode prose.
+function opposedBatchSeason(label,titles,seasons){
+  if(typeof label!=='string' || seasons.size!==1)return false;
+  const text=label.normalize('NFKC').toLowerCase().trim().replace(/^\[[^\]]+\]\s*/, '');
+  const batch=/^(.+?)\s+(?:s\d{1,2}\s+)?(?:(?:complete\s+)?batch|complete|\[?\d{1,4}\s*[-~\u2013]\s*\d{1,4}\]?)(?=\s|$)/.exec(text);
+  if(!batch)return false;
+  const phrase=namedSeason(batch[1]);
+  if(!phrase?.stem || seasons.has(phrase.season))return false;
+  const stem=key(phrase.stem),marker=key(batch[1]),full=key(text);
+  const names=titles.filter(t=>typeof t==='string').map(t=>key(t.replace(year,'')));
+  return names.includes(stem) && !names.some(name=>name.startsWith(marker) && full.startsWith(name));
+}
+
 export function contradictsCatalogueSeason(detail, aliases, source, label, files, hints, rootName, related) {
   if (!['TV','TV Series','Web'].includes(detail?.format) ||
       !files.some(f=>f.episodeIds?.some(id=>detail.episodes?.some(e=>e.id===id&&e.type==='Episode')))) return false;
   const seasons=hints??catalogueSeasonHints(detail,aliases,source);
+  if(opposedBatchSeason(label,[detail.title,...aliases],seasons))return true;
   if(detail.format==='Web')return webSeasonConflict(label,[detail.title,...aliases],seasons);
   if(seasons.size)return conflictingSeasonMarkers(detail,aliases,source,label,files,seasons,rootName);
   // An unnumbered original with a same-title numbered sequel can still
