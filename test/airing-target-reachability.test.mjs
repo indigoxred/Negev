@@ -17,10 +17,18 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
 for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
     [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy'],
     [26,'broad'],[101,'broad'],[201,'broad'],[26,'overlap'],[100,'overlap'],[201,'overlap'],[100,'both'],
-    [51,'broad-single'],[26,'broad-dash'],[26,'broad-e']])
+    [51,'broad-single'],[26,'broad-dash'],[26,'broad-e'],
+    [26,'broad-two'],[100,'broad-two'],[26,'broad-two-dash'],[26,'broad-two-overlap'],
+    [26,'broad-two-other'],[26,'broad-two-covered'],[26,'broad-two-wrong']])
 test('only the last of '+n+' targeted watch listings carries episode three, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
-  if(mode==='broad-dash')items.at(-1).title='[Group125] Example - 03 [1080p] [Multi-Subs]';
+  const multi=mode.startsWith('broad-two');
+  const negative=['zero','gone','none','broad-two-other','broad-two-covered','broad-two-wrong'].includes(mode);
+  if(multi)for(const item of items.slice(0,-1))item.names[0]=item.names[0].replace('02.mkv','01.mkv');
+  if(mode==='broad-two-covered')items.at(-1).names[0]='[Group125] Example - 01.mkv';
+  if(mode==='broad-two-other')items.at(-1).title='[Group125] Example S01E04 WEB 1080p';
+  if(mode==='broad-two-wrong')items.at(-1).title='[Group125] Example S02E03 WEB 1080p';
+  if(mode.endsWith('-dash'))items.at(-1).title='[Group125] Example - 03 [1080p] [Multi-Subs]';
   if(mode==='broad-e')items.at(-1).title='[Group125] Example E03 WEB [1080p]';
   if(mode==='none')items.at(-1).names=['[Group300] Example - 02.mkv'];
   if(mode==='policy'){
@@ -36,7 +44,7 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
   }
   let at=NOW,queue,worker,windows=0,exhausted=false;
   const f=await fixture(t,{native:true,episodes:3,requested:mode.endsWith('single')?[3]:[1,2,3],
-    owned:[1,2],indexerIds,items,
+    owned:multi?[1]:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
       apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
         const params=new URL(url).searchParams;
@@ -47,7 +55,8 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
         }
         const broad=mode.startsWith('broad');
         const query=params.get('query');
-        const answer=query==='Example 03'&&!broad?(mode==='overlap'?rows.slice(0,-1):rows):
+        const answer=query==='Example 03'&&mode.endsWith('overlap')?rows.slice(0,-1):
+          query==='Example 03'&&!broad?rows:
           query==='Example'&&(broad||mode==='overlap'||mode==='both')?rows:[];
         return Response.json(answer.map(row=>({...row,
           downloadUrl:row.downloadUrl.replace('/3/download','/'+row.indexerId+'/download')})));
@@ -75,7 +84,7 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
       assert.equal(result.nextDueMs-at,60000);
     }
     if(!f.added.length){
-      if(result?.nextDueMs>at+60000 && ['zero','gone','none'].includes(mode)){
+      if(result?.nextDueMs>at+60000 && negative){
         assert.equal(result.reason,'no_safe_release');
         assert.equal(queue.getCandidateWindow(f.requestId),null);
         exhausted=true;
@@ -86,8 +95,8 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
     }
   }
   assert.deepEqual([...limits],['25']);
-  if(['zero','gone','none'].includes(mode)){
-    assert.ok(windows && exhausted);
+  if(negative){
+    assert.ok((windows || multi) && exhausted);
     assert.deepEqual(f.added,[]);
     assert.deepEqual(f.started,[]);
     return;

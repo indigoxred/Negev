@@ -397,12 +397,15 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     const buckets = [];
     let watchMatch,matchBroad,viableWatchHint,watchAlternate,watchAlternateKey,watchPair;
     const watchLeads=[],broadRows=[],laterBroad=new Set();
+    // A title-only result can supplement a regular coordinate that this
+    // sweep already searches explicitly. Never extend the requested scope.
+    const queried=new Set(queries.map(query=>targetByQuery.get(query)?.id).filter(Boolean));
     if(targetedWatch && ['Web','TV','TV Series'].includes(detail.format) &&
-        targets.length===1 && queryTargets.length===1 &&
-        !queryTargets[0].editionAlias && !coveredEpisodeIds.includes(queryTargets[0].id) &&
-        request.episodeIds.every(id=>id===queryTargets[0].id || coveredEpisodeIds.includes(id))){
+        targets.length===queryTargets.length && queryTargets.length<=10 &&
+        queryTargets.every(e=>!e.editionAlias && queried.has(e.id) && !coveredEpisodeIds.includes(e.id)) &&
+        request.episodeIds.every(id=>queried.has(id) || coveredEpisodeIds.includes(id))){
       const names=trustedIdentityTitles(detail.title,aliases);
-      const wanted=queryTargets[0].number;
+      const wanted=new Set(queryTargets.map(e=>e.number));
       // Keep existing eligible leads, including singles without explicit
       // season labels. An unrelated or ineligible prefix hit is no substitute.
       const watchSeason=season || retrievalSeason(detail.title,aliases) || 1;
@@ -413,13 +416,17 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       };
       const sameSeason=item=>{
         const hint=advertisedSingle(item.title);
-        return hint?.season===watchSeason && !hint.ambiguous && hint.episodeNumber===wanted &&
+        return hint?.season===watchSeason && !hint.ambiguous && wanted.has(hint.episodeNumber) &&
           hasSingleEpisodeHint(item) && viableWatchHint(item);
       };
-      if(request.episodeIds.length>1 && coveredEpisodeIds.length)watchMatch=sameSeason;
+      if(queryTargets.length===1 && request.episodeIds.length>1 && coveredEpisodeIds.length)watchMatch=sameSeason;
       // A season-free scalar can be inspected after the fair prefix. It
       // cannot claim the spare slot reserved for an explicit matching season.
-      matchBroad=item=>hasTargetEpisodeHint(item,wanted,watchSeason) && hasSingleEpisodeHint(item) && viableWatchHint(item);
+      matchBroad=item=>{
+        const hint=advertisedSingle(item.title);
+        return hint && !hint.ambiguous && wanted.has(hint.episodeNumber) &&
+          hasSingleEpisodeHint(item) && viableWatchHint(item);
+      };
     }
     const prefixKeys=new Set();
     const refinedKeys = new Set();
