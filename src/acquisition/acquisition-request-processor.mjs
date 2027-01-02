@@ -67,7 +67,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       typeof now !== 'function' || typeof today !== 'function' ||
       !Number.isSafeInteger(maxPreflights) || maxPreflights < 1 ||
       maxPreflights > 5) throw new TypeError('Invalid acquisition processor');
-  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null, candidateWindow = null,
+  return async ({ requestId, afterGapSearch=false, pass = 1, candidateOffset = 0, candidateRound = null, candidateWindow = null, idleWindow,
     candidateFingerprint = null, scanStartedMs = null } = {}) => {
     function trace(stage, candidate, outcome, details) {
       try { recordDecision?.({ requestId, stage, candidate, outcome, details }); }
@@ -262,6 +262,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       candidateFingerprint.length<=3400 && candidateFingerprint.split('|')[1]?.split(',')[0];
     try { found = pinned && !pinnedAuto ? {state:'candidates',requestId,anidbId:request.anidbId,
       items:[{...pinned.candidate,evidence:'unverified'}]} : await discoverCandidates({ requestId, searchTargetEpisodeId,
+      ...(request.monitorFuture && !anchorWithoutExtras && !pinned && !recovery && !correction &&
+        !control?.preference && requireReleasePolicy && !candidateOffset && candidateWindow ? {idleWindow}:{}),
       ...(pendingWatch && /^[a-f0-9]{64}$/.test(pendingWatch)?{pendingWatch}:{}),
       ...(pinnedAuto && !recovery?{recheckAuto:true}:{}),
       ...(adaptive && !pinned && !request.monitorFuture && !recovery ? {sweepTargets:missingIds,...(afterGapSearch?{afterGapSearch:true}:{})}:{}),
@@ -355,6 +357,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(recovery?.probing)return held('transfer_in_progress');
       if(recovery && !pinned && found.searchIncomplete!==true &&
         (recovery.state==='manual'||offerStallChoice?.(recovery,now())))return held('stalled_alternatives_exhausted');
+      if(found.skippedWindows && reason==='no_safe_release')
+        return {...held(reason),skippedWindows:found.skippedWindows};
       return held(reason);
     }
     function recoverUnlistedPack() {
