@@ -231,7 +231,8 @@ export async function searchReleaseCandidates({
     // Only compact a normal, bounded series response. The fair prefix
     // and every usable member of this round's slice keep their order.
     const omitted=[];
-    if(watchTail && retainedPages>1 && remainingRound%retainedPages===0 && targetEpisodeNumber===null &&
+    const segment=remainingRound%retainedPages;
+    if(watchTail && segment+1<retainedPages && targetEpisodeNumber===null &&
         typeof watchOverflow==='function' && data.length<=limit*indexerIds.length){
       const keys=new Set(),hashes=new Set(),duplicates=new Set();
       const key=row=>row.indexerId+':'+row.guid;
@@ -249,14 +250,18 @@ export async function searchReleaseCandidates({
         const row=projected[i];
         if(!duplicates.has(key(row)) && !duplicates.has(row.infoHash) && !watchOverflow(row))spare.push(i);
       }
-      const kept=new Set(retained),extra=[];
+      // Visit only the portion after this round. An older segment may
+      // already have been exhausted before a restart or supply change.
+      let skip=limit+(segment+1)*(200-limit);
+      const extra=[];
       outer:for(let pos=0;spare.length;pos++){
         let more=false;
         for(const bucket of byIndexer.values()){
           const row=bucket[pos];
           if(!row)continue;
           more=true;
-          if(kept.has(row) || duplicates.has(key(row)))continue;
+          if(skip>0){skip--;continue;}
+          if(duplicates.has(key(row)))continue;
           const item=project(row);
           if(!item.proxyUrl || duplicates.has(item.infoHash) || !watchOverflow(item))continue;
           const [{indexerId,guid,infoHash,seeders}]=projected.splice(spare.shift(),1);

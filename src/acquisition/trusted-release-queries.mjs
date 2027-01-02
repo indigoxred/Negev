@@ -240,6 +240,22 @@ export function namedSeason(value) {
   return season ? {stem:m[1]??'',season} : null;
 }
 
+// A separate pack label can follow a spelled-out season, even with an
+// intervening numeric season. Never extract a season from episode prose.
+export function namedBatchSeason(label,titles){
+  const key=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  if(typeof label!=='string')return;
+  const text=label.normalize('NFKC').toLowerCase().trim().replace(/^\[[^\]]+\]\s*/, '');
+  const batch=/^(.+?)\s+(?:[-\u2013\u2014]\s+)?(?:s(\d{1,2})\s+)?(?:\[(?:(?:complete )?batch|complete)\]|(?:complete\s+)?batch|complete|\[?\d{1,4}\s*[-~\u2013]\s*\d{1,4}\]?)(?=\s|$)/.exec(text);
+  if(!batch)return;
+  const phrase=namedSeason(batch[1]);
+  if(!phrase?.stem)return;
+  const stem=key(phrase.stem),marker=key(batch[1]),full=key(text);
+  const names=titles.filter(t=>typeof t==='string').map(t=>key(withoutCatalogueYear(t)));
+  if(!names.includes(stem) || names.some(name=>name.startsWith(marker) && full.startsWith(name)))return;
+  return {season:phrase.season,conflicting:Boolean(batch[2] && Number(batch[2])!==phrase.season)};
+}
+
 export function catalogueSeasonHints(detail,aliases,source) {
   const names=[detail.title,...aliases].filter(t=>typeof t==='string');
   const stem=name=>name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');

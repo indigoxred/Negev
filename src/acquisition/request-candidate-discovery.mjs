@@ -12,7 +12,7 @@ import { seasonRules } from './season-rules.mjs';
 export {seasonRules};
 import { inferReleaseState } from '../catalogue/infer-release-state.mjs';
 import { readLargeExactEpisode } from '../requests/story-extras.mjs';
-import { catalogueSeasonHints, retrievalSeason, searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
+import { catalogueSeasonHints, namedBatchSeason, retrievalSeason, searchSeason, courHints, trustedReleaseQueries, trustedTargetedQueries, trustedPackQueries, seasonSearchHints, trustedIdentityTitles, trustedExtraRetrievalQueries, trustedResidualEpisodeQuery,
   trustedSingleLetterTitle } from './trusted-release-queries.mjs';
 import { singleLetterEpisodeNumber } from './single-letter-release.mjs';
 import { stabilizeListingTies, pageComparator, coveredSingle, coveredWatchSingle, retainResidualSingles, advertisedSeasonRange, assessRelease, hasTargetEpisodeHint, hasSingleEpisodeHint, compareReleases, primaryPackTitle, retainPrimaryPack } from './release-preference.mjs';
@@ -441,7 +441,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const last=Math.max(...wanted);
         matchWatchPack=item=>releaseCoverageHint(item.title).kind==='advertised_pack' &&
           (advertisedSeasonRange(item.title,last,watchSeason) || /\b(?:batch|complete)\b/i.test(item.title)) &&
-          primaryPackTitle(item.title,{titles:names,season:watchSeason}) && viableWatchHint(item);
+          viableWatchHint(item) && (primaryPackTitle(item.title,{titles:names,season:watchSeason}) ||
+            matchingNamedBatch(item.title));
+        function matchingNamedBatch(title){
+          const marker=namedBatchSeason(title,names);
+          return marker?.season===watchSeason && !marker.conflicting;
+        }
       }
       if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,preference]);
     }
