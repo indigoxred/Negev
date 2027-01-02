@@ -116,6 +116,11 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE,
       release_label TEXT NOT NULL
     ) STRICT`);
+    // A different requested episode supplied the search term. Require
+    // corroboration again at first Start even across a process restart.
+    db.exec(`CREATE TABLE IF NOT EXISTS acquisition_filename_requirements (
+      attempt_id INTEGER PRIMARY KEY REFERENCES acquisition_attempts(id) ON DELETE CASCADE
+    ) STRICT`);
     // A prior diagnostic ledger may lack the hash column. Such attempts stay
     // held; they are never upgraded into a second send.
     if (!db.prepare('PRAGMA table_info(acquisition_attempts)').all()
@@ -429,6 +434,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
   const prepare = db.prepare("UPDATE acquisition_attempts SET expected_hash=?,updated_ms=? WHERE id=? AND status='reserved' AND expected_hash IS NULL");
   // All initial hash bindings, including atomic reservation, share the
   // release label. Never reconstruct one on a later bind or from the files.
+  const requiresFilenameProof=db.prepare('SELECT 1 FROM acquisition_filename_requirements WHERE attempt_id=?');
   const rememberLabel=db.prepare('INSERT INTO acquisition_release_labels(release_label,attempt_id) VALUES(?,?)');
   function prepareAttempt(id,hash,nowMs,candidate){
     if(prepare.run(hash,nowMs,id).changes!==1)throw new Error('Preparation changed');
@@ -2623,6 +2629,7 @@ export function openAcquisitionLedger(dbPath, {nativeRecovery} = {}) {
       const rejection = row ? findRejection.get(attemptId) : null;
       return row ? { id: row.id, requestId: row.request_id, anidbId: row.anidb_id,
         episodeIds: attemptEpisodes.all(attemptId).map((target) => target.episode_id),
+        ...(requiresFilenameProof.get(attemptId) ? { requireFilenameProof:true } : {}),
         ...(row.evidence_policy === 'first_time_permissive'
           ? { evidencePolicy: row.evidence_policy } : {}),
         status: findDispatchRefusal.get(attemptId) ? 'dispatch_rejected' : findRelease.get(attemptId) ? 'released_pre_dispatch' :
