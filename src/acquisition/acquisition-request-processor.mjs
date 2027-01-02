@@ -628,6 +628,20 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       savedGroups[0].split(',').filter(Boolean) : [];
     const appendedOrder = savedGroups.length === 2 ?
       savedGroups[1].split(',').filter(Boolean) : [];
+    // A spent primary can record its own mismatch in place, without a
+    // 51st cursor entry. Restore it only for the unchanged current pair.
+    const disputed=new Map();
+    const overflow=stableAuto && adaptive && requireReleasePolicy && discoveryScope &&
+      !preferSeasonPack && request.monitorFuture && missingIds.length===1 && !found.searchIncomplete &&
+      (found.focusedWatchTarget??found.broadWatchTarget)===missingIds[0] && found.overflowMirrors;
+    if(overflow && saved[0]===packFingerprint)for(const [primary,key] of overflow){
+      const index=originalOrder.indexOf(key);
+      if(index>=0 && index<candidateOffset && candidateOffset<originalOrder.length){
+        const id=candidateId(primary);
+        originalOrder[index]=id;
+        disputed.set(id,key);
+      }
+    }
     const savedOrder = [...originalOrder, ...appendedOrder];
     const validSavedOrder = savedOrder.length > 0 &&
       new Set(savedOrder).size === savedOrder.length &&
@@ -959,6 +973,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       if(preview?.state==='held' && preview.reason==='preflight_torrent_changed' && !preview.cacheHit){
         const mirror=pendingMirrors.find(m=>m.primary===candidate);
         if(mirror)appendMirror(mirror);
+        if(overflow && overflow.has(candidate))disputed.set(candidateId(candidate),overflow.get(candidate));
       }
       // Mirrors in a broad continuation shared a single slot on the strength
       // of their identical listing. Its own descriptor must corroborate that
@@ -1300,8 +1315,9 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         nextCandidateFingerprint:fingerprint+':'+resume.join(',')+'|'};
     }
     const split=deferred ? order.indexOf(appendedOrder[0]) : -1;
+    const recorded=disputed.size ? primaryIds.map(id=>disputed.get(id)??id) : primaryIds;
     const sweep=split>=0 ?
-      order.slice(0,split).join(',')+'|'+order.slice(split).join(',') : primaryIds.join(',')+'|'+tailIds.join(',')+
+      order.slice(0,split).join(',')+'|'+order.slice(split).join(',') : recorded.join(',')+'|'+tailIds.join(',')+
       (grades.size?':'+primaryIds.map(id=>grades.get(id)??0).join(''):'');
     const cursor=fingerprint+':'+sweep;
     const completeInspection=!start && !transientFailure && !found.searchIncomplete && !found.remainingWindow &&
@@ -1362,6 +1378,13 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
         nextCandidateFingerprint: exhausted ? nextPhaseCursor : cursor };
     }
     if (!selected) {
+      if(disputed.size && nextIndex>=ordered.length && !transientFailure && !exceedsLegacyLimit){
+        const window=found.remainingWindow??[found.mirrorWindowKey];
+        const tail=window.includes(found.mirrorScope)?[]:[found.mirrorScope];
+        const pending=[...disputed.values()].filter(id=>!window.includes(id));
+        if(pending.length && window.length+tail.length+pending.length<=801)
+          return {...held('candidate_window_exhausted'),remainingWindow:[...window,...tail,...pending],nextCandidateOffset:0};
+      }
       return { ...(nextIndex>=ordered.length&&!transientFailure?exhausted:held)(exceedsLegacyLimit ? 'legacy_batch_limit_exceeded' : 'no_safe_release'),
         nextCandidateOffset: nextIndex < ordered.length ? nextIndex : 0,
         nextCandidateFingerprint: cursor };

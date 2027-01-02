@@ -1003,6 +1003,12 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     // appended. Only opaque digests survive. Every use requires live rows.
     const segmentKey=watchWindow && createHash('sha256').update('segment:'+key).digest('hex');
     const filledKey=watchWindow && createHash('sha256').update('filled:'+key).digest('hex');
+    // The deferred portion contains only exact pair identities. Never replay
+    // the ordinary prefix when a queued second source disappears.
+    const mirrorScope=watchMatch && watchWindow && createHash('sha256').update('mirrors:'+key).digest('hex');
+    const boundary=mirrorScope && candidateWindow ? candidateWindow.indexOf(mirrorScope,1) : -1;
+    const queued=boundary>0 ? candidateWindow.slice(boundary+1) : [];
+    if(boundary>0)candidateWindow=candidateWindow.slice(0,boundary);
     const filled=watchWindow && candidateWindow?.[0]===filledKey;
     const split=watchWindow && (filled || candidateWindow?.[0]===segmentKey) ? candidateWindow.indexOf(key,1) : -1;
     const done=split>0 ? new Set(candidateWindow.slice(1,split)) : new Set();
@@ -1047,7 +1053,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         pending.push(...additions);
       }
       let width=50;
-      if(pending.length || split>0){
+      const resuming=pending.length || split>0 || boundary>0;
+      if(resuming){
         drainedWatchWindow=!pending.length;
         // Retain this response's ordinary candidates only for an expired
         // fallback recheck. Never merge the two inspection budgets.
@@ -1057,7 +1064,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         watchAlternate=watchAlternateKey=watchPair=undefined;
       }
       const first=new Set(items);
-      const remaining=pending.length || split>0 ? pending.slice(width) : [...pool.keys()].filter(id=>!first.has(pool.get(id)));
+      const remaining=resuming ? pending.slice(width) : [...pool.keys()].filter(id=>!first.has(pool.get(id)));
       if(remaining.length>800)watchTruncated=true;
       if(remaining.length){
         remainingWindow=[key,...remaining.slice(0,800)];
@@ -1070,9 +1077,19 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // Only an independently returned, unambiguous second source can
     // follow a mismatching v1 listing. Leave all ordinary slots intact.
-    const additionalMirrors=[];
+    const additionalMirrors=[],overflowMirrors=new Map();
+    const replay=boundary>0 && !items.length ? new Set(queued.slice(0,50)) : null;
+    if(boundary>0 && failedQueries.length)items=[];
+    if(boundary>0 && !failedQueries.length){
+      // Keep deferred work behind every ordinary window. Rebuild each
+      // group of at most 50 once, including when all its rows disappeared.
+      const tail=replay ? queued.slice(50) : queued;
+      const ordinary=remainingWindow??[key];
+      if(tail.length && ordinary.length+1+tail.length<=801)
+        remainingWindow=[...ordinary,mirrorScope,...tail];
+    }
     if(watchMatch && !watchPair && !watchAlternate && !failedQueries.length &&
-       items.length<50 && broadRows.length){
+       mirrorScope && broadRows.length){
       const pairs=new Map(), counts=new Map();
       for(const row of [...buckets.flat(),...broadRows]){
         const id=listingKey(row);
@@ -1081,7 +1098,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         if(!pairs.has(row.infoHash))pairs.set(row.infoHash,[]);
         pairs.get(row.infoHash).push(row);
       }
-      for(const primary of items){
+      for(const primary of replay ? bestByCandidate.values() : items){
         const rows=pairs.get(primary.infoHash);
         if(rows?.length!==2 || !/^[a-f0-9]{40}$/.test(primary.infoHash) ||
            counts.get(listingKey(primary))!==1 || !watchMatch(primary))continue;
@@ -1093,11 +1110,22 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,
           listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
           primary.size,primary.infoHash])).digest('hex');
+        if(replay){
+          if(replay.has(id)){
+            items.push(follower);
+            watchMirrors.set(listingKey(follower),primary.infoHash);
+            if(items.length===50)break;
+          }
+          continue;
+        }
+        if(items.length+(watchPair?1:0)+additionalMirrors.length>=50){
+          overflowMirrors.set(primary,id);
+          continue;
+        }
         const pair={primary,follower,key:id,mirror:true};
         if(!watchPair)watchPair=pair;
         else additionalMirrors.push(pair);
         watchMirrors.set(listingKey(follower),primary.infoHash);
-        if(items.length+1+additionalMirrors.length===50)break;
       }
     }
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
@@ -1165,6 +1193,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),
+      ...(overflowMirrors.size?{overflowMirrors,mirrorScope,mirrorWindowKey:key}:{}),
       ...(additionalMirrors.length?{additionalMirrors}:{}),
       ...(watchMirrors.size?{watchMirrors}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
