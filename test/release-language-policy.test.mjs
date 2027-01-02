@@ -124,3 +124,21 @@ test('incidental signs and secondary track descriptions do not exclude dialogue'
     assert.equal(assessRelease(candidate(tag)).eligible,true,tag);
   assert.equal(assessRelease({title:'[Signs Only] Example 1080p',seeders:20}).eligible,true);
 });
+
+test('a subtitle list keeps restrictive qualifiers with their language',()=>{
+  for(const tag of ['[Subs: English (Signs Only), Spanish]','[Subtitles - Spanish, EN (No Dialogue)]',
+    '[Subs: French (Full), ENG (Only Signs & Songs), Japanese]',
+    '[English (Signs Only), Spanish Subtitles]','[Subs: EN (Signs Only) / French (Full)]',
+    '[Subs: English (Signs Only), Spanish (Dialogue)]','[Subs: English (Signs Only), English (Forced)]']){
+    assert.equal(assessRelease(candidate(tag)).reason,'no_english_subtitles',tag);
+    assert.equal(matchesReleaseFilters(candidate(tag),{quality:'all',audio:'japanese_dual'}),false,tag);
+    assert.equal(assessRelease(candidate(tag+' [English Full Subs]')).eligible,true,tag);
+  }
+  for(const tag of ['[Subs: English (Signs Only), Spanish, English (Full)]',
+    '[Subs: ENG (Dialogue), English (No Dialogue)]','[Subs: English (Forced), Spanish]',
+    '[Subs: English (Full), French (Signs Only)]','[Subs: English Commentary (Signs Only), Spanish]',
+    '[Subs: English (Signs Only) for Extras, Spanish]','[Audio: English (Signs Only), Spanish]',
+    '[English Signs Only] [Subtitles: English (Full), Spanish]']){
+    assert.equal(assessRelease(candidate(tag)).eligible,true,tag);
+  }
+});

@@ -265,6 +265,21 @@ function subtitleLanguageDeclarations(title) {
       .test(normalizeTrack(tail)) ? '['+head+' '+tail+']' : field);
   const tracks=[...scoped.matchAll(/[\[(]([^\[\]()\r\n]{1,100})[\])]/g)]
     .map(m=>normalizeTrack(m[1]));
+  // A list heading can cover several tracks. Pass only complete English
+  // clauses with their own qualifier to the same checks as standalone tags.
+  // A bare language in a list cannot rescue a limited track.
+  for(const [,field] of title.matchAll(/\[([^\[\]\r\n]{1,256})\]/g)){
+    const list=/^\s*(?:subs?|subtitles?)[ ._:-]+(.+)$/i.exec(field) ??
+      /^(.+?)[ ._-]+(?:subs?|subtitles?)\s*$/i.exec(field);
+    if(!list)continue;
+    const clauses=list[1].split(/[,;|/]|[&+](?!\s*songs?\b)/i);
+    if(clauses.length<2)continue;
+    for(const clause of clauses){
+      const qualified=clause.replace(/\(([^()]{1,32})\)\s*$/, ' $1');
+      const track=normalizeTrack(qualified);
+      if(/^(?:english|eng|en) /.test(track))tracks.push('subs '+track);
+    }
+  }
   // Require the entire bracketed field. A commentary or extras qualifier
   // can change what "none" refers to. Accept either field order in filenames.
   const absent=tracks.some(s=>/^no (?:english|eng|en) dialogue (?:subs?|subtitles?)$/.test(s) ||
