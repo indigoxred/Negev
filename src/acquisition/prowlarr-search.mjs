@@ -168,7 +168,7 @@ export async function searchReleaseCandidates({
     const retained=selected.slice();
     const watchTail=includeRemaining===true && includeProxyUrl && limit===25 &&
       (targetEpisodeNumber!==null || typeof watchMatch==='function') &&
-      !preferSeasonPack && !manualWindow && !subscription && !extended &&
+      !preferSeasonPack && !manualWindow && (!subscription || subscription.strict===true) && !extended &&
       Number.isSafeInteger(remainingRound) && remainingRound>=0;
     let retainedPages=1;
     if(watchTail && selected.length===limit){

@@ -4,7 +4,7 @@ import { broadcastSearchEnd } from './absolute-numbering-scope.mjs';
 import { createReadDeadline } from './read-deadline.mjs';
 import {createHash} from 'node:crypto';
 import {retainContinuation,continuationTitle} from './continuous-cour.mjs';
-import {matchesSubscription} from './preferred-release.mjs';
+import {matchesPreferredGroup,matchesSubscription,validReleasePreference} from './preferred-release.mjs';
 import {advertisedSingle,releaseFacts} from '../web/public/release-choice-fields.mjs';
 import { matchesTrustedReleaseTitle } from './plan-torrent-targets.mjs';
 import { collectAniDbDetail } from '../catalogue/collect-detail.mjs';
@@ -380,7 +380,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if(continuing)scope+=JSON.stringify(candidateWindow);
     const includeRemaining=!!scopeKey && !interactive && request.episodeIds.length>1;
     const targetedWatch=!interactive && !request.preview && request.monitorFuture && !request.watchClosed &&
-      !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !preference && !recheckAuto &&
+      !shortTitle && !recoveryAttempt && !request.linkedExtraWork && !recheckAuto &&
+      (!preference || validReleasePreference(preference) && queryTargets.length===1) &&
       releaseState==='airing' && searchLimit===25 && queryTargets.length>0 &&
       Number.isSafeInteger(candidateRound) && candidateRound>=0;
     let watchTail=false,watchTruncated=false,retainedPages=1;
@@ -419,10 +420,16 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         return hint?.season===watchSeason && !hint.ambiguous && wanted.has(hint.episodeNumber) &&
           hasSingleEpisodeHint(item) && viableWatchHint(item);
       };
-      if(queryTargets.length===1 && request.episodeIds.length>1 && coveredEpisodeIds.length)watchMatch=sameSeason;
+      if(!preference && queryTargets.length===1 && request.episodeIds.length>1 && coveredEpisodeIds.length)watchMatch=sameSeason;
       // A season-free scalar can be inspected after the fair prefix. It
       // cannot claim the spare slot reserved for an explicit matching season.
       matchBroad=item=>{
+        if(preference){
+          if(!matchesSubscription(item,preference) || !matchesPreferredGroup(item,preference.group))return false;
+          const audio=preference.audio==='japanese'?'japanese_dual':preference.audio;
+          if(!matchesReleaseFilters(item,{quality:'all',audio}))return false;
+          if(audio==='english')item={...item,selectionPolicy:{allowEnglishDub:true}};
+        }
         const hint=advertisedSingle(item.title);
         return hint && !hint.ambiguous && wanted.has(hint.episodeNumber) &&
           hasSingleEpisodeHint(item) && viableWatchHint(item);
@@ -466,8 +473,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const queryTarget = targetByQuery.get(query);
       const keyFor = limit=>JSON.stringify([anidbId,query,queryTarget?.number??null,queryTarget?season:null,limit,automaticPacks,packWindow,preference?.strict?preference:null]);
       const broad=!queryTarget && !!matchBroad;
-      const keepTail=targetedWatch && (!!queryTarget || broad);
-      const cacheKey=keyFor(searchLimit)+(keepTail && !broad?'|watch':includeRemaining?'|remaining':'');
+      const keepTail=targetedWatch && (preference ? !!matchBroad : !!queryTarget || broad);
+      // A preferred title query has different spare-lead criteria from
+      // ordinary discovery. Never share those nominations across profiles.
+      const cacheKey=keyFor(searchLimit)+(broad && preference?'|preferred':keepTail && !broad?'|watch':includeRemaining?'|remaining':'');
       const pendingKey=keepTail?cacheKey+'|'+candidateRound:cacheKey;
       const matchesQuery = item => matches(item) && (!shortTitle ||
         singleLetterEpisodeNumber(item.title, shortTitle) === queryTarget?.number);
@@ -562,18 +571,23 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           ...(joined?[1]:[])]);
         continue;
       }
-      const rows=broad?page:all;
-      if(broad)for(const item of extra)broadRows.push({...item,sourceQuery:query,targetedEpisode:true});
+      // Preserve the original subscription prefix. A saved profile may only
+      // continue to matching singles after that prefix, including when the
+      // episode query and the title query both return the same listing.
+      const later=broad || !!preference && keepTail;
+      const rows=later?page:all;
+      if(later)for(const item of extra)broadRows.push({...item,sourceQuery:query,targetedEpisode:true,
+        ...(queryTarget?{targetEpisodeId:queryTarget.id}:{})});
       reportQuery(query, 'candidates', [searchLimit, all.length, Number(Boolean(cached)), Number(joined),
         ...(keepTail && result.retainedPages>1?[result.retainedPages]:[])]);
-      if(!broad && keepTail && extra.length)watchTail=true;
+      if(!later && keepTail && extra.length)watchTail=true;
       if(keepTail && Number.isSafeInteger(result.retainedPages) && result.retainedPages>1){
         watchTruncated=true;
-        if(broad && candidateRound%result.retainedPages)
+        if(later && candidateRound%result.retainedPages)
           for(const row of extra)laterBroad.add(listingKey(row));
         // A broad page of unrelated hits alone cannot justify a short retry.
         // The durable round still advances on the ordinary watch schedule.
-        if(!broad || extra.some(item=>item.proxyUrl && matchBroad(item)))
+        if(!later || extra.some(item=>item.proxyUrl && matchBroad(item)))
           retainedPages=Math.max(retainedPages,result.retainedPages);
       }
       successful++;
@@ -760,7 +774,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if (!any) break;
     }
-    let remainingWindow;
+    let remainingWindow,preferredPrefix;
     if(completed) {
       const identityTitles=trustedIdentityTitles(detail.title,aliases);
       // Retrieval relevance only. A group sharing the show's name must not
@@ -945,7 +959,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // unvisited identities; every use still needs current provider evidence.
       const key=createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
         stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
-        queryTargets.map(e=>e.id),queries,season,candidateRound])).digest('hex');
+        queryTargets.map(e=>e.id),queries,season,candidateRound,...(preference?[preference]:[])])).digest('hex');
       for(const [id,item] of broadCandidates){
         if(!item || bestByCandidate.has(id))continue;
         bestByCandidate.set(id,item);
@@ -957,6 +971,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // replaying the unchanged tail of a shorter, overlapping target query.
       // Preserve the first window and any already saved continuation.
       for(const [listing,item] of bestByCandidate){
+        if(preference && broadCandidates.get(listing)!==item)continue;
         const id=createHash('sha256').update(JSON.stringify([item.indexerId,item.guid,
           item.title,item.size,item.infoHash])).digest('hex');
         if(laterBroad.has(listing) && broadCandidates.get(listing)===item)fresh.set(id,item);
@@ -966,6 +981,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const pending=candidateWindow?.[0]===key ? candidateWindow.slice(1).filter(id=>pool.has(id)) : [];
       let width=50;
       if(pending.length){
+        // Retain this response's ordinary candidates only for an expired
+        // fallback recheck. Never merge the two inspection budgets.
+        if(preference && !preference.strict)preferredPrefix=items;
         if(fresh.has(pending[0]))width=Math.min(width,fresh.size);
         items=pending.slice(0,width).map(id=>pool.get(id));
         watchAlternate=watchAlternateKey=watchPair=undefined;
@@ -1037,6 +1055,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ? new Set(detail.episodes.filter(e=>e.type==='Episode' && request.episodeIds.includes(e.id) &&
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
+      ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),
       ...(watchMirrors.size?{watchMirrors}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
