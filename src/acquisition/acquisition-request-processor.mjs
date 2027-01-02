@@ -362,6 +362,8 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
       } catch (error) { return heldAfter(error, 'request_unavailable'); }
     }
     if (found.items.length === 0) {
+      // A withdrawn continuation is not evidence of an empty provider search.
+      if(found.drainedWatchWindow)return {...exhausted('no_safe_release'),nextCandidateOffset:0};
       if (anchorWithoutExtras && found.searchIncomplete === true) return incomplete();
       if (!anchorWithoutExtras && !pinned && !expiredFallback && found.searchIncomplete !== true &&
           Number.isSafeInteger(found.emptyQuerySinceMs) && found.emptyQuerySinceMs >= 0) {

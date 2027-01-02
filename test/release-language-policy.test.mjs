@@ -100,3 +100,27 @@ test('an extra signs track and an unspecified forced track do not exclude full d
    assert.equal(assessRelease(candidate(tag)).eligible,true,tag);
  }
 });
+
+test('explicit signs-only and no-dialogue subtitle fields require a full alternative',()=>{
+  for(const tag of ['[Signs Only]','[English Subtitles (Signs Only)]','[Subtitles: Only English Signs]',
+    '[English Subs - Only Signs and Songs]','[ENG Subs - No Dialogue]','[Subs - English - No Dialogue]',
+    '[Subtitles - English (Signs Only)]','[English Subs (No Dialogue)]',
+    '[Subs: ENG (Only Signs & Songs)]','[EN Subtitles (Signs & Songs Only)]']){
+    assert.equal(assessRelease(candidate(tag)).reason,'no_english_subtitles',tag);
+    assert.equal(matchesReleaseFilters(candidate(tag),{quality:'all',audio:'japanese_dual'}),false,tag);
+    for(const other of ['[Full English Subtitles]','[English Subs (Full)]','[Subtitles - English (Dialogue)]']){
+      assert.equal(assessRelease(candidate(tag+' '+other)).eligible,true,tag+' '+other);
+    }
+    assert.equal(assessRelease(candidate(tag+' [French Subs (Full)]')).eligible,false,tag);
+  }
+});
+test('incidental signs and secondary track descriptions do not exclude dialogue',()=>{
+  for(const tag of ['Signs Only','[Signs Only for Extras]','[Commentary (Signs Only)]','[Commentary [Signs Only]]',
+    '[English Commentary Subtitles (Signs Only)]','[English Subs - Only Signs for Extras]',
+    '[English Subs - No Dialogue Commentary]','[English Subtitles - Forced Only]',
+    '[English Subs - Signs and Songs]','[English Subs (Dialogue)]','[Foreign Signs Only]',
+    '[English Commentary (Signs & Songs Only)]','[Spanish Subs (Signs & Songs Only)]',
+    '[English Subs (Signs Only) for Extras]','[Subs - English Commentary (No Dialogue)]'])
+    assert.equal(assessRelease(candidate(tag)).eligible,true,tag);
+  assert.equal(assessRelease({title:'[Signs Only] Example 1080p',seeders:20}).eligible,true);
+});

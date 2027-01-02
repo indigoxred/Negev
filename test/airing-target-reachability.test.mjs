@@ -16,21 +16,32 @@ const population=(n,indexerIds)=>Array.from({length:n},(_,i)=>{
 
 for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default']),
     [26,'single'],[100,'moved'],[100,'gone'],[100,'zero'],[201,'none'],[36,'policy'],
+    [201,'shrink'],[201,'broad-shrink'],[201,'shrink-none'],[201,'shrink-wrong'],
+    [202,'shrink'],[202,'broad-shrink'],
+    [201,'shrink-reverse'],[201,'shrink-interrupted'],[201,'shrink-withdraw'],
+    [201,'shrink-late'],[201,'shrink-partial'],[201,'shrink-zero'],[201,'shrink-dub'],
     [26,'broad'],[101,'broad'],[201,'broad'],[26,'overlap'],[100,'overlap'],[201,'overlap'],[100,'both'],
     [51,'broad-single'],[26,'broad-dash'],[26,'broad-e'],
     [26,'broad-two'],[100,'broad-two'],[26,'broad-two-dash'],[26,'broad-two-overlap'],
     [26,'broad-two-other'],[26,'broad-two-covered'],[26,'broad-two-wrong']])
-test('only the last of '+n+' targeted watch listings carries episode three, '+mode,async t=>{
+test('targeted watch reachability across '+n+' listings, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
+  if(n===202){
+    // Remove a rival from the same source as offer 201. The only valid
+    // member moves into the retained 200 while a second segment still exists.
+    items[200].names=['[Group300] Example - 03.mkv'];
+    items[201].names=['[Group301] Example - 02.mkv'];
+  }
   const multi=mode.startsWith('broad-two');
-  const negative=['zero','gone','none','broad-two-other','broad-two-covered','broad-two-wrong'].includes(mode);
+  const negative=['shrink-none','shrink-wrong','shrink-withdraw','shrink-late','shrink-zero','shrink-dub','zero','gone','none','broad-two-other','broad-two-covered','broad-two-wrong'].includes(mode);
   if(multi)for(const item of items.slice(0,-1))item.names[0]=item.names[0].replace('02.mkv','01.mkv');
   if(mode==='broad-two-covered')items.at(-1).names[0]='[Group125] Example - 01.mkv';
   if(mode==='broad-two-other')items.at(-1).title='[Group125] Example S01E04 WEB 1080p';
   if(mode==='broad-two-wrong')items.at(-1).title='[Group125] Example S02E03 WEB 1080p';
   if(mode.endsWith('-dash'))items.at(-1).title='[Group125] Example - 03 [1080p] [Multi-Subs]';
   if(mode==='broad-e')items.at(-1).title='[Group125] Example E03 WEB [1080p]';
-  if(mode==='none')items.at(-1).names=['[Group300] Example - 02.mkv'];
+  if(mode==='shrink-wrong')items.at(-1).names=['[Group300] Example S02E03.mkv'];
+  if(mode==='none'||mode==='shrink-none')items.at(-1).names=['[Group300] Example - 02.mkv'];
   if(mode==='policy'){
     // Ten apparent matches just beyond the first provider page. The exclusion
     // is visible either in the listing, or only in the selected file.
@@ -42,7 +53,8 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
       if(i<tags.length)row.title+=tag;
     }
   }
-  let at=NOW,queue,worker,windows=0,exhausted=false;
+  let at=NOW,queue,worker,windows=0,exhausted=false,interrupted=false;
+  const completed=new Set();
   const f=await fixture(t,{native:true,episodes:3,requested:mode.endsWith('single')?[3]:[1,2,3],
     owned:multi?[1]:[1,2],indexerIds,items,
     searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
@@ -50,6 +62,17 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
         const params=new URL(url).searchParams;
         limits.add(params.get('limit'));
         if(windows){
+          if(mode.includes('shrink'))rows=rows.filter((_,i)=>i!==200%indexerIds.length);
+          if(mode==='shrink-reverse')rows.reverse();
+          if((mode==='shrink-interrupted'||mode==='shrink-partial'&&windows>=3) && !interrupted && params.get('query')==='Example'){
+            interrupted=true;
+            return new Response(null,{status:503});
+          }
+          if(windows>=2){
+            if(mode==='shrink-withdraw'||mode==='shrink-late'&&windows>=4)rows=rows.slice(0,-1);
+            if(mode==='shrink-zero')rows[rows.length-1]={...rows.at(-1),seeders:0};
+            if(mode==='shrink-dub')rows[rows.length-1]={...rows.at(-1),title:rows.at(-1).title+' [English Audio Only]'};
+          }
           if(mode==='gone')rows=rows.slice(0,-1);
           if(mode==='zero'||mode==='moved')rows=rows.map((row,i)=>i===n-1?{...row,seeders:mode==='zero'?0:125}:row);
         }
@@ -76,9 +99,12 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
     f.setClock(at);
     await worker.runOnce();
     assert.ok(f.inspected.length-inspected<=5);
+    if(mode.includes('shrink'))for(const guid of f.inspected.slice(inspected))
+      assert.ok(!completed.has(guid),'restarted completed prefix '+guid);
     const result=queue.getResult(f.requestId);
     if(result?.reason==='candidate_window_exhausted' && result.nextDueMs>at){
       windows++;
+      for(const guid of f.inspected)completed.add(guid);
       const keys=queue.getCandidateWindow(f.requestId);
       assert.ok(keys.length>1 && keys.length<=801 && keys.every(k=>/^[a-f0-9]{64}$/.test(k)));
       assert.equal(result.nextDueMs-at,60000);
@@ -94,6 +120,10 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
       at=Math.max(at+15000,result?.nextDueMs??0);
     }
   }
+  if(['shrink-interrupted','shrink-partial'].includes(mode))assert.ok(interrupted);
+  // A newly visible row in a partial response can be rechecked once
+  // when the complete provider answer returns.
+  if(mode.includes('shrink'))assert.ok(f.inspected.length-new Set(f.inspected).size<=(interrupted?1:0));
   assert.deepEqual([...limits],['25']);
   if(negative){
     assert.ok((windows || multi) && exhausted);
@@ -101,13 +131,14 @@ test('only the last of '+n+' targeted watch listings carries episode three, '+mo
     assert.deepEqual(f.started,[]);
     return;
   }
-  assert.deepEqual(f.added,[items.at(-1).guid],'distinct inspections '+new Set(f.inspected).size);
+  const winner=n===202?items[200]:items.at(-1);
+  assert.deepEqual(f.added,[winner.guid],'distinct inspections '+new Set(f.inspected).size);
   assert.deepEqual(f.acquisitions.getFilePlan(1).map(x=>x.episodeIds),[[1003]]);
   if(n>50 && new Set(f.inspected).size>50)assert.ok(windows);
   f.reopen();
   await f.runStart(1);
-  assert.deepEqual(f.started,[items.at(-1).guid]);
-  assert.deepEqual(f.startPriorities[0].filter(x=>x.priority).map(x=>x.name),items.at(-1).names);
+  assert.deepEqual(f.started,[winner.guid]);
+  assert.deepEqual(f.startPriorities[0].filter(x=>x.priority).map(x=>x.name),winner.names);
 });
 
 test('tail caching, current coverage and provider bounds are independent of other search modes',async()=>{

@@ -257,8 +257,14 @@ function subtitleLanguageDeclarations(title) {
   }
   // A signs-only track does not establish full English dialogue. Allow a
   // second explicit full track, and never infer an exclusion from "forced".
-  const tracks=[...title.matchAll(/[\[(]([^\[\]()\r\n]{1,100})[\])]/g)]
-    .map(m=>m[1].toLowerCase().replace(/[.:_&+/-]+/g,' ').trim().replace(/\s+/g,' '));
+  // Keep a parenthesized modifier attached to the track that names it.
+  // In particular, a Spanish or commentary field cannot describe English.
+  const normalizeTrack=s=>s.toLowerCase().replace(/[.:_&+/-]+/g,' ').trim().replace(/\s+/g,' ');
+  const scoped=title.replace(/\[([^\[\]()\r\n]{1,70})\(([^\[\]()\r\n]{1,32})\)\s*\]/g,
+    (field,head,tail)=>/^(?:full|dialogue|no dialogue|(?:only )?signs?(?:(?: and)? songs?)?(?: only)?)$/i
+      .test(normalizeTrack(tail)) ? '['+head+' '+tail+']' : field);
+  const tracks=[...scoped.matchAll(/[\[(]([^\[\]()\r\n]{1,100})[\])]/g)]
+    .map(m=>normalizeTrack(m[1]));
   // Require the entire bracketed field. A commentary or extras qualifier
   // can change what "none" refers to. Accept either field order in filenames.
   const absent=tracks.some(s=>/^no (?:english|eng|en) dialogue (?:subs?|subtitles?)$/.test(s) ||
@@ -267,9 +273,15 @@ function subtitleLanguageDeclarations(title) {
   const signs=tracks.some(s=>/^(?:english|eng|en) (?:(?:subs?|subtitles?) )?signs?(?:(?: and)? songs?)?(?: subs?| subtitles?)? only$/.test(s) ||
     /^(?:subs?|subtitles?) (?:(?:english|eng|en) )?signs?(?:(?: and)? songs?)? only$/.test(s) ||
     /^signs?(?: and)? songs? only$/.test(s));
+  // Keep these limits scoped to whole subtitle fields. A bare signs tag
+  // can be a publisher at the start, or refer to a commentary in parentheses.
+  const limited=tracks.some(s=>
+    /^(?:(?:english|eng|en) (?:subs?|subtitles?)|(?:subs?|subtitles?) (?:english|eng|en)) (?:no dialogue|only signs?(?:(?: and)? songs?)?)$/.test(s) ||
+    /^(?:subs?|subtitles?) only (?:english|eng|en) signs?(?:(?: and)? songs?)?$/.test(s)) ||
+    /(?:\d[pi]?|[\])])\s*\[signs[ ._-]+only\]/i.test(title);
   const full=tracks.some(s=>/^(?:full )?(?:english|eng|en) (?:(?:full|dialogue) )?(?:subs?|subtitles?)(?: full| dialogue)?$/.test(s) ||
     /^(?:subs?|subtitles?) (?:full )?(?:english|eng|en)(?: full| dialogue)?$/.test(s));
-  excludesEnglish ||= absent || (signs && !full);
+  excludesEnglish ||= absent || ((signs || limited) && !full);
   return {excludesEnglish,includesEnglish};
 }
 export function releaseLanguageSuitability(title, { allowEnglishDub = false } = {}) {
