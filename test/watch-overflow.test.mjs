@@ -38,7 +38,8 @@ test('series overflow keeps existing work: '+mode,async()=>{
     assert.equal(result.remainingItems.at(-1).guid,'offer200');
     assert.deepEqual(result.remainingItems.slice(0,-1),prior.remainingItems.slice(0,-1));
     assert.ok(!JSON.stringify(result.omitted).includes('download'));
-  }else assert.deepEqual(result,prior);
+  }else if(mode==='full')assert.deepEqual(result,{...prior,pendingWatchTail:true});
+  else assert.deepEqual(result,prior);
 });
 
 test('shared queries isolate changed missing coordinates, subscriptions and negative supply',async()=>{
@@ -115,7 +116,7 @@ test('bounded over-return from '+sources+' sources, '+n+' rows',async()=>{
   assert.equal(result.remainingItems.some(x=>x.guid==='x'+(n-1)),n<=500);
 });
 
-for(const count of [25,26,50,76,175,176])
+for(const count of [24,25,26,50,76,175,176])
 test('series tail uses only ineligible vacancies for '+count+' plausible late rows',async()=>{
   const rows=Array.from({length:500},(_,i)=>{
     const indexerId=indexerIds[i%9],guid='tail'+i;
@@ -127,7 +128,11 @@ test('series tail uses only ineligible vacancies for '+count+' plausible late ro
   const result=await read({},rows);
   assert.deepEqual(result.items,prior.items);
   assert.equal(result.remainingItems.length,175);
-  const kept=rows.slice(500-count).slice(0,174);
+  if(count>25){
+    assert.deepEqual(result,{...prior,pendingWatchTail:true});
+    return;
+  }
+  const kept=rows.slice(500-count);
   assert.deepEqual(result.remainingItems.filter(x=>x.title.includes('E03')).map(x=>x.guid),
     ['tail25',...kept.map(x=>x.guid)]);
   assert.equal(result.omitted.length,kept.length);

@@ -233,6 +233,7 @@ export async function searchReleaseCandidates({
     // A provider can exceed its requested limit. Cap this extra work at
     // 500 validated response rows regardless of the number of sources.
     const omitted=[];
+    let pendingWatchTail=false;
     const segment=remainingRound%retainedPages;
     if(watchTail && segment+1<retainedPages && targetEpisodeNumber===null &&
         typeof watchOverflow==='function' && data.length<=500){
@@ -247,11 +248,8 @@ export async function searchReleaseCandidates({
           hashes.add(hash);
         }
       }
-      // The 25-row request limit protects the prefix. All remaining
-      // positions in this 200-row slice can carry later matches if their
-      // original rows fail the same relevance and duplicate guards.
       const spare=[];
-      for(let i=projected.length-1;i>=limit;i--){
+      for(let i=projected.length-1;i>=limit && spare.length<limit;i--){
         const row=projected[i];
         if(!duplicates.has(key(row)) && !duplicates.has(row.infoHash) && !watchOverflow(row))spare.push(i);
       }
@@ -259,7 +257,7 @@ export async function searchReleaseCandidates({
       // already have been exhausted before a restart or supply change.
       let skip=limit+(segment+1)*(200-limit);
       const extra=[];
-      outer:for(let pos=0;spare.length;pos++){
+      outer:for(let pos=0;;pos++){
         let more=false;
         for(const bucket of byIndexer.values()){
           const row=bucket[pos];
@@ -269,16 +267,21 @@ export async function searchReleaseCandidates({
           if(duplicates.has(key(row)))continue;
           const item=project(row);
           if(!item.proxyUrl || duplicates.has(item.infoHash) || !watchOverflow(item))continue;
-          const [{indexerId,guid,infoHash,seeders}]=projected.splice(spare.shift(),1);
-          // A discarded listing can still reduce supply or conflict with
-          // another alias. Keep only veto evidence, never a usable locator.
-          omitted.push({indexerId,guid,infoHash,seeders});
+          // A partial promotion would replay the same leads on the next
+          // slice. Keep this segment intact and signal ordinary rotation.
+          if(extra.length===spare.length){pendingWatchTail=true;break outer;}
           extra.push(item);
-          if(!spare.length)break outer;
         }
         if(!more)break;
       }
-      projected.push(...extra);
+      if(!pendingWatchTail){
+        for(const i of spare.slice(0,extra.length)){
+          const [{indexerId,guid,infoHash,seeders}]=projected.splice(i,1);
+          // Preserve supply and conflict vetoes across aliases.
+          omitted.push({indexerId,guid,infoHash,seeders});
+        }
+        projected.push(...extra);
+      }
     }
     // A broad query can already contain the missing single beyond its fair
     // prefix. Keep a short list for one spare slot, never another page.
@@ -333,6 +336,7 @@ export async function searchReleaseCandidates({
     return {
       state: 'candidates',
       ...(autoItems?{autoItems}:{}),
+      ...(pendingWatchTail?{pendingWatchTail}:{}),
       ...(omitted.length?{omitted}:{}),
       ...(watchLeads.length?{watchLeads}:{}),
       ...(cut?{cut}:{}),
