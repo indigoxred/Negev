@@ -448,7 +448,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           return marker?.season===watchSeason && !marker.conflicting;
         }
       }
-      if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,preference]);
+      if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,!!watchMatch,preference]);
     }
     const prefixKeys=new Set();
     const refinedKeys = new Set();
@@ -545,7 +545,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
                 ...(keepTail?{includeRemaining:true,remainingRound:candidateRound}:{}),
-                ...(overflow?{watchOverflow:item=>matchBroad(item)||matchWatchPack?.(item)}:{}),
+                ...(overflow?{watchOverflow:(item,{mirror=false}={})=>mirror ? !!watchMatch?.(item) : matchBroad(item)||matchWatchPack?.(item)}:{}),
                 ...(broad?{watchMatch:watchMatch??matchBroad}:{}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),
