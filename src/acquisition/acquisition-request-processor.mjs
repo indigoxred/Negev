@@ -641,7 +641,7 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     const disputed=new Map();
     const overflow=stableAuto && adaptive && requireReleasePolicy && discoveryScope &&
       !preferSeasonPack && request.monitorFuture && missingIds.length===1 && !found.searchIncomplete &&
-      (found.focusedWatchTarget??found.broadWatchTarget)===missingIds[0] && found.overflowMirrors;
+      (found.focusedWatchTarget??found.broadWatchTarget??found.mirrorTarget)===missingIds[0] && found.overflowMirrors;
     if(overflow && saved[0]===packFingerprint)for(const [primary,key] of overflow){
       const index=originalOrder.indexOf(key);
       if(index>=0 && index<candidateOffset && candidateOffset<originalOrder.length){
