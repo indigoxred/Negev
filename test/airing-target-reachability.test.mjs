@@ -446,3 +446,68 @@ test('independent broad tail sources after ordinary watch inspection: '+mode,asy
   }
   assert.deepEqual(f.started,f.added);
 });
+
+for(const [n,mode] of [
+  [101,'reordered'],[101,'spare'],[102,'full'],[103,'early'],[104,'two'],
+  [104,'prefix'],[104,'first-good'],[101,'withdraw'],[102,'changed'],
+  [104,'subs'],[104,'bad'],[150,'capacity'],[150,'empty']])
+test('deferred watch pair '+n+' '+mode,async t=>{
+  const indexerIds=[3,4,5], items=population(n,indexerIds);
+  // Two single-row targeted replies. Each broad term then has at most
+  // 25 listings per indexer. The ordinary pool ends on 49, 50 or 1.
+  const boundary=n===150?76:52;
+  const first=items[51], last=items.at(-1);
+  if(mode==='empty')last.names=['[Group249] Example - 02.mkv'];
+  if(first.indexerId===last.indexerId)[items[n-2].indexerId,last.indexerId]=[last.indexerId,items[n-2].indexerId];
+  const extra=mode==='prefix'?4:50;
+  if(mode==='first-good')last.names=['[Group203] Example - 02.mkv'];
+  if(mode==='first-good')items[n-2].names=['[Group202] Example - 03.mkv'];
+  if(mode==='subs')last.names=['[Group'+(100+n-1)+'] Example - 03 [English Signs Only].mkv'];
+  let resumed=false;
+  const terms=new Map();
+  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],items,indexerIds,
+    aliases:['Example','Alternate Example'],prediction:true,
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        const term=new URL(url).searchParams.get('query');
+        if(!terms.has(term))terms.set(term,terms.size);
+        if(mode==='reordered' && resumed)rows=[...rows.slice(0,52),...rows.slice(52).reverse()];
+        return Response.json(rows.filter((row,i)=>terms.get(term)===(i<2?i:i<boundary?2:3))
+          .filter(row=>!(resumed && mode==='withdraw' && row.guid===last.guid))
+          .map(row=>{
+            const i=Number(row.guid.slice(5));
+            let infoHash=f.records[i].metadata.hash;
+            if(n===150 && i>=51 && i<76)infoHash=f.records[i+74].metadata.hash;
+            else if(i===51 || i===n-1)infoHash=mode==='bad'?'a'.repeat(40):f.records[n-1].metadata.hash;
+            if(i===extra && n===104)infoHash=f.records[n-2].metadata.hash;
+            if(i===n-1 && resumed && mode==='changed')infoHash='d'.repeat(40);
+            return {...row,infoHash,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/')};
+          }));
+      }})});
+  f.detail.format='TV Series';
+  let at=NOW, ended=false;
+  for(let turn=0;turn<80 && !f.added.length;turn++){
+    if(turn)f.reopen();
+    resumed=f.inspected.length>=n-2;
+    f.setClock(at);
+    const queue=openAcquisitionRequestQueue(f.dbPath);
+    const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+    const before=f.inspected.length;
+    try{
+      await worker.runOnce();
+      assert.ok(f.inspected.length-before<=5);
+      const result=queue.getResult(f.requestId);
+      if(result?.nextDueMs>at+60000){ended=true;break;}
+      at=Math.max(at+15000,result?.nextDueMs??0);
+    }finally{queue.close();}
+  }
+
+  const winner=['withdraw','changed','subs','bad','empty'].includes(mode)?null:mode==='first-good'?items[n-2]:last;
+  assert.deepEqual(f.added,winner?[winner.guid]:[]);
+  if(winner){
+    assert.equal(new Set(f.inspected).size,f.inspected.length);
+    f.reopen();
+    await f.runStart(1);
+  }
+  assert.deepEqual(f.started,f.added);
+});
