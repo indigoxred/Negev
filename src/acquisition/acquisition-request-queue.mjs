@@ -848,7 +848,7 @@ export function openAcquisitionRequestQueue(dbPath,
                 AND c.reason='candidate_window_exhausted' AND w.remaining=? AND w.advanced_ms<=315000`).get(id,checked,due,remaining);
               // An earlier stopped attempt can become ready between a
               // borrowed Start and its reserved turn. Leave that turn intact.
-              if(same && !db.prepare(`SELECT 1 FROM ${START_ATTEMPTS} a
+              if(same && hasAttemptLedger.get() && !db.prepare(`SELECT 1 FROM ${START_ATTEMPTS} a
                   LEFT JOIN acquisition_starts s ON s.attempt_id=a.id
                   WHERE a.status IN ('dispatch_unknown','torrent_observed')
                     AND s.attempt_id IS NULL LIMIT 1`).get()){

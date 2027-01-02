@@ -1364,3 +1364,19 @@ for(const scenario of ['ready','other title','clock reversal','unrelated hold'])
    }finally{queue.close()}
  }));
 }
+
+test('the saved watch deadline survives an idle pass before the attempt ledger opens',async()=>fixture(async dbPath=>{
+  const db=new DatabaseSync(dbPath);
+  db.exec('UPDATE requests SET monitor_future=1 WHERE id=1; UPDATE requests SET cancelled_ms=50 WHERE id>1');
+  db.close();
+  const queue=openAcquisitionRequestQueue(dbPath);
+  try{
+    const claim=queue.claimNext({nowMs:100});
+    queue.recordResult({requestId:1,pass:claim.pass,state:'held',reason:'candidate_window_exhausted',
+      remainingWindow:['a','b','c'].map(k=>k.repeat(64)),checkedMs:200,nextCandidateOffset:0,
+      finalPair:true,freshWindowMs:100});
+    assert.equal(queue.claimNext({nowMs:15200}).state,'pass_complete');
+    assert.equal(queue.getResult(1).nextDueMs,60200);
+    assert.equal(queue.claimNext({nowMs:60200}).requestId,1);
+  }finally{queue.close();}
+}));
