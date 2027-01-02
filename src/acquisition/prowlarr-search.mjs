@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, targetSeason, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false, includeRemaining = false, remainingRound = 0, windowKey, manualWindow, watchMatch,
+  includeProxyUrl = false, includeRemaining = false, remainingRound = 0, windowKey, manualWindow, watchMatch, watchOverflow,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -228,6 +228,48 @@ export async function searchReleaseCandidates({
           { proxyUrl: item.downloadUrl ?? item.magnetUrl } : {}),
       });
     const projected=retained.map(project);
+    // Only compact a normal, bounded series response. The fair prefix
+    // and every usable member of this round's slice keep their order.
+    const omitted=[];
+    if(watchTail && retainedPages>1 && targetEpisodeNumber===null &&
+        typeof watchOverflow==='function' && data.length<=limit*indexerIds.length){
+      const keys=new Set(),hashes=new Set(),duplicates=new Set();
+      const key=row=>row.indexerId+':'+row.guid;
+      for(const bucket of byIndexer.values())for(const row of bucket){
+        const id=key(row),hash=typeof row.infoHash==='string' && row.infoHash.toLowerCase();
+        if(keys.has(id))duplicates.add(id);
+        keys.add(id);
+        if(hash){
+          if(hashes.has(hash))duplicates.add(hash);
+          hashes.add(hash);
+        }
+      }
+      const spare=[];
+      for(let i=projected.length-1;i>=limit && spare.length<limit;i--){
+        const row=projected[i];
+        if(!duplicates.has(key(row)) && !duplicates.has(row.infoHash) && !watchOverflow(row))spare.push(i);
+      }
+      const kept=new Set(retained),extra=[];
+      outer:for(let pos=0;spare.length;pos++){
+        let more=false;
+        for(const bucket of byIndexer.values()){
+          const row=bucket[pos];
+          if(!row)continue;
+          more=true;
+          if(kept.has(row) || duplicates.has(key(row)))continue;
+          const item=project(row);
+          if(!item.proxyUrl || duplicates.has(item.infoHash) || !watchOverflow(item))continue;
+          const [{indexerId,guid,infoHash,seeders}]=projected.splice(spare.shift(),1);
+          // A discarded listing can still reduce supply or conflict with
+          // another alias. Keep only veto evidence, never a usable locator.
+          omitted.push({indexerId,guid,infoHash,seeders});
+          extra.push(item);
+          if(!spare.length)break outer;
+        }
+        if(!more)break;
+      }
+      projected.push(...extra);
+    }
     // A broad query can already contain the missing single beyond its fair
     // prefix. Keep a short list for one spare slot, never another page.
     const watchLeads=[];
@@ -281,6 +323,7 @@ export async function searchReleaseCandidates({
     return {
       state: 'candidates',
       ...(autoItems?{autoItems}:{}),
+      ...(omitted.length?{omitted}:{}),
       ...(watchLeads.length?{watchLeads}:{}),
       ...(cut?{cut}:{}),
       ...(manualCut?{manualCut}:{}),
