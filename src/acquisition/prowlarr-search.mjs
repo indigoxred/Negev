@@ -291,9 +291,9 @@ export async function searchReleaseCandidates({
           const pair=[...current,...later];
           if(pair.length!==2)continue;
           const [a,b]=pair;
-          if(compareReleases(a,b)>0 || a.guid===b.guid || a.indexerId===b.indexerId || a.size!==b.size || a.title!==b.title ||
+          if(a.guid===b.guid || a.indexerId===b.indexerId || a.size!==b.size || a.title!==b.title ||
             pair.some(item=>!item.proxyUrl || duplicates.has(key(item)) || !watchMatch(item) || !watchOverflow(item,{mirror:true})))continue;
-          if(extra.length+later.length>spare.length){
+          if(compareReleases(a,b)>0 || extra.length+later.length>spare.length){
             extra.length=0;
             pendingWatchTail=true;
           }else extra.push(...later);

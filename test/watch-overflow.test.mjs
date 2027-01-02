@@ -172,6 +172,6 @@ test('an ambiguous or stronger later mirror cannot replace a current result',asy
     Object.assign(rows[200],change);
     const watchMatch=item=>item.title.includes('E03');
     const prior=await read({watchMatch,watchOverflow:undefined},rows);
-    assert.deepEqual(await read({watchMatch},rows),prior);
+    assert.deepEqual(await read({watchMatch},rows),change.seeders?{...prior,pendingWatchTail:true}:prior);
   }
 });
