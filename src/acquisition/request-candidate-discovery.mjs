@@ -396,7 +396,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     if(scope)windows.delete(requestId);
     const buckets = [];
-    let overflowScope,watchMatch,matchBroad,matchWatchPack,viableWatchHint,watchAlternate,watchAlternateKey,watchPair;
+    let mayMention,packEnd,overflowScope,watchMatch,matchBroad,matchWatchPack,viableWatchHint,watchAlternate,watchAlternateKey,watchPair;
     const watchLeads=[],broadRows=[],laterBroad=new Set();
     // A title-only result can supplement a regular coordinate that this
     // sweep already searches explicitly. Never extend the requested scope.
@@ -436,11 +436,23 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       };
       // A series-only response can also contain the only usable batch.
       // Nominate it for a later inspection, never for a single-episode slot.
+      const last=Math.max(...wanted);
+      const range=title=>advertisedSeasonRange(title,last,watchSeason) ||
+        (packEnd && advertisedSeasonRange(title,packEnd,watchSeason));
+      // Use the same coordinates before projecting oversized replies.
+      // Bare numbers in a season, group or audio tag do not identify a gap.
+      mayMention=title=>wanted.has(advertisedSingle(title)?.episodeNumber) ||
+        (!!matchWatchPack && (/\b(?:batch|complete)\b/i.test(title) || (/[-~\u2013]/.test(title) && range(title))));
       if(!preference && !correction && request.episodeIds.length>1 && coveredEpisodeIds.length &&
           queryTargets.every(e=>e.type==='Episode')){
-        const last=Math.max(...wanted);
+        const requested=new Set(request.episodeIds);
+        const roster=detail.episodes.filter(e=>e.type==='Episode' && requested.has(e.id)).sort((a,b)=>a.number-b.number);
+        if(roster.length>last && roster.length===request.episodeIds.length &&
+            roster.every((e,i)=>!e.editionAlias && e.number===i+1)){
+          packEnd=roster.length;
+        }
         matchWatchPack=item=>releaseCoverageHint(item.title).kind==='advertised_pack' &&
-          (advertisedSeasonRange(item.title,last,watchSeason) || /\b(?:batch|complete)\b/i.test(item.title)) &&
+          (range(item.title) || /\b(?:batch|complete)\b/i.test(item.title)) &&
           viableWatchHint(item) && (primaryPackTitle(item.title,{titles:names,season:watchSeason}) ||
             matchingNamedBatch(item.title));
         function matchingNamedBatch(title){
@@ -448,7 +460,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           return marker?.season===watchSeason && !marker.conflicting;
         }
       }
-      if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,!!watchMatch,preference]);
+      if(!correction)overflowScope=JSON.stringify([names,watchSeason,[...wanted],!!matchWatchPack,!!watchMatch,preference,packEnd]);
     }
     const prefixKeys=new Set();
     const refinedKeys = new Set();
@@ -545,7 +557,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
               if (active.get(anidbId)!==group) return {};
               return { queriedMs:now(), result:await searchReleases({ query, ...(includeRemaining?{includeRemaining}:{}), ...(windowKey?{windowKey}:{}),
                 ...(keepTail?{includeRemaining:true,remainingRound:candidateRound}:{}),
-                ...(overflow?{watchOverflow:(item,{mirror=false}={})=>mirror ? !!watchMatch?.(item) : matchBroad(item)||matchWatchPack?.(item)}:{}),
+                ...(overflow?{mayMention,watchOverflow:(item,{mirror=false}={})=>mirror ? !!watchMatch?.(item) : matchBroad(item)||matchWatchPack?.(item)}:{}),
                 ...(broad?{watchMatch:watchMatch??matchBroad}:{}),
                 ...(manualKey?{manualWindow:{key:listingKey,matches:matchesQuery}}:{}),
                 ...(automaticPacks?{preferSeasonPack:true,packWindow}:{}),

@@ -12,7 +12,7 @@ export async function searchReleaseCandidates({
   baseUrl, apiKey, query, indexerIds, trustedIndexerIds = [],
   categories = [], limit = 25, extended = false,
   targetEpisodeNumber = null, targetSeason, subscription, packWindow, preferSeasonPack=false,
-  includeProxyUrl = false, includeRemaining = false, remainingRound = 0, windowKey, manualWindow, watchMatch, watchOverflow,
+  includeProxyUrl = false, includeRemaining = false, remainingRound = 0, windowKey, manualWindow, watchMatch, watchOverflow, mayMention,
   fetchImpl = fetch, timeoutMs = 20_000,
 }) {
   const term = typeof query === 'string' ? query.trim() : '';
@@ -230,13 +230,16 @@ export async function searchReleaseCandidates({
     const projected=retained.map(project);
     // Only compact a normal, bounded series response. The fair prefix
     // and every usable member of this round's slice keep their order.
-    // A provider can exceed its requested limit. Cap this extra work at
-    // 500 validated response rows regardless of the number of sources.
+    // For oversized replies, scan just the current validated titles for
+    // possible coordinates. Abandon the entire projection if more than
+    // 300 later rows need full checks. Never promote a partial sample.
     const omitted=[];
     let pendingWatchTail=false;
     const segment=remainingRound%retainedPages;
-    if(watchTail && segment+1<retainedPages && targetEpisodeNumber===null &&
-        typeof watchOverflow==='function' && data.length<=500){
+    const small=data.length<=500;
+    let scans=0;
+    projection:if(watchTail && segment+1<retainedPages && targetEpisodeNumber===null &&
+        typeof watchOverflow==='function' && (small || typeof mayMention==='function')){
       const keys=new Set(),hashes=new Set(),duplicates=new Set(),hashCounts=new Map();
       const key=row=>row.indexerId+':'+row.guid;
       for(const bucket of byIndexer.values())for(const row of bucket){
@@ -266,6 +269,10 @@ export async function searchReleaseCandidates({
           more=true;
           if(skip>0){skip--;continue;}
           if(duplicates.has(key(row)))continue;
+          if(!small){
+            if(!mayMention(row.title))continue;
+            if(++scans>300)break projection;
+          }
           const item=project(row);
           if(!item.proxyUrl)continue;
           if(duplicates.has(item.infoHash)){
