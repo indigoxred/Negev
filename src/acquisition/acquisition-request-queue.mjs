@@ -163,6 +163,8 @@ export function openAcquisitionRequestQueue(dbPath,
       reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 80),
       recorded_ms INTEGER NOT NULL CHECK(recorded_ms>=0)
     ) STRICT`);
+    if (!db.prepare('PRAGMA table_info(acquisition_candidate_windows)').all().some(c=>c.name==='advanced_ms'))
+      db.exec('ALTER TABLE acquisition_candidate_windows ADD COLUMN advanced_ms INTEGER NOT NULL DEFAULT 0 CHECK(advanced_ms BETWEEN 0 AND 360000)');
     if (!db.prepare('PRAGMA table_info(acquisition_request_checks)').all()
       .some((column) => column.name === 'candidate_offset')) {
       db.exec(`ALTER TABLE acquisition_request_checks ADD COLUMN candidate_offset
@@ -852,7 +854,7 @@ export function openAcquisitionRequestQueue(dbPath,
       });
     },
     recordResult({ requestId, pass, state, reason = null, attemptId = null, reconcileAttemptId = null,
-      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment, skippedWindows=0 }) {
+      nextCandidateOffset = null, nextCandidateFingerprint = null, checkedMs, retryAtMs = null, remainingWindow, nextWatchSegment, freshWindowMs, skippedWindows=0 }) {
       if (reconcileAttemptId !== null && (state !== 'held' || reason !== 'torrent_changed' || !validId(reconcileAttemptId)))
         throw new TypeError('Invalid reconciliation reference');
       if (!validId(requestId) || !validId(pass) ||
@@ -942,7 +944,15 @@ export function openAcquisitionRequestQueue(dbPath,
       // Revisit only a known additional segment on the existing short delay.
       const overflow = nextWatchSegment===true && watched?.monitor_future===1 && !watched.watch_closed &&
         reason==='no_safe_release' && nextCandidateOffset===0;
-      const nextDueMs = reason==='candidate_window_exhausted' || overflow ? checkedMs+SESSION_RETRY_MS :
+      // Repay time brought forward on the next terminal miss, including
+      // after a restart. A successful selection ends the sweep instead.
+      const credit = watched?.monitor_future===1 && (state==='stopped_observed' ||
+        reason==='candidate_window_exhausted' || empty && nextCandidateOffset===0)
+        ? db.prepare('SELECT advanced_ms FROM acquisition_candidate_windows WHERE request_id=?').get(requestId)?.advanced_ms??0 : 0;
+      const advance = reason==='candidate_window_exhausted' && watched?.monitor_future===1 && !watched.watch_closed &&
+        Number.isSafeInteger(freshWindowMs) && freshWindowMs>=0 && checkedMs>=freshWindowMs &&
+        checkedMs-freshWindowMs<285000 && credit<=315000 ? 45000 : 0;
+      const nextDueMs = reason==='candidate_window_exhausted' || overflow ? checkedMs+SESSION_RETRY_MS-advance+(overflow?credit:0) :
         reason==='release_search_incomplete' ? Math.max(checkedMs+SESSION_RETRY_MS,preferredRetryMs??0) :
         reason==='release_search_unavailable' && preferredRetryMs!==null ?
         Math.max(checkedMs+RELATED_RETRY_MS,preferredRetryMs) :
@@ -957,7 +967,7 @@ export function openAcquisitionRequestQueue(dbPath,
           (REQUEST_SESSION_RETRY_HOLDS.includes(reason)
             ? SESSION_RETRY_MS : metadataMissing ? metadataDelayMs :
               empty && watched?.monitor_future === 1 &&
-              watched.watch_closed === 0 ? emptyDelayMs+excludedDelay : RETRY_DELAY_MS);
+              watched.watch_closed === 0 ? emptyDelayMs+excludedDelay+credit : RETRY_DELAY_MS);
       const scanStartedMs = previous?.scanStartedMs ?? checkedMs;
       const decisionMs = state === 'stopped_observed' || reason === 'request_fully_available' ||
         ['no_safe_release','no_release_candidates'].includes(reason) && nextCandidateOffset === 0
@@ -966,7 +976,7 @@ export function openAcquisitionRequestQueue(dbPath,
         emptySinceMs, metadataSinceMs, scanStartedMs,
         nextCandidateOffset, nextCandidateFingerprint, decisionMs, reason,
         requestId, pass).changes === 1
-        ? { state: 'recorded' } : held('stale_claim');
+        ? { state: 'recorded', ...(credit+advance>0?{windowUntilMs:checkedMs+credit+advance}:{}) } : held('stale_claim');
       if(active?.pass===pass)inFlight.delete(requestId);
       if(reason==='candidate_window_exhausted'){
         if(nextCandidateOffset!==0 || !Array.isArray(remainingWindow) || remainingWindow.length<2 ||
@@ -975,9 +985,9 @@ export function openAcquisitionRequestQueue(dbPath,
         return transact(()=>{
           const result=persist();
           if(result.state==='recorded')db.prepare(
-            'INSERT INTO acquisition_candidate_windows(request_id,remaining) VALUES(?,?) '+
-            'ON CONFLICT(request_id) DO UPDATE SET remaining=excluded.remaining'
-          ).run(requestId,JSON.stringify(remainingWindow));
+            'INSERT INTO acquisition_candidate_windows(request_id,remaining,advanced_ms) VALUES(?,?,?) '+
+            'ON CONFLICT(request_id) DO UPDATE SET remaining=excluded.remaining,advanced_ms=excluded.advanced_ms'
+          ).run(requestId,JSON.stringify(remainingWindow),credit+advance);
           return result;
         });
       }
@@ -1094,13 +1104,15 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
           }
           const state = outcome.state;
           const reason = state === 'held' ? outcome.reason : null;
+          let saved;
           try {
-            const saved = queue.recordResult({ requestId: next.requestId,
+            saved = queue.recordResult({ requestId: next.requestId,
               pass: next.pass, state, reason,
               ...(outcome.reconcileAttemptId ? { reconcileAttemptId: outcome.reconcileAttemptId } : {}),
               attemptId: state === 'stopped_observed' ? outcome.attemptId : null,
               remainingWindow: outcome.remainingWindow,
               skippedWindows: outcome.skippedWindows,
+              freshWindowMs: outcome.freshWindowMs,
               ...(outcome.nextWatchSegment===true?{nextWatchSegment:true}:{}),
               nextCandidateOffset: outcome.nextCandidateOffset ?? null,
               nextCandidateFingerprint: outcome.nextCandidateFingerprint ?? null,
@@ -1114,6 +1126,7 @@ export function createAcquisitionPageWorker({ queue, processRequest, slots=1,
             check?.nextDueMs <= now() && (check?.candidateOffset > 0 ||
               reason?.startsWith('season_pack_'));
           results.push({ requestId: next.requestId, state,
+            ...(saved.windowUntilMs?{windowUntilMs:saved.windowUntilMs}:{}),
             ...(state === 'stopped_observed' ? { attemptId: outcome.attemptId } : {}),
             ...(reason === null ? {} : { reason }),
             ...(continuing ? { continuationDueMs: check.nextDueMs } : {}),

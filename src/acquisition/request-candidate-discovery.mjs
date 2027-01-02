@@ -1015,7 +1015,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const names = trustedIdentityTitles(detail.title, aliases);
       defer=item=>coveredWatchSingle(item, covered, season, names);
     }
-    let skippedWindows=0;
+    let skippedWindows=0, freshWindowMs;
     const watchWindow=targetedWatch && (watchTail || broadCandidates.size || candidateWindow);
     const key=watchWindow && createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
       stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
@@ -1064,6 +1064,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const saved=split>0 ? candidateWindow.slice(split+1) :
         candidateWindow?.[0]===key ? candidateWindow.slice(1) : [];
       const pending=saved.filter(id=>pool.has(id));
+      if(watchMatch && !preference && !request.watchClosed && !refinementFailed && !watchTruncated &&
+          boundary<0 && split<0 && candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
+          pending.length>50 && pending.length===saved.length && pending.length<=450 &&
+          new Set(pending).size===pending.length && successful===queries.length)
+        freshWindowMs=oldestQueryMs;
       let extended=filled;
       if(split>0 && !filled){
         // Earlier withdrawals can expose an offer from the next segment.
@@ -1209,6 +1214,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
       ...(skippedWindows?{skippedWindows}:{}),
+      ...(remainingWindow && Number.isSafeInteger(freshWindowMs)?{freshWindowMs}:{}),
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),

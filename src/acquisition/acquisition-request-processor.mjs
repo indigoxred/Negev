@@ -347,7 +347,11 @@ export function createAcquisitionRequestProcessor({ readRequest, priorMiss,
     function exhausted(reason) {
       if(found.searchIncomplete)return incomplete();
       if(inspectedFeed && reason==='no_safe_release')return incomplete();
-      if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow};
+      if(found.remainingWindow)return {...held('candidate_window_exhausted'),remainingWindow:found.remainingWindow,
+        ...(reason==='no_safe_release' && !pinned && !control?.preference && !correction && !recovery &&
+          !anchorWithoutExtras && requireReleasePolicy && !found.remainingTruncated && found.items.length===50 &&
+          found.remainingWindow.length===candidateWindow?.length-50 && idleWindow?.() &&
+          Number.isSafeInteger(found.freshWindowMs)?{freshWindowMs:found.freshWindowMs}:{})};
       if(found.preferredPrefix && !expiredFallback && reason==='no_safe_release'){
         const wait=getPreferredWait?.(requestId,now());
         if(wait?.episodeId===missingIds[0] && wait.deadlineMs>now())

@@ -56,6 +56,9 @@ export function createPipelineScheduler({ pipeline,
   const metadataRetries = new Map();
   let priorityServed = false;
   let resumeAt;
+  // One Start can move into a quiet gap while a saved watch window
+  // is ahead of its usual clock. Keep the existing cursor deadline.
+  let windowUntilMs=0, startResumeAt, startUsed=false, anotherStart=false;
   let priorityTurns = 0;
   let consecutiveSaves = 0;
   const maxPriorityTurns = 3;
@@ -72,6 +75,8 @@ export function createPipelineScheduler({ pipeline,
     if (!Array.isArray(result?.results)) return;
     for (const item of result.results) {
       if (!Number.isSafeInteger(item?.requestId) || item.requestId < 1) continue;
+      if(Number.isSafeInteger(item.windowUntilMs) && item.windowUntilMs<=now()+360_000)
+        windowUntilMs=Math.max(windowUntilMs,item.windowUntilMs);
       // A cursor can consume a queued priority. Preserve any later wake.
       if(eligible.has(item.requestId)){
         const index=freshRequests.indexOf(item.requestId);
@@ -92,11 +97,14 @@ export function createPipelineScheduler({ pipeline,
         freshRequests.push(item.requestId);
       }
     }
+    const readyStart=now()<windowUntilMs && requestSlots===2 && !reviewHeld && !retryAfter.has('tickStarts') &&
+      result.results.some(x=>x.state==='stopped_observed' && Number.isSafeInteger(x.attemptId) && x.attemptId>0);
+    if(startUsed && readyStart)anotherStart=true;
     if (!closed && timer !== undefined) {
       // When three priority turns have used the allowance, spend an
       // otherwise idle gap on the ordinary cursor. Keep the next media
       // deadline and never borrow twice from the same gap.
-      if (borrowed || resumeAt !== undefined) return;
+      if (borrowed || resumeAt !== undefined || startResumeAt!==undefined) return;
       if (requestSlots === 2 && priorityTurns >= maxPriorityTurns &&
           pending.size === 1 && scheduledDueMs > now()+1000 &&
           result.results.some(x=>Number.isSafeInteger(x?.continuationDueMs) &&
@@ -112,6 +120,13 @@ export function createPipelineScheduler({ pipeline,
       if (wantedDue !== null && wantedDue < scheduledDueMs) {
         clearTimer(timer);
         schedule(Math.max(1_000, wantedDue - now()));
+        return;
+      }
+      if(readyStart && !startUsed && scheduledDueMs>now()+1000 && !freshRequests.some(requestReady)){
+        startResumeAt=scheduledDueMs;
+        clearTimer(timer);
+        schedule(1000);
+        return;
       }
     }
   };
@@ -126,6 +141,19 @@ export function createPipelineScheduler({ pipeline,
     }, delay);
   };
   const tick = async () => {
+    if(startResumeAt!==undefined){
+      const due=startResumeAt;
+      startResumeAt=undefined;
+      startUsed=true;
+      activeStage='starts';
+      try { lastResult=await pipeline.tickStarts(); }
+      catch { retryAfter.set('tickStarts',now()+failureDelayMs);
+        lastResult={state:'held',reason:'worker_unavailable'}; }
+      recordFinished(activeStage,lastResult);
+      activeStage=null;
+      schedule(Math.max(1,due-now()));
+      return;
+    }
     const borrowed = resumeAt !== undefined;
     if(!borrowed && inspectHydration && !hydrationRead && !closed){
       hydrationRead=Promise.resolve().then(inspectHydration).catch(()=>{}).finally(()=>{hydrationRead=undefined});
@@ -174,7 +202,12 @@ export function createPipelineScheduler({ pipeline,
     if (!borrowed && !extraTurn) stageIndex = (stageIndex + 1) % stages.length;
     priorityServed = borrowed || extraTurn;
     activeStage = stage.slice(4).toLowerCase();
-    const coolingDown = priorityRequestId===null && now() < retryAfter.get(stage);
+    const used=stage==='tickStarts' && startUsed;
+    // A second Add might settle before the original Start slot. In
+    // that case keep one slot outstanding until the next quiet turn.
+    const carry=used && anotherStart && !reviewHeld && !retryAfter.has(stage);
+    if(used){startUsed=carry;anotherStart=false;}
+    const coolingDown = (used && !carry) || priorityRequestId===null && now() < retryAfter.get(stage);
     try {
       if (coolingDown) {
         // The ordinary cursor can cool without suppressing independent saves.
@@ -314,6 +347,13 @@ export function createPipelineScheduler({ pipeline,
       if (freshRequests.length >= 32) freshRequests.pop();
       freshRequests.splice(submittedRequests.size,0,requestId);
       submittedRequests.add(requestId);
+      // A new save takes precedence over an unspent early Start.
+      if (timer !== undefined && startResumeAt !== undefined) {
+        const due = startResumeAt;
+        startResumeAt = undefined;
+        clearTimer(timer);
+        schedule(Math.max(1, due - now()));
+      }
       metadataRetries.delete(requestId);
       if (timer !== undefined && recoveryState.startsWith('waiting') &&
           canExpedite() && scheduledDueMs > now()+1_000) {
