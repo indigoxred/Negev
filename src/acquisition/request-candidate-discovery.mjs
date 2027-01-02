@@ -1106,7 +1106,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           }
         }
       }
-      if(watchMatch && !preference && !request.watchClosed && !refinementFailed && !watchTruncated &&
+      if((watchMatch || (matchBroad && queryTargets.length>1 && coveredEpisodeIds.length)) &&
+          !preference && !request.watchClosed && !refinementFailed && !watchTruncated &&
           (boundary<0 || queued.length===1) && split<0 && candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
           pending.length>=49 && pending.length===saved.length && pending.length<=450 &&
           new Set(pending).size===pending.length && successful===queries.length){

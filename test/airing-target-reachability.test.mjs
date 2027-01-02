@@ -22,7 +22,7 @@ for(const [n,mode] of [...[25,26,49,50,51,100,101,200,201].map(n=>[n,'default'])
     [201,'shrink-late'],[201,'shrink-partial'],[201,'shrink-zero'],[201,'shrink-dub'],
     [26,'broad'],[101,'broad'],[201,'broad'],[26,'overlap'],[100,'overlap'],[201,'overlap'],[100,'both'],
     [51,'broad-single'],[26,'broad-dash'],[26,'broad-e'],
-    [26,'broad-two'],[100,'broad-two'],[26,'broad-two-dash'],[26,'broad-two-overlap'],
+    [26,'broad-two'],[100,'broad-two'],[200,'broad-two'],[201,'broad-two'],[26,'broad-two-dash'],[26,'broad-two-overlap'],
     [26,'broad-two-other'],[26,'broad-two-covered'],[26,'broad-two-wrong']])
 test('targeted watch reachability across '+n+' listings, '+mode,async t=>{
   const indexerIds=sources(n),items=population(n,indexerIds),limits=new Set();
@@ -108,7 +108,7 @@ test('targeted watch reachability across '+n+' listings, '+mode,async t=>{
       for(const guid of f.inspected)completed.add(guid);
       const keys=queue.getCandidateWindow(f.requestId);
       assert.ok(keys.length>1 && keys.length<=801 && keys.every(k=>/^[a-f0-9]{64}$/.test(k)));
-      const continued=windows>1 && ((n===200 && mode==='default') || (n===101 && mode==='broad'));
+      const continued=windows>1 && ((n===200 && ['default','broad-two'].includes(mode)) || (n===101 && mode==='broad'));
       assert.equal(result.nextDueMs-at,continued?15000:60000);
     }
     if(!f.added.length){
