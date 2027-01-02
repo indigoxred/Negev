@@ -219,7 +219,7 @@ for(const exact of [true,false])test('a strict subscription keeps exact group pr
     audio:'japanese',resolution:1080,knownEpisodeIds:[1001,1002,1003],createdMs:NOW-50000},NOW-50000);
   f.reopen();
   const result=await f.run({pass:1,candidateRound:0});
-  assert.ok(calls.length && calls.every(input=>input.subscription?.strict&&!input.includeRemaining));
+  assert.ok(calls.length && calls.every(input=>input.subscription?.strict&&input.includeRemaining&&input.remainingRound===0));
   if(!exact)assert.equal(result.reason,'preferred_group_wait');
   assert.deepEqual(f.added,exact?['offer99']:[]);
   if(exact){f.reopen();await f.runStart(1);}
