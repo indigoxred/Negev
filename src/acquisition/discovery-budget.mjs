@@ -1,4 +1,7 @@
+import { heldReporter } from '../runtime/held-diagnostics.mjs';
 import { MAX_LISTING_RETRY_MS } from './release-candidate-limits.mjs';
+
+const heldAfter=heldReporter('acquisition/discovery-budget');
 
 // At most two request claims plus interactive reads. Keep the provider
 // stream serial, without building an unbounded queue of browser requests.
@@ -15,21 +18,21 @@ export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(reso
         [...input.indexerIds].sort(),input.categories??[]]):null;
       const prior=failures.get(scope);
       if(prior?.until>now())return {...prior.failure,deferred:true,retryAtMs:prior.until};
-      // Read inside the serialized turn. A different saved request or a
+      const delay=next-now();
+      if(delay>0)await pause(Math.min(1000,delay));
+      // Check after the pacing wait. A different saved request or a
       // partially inspected page can be due before the provider is ready.
       if(scope && cooldowns){
         const at=now();
         let saved;
         try { saved=cooldowns.read(scope,at); }
-        catch { return {state:'held',reason:'provider_unavailable',deferred:true}; }
+        catch { return heldAfter('Listing deadline read failed','provider_unavailable',{deferred:true}); }
         if(saved){
           const remaining=Math.min(MAX_LISTING_RETRY_MS,saved.untilMs-at);
           return {state:'unavailable',status:saved.status,deferred:true,
             retryAfterMs:remaining,retryAtMs:at+remaining};
         }
       }
-      const delay=next-now();
-      if(delay>0)await pause(Math.min(1000,delay));
       try{
         const result=await search(input);
         if(!scope)return result;
@@ -50,7 +53,10 @@ export function paceListingSearch(search,now=Date.now,pause=ms=>new Promise(reso
             Number.isSafeInteger(result.retryAfterMs) && result.retryAfterMs>0 &&
             result.retryAfterMs<=MAX_LISTING_RETRY_MS && Number.isSafeInteger(until)){
           try { cooldowns.record(scope,result.status,until,at); }
-          catch { /* Keep the in-process fence and the request's retry deadline. */ }
+          catch {
+            // Keep both the in-memory refusal and the caller's retry deadline.
+            heldAfter('Listing deadline write failed','provider_unavailable');
+          }
         }
         return until?{...result,retryAtMs:until}:result;
       }
