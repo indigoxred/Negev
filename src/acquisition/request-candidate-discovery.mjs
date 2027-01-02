@@ -1280,22 +1280,45 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       // Two disputed tail rows outside the ordinary pool may consume the
       // last two vacant slots. Distinct searches and sources are required.
       // Neither row is usable on the strength of its advertisement.
-      if(!watchPair && !overflowMirrors.size && !remainingWindow && !recovered &&
+      const pendingPair=boundary>1 && !replay && queued.length<=48 &&
+        remainingWindow?.length===queued.length+2 && remainingWindow[1]===mirrorScope;
+      if(!watchPair && !overflowMirrors.size && (!remainingWindow || pendingPair) && !recovered &&
           (tvWatch || regularWebWatch) && !request.watchClosed && !watchTruncated &&
-          !refinementFailed && !preference && boundary<0 && split<0 && retainedPages===1 &&
-          items.length<=48 && candidateWindow?.[0]===key && successful===queries.length){
+          !refinementFailed && !preference && split<0 && retainedPages===1 &&
+          (boundary<0 || pendingPair || (boundary===1 && replay && items.length<=48)) &&
+          candidateWindow?.[0]===key && successful===queries.length){
+        // Preserve the ordinary page and any previously earned mirror slots.
+        // At most one residual page, counting both sources of each dispute.
+        let capacity=50-(replay ? items.length : queued.length);
         for(const [hash,rows] of pairs){
           if(rows.length!==2 || advertised.get(hash)!==null || !/^[a-f0-9]{40}$/.test(hash) ||
              rows[0].sourceQuery===rows[1].sourceQuery || rows[0].guid===rows[1].guid ||
              rows[0].indexerId===rows[1].indexerId ||
-             rows.some(r=>prefix.has(r) || !r.sourceQuery || r.targetEpisodeId!==undefined ||
+             rows.some(r=>!r.sourceQuery || r.targetEpisodeId!==undefined ||
                !r.proxyUrl || r.v1Checks || counts.get(listingKey(r))!==1 ||
-               bestByCandidate.has(listingKey(r)) || !watchMatch(r)))continue;
+               !watchMatch(r) ||
+               (!replay && (prefix.has(r) || bestByCandidate.has(listingKey(r))))))continue;
           const [primary,follower]=[...rows].sort(compareReleases);
-          watchPair={primary,follower,key:slot(follower),primaryKey:slot(primary,true),mirror:true,probe:queryTargets[0].id};
+          if(replay || pendingPair || watchPair || items.length>48){
+            // Bind both independent listings to the current search scope.
+            if(capacity<2)break;
+            const token=createHash('sha256').update(JSON.stringify(
+              ['unread-pair',...rows.map(item=>slot(item)).sort()])).digest('hex');
+            if(replay){
+              if(!replay.has(token))continue;
+              capacity-=2;
+            }else{
+              remainingWindow??=[key,mirrorScope];
+              remainingWindow.push(token);
+              capacity-=2;
+              continue;
+            }
+          }
+          const probe={primary,follower,key:slot(follower),primaryKey:slot(primary,true),mirror:true,probe:queryTargets[0].id};
+          if(!watchPair)watchPair=probe;
+          else additionalMirrors.push(probe);
           items.push(primary);
           watchMirrors.set(listingKey(follower),hash);
-          break;
         }
       }
     }
