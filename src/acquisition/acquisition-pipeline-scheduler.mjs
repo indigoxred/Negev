@@ -68,13 +68,24 @@ export function createPipelineScheduler({ pipeline,
   let preferReady=true;
   const activePriorities=new Set();
   const requestReady=id=>!activePriorities.has(id)&&!(now()<retryAfter.get(id));
-  const earliestRetry=()=>metadataRetries.size?Math.min(...[...metadataRetries].map(
-    ([id,due])=>Math.max(due,retryAfter.get(id)??0))):null;
+  // An idle cursor may have finished the watch before its original wake.
+  // Preserve that opportunity for waiting saves for one step only. This
+  // never puts the watch back on the due list or overrides a retry.
+  let spareDue=0;
+  const earliestRetry=()=>{
+    const due=metadataRetries.size?Math.min(...[...metadataRetries].map(
+      ([id,due])=>Math.max(due,retryAfter.get(id)??0))):null;
+    if(spareDue && now()>=spareDue-45000 && now()<spareDue+stepDelayMs && [...submittedRequests].some(requestReady))
+      return Math.min(due??Infinity,spareDue);
+    return due;
+  };
   const canExpedite = () => !priorityServed && priorityTurns < maxPriorityTurns;
   const recordRequestResult = (result,eligible,borrowed) => {
     if (!Array.isArray(result?.results)) return;
     for (const item of result.results) {
       if (!Number.isSafeInteger(item?.requestId) || item.requestId < 1) continue;
+      if(Number.isSafeInteger(item.spareDue) && item.spareDue>now() && item.spareDue<=now()+45000)
+        spareDue=item.spareDue;
       if(Number.isSafeInteger(item.windowUntilMs) && item.windowUntilMs<=now()+360_000)
         windowUntilMs=Math.max(windowUntilMs,item.windowUntilMs);
       // A cursor can consume a queued priority. Preserve any later wake.

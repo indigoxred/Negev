@@ -448,7 +448,7 @@ test('independent broad tail sources after ordinary watch inspection: '+mode,asy
 });
 
 for(const [n,mode] of [
-  [101,'reordered'],[101,'spare'],[102,'full'],[103,'early'],[104,'two'],
+  [101,'reordered'],[101,'spare'],[102,'full'],[102,'prior'],[102,'busy'],[102,'stale'],[102,'denied'],[103,'early'],[104,'two'],
   [104,'prefix'],[104,'first-good'],[101,'withdraw'],[102,'changed'],
   [104,'subs'],[104,'bad'],[150,'capacity'],[150,'empty']])
 test('deferred watch pair '+n+' '+mode,async t=>{
@@ -457,7 +457,7 @@ test('deferred watch pair '+n+' '+mode,async t=>{
   // 25 listings per indexer. The ordinary pool ends on 49, 50 or 1.
   const boundary=n===150?76:52;
   const first=items[51], last=items.at(-1);
-  if(mode==='empty')last.names=['[Group249] Example - 02.mkv'];
+  if(mode==='empty'||mode==='denied')last.names=['[Group249] Example - 02.mkv'];
   if(first.indexerId===last.indexerId)[items[n-2].indexerId,last.indexerId]=[last.indexerId,items[n-2].indexerId];
   const extra=mode==='prefix'?4:50;
   if(mode==='first-good')last.names=['[Group203] Example - 02.mkv'];
@@ -485,29 +485,69 @@ test('deferred watch pair '+n+' '+mode,async t=>{
           }));
       }})});
   f.detail.format='TV Series';
-  let at=NOW, ended=false;
+  let at=NOW, ended=false, deadline=null;
   for(let turn=0;turn<80 && !f.added.length;turn++){
     if(turn)f.reopen();
     resumed=f.inspected.length>=n-2;
     f.setClock(at);
     const queue=openAcquisitionRequestQueue(f.dbPath);
-    const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+    const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:async args=>{
+      const outcome=await f.run(mode==='busy'?{...args,idleWindow:()=>false}:args);
+      if(mode==='stale' && outcome.remainingWindow?.length===3)at+=285000;
+      return outcome;
+    }});
     const before=f.inspected.length;
     try{
       await worker.runOnce();
       assert.ok(f.inspected.length-before<=5);
       const result=queue.getResult(f.requestId);
+      if(n<=102 && result.reason==='candidate_window_exhausted' && result.nextDueMs>at &&
+          queue.getCandidateWindow(f.requestId)?.length===3){
+        deadline=at+60000;
+        assert.equal(result.nextDueMs,deadline);
+        if(mode==='prior'){
+          const {requestId}=f.requests.submit({requesterId:1,requestKey:'prior',nowMs:at,
+            intent:{state:'ready',anidbId:400,kind:'series',monitorFuture:false,episodeIds:[9011]}});
+          const claim=queue.claimNext({priorityRequestId:requestId,nowMs:at});
+          queue.recordResult({...claim,state:'held',reason:'request_fully_available',checkedMs:at});
+          const candidate={indexerId:7,guid:'prior'},hash='1'.repeat(40);
+          const ledger=f.acquisitions;
+          const {attemptId}=ledger.reserve({requestId,candidate,episodeIds:[9011],nowMs:at});
+          ledger.bindPreparedTorrent({attemptId,candidate,hash,nowMs:at});
+          ledger.recordFilePlan({attemptId,hash,plannedFiles:[{name:'1.mkv',size:10,episodeIds:[9011]}],nowMs:at});
+          ledger.beginDispatch({attemptId,nowMs:at});
+          assert.equal(ledger.recordTorrent({attemptId,hash,nowMs:at}).state,'torrent_observed');
+        }
+        if(['prior','busy','stale','spare','full','denied'].includes(mode)){
+          at+=14999;
+          f.setClock(at);
+          assert.equal((await worker.runOnce()).results.length,0);
+          f.setClock(++at);
+          const idle=await worker.runOnce();
+          if(['prior','busy','stale'].includes(mode))assert.equal(idle.results.length,0);
+          else{
+            assert.equal(idle.results[0]?.spareDue,deadline);
+            if(mode==='denied'){
+              assert.ok(queue.getResult(f.requestId).nextDueMs>=deadline+3600000);
+              ended=true;
+              break;
+            }
+          }
+        }
+      }
       if(result?.nextDueMs>at+60000){ended=true;break;}
       at=Math.max(at+15000,result?.nextDueMs??0);
     }finally{queue.close();}
   }
 
-  const winner=['withdraw','changed','subs','bad','empty'].includes(mode)?null:mode==='first-good'?items[n-2]:last;
+  if(n<=102)assert.ok(deadline);
+  if(mode==='denied')assert.ok(ended);
+  const winner=['denied','withdraw','changed','subs','bad','empty'].includes(mode)?null:mode==='first-good'?items[n-2]:last;
   assert.deepEqual(f.added,winner?[winner.guid]:[]);
   if(winner){
     assert.equal(new Set(f.inspected).size,f.inspected.length);
     f.reopen();
-    await f.runStart(1);
+    await f.runStart(mode==='prior'?2:1);
   }
   assert.deepEqual(f.started,f.added);
 });

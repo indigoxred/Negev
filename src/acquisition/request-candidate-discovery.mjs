@@ -1027,7 +1027,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       const names = trustedIdentityTitles(detail.title, aliases);
       defer=item=>coveredWatchSingle(item, covered, season, names);
     }
-    let skippedWindows=0, freshWindowMs;
+    let skippedWindows=0, freshWindowMs, exactFinal=false;
     const watchWindow=targetedWatch && (watchTail || broadCandidates.size || candidateWindow);
     const key=watchWindow && createHash('sha256').update(JSON.stringify(['airing-v1',requestId,
       stamp(request,detail,aliases),request.episodeIds,coveredEpisodeIds,
@@ -1108,9 +1108,11 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       }
       if(watchMatch && !preference && !request.watchClosed && !refinementFailed && !watchTruncated &&
           (boundary<0 || queued.length===1) && split<0 && candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
-          pending.length>50 && pending.length===saved.length && pending.length<=450 &&
-          new Set(pending).size===pending.length && successful===queries.length)
-        freshWindowMs=oldestQueryMs;
+          pending.length>=49 && pending.length===saved.length && pending.length<=450 &&
+          new Set(pending).size===pending.length && successful===queries.length){
+        if(pending.length>50)freshWindowMs=oldestQueryMs;
+        else if(boundary<0)exactFinal=true;
+      }
       // If the second listing is now ordinary, only its saved inspection
       // position can survive. The current descriptor must still qualify.
       if(!recovered && watchMatch && watchProgress?.size && !preference && !request.watchClosed &&
@@ -1310,6 +1312,9 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
             }else{
               remainingWindow??=[key,mirrorScope];
               remainingWindow.push(token);
+              // Only the last full or one-short ordinary page can
+              // leave one complete pair waiting solely for capacity.
+              if(exactFinal)freshWindowMs=oldestQueryMs;
               capacity-=2;
               continue;
             }
@@ -1367,7 +1372,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         !sweepTargets.includes(e.id)).map(e=>e.number)) : null;
     const found = { state: 'candidates', requestId, anidbId: request.anidbId,
       ...(skippedWindows?{skippedWindows}:{}),
-      ...(remainingWindow && Number.isSafeInteger(freshWindowMs)?{freshWindowMs}:{}),
+      ...(remainingWindow && Number.isSafeInteger(freshWindowMs)?{freshWindowMs,exactFinal}:{}),
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(recovered?{recovered}:{}),
