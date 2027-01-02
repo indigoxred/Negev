@@ -231,12 +231,12 @@ export async function searchReleaseCandidates({
     // Only compact a normal, bounded series response. The fair prefix
     // and every usable member of this round's slice keep their order.
     const omitted=[];
-    if(watchTail && retainedPages>1 && targetEpisodeNumber===null &&
+    if(watchTail && retainedPages>1 && remainingRound%retainedPages===0 && targetEpisodeNumber===null &&
         typeof watchOverflow==='function' && data.length<=limit*indexerIds.length){
       const keys=new Set(),hashes=new Set(),duplicates=new Set();
       const key=row=>row.indexerId+':'+row.guid;
       for(const bucket of byIndexer.values())for(const row of bucket){
-        const id=key(row),hash=typeof row.infoHash==='string' && row.infoHash.toLowerCase();
+        const id=key(row),hash=typeof row.infoHash==='string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(row.infoHash) && row.infoHash.toLowerCase();
         if(keys.has(id))duplicates.add(id);
         keys.add(id);
         if(hash){
