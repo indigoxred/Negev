@@ -319,3 +319,56 @@ test('independent mirror pairs keep their own evidence across a watch restart: '
   await f.runStart(1);
   assert.deepEqual(f.started,f.added);
 });
+
+for(const mode of ['targeted','broad','prefix','unchanged','ordinary','wrong-season','withdrawn','bad-subs','bad-hash','same-source','ambiguous'])
+test('only a verified conflict permits an independent later watch source: '+mode,async t=>{
+  const indexerIds=[3,4,5],items=population(27,indexerIds);
+  const first=items[0],last=items.at(-1);
+  if(mode==='same-source')first.indexerId=last.indexerId;
+  if(mode==='wrong-season')last.names=['[Group126] Example S02E03.mkv'];
+  if(mode==='bad-subs')last.names=['[Group126] Example - 03 [English Signs Only].mkv'];
+  if(mode==='ordinary')items[7].names=['[Group107] Example - 03.mkv'];
+  const terms=new Map();
+  const f=await fixture(t,{native:true,episodes:3,requested:[1,2,3],owned:[1,2],
+    indexerIds,items,aliases:['Example','Alternate Example'],
+    searchWith:(input,rows)=>searchReleaseCandidates({...input,indexerIds,includeProxyUrl:true,
+      apiKey:'synthetic',baseUrl,fetchImpl:async url=>{
+        const term=new URL(url).searchParams.get('query');
+        if(!terms.has(term))terms.set(term,terms.size);
+        const hash=mode==='unchanged'?f.records[0].metadata.hash:
+          mode==='bad-hash'?'b'.repeat(40):f.records.at(-1).metadata.hash;
+        return Response.json(rows.filter((row,i)=>terms.get(term)===(i===0 && mode!=='prefix'?(mode==='broad'?2:0):3))
+          .map(row=>({...row,downloadUrl:row.downloadUrl.replace('/3/','/'+row.indexerId+'/'),
+            infoHash:row.guid===first.guid || row.guid===last.guid ||
+              mode==='ambiguous' && row.guid===items[1].guid?hash:
+              f.records[Number(row.guid.slice(5))].metadata.hash,
+            ...(mode==='withdrawn' && f.inspected.length && row.guid===last.guid?{seeders:0}:{})})));
+      }})});
+  f.detail.format='TV Series';
+  let at=NOW;
+  for(let turn=0;turn<15 && !f.added.length;turn++){
+    if(turn)f.reopen();
+    f.setClock(at);
+    const queue=openAcquisitionRequestQueue(f.dbPath);
+    const worker=createAcquisitionPageWorker({queue,limit:1,now:()=>at,processRequest:args=>f.run(args)});
+    const before=f.inspected.length;
+    try{
+      await worker.runOnce();
+      assert.ok(f.inspected.length-before<=5);
+      const result=queue.getResult(f.requestId);
+      if(result?.nextDueMs>at+60000)break;
+      at=Math.max(at+15000,result?.nextDueMs??0);
+    }finally{queue.close();}
+  }
+  assert.ok(f.inspected.includes(first.guid));
+  const winner=mode==='ordinary'?items[7]:['targeted','broad','prefix'].includes(mode)?last:null;
+  assert.deepEqual(f.added,winner?[winner.guid]:[]);
+  if(['ordinary','unchanged','withdrawn','same-source','ambiguous'].includes(mode))
+    assert.ok(!f.inspected.includes(last.guid));
+  if(winner){
+    assert.equal(f.inspected.length,new Set(f.inspected).size);
+    f.reopen();
+    await f.runStart(1);
+  }
+  assert.deepEqual(f.started,f.added);
+});

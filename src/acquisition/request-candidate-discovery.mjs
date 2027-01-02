@@ -1077,7 +1077,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         candidateWindow?.[0]===key ? candidateWindow.slice(1) : [];
       const pending=saved.filter(id=>pool.has(id));
       if(watchMatch && !preference && !request.watchClosed && !refinementFailed && !watchTruncated &&
-          boundary<0 && split<0 && candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
+          (boundary<0 || queued.length===1) && split<0 && candidateWindow?.[0]===key && retainedPages===1 && !fresh.size &&
           pending.length>50 && pending.length===saved.length && pending.length<=450 &&
           new Set(pending).size===pending.length && successful===queries.length)
         freshWindowMs=oldestQueryMs;
@@ -1158,6 +1158,10 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     }
     // Only an independently returned, unambiguous second source can
     // follow a mismatching v1 listing. Leave all ordinary slots intact.
+    // Keep ordinary pacing only when the separate fallback can still
+    // be reconstructed exactly. Never accelerate its own final replay.
+    const verify=boundary>0 && Number.isSafeInteger(freshWindowMs);
+    let matchedFallback=false;
     const additionalMirrors=[],overflowMirrors=new Map();
     const replay=boundary>0 && !items.length ? new Set(queued.slice(0,50)) : null;
     if(boundary>0 && failedQueries.length)items=[];
@@ -1172,25 +1176,38 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
     if(watchMatch && !watchPair && !watchAlternate && !failedQueries.length &&
        mirrorScope && broadRows.length){
       const pairs=new Map(), counts=new Map();
-      for(const row of [...buckets.flat(),...broadRows]){
+      const prefix=new Set(buckets.flat());
+      for(const row of [...prefix,...broadRows]){
         const id=listingKey(row);
         counts.set(id,(counts.get(id)??0)+1);
         if(!row.infoHash)continue;
         if(!pairs.has(row.infoHash))pairs.set(row.infoHash,[]);
         pairs.get(row.infoHash).push(row);
       }
-      for(const primary of replay ? bestByCandidate.values() : items){
+      const active=verify?new Set(items):null;
+      for(const primary of replay || verify ? bestByCandidate.values() : items){
         const rows=pairs.get(primary.infoHash);
         if(rows?.length!==2 || !/^[a-f0-9]{40}$/.test(primary.infoHash) ||
            counts.get(listingKey(primary))!==1 || !watchMatch(primary))continue;
         const follower=rows.find(row=>row.indexerId!==primary.indexerId);
         if(!follower || !follower.proxyUrl || follower.guid===primary.guid ||
-           follower.title!==primary.title || follower.size!==primary.size ||
-           follower.sourceQuery!==primary.sourceQuery || counts.get(listingKey(follower))!==1 ||
+           counts.get(listingKey(follower))!==1 ||
            bestByCandidate.has(listingKey(follower)) || !watchMatch(follower))continue;
+        const same=follower.title===primary.title && follower.size===primary.size &&
+          follower.sourceQuery===primary.sourceQuery;
+        // An ordinary result can falsely advertise a separate broad listing's digest.
+        // The secondary is usable only after this primary actually failed v1 verification.
+        if(!same && (!(tvWatch||regularWebWatch) || request.watchClosed || refinementFailed ||
+            watchTruncated || primary.broadSourceQuery!==undefined ||
+            follower.targetEpisodeId!==undefined || (follower.sourceQuery===primary.sourceQuery && !prefix.has(primary)) ||
+            !broadRows.includes(follower) || !primary.proxyUrl || primary.v1Checks ||
+            follower.v1Checks || (primary.targetEpisodeId!==undefined && primary.targetEpisodeId!==queryTargets[0]?.id)))continue;
         const id=createHash('sha256').update(JSON.stringify(['mirror-v1',key,
           listingKey(primary),listingKey(follower),primary.sourceQuery,primary.title,
-          primary.size,primary.infoHash])).digest('hex');
+          primary.size,primary.infoHash,...(same?[]:[follower.sourceQuery,follower.title,
+            follower.size,primary.targetEpisodeId])])).digest('hex');
+        if(verify && !same && queued[0]===id)matchedFallback=true;
+        if(verify && !active.has(primary))continue;
         if(replay){
           if(replay.has(id)){
             items.push(follower);
@@ -1199,8 +1216,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           }
           continue;
         }
-        if(items.length+(watchPair?1:0)+additionalMirrors.length>=50){
-          overflowMirrors.set(primary,id);
+        if(!same || items.length+(watchPair?1:0)+additionalMirrors.length>=50){
+          if(!same || pages===1)overflowMirrors.set(primary,id);
           continue;
         }
         const pair={primary,follower,key:id,mirror:true};
@@ -1209,6 +1226,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
         watchMirrors.set(listingKey(follower),primary.infoHash);
       }
     }
+    if(verify && !matchedFallback)freshWindowMs=undefined;
     // Auto only sees the first 50 of the bounded interactive pool. Resolve
     // ties in place so different ranks keep their original positions.
     if(interactive && delegateSeason && filters===null && !recoveryNumbers && items.length>50){
@@ -1257,7 +1275,7 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
       ...(drainedWatchWindow?{drainedWatchWindow}:{}),
       ...(preferredPrefix?{preferredPrefix}:{}),
       ...(watchPair?{watchPair}:{}),
-      ...(overflowMirrors.size?{overflowMirrors,mirrorScope,mirrorWindowKey:key}:{}),
+      ...(overflowMirrors.size?{overflowMirrors,mirrorScope,mirrorWindowKey:key,mirrorTarget:pages>1?queryTargets[0].id:undefined}:{}),
       ...(additionalMirrors.length?{additionalMirrors}:{}),
       ...(watchMirrors.size?{watchMirrors}:{}),
       ...(watchAlternate?{watchAlternate,watchAlternateKey}:{}),
