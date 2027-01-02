@@ -606,7 +606,8 @@ export function createRequestCandidateDiscovery({ readRequest, loadDetail, readE
           for(const row of extra)laterBroad.add(listingKey(row));
         // A broad page of unrelated hits alone cannot justify a short retry.
         // The durable round still advances on the ordinary watch schedule.
-        if(!later || extra.some((item,i)=>i<extra.length-(result.omitted?.length??0) && item.proxyUrl && matchBroad(item)))
+        if(!later || (overflow && result.pendingWatchTail===true) ||
+          extra.some((item,i)=>i<extra.length-(result.omitted?.length??0) && item.proxyUrl && matchBroad(item)))
           retainedPages=Math.max(retainedPages,result.retainedPages);
       }
       successful++;
