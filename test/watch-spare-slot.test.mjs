@@ -346,3 +346,14 @@ for(const variant of ['prefix','overflow','active','no-owner','sidecar','ambiguo
     }
   });
 }
+
+test('a repeated locator keeps contrary v1 evidence without promoting it as a shared identity', async () => {
+  const a='a'.repeat(40),b='b'.repeat(40);
+  for(const [left,right,checks] of [[a,b,[a,b]],[undefined,b,[b]],[a,undefined,[a]]]){
+    const shared=row('same',3);
+    const result=await setup({tail:[{...shared,infoHash:left}],extra:[{...shared,infoHash:right}]}).run();
+    const hit=result.items.find(item=>item.guid==='same');
+    assert.equal(hit.infoHash,undefined);
+    assert.deepEqual(hit.v1Checks,checks);
+  }
+});

@@ -57,3 +57,29 @@ test('prepares a stopped torrent under the configured downloader path', async ()
   assert.equal(result.expected.savePath, `/data/torrents/negev/${hash}`);
   assert.equal(result.form.get('savepath'), result.expected.savePath);
 });
+
+for (const [label, infoHash] of [['absent', undefined], ['exact', hash], ['uppercase', hash.toUpperCase()], ['conflict', 'b'.repeat(40)]])
+test('only a conflicting advertised v1 digest vetoes the submitted descriptor '+label,async()=>{
+  let calls=0;
+  const result=await prepareStoppedCandidate({...config,candidate:{...candidate,proxyUrl:proxy,infoHash},
+    fetchImpl:async()=>{
+      calls++;
+      return new Response(torrent,{headers:{'content-type':'application/x-bittorrent'}});
+    }});
+  assert.equal(calls,1);
+  if(infoHash && infoHash.toLowerCase()!==hash)
+    assert.deepEqual(result,{state:'held',reason:'preflight_torrent_changed'});
+  else {
+    assert.equal(result.state,'prepared_stopped');
+    assert.equal(result.expected.hash,hash);
+  }
+});
+
+test('a conflicting v1 claim survives folding even alongside a matching claim', async () => {
+  for(const v1Checks of [[hash], [hash,'c'.repeat(40)], ['c'.repeat(40)]]){
+    const result=await prepareStoppedCandidate({...config,candidate:{...candidate,proxyUrl:proxy,v1Checks},
+      fetchImpl: async () => new Response(torrent,{headers:{'content-type':'application/x-bittorrent'}})});
+    if(v1Checks.every(value=>value===hash))assert.equal(result.state,'prepared_stopped');
+    else assert.deepEqual(result,{state:'held',reason:'preflight_torrent_changed'});
+  }
+});

@@ -676,3 +676,12 @@ for (const advertised of [false,true]) test('only the next focused watch can def
   assert.equal(lookup({watch:{...watch,round:16}}),1001);
   assert.equal(lookup({watch:{...watch,round:17}}),undefined);
 });
+
+test('folded v1 veto evidence isolates previously reusable previews', t => {
+  const cache=openCandidateCheckCache(':memory:',{now:()=>100});
+  t.after(()=>cache.close());
+  const checked={...candidate,v1Checks:['a'.repeat(40)]};
+  cache.put({request,candidate,result:{state:'preflight',episodeIds:[1001]}});
+  assert.equal(cache.get({request,candidate}).state,'preflight');
+  assert.ok(!cache.get({request,candidate:checked}));
+});

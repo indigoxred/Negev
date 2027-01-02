@@ -1595,3 +1595,14 @@ for (const alternate of [false,true]) {
   });
  }
 }
+
+test('a matching saved preview cannot override an opposing advertised v1 hash at submission', async () =>
+  withLedgers(async ({ request, ledger }) => {
+    const calls = [];
+    const input = options({ request, ledger, readEvidence: async () => absent(),
+      prowlarrFetch: prowlarrFetch(), qbittorrentFetch: qbittorrentFetch(calls) });
+    const result = await submitMissingCandidate({ ...input, expectedHash: hash, searchQuery: 'Example',
+      releaseQueries: async () => ['Example'], candidate: { ...candidate, infoHash: 'b'.repeat(40) } });
+    assert.equal(result.reason, 'preflight_torrent_changed');
+    assert.deepEqual(calls, []);
+  }));
